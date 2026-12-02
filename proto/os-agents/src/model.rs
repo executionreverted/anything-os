@@ -13,8 +13,6 @@ pub enum Harness {
 }
 
 impl Harness {
-    pub const ALL: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::OpenCode, Harness::Os];
-
     /// Keycap text. Product names stay untranslated.
     pub fn cap(self) -> &'static str {
         match self {
@@ -77,9 +75,25 @@ pub enum Item {
     User { text: String, ts: Option<i64> },
     Assistant { text: String, ts: Option<i64> },
     /// One tool call: `name` and a one-line `arg` for the chip, `detail` (input + output, truncated) on expand.
-    Tool { name: String, arg: String, detail: String, error: bool, ts: Option<i64> },
-    /// Session events (context compacted, API error, slash command).
-    Note { text: String, error: bool },
+    /// `id` is stable across reloads (the harness's call id), so expansion survives a live-tail reload.
+    Tool { id: String, name: String, arg: String, detail: String, error: bool, ts: Option<i64> },
+    /// Session events drawn as a rule label: `key` is an i18n key (compacted, api_error, aborted, os_event,
+    /// shell_input, skipped, ...) or a literal slash command ("/model"); `arg` follows the label; `detail`
+    /// opens on click (error message, OS event text, shell output). Red only when `error`.
+    Note { id: String, key: String, arg: String, detail: String, error: bool, ts: Option<i64> },
+}
+
+impl Item {
+    pub fn note(key: &str, arg: &str, detail: &str, error: bool, ts: Option<i64>) -> Item {
+        Item::Note {
+            id: stable_id(&[key, arg, detail, &ts.unwrap_or(0).to_string()]),
+            key: key.into(),
+            arg: arg.into(),
+            detail: detail.into(),
+            error,
+            ts,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,6 +171,14 @@ pub struct Snapshot {
     pub installed: Installed,
 }
 
+/// Newest-first sort, then one row per (harness, id): a session resumed from a second folder, a Codex
+/// resume that writes a new rollout, or a copied transcript all share a key. The newest copy wins.
+pub fn sort_dedup(all: &mut Vec<Session>) {
+    all.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|s| seen.insert(s.key()));
+}
+
 // ---------- helpers ----------
 
 pub fn home() -> PathBuf {
@@ -192,9 +214,10 @@ pub fn one_line(s: &str, max: usize) -> String {
     out
 }
 
-/// Keeps line breaks, truncates to `max` chars and `max_lines` lines with "…".
+/// Keeps line breaks, truncates to `max` chars and `max_lines` lines with "…". Linear in the output size.
 pub fn clip(s: &str, max: usize, max_lines: usize) -> String {
     let mut out = String::new();
+    let mut n = 0usize;
     for (i, line) in s.lines().enumerate() {
         if i >= max_lines {
             out.push_str("\n…");
@@ -202,16 +225,94 @@ pub fn clip(s: &str, max: usize, max_lines: usize) -> String {
         }
         if i > 0 {
             out.push('\n');
+            n += 1;
         }
         for c in line.chars() {
-            if out.chars().count() >= max {
+            if n >= max {
                 out.push('…');
                 return out;
             }
             out.push(if c == '\t' { ' ' } else { c });
+            n += 1;
         }
     }
     out.trim_end().to_string()
+}
+
+/// A short deterministic id from content (std's SipHash with fixed keys), for items without a harness id.
+pub fn stable_id(parts: &[&str]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in parts {
+        p.hash(&mut h);
+    }
+    format!("h{:016x}", h.finish())
+}
+
+/// Removes control characters (newlines included), so a value cannot add lines to a line-based file.
+pub fn no_controls(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// 8-4-4-4-12 hex UUID.
+pub fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Whether a session id is safe to put on a command line and in the OS agent's inbox: Claude and Codex
+/// ids are UUIDs, OpenCode ids are `ses_` + 1..64 ASCII alphanumerics. Never starts with '-'.
+pub fn valid_id(h: Harness, id: &str) -> bool {
+    match h {
+        Harness::Claude | Harness::Codex => is_uuid(id),
+        Harness::OpenCode | Harness::Os => {
+            id.strip_prefix("ses_").map_or(false, |r| (1..=64).contains(&r.len()) && r.bytes().all(|c| c.is_ascii_alphanumeric()))
+        }
+    }
+}
+
+/// A working directory we may hand to another program: absolute, no control characters.
+pub fn safe_dir(cwd: &str) -> bool {
+    cwd.starts_with('/') && !cwd.chars().any(char::is_control)
+}
+
+/// Title from a prompt: one line, with one layer of surrounding quotes removed ("\"tamam\"" -> tamam).
+pub fn prompt_title(text: &str) -> String {
+    let t = one_line(text, 160);
+    let pairs = [('"', '"'), ('\'', '\''), ('“', '”'), ('«', '»'), ('`', '`')];
+    let mut out = t.as_str();
+    for (a, z) in pairs {
+        if out.chars().count() >= 2 && out.starts_with(a) && out.ends_with(z) {
+            out = out[a.len_utf8()..out.len() - z.len_utf8()].trim();
+            break;
+        }
+    }
+    one_line(out, 140)
+}
+
+/// Maps a harness error name to an i18n note key.
+pub fn error_key(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.contains("abort") || n.contains("interrupt") || n.contains("cancel") {
+        "aborted"
+    } else if n.contains("auth") || n.contains("credential") || n.contains("unauthorized") {
+        "auth_error"
+    } else if n.contains("outputlength") || n.contains("output_length") || n.contains("max_tokens") {
+        "output_length"
+    } else if n.contains("context") || n.contains("overflow") || n.contains("too long") {
+        "context_overflow"
+    } else if n.contains("rate") || n.contains("quota") || n.contains("429") {
+        "rate_limit"
+    } else if n.contains("api") || n.contains("provider") || n.contains("overload") || n.contains("stream") {
+        "api_error"
+    } else {
+        "error"
+    }
+}
+
+/// First line of an error message, at most ~200 chars.
+pub fn error_line(msg: &str) -> String {
+    one_line(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 200)
 }
 
 /// Parses an ISO 8601 UTC timestamp ("2026-11-30T12:34:56.317Z") into Unix milliseconds.
@@ -223,7 +324,7 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     let num = |a: usize, z: usize| -> Option<i64> { s.get(a..z)?.parse().ok() };
     let (y, mo, d, h, mi, se) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
     let mut ms = 0i64;
-    let mut rest = &s[19..];
+    let mut rest = s.get(19..)?;
     if let Some(frac) = rest.strip_prefix('.') {
         let digits: String = frac.chars().take_while(|c| c.is_ascii_digit()).collect();
         rest = &frac[digits.len()..];
@@ -337,10 +438,61 @@ pub fn tool_detail(input: &serde_json::Value, output: Option<&str>) -> String {
     }
 }
 
-/// User text that is injected context, not something the user typed (XML-ish tag prefixes).
+/// Wrapper tags the harnesses use for context they inject into user turns.
+const WRAPPER_TAGS: &[&str] = &[
+    "system-reminder",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "user-prompt-submit-hook",
+    "environment_context",
+    "user_instructions",
+    "ide_selection",
+    "ide_opened_file",
+    "ide_diagnostics",
+    "user_shell_command",
+    "turn_aborted",
+];
+
+/// The tag name when `text` starts with a known wrapper tag ("<bash-input>ls</bash-input>" -> "bash-input").
+pub fn wrapper_tag(text: &str) -> Option<&'static str> {
+    let t = text.trim_start().strip_prefix('<')?;
+    let end = t.find(|c: char| c == '>' || c.is_whitespace() || c == '/')?;
+    let name = &t[..end];
+    WRAPPER_TAGS.iter().find(|w| **w == name).copied()
+}
+
+/// Inner text of the first <tag>…</tag> in `text`.
+pub fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let a = text.find(&open)? + open.len();
+    let z = text[a..].find(&close).map_or(text.len(), |z| z + a);
+    Some(&text[a..z])
+}
+
+/// User text that is injected context, not something the user typed. A prompt that merely starts with
+/// HTML/XML ("<div> why is this misaligned") is real; only the harnesses' own wrapper tags count.
 pub fn is_injected(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with('<') || t.starts_with("# AGENTS.md instructions") || t.starts_with("Caveat: The messages below")
+    wrapper_tag(t).is_some() || t.starts_with("# AGENTS.md instructions") || t.starts_with("Caveat: The messages below")
+}
+
+/// Text os-shell injects as a user turn ("[OS]", "[OS event]", "[OS heartbeat]"): (note key, body).
+pub fn os_injection(text: &str) -> Option<(&'static str, &str)> {
+    let t = text.trim_start();
+    for (prefix, key) in [("[OS event]", "os_event"), ("[OS heartbeat]", "os_heartbeat"), ("[OS]", "os_brief")] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            return Some((key, rest.trim()));
+        }
+    }
+    None
 }
 
 /// "<command-name>/model</command-name>..." -> "/model".
@@ -362,6 +514,7 @@ mod tests {
         assert_eq!(parse_iso_ms("2026-12-02T10:00:00.000Z"), Some(1796205600000));
         assert_eq!(parse_iso_ms("2026-12-02T12:00:00+02:00"), Some(1796205600000));
         assert_eq!(parse_iso_ms("garbage"), None);
+        assert_eq!(parse_iso_ms("2026-12-02T12:00:0ü"), None);
     }
 
     #[test]
@@ -369,11 +522,76 @@ mod tests {
         assert_eq!(one_line("  a\n b   c ", 10), "a b c");
         assert_eq!(one_line("abcdef", 3), "abc…");
         assert!(is_injected("<system-reminder>x"));
+        assert!(is_injected("  <bash-input>ls</bash-input>"));
         assert!(!is_injected("fix the bug"));
+        // Pasted markup is a real prompt.
+        assert!(!is_injected("<div> why is this misaligned"));
+        assert!(!is_injected("<Button onClick={x}/> breaks"));
+        assert_eq!(tag_body("<bash-input>ls -la</bash-input>", "bash-input"), Some("ls -la"));
+        assert_eq!(os_injection("[OS event] The system restarted."), Some(("os_event", "The system restarted.")));
+        assert_eq!(os_injection("what is [OS event]"), None);
         assert_eq!(slash_command("<command-name>/model</command-name><command-args></command-args>").as_deref(), Some("/model"));
         let input = serde_json::json!({"command": ["bash", "-lc", "cargo build"]});
         assert_eq!(tool_arg("shell", &input, "/x"), "cargo build");
         let input = serde_json::json!({"file_path": "/home/u/p/src/main.rs"});
         assert_eq!(tool_arg("Edit", &input, "/home/u/p"), "src/main.rs");
+    }
+
+    #[test]
+    fn clip_is_linear_and_bounded() {
+        let long = "x".repeat(200_000);
+        let t0 = std::time::Instant::now();
+        let c = clip(&long, 6000, 200);
+        assert!(t0.elapsed().as_millis() < 200, "clip took {:?}", t0.elapsed());
+        assert_eq!(c.chars().count(), 6001);
+        assert_eq!(clip("a\nb\nc", 100, 2), "a\nb\n…");
+        // The newline counts toward the limit.
+        assert_eq!(clip("ab\ncd", 4, 10), "ab\nc…");
+    }
+
+    #[test]
+    fn ids_titles_errors() {
+        assert!(valid_id(Harness::Claude, "11111111-1111-4111-8111-111111111111"));
+        assert!(!valid_id(Harness::Claude, "--dangerously-skip-permissions"));
+        assert!(!valid_id(Harness::Codex, "11111111-1111-4111-8111-11111111111\n"));
+        assert!(valid_id(Harness::OpenCode, "ses_abc123"));
+        assert!(!valid_id(Harness::OpenCode, "ses_"));
+        assert!(!valid_id(Harness::OpenCode, "ses_a b"));
+        assert!(!valid_id(Harness::Os, "-ses_x"));
+        assert!(safe_dir("/home/u/p"));
+        assert!(!safe_dir("rel"));
+        assert!(!safe_dir("--foo"));
+        assert!(!safe_dir("/a\nb"));
+        assert_eq!(prompt_title("\"Sadece \\\"tamam\\\" yaz.\""), "Sadece \\\"tamam\\\" yaz.");
+        assert_eq!(prompt_title("“quoted”"), "quoted");
+        assert_eq!(prompt_title("\"half"), "\"half");
+        assert_eq!(error_key("MessageAbortedError"), "aborted");
+        assert_eq!(error_key("ProviderAuthError"), "auth_error");
+        assert_eq!(error_key("MessageOutputLengthError"), "output_length");
+        assert_eq!(error_key("APIError"), "api_error");
+        assert_eq!(error_key("Weird"), "error");
+        assert_eq!(no_controls("a\nb\r\tc"), "abc");
+    }
+
+    #[test]
+    fn dedup_keeps_newest() {
+        let mk = |id: &str, upd: i64, src: &str| Session {
+            harness: Harness::Claude,
+            id: id.into(),
+            title: String::new(),
+            cwd: String::new(),
+            branch: None,
+            model: None,
+            messages: 1,
+            approx: false,
+            created_ms: 0,
+            updated_ms: upd,
+            source: PathBuf::from(src),
+        };
+        let mut v = vec![mk("a", 1, "/old"), mk("b", 5, "/b"), mk("a", 9, "/new")];
+        sort_dedup(&mut v);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].source, PathBuf::from("/new"));
+        assert_eq!(v[1].id, "b");
     }
 }

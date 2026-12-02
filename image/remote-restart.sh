@@ -1,6 +1,6 @@
 sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
 [ -f /tmp/os-mcp.new ] && sudo install -m 755 /tmp/os-mcp.new /usr/local/bin/os-mcp
-for b in os-term os-files os-settings; do
+for b in os-term os-files os-settings os-agents; do
   [ -f /tmp/$b.new ] && sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new
 done
 # Hyprland reloads its config by itself when the file changes.

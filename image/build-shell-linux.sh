@@ -4,7 +4,7 @@
 # Usage: build-shell-linux.sh [crate...]   (default: every crate in APPS that exists)
 set -uo pipefail
 TARGET=/home/cnr/os-proto/target-linux
-APPS="os-shell os-mcp os-term os-files os-settings"
+APPS="os-shell os-mcp os-term os-files os-settings os-agents"
 CRATES="${*:-$APPS}"
 for p in $CRATES; do
   [ -f "/mnt/c/Users/Cnr/Desktop/os/proto/$p/Cargo.toml" ] || continue

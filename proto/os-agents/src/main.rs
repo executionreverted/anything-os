@@ -21,6 +21,8 @@ use gpui::{
 use i18n::t;
 use model::*;
 use os_ui::{dotmatrix, style};
+use reader::Spring;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -37,12 +39,31 @@ pub const CARD_W: f32 = 252.0;
 pub const CARD_H: f32 = 118.0;
 pub const LIVE_H: f32 = LIVE_LABEL_H + CARD_H + INNER + 2.0;
 pub const LIVE_EMPTY_H: f32 = 64.0;
+/// Left edge of a row's title inside the row: padding 10 + keycap column 70 + gap 12 + live dot 6 + gap 12.
+pub const TITLE_X: f32 = 110.0;
+/// Indent of a group member row.
+pub const MEMBER_LEAD: f32 = 18.0;
+/// Width of one character of the 10 px mono label font (JetBrains Mono advance is 0.6 em).
+const LABEL_CH: f32 = 6.0;
+
+/// Which optional columns a row of this width shows: (project, message count). The title keeps ≥ ~180 px.
+pub fn row_cols(row_w: f32) -> (bool, bool) {
+    (row_w >= 560.0, row_w >= 440.0)
+}
+
+/// Width taken by a row's right-hand columns (with their gaps).
+pub fn row_cols_w(row_w: f32) -> f32 {
+    let (p, m) = row_cols(row_w);
+    56.0 + if p { 132.0 } else { 0.0 } + if m { 84.0 } else { 0.0 }
+}
 
 #[derive(Clone, Debug)]
 pub enum Row {
     Day(String, usize),
-    /// Index into snap.sessions.
-    Item(usize),
+    /// Index into snap.sessions; `member` rows belong to an open group, `fade` is their appear progress.
+    Item { ix: usize, member: bool, fade: f32 },
+    /// The newest of a run of look-alike sessions (same day, harness, title, project), hiding `more`.
+    Group { ix: usize, more: usize, open: bool },
 }
 
 pub struct Status {
@@ -66,6 +87,19 @@ pub struct Hub {
     status: Option<Status>,
     rx: Receiver<Snapshot>,
     minute: i64,
+    /// Width of a list row right now (narrows while the reader is open).
+    row_w: f32,
+    /// Open/close springs of session groups, keyed by the group's newest session.
+    groups: HashMap<(Harness, String), Spring>,
+    /// Group member -> its group's newest session.
+    heads: HashMap<(Harness, String), (Harness, String)>,
+    /// The sliding highlight of the active harness tab (x, width).
+    tab_x: Spring,
+    tab_w: Spring,
+    /// Pressed FOCUS key feedback on a live card: (pid, i18n key, bad, token).
+    card_flash: Option<(i32, &'static str, bool, u64)>,
+    flash_tok: u64,
+    anim_last: Option<Instant>,
 }
 
 /// A chunky module: tile background, 1px edge, 1px lit top bevel.
@@ -138,6 +172,13 @@ pub fn hhmm(ms: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+fn row_ix(r: &Row) -> Option<usize> {
+    match r {
+        Row::Item { ix, .. } | Row::Group { ix, .. } => Some(*ix),
+        Row::Day(..) => None,
+    }
+}
+
 impl Hub {
     fn new(rx: Receiver<Snapshot>, cx: &mut Context<Self>) -> Self {
         // Pull snapshots from the poller; redraw only when one arrives (or the minute changes for ages).
@@ -161,6 +202,14 @@ impl Hub {
             status: None,
             rx,
             minute: now_ms() / 60_000,
+            row_w: 1000.0,
+            groups: HashMap::new(),
+            heads: HashMap::new(),
+            tab_x: Spring::new(0.0),
+            tab_w: Spring::new(0.0),
+            card_flash: None,
+            flash_tok: 0,
+            anim_last: None,
         }
     }
 
@@ -221,45 +270,92 @@ impl Hub {
             || s.model.as_deref().map_or(false, |m| m.to_lowercase().contains(needle))
     }
 
+    fn filtered_count(&self) -> usize {
+        let needle = self.filter.to_lowercase();
+        self.snap.sessions.iter().filter(|s| self.matches(s, &needle)).count()
+    }
+
     pub fn rebuild_rows(&mut self) {
         let needle = self.filter.to_lowercase();
         let today = local(now_ms()).5;
-        let mut rows = Vec::new();
-        let mut last_day = None;
-        let mut day_at = 0;
+        // Sessions are newest first, so each day is one contiguous run.
+        let mut days: Vec<(i64, Vec<usize>)> = Vec::new();
         for (i, s) in self.snap.sessions.iter().enumerate() {
             if !self.matches(s, &needle) {
                 continue;
             }
             let day = local(s.updated_ms).5;
-            if last_day != Some(day) {
-                last_day = Some(day);
-                day_at = rows.len();
-                rows.push(Row::Day(day_label(s.updated_ms, today), 0));
+            if days.last().map(|d| d.0) != Some(day) {
+                days.push((day, Vec::new()));
             }
-            if let Some(Row::Day(_, n)) = rows.get_mut(day_at) {
-                *n += 1;
+            if let Some(d) = days.last_mut() {
+                d.1.push(i);
             }
-            rows.push(Row::Item(i));
+        }
+        let mut rows = Vec::new();
+        let mut heads = HashMap::new();
+        for (_, ixs) in &days {
+            let first = &self.snap.sessions[ixs[0]];
+            rows.push(Row::Day(day_label(first.updated_ms, today), ixs.len()));
+            // Look-alike sessions of the same day collapse into their newest.
+            let mut order: Vec<Vec<usize>> = Vec::new();
+            let mut at: HashMap<(Harness, String, String), usize> = HashMap::new();
+            for &i in ixs {
+                let s = &self.snap.sessions[i];
+                let gk = (s.harness, title_of(s).to_lowercase(), s.cwd.clone());
+                match at.get(&gk) {
+                    Some(&g) => order[g].push(i),
+                    None => {
+                        at.insert(gk, order.len());
+                        order.push(vec![i]);
+                    }
+                }
+            }
+            for g in order {
+                if g.len() == 1 {
+                    rows.push(Row::Item { ix: g[0], member: false, fade: 1.0 });
+                    continue;
+                }
+                let head = self.snap.sessions[g[0]].key();
+                for &m in &g[1..] {
+                    heads.insert(self.snap.sessions[m].key(), head.clone());
+                }
+                let sp = self.groups.get(&head).copied();
+                rows.push(Row::Group { ix: g[0], more: g.len() - 1, open: sp.map_or(false, |s| s.target > 0.5) });
+                if let Some(sp) = sp {
+                    let shown = (g.len() - 1) as f32 * sp.x.clamp(0.0, 1.0);
+                    for (j, &m) in g[1..].iter().enumerate() {
+                        if (j as f32) < shown {
+                            rows.push(Row::Item { ix: m, member: true, fade: (shown - j as f32).clamp(0.0, 1.0) });
+                        }
+                    }
+                }
+            }
         }
         self.rows = rows;
-        let keep = self.sel.clone().filter(|k| self.row_of(k).is_some());
-        self.sel = keep.or_else(|| self.first_item());
+        self.heads = heads;
+        let keep = self.sel.clone().and_then(|k| if self.row_of(&k).is_some() { Some(k) } else { self.heads.get(&k).cloned() });
+        self.sel = keep.filter(|k| self.row_of(k).is_some()).or_else(|| self.first_item());
     }
 
     fn first_item(&self) -> Option<(Harness, String)> {
-        self.rows.iter().find_map(|r| match r {
-            Row::Item(i) => Some(self.snap.sessions[*i].key()),
-            _ => None,
-        })
+        self.rows.iter().find_map(|r| row_ix(r).map(|i| self.snap.sessions[i].key()))
     }
 
     pub fn row_of(&self, key: &(Harness, String)) -> Option<usize> {
-        self.rows.iter().position(|r| matches!(r, Row::Item(i) if self.snap.sessions[*i].harness == key.0 && self.snap.sessions[*i].id == key.1))
+        self.rows.iter().position(|r| row_ix(r).map_or(false, |i| self.snap.sessions[i].harness == key.0 && self.snap.sessions[i].id == key.1))
+    }
+
+    /// Extra indent of the row holding `key` (group members are indented).
+    pub fn row_lead(&self, key: &(Harness, String)) -> f32 {
+        match self.row_of(key).and_then(|r| self.rows.get(r)) {
+            Some(Row::Item { member: true, .. }) => MEMBER_LEAD,
+            _ => 0.0,
+        }
     }
 
     fn move_sel(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let items: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Item(_))).map(|(i, _)| i).collect();
+        let items: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| row_ix(r).is_some()).map(|(i, _)| i).collect();
         if items.is_empty() {
             return;
         }
@@ -269,7 +365,7 @@ impl Hub {
             Some(c) => (c as isize + delta).clamp(0, items.len() as isize - 1) as usize,
         };
         let row = items[next];
-        if let Row::Item(i) = self.rows[row] {
+        if let Some(i) = row_ix(&self.rows[row]) {
             self.sel = Some(self.snap.sessions[i].key());
         }
         // Keep the day header visible above the first item.
@@ -279,42 +375,91 @@ impl Hub {
         }
     }
 
+    /// Opens (or closes) the group whose newest session is `head`; its rows grow out of it on a spring.
+    fn set_group(&mut self, head: (Harness, String), open: bool) {
+        let s = self.groups.entry(head).or_insert_with(|| Spring::new(0.0));
+        s.target = if open { 1.0 } else { 0.0 };
+        self.anim_last = None;
+    }
+
+    fn group_key(&mut self, open: bool) {
+        let Some(sel) = self.sel.clone() else { return };
+        let Some(r) = self.row_of(&sel) else { return };
+        match (&self.rows[r], open) {
+            (Row::Group { .. }, _) => self.set_group(sel, open),
+            (Row::Item { member: true, .. }, false) => {
+                if let Some(head) = self.heads.get(&sel).cloned() {
+                    self.sel = Some(head.clone());
+                    self.set_group(head, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn set_status(&mut self, text: impl Into<String>, bad: bool) {
         self.status = Some(Status { text: text.into(), bad, until: Instant::now() + Duration::from_millis(if bad { 4000 } else { 2200 }) });
+    }
+
+    fn set_harness(&mut self, h: Option<Harness>) {
+        self.harness = h;
+        self.rebuild_rows();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.anim_last = None;
     }
 
     fn cycle_harness(&mut self, back: bool) {
         let order = [None, Some(Harness::Claude), Some(Harness::Codex), Some(Harness::OpenCode), Some(Harness::Os)];
         let i = order.iter().position(|h| *h == self.harness).unwrap_or(0) as isize;
         let n = order.len() as isize;
-        self.harness = order[((i + if back { -1 } else { 1 }) % n + n) as usize % order.len()];
-        self.rebuild_rows();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.set_harness(order[((i + if back { -1 } else { 1 }) % n + n) as usize % order.len()]);
     }
 
     /// Runs `work` off the UI thread, then `done` on it followed by one redraw.
-    pub fn bg<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut Self, T) + 'static) {
+    pub fn bg<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
         let task = cx.background_executor().spawn(async move { work() });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |view, cx| {
-                done(view, r);
+                done(view, r, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
+    fn card_flash(&mut self, pid: i32, text: &'static str, bad: bool, cx: &mut Context<Self>) {
+        self.flash_tok += 1;
+        let tok = self.flash_tok;
+        self.card_flash = Some((pid, text, bad, tok));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.card_flash.map_or(false, |f| f.3 == tok) {
+                    v.card_flash = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn focus_agent(&mut self, live: &Live, cx: &mut Context<Self>) {
+        let pid = live.pid;
         let Some(wpid) = live.window_pid else {
-            self.set_status(t("cant_focus"), true);
+            self.card_flash(pid, "failed", true, cx);
             return;
         };
-        self.bg(cx, move || procs::focus_window(wpid), |this, ok| {
+        self.bg(cx, move || procs::focus_window(wpid), move |this, ok, cx| {
             if ok {
-                this.set_status(t("focused"), false);
+                this.card_flash(pid, "focused_key", false, cx);
             } else {
-                this.set_status(t("cant_focus"), true);
+                this.card_flash(pid, "failed", true, cx);
             }
         });
     }
@@ -328,14 +473,16 @@ impl Hub {
         if self.row_of(&key).is_none() {
             self.filter.clear();
             self.harness = None;
+            if let Some(head) = self.heads.get(&key).cloned() {
+                self.groups.insert(head, Spring::new(1.0));
+            }
             self.rebuild_rows();
         }
         self.sel = Some(key.clone());
         if let Some(r) = self.row_of(&key) {
             self.scroll.scroll_to_item(r, ScrollStrategy::Nearest);
         }
-        let x = PAD + 1.0 + INNER + card as f32 * (CARD_W + GAP);
-        let origin = (x, PAD + 1.0 + LIVE_LABEL_H, CARD_W, CARD_H);
+        let origin = self.card_origin(card);
         self.show_reader(Some(origin), window, cx);
     }
 
@@ -362,6 +509,9 @@ impl Hub {
             "pagedown" => self.move_sel(10, window, cx),
             "home" if self.filter.is_empty() => self.move_sel(-100_000, window, cx),
             "end" if self.filter.is_empty() => self.move_sel(100_000, window, cx),
+            "right" => self.group_key(true),
+            "left" => self.group_key(false),
+            "space" if self.filter.is_empty() => self.group_key(true),
             "enter" => self.show_reader(None, window, cx),
             "escape" => {
                 if self.reader.open {
@@ -370,8 +520,7 @@ impl Hub {
                     self.filter.clear();
                     self.rebuild_rows();
                 } else if self.harness.is_some() {
-                    self.harness = None;
-                    self.rebuild_rows();
+                    self.set_harness(None);
                 }
             }
             "backspace" => {
@@ -386,15 +535,44 @@ impl Hub {
             _ => {
                 let Some(c) = typed else { return };
                 if c == " " && self.filter.is_empty() {
-                    return;
+                    self.group_key(true);
+                } else {
+                    self.filter.push_str(&c);
+                    self.rebuild_rows();
+                    self.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
-                self.filter.push_str(&c);
-                self.rebuild_rows();
-                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    // ---------- animation ----------
+
+    /// Steps every spring of the view. Requests the next frame only while something moves.
+    fn animate(&mut self, window: &mut Window) -> f32 {
+        let now = Instant::now();
+        let dt = self.anim_last.map(|l| (now - l).as_secs_f32().clamp(0.0, 0.05)).unwrap_or(1.0 / 60.0);
+        let mut moving = self.reader_frame(dt);
+        moving |= self.tab_x.step(dt);
+        moving |= self.tab_w.step(dt);
+        let mut groups_moved = false;
+        for s in self.groups.values_mut() {
+            groups_moved |= s.step(dt);
+        }
+        let before = self.groups.len();
+        self.groups.retain(|_, s| s.target > 0.5 || s.x > 0.0005);
+        if groups_moved || self.groups.len() != before {
+            self.rebuild_rows();
+        }
+        moving |= groups_moved;
+        if moving {
+            self.anim_last = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.anim_last = None;
+        }
+        self.reader.progress()
     }
 
     // ---------- rendering ----------
@@ -405,6 +583,13 @@ impl Hub {
         let right = match &self.status {
             Some(s) => label(s.text.clone(), if s.bad { style::red() } else { style::text() }),
             None => label(if self.loaded { String::new() } else { t("scanning").to_string() }, style::faint()),
+        };
+        // The tabs carry the per-harness counts; the header only says how much a filter hides.
+        let narrowed = !self.filter.is_empty() || self.harness.is_some();
+        let count = if narrowed && self.loaded {
+            format!("{active:02} {} · {} {} / {total}", t("active"), self.filtered_count(), t("shown"))
+        } else {
+            format!("{active:02} {}", t("active"))
         };
         div()
             .h(px(HEADER_H))
@@ -423,7 +608,7 @@ impl Hub {
                     .gap(px(12.0))
                     .child(div().flex_none().size(px(6.0)).rounded_full().bg(if focused { style::red() } else { style::faint() }))
                     .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(t("agents")))
-                    .child(label(format!("{active:02} {} · {total} {}", t("active"), t("sessions")), style::faint())),
+                    .child(label(count, style::faint())),
             )
             .child(right.mr(px(4.0)))
     }
@@ -476,7 +661,7 @@ impl Hub {
                 .and_then(|k| self.session(k))
                 .map(title_of)
                 .or_else(|| l.name.clone())
-                .unwrap_or_else(|| format!("pid {}", l.pid));
+                .unwrap_or_else(|| format!("{} {}", t("pid"), l.pid));
             let up_min = ((now - l.started_ms).max(0) / 60_000).min(99 * 60 + 59);
             let up = format!("{:02}:{:02}", up_min / 60, up_min % 60);
             let (state, color) = match l.activity {
@@ -485,7 +670,7 @@ impl Hub {
                 Activity::Attention => (t("attention"), style::red()),
             };
             let can_open = l.session.as_ref().map_or(false, |k| self.session(k).is_some());
-            let small_key = |id: String, text: &'static str, enabled: bool| {
+            let small_key = |id: String, text: &'static str, enabled: bool, color: Option<gpui::Rgba>| {
                 div()
                     .id(SharedString::from(id))
                     .h(px(22.0))
@@ -495,14 +680,14 @@ impl Hub {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(style::edge())
-                    .bg(style::key())
                     .font_family(style::mono())
                     .text_size(px(9.5))
-                    .text_color(if enabled { style::text() } else { style::faint() })
-                    .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit())).active(|s| s.bg(style::faint())))
+                    .text_color(color.unwrap_or(if enabled { style::text() } else { style::faint() }))
+                    .when(enabled, |d| d.bg(style::key()).cursor_pointer().hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit())).active(|s| s.bg(style::faint())))
                     .child(text)
             };
             let live = l.clone();
+            let flash = self.card_flash.filter(|f| f.0 == l.pid);
             let focus_key: AnyElement = if l.harness == Harness::Os {
                 label(t("shell"), style::faint()).into_any_element()
             } else if l.in_mux {
@@ -510,7 +695,11 @@ impl Hub {
             } else if l.window_pid.is_none() {
                 label(t("no_window"), style::faint()).into_any_element()
             } else {
-                small_key(format!("focus-{i}"), t("focus"), true)
+                let (text, color) = match flash {
+                    Some((_, k, bad, _)) => (t(k), Some(if bad { style::red() } else { style::text() })),
+                    None => (t("focus"), None),
+                };
+                small_key(format!("focus-{i}"), text, true, color)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
@@ -521,7 +710,7 @@ impl Hub {
                     )
                     .into_any_element()
             };
-            let open_key = small_key(format!("open-{i}"), t("open_session"), can_open).when(can_open, |d| {
+            let open_key = small_key(format!("open-{i}"), t("open_session"), can_open, None).when(can_open, |d| {
                 d.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, w, cx| {
@@ -555,6 +744,7 @@ impl Hub {
                         .gap(px(8.0))
                         .child(keycap(l.harness, l.activity != Activity::Idle))
                         .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(l.project()))
+                        .child(label(t("up"), style::faint()).flex_none())
                         .child(dotmatrix::dot_text(&up, 1.6, style::muted(), style::dot_off_tile())),
                 )
                 .child(
@@ -591,42 +781,76 @@ impl Hub {
             .child(div().id("live-cards").flex().gap(px(GAP)).px(px(INNER)).overflow_x_scroll().children(cards))
     }
 
-    fn render_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = |h: Option<Harness>| self.snap.sessions.iter().filter(|s| h.map_or(true, |h| s.harness == h)).count();
-        let tabs = [None, Some(Harness::Claude), Some(Harness::Codex), Some(Harness::OpenCode), Some(Harness::Os)].into_iter().map(|h| {
+        const TAB_GAP: f32 = 4.0;
+        let order = [None, Some(Harness::Claude), Some(Harness::Codex), Some(Harness::OpenCode), Some(Harness::Os)];
+        let mut x = 0.0;
+        let mut active_at = (0.0, 0.0);
+        let mut tabs = Vec::new();
+        for h in order {
             let active = self.harness == h;
             let installed = h.map_or(true, |h| self.snap.installed.has(h));
             let name = h.map_or(t("all"), |h| h.cap());
             let n = if installed || !self.loaded { count(h).to_string() } else { "—".into() };
-            div()
-                .id(SharedString::from(format!("tab-{}", h.map_or("all", |h| h.slug()))))
-                .h(px(24.0))
-                .px(px(9.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if active { style::edge_lit() } else { transparent() })
-                .bg(if active { style::key_hover() } else { transparent() })
-                .cursor_pointer()
-                .hover(|s| s.bg(style::key()))
-                .active(|s| s.bg(style::faint()))
-                .child(label(name, if active { style::text() } else if installed { style::muted() } else { style::faint() }))
-                .child(label(n, style::faint()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _e, _w, cx| {
-                        this.harness = h;
-                        this.rebuild_rows();
-                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-        });
+            // Fixed widths from the mono advance, so the highlight can slide to an exact box.
+            let w = 18.0 + 2.0 + 6.0 + (name.chars().count() + n.chars().count()) as f32 * LABEL_CH + 2.0;
+            if active {
+                active_at = (x, w);
+            }
+            x += w + TAB_GAP;
+            tabs.push(
+                div()
+                    .id(SharedString::from(format!("tab-{}", h.map_or("all", |h| h.slug()))))
+                    .w(px(w))
+                    .h(px(24.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    // The lit tab never darkens on hover; the others light up a step.
+                    .when(!active, |d| d.hover(|s| s.bg(style::key())).active(|s| s.bg(style::faint())))
+                    .child(label(name, if active { style::text() } else if installed { style::muted() } else { style::faint() }))
+                    .child(label(n, style::faint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.set_harness(h);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        for (sp, target) in [(&mut self.tab_x, active_at.0), (&mut self.tab_w, active_at.1)] {
+            if sp.target == 0.0 && sp.x == 0.0 {
+                sp.snap(target);
+            } else if (sp.target - target).abs() > 0.1 {
+                sp.target = target;
+                window.request_animation_frame();
+            }
+        }
+        let highlight = div()
+            .absolute()
+            .left(px(self.tab_x.x))
+            .top_0()
+            .w(px(self.tab_w.x))
+            .h(px(24.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(style::edge_lit())
+            .bg(style::key_hover());
+        // While the reader narrows the list, the hint and the module label give way to the tabs.
+        let narrow = self.row_w < 660.0;
         let right = if self.filter.is_empty() {
-            label(t("hint"), style::faint()).into_any_element()
+            if narrow {
+                div().into_any_element()
+            } else {
+                label(t("hint"), style::faint()).into_any_element()
+            }
         } else {
             div()
                 .flex()
@@ -653,21 +877,22 @@ impl Hub {
             .gap(px(10.0))
             .border_b_1()
             .border_color(style::edge())
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .min_w_0()
-                    .child(label(format!("02 {}", t("sessions_h")), style::faint()).mr(px(6.0)))
-                    .children(tabs),
+                    .when(!narrow, |d| d.child(label(format!("02 {}", t("sessions_h")), style::faint()).flex_none()))
+                    .child(div().relative().flex_none().flex().gap(px(TAB_GAP)).child(highlight).children(tabs)),
             )
             .child(div().flex_none().child(right))
     }
 
     fn list_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let now = now_ms();
         let live_keys: Vec<(Harness, String)> = self.snap.live.iter().filter_map(|l| l.session.clone()).collect();
+        let (show_project, show_msgs) = row_cols(self.row_w);
         range
             .filter_map(|ri| {
                 let row = self.rows.get(ri)?.clone();
@@ -683,13 +908,28 @@ impl Hub {
                         .child(div().flex_1().h(px(1.0)).mb(px(4.0)).bg(style::edge()))
                         .child(label(format!("{n:02}"), style::faint()))
                         .into_any_element(),
-                    Row::Item(i) => {
-                        let s = &self.snap.sessions[i];
+                    Row::Item { ix, .. } | Row::Group { ix, .. } => {
+                        let (member, fade, group) = match row {
+                            Row::Item { member, fade, .. } => (member, fade, None),
+                            Row::Group { more, open, .. } => (false, 1.0, Some((more, open))),
+                            Row::Day(..) => unreachable!(),
+                        };
+                        let s = &self.snap.sessions[ix];
                         let key = s.key();
                         let selected = self.sel.as_ref() == Some(&key);
                         let is_live = live_keys.contains(&key);
                         let title = title_of(s);
                         let count = if s.approx { format!("~{}", s.messages) } else { s.messages.to_string() };
+                        // Probe-sized sessions (a prompt and an answer at most) read quieter than real work.
+                        let tiny = s.messages <= 2 && !is_live;
+                        let title_color = if selected {
+                            style::text()
+                        } else if tiny {
+                            style::muted()
+                        } else {
+                            rgba(0xd8d8d8ff)
+                        };
+                        let gkey = key.clone();
                         div()
                             .id(SharedString::from(format!("row-{ri}")))
                             .w_full()
@@ -703,6 +943,7 @@ impl Hub {
                             .border_color(if selected { style::edge_lit() } else { transparent() })
                             .when(selected, |d| d.bg(style::key_hover()))
                             .when(!selected, |d| d.hover(|s| s.bg(style::key())))
+                            .when(member, |d| d.pl(px(10.0 + MEMBER_LEAD)).opacity(fade).top(px(-(1.0 - fade) * ROW_H * 0.5)))
                             .cursor_pointer()
                             .child(div().w(px(70.0)).flex_none().flex().child(keycap(s.harness, selected)))
                             .child(div().w(px(6.0)).flex_none().when(is_live, |d| d.child(div().size(px(5.0)).rounded_full().bg(style::text()))))
@@ -710,20 +951,50 @@ impl Hub {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .font_family(style::sans())
-                                    .text_size(px(13.0))
-                                    .text_color(if selected { style::text() } else { rgba(0xd8d8d8ff) })
-                                    .child(title),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(title_color).child(title))
+                                    .when_some(group, |d, (more, open)| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("grp-{ri}")))
+                                                .flex_none()
+                                                .h(px(18.0))
+                                                .px(px(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(5.0))
+                                                .border_1()
+                                                .border_color(if open { style::edge_lit() } else { style::edge() })
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
+                                                .child(label(format!("×{}", more + 1), if open { style::muted() } else { style::faint() }))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _e, _w, cx| {
+                                                        this.set_group(gkey.clone(), !open);
+                                                        cx.stop_propagation();
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                        )
+                                    }),
                             )
-                            .child(label(s.project().to_uppercase(), style::muted()).flex_none().w(px(120.0)).truncate())
-                            .child(label(format!("{count} {}", t("msgs")), style::faint()).flex_none().w(px(72.0)).text_right())
-                            .child(label(i18n::age(now - s.updated_ms), style::muted()).flex_none().w(px(44.0)).text_right())
+                            .when(show_project, |d| d.child(label(s.project().to_ascii_uppercase(), style::muted()).flex_none().w(px(120.0)).truncate()))
+                            .when(show_msgs, |d| d.child(label(format!("{count} {}", t("msgs")), style::faint()).flex_none().w(px(72.0)).text_right()))
+                            // The day header gives the date; the row gives the time of day.
+                            .child(label(hhmm(s.updated_ms), style::muted()).flex_none().w(px(44.0)).text_right())
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, w, cx| {
-                                    this.sel = Some(key.clone());
-                                    this.show_reader(None, w, cx);
+                                    // A click on the open row retracts the reader into it.
+                                    if this.reader.open && this.reader.key() == Some(key.clone()) {
+                                        this.hide_reader(w);
+                                    } else {
+                                        this.sel = Some(key.clone());
+                                        this.show_reader(None, w, cx);
+                                    }
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
@@ -735,8 +1006,8 @@ impl Hub {
             .collect()
     }
 
-    fn render_sessions(&mut self, cx: &mut Context<Self>) -> Div {
-        let bar = self.render_bar(cx);
+    fn render_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let bar = self.render_bar(window, cx);
         let empty = |big: String, small: Option<&'static str>| {
             div()
                 .flex_1()
@@ -773,20 +1044,7 @@ impl Hub {
                 .pb(px(INNER))
                 .into_any_element()
         };
-        module()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .child(body)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, w, cx| {
-                    this.hide_reader(w);
-                    cx.notify();
-                }),
-            )
+        module().flex_1().min_h_0().flex().flex_col().child(bar).child(body)
     }
 }
 
@@ -794,13 +1052,15 @@ impl Render for Hub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let p = self.reader_frame(window);
+        let p = self.animate(window);
         let shift = p * (reader::reader_w(vw) + GAP);
+        // The list column really narrows (it is positioned, not a 100% box with a margin).
+        self.row_w = vw - PAD * 2.0 - shift - 2.0 - INNER * 2.0;
         let focused = self.focus.is_focused(window);
         let header = self.render_header(focused);
         let live = self.render_live(cx);
-        let sessions = self.render_sessions(cx);
-        let panel = self.render_reader(vw, vh - HEADER_H, cx);
+        let sessions = self.render_sessions(window, cx);
+        let panel = self.render_reader(vw, vh - HEADER_H, window, cx);
         div()
             .id("os-agents")
             .track_focus(&self.focus)
@@ -817,8 +1077,19 @@ impl Render for Hub {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(px(PAD))
-                    .child(div().size_full().mr(px(shift)).flex().flex_col().gap(px(GAP)).child(live).child(sessions))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(PAD))
+                            .left(px(PAD))
+                            .bottom(px(PAD))
+                            .right(px(PAD + shift))
+                            .flex()
+                            .flex_col()
+                            .gap(px(GAP))
+                            .child(live)
+                            .child(sessions),
+                    )
                     .children(panel),
             )
     }
@@ -830,6 +1101,12 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Panic messages can quote the data that caused them (file names, transcript text): log the place only.
+    std::panic::set_hook(Box::new(|info| {
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("?").to_string();
+        eprintln!("[panic] in thread {thread} at {at}");
+    }));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("os-agents-scan".into()).spawn(move || worker::run(tx)).expect("could not start the scanner");
     gpui_platform::application().run(move |cx: &mut App| {

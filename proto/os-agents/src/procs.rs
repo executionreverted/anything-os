@@ -79,6 +79,12 @@ pub fn classify(p: &Proc) -> Option<Harness> {
         "codex" => Some(Harness::Codex),
         "opencode" => Some(Harness::OpenCode),
         "node" | "bun" | "MainThread" | "deno" => classify_args(&cmdline(p.pid)),
+        // The native Claude installer runs ~/.local/share/claude/versions/<ver> directly: comm is "2.1.3".
+        c if c.starts_with(|ch: char| ch.is_ascii_digit()) && c.contains('.') => {
+            let exe = std::fs::read_link(format!("/proc/{}/exe", p.pid)).ok()?;
+            let exe = exe.to_string_lossy();
+            (exe.contains("/claude/versions/") || exe.ends_with("/claude")).then_some(Harness::Claude)
+        }
         _ => None,
     }
 }
@@ -126,10 +132,18 @@ pub fn ancestors(procs: &HashMap<i32, Proc>, pid: i32) -> Vec<i32> {
     out
 }
 
-/// CPU ticks of a process plus all its descendants.
-pub fn subtree_ticks(procs: &HashMap<i32, Proc>, children: &HashMap<i32, Vec<i32>>, pid: i32) -> u64 {
-    let mut sum = 0;
-    let mut stack = vec![pid];
+/// Clock ticks since boot (the unit of Proc::start).
+pub fn uptime_ticks(tck: u64) -> u64 {
+    let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse::<f64>().ok())).unwrap_or(0.0);
+    (up * tck as f64) as u64
+}
+
+/// CPU ticks of a process plus its descendants that started less than `max_age` ticks ago. Long-lived
+/// helpers the agent left running (a dev server, a watcher) do not keep the agent WORKING forever;
+/// a build or test run it started recently does count.
+pub fn work_ticks(procs: &HashMap<i32, Proc>, children: &HashMap<i32, Vec<i32>>, pid: i32, now_ticks: u64, max_age: u64) -> u64 {
+    let mut sum = procs.get(&pid).map_or(0, |p| p.ticks);
+    let mut stack: Vec<i32> = children.get(&pid).cloned().unwrap_or_default();
     let mut n = 0;
     while let Some(p) = stack.pop() {
         n += 1;
@@ -137,7 +151,9 @@ pub fn subtree_ticks(procs: &HashMap<i32, Proc>, children: &HashMap<i32, Vec<i32
             break;
         }
         if let Some(pr) = procs.get(&p) {
-            sum += pr.ticks;
+            if now_ticks.saturating_sub(pr.start) < max_age {
+                sum += pr.ticks;
+            }
         }
         if let Some(c) = children.get(&p) {
             stack.extend(c);
@@ -211,6 +227,18 @@ mod tests {
         assert_eq!(p.ppid, 1);
         assert_eq!(p.ticks, 10);
         assert_eq!(p.start, 5555);
+    }
+
+    #[test]
+    fn work_ticks_ignore_old_helpers() {
+        let mk = |pid, ppid, ticks, start| Proc { pid, ppid, comm: "x".into(), ticks, start };
+        let mut ps = HashMap::new();
+        ps.insert(10, mk(10, 1, 100, 0));
+        ps.insert(11, mk(11, 10, 5000, 10)); // dev server started long ago
+        ps.insert(12, mk(12, 10, 40, 9_900)); // build started 1 s ago
+        let ch = children_map(&ps);
+        assert_eq!(work_ticks(&ps, &ch, 10, 10_000, 60_000), 5140);
+        assert_eq!(work_ticks(&ps, &ch, 10, 65_000, 60_000), 140);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! OpenAI Codex CLI sessions: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl ($CODEX_HOME overrides).
 //! Current rollouts wrap every line as {timestamp, type, payload} (session_meta, response_item, turn_context,
 //! event_msg, compacted); older ones put the items directly on the line. Both are accepted. Read-only.
-use crate::jsonl;
+use crate::jsonl::{self, Opts};
 use crate::model::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -65,7 +65,7 @@ fn message_text(p: &Value) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Acc {
     id: Option<String>,
     cwd: Option<String>,
@@ -109,7 +109,7 @@ impl Acc {
                     Some("user") if !is_injected(&text) && !text.trim().is_empty() => {
                         self.count += 1;
                         if self.first_prompt.is_none() {
-                            self.first_prompt = Some(one_line(&text, 140));
+                            self.first_prompt = Some(prompt_title(&text));
                         }
                     }
                     Some("assistant") if !text.trim().is_empty() => self.count += 1,
@@ -119,53 +119,85 @@ impl Acc {
             _ => {}
         }
     }
+
+    fn session(&self, path: &Path, mtime: i64, approx: bool) -> Option<Session> {
+        if self.count == 0 && self.first_prompt.is_none() {
+            return None;
+        }
+        Some(Session {
+            harness: Harness::Codex,
+            id: self.id.clone().or_else(|| id_from_name(path))?,
+            title: self.first_prompt.clone().unwrap_or_default(),
+            cwd: self.cwd.clone().unwrap_or_default(),
+            branch: self.branch.clone(),
+            model: self.model.clone(),
+            messages: self.count,
+            approx,
+            created_ms: self.first_ts.unwrap_or(mtime),
+            updated_ms: self.last_ts.unwrap_or(mtime),
+            source: path.to_path_buf(),
+        })
+    }
 }
 
-/// Codex session id from a rollout file name (the trailing UUID).
+/// Codex session id from a rollout file name (the trailing UUID). Never panics on non-ASCII names.
 fn id_from_name(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().into_owned();
-    (stem.len() >= 36).then(|| stem[stem.len() - 36..].to_string())
+    let tail = stem.get(stem.len().checked_sub(36)?..)?;
+    is_uuid(tail).then(|| tail.to_string())
 }
 
-pub fn summarize(path: &Path, mtime: i64, size: u64) -> Option<Session> {
-    let mut acc = Acc::default();
-    let mut approx = false;
-    if size <= FULL_LIMIT {
-        jsonl::for_each(path, 0, size, |v| {
-            acc.feed(&v);
+/// Incremental summary state of one rollout (see claude::Summ).
+#[derive(Clone, Default)]
+pub struct Summ {
+    acc: Acc,
+    offset: u64,
+    approx: bool,
+}
+
+const INC: Opts = Opts { max_line: jsonl::MAX_LINE, skip_first: false, unterminated: false };
+
+pub fn summarize_inc(prev: Option<Summ>, path: &Path, mtime: i64, size: u64) -> (Option<Summ>, Option<Session>) {
+    let mut st = prev.filter(|p| size >= p.offset).unwrap_or_default();
+    if st.offset == 0 && size > FULL_LIMIT {
+        let Ok(_) = jsonl::scan(path, 0, HEAD, INC, |v| {
+            st.acc.feed(&v);
             true
-        })
-        .ok()?;
+        }, |_| {}) else {
+            return (None, None);
+        };
+        let Ok(pass) = jsonl::scan(path, size - TAIL, size, Opts { skip_first: true, ..INC }, |v| {
+            st.acc.feed(&v);
+            true
+        }, |_| {}) else {
+            return (None, None);
+        };
+        st.acc.count = ((st.acc.count as f64) * (size as f64) / ((HEAD + TAIL) as f64)).round() as usize;
+        st.approx = true;
+        st.offset = pass.end.max(size - TAIL);
     } else {
-        jsonl::for_each(path, 0, HEAD, |v| {
-            acc.feed(&v);
+        let Ok(pass) = jsonl::scan(path, st.offset, size, INC, |v| {
+            st.acc.feed(&v);
             true
-        })
-        .ok()?;
-        jsonl::for_each(path, size - TAIL, size, |v| {
-            acc.feed(&v);
+        }, |_| {}) else {
+            return (None, None);
+        };
+        st.offset = pass.end;
+    }
+    let mut view = st.acc.clone();
+    if st.offset < size {
+        let _ = jsonl::scan(path, st.offset, size, Opts { unterminated: true, ..INC }, |v| {
+            view.feed(&v);
             true
-        })
-        .ok()?;
-        acc.count = ((acc.count as f64) * (size as f64) / ((HEAD + TAIL) as f64)).round() as usize;
-        approx = true;
+        }, |_| {});
     }
-    if acc.count == 0 && acc.first_prompt.is_none() {
-        return None;
-    }
-    Some(Session {
-        harness: Harness::Codex,
-        id: acc.id.or_else(|| id_from_name(path))?,
-        title: acc.first_prompt.unwrap_or_default(),
-        cwd: acc.cwd.unwrap_or_default(),
-        branch: acc.branch,
-        model: acc.model,
-        messages: acc.count,
-        approx,
-        created_ms: acc.first_ts.unwrap_or(mtime),
-        updated_ms: acc.last_ts.unwrap_or(mtime),
-        source: path.to_path_buf(),
-    })
+    let s = view.session(path, mtime, st.approx);
+    (Some(st), s)
+}
+
+#[allow(dead_code)]
+pub fn summarize(path: &Path, mtime: i64, size: u64) -> Option<Session> {
+    summarize_inc(None, path, mtime, size).1
 }
 
 /// Tool name and parsed input of a call item.
@@ -221,7 +253,9 @@ pub fn transcript(path: &Path) -> Transcript {
     let mut t = Transcript { head_cut: start > 0, ..Default::default() };
     let mut cwd = String::new();
     let mut calls: HashMap<String, usize> = HashMap::new();
-    let _ = jsonl::for_each(path, start, size, |v| {
+    let mut big = 0usize;
+    let opts = Opts { max_line: jsonl::READER_MAX_LINE, skip_first: start > 0, unterminated: true };
+    let _ = jsonl::scan(path, start, size, opts, |v| {
         let Some((kind, p, ts)) = normalize(&v) else { return true };
         match kind {
             "session_meta" | "turn_context" => {
@@ -232,27 +266,31 @@ pub fn transcript(path: &Path) -> Transcript {
                     t.model = Some(m.to_string());
                 }
             }
-            "compacted" => t.items.push(Item::Note { text: "compacted".into(), error: false }),
+            "compacted" => t.items.push(Item::note("compacted", "", "", false, ts)),
             "response_item" => match str_of(p, "type").unwrap_or("") {
                 "message" => {
                     let text = message_text(p);
                     if text.trim().is_empty() || is_injected(&text) {
                         return true;
                     }
-                    let text = clip(text.trim(), 6000, 200);
                     match str_of(p, "role") {
-                        Some("user") => t.items.push(Item::User { text, ts }),
-                        Some("assistant") => t.items.push(Item::Assistant { text, ts }),
+                        Some("user") => match os_injection(&text) {
+                            Some((key, body)) => t.items.push(Item::note(key, "", &clip(body, 3000, 60), false, ts)),
+                            None => t.items.push(Item::User { text: clip(text.trim(), 6000, 200), ts }),
+                        },
+                        Some("assistant") => t.items.push(Item::Assistant { text: clip(text.trim(), 6000, 200), ts }),
                         _ => {}
                     }
                 }
                 "function_call" | "custom_tool_call" | "local_shell_call" => {
                     let (name, input) = call_parts(p);
                     let arg = if name == "apply_patch" { patch_files(&input).unwrap_or_default() } else { tool_arg(&name, &input, &cwd) };
-                    if let Some(id) = str_of(p, "call_id").or_else(|| str_of(p, "id")) {
-                        calls.insert(id.to_string(), t.items.len());
-                    }
-                    t.items.push(Item::Tool { name, arg: one_line(&arg, 90), detail: tool_detail(&input, None), error: false, ts });
+                    let id = str_of(p, "call_id")
+                        .or_else(|| str_of(p, "id"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| stable_id(&[&name, &ts.unwrap_or(0).to_string(), &t.items.len().to_string()]));
+                    calls.insert(id.clone(), t.items.len());
+                    t.items.push(Item::Tool { id, name, arg: one_line(&arg, 90), detail: tool_detail(&input, None), error: false, ts });
                 }
                 "function_call_output" | "custom_tool_call_output" => {
                     let (out, err) = output_parts(p);
@@ -267,11 +305,25 @@ pub fn transcript(path: &Path) -> Transcript {
                 }
                 _ => {}
             },
-            "event_msg" if str_of(p, "type") == Some("error") => t.items.push(Item::Note { text: "error".into(), error: true }),
+            "event_msg" => match str_of(p, "type") {
+                Some("error" | "stream_error") => {
+                    let msg = str_of(p, "message").unwrap_or("");
+                    let key = match error_key(msg) {
+                        "error" => "api_error",
+                        k => k,
+                    };
+                    t.items.push(Item::note(key, "", &error_line(msg), key != "aborted", ts));
+                }
+                Some("turn_aborted") => t.items.push(Item::note("aborted", "", str_of(p, "reason").unwrap_or(""), false, ts)),
+                _ => {}
+            },
             _ => {}
         }
         true
-    });
+    }, |_| big += 1);
+    if big > 0 {
+        t.items.push(Item::note("skipped", &big.to_string(), "", false, None));
+    }
     if t.items.len() > MAX_ITEMS {
         t.items.drain(..t.items.len() - MAX_ITEMS);
         t.head_cut = true;
@@ -318,23 +370,34 @@ mod tests {
     }
 
     #[test]
+    fn id_from_odd_names() {
+        // A multi-byte character right where the 36-byte tail would start must not panic.
+        let name = format!("rollout-{}{}.jsonl", "ü".repeat(3), "a".repeat(35));
+        assert_eq!(id_from_name(Path::new(&name)), None);
+        assert_eq!(id_from_name(Path::new("rollout-ü.jsonl")), None);
+        assert_eq!(id_from_name(Path::new("x.jsonl")), None);
+        assert_eq!(id_from_name(Path::new("rollout-2026-01-01T00-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl")).as_deref(), Some("0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"));
+        assert_eq!(id_from_name(Path::new("rollout-------------------------------------.jsonl")), None);
+    }
+
+    #[test]
     fn transcript_items() {
         let t = transcript(&fixture(ROLLOUT));
         assert_eq!(t.model.as_deref(), Some("gpt-5-codex"));
-        let tools: Vec<(String, String, bool)> = t
+        let tools: Vec<(String, String, bool, String)> = t
             .items
             .iter()
             .filter_map(|i| match i {
-                Item::Tool { name, arg, error, .. } => Some((name.clone(), arg.clone(), *error)),
+                Item::Tool { name, arg, error, id, .. } => Some((name.clone(), arg.clone(), *error, id.clone())),
                 _ => None,
             })
             .collect();
         assert_eq!(
             tools,
-            vec![("shell".into(), "cargo test".into(), true), ("apply_patch".into(), "src/lib.rs".into(), false)]
+            vec![("shell".into(), "cargo test".into(), true, "call_1".into()), ("apply_patch".into(), "src/lib.rs".into(), false, "call_2".into())]
         );
         assert!(matches!(&t.items[0], Item::User { text, .. } if text == "make the tests pass"));
         assert!(matches!(t.items.last(), Some(Item::Assistant { text, .. }) if text.contains("pass now")));
-        assert!(t.items.iter().any(|i| matches!(i, Item::Note { text, .. } if text == "compacted")));
+        assert!(t.items.iter().any(|i| matches!(i, Item::Note { key, .. } if key == "compacted")));
     }
 }

@@ -1,9 +1,13 @@
-//! Background poller: every 2 s it scans processes and the harnesses' session stores (re-parsing only
-//! files whose mtime/size changed, re-querying OpenCode only when its db/WAL changed) and sends a new
-//! Snapshot to the UI only when something visible changed. Logs counts only, never transcript content.
+//! Background poller: every 2 s it scans processes and the harnesses' session stores and sends a new
+//! Snapshot to the UI only when something visible changed. Transcripts are summarized incrementally (a
+//! growing file costs only its appended bytes), OpenCode is re-queried only when its db/WAL changed.
+//! Every parser call is panic-isolated: a bad file drops out of the list, it never stops the poller.
+//! Logs counts and file names only, never transcript content.
 use crate::model::*;
 use crate::{claude, codex, opencode, procs};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::unix::fs::MetadataExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -11,16 +15,29 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_secs(2);
 /// Newest transcripts parsed per harness (older ones are not listed).
 const MAX_FILES: usize = 400;
+/// The first snapshot only parses this many newest files per harness, so the list appears at once.
+const FIRST_FILES: usize = 50;
 const MAX_SESSIONS: usize = 600;
 const HISTORY: usize = 14;
-/// CPU ticks per poll (agent + descendants) that count as working (~3% of a core at CLK_TCK 100).
+/// CPU ticks per poll that count as working (~3% of a core at CLK_TCK 100).
 const WORK_TICKS: u64 = 6;
+/// Descendants older than this (seconds) do not count toward WORKING (dev servers, watchers).
+const HELPER_MAX_AGE_S: u64 = 600;
 
-type FileCache = HashMap<PathBuf, (i64, u64, Option<Session>)>;
+struct Entry<S> {
+    mtime: i64,
+    size: u64,
+    ino: u64,
+    state: Option<S>,
+    session: Option<Session>,
+}
+
+type FileCache<S> = HashMap<PathBuf, Entry<S>>;
+type Summarize<S> = fn(Option<S>, &Path, i64, u64) -> (Option<S>, Option<Session>);
 
 struct State {
-    claude_cache: FileCache,
-    codex_cache: FileCache,
+    claude_cache: FileCache<claude::Summ>,
+    codex_cache: FileCache<codex::Summ>,
     oc_stamp: (i64, i64, u64),
     oc_os_id: Option<String>,
     oc_sessions: Vec<Session>,
@@ -42,29 +59,47 @@ pub fn which(name: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-fn refresh_files(cache: &mut FileCache, files: Vec<(PathBuf, i64, u64)>, parse: fn(&Path, i64, u64) -> Option<Session>) -> Vec<Session> {
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn refresh_files<S: Clone>(cache: &mut FileCache<S>, files: Vec<(PathBuf, i64, u64)>, limit: usize, tag: &str, parse: Summarize<S>) -> Vec<Session> {
     let mut files = files;
     files.sort_by(|a, b| b.1.cmp(&a.1));
-    files.truncate(MAX_FILES);
+    files.truncate(limit);
     let keep: HashSet<&PathBuf> = files.iter().map(|f| &f.0).collect();
     cache.retain(|p, _| keep.contains(p));
-    let mut parsed = 0;
+    let (mut full, mut inc) = (0, 0);
     for (path, mtime, size) in &files {
-        let fresh = cache.get(path).map_or(false, |(m, s, _)| m == mtime && s == size);
-        if !fresh {
-            let s = parse(path, *mtime, *size);
-            cache.insert(path.clone(), (*mtime, *size, s));
-            parsed += 1;
+        let ino = std::fs::metadata(path).map(|m| m.ino()).unwrap_or(0);
+        let prev = cache.get(path);
+        if prev.map_or(false, |e| e.mtime == *mtime && e.size == *size && e.ino == ino) {
+            continue;
         }
+        // Continue from the cached offset only when the same file grew; otherwise parse from scratch.
+        let state = prev.filter(|e| e.ino == ino && *size >= e.size).and_then(|e| e.state.clone());
+        if state.is_some() {
+            inc += 1;
+        } else {
+            full += 1;
+        }
+        let (state, session) = match catch_unwind(AssertUnwindSafe(|| parse(state, path, *mtime, *size))) {
+            Ok(r) => r,
+            Err(_) => {
+                log::warn!("[scan] {tag} parser failed on {}", file_name(path));
+                (None, None)
+            }
+        };
+        cache.insert(path.clone(), Entry { mtime: *mtime, size: *size, ino, state, session });
     }
-    if parsed > 0 {
-        log::info!("[scan] parsed {parsed} transcripts ({} cached)", cache.len());
+    if full > 0 {
+        log::info!("[scan] {tag}: parsed {full} transcripts, {inc} appended ({} cached)", cache.len());
     }
-    cache.values().filter_map(|(_, _, s)| s.clone()).collect()
+    cache.values().filter_map(|e| e.session.clone()).collect()
 }
 
 impl State {
-    fn sessions(&mut self) -> (Vec<Session>, Installed) {
+    fn sessions(&mut self, limit: usize) -> (Vec<Session>, Installed) {
         let croot = claude::root();
         let xroot = codex::root();
         let oc_db = opencode::db_path();
@@ -73,28 +108,32 @@ impl State {
             codex: xroot.join("sessions").is_dir() || which("codex").is_some(),
             opencode: oc_db.exists() || which("opencode").is_some(),
         };
-        let mut all = refresh_files(&mut self.claude_cache, claude::transcripts(&croot), claude::summarize);
-        all.extend(refresh_files(&mut self.codex_cache, codex::transcripts(&xroot), codex::summarize));
+        let mut all = refresh_files(&mut self.claude_cache, claude::transcripts(&croot), limit, "claude", claude::summarize_inc);
+        all.extend(refresh_files(&mut self.codex_cache, codex::transcripts(&xroot), limit, "codex", codex::summarize_inc));
         let os_id = opencode::os_session_id();
         let stamp = opencode::stamp(&oc_db);
         if stamp != self.oc_stamp || os_id != self.oc_os_id {
-            match opencode::sessions(&oc_db, os_id.as_deref()) {
-                Ok(list) => {
+            match catch_unwind(AssertUnwindSafe(|| opencode::sessions(&oc_db, os_id.as_deref()))) {
+                Ok(Ok(list)) => {
                     log::info!("[scan] opencode sessions: {}", list.len());
                     self.oc_sessions = list;
                     self.oc_stamp = stamp;
                     self.oc_os_id = os_id;
                 }
                 // Busy or missing: keep the last good list and retry next poll.
-                Err(e) if oc_db.exists() => log::warn!("[scan] opencode db: {e}"),
-                Err(_) => {
+                Ok(Err(e)) if oc_db.exists() => log::warn!("[scan] opencode db: {e}"),
+                Ok(Err(_)) => {
                     self.oc_sessions.clear();
+                    self.oc_stamp = stamp;
+                }
+                Err(_) => {
+                    log::warn!("[scan] opencode reader failed");
                     self.oc_stamp = stamp;
                 }
             }
         }
         all.extend(self.oc_sessions.iter().cloned());
-        all.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        sort_dedup(&mut all);
         all.truncate(MAX_SESSIONS);
         (all, installed)
     }
@@ -118,6 +157,7 @@ impl State {
 
         let tck = procs::clk_tck();
         let boot = procs::boot_ms();
+        let now_ticks = procs::uptime_ticks(tck);
         let now = now_ms();
         let regs = claude::registry(&claude::root());
         let oc_db = opencode::db_path();
@@ -132,7 +172,8 @@ impl State {
             }
             let cwd = procs::cwd(pid).unwrap_or_default();
             let p = &ps[&pid];
-            let ticks = procs::subtree_ticks(&ps, &children, pid);
+            let started_ms = boot + (p.start * 1000 / tck) as i64;
+            let ticks = procs::work_ticks(&ps, &children, pid, now_ticks, HELPER_MAX_AGE_S * tck);
             let delta = self.prev_ticks.insert(pid, ticks).map_or(0, |prev| ticks.saturating_sub(prev));
             let level = match delta {
                 0..=1 => 0,
@@ -154,11 +195,22 @@ impl State {
             let mut attention = false;
             let session = match harness {
                 Harness::Claude => {
-                    let reg = regs.iter().find(|r| r.pid == pid || children.get(&pid).map_or(false, |c| c.contains(&r.pid)));
+                    // A registry file left by a crashed claude whose pid was reused must not match.
+                    let reg = regs.iter().find(|r| {
+                        let owner = if r.pid == pid {
+                            Some(started_ms)
+                        } else if children.get(&pid).map_or(false, |c| c.contains(&r.pid)) {
+                            ps.get(&r.pid).map(|c| boot + (c.start * 1000 / tck) as i64)
+                        } else {
+                            None
+                        };
+                        owner.map_or(false, |s| r.belongs_to(s))
+                    });
                     let from_reg = if let Some(r) = reg {
                         name = r.name.clone();
                         busy = r.status == "busy";
-                        attention = !matches!(r.status.as_str(), "" | "busy" | "idle");
+                        // Red only for states known to wait on the user; unknown future states read as idle.
+                        attention = matches!(r.status.as_str(), "waiting" | "needs_permission" | "permission" | "waiting_for_input" | "error");
                         Some((Harness::Claude, r.session_id.clone())).filter(|s| !s.1.is_empty())
                     } else {
                         None
@@ -179,7 +231,7 @@ impl State {
                 Harness::Os => os_id.clone().map(|id| (Harness::Os, id)),
             };
             if let Some((Harness::OpenCode | Harness::Os, id)) = &session {
-                if let Some((running, failed)) = opencode::status(&oc_db, id) {
+                if let Ok(Some((running, failed))) = catch_unwind(AssertUnwindSafe(|| opencode::status(&oc_db, id))) {
                     let recent = sessions.iter().find(|s| &s.id == id).map_or(false, |s| now - s.updated_ms < 5 * 60_000);
                     busy |= running && recent;
                     attention |= failed;
@@ -196,18 +248,7 @@ impl State {
             } else {
                 Activity::Idle
             };
-            out.push(Live {
-                pid,
-                harness,
-                cwd,
-                started_ms: boot + (p.start * 1000 / tck) as i64,
-                activity,
-                history: h.iter().copied().collect(),
-                window_pid,
-                session,
-                name,
-                in_mux,
-            });
+            out.push(Live { pid, harness, cwd, started_ms, activity, history: h.iter().copied().collect(), window_pid, session, name, in_mux });
         }
         self.prev_ticks.retain(|p, _| alive.contains(p));
         self.history.retain(|p, _| alive.contains(p));
@@ -239,17 +280,32 @@ pub fn run(tx: Sender<Snapshot>) {
         clients_at: None,
     };
     let mut last: Option<Snapshot> = None;
+    let mut first = true;
     loop {
         let t0 = Instant::now();
-        let (sessions, installed) = st.sessions();
-        let live = st.live(&sessions);
-        let snap = Snapshot { live, sessions, installed };
-        if last.as_ref() != Some(&snap) {
-            log::info!("[scan] {} live, {} sessions ({} ms)", snap.live.len(), snap.sessions.len(), t0.elapsed().as_millis());
-            if tx.send(snap.clone()).is_err() {
-                return;
+        let limit = if first { FIRST_FILES } else { MAX_FILES };
+        // One bad poll (a panic anywhere in scanning) is logged and skipped; the next one runs normally.
+        let snap = catch_unwind(AssertUnwindSafe(|| {
+            let (sessions, installed) = st.sessions(limit);
+            let live = st.live(&sessions);
+            Snapshot { live, sessions, installed }
+        }));
+        match snap {
+            Ok(snap) => {
+                if last.as_ref() != Some(&snap) {
+                    log::info!("[scan] {} live, {} sessions ({} ms)", snap.live.len(), snap.sessions.len(), t0.elapsed().as_millis());
+                    if tx.send(snap.clone()).is_err() {
+                        return;
+                    }
+                    last = Some(snap);
+                }
             }
-            last = Some(snap);
+            Err(_) => log::warn!("[scan] poll failed; retrying"),
+        }
+        if first {
+            // The partial first snapshot is out; fill in the rest right away.
+            first = false;
+            continue;
         }
         std::thread::sleep(POLL.saturating_sub(t0.elapsed()).max(Duration::from_millis(500)));
     }

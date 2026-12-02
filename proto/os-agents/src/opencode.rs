@@ -132,22 +132,26 @@ fn is_default_title(t: &str) -> bool {
     t.is_empty() || t.starts_with("New session - ") || t.starts_with("Child session - ")
 }
 
-/// Text of the first real user prompt of a session.
+/// Title from the first real user prompt of a session. Only the text field is read, never file parts.
 fn first_prompt(conn: &Connection, id: &str) -> Option<String> {
     let mut st = conn
         .prepare(
-            "SELECT p.data FROM part p WHERE p.session_id = ?1 AND p.message_id =              (SELECT m.id FROM message m WHERE m.session_id = ?1 AND json_extract(m.data, '$.role') = 'user' ORDER BY m.time_created, m.id LIMIT 1)              ORDER BY p.id",
+            "SELECT json_extract(p.data, '$.type'), json_extract(p.data, '$.synthetic'), substr(json_extract(p.data, '$.text'), 1, 2000)
+             FROM part p WHERE p.session_id = ?1 AND p.message_id =
+             (SELECT m.id FROM message m WHERE m.session_id = ?1 AND json_extract(m.data, '$.role') = 'user' ORDER BY m.time_created, m.id LIMIT 1)
+             ORDER BY p.id",
         )
         .ok()?;
-    let rows = st.query_map(params![id], |r| r.get::<_, String>(0)).ok()?;
-    for data in rows.flatten() {
-        let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
-        if v.get("type").and_then(|x| x.as_str()) != Some("text") || v.get("synthetic").and_then(|x| x.as_bool()) == Some(true) {
+    let rows = st
+        .query_map(params![id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?)))
+        .ok()?;
+    for (ty, synthetic, text) in rows.flatten() {
+        if ty.as_deref() != Some("text") || synthetic == Some(1) {
             continue;
         }
-        let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
-        if !text.trim().is_empty() && !is_injected(text) {
-            return Some(text.to_string());
+        let text = text.unwrap_or_default();
+        if !text.trim().is_empty() && !is_injected(&text) && os_injection(&text).is_none() {
+            return Some(prompt_title(&text));
         }
     }
     None
@@ -164,13 +168,40 @@ pub fn status(path: &Path, id: &str) -> Option<(bool, bool)> {
         return Some((false, false));
     }
     let running = v.get("time").and_then(|t| t.get("completed")).map_or(true, |c| c.is_null());
-    let failed = v.get("error").map_or(false, |e| !e.is_null());
+    // An aborted run was the user's own doing, not something that needs them.
+    let failed = v
+        .get("error")
+        .filter(|e| !e.is_null())
+        .map_or(false, |e| error_key(e.get("name").and_then(|n| n.as_str()).unwrap_or("error")) != "aborted");
     Some((running && !failed, failed))
 }
 
-fn part_ts(p: &Value) -> Option<i64> {
-    p.get("time").and_then(|t| t.get("start")).and_then(|s| s.as_i64())
+/// One part as the reader needs it. Only the rendered fields are selected (texts and tool output capped in
+/// SQL), so file parts with data: URLs and huge tool outputs are never loaded.
+struct Part {
+    id: String,
+    ty: String,
+    synthetic: bool,
+    text: String,
+    tool: String,
+    status: String,
+    output: Option<String>,
+    input: Value,
+    ts: Option<i64>,
 }
+
+const PART_SQL: &str = "SELECT message_id, id,
+    json_extract(data, '$.type'),
+    coalesce(json_extract(data, '$.synthetic'), 0) OR coalesce(json_extract(data, '$.ignored'), 0),
+    substr(json_extract(data, '$.text'), 1, 24000),
+    json_extract(data, '$.tool'),
+    json_extract(data, '$.state.status'),
+    substr(coalesce(json_extract(data, '$.state.output'), json_extract(data, '$.state.error'), json_extract(data, '$.state.metadata.output')), 1, 4000),
+    substr(json(json_extract(data, '$.state.input')), 1, 8000),
+    coalesce(json_extract(data, '$.state.time.start'), json_extract(data, '$.time.start'))
+    FROM part WHERE session_id = ?1 AND message_id >= ?2
+      AND coalesce(json_extract(data, '$.type'), '') IN ('text', 'tool', 'file')
+    ORDER BY message_id, id";
 
 pub fn transcript(path: &Path, id: &str) -> Transcript {
     let mut t = Transcript::default();
@@ -178,39 +209,61 @@ pub fn transcript(path: &Path, id: &str) -> Transcript {
     let cwd: String = conn.query_row("SELECT directory FROM session WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
     let total: i64 = conn.query_row("SELECT count(*) FROM message WHERE session_id = ?1", params![id], |r| r.get(0)).unwrap_or(0);
     t.head_cut = total > MAX_MESSAGES;
-    let mut messages: Vec<(String, i64, Value)> = Vec::new();
-    if let Ok(mut st) = conn.prepare("SELECT id, time_created, data FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC LIMIT ?2") {
-        if let Ok(rows) = st.query_map(params![id, MAX_MESSAGES], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))) {
-            for (mid, ts, data) in rows.flatten() {
-                messages.push((mid, ts, serde_json::from_str(&data).unwrap_or(Value::Null)));
-            }
+    // (id, created, role, modelID, error name, error message)
+    type Msg = (String, i64, String, Option<String>, Option<String>, Option<String>);
+    let mut messages: Vec<Msg> = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT id, coalesce(json_extract(data, '$.time.created'), time_created), coalesce(json_extract(data, '$.role'), ''),
+                json_extract(data, '$.modelID'), json_extract(data, '$.error.name'),
+                substr(coalesce(json_extract(data, '$.error.data.message'), json_extract(data, '$.error.message')), 1, 600)
+         FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC LIMIT ?2",
+    ) {
+        if let Ok(rows) = st.query_map(params![id, MAX_MESSAGES], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        }) {
+            messages.extend(rows.flatten());
         }
     }
     messages.reverse();
     let Some(first) = messages.first().map(|m| m.0.clone()) else { return t };
-    let mut parts: HashMap<String, Vec<Value>> = HashMap::new();
-    if let Ok(mut st) = conn.prepare("SELECT message_id, data FROM part WHERE session_id = ?1 AND message_id >= ?2 ORDER BY message_id, id") {
-        if let Ok(rows) = st.query_map(params![id, first], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (mid, data) in rows.flatten() {
-                if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                    parts.entry(mid).or_default().push(v);
-                }
+    let mut parts: HashMap<String, Vec<Part>> = HashMap::new();
+    if let Ok(mut st) = conn.prepare(PART_SQL) {
+        if let Ok(rows) = st.query_map(params![id, first], |r| {
+            let input: Option<String> = r.get(8)?;
+            Ok((
+                r.get::<_, String>(0)?,
+                Part {
+                    id: r.get(1)?,
+                    ty: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    synthetic: r.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0,
+                    text: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    tool: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "tool".into()),
+                    status: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    output: r.get(7)?,
+                    input: input.map(|s| serde_json::from_str(&s).unwrap_or(Value::String(s))).unwrap_or(Value::Null),
+                    ts: r.get(9)?,
+                },
+            ))
+        }) {
+            for (mid, p) in rows.flatten() {
+                parts.entry(mid).or_default().push(p);
             }
         }
     }
-    for (mid, ts, msg) in &messages {
-        let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("");
+    for (mid, ts, role, model, err_name, err_msg) in &messages {
         let list = parts.get(mid).map(Vec::as_slice).unwrap_or(&[]);
-        let ts = msg.get("time").and_then(|t| t.get("created")).and_then(|c| c.as_i64()).or(Some(*ts));
+        let ts = Some(*ts);
         if role == "user" {
-            let text: Vec<&str> = list
-                .iter()
-                .filter(|p| p.get("type").and_then(|x| x.as_str()) == Some("text"))
-                .filter(|p| p.get("synthetic").and_then(|s| s.as_bool()) != Some(true) && p.get("ignored").and_then(|s| s.as_bool()) != Some(true))
-                .filter_map(|p| p.get("text").and_then(|x| x.as_str()))
-                .collect();
+            let mut text: Vec<&str> = list.iter().filter(|p| p.ty == "text" && !p.synthetic).map(|p| p.text.as_str()).collect();
+            let files = list.iter().filter(|p| p.ty == "file" && !p.synthetic).count();
+            let file_note = format!("[file ×{files}]");
+            if files > 0 {
+                text.push(&file_note);
+            }
             let text = text.join("\n");
-            if !text.trim().is_empty() && !is_injected(&text) {
+            if let Some((key, body)) = os_injection(&text) {
+                t.items.push(Item::note(key, "", &clip(body, 3000, 60), false, ts));
+            } else if !text.trim().is_empty() && !is_injected(&text) {
                 t.items.push(Item::User { text: clip(text.trim(), 6000, 200), ts });
             }
             continue;
@@ -218,14 +271,14 @@ pub fn transcript(path: &Path, id: &str) -> Transcript {
         if role != "assistant" {
             continue;
         }
-        if let Some(m) = msg.get("modelID").and_then(|m| m.as_str()) {
-            t.model = Some(m.to_string());
+        if let Some(m) = model {
+            t.model = Some(m.clone());
         }
         let mut last_text = false;
         for p in list {
-            match p.get("type").and_then(|x| x.as_str()) {
-                Some("text") => {
-                    let text = p.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+            match p.ty.as_str() {
+                "text" if !p.synthetic => {
+                    let text = p.text.trim();
                     if text.is_empty() {
                         continue;
                     }
@@ -234,30 +287,28 @@ pub fn transcript(path: &Path, id: &str) -> Transcript {
                             prev.push_str("\n\n");
                             prev.push_str(&clip(text, 6000, 200));
                         }
-                        _ => t.items.push(Item::Assistant { text: clip(text, 6000, 200), ts: part_ts(p).or(ts) }),
+                        _ => t.items.push(Item::Assistant { text: clip(text, 6000, 200), ts: p.ts.or(ts) }),
                     }
                     last_text = true;
                 }
-                Some("tool") => {
+                "tool" => {
                     last_text = false;
-                    let name = p.get("tool").and_then(|x| x.as_str()).unwrap_or("tool").to_string();
-                    let state = p.get("state").cloned().unwrap_or(Value::Null);
-                    let input = state.get("input").cloned().unwrap_or(Value::Null);
-                    let status = state.get("status").and_then(|s| s.as_str()).unwrap_or("");
-                    let output = state
-                        .get("output")
-                        .and_then(|o| o.as_str())
-                        .or_else(|| state.get("error").and_then(|e| e.as_str()))
-                        .or_else(|| state.get("metadata").and_then(|m| m.get("output")).and_then(|o| o.as_str()));
-                    let ts = state.get("time").and_then(|t| t.get("start")).and_then(|s| s.as_i64()).or(ts);
-                    t.items.push(Item::Tool { arg: tool_arg(&name, &input, &cwd), detail: tool_detail(&input, output), name, error: status == "error", ts });
+                    t.items.push(Item::Tool {
+                        id: p.id.clone(),
+                        arg: tool_arg(&p.tool, &p.input, &cwd),
+                        detail: tool_detail(&p.input, p.output.as_deref()),
+                        name: p.tool.clone(),
+                        error: p.status == "error",
+                        ts: p.ts.or(ts),
+                    });
                 }
                 _ => {}
             }
         }
-        if let Some(err) = msg.get("error").filter(|e| !e.is_null()) {
-            let name = err.get("name").and_then(|n| n.as_str()).unwrap_or("error");
-            t.items.push(Item::Note { text: one_line(name, 60), error: true });
+        if err_name.is_some() || err_msg.is_some() {
+            let name = err_name.as_deref().unwrap_or("error");
+            let key = error_key(name);
+            t.items.push(Item::note(key, "", &error_line(err_msg.as_deref().unwrap_or("")), key != "aborted", ts));
         }
     }
     t
@@ -313,5 +364,32 @@ mod tests {
         // The shell session's last reply is still streaming (no time.completed).
         assert_eq!(status(&db, "ses_shell000000000000000000001"), Some((true, false)));
         assert_eq!(status(&db, "ses_proj0000000000000000000002"), Some((false, false)));
+    }
+
+    #[test]
+    fn os_events_errors_and_files() {
+        let db = fixture_db();
+        let w = Connection::open(&db).unwrap();
+        w.execute_batch(
+            r#"
+            INSERT INTO session (id, project_id, parent_id, slug, directory, path, title, version, agent, model, time_created, time_updated)
+            VALUES ('ses_ev0000000000000000000007', 'global', NULL, 'ev', '/home/cnr', '/home/cnr', 'Events', '1.19.6', 'build', NULL, 1796300000000, 1796300090000);
+            INSERT INTO message VALUES ('msg_e0001', 'ses_ev0000000000000000000007', 1796300001000, 1796300001000, '{"role":"user","time":{"created":1796300001000}}');
+            INSERT INTO part VALUES ('prt_e0001', 'msg_e0001', 'ses_ev0000000000000000000007', 1796300001000, 1796300001000, '{"type":"text","text":"[OS event] The system restarted. Greet the user."}');
+            INSERT INTO message VALUES ('msg_e0002', 'ses_ev0000000000000000000007', 1796300002000, 1796300002000, '{"role":"assistant","modelID":"m","time":{"created":1796300002000,"completed":1796300003000},"error":{"name":"APIError","data":{"message":"Bad gateway\nstack"}}}');
+            INSERT INTO message VALUES ('msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"role":"user","time":{"created":1796300004000}}');
+            INSERT INTO part VALUES ('prt_e0003', 'msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"type":"text","text":"look at this"}');
+            INSERT INTO part VALUES ('prt_e0004', 'msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"type":"file","mime":"image/png","url":"data:image/png;base64,AAAA"}');
+            INSERT INTO message VALUES ('msg_e0005', 'ses_ev0000000000000000000007', 1796300005000, 1796300005000, '{"role":"assistant","modelID":"m","time":{"created":1796300005000,"completed":1796300006000},"error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}');
+            "#,
+        )
+        .unwrap();
+        let t = transcript(&db, "ses_ev0000000000000000000007");
+        assert!(matches!(&t.items[0], Item::Note { key, detail, error: false, .. } if key == "os_event" && detail.starts_with("The system restarted")));
+        assert!(matches!(&t.items[1], Item::Note { key, detail, error: true, .. } if key == "api_error" && detail == "Bad gateway"));
+        assert!(matches!(&t.items[2], Item::User { text, .. } if text == "look at this\n[file ×1]"));
+        assert!(matches!(&t.items[3], Item::Note { key, error: false, .. } if key == "aborted"));
+        // An aborted last reply is not shown as needing the user.
+        assert_eq!(status(&db, "ses_ev0000000000000000000007"), Some((false, false)));
     }
 }

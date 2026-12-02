@@ -49,7 +49,7 @@ pub fn t(key: &'static str) -> &'static str {
         "today" => ("TODAY", "BUGÜN"),
         "yesterday" => ("YESTERDAY", "DÜN"),
         "filter" => ("FILTER", "SÜZGEÇ"),
-        "hint" => ("TYPE TO FILTER · TAB HARNESS", "YAZ: SÜZ · TAB: ARAÇ"),
+        "hint" => ("TYPE TO FILTER · TAB HARNESS", "YAZARAK SÜZ · TAB İLE ARAÇ SEÇ"),
         "scanning" => ("SCANNING…", "TARANIYOR…"),
         "no_match" => ("NOTHING MATCHES", "EŞLEŞEN YOK"),
         "no_sessions" => ("NO SESSIONS YET", "HENÜZ OTURUM YOK"),
@@ -73,8 +73,37 @@ pub fn t(key: &'static str) -> &'static str {
         "empty_transcript" => ("NO MESSAGES", "MESAJ YOK"),
         "head_cut" => ("EARLIER MESSAGES NOT SHOWN", "ÖNCEKİ MESAJLAR GÖSTERİLMİYOR"),
         "compacted" => ("CONTEXT COMPACTED", "BAĞLAM SIKIŞTIRILDI"),
-        "api error" => ("API ERROR", "API HATASI"),
+        "api_error" => ("API ERROR", "API HATASI"),
+        "auth_error" => ("SIGN-IN FAILED", "OTURUM AÇILAMADI"),
+        "output_length" => ("REPLY TOO LONG", "YANIT ÇOK UZUN"),
+        "context_overflow" => ("CONTEXT FULL", "BAĞLAM DOLU"),
+        "rate_limit" => ("RATE LIMITED", "HIZ SINIRI"),
+        "aborted" => ("ABORTED", "İPTAL EDİLDİ"),
         "error" => ("ERROR", "HATA"),
+        "skipped" => ("LARGE MESSAGE SKIPPED", "BÜYÜK MESAJ ATLANDI"),
+        "read_failed" => ("COULD NOT READ THIS TRANSCRIPT", "BU DÖKÜM OKUNAMADI"),
+        "os_event" => ("OS EVENT", "OS OLAYI"),
+        "os_heartbeat" => ("OS HEARTBEAT", "OS NABZI"),
+        "os_brief" => ("OS BRIEFING", "OS TANITIMI"),
+        "shell_input" => ("SHELL", "KABUK"),
+        "tools" => ("TOOLS", "ARAÇ"),
+        "failed_n" => ("FAILED", "HATALI"),
+        "close" => ("CLOSE", "KAPAT"),
+        // Key feedback (the pressed key itself says what happened)
+        "copied_key" => ("COPIED ✓", "KOPYALANDI ✓"),
+        "sent_key" => ("SENT ✓", "GÖNDERİLDİ ✓"),
+        "opened_key" => ("OPENED ✓", "AÇILDI ✓"),
+        "focused_key" => ("FOCUSED ✓", "ODAKLANDI ✓"),
+        "failed" => ("FAILED", "BAŞARISIZ"),
+        // Why a key is disabled
+        "why_shell" => ("OS SHELL OWNS THIS SESSION", "BU OTURUM OS KABUĞUNUN"),
+        "why_folder" => ("FOLDER NOT ON THIS MACHINE", "KLASÖR BU MAKİNEDE YOK"),
+        "why_program" => ("NOT ON PATH", "PATH'TE YOK"),
+        "why_id" => ("UNSAFE SESSION ID", "GÜVENSİZ OTURUM KİMLİĞİ"),
+        "checking" => ("CHECKING…", "DENETLENİYOR…"),
+        "shown" => ("SHOWN", "GÖSTERİLEN"),
+        "up" => ("UP", "SÜRE"),
+        "pid" => ("PID", "PID"),
         "unknown_dir" => ("FOLDER NOT ON THIS MACHINE", "KLASÖR BU MAKİNEDE YOK"),
         // Status
         "copied" => ("ID COPIED", "KİMLİK KOPYALANDI"),
@@ -99,14 +128,14 @@ pub fn month(m: u32) -> &'static str {
     if lang() == Lang::Tr { TR[i] } else { EN[i] }
 }
 
-/// Compact age: "NOW", "5M", "3H", "2D" (tr: "ŞİMDİ", "5DK", "3SA", "2G").
+/// Compact age: "NOW", "5 MIN", "3 H", "2 D" (tr: "ŞİMDİ", "5 DK", "3 SA", "2 G").
 pub fn age(ms: i64) -> String {
     let s = (ms / 1000).max(0);
     let tr = lang() == Lang::Tr;
     match s {
         0..=59 => (if tr { "ŞİMDİ" } else { "NOW" }).to_string(),
-        60..=3599 => format!("{}{}", s / 60, if tr { "DK" } else { "M" }),
-        3600..=86399 => format!("{}{}", s / 3600, if tr { "SA" } else { "H" }),
-        _ => format!("{}{}", s / 86400, if tr { "G" } else { "D" }),
+        60..=3599 => format!("{} {}", s / 60, if tr { "DK" } else { "MIN" }),
+        3600..=86399 => format!("{} {}", s / 3600, if tr { "SA" } else { "H" }),
+        _ => format!("{} {}", s / 86400, if tr { "G" } else { "D" }),
     }
 }

@@ -1,12 +1,12 @@
 //! Claude Code sessions: ~/.claude/projects/<ENC(cwd)>/<sessionId>.jsonl (append-only JSONL), plus the
 //! live registry ~/.claude/sessions/<pid>.json. Read-only; never touches .credentials.json or ide/*.lock.
-use crate::jsonl;
+use crate::jsonl::{self, Opts};
 use crate::model::*;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Files up to this size are read completely; bigger ones are sampled (head + tail).
+/// Files up to this size are read completely; bigger ones are sampled (head + tail) on the first pass.
 const FULL_LIMIT: u64 = 16 * 1024 * 1024;
 const HEAD: u64 = 256 * 1024;
 const TAIL: u64 = 1024 * 1024;
@@ -45,7 +45,7 @@ pub fn transcripts(root: &Path) -> Vec<(PathBuf, i64, u64)> {
     out
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Acc {
     cwd: Option<String>,
     relocated: Option<String>,
@@ -81,8 +81,13 @@ fn user_text(v: &Value) -> Option<String> {
     }
 }
 
+/// "[Request interrupted by user]" / "... for tool use]": the user pressed Esc.
+fn is_interrupt(text: &str) -> bool {
+    text.trim_start().starts_with("[Request interrupted by user")
+}
+
 impl Acc {
-    fn feed(&mut self, v: &Value, count: bool) {
+    fn feed(&mut self, v: &Value) {
         let ty = str_of(v, "type").unwrap_or("");
         match ty {
             "custom-title" => self.custom_title = str_of(v, "customTitle").map(str::to_string).or(self.custom_title.take()),
@@ -106,17 +111,16 @@ impl Acc {
                 let meta = v.get("isMeta").and_then(|b| b.as_bool()) == Some(true);
                 if ty == "user" && !meta && v.get("isCompactSummary").and_then(|b| b.as_bool()) != Some(true) {
                     if let Some(text) = user_text(v) {
-                        if !is_injected(&text) && !text.trim().is_empty() {
-                            if count {
-                                self.prompts += 1;
-                            }
+                        if !is_injected(&text) && !is_interrupt(&text) && os_injection(&text).is_none() && !text.trim().is_empty() {
+                            self.prompts += 1;
                             if self.first_prompt.is_none() {
-                                self.first_prompt = Some(one_line(&text, 140));
+                                self.first_prompt = Some(prompt_title(&text));
                             }
                         }
                     }
                 }
-                if ty == "assistant" {
+                // API error replies are notes, not answers.
+                if ty == "assistant" && v.get("isApiErrorMessage").and_then(|b| b.as_bool()) != Some(true) {
                     let msg = v.get("message");
                     if let Some(m) = msg.and_then(|m| str_of(m, "model")).filter(|m| !m.starts_with('<')) {
                         self.model = Some(m.to_string());
@@ -126,7 +130,7 @@ impl Acc {
                         .and_then(|c| c.as_array())
                         .map_or(false, |a| a.iter().any(|b| str_of(b, "type") == Some("text")));
                     let id = msg.and_then(|m| str_of(m, "id")).map(str::to_string);
-                    if count && has_text && (id.is_none() || id != self.last_reply_id) {
+                    if has_text && (id.is_none() || id != self.last_reply_id) {
                         self.replies += 1;
                         self.last_reply_id = id;
                     }
@@ -135,68 +139,117 @@ impl Acc {
             _ => {}
         }
     }
+
+    fn session(&self, path: &Path, mtime: i64, approx: bool) -> Option<Session> {
+        if self.prompts + self.replies == 0 && self.first_prompt.is_none() {
+            return None;
+        }
+        let id = path.file_stem()?.to_string_lossy().into_owned();
+        let sidecar = path.with_extension("").join("custom-title.json");
+        let sidecar_title = std::fs::read_to_string(sidecar)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| str_of(&v, "customTitle").map(str::to_string));
+        let title = self
+            .custom_title
+            .clone()
+            .or(sidecar_title)
+            .or(self.agent_name.clone())
+            .or(self.first_prompt.clone())
+            .or(self.last_prompt.as_deref().map(prompt_title))
+            .unwrap_or_default();
+        Some(Session {
+            harness: Harness::Claude,
+            id,
+            title: one_line(&title, 140),
+            cwd: self.relocated.clone().or(self.cwd.clone()).unwrap_or_default(),
+            branch: self.branch.clone().filter(|b| b != "HEAD"),
+            model: self.model.clone(),
+            messages: self.prompts + self.replies,
+            approx,
+            created_ms: self.first_ts.unwrap_or(mtime),
+            updated_ms: self.last_ts.unwrap_or(mtime),
+            source: path.to_path_buf(),
+        })
+    }
 }
 
-/// Summary row for one transcript, or None when the file holds no conversation.
-pub fn summarize(path: &Path, mtime: i64, size: u64) -> Option<Session> {
-    let mut acc = Acc::default();
-    let mut approx = false;
-    if size <= FULL_LIMIT {
-        jsonl::for_each(path, 0, size, |v| {
-            acc.feed(&v, true);
-            true
-        })
-        .ok()?;
-    } else {
+/// Incremental summary state of one transcript: the accumulator and where the next pass resumes.
+/// JSONL is append-only, so a growing live session costs only its new bytes per poll.
+#[derive(Clone, Default)]
+pub struct Summ {
+    acc: Acc,
+    offset: u64,
+    approx: bool,
+}
+
+const INC: Opts = Opts { max_line: jsonl::MAX_LINE, skip_first: false, unterminated: false };
+
+/// Summary row for one transcript, continuing from `prev` when the file only grew.
+pub fn summarize_inc(prev: Option<Summ>, path: &Path, mtime: i64, size: u64) -> (Option<Summ>, Option<Session>) {
+    let mut st = prev.filter(|p| size >= p.offset).unwrap_or_default();
+    if st.offset == 0 && size > FULL_LIMIT {
         // Head for cwd / first prompt; tail for the latest title, model and time. Count is extrapolated.
-        jsonl::for_each(path, 0, HEAD, |v| {
-            acc.feed(&v, true);
+        let Ok(_) = jsonl::scan(path, 0, HEAD, INC, |v| {
+            st.acc.feed(&v);
             true
-        })
-        .ok()?;
-        let head_count = acc.prompts + acc.replies;
-        acc.prompts = 0;
-        acc.replies = 0;
-        acc.last_reply_id = None;
-        jsonl::for_each(path, size - TAIL, size, |v| {
-            acc.feed(&v, true);
+        }, |_| {}) else {
+            return (None, None);
+        };
+        let head_count = st.acc.prompts + st.acc.replies;
+        st.acc.prompts = 0;
+        st.acc.replies = 0;
+        st.acc.last_reply_id = None;
+        let Ok(pass) = jsonl::scan(path, size - TAIL, size, Opts { skip_first: true, ..INC }, |v| {
+            st.acc.feed(&v);
             true
-        })
-        .ok()?;
-        let sampled = head_count + acc.prompts + acc.replies;
-        acc.prompts = ((sampled as f64) * (size as f64) / ((HEAD + TAIL) as f64)).round() as usize;
-        acc.replies = 0;
-        approx = true;
+        }, |_| {}) else {
+            return (None, None);
+        };
+        let sampled = head_count + st.acc.prompts + st.acc.replies;
+        st.acc.prompts = ((sampled as f64) * (size as f64) / ((HEAD + TAIL) as f64)).round() as usize;
+        st.acc.replies = 0;
+        st.approx = true;
+        st.offset = pass.end.max(size - TAIL);
+    } else {
+        let Ok(pass) = jsonl::scan(path, st.offset, size, INC, |v| {
+            st.acc.feed(&v);
+            true
+        }, |_| {}) else {
+            return (None, None);
+        };
+        st.offset = pass.end;
     }
-    if acc.prompts + acc.replies == 0 && acc.first_prompt.is_none() {
-        return None;
+    // A complete last record without '\n' counts now but is re-read next pass (it may still grow).
+    let mut view = st.acc.clone();
+    if st.offset < size {
+        let _ = jsonl::scan(path, st.offset, size, Opts { unterminated: true, ..INC }, |v| {
+            view.feed(&v);
+            true
+        }, |_| {});
     }
-    let id = path.file_stem()?.to_string_lossy().into_owned();
-    let sidecar = path.with_extension("").join("custom-title.json");
-    let sidecar_title = std::fs::read_to_string(sidecar)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| str_of(&v, "customTitle").map(str::to_string));
-    let title = acc
-        .custom_title
-        .or(sidecar_title)
-        .or(acc.agent_name)
-        .or(acc.first_prompt)
-        .or(acc.last_prompt.map(|p| one_line(&p, 140)))
-        .unwrap_or_default();
-    Some(Session {
-        harness: Harness::Claude,
-        id,
-        title: one_line(&title, 140),
-        cwd: acc.relocated.or(acc.cwd).unwrap_or_default(),
-        branch: acc.branch.filter(|b| b != "HEAD"),
-        model: acc.model,
-        messages: acc.prompts + acc.replies,
-        approx,
-        created_ms: acc.first_ts.unwrap_or(mtime),
-        updated_ms: acc.last_ts.unwrap_or(mtime),
-        source: path.to_path_buf(),
-    })
+    let s = view.session(path, mtime, st.approx);
+    (Some(st), s)
+}
+
+/// One-shot summary (tests and callers without a cache).
+#[allow(dead_code)]
+pub fn summarize(path: &Path, mtime: i64, size: u64) -> Option<Session> {
+    summarize_inc(None, path, mtime, size).1
+}
+
+/// Text of an error field: a string, {message}, or {error: {message}}.
+fn error_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(o @ Value::Object(_)) => o
+            .get("message")
+            .and_then(|m| m.as_str())
+            .or_else(|| o.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()))
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
 }
 
 /// The conversation as display items (tail of huge files only).
@@ -208,7 +261,9 @@ pub fn transcript(path: &Path) -> Transcript {
     // tool_use id -> item index, to attach results.
     let mut tools: HashMap<String, usize> = HashMap::new();
     let mut last_msg: Option<String> = None;
-    let _ = jsonl::for_each(path, start, size, |v| {
+    let mut big = Vec::new();
+    let opts = Opts { max_line: jsonl::READER_MAX_LINE, skip_first: start > 0, unterminated: true };
+    let _ = jsonl::scan(path, start, size, opts, |v| {
         let ty = str_of(&v, "type").unwrap_or("");
         if !matches!(ty, "user" | "assistant" | "system") || v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true) {
             return true;
@@ -222,13 +277,32 @@ pub fn transcript(path: &Path) -> Transcript {
             "user" => {
                 last_msg = None;
                 if v.get("isCompactSummary").and_then(|b| b.as_bool()) == Some(true) {
-                    t.items.push(Item::Note { text: "compacted".into(), error: false });
+                    t.items.push(Item::note("compacted", "", "", false, ts));
                     return true;
                 }
                 let Some(content) = v.get("message").and_then(|m| m.get("content")) else { return true };
                 let push_text = |items: &mut Vec<Item>, text: &str| {
                     if let Some(cmd) = slash_command(text) {
-                        items.push(Item::Note { text: cmd, error: false });
+                        items.push(Item::note("command", &cmd, "", false, ts));
+                    } else if let Some(cmd) = tag_body(text, "bash-input").filter(|_| wrapper_tag(text) == Some("bash-input")) {
+                        // A '!' shell command typed in Claude: a note, with its output attached below.
+                        items.push(Item::note("shell_input", &one_line(cmd, 80), "", false, ts));
+                    } else if matches!(wrapper_tag(text), Some("bash-stdout" | "bash-stderr")) {
+                        let out = [tag_body(text, "bash-stdout"), tag_body(text, "bash-stderr")]
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| !s.trim().is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if let Some(Item::Note { key, detail, .. }) = items.last_mut() {
+                            if key == "shell_input" && detail.is_empty() {
+                                *detail = clip(out.trim(), 1500, 24);
+                            }
+                        }
+                    } else if is_interrupt(text) {
+                        items.push(Item::note("aborted", "", "", false, ts));
+                    } else if let Some((key, body)) = os_injection(text) {
+                        items.push(Item::note(key, "", &clip(body, 3000, 60), false, ts));
                     } else if !is_injected(text) && !text.trim().is_empty() {
                         items.push(Item::User { text: clip(text.trim(), 6000, 200), ts });
                     }
@@ -266,7 +340,10 @@ pub fn transcript(path: &Path) -> Transcript {
                     t.model = Some(m.to_string());
                 }
                 if v.get("isApiErrorMessage").and_then(|b| b.as_bool()) == Some(true) {
-                    t.items.push(Item::Note { text: "api error".into(), error: true });
+                    let text = msg.get("content").map(json_text).unwrap_or_default();
+                    let key = str_of(&v, "error").map(error_key).filter(|k| *k != "error").unwrap_or_else(|| error_key(&text));
+                    let key = if key == "error" { "api_error" } else { key };
+                    t.items.push(Item::note(key, "", &error_line(&text), key != "aborted", ts));
                     return true;
                 }
                 let id = str_of(msg, "id").map(str::to_string);
@@ -290,24 +367,33 @@ pub fn transcript(path: &Path) -> Transcript {
                         Some("tool_use") => {
                             let name = str_of(b, "name").unwrap_or("tool").to_string();
                             let input = b.get("input").cloned().unwrap_or(Value::Null);
-                            if let Some(id) = str_of(b, "id") {
-                                tools.insert(id.to_string(), t.items.len());
-                            }
-                            t.items.push(Item::Tool { arg: tool_arg(&name, &input, &cwd), detail: tool_detail(&input, None), name, error: false, ts });
+                            let id = str_of(b, "id").map(str::to_string).unwrap_or_else(|| stable_id(&[&name, &ts.unwrap_or(0).to_string(), &t.items.len().to_string()]));
+                            tools.insert(id.clone(), t.items.len());
+                            t.items.push(Item::Tool { id, arg: tool_arg(&name, &input, &cwd), detail: tool_detail(&input, None), name, error: false, ts });
                         }
                         _ => {}
                     }
                 }
             }
             "system" => match str_of(&v, "subtype") {
-                Some("compact_boundary") => t.items.push(Item::Note { text: "compacted".into(), error: false }),
-                Some("api_error") => t.items.push(Item::Note { text: "api error".into(), error: true }),
+                Some("compact_boundary") => t.items.push(Item::note("compacted", "", "", false, ts)),
+                Some("api_error") => {
+                    let msg = error_line(&error_text(v.get("error")).to_string());
+                    let key = match error_key(&msg) {
+                        "error" => "api_error",
+                        k => k,
+                    };
+                    t.items.push(Item::note(key, "", &msg, key != "aborted", ts));
+                }
                 _ => {}
             },
             _ => {}
         }
         true
-    });
+    }, |at| big.push(at));
+    if !big.is_empty() {
+        t.items.push(Item::note("skipped", &big.len().to_string(), "", false, None));
+    }
     if t.items.len() > MAX_ITEMS {
         t.items.drain(..t.items.len() - MAX_ITEMS);
         t.head_cut = true;
@@ -323,6 +409,21 @@ pub struct Reg {
     pub cwd: String,
     pub status: String,
     pub name: Option<String>,
+    /// When the registering process started (startedAt / procStart, Unix ms), if recorded.
+    pub started_ms: Option<i64>,
+    /// Modification time of the registry file (Unix ms).
+    pub mtime_ms: i64,
+}
+
+impl Reg {
+    /// Whether this entry was written by the process with this start time, not by an earlier process
+    /// whose pid was reused after a crash left the file behind.
+    pub fn belongs_to(&self, proc_start_ms: i64) -> bool {
+        match self.started_ms {
+            Some(s) => (s - proc_start_ms).abs() < 15_000,
+            None => self.mtime_ms + 2_000 >= proc_start_ms,
+        }
+    }
 }
 
 /// The live session registry. Ignores <pid>.<hash>.key files. Callers check that the pid is alive.
@@ -335,12 +436,19 @@ pub fn registry(root: &Path) -> Vec<Reg> {
         let Ok(pid) = stem.parse::<i32>() else { continue };
         let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let started = ["startedAt", "procStart", "startTime"].iter().find_map(|k| match v.get(*k) {
+            Some(Value::Number(n)) => n.as_i64(),
+            Some(Value::String(s)) => parse_iso_ms(s).or_else(|| s.parse().ok()),
+            _ => None,
+        });
         out.push(Reg {
             pid: v.get("pid").and_then(|p| p.as_i64()).map(|p| p as i32).unwrap_or(pid),
             session_id: str_of(&v, "sessionId").unwrap_or("").to_string(),
             cwd: str_of(&v, "cwd").unwrap_or("").to_string(),
             status: str_of(&v, "status").unwrap_or("").to_string(),
             name: str_of(&v, "name").map(str::to_string),
+            started_ms: started.filter(|s| *s > 1_000_000_000_000),
+            mtime_ms: e.metadata().map(|m| mtime_ms(&m)).unwrap_or(0),
         });
     }
     out
@@ -352,6 +460,13 @@ mod tests {
 
     fn fixture(rel: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(rel)
+    }
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("os-agents-claude-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
 
     #[test]
@@ -397,6 +512,66 @@ mod tests {
         assert_eq!(s.branch, None); // "HEAD" is not a branch
     }
 
+    fn line(ty: &str, n: usize, text: &str) -> String {
+        let ts = format!("2026-12-01T10:{:02}:{:02}.000Z", (n / 60) % 60, n % 60);
+        match ty {
+            "user" => serde_json::json!({"type":"user","cwd":"/p","timestamp":ts,"message":{"role":"user","content":text}}).to_string(),
+            _ => serde_json::json!({"type":"assistant","cwd":"/p","timestamp":ts,"message":{"id":format!("m{n}"),"model":"m","content":[{"type":"text","text":text}]}}).to_string(),
+        }
+    }
+
+    #[test]
+    fn incremental_equals_full_parse() {
+        let d = tmpdir("inc");
+        let p = d.join("44444444-4444-4444-8444-444444444444.jsonl");
+        let mut body = String::new();
+        for n in 0..10 {
+            body.push_str(&line(if n % 2 == 0 { "user" } else { "assistant" }, n, &format!("turn {n}")));
+            body.push('\n');
+        }
+        std::fs::write(&p, &body).unwrap();
+        let (st, s1) = summarize_inc(None, &p, 0, jsonl::size(&p));
+        assert_eq!(s1.unwrap().messages, 10);
+        // Append 4 more records plus a half-written line.
+        let mut more = String::new();
+        for n in 10..14 {
+            more.push_str(&line(if n % 2 == 0 { "user" } else { "assistant" }, n, "more"));
+            more.push('\n');
+        }
+        more.push_str("{\"type\":\"user\",\"mess");
+        std::fs::write(&p, format!("{body}{more}")).unwrap();
+        let (st2, s2) = summarize_inc(st, &p, 0, jsonl::size(&p));
+        let full = summarize(&p, 0, jsonl::size(&p)).unwrap();
+        let s2 = s2.unwrap();
+        assert_eq!(s2.messages, 14);
+        assert_eq!(s2, full);
+        // The resume point sits before the partial line.
+        assert_eq!(st2.unwrap().offset as usize, body.len() + more.rfind('\n').unwrap() + 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn huge_file_is_sampled() {
+        let d = tmpdir("huge");
+        let p = d.join("55555555-5555-4555-8555-555555555555.jsonl");
+        let pad = "y".repeat(4000);
+        let mut body = String::with_capacity(18 * 1024 * 1024);
+        let mut n = 0;
+        while body.len() < 17 * 1024 * 1024 {
+            body.push_str(&line(if n % 2 == 0 { "user" } else { "assistant" }, n, &format!("turn {n} {pad}")));
+            body.push('\n');
+            n += 1;
+        }
+        std::fs::write(&p, &body).unwrap();
+        let s = summarize(&p, 0, jsonl::size(&p)).unwrap();
+        assert!(s.approx);
+        // The estimate is within 25% of the truth.
+        let err = (s.messages as f64 - n as f64).abs() / n as f64;
+        assert!(err < 0.25, "estimated {} for {n}", s.messages);
+        assert_eq!(s.title, prompt_title(&format!("turn 0 {pad}")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn transcript_items() {
         let p = fixture("claude/projects/-home-cnr-os/11111111-1111-4111-8111-111111111111.jsonl");
@@ -418,11 +593,12 @@ mod tests {
             _ => unreachable!(),
         }
         match &t.items[2] {
-            Item::Tool { name, arg, detail, error, .. } => {
+            Item::Tool { name, arg, detail, error, id, .. } => {
                 assert_eq!(name, "Bash");
                 assert_eq!(arg, "cargo build");
                 assert!(detail.contains("→ Finished"));
                 assert!(!error);
+                assert!(!id.is_empty());
             }
             _ => unreachable!(),
         }
@@ -435,9 +611,32 @@ mod tests {
             _ => unreachable!(),
         }
         match &t.items[5] {
-            Item::Note { text, .. } => assert_eq!(text, "/model"),
+            Item::Note { key, arg, .. } => assert_eq!((key.as_str(), arg.as_str()), ("command", "/model")),
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn transcript_notes_and_markup_prompts() {
+        let d = tmpdir("notes");
+        let p = d.join("66666666-6666-4666-8666-666666666666.jsonl");
+        let rows = [
+            line("user", 0, "<div> why is this misaligned"),
+            line("user", 1, "<bash-input>ls -la</bash-input>"),
+            line("user", 2, "<bash-stdout>total 0</bash-stdout><bash-stderr></bash-stderr>"),
+            line("user", 3, "[Request interrupted by user]"),
+            serde_json::json!({"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","timestamp":"2026-12-01T10:00:09.000Z","message":{"content":[{"type":"text","text":"API Error: 429 too many\nmore"}]}}).to_string(),
+        ];
+        std::fs::write(&p, rows.join("\n") + "\n").unwrap();
+        let t = transcript(&p);
+        assert!(matches!(&t.items[0], Item::User { text, .. } if text.starts_with("<div>")));
+        assert!(matches!(&t.items[1], Item::Note { key, arg, detail, .. } if key == "shell_input" && arg == "ls -la" && detail == "total 0"));
+        assert!(matches!(&t.items[2], Item::Note { key, error: false, .. } if key == "aborted"));
+        assert!(matches!(&t.items[3], Item::Note { key, detail, error: true, .. } if key == "rate_limit" && detail == "API Error: 429 too many"));
+        let s = summarize(&p, 0, jsonl::size(&p)).unwrap();
+        assert_eq!(s.title, "<div> why is this misaligned");
+        assert_eq!(s.messages, 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -447,5 +646,8 @@ mod tests {
         assert_eq!(regs[0].pid, 4242);
         assert_eq!(regs[0].status, "busy");
         assert_eq!(regs[0].session_id, "11111111-1111-4111-8111-111111111111");
+        let r = Reg { started_ms: Some(1_000_000_000_000_0), ..regs[0].clone() };
+        assert!(r.belongs_to(1_000_000_000_000_0 + 3_000));
+        assert!(!r.belongs_to(1_000_000_000_000_0 + 3_600_000));
     }
 }
