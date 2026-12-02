@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs inside the compositor and starts os-shell.
+# - Under cage: applies the display setting with wlr-randr, then execs os-shell (os-session restarts it when cage exits).
+# - Under Hyprland: Hyprland handles the display setting; if os-shell exits it is restarted here
+#   (deploy = replace the binary + kill os-shell).
+LOG=$HOME/.local/state/os-shell.log
+if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  while true; do
+    /usr/local/bin/os-shell >> "$LOG" 2>&1
+    echo "[os-shell-start $(date '+%F %T')] os-shell exited rc=$?, restarting" >> "$LOG"
+    sleep 1
+  done
+fi
+
+# ~/.config/os/display line format: <output> <mode>   e.g.: Virtual-1 1920x1080
+CONF=$HOME/.config/os/display
+if [ -f "$CONF" ] && command -v wlr-randr >/dev/null; then
+  while read -r output mode _; do
+    case "$output" in ''|\#*) continue ;; esac
+    wlr-randr --output "$output" --mode "$mode" && echo "[os-shell-start] $output -> $mode"
+  done < "$CONF"
+fi
+exec /usr/local/bin/os-shell

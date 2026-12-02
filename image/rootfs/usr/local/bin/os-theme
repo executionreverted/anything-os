@@ -1,0 +1,886 @@
+#!/bin/bash
+# os-theme: renders the OS look (everything outside our GPUI apps) from one theme file.
+#
+# Not user-facing: the OS agent drives it when the user asks for a look change.
+# Reference for the agent: /etc/os/theme/AGENT.md
+#
+#   os-theme get [KEY...]          effective values, KEY=VALUE lines
+#   os-theme set KEY=VALUE ...     validate, back up to ~/attic, write ~/.config/os/theme.toml, apply
+#                                  (--no-apply: only write)
+#   os-theme apply                 back up, regenerate every target, reload what can be reloaded live
+#   os-theme reset                 back up, drop all user overrides, apply
+#   os-theme diff                  overrides vs shipped defaults (KEY=VALUE<TAB>default=VALUE)
+#   os-theme keys                  the schema (KEY<TAB>TYPE<TAB>CONSTRAINT)
+#   os-theme system [--root DIR] [--user-file F]
+#                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
+#   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
+#
+# Where things go:
+#   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,mako,fastfetch,hypr/hyprlock.conf,hypr/hypridle.conf}
+#                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
+#                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
+#   system (root):   /etc/fonts/local.conf, /etc/firefox/policies/policies.json,
+#                    /usr/share/icons/OS-Mono, /boot/grub/themes/os, /etc/default/grub.d/os-theme.cfg
+# A generated file carries the marker "os-theme:generated"; a file without it is never overwritten.
+# Exit codes: 0 ok, 1 runtime error, 2 usage/validation error.
+
+set -u
+shopt -s lastpipe   # emit runs at the end of pipelines and must update CHANGED
+DEFAULTS=/etc/os/theme/theme.toml
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+USER_FILE=$CFG/os/theme.toml
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/os
+SYS_STAMP=/var/lib/os/theme.hash
+MARK="os-theme:generated"
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=""
+
+die() { echo "error: $*" >&2; exit "${2:-1}"; }
+usage() { sed -n '7,16p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+# ---------------------------------------------------------------- schema
+# key|type|constraint   types: color, int (min:max), font, gtk, icon, cursor
+SCHEMA="
+bg|color|
+tile|color|
+edge|color|
+edge_lit|color|
+key|color|
+text|color|
+muted|color|
+faint|color|
+accent|color|
+font_sans|font|
+font_mono|font|
+font_size|int|6:24
+font_mono_size|int|6:24
+radius|int|0:32
+border|int|0:4
+gaps_in|int|0:40
+gaps_out|int|0:80
+gtk_theme|gtk|
+icon_theme|icon|
+cursor_theme|cursor|
+cursor_size|int|16:64
+idle_lock|int|0:86400
+idle_screen_off|int|0:86400
+"
+for i in $(seq 0 15); do SCHEMA+="ansi_$i|color|"$'\n'; done
+
+schema_line() { grep -m1 "^$1|" <<<"$SCHEMA"; }
+schema_keys() { grep -v '^$' <<<"$SCHEMA" | cut -d'|' -f1; }
+
+# ---------------------------------------------------------------- theme files
+declare -A D U T   # defaults, user overrides, effective
+
+# Flat TOML subset: key = "string" | key = integer. Never executed.
+parse_toml() { # file arrayname
+  local -n _a=$2
+  [ -r "$1" ] || return 0
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || continue
+    k=${BASH_REMATCH[1],,}; v=${BASH_REMATCH[2]}
+    if [[ $v =~ ^\"(.*)\"$ ]]; then v=${BASH_REMATCH[1]}; fi
+    _a[$k]=$v
+  done < "$1"
+}
+
+load() { # [user-file]
+  D=(); U=(); T=()
+  parse_toml "$DEFAULTS" D
+  [ ${#D[@]} -gt 0 ] || die "defaults missing: $DEFAULTS"
+  parse_toml "${1:-$USER_FILE}" U
+  local k
+  for k in "${!D[@]}"; do T[$k]=${D[$k]}; done
+  for k in "${!U[@]}"; do [ -n "${D[$k]+x}" ] && T[$k]=${U[$k]}; done
+}
+
+toml_value() { # key value -> rendered right-hand side
+  local type; type=$(schema_line "$1" | cut -d'|' -f2)
+  if [ "$type" = int ]; then echo "$2"; else echo "\"$2\""; fi
+}
+
+write_user_file() {
+  mkdir -p "$(dirname "$USER_FILE")"
+  local tmp; tmp=$(mktemp "$USER_FILE.XXXXXX") || die "cannot write $USER_FILE"
+  {
+    echo "# Theme overrides (written by os-theme set; defaults: $DEFAULTS)"
+    local k
+    for k in $(schema_keys); do
+      [ -n "${U[$k]+x}" ] && echo "$k = $(toml_value "$k" "${U[$k]}")"
+    done
+  } > "$tmp"
+  mv -f "$tmp" "$USER_FILE"
+}
+
+# ---------------------------------------------------------------- validation
+dirs_with() { # name subpath -> exists in a theme search path
+  local d
+  for d in "$HOME/.local/share/$3" "$HOME/.$3" "/usr/local/share/$3" "/usr/share/$3"; do
+    [ -e "$d/$1/$2" ] && return 0
+  done
+  return 1
+}
+
+validate() { # key value -> normalized value on stdout, or error on stderr + return 2
+  local key=$1 val=$2 line type c
+  line=$(schema_line "$key") || { echo "error: unknown key '$key' (see: os-theme keys)" >&2; return 2; }
+  type=$(cut -d'|' -f2 <<<"$line"); c=$(cut -d'|' -f3 <<<"$line")
+  case $type in
+    color)
+      [[ $val =~ ^#[0-9a-fA-F]{6}$ ]] || { echo "error: $key: expected #rrggbb, got '$val'" >&2; return 2; }
+      echo "${val,,}" ;;
+    int)
+      [[ $val =~ ^[0-9]+$ ]] || { echo "error: $key: expected integer ${c/:/..}, got '$val'" >&2; return 2; }
+      val=$((10#$val))
+      (( val >= ${c%:*} && val <= ${c#*:} )) || { echo "error: $key: $val out of range ${c/:/..}" >&2; return 2; }
+      echo "$val" ;;
+    font)
+      [[ $val =~ ^[A-Za-z0-9\ ._-]+$ ]] || { echo "error: $key: invalid font name '$val'" >&2; return 2; }
+      fc-list : family 2>/dev/null | tr ',' '\n' | grep -qixF "$val" \
+        || { echo "error: $key: font family '$val' is not installed (fc-list : family)" >&2; return 2; }
+      echo "$val" ;;
+    gtk)
+      [[ $val =~ ^[A-Za-z0-9._-]+$ ]] && dirs_with "$val" gtk-3.0 themes \
+        || { echo "error: $key: GTK theme '$val' is not installed" >&2; return 2; }
+      echo "$val" ;;
+    icon)
+      [[ $val =~ ^[A-Za-z0-9._-]+$ ]] && dirs_with "$val" index.theme icons \
+        || { echo "error: $key: icon theme '$val' is not installed" >&2; return 2; }
+      echo "$val" ;;
+    cursor)
+      [[ $val =~ ^[A-Za-z0-9._-]+$ ]] && dirs_with "$val" cursors icons \
+        || { echo "error: $key: cursor theme '$val' is not installed" >&2; return 2; }
+      echo "$val" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- attic
+attic_save() { # reason
+  local src=$USER_FILE secs dir n=0 last
+  secs=$(date +%s)
+  # Skip if identical to the newest theme backup (repeated apply without changes).
+  last=$(ls -1d "$HOME"/attic/*-theme* 2>/dev/null | sort -t- -k1,1n | tail -1)
+  if [ -n "$last" ] && [ -f "$last/theme.toml" ]; then
+    if { [ -f "$src" ] && cmp -s "$src" "$last/theme.toml"; } ||
+       { [ ! -f "$src" ] && grep -q '^# no overrides' "$last/theme.toml"; }; then
+      return 0
+    fi
+  fi
+  dir=$HOME/attic/$secs-theme
+  while [ -e "$dir" ]; do n=$((n + 1)); dir=$HOME/attic/$secs-theme-$n; done
+  mkdir -p "$dir" || die "cannot create $dir"
+  if [ -f "$src" ]; then cp -p "$src" "$dir/theme.toml"
+  else echo "# no overrides: the shipped defaults ($DEFAULTS) were in effect" > "$dir/theme.toml"; fi
+  printf '{"original":"%s","reason":"%s","discarded_at":"%s"}\n' \
+    "$src" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$dir/.attic.json"
+  echo "attic=$dir"
+}
+
+# ---------------------------------------------------------------- output helpers
+CHANGED=()
+# emit DEST [MODE]: stdin -> DEST, only when content differs; respects user-owned files.
+emit() {
+  local dst="$ROOT$1" mode=${2:-644} tmp
+  tmp=$(mktemp) || return 1
+  cat > "$tmp"
+  if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then rm -f "$tmp"; chmod "$mode" "$dst" 2>/dev/null; return 0; fi
+  if [ -f "$dst" ] && ! grep -q "$MARK" "$dst" && grep -q "$MARK" "$tmp"; then
+    rm -f "$tmp"; echo "skipped=$dst (user-owned)" >&2; return 0
+  fi
+  mkdir -p "$(dirname "$dst")"
+  local t2; t2=$(mktemp "$(dirname "$dst")/.os-theme.XXXXXX") || { rm -f "$tmp"; return 1; }
+  cat "$tmp" > "$t2"; rm -f "$tmp"
+  chmod "$mode" "$t2"; mv -f "$t2" "$dst"
+  CHANGED+=("$1")
+}
+hx()  { echo "${1#\#}"; }                                  # #rrggbb -> rrggbb
+dec() { local x=${1#\#}; printf '%d;%d;%d' "0x${x:0:2}" "0x${x:2:2}" "0x${x:4:2}"; }  # -> r;g;b
+
+vars() { # shorthand variables for templates
+  bg=${T[bg]} tile=${T[tile]} edge=${T[edge]} lit=${T[edge_lit]} keyc=${T[key]}
+  text=${T[text]} muted=${T[muted]} faint=${T[faint]} acc=${T[accent]}
+  sans=${T[font_sans]} mono=${T[font_mono]} fs=${T[font_size]} fms=${T[font_mono_size]}
+  radius=${T[radius]} border=${T[border]}
+  gtk=${T[gtk_theme]} icons=${T[icon_theme]} cursor=${T[cursor_theme]} csize=${T[cursor_size]}
+}
+
+# ================================================================ user targets
+render_gtk() {
+  local gtk_colors
+  gtk_colors="@define-color accent_color $text;
+@define-color accent_bg_color $text;
+@define-color accent_fg_color $bg;
+@define-color destructive_color $acc;
+@define-color destructive_bg_color $acc;
+@define-color destructive_fg_color $text;
+@define-color success_color $text;
+@define-color success_bg_color $lit;
+@define-color success_fg_color $text;
+@define-color warning_color $acc;
+@define-color warning_bg_color $acc;
+@define-color warning_fg_color $text;
+@define-color error_color $acc;
+@define-color error_bg_color $acc;
+@define-color error_fg_color $text;
+@define-color window_bg_color $bg;
+@define-color window_fg_color $text;
+@define-color view_bg_color $tile;
+@define-color view_fg_color $text;
+@define-color headerbar_bg_color $bg;
+@define-color headerbar_fg_color $text;
+@define-color headerbar_border_color $edge;
+@define-color headerbar_backdrop_color $bg;
+@define-color headerbar_shade_color $edge;
+@define-color headerbar_darker_shade_color $edge;
+@define-color sidebar_bg_color $bg;
+@define-color sidebar_fg_color $text;
+@define-color sidebar_backdrop_color $bg;
+@define-color sidebar_border_color $edge;
+@define-color sidebar_shade_color $edge;
+@define-color secondary_sidebar_bg_color $bg;
+@define-color secondary_sidebar_fg_color $text;
+@define-color secondary_sidebar_backdrop_color $bg;
+@define-color secondary_sidebar_border_color $edge;
+@define-color secondary_sidebar_shade_color $edge;
+@define-color card_bg_color $tile;
+@define-color card_fg_color $text;
+@define-color card_shade_color $edge;
+@define-color dialog_bg_color $tile;
+@define-color dialog_fg_color $text;
+@define-color popover_bg_color $tile;
+@define-color popover_fg_color $text;
+@define-color popover_shade_color $edge;
+@define-color thumbnail_bg_color $tile;
+@define-color thumbnail_fg_color $text;
+@define-color shade_color rgba(0, 0, 0, 0.5);
+@define-color scrollbar_outline_color $bg;"
+  local rules="
+/* Shape: one radius, flat surfaces, hairline edges. No shadows. */
+window.csd, window.csd decoration, window.solid-csd decoration { border-radius: ${radius}px; box-shadow: none; }
+headerbar .title, .titlebar .title { font-family: \"$mono\"; font-size: ${fms}pt; letter-spacing: 1px; color: $muted; }
+popover > contents, popover.background > contents, menu, .menu, .context-menu { border: 1px solid $lit; box-shadow: none; }
+tooltip, tooltip.background { background-color: $keyc; color: $text; border: 1px solid $lit; box-shadow: none; }
+button.suggested-action { background: $text; color: $bg; }
+button.destructive-action { background: $acc; color: $text; }
+selection, *:selected { background-color: $lit; color: $text; }
+"
+  local settings="[Settings]
+gtk-theme-name=$gtk
+gtk-icon-theme-name=$icons
+gtk-cursor-theme-name=$cursor
+gtk-cursor-theme-size=$csize
+gtk-font-name=$sans $fs
+gtk-application-prefer-dark-theme=1
+gtk-decoration-layout=:close
+gtk-enable-animations=true"
+  printf '# %s from %s\n%s\n' "$MARK" "$DEFAULTS" "$settings" | emit "$CFG/gtk-3.0/settings.ini"
+  printf '# %s from %s\n%s\ngtk-hint-font-metrics=1\n' "$MARK" "$DEFAULTS" "${settings/gtk-theme-name=$gtk$'\n'/}" \
+    | emit "$CFG/gtk-4.0/settings.ini"
+  printf '/* %s from %s */\n%s\n%s' "$MARK" "$DEFAULTS" "$gtk_colors" "$rules" | emit "$CFG/gtk-3.0/gtk.css"
+  # GTK 4.16+/libadwaita 1.6+ read CSS variables; older ones the named colours.
+  local vars_css
+  vars_css=$(sed -n 's/^@define-color \([a-z_]*\) \(.*\);$/  --\1: \2;/p' <<<"$gtk_colors" | tr '_' '-')
+  printf '/* %s from %s */\n%s\n:root {\n%s\n  --window-radius: %spx;\n}\n%s' \
+    "$MARK" "$DEFAULTS" "$gtk_colors" "$vars_css" "$radius" "$rules" | emit "$CFG/gtk-4.0/gtk.css"
+}
+
+render_qt() {
+  # QPalette roles: WindowText Button Light Midlight Dark Mid Text BrightText ButtonText Base Window
+  #                 Shadow Highlight HighlightedText Link LinkVisited AlternateBase NoRole ToolTipBase
+  #                 ToolTipText PlaceholderText
+  local a="#ff$(hx "$text"), #ff$(hx "$keyc"), #ff$(hx "$lit"), #ff$(hx "$edge"), #ff$(hx "$bg"), #ff$(hx "$edge"), #ff$(hx "$text"), #ff$(hx "$acc"), #ff$(hx "$text"), #ff$(hx "$tile"), #ff$(hx "$bg"), #ff000000, #ff$(hx "$lit"), #ff$(hx "$text"), #ff$(hx "$text"), #ff$(hx "$muted"), #ff$(hx "$keyc"), #ff000000, #ff$(hx "$keyc"), #ff$(hx "$text"), #ff$(hx "$faint")"
+  local tc="#ff$(hx "$text")" fc="#ff$(hx "$faint")"
+  local d=${a//"$tc"/"$fc"}
+  printf '; %s\n[ColorScheme]\nactive_colors=%s\ninactive_colors=%s\ndisabled_colors=%s\n' "$MARK" "$a" "$a" "$d" \
+    | emit "$CFG/qt6ct/colors/os-mono.conf"
+  printf '; %s\n[Appearance]\ncolor_scheme_path=%s\ncustom_palette=true\nicon_theme=%s\nstandard_dialogs=default\nstyle=Fusion\n\n[Fonts]\nfixed="%s,%s,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"\ngeneral="%s,%s,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"\n' \
+    "$MARK" "$CFG/qt6ct/colors/os-mono.conf" "$icons" "$mono" "$fms" "$sans" "$fs" | emit "$CFG/qt6ct/qt6ct.conf"
+}
+
+render_cursor() {
+  local idx="# $MARK
+[Icon Theme]
+Inherits=$cursor"
+  emit "$HOME/.local/share/icons/default/index.theme" <<<"$idx"
+  emit "$HOME/.icons/default/index.theme" <<<"$idx"
+}
+
+render_mako() {
+  emit "$CFG/mako/config" <<EOF
+# $MARK from $DEFAULTS
+# One black module, hairline edge, mono uppercase app name. Accent only for critical.
+font=$sans $fs
+background-color=$bg
+text-color=$text
+border-color=$lit
+border-size=1
+border-radius=$radius
+progress-color=over $lit
+width=360
+padding=14,16
+margin=12
+outer-margin=8
+anchor=top-right
+layer=overlay
+icons=0
+markup=1
+max-visible=4
+default-timeout=6000
+group-by=app-name
+format=<span font_family='$mono' size='$((fms * 870))' foreground='$muted' letter_spacing='1200' text_transform='uppercase'>%a</span>\\n<b>%s</b>\\n%b
+
+[urgency=low]
+text-color=$muted
+border-color=$edge
+
+[urgency=critical]
+border-color=$acc
+default-timeout=0
+format=<span font_family='$mono' size='$((fms * 870))' foreground='$acc' letter_spacing='1200' text_transform='uppercase'>● %a</span>\\n<b>%s</b>\\n%b
+EOF
+}
+
+render_hyprlock() {
+  # hyprlang: '##' is a literal '#'.
+  emit "$CFG/hypr/hyprlock.conf" <<EOF
+# $MARK from $DEFAULTS
+general {
+    hide_cursor = true
+    ignore_empty_input = true
+}
+
+animations {
+    enabled = true
+    bezier = linear, 1, 1, 0, 0
+    animation = fadeIn, 1, 3, linear
+    animation = fadeOut, 1, 3, linear
+    animation = inputFieldDots, 1, 2, linear
+}
+
+background {
+    monitor =
+    color = rgb($(hx "$bg"))
+}
+
+# clock
+label {
+    monitor =
+    text = \$TIME
+    font_family = $mono ExtraLight
+    font_size = 150
+    color = rgb($(hx "$text"))
+    position = 0, 150
+    halign = center
+    valign = center
+}
+
+# date, mono uppercase
+label {
+    monitor =
+    text = cmd[update:60000] date +'%a %d %b' | tr '[:lower:]' '[:upper:]'
+    font_family = $mono
+    font_size = 12
+    color = rgb($(hx "$muted"))
+    position = 0, 30
+    halign = center
+    valign = center
+}
+
+input-field {
+    monitor =
+    size = 300, 48
+    outline_thickness = $border
+    outer_color = rgb($(hx "$lit"))
+    inner_color = rgb($(hx "$tile"))
+    font_color = rgb($(hx "$text"))
+    font_family = $mono
+    check_color = rgb($(hx "$muted"))
+    fail_color = rgb($(hx "$acc"))
+    capslock_color = rgb($(hx "$acc"))
+    rounding = $radius
+    dots_size = 0.16
+    dots_spacing = 0.9
+    dots_center = true
+    fade_on_empty = false
+    placeholder_text = <span font_family="$mono" foreground="##$(hx "$faint")" letter_spacing="1500">PASSWORD</span>
+    fail_text = <span font_family="$mono" foreground="##$(hx "$acc")" letter_spacing="1500">\$FAIL</span>
+    position = 0, -60
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = <span letter_spacing="1500">LOCKED · \$USER</span>
+    font_family = $mono
+    font_size = 9
+    color = rgb($(hx "$faint"))
+    position = 0, 40
+    halign = center
+    valign = bottom
+}
+EOF
+}
+
+render_hypridle() {
+  local lock=${T[idle_lock]} off=${T[idle_screen_off]}
+  {
+    cat <<EOF
+# $MARK from $DEFAULTS
+general {
+    lock_cmd = /usr/local/bin/os-lock
+    before_sleep_cmd = loginctl lock-session
+    after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms({action = "on"})'
+}
+EOF
+    [ "$lock" -gt 0 ] && printf '\nlistener {\n    timeout = %s\n    on-timeout = loginctl lock-session\n}\n' "$lock"
+    [ "$off" -gt 0 ] && printf '\nlistener {\n    timeout = %s\n    on-timeout = hyprctl dispatch '"'"'hl.dsp.dpms({action = "off"})'"'"'\n    on-resume = hyprctl dispatch '"'"'hl.dsp.dpms({action = "on"})'"'"'\n}\n' "$off"
+  } | emit "$CFG/hypr/hypridle.conf"
+}
+
+render_shell() {
+  local ansi="" i
+  for i in $(seq 0 15); do ansi+=$(printf '\\e]P%X%s' "$i" "$(hx "${T[ansi_$i]}")"); done
+  emit "$CFG/os/theme/dircolors" <<EOF
+# $MARK  dircolors database: bold white directories, grays, accent only for broken things
+TERM *
+RESET 0
+DIR 01;97
+LINK 37
+MULTIHARDLINK 00
+FIFO 90
+SOCK 90
+DOOR 90
+BLK 90
+CHR 90
+ORPHAN 31
+MISSING 31
+SETUID 31
+SETGID 31
+CAPABILITY 00
+STICKY_OTHER_WRITABLE 01;97
+OTHER_WRITABLE 01;97
+STICKY 01;97
+EXEC 97
+*~ 90
+.bak 90
+.swp 90
+.tmp 90
+.log 90
+.lock 90
+EOF
+  emit "$CFG/os/theme/bash.sh" <<EOF
+# $MARK  sourced from ~/.bashrc: prompt, ls/grep colours, console palette
+[[ \$- == *i* ]] || return 0
+if [[ \${COLORTERM:-} == truecolor || \${COLORTERM:-} == 24bit ]]; then
+  __os_c_user='\e[38;2;$(dec "$muted")m' __os_c_sep='\e[38;2;$(dec "$faint")m'
+  __os_c_dir='\e[38;2;$(dec "$text")m'  __os_c_err='\e[38;2;$(dec "$acc")m'
+else
+  __os_c_user='\e[37m' __os_c_sep='\e[90m' __os_c_dir='\e[97m' __os_c_err='\e[31m'
+fi
+# cnr · ~/dir ›   (the arrow turns accent after a non-zero exit)
+__os_prompt() {
+  local rc=\$? a=\$__os_c_sep
+  (( rc )) && a=\$__os_c_err
+  PS1="\[\${__os_c_user}\]\u\[\${__os_c_sep}\] · \[\${__os_c_dir}\]\w \[\${a}\]›\[\e[0m\] "
+}
+if [[ "\$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+  [[ " \${PROMPT_COMMAND[*]} " == *" __os_prompt "* ]] || PROMPT_COMMAND=(__os_prompt "\${PROMPT_COMMAND[@]}")
+else
+  case ";\${PROMPT_COMMAND:-};" in *";__os_prompt;"*) ;; *) PROMPT_COMMAND="__os_prompt\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}" ;; esac
+fi
+eval "\$(dircolors -b "$CFG/os/theme/dircolors" 2>/dev/null)"
+export GREP_COLORS='mt=01;97:fn=37:ln=90:bn=90:se=90'
+alias ls='ls --color=auto' grep='grep --color=auto'
+[[ \$TERM == linux ]] && printf '$ansi'
+EOF
+  # One guarded line in ~/.bashrc (after the skeleton PS1, so it wins).
+  local rc=$HOME/.bashrc line='[ -r ~/.config/os/theme/bash.sh ] && . ~/.config/os/theme/bash.sh  # os-theme'
+  if [ -z "$ROOT" ] && ! grep -qF '.config/os/theme/bash.sh' "$rc" 2>/dev/null; then
+    printf '\n%s\n' "$line" >> "$rc"; CHANGED+=("$rc")
+  fi
+}
+
+render_fastfetch() {
+  # Dot-matrix ring with one accent dot. $1 lit, $2 unlit, $3 accent.
+  emit "$CFG/fastfetch/logo.txt" <<'EOF'
+$2· $1● ● ● ● ● $2·
+$1● $2· · · · · $1●
+$1● $2· · · · · $1●
+$1● $2· · $3● $2· · $1●
+$1● $2· · · · · $1●
+$1● $2· · · · · $1●
+$2· $1● ● ● ● ● $2·
+EOF
+  local k='"keyColor": "90"'
+  emit "$CFG/fastfetch/config.jsonc" <<EOF
+// $MARK from $DEFAULTS
+{
+  "logo": {
+    "type": "file",
+    "source": "$CFG/fastfetch/logo.txt",
+    "color": { "1": "97", "2": "90", "3": "31" },
+    "padding": { "top": 1, "left": 2, "right": 4 }
+  },
+  "display": {
+    "separator": "  ",
+    "color": { "keys": "90", "title": "97", "output": "37", "separator": "90" },
+    "key": { "width": 10 },
+    "percent": { "color": { "green": "37", "yellow": "97", "red": "31" } },
+    "bar": { "color": { "elapsed": "97", "total": "90" } }
+  },
+  "modules": [
+    { "type": "title", "format": "{user-name} · {host-name}" },
+    "break",
+    { "type": "os", "key": "OS", $k },
+    { "type": "kernel", "key": "KERNEL", $k },
+    { "type": "uptime", "key": "UPTIME", $k },
+    { "type": "packages", "key": "PKGS", $k },
+    { "type": "wm", "key": "WM", $k },
+    { "type": "shell", "key": "SHELL", $k },
+    { "type": "cpu", "key": "CPU", $k },
+    { "type": "gpu", "key": "GPU", $k },
+    { "type": "memory", "key": "MEMORY", $k },
+    { "type": "disk", "key": "DISK", "folders": "/", $k }
+  ]
+}
+EOF
+}
+
+render_gsettings() {
+  command -v gsettings >/dev/null && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 0
+  gsettings writable org.gnome.desktop.interface color-scheme >/dev/null 2>&1 || return 0
+  local s=org.gnome.desktop.interface
+  gsettings set $s color-scheme prefer-dark
+  gsettings set $s gtk-theme "$gtk"
+  gsettings set $s icon-theme "$icons"
+  gsettings set $s cursor-theme "$cursor"
+  gsettings set $s cursor-size "$csize"
+  gsettings set $s font-name "$sans $fs"
+  gsettings set $s monospace-font-name "$mono $fms"
+} 2>/dev/null
+
+render_user() {
+  vars
+  render_gtk; render_qt; render_cursor; render_mako; render_hyprlock; render_hypridle
+  render_shell; render_fastfetch; render_gsettings
+}
+
+# ================================================================ system targets
+render_fontconfig() {
+  emit /etc/fonts/local.conf <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- $MARK from $DEFAULTS -->
+<fontconfig>
+  <alias binding="strong"><family>sans-serif</family><prefer><family>$sans</family><family>Noto Sans</family></prefer></alias>
+  <alias binding="strong"><family>system-ui</family><prefer><family>$sans</family></prefer></alias>
+  <alias binding="strong"><family>monospace</family><prefer><family>$mono</family><family>DejaVu Sans Mono</family></prefer></alias>
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
+    <edit name="embeddedbitmap" mode="assign"><bool>false</bool></edit>
+  </match>
+</fontconfig>
+EOF
+}
+
+render_firefox() {
+  # No comments possible in JSON: this file is always owned by os-theme.
+  emit /etc/firefox/policies/policies.json <<'EOF'
+{
+  "policies": {
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePocket": true,
+    "DontCheckDefaultBrowser": true,
+    "NoDefaultBookmarks": true,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "DisplayBookmarksToolbar": "never",
+    "UserMessaging": {
+      "ExtensionRecommendations": false,
+      "FeatureRecommendations": false,
+      "UrlbarInterventions": false,
+      "SkipOnboarding": true,
+      "MoreFromMozilla": false,
+      "Locked": false
+    },
+    "FirefoxHome": {
+      "Search": true,
+      "TopSites": false,
+      "SponsoredTopSites": false,
+      "Highlights": false,
+      "Pocket": false,
+      "SponsoredPocket": false,
+      "Snippets": false,
+      "Locked": false
+    },
+    "FirefoxSuggest": {
+      "WebSuggestions": false,
+      "SponsoredSuggestions": false,
+      "ImproveSuggest": false,
+      "Locked": false
+    },
+    "Preferences": {
+      "extensions.activeThemeID": { "Value": "firefox-compact-dark@mozilla.org", "Status": "default" },
+      "browser.theme.content-theme": { "Value": 0, "Status": "default" },
+      "browser.theme.toolbar-theme": { "Value": 0, "Status": "default" },
+      "layout.css.prefers-color-scheme.content-override": { "Value": 0, "Status": "default" },
+      "browser.uidensity": { "Value": 1, "Status": "default" },
+      "browser.aboutConfig.showWarning": { "Value": false, "Status": "default" },
+      "browser.startup.homepage_override.mstone": { "Value": "ignore", "Status": "default" },
+      "browser.newtabpage.activity-stream.showSponsored": { "Value": false, "Status": "default" },
+      "browser.newtabpage.activity-stream.showSponsoredTopSites": { "Value": false, "Status": "default" },
+      "browser.newtabpage.activity-stream.feeds.topsites": { "Value": false, "Status": "default" },
+      "browser.newtabpage.activity-stream.feeds.section.topstories": { "Value": false, "Status": "default" },
+      "browser.newtabpage.activity-stream.showWeather": { "Value": false, "Status": "default" },
+      "browser.newtabpage.activity-stream.feeds.weatherfeed": { "Value": false, "Status": "default" }
+    }
+  }
+}
+EOF
+}
+
+render_icons() {
+  local d=/usr/share/icons/OS-Mono svg name
+  emit $d/index.theme <<EOF
+# $MARK
+[Icon Theme]
+Name=OS-Mono
+Comment=Gray folders over Adwaita (generated by os-theme)
+Inherits=Adwaita,AdwaitaLegacy,hicolor
+Directories=scalable/places
+
+[scalable/places]
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Places
+EOF
+  svg="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><!-- $MARK -->
+<path d=\"M8 14a4 4 0 0 1 4-4h13l6 6h21a4 4 0 0 1 4 4v6H8z\" fill=\"$faint\"/>
+<rect x=\"8\" y=\"22\" width=\"48\" height=\"32\" rx=\"4\" fill=\"$muted\"/>
+<circle cx=\"15\" cy=\"47\" r=\"1.6\" fill=\"$faint\"/><circle cx=\"21\" cy=\"47\" r=\"1.6\" fill=\"$faint\"/><circle cx=\"27\" cy=\"47\" r=\"1.6\" fill=\"$faint\"/>
+</svg>"
+  for name in folder folder-open inode-directory user-home user-desktop folder-documents folder-download \
+              folder-music folder-pictures folder-videos folder-publicshare folder-templates folder-remote; do
+    emit "$d/scalable/places/$name.svg" <<<"$svg"
+  done
+}
+
+render_grub() {
+  local d=/boot/grub/themes/os sz ttf
+  ttf=$(fc-match -f '%{file}' "$mono:style=Regular" 2>/dev/null)
+  if command -v grub-mkfont >/dev/null && [ -n "$ttf" ]; then
+    for sz in 14 20; do
+      if [ ! -f "$ROOT$d/mono-$sz.pf2" ]; then
+        mkdir -p "$ROOT$d" && grub-mkfont -s $sz -o "$ROOT$d/mono-$sz.pf2" "$ttf" 2>/dev/null && CHANGED+=("$d/mono-$sz.pf2")
+      fi
+    done
+  fi
+  local f20="$mono Regular 20" f14="$mono Regular 14"
+  emit $d/theme.txt <<EOF
+# $MARK from $DEFAULTS
+title-text: ""
+desktop-color: "$bg"
+terminal-font: "$f14"
+message-font: "$f14"
+message-color: "$muted"
+
++ label {
+    top = 30%
+    left = 30%
+    width = 40%
+    height = 24
+    text = "SELECT"
+    font = "$f14"
+    color = "$faint"
+}
+
++ boot_menu {
+    top = 30%+40
+    left = 30%
+    width = 40%
+    height = 40%
+    item_font = "$f20"
+    selected_item_font = "$f20"
+    item_color = "$muted"
+    selected_item_color = "$acc"
+    item_height = 36
+    item_padding = 0
+    item_spacing = 6
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    scrollbar = false
+}
+
++ label {
+    id = "__timeout__"
+    top = 75%
+    left = 30%
+    width = 40%
+    height = 24
+    text = "BOOT IN %d"
+    font = "$f14"
+    color = "$faint"
+}
+EOF
+  # Console palette from the first kernel message on (vt.default_*), plus the theme.
+  local r="" g="" b="" i x
+  for i in $(seq 0 15); do
+    x=$(hx "${T[ansi_$i]}")
+    r+=$((16#${x:0:2})),; g+=$((16#${x:2:2})),; b+=$((16#${x:4:2})),
+  done
+  emit /etc/default/grub.d/os-theme.cfg <<EOF
+# $MARK from $DEFAULTS (sourced by grub-mkconfig after /etc/default/grub)
+GRUB_THEME=/boot/grub/themes/os/theme.txt
+GRUB_COLOR_NORMAL=light-gray/black
+GRUB_COLOR_HIGHLIGHT=red/black
+GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT vt.default_red=${r%,} vt.default_grn=${g%,} vt.default_blu=${b%,}"
+EOF
+}
+
+render_system() {
+  vars
+  render_fontconfig; render_firefox; render_icons; render_grub
+  if [ -z "$ROOT" ]; then
+    chmod 755 /usr/local/bin/os-theme /usr/local/bin/os-lock 2>/dev/null
+    chmod 644 /etc/os/theme/theme.toml /etc/os/theme/AGENT.md /etc/profile.d/os-theme.sh 2>/dev/null
+    if printf '%s\n' "${CHANGED[@]}" | grep -q '^/boot/grub\|^/etc/default/grub' \
+       && command -v grub-mkconfig >/dev/null && [ -f /boot/grub/grub.cfg ]; then
+      grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 && CHANGED+=("/boot/grub/grub.cfg")
+    fi
+    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qf /usr/share/icons/OS-Mono 2>/dev/null
+    fc-cache -f >/dev/null 2>&1
+  fi
+}
+
+# ================================================================ live reload
+reload_live() {
+  local done=()
+  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
+    HYPRLAND_INSTANCE_SIGNATURE=$(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -1); export HYPRLAND_INSTANCE_SIGNATURE
+  fi
+  if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null && hyprctl version >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 && done+=(hyprland)
+    hyprctl setcursor "${T[cursor_theme]}" "${T[cursor_size]}" >/dev/null 2>&1 && done+=(cursor)
+  fi
+  if pgrep -u "$(id -u)" -x mako >/dev/null && command -v makoctl >/dev/null; then
+    makoctl reload >/dev/null 2>&1 && done+=(mako)
+  fi
+  if pgrep -u "$(id -u)" -x hypridle >/dev/null && printf '%s\n' "${CHANGED[@]}" | grep -q hypridle.conf; then
+    pkill -u "$(id -u)" -x hypridle; (setsid hypridle >/dev/null 2>&1 &) && done+=(hypridle)
+  fi
+  local IFS=,
+  echo "reloaded=${done[*]}"
+}
+
+input_hash() { cat "$DEFAULTS" "$@" "$SELF" 2>/dev/null | sha256sum | cut -c1-16; }
+
+# Applies everything: user targets always; system targets when passwordless sudo (or root) is available.
+apply_all() {
+  load
+  render_user
+  mkdir -p "$STATE" && input_hash "$USER_FILE" > "$STATE/theme.hash"
+  local sys="skipped"
+  if [ "$(id -u)" = 0 ]; then
+    render_system && sys=ok
+  elif sudo -n true 2>/dev/null; then
+    sudo -n bash "$SELF" system --user-file "$USER_FILE" >/dev/null 2>&1 && sys=ok || sys=failed
+  fi
+  echo "changed=${#CHANGED[@]}"
+  echo "system=$sys"
+  reload_live
+}
+
+# ================================================================ commands
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  get)
+    load
+    if [ $# -eq 0 ]; then
+      for k in $(schema_keys); do echo "$k=${T[$k]}"; done
+    else
+      rc=0
+      for k in "$@"; do
+        k=${k,,}
+        if schema_line "$k" >/dev/null; then echo "$k=${T[$k]}"; else echo "error: unknown key '$k'" >&2; rc=2; fi
+      done
+      exit $rc
+    fi ;;
+  keys)
+    for k in $(schema_keys); do
+      l=$(schema_line "$k"); printf '%s\t%s\t%s\n' "$k" "$(cut -d'|' -f2 <<<"$l")" "$(cut -d'|' -f3 <<<"$l" | tr ':' '-')"
+    done ;;
+  diff)
+    load
+    for k in $(schema_keys); do
+      [ -n "${U[$k]+x}" ] && [ "${U[$k]}" != "${D[$k]}" ] && printf '%s=%s\tdefault=%s\n' "$k" "${U[$k]}" "${D[$k]}"
+    done; exit 0 ;;
+  set)
+    no_apply=0; pairs=()
+    for a in "$@"; do [ "$a" = --no-apply ] && no_apply=1 || pairs+=("$a"); done
+    [ ${#pairs[@]} -gt 0 ] || die "usage: os-theme set KEY=VALUE ..." 2
+    load
+    declare -A NEW
+    for p in "${pairs[@]}"; do
+      [[ $p == *=* ]] || die "expected KEY=VALUE, got '$p'" 2
+      k=${p%%=*}; k=${k,,}; v=${p#*=}
+      v=$(validate "$k" "$v") || exit 2
+      NEW[$k]=$v
+    done
+    attic_save "theme changed by the agent"
+    for k in "${!NEW[@]}"; do
+      if [ "${NEW[$k]}" = "${D[$k]}" ]; then unset "U[$k]"; else U[$k]=${NEW[$k]}; fi
+      echo "$k=${NEW[$k]}"
+    done
+    write_user_file
+    [ $no_apply = 1 ] || apply_all ;;
+  apply)
+    attic_save "theme changed by the agent"
+    apply_all ;;
+  reset)
+    attic_save "theme changed by the agent"
+    rm -f "$USER_FILE"
+    apply_all ;;
+  system)
+    ufile=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --root) ROOT=${2%/}; shift 2 ;;
+        --user-file) ufile=$2; shift 2 ;;
+        *) die "unknown option $1" 2 ;;
+      esac
+    done
+    [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || die "system targets need root (sudo os-theme system)"
+    [ -n "$ufile" ] && [ ! -r "$ufile" ] && ufile=""
+    if [ -n "$ufile" ]; then load "$ufile"; else load /dev/null; fi
+    render_system
+    [ -z "$ROOT" ] && mkdir -p /var/lib/os && input_hash $ufile > "$SYS_STAMP"
+    echo "changed=${#CHANGED[@]}"
+    for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
+  auto)
+    # Login hook: cheap no-op when nothing changed since the last render.
+    load
+    h=$(input_hash "$USER_FILE")
+    if [ "$(cat "$STATE/theme.hash" 2>/dev/null)" != "$h" ]; then
+      render_user; mkdir -p "$STATE"; echo "$h" > "$STATE/theme.hash"
+      echo "user: changed=${#CHANGED[@]}"
+    fi
+    if [ "$(cat "$SYS_STAMP" 2>/dev/null)" != "$(input_hash "$USER_FILE" 2>/dev/null)" ] && sudo -n true 2>/dev/null; then
+      mkdir -p "$STATE"
+      (sudo -n bash "$SELF" system --user-file "$USER_FILE" >> "$STATE/theme.log" 2>&1 &)
+    fi ;;
+  ""|-h|--help|help) usage ;;
+  *) die "unknown command '$cmd' (get|set|apply|reset|diff|keys)" 2 ;;
+esac

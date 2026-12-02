@@ -1,0 +1,13 @@
+[package]
+name = "os-term"
+version = "0.1.0"
+edition = "2021"
+
+# The OS terminal: alacritty_terminal (VT parsing, grid, PTY) with a GPUI front end in the OS style.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
+alacritty_terminal = "0.25"
+os-ui = { path = "../os-ui" }
+env_logger = "0.11"
+log = "0.4"

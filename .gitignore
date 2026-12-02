@@ -1,0 +1,18 @@
+# Secrets
+.env
+*.env
+secrets.env
+
+# Build outputs
+target/
+**/target/
+image/out/
+*.img
+*.img.xz
+*.vhdx
+node_modules/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp

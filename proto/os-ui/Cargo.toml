@@ -1,0 +1,8 @@
+[package]
+name = "os-ui"
+version = "0.1.0"
+edition = "2021"
+
+# Shared visual language for the shell and the core apps (Nothing + Teenage Engineering).
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }

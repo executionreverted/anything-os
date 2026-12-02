@@ -1,0 +1,43 @@
+#!/bin/bash
+# System health summary (JSON). Will later become the health_summary tool of the OS MCP server.
+# Usage: os-health            -> writes the JSON to stdout
+#           os-health --write     -> also copies the report and logs under OSDROP/logs
+set -u
+USER_HOME=/home/cnr
+SHELL_LOG=$USER_HOME/.local/state/os-shell.log
+
+failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | jq -R . | jq -s .)
+gpu_pci=$(lspci -nnk 2>/dev/null | grep -A3 -E 'VGA|3D|Display' | jq -R . | jq -s .)
+drm=$(ls /sys/class/drm 2>/dev/null | grep -E '^card[0-9]+$' | jq -R . | jq -s .)
+vk=$(vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | sed 's/^\s*//' | jq -R . | jq -s .)
+net=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | jq -R . | jq -s .)
+addrs=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2" "$4}' | jq -R . | jq -s .)
+render=$(cat "$USER_HOME/.local/state/render-mode" 2>/dev/null || echo unknown)
+# Even if the session is in "gpu" mode, it is effectively software rendering when the only Vulkan device is llvmpipe.
+if [ "$render" = gpu ] && ! vulkaninfo --summary 2>/dev/null | grep deviceName | grep -vq llvmpipe; then
+  render="gpu (effectively software: no GPU Vulkan driver)"
+fi
+shell_up=$(pgrep -x os-shell >/dev/null && echo true || echo false)
+shell_tail=$(tail -n 30 "$SHELL_LOG" 2>/dev/null | jq -R . | jq -s .)
+disk=$(df -h / --output=size,used,avail,pcent 2>/dev/null | tail -1 | jq -R .)
+
+json=$(jq -n \
+  --arg time "$(date -Is)" --arg host "$(cat /etc/hostname 2>/dev/null)" --arg kernel "$(uname -r)" \
+  --arg uptime "$(uptime -p)" --arg render "$render" \
+  --argjson shell_up "$shell_up" --argjson failed "$failed" --argjson gpu_pci "$gpu_pci" \
+  --argjson drm "$drm" --argjson vulkan "$vk" --argjson net "$net" --argjson addrs "$addrs" \
+  --argjson shell_tail "$shell_tail" --argjson disk "$disk" \
+  '{time:$time, host:$host, kernel:$kernel, uptime:$uptime,
+    session:{os_shell_running:$shell_up, render_mode:$render, log_tail:$shell_tail},
+    failed_units:$failed, gpu:{pci:$gpu_pci, drm_cards:$drm, vulkan:$vulkan},
+    network:{devices:$net, ipv4:$addrs}, root_disk:$disk}')
+
+echo "$json"
+
+if [ "${1:-}" = "--write" ] && mountpoint -q /mnt/drop; then
+  L=/mnt/drop/logs
+  mkdir -p "$L"
+  echo "$json" > "$L/health.json"
+  cp "$SHELL_LOG" "$L/os-shell.log" 2>/dev/null
+  journalctl -b -p err --no-pager -n 200 > "$L/journal-errors.txt" 2>/dev/null
+fi

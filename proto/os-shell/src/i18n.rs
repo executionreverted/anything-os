@@ -1,0 +1,225 @@
+//! UI string table. Code is English; every user-visible string goes through `t(key)`.
+//! Language: OS_LANG env ("en" | "tr") or ~/.config/os/settings.json {"lang": "tr"}; default English.
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lang {
+    En,
+    Tr,
+}
+
+static LANG: OnceLock<Lang> = OnceLock::new();
+
+pub fn lang() -> Lang {
+    *LANG.get_or_init(|| {
+        let from_env = std::env::var("OS_LANG").ok();
+        let from_file = || {
+            let path = crate::home_dir().join(".config/os/settings.json");
+            let text = std::fs::read_to_string(path).ok()?;
+            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            v["lang"].as_str().map(str::to_string)
+        };
+        match from_env.or_else(from_file).as_deref() {
+            Some(l) if l.starts_with("tr") => Lang::Tr,
+            _ => Lang::En,
+        }
+    })
+}
+
+/// Language name used in agent instructions ("reply in ...").
+pub fn lang_name() -> &'static str {
+    match lang() {
+        Lang::En => "English",
+        Lang::Tr => "Turkish",
+    }
+}
+
+fn pair(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        // Desktop / top bar
+        "empty_line" => ("00 TILES — ASK THE ORB", "00 KARO — ORB'A SOR"),
+        "new_building" => ("NEW · BUILDING", "YENİ · YAPILIYOR"),
+        "retry" => ("RETRY", "TEKRAR"),
+        "state_idle" => ("IDLE", "BOŞTA"),
+        "state_thinking" => ("THINKING", "DÜŞÜNÜYOR"),
+        "state_connecting" => ("CONNECTING", "BAĞLANIYOR"),
+        "state_alert" => ("ALERT", "UYARI"),
+        "state_offline" => ("OFFLINE", "ÇEVRİMDIŞI"),
+        "edit" => ("EDIT", "DÜZENLE"),
+        "done" => ("DONE", "BİTTİ"),
+        "delete" => ("DELETE", "SİL"),
+        "ask" => ("ASK", "SOR"),
+        "refresh" => ("REFRESH", "YENİLE"),
+        "close" => ("CLOSE", "KAPAT"),
+        "updated_ago" => ("UPDATED {} AGO", "{} ÖNCE"),
+        "source_error" => ("SOURCE ERROR", "KAYNAK HATASI"),
+        "live" => ("LIVE", "CANLI"),
+        "live_now" => ("LIVE · NOW", "CANLI · ŞİMDİ"),
+        "live_min" => ("LIVE · {} MIN", "CANLI · {} DK"),
+        // Native tiles
+        "tile_clock" => ("CLOCK", "SAAT"),
+        "tile_system" => ("SYSTEM", "SİSTEM"),
+        "cpu" => ("CPU", "İŞLEMCİ"),
+        "memory" => ("MEMORY", "BELLEK"),
+        "disk" => ("DISK", "DİSK"),
+        // Dock / prompt
+        "prompt_placeholder" => ("WHAT DO YOU NEED?", "NE İSTİYORSUN?"),
+        "voice" => ("VOICE", "SES"),
+        "voice_missing" => ("Voice input isn't available yet. Press any key to type.", "Ses girişi henüz yok. Yazmak için herhangi bir tuşa bas."),
+        "opening" => ("opening…", "açılıyor…"),
+        "key_terminal" => ("TERM", "TERM"),
+        "key_browser" => ("WEB", "WEB"),
+        "key_files" => ("FILES", "DOSYA"),
+        "key_settings" => ("SET", "AYAR"),
+        "app_terminal" => ("TERMINAL", "TERMİNAL"),
+        "app_browser" => ("BROWSER", "TARAYICI"),
+        "app_files" => ("FILES", "DOSYALAR"),
+        "app_settings" => ("SETTINGS", "AYARLAR"),
+        // Captions
+        "agent" => ("AGENT", "AJAN"),
+        "heartbeat" => ("HEARTBEAT", "KALP ATIŞI"),
+        "heartbeat_reviewing" => ("Reviewing the desktop…", "Masaüstünü gözden geçiriyorum…"),
+        "you" => ("YOU", "SEN"),
+        "queued" => ("QUEUED", "SIRADA"),
+        "error" => ("ERROR", "HATA"),
+        "agent_start_failed" => ("Couldn't start the agent: {}", "Ajan başlatılamadı: {}"),
+        "permission" => ("PERMISSION · ENTER ALLOW · ESC DENY", "İZİN · ENTER İZİN VER · ESC REDDET"),
+        "allowed" => ("ALLOWED", "İZİN VERİLDİ"),
+        "denied" => ("DENIED", "REDDEDİLDİ"),
+        "offline" => ("NO CONNECTION", "BAĞLANTI YOK"),
+        "agent_exited" => ("The agent exited. Type /connect to reconnect.", "Ajan kapandı. Tekrar bağlanmak için /connect yaz."),
+        "new_session" => ("NEW SESSION", "YENİ OTURUM"),
+        "new_session_text" => ("Conversation reset; memory and desktop are kept.", "Sohbet sıfırlandı, hafıza ve masaüstü korunuyor."),
+        "timeout_title" => ("AGENT NOT RESPONDING", "AJAN CEVAP VERMİYOR"),
+        "timeout_text" => (
+            "The model has been silent for 90 seconds (limit, balance or connection issue). Right-click the orb to switch models or type /connect.",
+            "Model 90 saniyedir sessiz (limit, bakiye ya da bağlantı sorunu olabilir). Orb'a sağ tıklayıp modeli değiştir ya da /connect yaz.",
+        ),
+        "setting" => ("SETTING", "AYAR"),
+        // Settings panel
+        "agent_label" => ("AGENT · {}", "AJAN · {}"),
+        "esc_close" => ("ESC CLOSE", "ESC KAPAT"),
+        "no_settings" => ("This harness offers no settings, or the session isn't open yet.", "Bu harness ayar sunmuyor ya da oturum henüz açılmadı."),
+        "type_to_filter" => ("TYPE TO FILTER", "YAZARAK FİLTRELE"),
+        "filter" => ("FILTER: {}", "FİLTRE: {}"),
+        // Context menus
+        "m_open" => ("Open", "Aç"),
+        "m_ask_about" => ("Ask about this", "Bunu sor"),
+        "m_refer" => ("Refer in chat", "Sohbette referans ver"),
+        "m_refresh_now" => ("Refresh now", "Şimdi yenile"),
+        "m_refresh_agent" => ("Ask agent to refresh", "Ajana yeniletmek"),
+        "m_make_live" => ("Make it live", "Canlı yap"),
+        "m_resize" => ("Resize · {}", "Boyut · {}"),
+        "m_edit_layout" => ("Edit layout", "Düzeni düzenle"),
+        "m_done_edit" => ("Finish editing", "Düzenlemeyi bitir"),
+        "m_remove" => ("Move to attic", "Çatıya taşı"),
+        "m_new_tile" => ("New tile…", "Yeni karo…"),
+        "m_new_tile_prefill" => ("Make a tile: ", "Bir karo yap: "),
+        "m_talk" => ("Talk to agent", "Ajanla konuş"),
+        "m_heartbeat" => ("Run heartbeat now", "Heartbeat'i şimdi çalıştır"),
+        "m_desktop" => ("Desktop", "Masaüstü"),
+        "m_new_session" => ("New session", "Yeni oturum"),
+        "m_new_window" => ("New window", "Yeni pencere"),
+        "m_copied" => ("COPIED", "KOPYALANDI"),
+        "m_tell_more" => ("Tell me more", "Daha fazla anlat"),
+        "m_copy" => ("Copy", "Kopyala"),
+        "clear" => ("CLEAR", "TEMİZLE"),
+        "click_to_type" => ("CLICK TO TYPE", "YAZMAK İÇİN TIKLA"),
+        "tool_building" => ("BUILDING TILE", "KARO YAPILIYOR"),
+        "tool_removing" => ("REMOVING TILE", "KARO KALDIRILIYOR"),
+        "tool_looking" => ("LOOKING AT THE DESKTOP", "MASAÜSTÜNE BAKILIYOR"),
+        "tool_checking" => ("CHECKING THE SYSTEM", "SİSTEM KONTROL EDİLİYOR"),
+        "tool_reading" => ("READING", "OKUNUYOR"),
+        "tool_running" => ("RUNNING A COMMAND", "KOMUT ÇALIŞIYOR"),
+        "tool_attic" => ("TIDYING UP", "TOPARLANIYOR"),
+        "tool_working" => ("WORKING", "ÇALIŞIYOR"),
+        "mention_hint" => ("TAB TO ATTACH", "EKLEMEK İÇİN TAB"),
+        _ => return None,
+    })
+}
+
+/// Translated string for `key`; unknown keys return the key itself.
+pub fn t(key: &'static str) -> &'static str {
+    match pair(key) {
+        Some((en, tr)) => match lang() {
+            Lang::En => en,
+            Lang::Tr => tr,
+        },
+        None => key,
+    }
+}
+
+/// `t` with a single `{}` placeholder.
+/// Caption verb for a tool call title (raw tool names stay out of the UI).
+pub fn tool_verb(title: &str) -> &'static str {
+    let t = title.to_lowercase();
+    let key = if t.contains("render_ui") {
+        "tool_building"
+    } else if t.contains("remove_ui") {
+        "tool_removing"
+    } else if t.contains("list_ui") {
+        "tool_looking"
+    } else if t.contains("health") {
+        "tool_checking"
+    } else if t.contains("discard") || t.contains("attic") || t.contains("restore") {
+        "tool_attic"
+    } else if t.contains("fetch") || t.contains("web") || t.contains("read") || t.contains("http") {
+        "tool_reading"
+    } else if t.contains("bash") || t.contains("shell") || t.contains("command") {
+        "tool_running"
+    } else {
+        "tool_working"
+    };
+    self::t(key)
+}
+
+/// Uppercase that respects the UI language (Turkish: i -> İ, ı -> I).
+pub trait Upper {
+    fn upper(&self) -> String;
+}
+
+impl Upper for str {
+    fn upper(&self) -> String {
+        if lang() == Lang::Tr {
+            self.chars().map(|c| match c {
+                'i' => "İ".to_string(),
+                'ı' => "I".to_string(),
+                c => c.to_uppercase().to_string(),
+            }).collect()
+        } else {
+            self.to_uppercase()
+        }
+    }
+}
+
+pub fn tf(key: &'static str, arg: impl std::fmt::Display) -> String {
+    t(key).replacen("{}", &arg.to_string(), 1)
+}
+
+pub fn weekdays_long() -> [&'static str; 7] {
+    match lang() {
+        Lang::En => ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"],
+        Lang::Tr => ["PAZARTESİ", "SALI", "ÇARŞAMBA", "PERŞEMBE", "CUMA", "CUMARTESİ", "PAZAR"],
+    }
+}
+
+pub fn weekdays_short() -> [&'static str; 7] {
+    match lang() {
+        Lang::En => ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
+        Lang::Tr => ["PZT", "SAL", "ÇAR", "PER", "CUM", "CMT", "PAZ"],
+    }
+}
+
+pub fn months_long() -> [&'static str; 12] {
+    match lang() {
+        Lang::En => ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"],
+        Lang::Tr => ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"],
+    }
+}
+
+pub fn months_short() -> [&'static str; 12] {
+    match lang() {
+        Lang::En => ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"],
+        Lang::Tr => ["OCA", "ŞUB", "MAR", "NİS", "MAY", "HAZ", "TEM", "AĞU", "EYL", "EKİ", "KAS", "ARA"],
+    }
+}

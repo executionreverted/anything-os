@@ -1,0 +1,8 @@
+[Unit]
+Description=Write OS health report and logs to OSDROP
+RequiresMountsFor=/mnt/drop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/os-health --write
+StandardOutput=null

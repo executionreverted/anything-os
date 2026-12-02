@@ -1,0 +1,177 @@
+#!/bin/bash
+# Builds a portable Arch USB image (run as root inside WSL Arch).
+# Result: $OUT/os.img (8 GB, GPT):
+#   p1 biosboot (1M)  p2 EFI (512M)  p3 OSDROP FAT32 (2G, visible from Windows)  p4 btrfs root
+# Write to USB with Rufus, or convert to VHDX and open in Hyper-V.
+# On first boot the root partition grows to fill the whole disk.
+set -euo pipefail
+
+WORK=/home/cnr/os-build
+OUT=$WORK/out
+IMG=$OUT/os.img
+MNT=$WORK/mnt
+SIZE=8G
+SHELL_BIN=/home/cnr/os-proto/target-linux/release/os-shell   # produced by build-shell-linux.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+USERNAME=cnr
+HOSTNAME=os-proto
+DEV_KEY=/home/cnr/.ssh/os_dev
+
+[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
+[ -x "$SHELL_BIN" ] || { echo "shell binary missing: $SHELL_BIN"; exit 1; }
+
+# Development SSH key (stays only in WSL; only the .pub goes into the image).
+if [ ! -f "$DEV_KEY" ]; then
+  sudo -u cnr mkdir -p /home/cnr/.ssh
+  sudo -u cnr ssh-keygen -q -t ed25519 -N "" -C "os-dev" -f "$DEV_KEY"
+fi
+
+cleanup() {
+  set +e
+  # The gpg-agent started by pacstrap -K keeps the mount busy; kill it first.
+  for p in $(fuser -m "$MNT" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  sleep 1
+  sync
+  umount -R "$MNT" 2>/dev/null
+  [ -n "${LOOP:-}" ] && losetup -d "$LOOP" 2>/dev/null
+  if grep -q " $MNT" /proc/mounts; then
+    echo "WARNING: $MNT is still mounted, image was not closed cleanly!"
+    exit 1
+  fi
+}
+trap cleanup EXIT
+
+mkdir -p "$OUT" "$MNT"
+if grep -q " $MNT" /proc/mounts || losetup -a | grep -q os-build; then
+  echo "Mount left over from a previous build; run cleanup-mounts.sh first."; exit 1
+fi
+rm -f "$IMG"
+truncate -s "$SIZE" "$IMG"
+
+echo "== partitioning"
+sgdisk -Z "$IMG" >/dev/null
+sgdisk -n1:0:+1M   -t1:ef02 -c1:biosboot \
+       -n2:0:+512M -t2:ef00 -c2:EFI \
+       -n3:0:+2G   -t3:0700 -c3:OSDROP \
+       -n4:0:0     -t4:8300 -c4:OSROOT "$IMG" >/dev/null
+
+LOOP=$(losetup -P --find --show "$IMG")
+sleep 1
+P2=${LOOP}p2; P3=${LOOP}p3; P4=${LOOP}p4
+ls "$P2" "$P3" "$P4" >/dev/null
+
+mkfs.fat -F32 -n EFI "$P2" >/dev/null
+mkfs.fat -F32 -n OSDROP "$P3" >/dev/null
+# block-group-tree: WSL's 5.15 kernel cannot mount this feature.
+mkfs.btrfs -f -L OSROOT -O ^block-group-tree "$P4" >/dev/null
+
+echo "== btrfs subvolumes"
+mount "$P4" "$MNT"
+btrfs subvolume create "$MNT/@" >/dev/null
+btrfs subvolume create "$MNT/@home" >/dev/null
+btrfs subvolume create "$MNT/@snapshots" >/dev/null
+umount "$MNT"
+OPTS=noatime,compress=zstd:3
+mount -o "$OPTS,subvol=@" "$P4" "$MNT"
+mkdir -p "$MNT/home" "$MNT/.snapshots" "$MNT/boot/efi" "$MNT/mnt/drop"
+mount -o "$OPTS,subvol=@home" "$P4" "$MNT/home"
+mount -o "$OPTS,subvol=@snapshots" "$P4" "$MNT/.snapshots"
+mount "$P2" "$MNT/boot/efi"
+
+echo "== pacstrap (takes a few minutes)"
+pacstrap -K "$MNT" \
+  base linux linux-firmware intel-ucode amd-ucode \
+  btrfs-progs dosfstools gptfdisk cloud-guest-utils \
+  grub efibootmgr \
+  networkmanager openssh rsync sudo nano less man-db pciutils usbutils jq \
+  mesa vulkan-intel vulkan-radeon vulkan-swrast vulkan-icd-loader vulkan-tools \
+  nvidia-open nvidia-utils hyperv \
+  cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
+  firefox xdg-utils nodejs npm git ripgrep \
+  zram-generator \
+  hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
+  hyprland grim pipewire pipewire-pulse wireplumber noto-fonts-cjk noto-fonts-emoji \
+  >/dev/null
+
+# genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
+ROOT_UUID=$(blkid -s UUID -o value "$P4")
+EFI_UUID=$(blkid -s UUID -o value "$P2")
+DROP_UUID=$(blkid -s UUID -o value "$P3")
+cat > "$MNT/etc/fstab" <<FSTAB
+# <device>                                 <mount>       <type> <options>                             <dump> <pass>
+UUID=$ROOT_UUID  /             btrfs  $OPTS,subvol=@           0 0
+UUID=$ROOT_UUID  /home         btrfs  $OPTS,subvol=@home       0 0
+UUID=$ROOT_UUID  /.snapshots   btrfs  $OPTS,subvol=@snapshots  0 0
+UUID=$EFI_UUID                             /boot/efi     vfat   umask=0077                            0 2
+UUID=$DROP_UUID                            /mnt/drop     vfat   uid=1000,gid=1000,umask=0022,nofail   0 0
+FSTAB
+cat "$MNT/etc/fstab"
+
+echo "== shell binary"
+install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
+install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
+for app in os-term os-files os-settings; do
+  [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
+done
+
+echo "== configuration files"
+cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
+# WSL's drvfs reports every file as 777; give rootfs files sane modes: dirs 755, files 644, scripts 755.
+( cd "$SCRIPT_DIR/rootfs" && find . -type d ) | while read -r d; do chmod 755 "$MNT/$d"; done
+( cd "$SCRIPT_DIR/rootfs" && find . -type f ) | while read -r f; do chmod 644 "$MNT/$f"; done
+chmod 755 "$MNT"/usr/local/sbin/* "$MNT"/usr/local/bin/*
+
+echo "== setup inside chroot"
+arch-chroot "$MNT" /bin/bash -e <<EOF
+ln -sf /usr/share/zoneinfo/Europe/Istanbul /etc/localtime
+sed -i 's/^#en_US.UTF-8/en_US.UTF-8/; s/^#tr_TR.UTF-8/tr_TR.UTF-8/' /etc/locale.gen
+locale-gen >/dev/null
+echo LANG=en_US.UTF-8 > /etc/locale.conf
+echo KEYMAP=trq > /etc/vconsole.conf
+echo $HOSTNAME > /etc/hostname
+
+useradd -m -G wheel,video,input,audio -s /bin/bash $USERNAME
+passwd -l root >/dev/null
+echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+cp /etc/skel-os/.bash_profile /home/$USERNAME/.bash_profile
+chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
+
+# Device independence: remove autodetect so all drivers go into the initramfs.
+sed -i -E 's/^(HOOKS=.*) autodetect/\1/' /etc/mkinitcpio.conf
+grep '^HOOKS' /etc/mkinitcpio.conf
+mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
+
+systemctl enable NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
+  os-grow-root.service os-drop.service os-health.timer >/dev/null 2>&1
+
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet nvidia_drm.modeset=1"/' /etc/default/grub
+sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty0"/' /etc/default/grub
+sed -i 's/^#\?GRUB_TERMINAL_INPUT=.*/GRUB_TERMINAL_INPUT="console serial"/' /etc/default/grub
+sed -i 's/^#\?GRUB_TERMINAL_OUTPUT=.*/GRUB_TERMINAL_OUTPUT="gfxterm serial"/' /etc/default/grub
+echo 'GRUB_SERIAL_COMMAND="serial --speed=115200"' >> /etc/default/grub
+sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=3/' /etc/default/grub
+
+# UEFI: removable-media path (/EFI/BOOT/BOOTX64.EFI), does not write to NVRAM.
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot --removable --no-nvram
+# For old BIOS machines.
+grub-install --target=i386-pc --boot-directory=/boot $LOOP
+grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
+grep -c menuentry /boot/grub/grub.cfg
+EOF
+
+echo "== SSH key"
+install -d -m 700 -o 1000 -g 1000 "$MNT/home/$USERNAME/.ssh"
+install -m 600 -o 1000 -g 1000 "$DEV_KEY.pub" "$MNT/home/$USERNAME/.ssh/authorized_keys"
+
+echo "== OSDROP initial contents"
+mkdir -p /tmp/osdrop && mount "$P3" /tmp/osdrop
+mkdir -p /tmp/osdrop/update /tmp/osdrop/logs
+cp "$SCRIPT_DIR/drop-README.txt" /tmp/osdrop/README.txt
+umount /tmp/osdrop
+
+echo "== shell dependencies"
+arch-chroot "$MNT" ldd /usr/local/bin/os-shell | grep "not found" || echo "all libraries present"
+
+du -sh --apparent-size "$MNT" 2>/dev/null | tail -1
+echo "== done: $IMG"

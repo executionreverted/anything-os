@@ -1,0 +1,11 @@
+[Unit]
+Description=Grow root partition to fill the USB drive (first boot)
+ConditionPathExists=!/var/lib/os-grow-root.done
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/os-grow-root
+
+[Install]
+WantedBy=multi-user.target

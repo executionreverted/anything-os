@@ -1,0 +1,14 @@
+#!/bin/bash
+# Builds the Linux binaries of the OS (shell, MCP server and core apps) from the single source folder
+# on Windows (as cnr in WSL). Build output is kept on the WSL disk (building on /mnt/c is slow).
+# Usage: build-shell-linux.sh [crate...]   (default: every crate in APPS that exists)
+set -uo pipefail
+TARGET=/home/cnr/os-proto/target-linux
+APPS="os-shell os-mcp os-term os-files os-settings"
+CRATES="${*:-$APPS}"
+for p in $CRATES; do
+  [ -f "/mnt/c/Users/Cnr/Desktop/os/proto/$p/Cargo.toml" ] || continue
+  cargo build --release --manifest-path "/mnt/c/Users/Cnr/Desktop/os/proto/$p/Cargo.toml" --target-dir "$TARGET" 2>&1 \
+    | grep -E "^error|^\s+-->|^\s+= help|Finished" | head -${MAXLINES:-30}
+done
+for p in $CRATES; do [ -f "$TARGET/release/$p" ] && ls -la "$TARGET/release/$p"; done

@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OS shell taslağı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#07060b; --tile:rgba(255,255,255,.035); --tile-hi:rgba(255,255,255,.06); --line:rgba(255,255,255,.07);
+  --text:#f3eefb; --mute:rgba(243,238,251,.48); --faint:rgba(243,238,251,.22);
+  --a1:#ff6a1a; --a2:#8b3dff; --a3:#ff2d6f;
+  --ease:cubic-bezier(.2,.9,.2,1);
+}
+:root[data-theme="deniz"]{ --a1:#2ee6c5; --a2:#2f7bff; --a3:#8af0ff; }
+:root[data-theme="mono"]{ --a1:#f4f4f7; --a2:#8a8a96; --a3:#4b4b55; }
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden}
+.aurora{position:fixed;inset:-20%;pointer-events:none;filter:blur(90px);opacity:.28;transition:opacity 1.2s}
+.aurora span{position:absolute;width:45vw;height:45vw;border-radius:50%;animation:drift 38s ease-in-out infinite alternate}
+.aurora span:nth-child(1){background:var(--a2);left:5%;top:10%}
+.aurora span:nth-child(2){background:var(--a1);right:0;bottom:0;animation-duration:46s;animation-direction:alternate-reverse}
+.aurora span:nth-child(3){background:var(--a3);left:40%;top:45%;width:30vw;height:30vw;animation-duration:31s;opacity:.6}
+@keyframes drift{to{transform:translate(8vw,-6vh) scale(1.15)}}
+.top{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:18px 28px;font-size:13px;color:var(--mute);z-index:5}
+.top .clock{color:var(--text);font-weight:500;letter-spacing:.02em}
+.top .right{display:flex;gap:16px;align-items:center}
+.pill{border:1px solid var(--line);background:var(--tile);color:var(--mute);padding:6px 12px;border-radius:999px;font:inherit;font-size:12px;cursor:pointer;transition:all .3s var(--ease)}
+.pill:hover,.pill.on{color:var(--text);background:var(--tile-hi)}
+.stage{position:fixed;inset:56px 0 0 0;overflow-y:auto;scroll-behavior:smooth;scrollbar-width:none;padding:12px 28px 180px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 calc(100% - 150px),transparent);
+          mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 calc(100% - 150px),transparent)}
+.stage::-webkit-scrollbar{display:none}
+.grid{width:min(1240px,100%);margin:0 auto;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:172px;grid-auto-flow:dense;gap:14px}
+.live{display:flex;align-items:center;gap:8px}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--a1);box-shadow:0 0 10px var(--a1);animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.tile.fresh{animation:fresh 1.6s var(--ease)}
+@keyframes fresh{0%{border-color:var(--a1);box-shadow:0 0 0 1px var(--a1),0 0 40px -10px var(--a1)}100%{border-color:var(--line);box-shadow:none}}
+.swap{animation:swapin .8s var(--ease)}
+@keyframes swapin{from{opacity:0;filter:blur(6px);transform:translateY(6px)}to{opacity:1;filter:none;transform:none}}
+.photo{flex:1;margin-top:12px;border-radius:18px;background:radial-gradient(circle at 30% 30%,var(--a2),transparent 60%),radial-gradient(circle at 75% 70%,var(--a1),transparent 55%),#14101d}
+.tile{position:relative;background:var(--tile);border:1px solid var(--line);border-radius:28px;padding:22px 24px;overflow:hidden;backdrop-filter:blur(24px);display:flex;flex-direction:column;transition:background .4s,border-color .4s}
+.tile:hover{background:var(--tile-hi)}
+.w1{grid-column:span 1}.w2{grid-column:span 2}.w3{grid-column:span 3}.h1{grid-row:span 1}.h2{grid-row:span 2}
+.label{font-size:12px;color:var(--mute);letter-spacing:.04em;margin-bottom:auto}
+.big{font-size:64px;font-weight:300;letter-spacing:-.04em;line-height:1}
+.mid{font-size:30px;font-weight:400;letter-spacing:-.02em}
+.sub{color:var(--mute);font-size:14px;margin-top:6px}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.bar{height:3px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--a1);border-radius:3px}
+.list{display:flex;flex-direction:column;gap:12px;font-size:14px;line-height:1.4}
+.list div{color:var(--text)} .list small{display:block;color:var(--faint);font-size:12px;margin-top:2px}
+.accent{color:var(--a1)}
+.hours{display:flex;justify-content:space-between;margin-top:18px;font-size:12px;color:var(--mute)}
+.hours b{display:block;color:var(--text);font-weight:400;font-size:14px;margin-top:4px}
+.edit .tile{animation:jiggle .5s ease-in-out infinite alternate;cursor:grab;border-style:dashed;border-color:rgba(255,255,255,.18)}
+.edit .tile:nth-child(2n){animation-delay:-.25s}
+@keyframes jiggle{from{transform:rotate(-.35deg)}to{transform:rotate(.35deg)}}
+.resize{display:none;position:absolute;right:12px;bottom:12px;width:28px;height:28px;border-radius:10px;border:1px solid var(--line);background:var(--tile-hi);color:var(--mute);font-size:14px;cursor:pointer}
+.edit .resize{display:block}
+.tile.dragover{border-color:var(--a1)}
+.dock{position:fixed;left:50%;bottom:34px;transform:translateX(-50%);height:72px;width:72px;border-radius:36px;display:flex;align-items:center;transition:width .7s var(--ease),background .5s,border-color .5s;z-index:10}
+.dock.typing{width:min(620px,80vw);background:rgba(20,16,30,.72);border:1px solid var(--line);backdrop-filter:blur(30px)}
+.orb{position:relative;width:72px;height:72px;flex:none;border-radius:50%;overflow:hidden;cursor:pointer;transition:width .7s var(--ease),height .7s var(--ease),margin .7s var(--ease),box-shadow .6s;box-shadow:0 0 40px -6px var(--a1),0 0 90px -20px var(--a2)}
+.dock.typing .orb{width:44px;height:44px;margin-left:13px;box-shadow:0 0 20px -6px var(--a1)}
+.orb i{position:absolute;inset:-25%;border-radius:42% 58% 63% 37%/45% 41% 59% 55%;filter:blur(8px);mix-blend-mode:screen;animation:spin 9s linear infinite}
+.orb i:nth-child(1){background:radial-gradient(circle at 30% 30%,var(--a1),transparent 60%)}
+.orb i:nth-child(2){background:radial-gradient(circle at 70% 60%,var(--a2),transparent 60%);animation-duration:13s;animation-direction:reverse}
+.orb i:nth-child(3){background:radial-gradient(circle at 50% 80%,var(--a3),transparent 55%);animation-duration:7s}
+.orb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.55),transparent 35%);mix-blend-mode:overlay}
+@keyframes spin{50%{border-radius:58% 42% 37% 63%/55% 59% 41% 45%}to{transform:rotate(360deg)}}
+.orb.breathe{animation:breathe 4.5s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.06)}}
+.orb.listening{animation:listen .9s ease-in-out infinite}
+.orb.listening i{animation-duration:2.4s}
+@keyframes listen{0%,100%{transform:scale(1.05)}50%{transform:scale(1.22)}}
+.orb.thinking i{animation-duration:1.4s}
+.orb.thinking{animation:breathe 1.1s ease-in-out infinite}
+.dock input{flex:1;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:16px;padding:0 20px;opacity:0;width:0;transition:opacity .4s .25s}
+.dock.typing input{opacity:1;width:auto}
+.caption{position:fixed;left:50%;bottom:122px;transform:translate(-50%,8px);max-width:min(680px,86vw);text-align:center;font-size:16px;line-height:1.5;color:var(--text);opacity:0;transition:opacity .5s,transform .5s var(--ease);z-index:9;
+  padding:12px 22px;border-radius:22px;background:rgba(14,10,22,.72);border:1px solid var(--line);backdrop-filter:blur(28px)}
+.caption.show{opacity:1;transform:translate(-50%,0)}
+.caption small{display:block;color:var(--mute);font-size:12px;margin-bottom:4px;letter-spacing:.04em}
+.hint{position:fixed;right:28px;bottom:28px;font-size:12px;color:var(--faint)}
+</style>
+</head>
+<body>
+<div class="aurora"><span></span><span></span><span></span></div>
+
+<div class="top">
+  <div><span class="clock" id="clock">--:--</span> &nbsp; <span id="date"></span></div>
+  <div class="right">
+    <span class="live"><i></i><span id="liveText">Canlı · az önce güncellendi</span></span>
+    <button class="pill" id="theme">Tema: NERV</button>
+    <button class="pill" id="editBtn">Düzenle</button>
+  </div>
+</div>
+
+<div class="stage">
+  <div class="grid" id="grid">
+    <div class="tile w2 h2" data-id="hava">
+      <div class="label">İstanbul</div>
+      <div class="big">7°</div>
+      <div class="sub">Hafif yağmur · en yüksek 7° en düşük 5°</div>
+      <div class="hours"><span>15<b>7°</b></span><span>16<b>6°</b></span><span>17<b>6°</b></span><span>18<b>5°</b></span><span>19<b>5°</b></span></div>
+    </div>
+    <div class="tile w2 h1" data-id="sistem">
+      <div class="label">Sistem</div>
+      <div class="row">
+        <div style="flex:1"><div class="sub" style="margin:0">İşlemci</div><div class="mid">12%</div><div class="bar"><i style="width:12%"></i></div></div>
+        <div style="flex:1"><div class="sub" style="margin:0">Bellek</div><div class="mid">3.1 GB</div><div class="bar"><i style="width:39%"></i></div></div>
+        <div style="flex:1"><div class="sub" style="margin:0">Disk</div><div class="mid accent">89%</div><div class="bar"><i style="width:89%"></i></div></div>
+      </div>
+    </div>
+    <div class="tile w1 h1" data-id="takvim">
+      <div class="label">Bugün</div>
+      <div class="mid" id="dayName">Çarşamba</div>
+      <div class="sub">15:00 · Tasarım toplantısı</div>
+    </div>
+    <div class="tile w1 h1" data-id="odak">
+      <div class="label">Odak</div>
+      <div class="mid">25:00</div>
+      <div class="sub">Başlatmak için dokun</div>
+    </div>
+    <div class="tile w2 h2" data-id="haber">
+      <div class="label">Gündem</div>
+      <div class="list">
+        <div>Yerli çip üreticisi yeni nesil işlemcisini tanıttı<small>Teknoloji · 2 saat önce</small></div>
+        <div>Hafta sonu için kuvvetli yağış uyarısı<small>Hava · 3 saat önce</small></div>
+        <div>Açık kaynak işletim sistemlerinde yapay zekâ dönemi<small>Bilim · 5 saat önce</small></div>
+      </div>
+    </div>
+    <div class="tile w2 h1" data-id="muzik">
+      <div class="label">Çalıyor</div>
+      <div class="row"><div><div style="font-size:18px">Thanatos</div><div class="sub" style="margin-top:2px">Shiro Sagisu</div></div><div class="sub">2:14 / 4:03</div></div>
+      <div class="bar"><i style="width:55%"></i></div>
+    </div>
+    <div class="tile w2 h2" data-id="ajanda">
+      <div class="label">Ajanda</div>
+      <div class="list">
+        <div>15:00 · Tasarım toplantısı<small>Orb'u ve bento grid'i konuşacağız</small></div>
+        <div>17:30 · Spor<small>Bacak günü</small></div>
+        <div>20:00 · Annemi ara<small>Hatırlatma</small></div>
+      </div>
+    </div>
+    <div class="tile w2 h2" data-id="foto">
+      <div class="label">Anılar · 1 yıl önce bugün</div>
+      <div class="photo"></div>
+    </div>
+    <div class="tile w2 h1" data-id="proje">
+      <div class="label">LLM-first OS</div>
+      <div class="row"><div class="mid">4 / 7</div><div class="sub">görev tamamlandı</div></div>
+      <div class="bar"><i style="width:57%"></i></div>
+    </div>
+    <div class="tile w2 h1" data-id="dosya">
+      <div class="label">Son dosyalar</div>
+      <div class="list" style="gap:6px"><div>shell-mock.html<small>Az önce · design</small></div></div>
+    </div>
+    <div class="tile w1 h1" data-id="pil">
+      <div class="label">Pil</div><div class="mid">82%</div><div class="sub">4 sa 10 dk</div>
+    </div>
+    <div class="tile w1 h1" data-id="ag">
+      <div class="label">Ağ</div><div class="mid" style="font-size:22px">Ev-5G</div><div class="sub">312 Mbps</div>
+    </div>
+  </div>
+</div>
+
+<div class="caption" id="caption"></div>
+<div class="dock" id="dock">
+  <div class="orb breathe" id="orb"><i></i><i></i><i></i></div>
+  <input id="input" placeholder="Ne istiyorsun?" autocomplete="off">
+</div>
+<div class="hint">Orb'a dokun: konuş · herhangi bir tuş: yaz · Esc: kapat</div>
+
+<script>
+const grid = document.getElementById('grid'), orb = document.getElementById('orb'), dock = document.getElementById('dock');
+const input = document.getElementById('input'), caption = document.getElementById('caption');
+const days = ['Pazar','Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi'];
+const months = ['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
+function tick(){ const d = new Date(); document.getElementById('clock').textContent = d.toTimeString().slice(0,5);
+  document.getElementById('date').textContent = `${d.getDate()} ${months[d.getMonth()]} ${days[d.getDay()]}`;
+  document.getElementById('dayName').textContent = days[d.getDay()]; }
+tick(); setInterval(tick, 10000);
+
+function flip(mutate){
+  const tiles = [...grid.children]; const first = new Map(tiles.map(t => [t, t.getBoundingClientRect()]));
+  mutate();
+  for (const t of grid.children){
+    const f = first.get(t), l = t.getBoundingClientRect();
+    if (!f){ t.animate([{opacity:0, transform:'scale(.8)'},{opacity:1, transform:'scale(1)'}],{duration:700, easing:'cubic-bezier(.2,.9,.2,1.15)'}); continue; }
+    const dx = f.left - l.left, dy = f.top - l.top, sx = f.width / l.width, sy = f.height / l.height;
+    if (Math.abs(dx) + Math.abs(dy) + Math.abs(sx - 1) + Math.abs(sy - 1) < 0.5) continue;
+    t.animate([{transform:`translate(${dx}px,${dy}px) scale(${sx},${sy})`, transformOrigin:'top left'},{transform:'none', transformOrigin:'top left'}],{duration:650, easing:'cubic-bezier(.2,.9,.2,1)'});
+  }
+}
+
+const sizes = [['w1','h1'],['w2','h1'],['w2','h2'],['w1','h2'],['w3','h1']];
+function addResize(t){
+  const b = document.createElement('button'); b.className = 'resize'; b.textContent = '⤡'; b.title = 'Boyut';
+  b.onclick = e => { e.stopPropagation(); flip(() => {
+    const cur = sizes.findIndex(([w,h]) => t.classList.contains(w) && t.classList.contains(h));
+    t.classList.remove(...sizes[Math.max(cur,0)]); t.classList.add(...sizes[(cur + 1) % sizes.length]); }); };
+  t.appendChild(b);
+  t.draggable = false;
+  t.addEventListener('dragstart', e => { e.dataTransfer.setData('text', t.dataset.id); });
+  t.addEventListener('dragover', e => { if (document.body.classList.contains('edit')){ e.preventDefault(); t.classList.add('dragover'); } });
+  t.addEventListener('dragleave', () => t.classList.remove('dragover'));
+  t.addEventListener('drop', e => { e.preventDefault(); t.classList.remove('dragover');
+    const src = grid.querySelector(`[data-id="${e.dataTransfer.getData('text')}"]`); if (!src || src === t) return;
+    flip(() => { const a = src.nextSibling === t ? t : src.nextSibling; grid.insertBefore(src, t); if (a !== t) grid.insertBefore(t, a); }); });
+}
+[...grid.children].forEach(addResize);
+
+document.getElementById('editBtn').onclick = e => {
+  const on = document.body.classList.toggle('edit'); e.target.classList.toggle('on', on);
+  e.target.textContent = on ? 'Bitti' : 'Düzenle'; [...grid.children].forEach(t => t.draggable = on);
+};
+const themes = [['', 'NERV'], ['deniz', 'Deniz'], ['mono', 'Mono']]; let ti = 0;
+document.getElementById('theme').onclick = e => { ti = (ti + 1) % themes.length;
+  document.documentElement.dataset.theme = themes[ti][0]; e.target.textContent = 'Tema: ' + themes[ti][1]; };
+
+let capTimer;
+function say(text, who='OS'){ caption.innerHTML = `<small>${who}</small>${text}`; caption.classList.add('show');
+  clearTimeout(capTimer); capTimer = setTimeout(() => caption.classList.remove('show'), 6500); }
+function setOrb(state){ orb.className = 'orb ' + state; }
+
+function respond(q){
+  setOrb('thinking'); say('Düşünüyorum…');
+  setTimeout(() => {
+    const s = q.toLocaleLowerCase('tr');
+    let tile, reply;
+    if (s.includes('sunucu')){
+      tile = `<div class="label">Sunucular</div>
+        <div class="list"><div class="row"><span>api-1</span><span class="accent">● çalışıyor</span></div>
+        <div class="row"><span>db-1</span><span class="accent">● çalışıyor</span></div>
+        <div class="row"><span>edge-3</span><span style="color:var(--a3)">● 2 dk yanıt yok</span></div></div>`;
+      reply = 'Sunucu paneli eklendi. edge-3 iki dakikadır yanıt vermiyor.';
+    } else if (s.includes('not')){
+      tile = `<div class="label">Not</div><div style="font-size:18px;line-height:1.5">${q.replace(/^.*?not(u|)\s*/i,'') || 'Yeni not'}</div>`;
+      reply = 'Not masaüstüne eklendi.';
+    } else {
+      tile = `<div class="label">Yeni</div><div style="font-size:18px;line-height:1.5">${q}</div><div class="sub">Ajanın ürettiği panel burada şekillenir</div>`;
+      reply = 'Bunu senin için bir panele dönüştürdüm.';
+    }
+    const t = document.createElement('div'); t.className = 'tile w2 h1'; t.dataset.id = 'p' + Date.now(); t.innerHTML = tile;
+    addResize(t);
+    flip(() => { grid.insertBefore(t, grid.children[1]); });
+    document.querySelector('.stage').scrollTo({ top: 0, behavior: 'smooth' });
+    setOrb('breathe'); say(reply, 'Ajan');
+  }, 1600);
+}
+
+// Ajan kalp atışı: gerçekte 10 dakikada bir; taslakta 25 saniyeye hızlandırıldı.
+let beats = 0, lastBeat = Date.now();
+function heartbeat(){
+  if (orb.classList.contains('listening') || dock.classList.contains('typing')) return;
+  beats++; lastBeat = Date.now(); setOrb('thinking');
+  setTimeout(() => {
+    const changes = [];
+    const hava = grid.querySelector('[data-id="hava"]');
+    if (hava){ const t = 5 + (beats % 4); const big = hava.querySelector('.big'); big.textContent = t + '°';
+      big.classList.remove('swap'); void big.offsetWidth; big.classList.add('swap');
+      hava.classList.remove('fresh'); void hava.offsetWidth; hava.classList.add('fresh'); changes.push('hava tazelendi'); }
+    if (beats === 1 && !grid.querySelector('[data-id="yaklasan"]')){
+      const t = document.createElement('div'); t.className = 'tile w2 h1 fresh'; t.dataset.id = 'yaklasan';
+      t.innerHTML = '<div class="label">15 dakika sonra</div><div style="font-size:20px">Tasarım toplantısı</div><div class="sub">Hazırlık notların hazır · taslak dosyasını açayım mı?</div>';
+      addResize(t); flip(() => grid.insertBefore(t, grid.firstElementChild)); changes.push('toplantı hatırlatması eklendi');
+    }
+    if (beats === 2){ const odak = grid.querySelector('[data-id="odak"]');
+      if (odak){ flip(() => odak.remove()); changes.push('kullanmadığın odak paneli kaldırıldı'); } }
+    if (beats === 3){ const y = grid.querySelector('[data-id="yaklasan"]');
+      if (y){ y.querySelector('.label').textContent = 'Şu an'; y.querySelector('.sub').textContent = 'Toplantı başladı · notlar açık';
+        y.classList.remove('fresh'); void y.offsetWidth; y.classList.add('fresh'); changes.push('toplantı paneli güncellendi'); } }
+    setOrb('breathe'); say('Masaüstünü güncelledim: ' + changes.join(', ') + '.', 'Kalp atışı');
+  }, 1400);
+}
+setInterval(heartbeat, 25000);
+setTimeout(heartbeat, 6000);
+setInterval(() => { const m = Math.round((Date.now() - lastBeat) / 60000);
+  document.getElementById('liveText').textContent = m < 1 ? 'Canlı · az önce güncellendi' : `Canlı · ${m} dk önce güncellendi`; }, 5000);
+
+orb.onclick = () => {
+  if (dock.classList.contains('typing')) return;
+  setOrb('listening'); say('Dinliyorum…');
+  setTimeout(() => { say('“Sunucularımın durumunu göster”', 'Sen'); respond('sunucularımın durumunu göster'); }, 2200);
+};
+function openType(ch){ dock.classList.add('typing'); setOrb('breathe'); setTimeout(() => input.focus(), 50); if (ch) input.value += ch; }
+function closeType(){ dock.classList.remove('typing'); input.value = ''; input.blur(); }
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape'){ closeType(); return; }
+  if (document.activeElement === input){
+    if (e.key === 'Enter' && input.value.trim()){ const q = input.value.trim(); closeType(); say(`“${q}”`, 'Sen'); respond(q); }
+    return;
+  }
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey){ e.preventDefault(); openType(e.key); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[package]
+name = "os-mcp"
+version = "0.1.0"
+edition = "2021"
+
+# The OS's MCP server: the tools the agent uses to drive the OS (render_ui, health, ...).
+[dependencies]
+serde_json = "1"

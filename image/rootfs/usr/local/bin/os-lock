@@ -1,0 +1,15 @@
+#!/bin/bash
+# Locks the session with hyprlock (config: ~/.config/hypr/hyprlock.conf, rendered by os-theme).
+# Refuses when the account has no usable password: hyprlock authenticates through PAM, so locking
+# a passwordless (locked "L") account would make the session impossible to unlock.
+pidof hyprlock >/dev/null && exit 0
+status=$(passwd -S "$USER" 2>/dev/null | awk '{print $2}')
+if [ "$status" != P ]; then
+  flag=${XDG_RUNTIME_DIR:-/tmp}/os-lock-warned
+  if [ ! -e "$flag" ]; then
+    touch "$flag"
+    notify-send -a system "Screen lock off" "This account has no password yet." 2>/dev/null
+  fi
+  exit 1
+fi
+exec hyprlock

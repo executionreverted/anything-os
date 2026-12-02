@@ -1,0 +1,14 @@
+#!/bin/bash
+# On first boot, grows the root partition to fill the whole USB drive, then disables itself.
+set -u
+src=$(findmnt -no SOURCE / | sed 's/\[.*\]//')
+part_name=$(basename "$src")
+disk=/dev/$(lsblk -no PKNAME "$src" | head -1)
+part_num=$(cat "/sys/class/block/$part_name/partition")
+
+echo "root: $src, disk: $disk, partition: $part_num"
+sgdisk -e "$disk" || true          # move the GPT backup header to the end of the disk
+growpart "$disk" "$part_num" || true
+partprobe "$disk" 2>/dev/null || true
+btrfs filesystem resize max /
+mkdir -p /var/lib && touch /var/lib/os-grow-root.done

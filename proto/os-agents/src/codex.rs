@@ -1,0 +1,340 @@
+//! OpenAI Codex CLI sessions: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl ($CODEX_HOME overrides).
+//! Current rollouts wrap every line as {timestamp, type, payload} (session_meta, response_item, turn_context,
+//! event_msg, compacted); older ones put the items directly on the line. Both are accepted. Read-only.
+use crate::jsonl;
+use crate::model::*;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const FULL_LIMIT: u64 = 16 * 1024 * 1024;
+const HEAD: u64 = 256 * 1024;
+const TAIL: u64 = 1024 * 1024;
+const READER_TAIL: u64 = 8 * 1024 * 1024;
+const MAX_ITEMS: usize = 600;
+
+pub fn root() -> PathBuf {
+    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
+}
+
+/// rollout-*.jsonl under sessions/ (date folders), with modification time and size.
+pub fn transcripts(root: &Path) -> Vec<(PathBuf, i64, u64)> {
+    let mut out = Vec::new();
+    walk(&root.join("sessions"), 0, &mut out);
+    out
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, i64, u64)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let path = e.path();
+        if ft.is_dir() && depth < 4 {
+            walk(&path, depth + 1, out);
+        } else if ft.is_file() && path.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+            if let Ok(m) = e.metadata() {
+                if m.len() > 0 {
+                    out.push((path, mtime_ms(&m), m.len()));
+                }
+            }
+        }
+    }
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty())
+}
+
+/// (kind, payload, timestamp) for both the wrapped and the legacy line shapes.
+fn normalize(v: &Value) -> Option<(&str, &Value, Option<i64>)> {
+    let ts = str_of(v, "timestamp").and_then(parse_iso_ms);
+    match (str_of(v, "type"), v.get("payload")) {
+        (Some(kind), Some(p)) => Some((kind, p, ts)),
+        (Some("message" | "function_call" | "function_call_output" | "custom_tool_call" | "custom_tool_call_output" | "local_shell_call" | "reasoning"), None) => {
+            Some(("response_item", v, ts))
+        }
+        (None, None) if v.get("id").is_some() && v.get("record_type").is_none() => Some(("session_meta", v, ts)),
+        _ => None,
+    }
+}
+
+fn message_text(p: &Value) -> String {
+    p.get("content")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|b| str_of(b, "text")).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default()
+}
+
+#[derive(Default)]
+struct Acc {
+    id: Option<String>,
+    cwd: Option<String>,
+    branch: Option<String>,
+    model: Option<String>,
+    first_prompt: Option<String>,
+    first_ts: Option<i64>,
+    last_ts: Option<i64>,
+    count: usize,
+}
+
+impl Acc {
+    fn feed(&mut self, v: &Value) {
+        let Some((kind, p, ts)) = normalize(v) else { return };
+        if let Some(ts) = ts {
+            self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
+            self.last_ts = Some(self.last_ts.map_or(ts, |l| l.max(ts)));
+        }
+        match kind {
+            "session_meta" => {
+                self.id = self.id.take().or(str_of(p, "id").map(str::to_string));
+                self.cwd = self.cwd.take().or(str_of(p, "cwd").map(str::to_string));
+                if let Some(b) = p.get("git").and_then(|g| str_of(g, "branch")) {
+                    self.branch = Some(b.to_string());
+                }
+                if let Some(ts) = str_of(p, "timestamp").and_then(parse_iso_ms) {
+                    self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
+                }
+            }
+            "turn_context" => {
+                if self.cwd.is_none() {
+                    self.cwd = str_of(p, "cwd").map(str::to_string);
+                }
+                if let Some(m) = str_of(p, "model") {
+                    self.model = Some(m.to_string());
+                }
+            }
+            "response_item" if str_of(p, "type") == Some("message") => {
+                let text = message_text(p);
+                match str_of(p, "role") {
+                    Some("user") if !is_injected(&text) && !text.trim().is_empty() => {
+                        self.count += 1;
+                        if self.first_prompt.is_none() {
+                            self.first_prompt = Some(one_line(&text, 140));
+                        }
+                    }
+                    Some("assistant") if !text.trim().is_empty() => self.count += 1,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Codex session id from a rollout file name (the trailing UUID).
+fn id_from_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    (stem.len() >= 36).then(|| stem[stem.len() - 36..].to_string())
+}
+
+pub fn summarize(path: &Path, mtime: i64, size: u64) -> Option<Session> {
+    let mut acc = Acc::default();
+    let mut approx = false;
+    if size <= FULL_LIMIT {
+        jsonl::for_each(path, 0, size, |v| {
+            acc.feed(&v);
+            true
+        })
+        .ok()?;
+    } else {
+        jsonl::for_each(path, 0, HEAD, |v| {
+            acc.feed(&v);
+            true
+        })
+        .ok()?;
+        jsonl::for_each(path, size - TAIL, size, |v| {
+            acc.feed(&v);
+            true
+        })
+        .ok()?;
+        acc.count = ((acc.count as f64) * (size as f64) / ((HEAD + TAIL) as f64)).round() as usize;
+        approx = true;
+    }
+    if acc.count == 0 && acc.first_prompt.is_none() {
+        return None;
+    }
+    Some(Session {
+        harness: Harness::Codex,
+        id: acc.id.or_else(|| id_from_name(path))?,
+        title: acc.first_prompt.unwrap_or_default(),
+        cwd: acc.cwd.unwrap_or_default(),
+        branch: acc.branch,
+        model: acc.model,
+        messages: acc.count,
+        approx,
+        created_ms: acc.first_ts.unwrap_or(mtime),
+        updated_ms: acc.last_ts.unwrap_or(mtime),
+        source: path.to_path_buf(),
+    })
+}
+
+/// Tool name and parsed input of a call item.
+fn call_parts(p: &Value) -> (String, Value) {
+    let ty = str_of(p, "type").unwrap_or("");
+    match ty {
+        "local_shell_call" => ("shell".into(), p.get("action").cloned().unwrap_or(Value::Null)),
+        "custom_tool_call" => (str_of(p, "name").unwrap_or("tool").to_string(), p.get("input").cloned().unwrap_or(Value::Null)),
+        _ => {
+            let name = str_of(p, "name").unwrap_or("tool").to_string();
+            let args = p.get("arguments");
+            let input = match args {
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+                Some(v) => v.clone(),
+                None => Value::Null,
+            };
+            (name, input)
+        }
+    }
+}
+
+/// apply_patch input -> the touched file names.
+fn patch_files(input: &Value) -> Option<String> {
+    let text = input.as_str().or_else(|| input.get("input").and_then(|i| i.as_str()))?;
+    let files: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")).or_else(|| l.strip_prefix("*** Delete File: ")))
+        .collect();
+    (!files.is_empty()).then(|| files.join(", "))
+}
+
+/// Output text and error flag of a *_output item (the output may be a JSON string {output, metadata{exit_code}}).
+fn output_parts(p: &Value) -> (String, bool) {
+    let raw = p.get("output").map(|o| match o {
+        Value::String(s) => s.clone(),
+        Value::Object(_) => o.get("content").map(json_text).unwrap_or_else(|| o.to_string()),
+        other => json_text(other),
+    });
+    let raw = raw.unwrap_or_default();
+    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+        if let Some(out) = v.get("output").and_then(|o| o.as_str()) {
+            let code = v.get("metadata").and_then(|m| m.get("exit_code")).and_then(|c| c.as_i64()).unwrap_or(0);
+            return (out.to_string(), code != 0);
+        }
+    }
+    let err = p.get("output").and_then(|o| o.get("success")).and_then(|s| s.as_bool()) == Some(false);
+    (raw, err)
+}
+
+pub fn transcript(path: &Path) -> Transcript {
+    let size = jsonl::size(path);
+    let start = size.saturating_sub(READER_TAIL);
+    let mut t = Transcript { head_cut: start > 0, ..Default::default() };
+    let mut cwd = String::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    let _ = jsonl::for_each(path, start, size, |v| {
+        let Some((kind, p, ts)) = normalize(&v) else { return true };
+        match kind {
+            "session_meta" | "turn_context" => {
+                if let Some(c) = str_of(p, "cwd") {
+                    cwd = c.to_string();
+                }
+                if let Some(m) = str_of(p, "model") {
+                    t.model = Some(m.to_string());
+                }
+            }
+            "compacted" => t.items.push(Item::Note { text: "compacted".into(), error: false }),
+            "response_item" => match str_of(p, "type").unwrap_or("") {
+                "message" => {
+                    let text = message_text(p);
+                    if text.trim().is_empty() || is_injected(&text) {
+                        return true;
+                    }
+                    let text = clip(text.trim(), 6000, 200);
+                    match str_of(p, "role") {
+                        Some("user") => t.items.push(Item::User { text, ts }),
+                        Some("assistant") => t.items.push(Item::Assistant { text, ts }),
+                        _ => {}
+                    }
+                }
+                "function_call" | "custom_tool_call" | "local_shell_call" => {
+                    let (name, input) = call_parts(p);
+                    let arg = if name == "apply_patch" { patch_files(&input).unwrap_or_default() } else { tool_arg(&name, &input, &cwd) };
+                    if let Some(id) = str_of(p, "call_id").or_else(|| str_of(p, "id")) {
+                        calls.insert(id.to_string(), t.items.len());
+                    }
+                    t.items.push(Item::Tool { name, arg: one_line(&arg, 90), detail: tool_detail(&input, None), error: false, ts });
+                }
+                "function_call_output" | "custom_tool_call_output" => {
+                    let (out, err) = output_parts(p);
+                    if let Some(&ix) = str_of(p, "call_id").and_then(|id| calls.get(id)) {
+                        if let Some(Item::Tool { detail, error, .. }) = t.items.get_mut(ix) {
+                            if !out.trim().is_empty() {
+                                detail.push_str(&format!("\n→ {}", clip(out.trim(), 1500, 24)));
+                            }
+                            *error |= err;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            "event_msg" if str_of(p, "type") == Some("error") => t.items.push(Item::Note { text: "error".into(), error: true }),
+            _ => {}
+        }
+        true
+    });
+    if t.items.len() > MAX_ITEMS {
+        t.items.drain(..t.items.len() - MAX_ITEMS);
+        t.head_cut = true;
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(rel: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(rel)
+    }
+
+    const ROLLOUT: &str = "codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl";
+
+    #[test]
+    fn finds_rollouts() {
+        let files = transcripts(&fixture("codex"));
+        assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn summary() {
+        let p = fixture(ROLLOUT);
+        let s = summarize(&p, 0, jsonl::size(&p)).expect("session");
+        assert_eq!(s.id, "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
+        assert_eq!(s.cwd, "/home/cnr/proj");
+        assert_eq!(s.branch.as_deref(), Some("feature/x"));
+        assert_eq!(s.model.as_deref(), Some("gpt-5-codex"));
+        assert_eq!(s.title, "make the tests pass");
+        // 1 user prompt + 2 assistant messages (injected environment/instructions turns do not count).
+        assert_eq!(s.messages, 3);
+    }
+
+    #[test]
+    fn legacy_shape() {
+        let p = fixture("codex/sessions/2025/06/01/rollout-2025-06-01T08-00-00-5973b6c0-94b8-487b-a530-2aeb6098ae0e.jsonl");
+        let s = summarize(&p, 0, jsonl::size(&p)).expect("session");
+        assert_eq!(s.id, "5973b6c0-94b8-487b-a530-2aeb6098ae0e");
+        assert_eq!(s.title, "explain this repo");
+        assert_eq!(s.messages, 2);
+    }
+
+    #[test]
+    fn transcript_items() {
+        let t = transcript(&fixture(ROLLOUT));
+        assert_eq!(t.model.as_deref(), Some("gpt-5-codex"));
+        let tools: Vec<(String, String, bool)> = t
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Tool { name, arg, error, .. } => Some((name.clone(), arg.clone(), *error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            vec![("shell".into(), "cargo test".into(), true), ("apply_patch".into(), "src/lib.rs".into(), false)]
+        );
+        assert!(matches!(&t.items[0], Item::User { text, .. } if text == "make the tests pass"));
+        assert!(matches!(t.items.last(), Some(Item::Assistant { text, .. }) if text.contains("pass now")));
+        assert!(t.items.iter().any(|i| matches!(i, Item::Note { text, .. } if text == "compacted")));
+    }
+}

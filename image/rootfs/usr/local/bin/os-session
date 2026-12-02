@@ -1,0 +1,75 @@
+#!/bin/bash
+# OS session: runs cage + os-shell in a loop.
+# - Restarts os-shell if it exits (deploy = replace the binary + kill os-shell).
+# - After repeated fast crashes, falls back to software rendering (lavapipe + pixman).
+STATE_DIR=$HOME/.local/state
+LOG=$STATE_DIR/os-shell.log
+MODE_FILE=$STATE_DIR/render-mode
+mkdir -p "$STATE_DIR"
+
+export XKB_DEFAULT_LAYOUT=tr
+# CLI login flows (claude, codex, opencode) open a browser via xdg-open; inside cage Firefox comes to the front.
+export BROWSER=firefox
+export MOZ_ENABLE_WAYLAND=1
+export PATH="$HOME/.npm-global/bin:$PATH"
+# The OS's OpenCode config (model + permissions): critical/destructive commands require approval in the shell.
+export OPENCODE_CONFIG=/etc/os/opencode.json
+# The user's API keys (mode 600, readable only by this user).
+if [ -f "$HOME/.config/os/secrets.env" ]; then
+  set -a; . "$HOME/.config/os/secrets.env"; set +a
+fi
+export RUST_LOG=${RUST_LOG:-info}
+
+LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -1)
+mode=${OS_RENDER:-gpu}
+fast_fails=0
+
+log() { echo "[os-session $(date '+%F %T')] $*" >> "$LOG"; }
+
+while true; do
+  # Truncate the log if it exceeds 5 MB.
+  [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 5242880 ] && tail -c 1048576 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+
+  if [ "$mode" = software ]; then
+    export VK_ICD_FILENAMES=$LVP_ICD
+    export WLR_RENDERER=pixman
+  else
+    unset VK_ICD_FILENAMES WLR_RENDERER
+  fi
+  echo "$mode" > "$MODE_FILE"
+  export OS_RENDER_MODE=$mode
+  log "starting (render=$mode)"
+
+  start=$(date +%s)
+  compositor=${OS_COMPOSITOR:-hyprland}
+  if [ "$compositor" = hyprland ] && command -v Hyprland >/dev/null && [ "$fast_fails" -lt 2 ]; then
+    # Create the user files that Hyprland sources if they are missing (otherwise an error banner appears).
+    mkdir -p "$HOME/.config/hypr" "$HOME/.config/os"
+    [ -f "$HOME/.config/hypr/user.lua" ] || echo "-- Your personal Hyprland additions (Lua)" > "$HOME/.config/hypr/user.lua"
+    log "compositor: hyprland"
+    Hyprland --config /etc/os/hypr/hyprland.lua >> "$LOG" 2>&1
+  else
+    log "compositor: cage"
+    cage -s -- /usr/local/bin/os-shell-start >> "$LOG" 2>&1
+  fi
+  rc=$?
+  dur=$(( $(date +%s) - start ))
+  log "exited rc=$rc duration=${dur}s"
+
+  if [ "$dur" -lt 10 ]; then
+    fast_fails=$((fast_fails + 1))
+  else
+    fast_fails=0
+  fi
+
+  if [ "$mode" = gpu ] && [ "$fast_fails" -ge 2 ]; then
+    log "crashed repeatedly with GPU, switching to software rendering"
+    mode=software
+    fast_fails=0
+  elif [ "$fast_fails" -ge 4 ]; then
+    log "does not start with software rendering either, staying in the terminal"
+    echo "os-shell failed to start. Log: $LOG  (to retry: os-session)"
+    exit 1
+  fi
+  sleep 1
+done

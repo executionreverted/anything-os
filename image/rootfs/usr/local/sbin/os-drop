@@ -1,0 +1,33 @@
+#!/bin/bash
+# At boot, applies the updates in OSDROP/update:
+#   os-shell             -> /usr/local/bin/os-shell
+#   *.pkg.tar.zst        -> pacman -U
+# Applied ones are moved under OSDROP/update/applied/, the log is written to OSDROP/logs/drop.log.
+DROP=/mnt/drop
+UPD=$DROP/update
+LOG=$DROP/logs/drop.log
+mountpoint -q "$DROP" || exit 0
+mkdir -p "$UPD/applied" "$DROP/logs"
+ts=$(date +%Y%m%d-%H%M%S)
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+
+if [ -f "$UPD/os-shell" ]; then
+  if install -m 755 "$UPD/os-shell" /usr/local/bin/os-shell; then
+    mv "$UPD/os-shell" "$UPD/applied/os-shell.$ts"
+    log "os-shell updated"
+  else
+    log "ERROR: could not install os-shell"
+  fi
+fi
+
+shopt -s nullglob
+pkgs=("$UPD"/*.pkg.tar.zst)
+if [ ${#pkgs[@]} -gt 0 ]; then
+  if pacman -U --noconfirm "${pkgs[@]}" >> "$LOG" 2>&1; then
+    mv "${pkgs[@]}" "$UPD/applied/"
+    log "packages installed: ${#pkgs[@]}"
+  else
+    log "ERROR: package installation failed"
+  fi
+fi
+exit 0

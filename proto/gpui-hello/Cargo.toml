@@ -1,0 +1,13 @@
+[package]
+name = "gpui-hello"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gpui = "0.2.2"
+env_logger = "0.11"
+log = "0.4"
+
+# Temporary (Linux): gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3 does not build with the new libc.
+[patch.crates-io]
+xattr = { path = "patches/xattr" }

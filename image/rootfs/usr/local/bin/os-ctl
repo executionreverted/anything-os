@@ -1,0 +1,9 @@
+#!/bin/bash
+# Sends commands to the OS shell (for Hyprland keybindings and scripts). E.g.: os-ctl prompt | settings | new | heartbeat
+INBOX="$HOME/.local/state/os-shell/inbox"
+mkdir -p "$(dirname "$INBOX")"
+case "${1:-}" in
+  prompt|settings|new|heartbeat|connect) echo "/$1" >> "$INBOX" ;;
+  say) shift; echo "$*" >> "$INBOX" ;;
+  *) echo "usage: os-ctl prompt|settings|new|heartbeat|connect|say <message>"; exit 1 ;;
+esac

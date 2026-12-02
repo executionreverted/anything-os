@@ -1,0 +1,177 @@
+-- LLM-first OS: Hyprland configuration (owned by the OS, Hyprland 0.57+ Lua format).
+-- User additions: ~/.config/hypr/user.lua   Display: ~/.config/os/display.lua (written by onboarding/the agent)
+-- Visual language: Nothing + Teenage Engineering — black, hairline gray borders, no shadows, no blur.
+-- Colours, radius, gaps and cursor come from the os-theme files below.
+
+local home = os.getenv("HOME") or ""
+
+local function load_if_exists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        dofile(path)
+    end
+end
+
+-- Theme: /etc/os/theme/theme.toml (defaults) + ~/.config/os/theme.toml (overrides via os-theme set).
+-- Flat TOML subset (key = "string" | key = int); `os-theme apply` runs `hyprctl reload` after changes.
+local theme = {}
+local function read_theme(path)
+    local f = io.open(path, "r")
+    if not f then
+        return
+    end
+    for line in f:lines() do
+        local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+        if k then
+            theme[k:lower()] = (v:gsub('^"(.*)"$', "%1"))
+        end
+    end
+    f:close()
+end
+read_theme("/etc/os/theme/theme.toml")
+read_theme(home .. "/.config/os/theme.toml")
+local function T(k, default)
+    return theme[k] or default
+end
+local function N(k, default)
+    return tonumber(theme[k]) or default
+end
+local function col(k, default)
+    return "rgba(" .. (T(k, default):gsub("#", "")) .. "ff)"
+end
+local function file_exists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+load_if_exists(home .. "/.config/os/display.lua")
+
+-- OS shell: desktop (background layer) + dock (top layer). os-shell-start restarts it if it exits.
+hl.on("hyprland.start", function()
+    hl.exec_cmd("/usr/local/bin/os-shell-start")
+    -- Idle: lock after idle_lock, screen off after idle_screen_off (~/.config/hypr/hypridle.conf, from os-theme).
+    hl.exec_cmd("hypridle")
+end)
+
+local cursor_size = tostring(N("cursor_size", 24))
+hl.env("XCURSOR_THEME", T("cursor_theme", "Adwaita"))
+hl.env("XCURSOR_SIZE", cursor_size)
+hl.env("HYPRCURSOR_THEME", T("cursor_theme", "Adwaita"))
+hl.env("HYPRCURSOR_SIZE", cursor_size)
+hl.env("MOZ_ENABLE_WAYLAND", "1")
+-- libadwaita: dark without a settings portal. Qt: qt6ct when installed, else follow GTK.
+hl.env("ADW_DEBUG_COLOR_SCHEME", "prefer-dark")
+if file_exists("/usr/lib/qt6/plugins/platformthemes/libqt6ct.so") then
+    hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+else
+    hl.env("QT_QPA_PLATFORMTHEME", "gtk3")
+end
+
+hl.config({
+    general = {
+        gaps_in = N("gaps_in", 8),
+        gaps_out = N("gaps_out", 20),
+        border_size = N("border", 1),
+        col = {
+            active_border = col("edge_lit", "#333333"),
+            inactive_border = col("edge", "#1a1a1a"),
+        },
+        resize_on_border = true,
+        allow_tearing = false,
+        layout = "dwindle",
+    },
+    decoration = {
+        rounding = N("radius", 16),
+        rounding_power = 2,
+        active_opacity = 1.0,
+        inactive_opacity = 1.0,
+        shadow = {
+            enabled = false,
+        },
+        blur = {
+            enabled = false,
+        },
+    },
+    animations = {
+        enabled = true,
+    },
+})
+
+-- Calm, springy motion
+hl.curve("soft", { type = "bezier", points = { { 0.2, 0.9 }, { 0.2, 1.0 } } })
+hl.curve("linear", { type = "bezier", points = { { 0, 0 }, { 1, 1 } } })
+hl.curve("spring", { type = "spring", mass = 1, stiffness = 260, damping = 26 })
+hl.animation({ leaf = "global", enabled = true, speed = 8, bezier = "soft" })
+hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "spring", style = "popin 92%" })
+hl.animation({ leaf = "windowsOut", enabled = true, speed = 2, bezier = "linear", style = "popin 92%" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, spring = "spring" })
+hl.animation({ leaf = "border", enabled = true, speed = 5, bezier = "soft" })
+hl.animation({ leaf = "fade", enabled = true, speed = 3, bezier = "soft" })
+hl.animation({ leaf = "layersIn", enabled = true, speed = 4, bezier = "soft", style = "fade" })
+hl.animation({ leaf = "layersOut", enabled = true, speed = 2, bezier = "linear", style = "fade" })
+hl.animation({ leaf = "workspaces", enabled = true, speed = 4, bezier = "soft", style = "slidefade 12%" })
+
+hl.config({ dwindle = { preserve_split = true } })
+
+hl.config({
+    misc = {
+        force_default_wallpaper = 0,
+        background_color = col("bg", "#000000"),
+        disable_hyprland_logo = true,
+        disable_splash_rendering = true,
+        focus_on_activate = true,
+    },
+})
+
+hl.config({
+    input = {
+        kb_layout = "tr",
+        follow_mouse = 1,
+        touchpad = {
+            natural_scroll = true,
+        },
+    },
+})
+
+-- Windows open floating by default (above the bento tiles on the desktop).
+hl.window_rule({
+    name = "os-float-all",
+    match = { class = ".*" },
+    float = true,
+    size = "1280 820",
+    center = true,
+})
+
+hl.window_rule({
+    name = "os-no-maximize",
+    match = { class = ".*" },
+    suppress_event = "maximize",
+})
+
+-- Keybindings
+local mod = "SUPER"
+hl.bind(mod .. " + Return", hl.dsp.exec_cmd("os-term"))
+hl.bind(mod .. " + B", hl.dsp.exec_cmd("firefox"))
+hl.bind(mod .. " + Q", hl.dsp.window.close())
+hl.bind(mod .. " + F", hl.dsp.window.float({ action = "toggle" }))
+hl.bind(mod .. " + Space", hl.dsp.exec_cmd("/usr/local/bin/os-ctl prompt"))
+hl.bind(mod .. " + comma", hl.dsp.exec_cmd("/usr/local/bin/os-ctl settings"))
+hl.bind(mod .. " + L", hl.dsp.exec_cmd("/usr/local/bin/os-lock"))
+hl.bind(mod .. " + left", hl.dsp.focus({ direction = "left" }))
+hl.bind(mod .. " + right", hl.dsp.focus({ direction = "right" }))
+hl.bind(mod .. " + up", hl.dsp.focus({ direction = "up" }))
+hl.bind(mod .. " + down", hl.dsp.focus({ direction = "down" }))
+for i = 1, 5 do
+    hl.bind(mod .. " + " .. i, hl.dsp.focus({ workspace = i }))
+    hl.bind(mod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
+end
+hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
+hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+load_if_exists(home .. "/.config/hypr/user.lua")

@@ -1,0 +1,15 @@
+sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
+[ -f /tmp/os-mcp.new ] && sudo install -m 755 /tmp/os-mcp.new /usr/local/bin/os-mcp
+for b in os-term os-files os-settings; do
+  [ -f /tmp/$b.new ] && sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new
+done
+# Hyprland reloads its config by itself when the file changes.
+# Copy next to it, then rename (atomic), so Hyprland's file watcher never sees a missing config; then reload.
+if [ -f /tmp/hyprland.lua.new ] && ! cmp -s /tmp/hyprland.lua.new /etc/os/hypr/hyprland.lua; then
+  sudo install -m 644 /tmp/hyprland.lua.new /etc/os/hypr/.hyprland.lua.tmp && sudo mv -f /etc/os/hypr/.hyprland.lua.tmp /etc/os/hypr/hyprland.lua
+  XDG_RUNTIME_DIR=/run/user/1000 HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/1000/hypr | head -1) hyprctl reload >/dev/null && echo "hyprland config reloaded"
+fi
+pkill -x os-shell
+sleep 4
+if pgrep -x os-shell >/dev/null; then echo "os-shell restarted"; else echo "WARNING: os-shell is not running"; fi
+grep -aE 'os-session|\[system\]|\[agent\]' ~/.local/state/os-shell.log | tail -n 4

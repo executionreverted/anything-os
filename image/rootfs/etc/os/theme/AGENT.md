@@ -1,0 +1,72 @@
+# os-theme: reference for the OS agent
+
+The system look (everything outside our GPUI apps: Hyprland borders/gaps/rounding, GTK/Qt apps,
+cursor, icons, notifications, lock screen, idle, bash prompt/ls colours, fastfetch, console,
+GRUB, Firefox) comes from one theme. Only you change it, and only when the user asks for a
+look change in plain language. There is no settings UI for it; do not tell the user to edit files.
+
+- Shipped defaults: `/etc/os/theme/theme.toml` (read only)
+- User overrides: `~/.config/os/theme.toml` (written only by `os-theme set`; never edit it by hand)
+- Every `set`/`apply`/`reset` first copies the previous override file to `~/attic/<unix-secs>-theme/`
+  (`theme.toml` + `.attic.json`). To undo: `os-theme reset` or `set` the old values from that backup.
+
+## Commands (output is KEY=VALUE lines, errors go to stderr as `error: ...`)
+
+| command | does | exit |
+|---|---|---|
+| `os-theme get [KEY...]` | effective values | 0, 2 unknown key |
+| `os-theme set KEY=VALUE ...` | validate all, back up, write, apply (`--no-apply` to only write) | 0, 2 invalid |
+| `os-theme apply` | re-render everything, reload live (Hyprland, cursor, mako, hypridle) | 0 |
+| `os-theme reset` | back up, drop all overrides, apply | 0 |
+| `os-theme diff` | `KEY=VALUE<TAB>default=VALUE` for each override | 0 |
+| `os-theme keys` | schema: `KEY<TAB>TYPE<TAB>RANGE` | 0 |
+
+`set`/`apply` print `changed=N`, `system=ok|skipped|failed` (system targets go through passwordless
+sudo; GRUB changes show at next boot) and `reloaded=...`. GTK/Qt/Firefox apps pick changes up
+when restarted; the bash prompt in new shells.
+
+## Keys
+
+| key | type | affects |
+|---|---|---|
+| `bg` | color | window/desktop background, lock screen, notifications, GRUB background |
+| `tile` | color | raised surfaces: GTK views, cards, popovers, lock input field |
+| `edge` | color | inactive window border, hairlines |
+| `edge_lit` | color | active window border, notification edge, lock input outline, selection |
+| `key` | color | key-like surfaces (tooltips, Qt buttons) |
+| `text` | color | primary text; also GTK "accent" (switches, suggested buttons are white, not coloured) |
+| `muted` | color | secondary text, notification app name, GRUB menu items, prompt user |
+| `faint` | color | tertiary text, separators, unlit dots |
+| `accent` | color | the ONE colour: errors, critical notifications, lock failure, failed-command prompt arrow, GRUB selection |
+| `font_sans` / `font_mono` | font | UI text / labels, terminal, lock clock (must be installed: `fc-list : family`) |
+| `font_size` / `font_mono_size` | int 6-24 | base sizes in pt |
+| `radius` | int 0-32 | window, notification, lock field corner radius (GPUI apps use 16) |
+| `border` | int 0-4 | window border width |
+| `gaps_in` / `gaps_out` | int 0-40 / 0-80 | tiling gaps |
+| `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3-dark`) |
+| `icon_theme` | installed icon theme | default `OS-Mono` (gray folders over Adwaita) |
+| `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |
+| `idle_lock` / `idle_screen_off` | int seconds, 0 = never | hypridle (lock is skipped while the account has no password) |
+| `ansi_0` ... `ansi_15` | color | 16-colour terminal palette (Linux console, CLI tools). 1 and 9 = accent |
+
+## Rules of the aesthetic (Teenage Engineering + Nothing OS)
+
+- Black and grays. Exactly ONE accent colour, used only with meaning (error, critical, failure,
+  destructive, the single "live" dot). If the user asks for another accent (e.g. "make it orange"),
+  change `accent` and also `ansi_1`/`ansi_9` to the same value; never add a second colour.
+- Keep every other colour (including `ansi_2..8`, `ansi_10..15`) a neutral gray (r = g = b).
+  A user asking for a "light" look: invert the grays (`bg` light, `text` dark) consistently; keep one accent.
+- No gradients, glow, blur, shadows, transparency or wallpapers. Flat surfaces, 1px edges.
+- Mono uppercase labels, Inter for reading text. One radius everywhere.
+- Prefer small, reversible changes; tell the user what changed in one line.
+
+## Examples
+
+```sh
+os-theme get accent radius                 # accent=#ff2a1a  radius=16
+os-theme set accent=#ff7a00 ansi_1=#ff7a00 ansi_9=#ff7a00   # "make the accent orange"
+os-theme set radius=8 gaps_out=12          # "tighter, less rounded windows"
+os-theme set font_mono="IBM Plex Mono"     # fails with exit 2 unless the font is installed
+os-theme diff                              # what differs from the shipped look
+os-theme reset                             # back to the shipped look
+```
