@@ -4,6 +4,10 @@
 # - Under Hyprland: Hyprland handles the display setting; if os-shell exits it is restarted here
 #   (deploy = replace the binary + kill os-shell).
 LOG=$HOME/.local/state/os-shell.log
+# Hybrid GPU laptops: keep the shell's GPU probing off the discrete NVIDIA GPU (written by os-session).
+# Only the shell gets these; it strips them when it launches apps so prime-run keeps working.
+GPU_UI_ENV=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os/gpu-ui.env
+[ -f "$GPU_UI_ENV" ] && { set -a; . "$GPU_UI_ENV"; set +a; }
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
   while true; do
     /usr/local/bin/os-shell >> "$LOG" 2>&1

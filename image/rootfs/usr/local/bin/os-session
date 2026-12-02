@@ -1,10 +1,152 @@
 #!/bin/bash
-# OS session: runs cage + os-shell in a loop.
-# - Restarts os-shell if it exits (deploy = replace the binary + kill os-shell).
+# OS session: runs Hyprland (or cage) + os-shell in a loop.
+# - Restarts the compositor if it exits (deploy = replace the binary + kill os-shell).
 # - After repeated fast crashes, falls back to software rendering (lavapipe + pixman).
+# - Picks the GPUs once per start: on hybrid laptops everything renders on the panel GPU
+#   and the discrete GPU stays asleep until a program is started with prime-run.
+# - Runs the os-power watcher, which keeps $XDG_RUNTIME_DIR/os/power current.
+#   os-session gpu   print the GPU decision and exit (OS_SYSFS=<dir> tests it against a fake sysfs).
 STATE_DIR=$HOME/.local/state
 LOG=$STATE_DIR/os-shell.log
 MODE_FILE=$STATE_DIR/render-mode
+RUN_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os
+SYSFS=${OS_SYSFS:-/sys}
+NVIDIA=0x10de
+
+log() { echo "[os-session $(date '+%F %T')] $*" >> "$LOG"; }
+
+# ---------------------------------------------------------------- GPU detection
+
+# Wait (max 5 s) until every PCI display device has a driver and a DRM node.
+# GPU modules load from the root filesystem through udev, so tty1 autologin can get here first.
+# A device that never binds (an NVIDIA card the driver does not support) only costs the timeout.
+wait_for_gpus() {
+  local i d pending
+  for i in $(seq 50); do
+    pending=0
+    for d in "$SYSFS"/bus/pci/devices/*; do
+      [[ $(cat "$d/class" 2>/dev/null) == 0x03* ]] || continue
+      [ -e "$d/driver" ] && compgen -G "$d/drm/card*" >/dev/null || pending=1
+    done
+    [ "$pending" = 0 ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# Print the DRM cards that sit on a PCI device, one name per line (card0, card1, ...).
+# Skips connectors (card1-eDP-1) and non-PCI cards (simpledrm, hyperv_drm).
+pci_cards() {
+  local c
+  for c in "$SYSFS"/class/drm/card*; do
+    [[ ${c##*/} == *-* ]] && continue
+    [ "$(basename "$(readlink -f "$c/device/subsystem")")" = pci ] && echo "${c##*/}"
+  done
+}
+
+attr() { cat "$SYSFS/class/drm/$1/device/$2" 2>/dev/null; }
+
+# Kernel driver bound to a card (nvidia, nouveau, i915, xe, amdgpu...).
+driver() { basename "$(readlink "$SYSFS/class/drm/$1/device/driver")" 2>/dev/null; }
+
+# True if the card drives the built-in panel.
+has_panel() { compgen -G "$SYSFS/class/drm/$1-eDP-*" >/dev/null || compgen -G "$SYSFS/class/drm/$1-LVDS-*" >/dev/null || compgen -G "$SYSFS/class/drm/$1-DSI-*" >/dev/null; }
+
+# True if a monitor is plugged into one of the card's outputs.
+# The status attribute holds the last probe result, so reading it does not wake the GPU.
+has_monitor() { grep -qx connected "$SYSFS/class/drm/$1"-*/status 2>/dev/null; }
+
+# The card that should render everything: the panel GPU, else the firmware's boot GPU, else the first card.
+primary_card() {
+  local c
+  for c in "$@"; do has_panel "$c" && { echo "$c"; return; }; done
+  for c in "$@"; do [ "$(attr "$c" boot_vga)" = 1 ] && { echo "$c"; return; }; done
+  echo "$1"
+}
+
+# Decide the GPU setup and fill GPU_ENV (session-wide) and GPU_UI_ENV (os-shell and os-backdrop only).
+# kind: none (VM / software only), single, hybrid, nvidia (NVIDIA renders the session).
+detect_gpus() {
+  local cards primary c devices vendor
+  GPU_ENV=() GPU_UI_ENV=() GPU_KIND=none
+  wait_for_gpus || log "gpu: a display device has no driver after 5 s (unsupported GPU?)"
+  mapfile -t cards < <(pci_cards)
+  [ "${#cards[@]}" = 0 ] && return
+  primary=$(primary_card "${cards[@]}")
+  vendor=$(attr "$primary" vendor)
+
+  # "nvidia" means the proprietary/open NVIDIA driver renders; an NVIDIA card on nouveau is a plain mesa GPU.
+  if [ "$vendor" = $NVIDIA ] && [ "$(driver "$primary")" = nvidia ]; then
+    GPU_KIND=nvidia
+  elif [ "${#cards[@]}" -gt 1 ]; then
+    GPU_KIND=hybrid
+  else
+    GPU_KIND=single
+  fi
+
+  # Hyprland: the primary card renders; other cards are opened only when a monitor is plugged into them,
+  # so an idle discrete GPU is never touched (a monitor plugged in later needs a session restart).
+  if [ "${#cards[@]}" -gt 1 ] && [ -z "${AQ_DRM_DEVICES:-}" ]; then
+    devices=/dev/dri/$primary
+    for c in "${cards[@]}"; do
+      [ "$c" != "$primary" ] && has_monitor "$c" && devices+=:/dev/dri/$c
+    done
+    GPU_ENV+=("AQ_DRM_DEVICES=$devices")
+  fi
+
+  case $GPU_KIND in
+    hybrid)
+      # GPUI and the backdrop pick this adapter first (4 hex digits of the PCI device id).
+      GPU_ENV+=("ZED_DEVICE_ID=$(attr "$primary" device | sed 's/^0x//')")
+      GPU_ENV+=("OS_UI_GPU=$(attr "$primary" vendor | sed 's/^0x//'):$(attr "$primary" device | sed 's/^0x//')")
+      # Hide the NVIDIA drivers from the UI processes so enumerating adapters does not wake the dGPU.
+      for c in "${cards[@]}"; do
+        if [ "$(driver "$c")" = nvidia ]; then
+          GPU_UI_ENV+=("VK_LOADER_DRIVERS_DISABLE=nvidia*,nouveau*")
+          GPU_UI_ENV+=("__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+          break
+        fi
+      done ;;
+    nvidia)
+      # XWayland GLX and VA-API video decode on the NVIDIA driver.
+      GPU_ENV+=("__GLX_VENDOR_LIBRARY_NAME=nvidia")
+      if [ -e /usr/lib/dri/nvidia_drv_video.so ]; then
+        GPU_ENV+=("LIBVA_DRIVER_NAME=nvidia" "NVD_BACKEND=direct")
+      fi ;;
+  esac
+}
+
+# Print the decision (for logs and `os-session gpu`).
+describe_gpus() {
+  local c
+  echo "kind=$GPU_KIND"
+  for c in $(pci_cards); do
+    echo "card=$c vendor=$(attr "$c" vendor) device=$(attr "$c" device) driver=$(basename "$(readlink "$SYSFS/class/drm/$c/device/driver")") boot_vga=$(attr "$c" boot_vga) panel=$(has_panel "$c" && echo 1 || echo 0)"
+  done
+  for c in "${GPU_ENV[@]}"; do echo "env $c"; done
+  for c in "${GPU_UI_ENV[@]}"; do echo "ui-env $c"; done
+}
+
+# Export the session-wide variables and write the UI-only ones to $RUN_DIR/gpu-ui.env
+# (sourced by whatever starts os-shell / os-backdrop; must not leak into apps, or prime-run loses NVIDIA).
+apply_gpus() {
+  local kv
+  for kv in "${GPU_ENV[@]}"; do export "${kv?}"; done
+  mkdir -p "$RUN_DIR"
+  : > "$RUN_DIR/gpu-ui.env"
+  for kv in "${GPU_UI_ENV[@]}"; do printf 'export %q\n' "$kv" >> "$RUN_DIR/gpu-ui.env"; done
+  describe_gpus | sed 's/^/gpu: /' | while read -r line; do log "$line"; done
+}
+
+if [ "${1:-}" = gpu ]; then
+  LOG=/dev/null
+  detect_gpus
+  describe_gpus
+  exit 0
+fi
+
+# ---------------------------------------------------------------- session
+
 mkdir -p "$STATE_DIR"
 
 export XKB_DEFAULT_LAYOUT=tr
@@ -20,21 +162,27 @@ if [ -f "$HOME/.config/os/secrets.env" ]; then
 fi
 export RUST_LOG=${RUST_LOG:-info}
 
+detect_gpus
+apply_gpus
+
+# AC/battery state for the shell; lives as long as the session, across compositor restarts.
+/usr/local/bin/os-power watch >/dev/null 2>>"$LOG" &
+POWER_PID=$!
+trap 'kill "$POWER_PID" 2>/dev/null' EXIT
+
 LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -1)
 mode=${OS_RENDER:-gpu}
 fast_fails=0
-
-log() { echo "[os-session $(date '+%F %T')] $*" >> "$LOG"; }
 
 while true; do
   # Truncate the log if it exceeds 5 MB.
   [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 5242880 ] && tail -c 1048576 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 
   if [ "$mode" = software ]; then
-    export VK_ICD_FILENAMES=$LVP_ICD
+    export VK_DRIVER_FILES=$LVP_ICD
     export WLR_RENDERER=pixman
   else
-    unset VK_ICD_FILENAMES WLR_RENDERER
+    unset VK_DRIVER_FILES WLR_RENDERER
   fi
   echo "$mode" > "$MODE_FILE"
   export OS_RENDER_MODE=$mode

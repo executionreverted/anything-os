@@ -85,7 +85,7 @@ pacstrap -K "$MNT" \
   grub efibootmgr \
   networkmanager openssh rsync sudo nano less man-db pciutils usbutils jq \
   mesa vulkan-intel vulkan-radeon vulkan-swrast vulkan-icd-loader vulkan-tools \
-  nvidia-open nvidia-utils hyperv \
+  nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
   firefox xdg-utils nodejs npm git ripgrep \
   zram-generator \
@@ -110,7 +110,7 @@ cat "$MNT/etc/fstab"
 echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
-for app in os-term os-files os-settings; do
+for app in os-term os-files os-settings os-agents; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
 done
 
@@ -137,15 +137,13 @@ chmod 440 /etc/sudoers.d/10-wheel
 cp /etc/skel-os/.bash_profile /home/$USERNAME/.bash_profile
 chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 
-# Device independence: remove autodetect so all drivers go into the initramfs.
-sed -i -E 's/^(HOOKS=.*) autodetect/\1/' /etc/mkinitcpio.conf
-grep '^HOOKS' /etc/mkinitcpio.conf
+# Device-independent hooks (no autodetect, no kms) come from /etc/mkinitcpio.conf.d/os.conf.
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
 systemctl enable NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
   os-grow-root.service os-drop.service os-health.timer >/dev/null 2>&1
 
-sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet nvidia_drm.modeset=1"/' /etc/default/grub
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"/' /etc/default/grub
 sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty0"/' /etc/default/grub
 sed -i 's/^#\?GRUB_TERMINAL_INPUT=.*/GRUB_TERMINAL_INPUT="console serial"/' /etc/default/grub
 sed -i 's/^#\?GRUB_TERMINAL_OUTPUT=.*/GRUB_TERMINAL_OUTPUT="gfxterm serial"/' /etc/default/grub
