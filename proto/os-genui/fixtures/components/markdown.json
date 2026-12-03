@@ -1,0 +1,10 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Markdown",
+  "props": {
+   "text": "The build is **green**. Two warnings remain in the docs job.",
+   "size": "lg"
+  }
+ }
+}

@@ -1,0 +1,69 @@
+//! The tool registry: every module lists its tools here as plain data (name, description, schema, run).
+use serde_json::{json, Value};
+
+pub struct Tool {
+    pub name: &'static str,
+    pub describe: fn() -> String,
+    pub schema: fn() -> Value,
+    pub run: fn(&Value) -> Outcome,
+}
+
+pub struct Image {
+    pub base64: String,
+    pub mime: &'static str,
+}
+
+pub struct Reply {
+    pub text: String,
+    pub image: Option<Image>,
+}
+
+pub type Outcome = Result<Reply, String>;
+
+pub fn ok(text: impl Into<String>) -> Outcome {
+    Ok(Reply { text: text.into(), image: None })
+}
+
+/// Every tool the server offers, in the order tools/list shows them.
+pub fn all() -> Vec<&'static Tool> {
+    let groups: &[&'static [Tool]] = &[
+        crate::tiles::TOOLS,
+        crate::deck::TOOLS,
+        crate::history::TOOLS,
+        crate::desktop::TOOLS,
+        crate::preview::TOOLS,
+        crate::brief::TOOLS,
+    ];
+    let tail: &[&'static [Tool]] = &[crate::attic::TOOLS];
+    groups.iter().chain(crate::ostools::GROUPS).chain(tail).copied().flat_map(|g: &'static [Tool]| g.iter()).collect()
+}
+
+pub fn list() -> Value {
+    let tools: Vec<Value> = all()
+        .into_iter()
+        .map(|t| json!({ "name": t.name, "description": (t.describe)(), "inputSchema": (t.schema)() }))
+        .collect();
+    json!(tools)
+}
+
+pub fn call(name: &str, args: &Value) -> Outcome {
+    match all().into_iter().find(|t| t.name == name) {
+        Some(t) => (t.run)(args),
+        None => Err(format!("unknown tool: {name}")),
+    }
+}
+
+/// A string argument, trimmed; "" when absent.
+pub fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or("")
+}
+
+/// An optional argument that is present and not null.
+pub fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
+    args.get(key).filter(|v| !v.is_null())
+}
+
+/// An object schema with the given properties and required keys.
+pub fn object(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required })
+}

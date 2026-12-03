@@ -1,0 +1,25 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal",
+   "gap": 8
+  },
+  "children": [
+   {
+    "type": "Badge",
+    "props": {
+     "text": "synced"
+    }
+   },
+   {
+    "type": "Badge",
+    "props": {
+     "text": "offline",
+     "tone": "bad"
+    }
+   }
+  ]
+ }
+}

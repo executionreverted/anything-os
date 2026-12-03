@@ -1,6 +1,7 @@
 //! Right-click context menus. Everything has one: tiles, elements inside tiles, the desktop, the orb, dock apps.
 //! The OS adds built-in items; the agent can add its own through render_ui (`menu` on the tile, or
 //! `props.menu` on any element): [{"label": "...", "prompt": "..."} | {"label", "url"} | {"label", "copy"} | {"label", "ask"}].
+use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::{apps, canvas::SIZE_CYCLE, desktop::Part, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton};
@@ -64,7 +65,8 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn animating(&self) -> bool {
+    /// True while the menu still fades in. `dt` is the frame step in seconds.
+    pub fn animating(&mut self, _dt: f32) -> bool {
         self.t < 0.99
     }
 }
@@ -119,6 +121,7 @@ impl Shell {
             return;
         }
         self.desk.menu = Some(Menu { part, x, y, title, items, t: 0.0 });
+        self.fx(Fx::MenuOpen, Some((x, y)));
     }
 
     pub(crate) fn tile_menu(&mut self, id: &str, x: f32, y: f32) {
@@ -201,7 +204,7 @@ impl Shell {
         match action {
             Action::Prompt(p) => self.user_prompt(p),
             Action::Ask(prefill) => {
-                self.desk.typing = true;
+                self.open_input();
                 self.input = prefill;
             }
             Action::Slash(cmd) => self.command_or_prompt(cmd.to_string()),
@@ -225,11 +228,9 @@ impl Shell {
                     self.desk.expanded = None;
                 }
                 self.canvas.remove(&id);
+                self.fx(Fx::AtticIn, None);
             }
-            Action::ToggleEdit => {
-                self.desk.edit = !self.desk.edit;
-                self.desk.selected = None;
-            }
+            Action::ToggleEdit => self.toggle_edit(),
             Action::Settings => {
                 self.settings_open = !self.settings_open;
                 self.settings_filter.clear();
@@ -243,6 +244,31 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Transparent layer under the open text input: a left click outside it closes the input and goes
+    /// nowhere else (so the click doesn't also open a tile). The draft stays for the next time.
+    pub(crate) fn render_input_catcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.desk.typing || self.desk.menu.is_some() {
+            return None;
+        }
+        Some(
+            div()
+                .id("input-catcher")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        this.close_input();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Transparent layer under an open menu: a left click anywhere else closes it (and goes nowhere else).
@@ -293,7 +319,7 @@ impl Shell {
                     return div().h(px(SEP_H)).flex().items_center().px(px(10.0)).child(div().h(px(1.0)).w_full().bg(style::edge())).into_any_element();
                 };
                 n += 1;
-                let color = if it.danger { style::red() } else { style::text() };
+                let danger = it.danger;
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))
                     .h(px(ITEM_H))
@@ -303,7 +329,11 @@ impl Shell {
                     .items_center()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::key_hover()))
+                    .text_color(style::text())
+                    .hover(move |s| {
+                        let s = s.bg(style::key_hover());
+                        if danger { s.text_color(style::red()) } else { s } // red: DESTRUCTIVE
+                    })
                     .active(|s| s.bg(style::faint()))
                     .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(format!("{n:02}")))
                     .child(
@@ -313,13 +343,13 @@ impl Shell {
                             .truncate()
                             .font_family(style::mono())
                             .text_size(px(11.0))
-                            .text_color(color)
                             .child(it.label.upper()),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
                             this.desk.menu = None;
+                            this.fx(Fx::MenuSelect, None);
                             this.run_action(action.clone(), cx);
                             cx.stop_propagation();
                         }),
@@ -358,7 +388,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_none().size(px(5.0)).rounded_full().bg(style::red()))
+                    .child(div().flex_none().size(px(5.0)).rounded_full().bg(style::text()))
                     .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(title)),
             )
             .children(rows)

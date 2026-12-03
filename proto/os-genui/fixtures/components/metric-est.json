@@ -1,0 +1,12 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Metric",
+  "props": {
+   "label": "commute",
+   "value": "35",
+   "unit": "min",
+   "est": true
+  }
+ }
+}

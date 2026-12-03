@@ -1,0 +1,24 @@
+[package]
+name = "os-genui"
+version = "0.1.0"
+edition = "2021"
+
+# The generative UI renderer: the agent's component specs (render_ui tiles, deck slides) as GPUI
+# elements. The shell and os-proof are its hosts.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+os-ui = { path = "../os-ui" }
+serde_json = "1"
+log = "0.4"
+chrono = "0.4"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+sha2 = "0.10"
+ureq = "2"
+
+# The `sheet` example renders every component fixture offscreen (no display needed).
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+env_logger = "0.11"
+anyhow = "1"

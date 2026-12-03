@@ -1,0 +1,51 @@
+{
+ "size": "2x1",
+ "data": {
+  "current": {
+   "temperature_2m": 13.6
+  },
+  "hourly": [
+   {
+    "temp": 11
+   },
+   {
+    "temp": 12
+   },
+   {
+    "temp": 14
+   },
+   {
+    "temp": 15
+   },
+   {
+    "temp": 13
+   },
+   {
+    "temp": 12
+   }
+  ]
+ },
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal"
+  },
+  "children": [
+   {
+    "type": "Metric",
+    "props": {
+     "label": "now",
+     "value": "{{current.temperature_2m|round}}",
+     "unit": "°C"
+    }
+   },
+   {
+    "type": "Chart",
+    "props": {
+     "kind": "line",
+     "data": "{{hourly|pluck:temp|take:24}}"
+    }
+   }
+  ]
+ }
+}

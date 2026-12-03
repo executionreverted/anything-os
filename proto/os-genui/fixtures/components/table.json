@@ -1,0 +1,30 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Table",
+  "props": {
+   "columns": [
+    "city",
+    "now",
+    "high"
+   ],
+   "rows": [
+    [
+     "Istanbul",
+     "14°",
+     "17°"
+    ],
+    [
+     "Ankara",
+     "6°",
+     "9°"
+    ],
+    [
+     "Izmir",
+     "18°",
+     "21°"
+    ]
+   ]
+  }
+ }
+}

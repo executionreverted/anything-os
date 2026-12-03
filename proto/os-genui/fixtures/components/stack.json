@@ -1,0 +1,28 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal",
+   "gap": 16
+  },
+  "children": [
+   {
+    "type": "Metric",
+    "props": {
+     "label": "cpu",
+     "value": "42",
+     "unit": "%"
+    }
+   },
+   {
+    "type": "Metric",
+    "props": {
+     "label": "memory",
+     "value": "6.1",
+     "unit": "GB"
+    }
+   }
+  ]
+ }
+}

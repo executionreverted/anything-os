@@ -60,7 +60,7 @@ fn label(text: &str, pal: &Palette) -> gpui::Div {
 
 fn segments(pct: f32, n: usize, warn_at: f32, pal: &Palette) -> gpui::Div {
     let lit = ((pct / 100.0) * n as f32).round() as usize;
-    let on = if pct >= warn_at { style::red() } else { pal.dot };
+    let on = if pct >= warn_at { style::red() } else { pal.dot }; // red: KEY-DATUM
     let off = pal.off;
     div().flex().gap(px(3.0)).children((0..n).map(move |i| div().size(px(5.0)).rounded_full().bg(if i < lit { on } else { off })))
 }
@@ -96,10 +96,10 @@ impl Shell {
                                     .child(label(days[now.weekday().num_days_from_monday() as usize], &pal))
                                     .child(label(&format!("{:02} {} {}", now.day(), months[now.month0() as usize], now.year()), &pal)),
                             )
-                            // Seconds strip: 60 dots, the current second in red.
+                            // Seconds strip: 60 dots, the current second at full ink.
                             .child(div().flex().justify_between().children((0..60).map(move |i| {
                                 let color = if i == sec {
-                                    style::red()
+                                    pal.fg
                                 } else if i < sec {
                                     pal.faint
                                 } else {
@@ -120,7 +120,7 @@ impl Shell {
                         .gap(px(10.0))
                         .child(label(name, &pal))
                         .child(if dotmatrix::supports(&value) {
-                            dotmatrix::dot_text(&value, 3.6, if pct >= 85.0 { style::red() } else { pal.dot }, pal.off)
+                            dotmatrix::dot_text(&value, 3.6, if pct >= 85.0 { style::red() } else { pal.dot }, pal.off) // red: KEY-DATUM
                         } else {
                             div().text_color(pal.fg).child(value).into_any_element()
                         })

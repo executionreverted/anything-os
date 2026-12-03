@@ -1,0 +1,10 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Callout",
+  "props": {
+   "title": "note",
+   "text": "The VPN drops every night at 02:00 for maintenance."
+  }
+ }
+}

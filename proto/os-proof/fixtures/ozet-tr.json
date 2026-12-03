@@ -1,0 +1,14 @@
+{
+  "id": "haftalik-ozet",
+  "title": "Haftalık özet",
+  "lang": "tr",
+  "signature": "giant-number: 18",
+  "light": "center",
+  "phase": "built",
+  "slides": [
+    {"id": "s1", "move": "list", "layout": "title", "title": "Haftalık özet", "spec": {"type": "Text", "props": {"text": "Şubat ayının ilk haftası", "tone": "muted"}}},
+    {"id": "s2", "move": "giant-number", "layout": "number", "title": "Tamamlanan iş", "spec": {"type": "Metric", "props": {"value": "18", "unit": "iş", "tone": "accent"}}},
+    {"id": "s3", "move": "list", "layout": "list", "title": "Gelecek hafta", "spec": {"type": "List", "props": {"items": ["Görüşmeleri ağırla", "Işık ayarını düzelt", "İçerik planını gönder"]}}},
+    {"id": "s4", "move": "glyph", "layout": "statement", "title": "Az ama öz: ğüşıöç İĞÜŞÖÇ.", "spec": {"type": "Text", "props": {"text": "Çarşamba akşamı gözden geçir.", "tone": "muted"}}}
+  ]
+}

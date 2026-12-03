@@ -1,0 +1,191 @@
+//! The still tier (design §3.1): no wgpu. The field is evaluated on the CPU at screen/6,
+//! upscaled bilinearly into a wl_shm XRGB8888 buffer, and the grille dots are drawn on top.
+//! It is recomputed only when the state changes; rings are not shown.
+
+use crate::params::{Uniforms, CELL, PITCH};
+
+const TOP: [f32; 3] = [11.0, 12.0, 14.0];
+const BOTTOM: [f32; 3] = [4.0, 4.0, 5.0];
+const POOL: f32 = 180.0;
+const ICE: [f32; 3] = [148.0, 158.0, 168.0];
+const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
+
+/// The field at logical/6: (L, P4 share) per cell.
+struct Grid {
+    w: usize,
+    h: usize,
+    cells: Vec<(f32, f32)>,
+}
+
+impl Grid {
+    fn new(u: &Uniforms) -> Self {
+        let w = (u.res[0] / CELL).ceil().max(1.0) as usize;
+        let h = (u.res[1] / CELL).ceil().max(1.0) as usize;
+        let mut cells = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let (l, s) = light_at(u, (x as f32 + 0.5) * CELL, (y as f32 + 0.5) * CELL);
+                cells.push((l.min(L_MAX), s));
+            }
+        }
+        Self { w, h, cells }
+    }
+
+    /// Bilinear sample at logical point (x, y), clamped to the edge like the GPU sampler.
+    fn sample(&self, x: f32, y: f32) -> (f32, f32) {
+        let fx = (x / CELL - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let fy = (y / CELL - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let at = |x: usize, y: usize| self.cells[y * self.w + x];
+        let lerp = |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        lerp(lerp(at(x0, y0), at(x1, y0), tx), lerp(at(x0, y1), at(x1, y1), tx), ty)
+    }
+}
+
+/// Renders the field into `canvas` (XRGB8888, little endian, `w`×`h` px at scale 1).
+pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
+    let grid = Grid::new(u);
+    let (dim, ice) = (u.misc[1], u.misc[2]);
+    // Colour in 0..255 floats per pixel, before dithering.
+    let mut rgb = vec![[0f32; 3]; w * h];
+    for y in 0..h {
+        let t = ((y as f32 + 0.5) / h as f32).clamp(0.0, 1.0);
+        for x in 0..w {
+            let (l, share) = grid.sample(x as f32 + 0.5, y as f32 + 0.5);
+            let px = &mut rgb[y * w + x];
+            for c in 0..3 {
+                let base = TOP[c] + (BOTTOM[c] - TOP[c]) * t;
+                px[c] = base + dim * (l * POOL + share * l * ice * (ICE[c] - POOL));
+            }
+        }
+    }
+    dots(u, &grid, &mut rgb, w, h);
+    for (i, (px, out)) in rgb.iter().zip(canvas.chunks_exact_mut(4)).enumerate() {
+        let d = (BAYER[(i / w % 4) * 4 + i % w % 4] + 0.5) / 16.0 - 0.5;
+        let q = |v: f32| (v + d).round().clamp(0.0, 255.0) as u8;
+        out.copy_from_slice(&[q(px[2]), q(px[1]), q(px[0]), 0xff]);
+    }
+}
+
+/// Grille dots over the composite: diameter 1.5 + √L, alpha 0.035 + 0.10·L, 0.75 px edge.
+fn dots(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
+    if u.res[3] <= 0.0 {
+        return;
+    }
+    let floor_row = (u.misc[3] >= 0.0).then(|| (u.misc[3] / PITCH).floor() as i64);
+    let rows = (h as f32 / PITCH).ceil() as i64;
+    let cols = (w as f32 / PITCH).ceil() as i64;
+    for row in 0..rows {
+        if floor_row.is_some_and(|r| r != row) {
+            continue;
+        }
+        for col in 0..cols {
+            let c = ((col as f32 + 0.5) * PITCH, (row as f32 + 0.5) * PITCH);
+            let (l, _) = grid.sample(c.0, c.1);
+            let r = 0.5 * (1.5 + l.sqrt());
+            let a = ((0.035 + 0.10 * l) * u.misc[1]).clamp(0.0, 1.0);
+            let (x0, x1) = ((c.0 - r - 1.0).max(0.0) as usize, ((c.0 + r + 1.0) as usize).min(w - 1));
+            let (y0, y1) = ((c.1 - r - 1.0).max(0.0) as usize, ((c.1 + r + 1.0) as usize).min(h - 1));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let d = ((x as f32 + 0.5 - c.0).powi(2) + (y as f32 + 0.5 - c.1).powi(2)).sqrt();
+                    let cover = 1.0 - smoothstep(r - 0.375, r + 0.375, d);
+                    if cover > 0.0 {
+                        let px = &mut rgb[y * w + x];
+                        for v in px.iter_mut() {
+                            *v += (255.0 - *v) * a * cover;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+// ---- The field on the CPU; mirrors field.wgsl -------------------------------------------
+
+/// Upper bound on summed pool light, so the composite peak stays ≤ 0.25 (§3.4).
+const L_MAX: f32 = 0.28;
+
+fn hash(x: f32, y: f32) -> f32 {
+    let s = (x * 127.1 + y * 311.7).sin() * 43758.547;
+    s - s.floor()
+}
+
+fn noise(x: f32, y: f32) -> f32 {
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(ix, iy);
+    let b = hash(ix + 1.0, iy);
+    let c = hash(ix, iy + 1.0);
+    let d = hash(ix + 1.0, iy + 1.0);
+    a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
+}
+
+fn fbm2(x: f32, y: f32) -> f32 {
+    0.65 * noise(x, y) + 0.35 * noise(x * 2.03 + 7.1, y * 2.03 + 3.4)
+}
+
+/// (L, P4 share of L) at logical point (x, y), from packed uniforms.
+fn light_at(u: &Uniforms, x: f32, y: f32) -> (f32, f32) {
+    let mut l = 0.0;
+    let mut p4 = 0.0;
+    for i in 0..4 {
+        let [cx, cy, sx, sy] = u.pools[i];
+        let (dx, dy) = ((x - cx) / sx, (y - cy) / sy);
+        let g = u.alpha[i] * (-(dx * dx + dy * dy)).exp();
+        l += g;
+        if i == 3 {
+            p4 = g;
+        }
+    }
+    let t = u.misc[0];
+    let (ux, uy) = (x / u.res[1], y / u.res[1]);
+    let wx = 0.6 * (noise(ux * 0.7 + t * 0.013, uy * 0.7) - 0.5);
+    let wy = 0.6 * (noise(ux * 0.7 + 5.2, uy * 0.7 + t * 0.011) - 0.5);
+    let m = 1.0 + 0.12 * (fbm2(ux * 1.1 + wx + t * 0.007, uy * 1.1 + wy) - 0.5);
+    let share = if l > 1e-5 { p4 / l } else { 0.0 };
+    (l * m, share)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::Field;
+
+    #[test]
+    fn idle_peak_light_stays_under_the_cap() {
+        let mut f = Field::new(false);
+        f.resize(1920.0, 1080.0);
+        let u = f.uniforms(0.0, 1.0);
+        let mut peak: f32 = 0.0;
+        for y in (0..1080).step_by(12) {
+            for x in (0..1920).step_by(12) {
+                peak = peak.max(light_at(&u, x as f32, y as f32).0);
+            }
+        }
+        assert!(peak < L_MAX, "peak {peak}");
+    }
+
+    #[test]
+    fn still_frame_is_achromatic_at_idle() {
+        let mut f = Field::new(false);
+        f.resize(480.0, 270.0);
+        let u = f.uniforms(0.0, 1.0);
+        let mut canvas = vec![0u8; 480 * 270 * 4];
+        paint(&u, &mut canvas, 480, 270);
+        let worst = canvas
+            .chunks_exact(4)
+            .map(|px| (px[2] as i32 - px[1] as i32).abs().max((px[1] as i32 - px[0] as i32).abs()))
+            .max();
+        assert!(worst.unwrap() <= 2, "channel spread {worst:?}");
+    }
+}

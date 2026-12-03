@@ -1,0 +1,27 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Timeline",
+  "props": {
+   "now": 1,
+   "items": [
+    {
+     "at": "09:00",
+     "text": "Standup"
+    },
+    {
+     "at": "11:30",
+     "text": "Design review"
+    },
+    {
+     "at": "14:00",
+     "text": "Focus block"
+    },
+    {
+     "at": "17:00",
+     "text": "Gym"
+    }
+   ]
+  }
+ }
+}

@@ -3,6 +3,9 @@ name = "os-mcp"
 version = "0.1.0"
 edition = "2021"
 
-# The OS's MCP server: the tools the agent uses to drive the OS (render_ui, health, ...).
+# The OS's MCP server: the tools the agent uses to drive the OS (render_ui, decks, OS tools, ...).
+# catalog.json (the generative-UI component schema) is plain data so os-genui can include it too.
 [dependencies]
 serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

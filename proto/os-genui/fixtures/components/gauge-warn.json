@@ -1,0 +1,12 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Gauge",
+  "props": {
+   "label": "disk",
+   "value": 91,
+   "warn": 85,
+   "unit": "%"
+  }
+ }
+}

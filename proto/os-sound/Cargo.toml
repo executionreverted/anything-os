@@ -1,0 +1,13 @@
+[package]
+name = "os-sound"
+version = "0.1.0"
+edition = "2021"
+description = "Procedural UI sounds: the cue bank, the gate and the mixer (design §7)."
+
+[dependencies]
+# Pulse first, then ALSA (always built on Linux); no other host features.
+cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
+log = "0.4"
+serde_json = "1"
+# Only the os-sound binary logs to stderr; the library leaves logging to its host.
+env_logger = "0.11"

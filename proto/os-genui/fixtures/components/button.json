@@ -1,0 +1,25 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 8
+  },
+  "children": [
+   {
+    "type": "Button",
+    "props": {
+     "label": "refresh",
+     "prompt": "Refresh this tile"
+    }
+   },
+   {
+    "type": "Button",
+    "props": {
+     "label": "details",
+     "prompt": "Show details"
+    }
+   }
+  ]
+ }
+}

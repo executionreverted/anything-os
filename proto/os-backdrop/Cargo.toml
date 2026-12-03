@@ -1,0 +1,21 @@
+[package]
+name = "os-backdrop"
+version = "0.1.0"
+edition = "2021"
+
+# The light field behind the desktop (design §3): a Background layer-shell surface drawn with
+# wgpu (two passes) or, without a usable adapter, once on the CPU into a wl_shm buffer.
+[dependencies]
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+# "system" links libwayland-client so wgpu can be handed the display pointer.
+wayland-client = { version = "0.31", features = ["system"] }
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+raw-window-handle = "0.6"
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+debug = false

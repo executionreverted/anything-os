@@ -15,3 +15,4 @@ chrono = "0.4"
 sysinfo = "0.37"
 ureq = "2"
 os-ui = { path = "../os-ui" }
+os-genui = { path = "../os-genui" }

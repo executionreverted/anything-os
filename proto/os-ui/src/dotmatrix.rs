@@ -1,29 +1,125 @@
-//! 5x7 dot-matrix font (Nothing style) for digits and a few symbols.
-//! `supports` returns false for text with unsupported characters; callers fall back to regular text.
+//! 5×7 dot-matrix font (Nothing style) for digits, A–Z, Turkish capitals and a few symbols, plus
+//! 9×9 dot icons.
+//!
+//! Letters carry room for diacritics: text containing a letter is drawn on a 10-row cell (an
+//! accent row, a gap row, the 7 body rows and a cedilla row), so every word label has the same
+//! height whether or not it has a Ç Ğ İ Ö Ş Ü. Text without letters (numbers, clocks) keeps the
+//! plain 7 rows. Only capitals exist: callers uppercase through their i18n `upper()` first, so
+//! Turkish i/ı become İ/I. `supports` returns false for text with any other character; callers
+//! then fall back to regular text.
 use gpui::{div, prelude::*, px, AnyElement, Rgba};
 
-fn glyph(c: char) -> Option<[u8; 7]> {
+/// Rows of a glyph cell: accent, gap, body 0..7, cedilla.
+const TALL: usize = 10;
+/// Index of the first body row in a tall cell.
+const BODY: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Glyph {
+    top: u8,
+    body: [u8; 7],
+    bottom: u8,
+}
+
+const fn plain(body: [u8; 7]) -> Glyph {
+    Glyph { top: 0, body, bottom: 0 }
+}
+
+const fn accent(top: u8, base: Glyph) -> Glyph {
+    Glyph { top, ..base }
+}
+
+const fn cedilla(base: Glyph) -> Glyph {
+    Glyph { bottom: 0b00100, ..base }
+}
+
+const C: Glyph = plain([0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110]);
+const G: Glyph = plain([0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111]);
+const I: Glyph = plain([0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]);
+const O: Glyph = plain([0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]);
+const S: Glyph = plain([0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110]);
+const U: Glyph = plain([0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]);
+const DOT: u8 = 0b00100;
+const DIAERESIS: u8 = 0b01010;
+/// The breve of Ğ as one dot row: a bar, the usual Turkish LED-sign form.
+const BREVE: u8 = 0b01110;
+
+fn glyph(c: char) -> Option<Glyph> {
     Some(match c {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
-        '%' => [0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011],
-        '°' => [0b01100, 0b10010, 0b10010, 0b01100, 0b00000, 0b00000, 0b00000],
-        '.' | ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
-        '-' | '−' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        ' ' => [0; 7],
+        '0' => plain([0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110]),
+        '1' => plain([0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
+        '2' => plain([0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111]),
+        '3' => plain([0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110]),
+        '4' => plain([0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010]),
+        '5' => plain([0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110]),
+        '6' => plain([0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110]),
+        '7' => plain([0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000]),
+        '8' => plain([0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110]),
+        '9' => plain([0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100]),
+        'A' => plain([0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001]),
+        'B' => plain([0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110]),
+        'C' => C,
+        'D' => plain([0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100]),
+        'E' => plain([0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111]),
+        'F' => plain([0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000]),
+        'G' => G,
+        'H' => plain([0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001]),
+        'I' => I,
+        'J' => plain([0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100]),
+        'K' => plain([0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001]),
+        'L' => plain([0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111]),
+        'M' => plain([0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001]),
+        'N' => plain([0b10001, 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001]),
+        'O' => O,
+        'P' => plain([0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000]),
+        'Q' => plain([0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101]),
+        'R' => plain([0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001]),
+        'S' => S,
+        'T' => plain([0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100]),
+        'U' => U,
+        'V' => plain([0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100]),
+        'W' => plain([0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010]),
+        'X' => plain([0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001]),
+        'Y' => plain([0b10001, 0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100]),
+        'Z' => plain([0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111]),
+        'Ç' => cedilla(C),
+        'Ğ' => accent(BREVE, G),
+        'İ' => accent(DOT, I),
+        'Ö' => accent(DIAERESIS, O),
+        'Ş' => cedilla(S),
+        'Ü' => accent(DIAERESIS, U),
+        ':' => plain([0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000]),
+        '%' => plain([0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011]),
+        '°' => plain([0b01100, 0b10010, 0b10010, 0b01100, 0b00000, 0b00000, 0b00000]),
+        '.' | ',' => plain([0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100]),
+        '-' | '−' => plain([0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000]),
+        '+' => plain([0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000]),
+        '/' => plain([0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000]),
+        '!' => plain([0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100]),
+        '?' => plain([0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b00000, 0b00100]),
+        '→' => plain([0b00000, 0b00100, 0b00010, 0b11111, 0b00010, 0b00100, 0b00000]),
+        '×' => plain([0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b00000]),
+        '~' => plain([0b00000, 0b00000, 0b01000, 0b10101, 0b00010, 0b00000, 0b00000]),
+        ' ' => plain([0; 7]),
         _ => return None,
     })
+}
+
+/// Text with a letter uses the tall cell (room for diacritics); everything else the 7 body rows.
+fn tall(text: &str) -> bool {
+    text.chars().any(char::is_alphabetic)
+}
+
+/// The rows of `g` as drawn: the full tall cell, or only the body.
+fn rows(g: Glyph, tall: bool) -> Vec<u8> {
+    if !tall {
+        return g.body.to_vec();
+    }
+    let mut out = vec![0; TALL];
+    out[0] = g.top;
+    out[BODY..BODY + 7].copy_from_slice(&g.body);
+    out[TALL - 1] = g.bottom;
+    out
 }
 
 /// Can the whole text be drawn as dot matrix?
@@ -33,36 +129,30 @@ pub fn supports(text: &str) -> bool {
 
 /// Draws text as dot matrix. `dot` is the dot diameter in px; unlit dots use the `off` color.
 pub fn dot_text(text: &str, dot: f32, on: Rgba, off: Rgba) -> AnyElement {
-    let gap = (dot * 0.45).max(1.0);
-    div()
-        .flex()
-        .gap(px(dot * 1.6))
-        .children(text.chars().filter_map(glyph).map(move |rows| {
-            div().flex().flex_col().gap(px(gap)).children(rows.into_iter().map(move |row| {
-                div().flex().gap(px(gap)).children((0..5).rev().map(move |bit| {
-                    let lit = row & (1 << bit) != 0;
-                    div().size(px(dot)).rounded_full().bg(if lit { on } else { off })
-                }))
-            }))
-        }))
-        .into_any_element()
+    dot_text_diff(text, None, dot, on, off, on)
 }
 
 /// Like `dot_text`, but dots that were off in `prev` and are on now are drawn `hot` (the "the machine
 /// just wrote this" flash for changed values). Characters are compared position by position.
 pub fn dot_text_diff(text: &str, prev: Option<&str>, dot: f32, on: Rgba, off: Rgba, hot: Rgba) -> AnyElement {
     let gap = (dot * 0.45).max(1.0);
-    let prev_rows: Vec<Option<[u8; 7]>> = prev.map(|p| p.chars().map(glyph).collect()).unwrap_or_default();
+    let tall = tall(text);
+    let before: Option<Vec<Vec<u8>>> = prev.map(|p| p.chars().map(|c| glyph(c).map_or_else(Vec::new, |g| rows(g, tall))).collect());
     div()
         .flex()
         .gap(px(dot * 1.6))
-        .children(text.chars().filter_map(glyph).enumerate().map(move |(ci, rows)| {
-            let before = if prev.is_some() { prev_rows.get(ci).copied().flatten().unwrap_or([0; 7]) } else { rows };
-            div().flex().flex_col().gap(px(gap)).children(rows.into_iter().enumerate().map(move |(ri, row)| {
+        .children(text.chars().filter_map(glyph).enumerate().map(move |(ci, g)| {
+            let now = rows(g, tall);
+            let was = match &before {
+                Some(b) => b.get(ci).cloned().unwrap_or_default(),
+                None => now.clone(),
+            };
+            div().flex().flex_col().gap(px(gap)).children(now.into_iter().enumerate().map(move |(ri, row)| {
+                let was_row = was.get(ri).copied().unwrap_or(0);
                 div().flex().gap(px(gap)).children((0..5).rev().map(move |bit| {
                     let lit = row & (1 << bit) != 0;
-                    let was = before[ri] & (1 << bit) != 0;
-                    div().size(px(dot)).rounded_full().bg(if lit && !was { hot } else if lit { on } else { off })
+                    let fresh = lit && was_row & (1 << bit) == 0;
+                    div().size(px(dot)).rounded_full().bg(if fresh { hot } else if lit { on } else { off })
                 }))
             }))
         }))
@@ -73,4 +163,173 @@ pub fn dot_text_diff(text: &str, prev: Option<&str>, dot: f32, on: Rgba, off: Rg
 pub fn width_for(chars: usize, dot: f32) -> f32 {
     let gap = (dot * 0.45).max(1.0);
     chars as f32 * (5.0 * dot + 4.0 * gap) + chars.saturating_sub(1) as f32 * dot * 1.6
+}
+
+/// Height in px of `text` drawn at a given dot size.
+pub fn height_for(text: &str, dot: f32) -> f32 {
+    let gap = (dot * 0.45).max(1.0);
+    let n = if tall(text) { TALL } else { 7 } as f32;
+    n * dot + (n - 1.0) * gap
+}
+
+/// A 9×9 dot icon. Each row's bit 8 is the leftmost dot.
+pub fn dot_icon(rows: [u16; 9], dot: f32, on: Rgba, off: Rgba) -> AnyElement {
+    let gap = (dot * 0.45).max(1.0);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .children(rows.into_iter().map(move |row| {
+            div().flex().gap(px(gap)).children((0..9).rev().map(move |bit| {
+                div().size(px(dot)).rounded_full().bg(if row & (1 << bit) != 0 { on } else { off })
+            }))
+        }))
+        .into_any_element()
+}
+
+/// A prompt and a cursor.
+pub const TERMINAL: [u16; 9] = [
+    0b000000000,
+    0b000000000,
+    0b010000000,
+    0b001000000,
+    0b000100000,
+    0b001000000,
+    0b010011110,
+    0b000000000,
+    0b000000000,
+];
+
+/// A folder.
+pub const FILES: [u16; 9] = [
+    0b000000000,
+    0b111100000,
+    0b100011111,
+    0b100000001,
+    0b100000001,
+    0b100000001,
+    0b100000001,
+    0b111111111,
+    0b000000000,
+];
+
+/// Three faders.
+pub const SETTINGS: [u16; 9] = [
+    0b010010010,
+    0b010010010,
+    0b111010010,
+    0b010010111,
+    0b010010010,
+    0b010111010,
+    0b010010010,
+    0b010010010,
+    0b010010010,
+];
+
+/// A globe.
+pub const BROWSER: [u16; 9] = [
+    0b001111100,
+    0b010010010,
+    0b100010001,
+    0b100010001,
+    0b111111111,
+    0b100010001,
+    0b100010001,
+    0b010010010,
+    0b001111100,
+];
+
+/// The orb: a ring of dots around a lit centre.
+pub const AGENT: [u16; 9] = [
+    0b000111000,
+    0b011000110,
+    0b010000010,
+    0b100000001,
+    0b100010001,
+    0b100000001,
+    0b010000010,
+    0b011000110,
+    0b000111000,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZÇĞİÖŞÜ:%°.,-−+/!?→×~ ";
+
+    #[test]
+    fn every_character_has_a_glyph_within_5_columns() {
+        for c in SET.chars() {
+            let g = glyph(c).unwrap_or_else(|| panic!("no glyph for {c:?}"));
+            for row in rows(g, true) {
+                assert!(row < 32, "{c:?} row {row:#b} is wider than 5 dots");
+            }
+        }
+    }
+
+    #[test]
+    fn every_visible_character_lights_a_dot_and_letters_are_distinct() {
+        let visible: Vec<char> = SET.chars().filter(|c| !matches!(c, ' ' | ',' | '−')).collect();
+        for (i, a) in visible.iter().enumerate() {
+            assert!(rows(glyph(*a).unwrap(), true).iter().any(|r| *r != 0), "{a:?} is blank");
+            for b in &visible[i + 1..] {
+                assert_ne!(glyph(*a), glyph(*b), "{a:?} and {b:?} look the same");
+            }
+        }
+    }
+
+    #[test]
+    fn dotted_and_dotless_i_differ_only_by_the_dot() {
+        let (dotted, dotless) = (glyph('İ').unwrap(), glyph('I').unwrap());
+        assert_ne!(dotted, dotless);
+        assert_eq!(dotted.body, dotless.body);
+        assert_eq!((dotted.top, dotless.top), (DOT, 0));
+    }
+
+    #[test]
+    fn turkish_capitals_keep_their_base_letter() {
+        for (marked, base) in [('Ç', 'C'), ('Ğ', 'G'), ('İ', 'I'), ('Ö', 'O'), ('Ş', 'S'), ('Ü', 'U')] {
+            let (m, b) = (glyph(marked).unwrap(), glyph(base).unwrap());
+            assert_eq!(m.body, b.body, "{marked}");
+            assert!(m.top != 0 || m.bottom != 0, "{marked} has no mark");
+        }
+        assert_eq!(glyph('Ç').unwrap().bottom, glyph('Ş').unwrap().bottom);
+        assert_ne!(glyph('Ğ').unwrap().top, glyph('Ö').unwrap().top);
+    }
+
+    #[test]
+    fn accent_and_body_never_touch() {
+        for c in SET.chars().filter(|c| c.is_alphabetic()) {
+            assert_eq!(rows(glyph(c).unwrap(), true)[1], 0, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn supports_capitals_but_not_lowercase() {
+        assert!(supports("BİLGİ"));
+        assert!(supports("ŞUBAT"));
+        assert!(supports("~12%"));
+        assert!(supports("1 → 2"));
+        assert!(!supports("bilgi"));
+        assert!(!supports("i"));
+        assert!(!supports(""));
+        assert!(!supports("TOO LONG!"));
+    }
+
+    #[test]
+    fn words_are_tall_numbers_are_not() {
+        assert_eq!(rows(glyph('1').unwrap(), tall("12:30")).len(), 7);
+        assert_eq!(rows(glyph('1').unwrap(), tall("1 OK")).len(), TALL);
+        assert_eq!(height_for("12:30", 2.0), 7.0 * 2.0 + 6.0 * 1.0);
+        assert_eq!(height_for("ON", 2.0), 10.0 * 2.0 + 9.0 * 1.0);
+    }
+
+    #[test]
+    fn icons_are_9_dots_wide() {
+        for icon in [TERMINAL, FILES, SETTINGS, BROWSER, AGENT] {
+            assert!(icon.iter().all(|r| *r < 512));
+            assert!(icon.iter().any(|r| *r != 0));
+        }
+    }
 }

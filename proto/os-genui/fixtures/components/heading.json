@@ -1,0 +1,22 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "children": [
+   {
+    "type": "Heading",
+    "props": {
+     "text": "Release notes",
+     "level": 1
+    }
+   },
+   {
+    "type": "Heading",
+    "props": {
+     "text": "Fixed in this build",
+     "level": 3
+    }
+   }
+  ]
+ }
+}

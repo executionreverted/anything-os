@@ -1,0 +1,56 @@
+{
+ "size": "3x2",
+ "spec": {
+  "type": "Grid",
+  "props": {
+   "columns": 4,
+   "gap": 12
+  },
+  "children": [
+   {
+    "type": "Display",
+    "props": {
+     "span": 2,
+     "label": "open issues",
+     "value": "128"
+    }
+   },
+   {
+    "type": "Metric",
+    "props": {
+     "label": "new",
+     "value": "7"
+    }
+   },
+   {
+    "type": "Metric",
+    "props": {
+     "label": "closed",
+     "value": "19"
+    }
+   },
+   {
+    "type": "Chart",
+    "props": {
+     "span": 4,
+     "kind": "bar",
+     "data": [
+      3,
+      5,
+      4,
+      8,
+      6,
+      9,
+      7,
+      5,
+      6,
+      4,
+      7,
+      8
+     ],
+     "height": 90
+    }
+   }
+  ]
+ }
+}

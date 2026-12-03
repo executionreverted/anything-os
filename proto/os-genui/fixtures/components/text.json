@@ -1,0 +1,9 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Text",
+  "props": {
+   "text": "The backup finished at 03:10. Nothing changed since yesterday, so the next run is tomorrow night."
+  }
+ }
+}

@@ -6,3 +6,4 @@ edition = "2021"
 # Shared visual language for the shell and the core apps (Nothing + Teenage Engineering).
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15" }
+serde_json = "1"

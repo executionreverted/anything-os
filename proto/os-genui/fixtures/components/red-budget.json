@@ -1,0 +1,27 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal"
+  },
+  "children": [
+   {
+    "type": "Metric",
+    "props": {
+     "label": "errors",
+     "value": "3",
+     "tone": "bad"
+    }
+   },
+   {
+    "type": "Metric",
+    "props": {
+     "label": "warnings",
+     "value": "12",
+     "tone": "warn"
+    }
+   }
+  ]
+ }
+}

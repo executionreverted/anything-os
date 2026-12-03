@@ -1,0 +1,268 @@
+//! The wgpu renderer: the field pass into a logical/6 Rgba16Float texture, then the composite
+//! pass onto the layer surface. Present mode is Mailbox, else Immediate, else AutoNoVsync —
+//! never Fifo, which blocks inside Mesa's Wayland WSI once frame callbacks stop (§3.1).
+
+use crate::params::{Uniforms, CELL};
+
+const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+pub struct Gpu {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    /// Non-sRGB view of the surface, so the shader's values (already sRGB) land unchanged.
+    view_format: wgpu::TextureFormat,
+    uniforms: wgpu::Buffer,
+    field_pipe: wgpu::RenderPipeline,
+    comp_pipe: wgpu::RenderPipeline,
+    field_group: wgpu::BindGroup,
+    comp_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// Field texture view and the composite bind group that reads it (rebuilt on resize).
+    field: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub adapter_name: String,
+}
+
+#[derive(Debug)]
+pub struct NoPresentMode;
+
+fn present_mode(modes: &[wgpu::PresentMode]) -> Result<wgpu::PresentMode, NoPresentMode> {
+    use wgpu::PresentMode::*;
+    [Mailbox, Immediate].into_iter().find(|m| modes.contains(m)).map_or_else(
+        || {
+            // AutoNoVsync may still resolve to Fifo; only accept it when something else exists.
+            if modes.iter().any(|m| *m != Fifo && *m != AutoVsync) {
+                Ok(AutoNoVsync)
+            } else {
+                Err(NoPresentMode)
+            }
+        },
+        Ok,
+    )
+}
+
+fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    entry: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(entry),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl Gpu {
+    /// Sets up device and pipelines; the surface is configured by the first `resize`.
+    pub fn new(surface: wgpu::Surface<'static>, adapter: wgpu::Adapter) -> Result<Self, String> {
+        let caps = surface.get_capabilities(&adapter);
+        let mode = present_mode(&caps.present_modes)
+            .map_err(|_| format!("no non-Fifo present mode in {:?}", caps.present_modes))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("os-backdrop"),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("request_device: {e}"))?;
+        let mut config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("surface is not supported by the adapter")?;
+        let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(config.format);
+        let view_format = format.remove_srgb_suffix();
+        config.format = format;
+        config.view_formats = vec![view_format];
+        config.present_mode = mode;
+        config.alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            caps.alpha_modes[0]
+        };
+        config.desired_maximum_frame_latency = 1;
+        log::info!("render: {:?} {:?}, view {:?}", mode, format, view_format);
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("field.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("field.wgsl").into()),
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("uniforms"),
+            size: Uniforms::SIZE as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("field"),
+            entries: &[uniform_entry(0)],
+        });
+        let comp_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("composite"),
+            entries: &[
+                uniform_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let field_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("field"),
+            layout: &field_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("field"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let field_pipe = pipeline(&device, &module, &field_layout, "field_fs", FIELD_FORMAT);
+        let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", view_format);
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            view_format,
+            uniforms,
+            field_pipe,
+            comp_pipe,
+            field_group,
+            comp_layout,
+            sampler,
+            field: None,
+            adapter_name: adapter.get_info().name,
+        })
+    }
+
+    /// Physical surface size; the field texture follows the logical size.
+    pub fn resize(&mut self, width: u32, height: u32, logical: (f32, f32)) {
+        self.config.width = width.max(1);
+        self.config.height = height.max(1);
+        self.surface.configure(&self.device, &self.config);
+        let size = wgpu::Extent3d {
+            width: (logical.0 / CELL).ceil().max(1.0) as u32,
+            height: (logical.1 / CELL).ceil().max(1.0) as u32,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("field"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FIELD_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("composite"),
+            layout: &self.comp_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        self.field = Some((view, group));
+    }
+
+    /// Draws one frame. Returns false when the frame was skipped (the caller retries later).
+    pub fn draw(&mut self, u: &Uniforms) -> bool {
+        let Some((field_view, comp_group)) = &self.field else { return false };
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return false;
+            }
+            other => {
+                log::debug!("render: frame skipped: {other:?}");
+                return false;
+            }
+        };
+        self.queue.write_buffer(&self.uniforms, 0, &u.bytes());
+        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.view_format),
+            ..Default::default()
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        for (view, pipe, group) in [
+            (field_view, &self.field_pipe, &self.field_group),
+            (&target, &self.comp_pipe, comp_group),
+        ] {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        self.queue.present(frame);
+        true
+    }
+}

@@ -1,0 +1,11 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Pattern",
+  "props": {
+   "kind": "hatch",
+   "seed": 3,
+   "density": 0.5
+  }
+ }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "weak",
+  "title": "Weak deck",
+  "lang": "en",
+  "signature": "chart-hero: signups",
+  "light": "center",
+  "phase": "built",
+  "slides": [
+    {"id": "s1", "move": "chart-hero", "layout": "chart", "title": "Signups", "spec": {"type": "Chart", "props": {"data": [2, 4, 7, 6, 9], "labels": ["MON", "TUE", "WED", "THU", "FRI"]}}},
+    {"id": "s2", "move": "list", "layout": "statement", "title": "This slide tries to say everything at once, with a long sentence that keeps going and going far past the point where anyone in the room is still reading it, because nobody cut it down to one idea before it was put on the screen.", "spec": {"type": "Stack", "children": []}},
+    {"id": "s3", "move": "list", "layout": "list", "title": "Notes", "spec": {"type": "List", "props": {"items": []}}},
+    {"id": "s4", "move": "full-bleed-dither", "layout": "image-full", "title": "The office", "spec": {"type": "Image", "props": {"src": "~/Pictures/does-not-exist.png"}}},
+    {"id": "s5", "move": "giant-number", "layout": "number", "title": "Users", "spec": {"type": "Metric", "props": {"value": "1200"}}}
+  ]
+}

@@ -2,7 +2,14 @@
   "$schema": "https://opencode.ai/config.json",
   "model": "opencode/deepseek-v4.1-flash-free",
   "permission": {
-    "edit": "allow",
+    "edit": {
+      "*": "allow",
+      "*.config/opencode/*": "deny",
+      "*.config/os/settings.json": "deny",
+      "*.config/os/grants.json": "deny",
+      "*/etc/os/*": "deny",
+      "etc/os/*": "deny"
+    },
     "webfetch": "allow",
     "bash": {
       "*": "allow",
@@ -40,7 +47,27 @@
       "*| sh*": "ask",
       "*| bash*": "ask",
       "*|sh*": "ask",
-      "*|bash*": "ask"
-    }
+      "*|bash*": "ask",
+      "grim*": "ask",
+      "slurp*": "ask",
+      "wl-paste*": "ask",
+      "wl-copy*": "ask",
+      "pw-*": "ask",
+      "pa*play*": "ask",
+      "aplay*": "ask",
+      "ffplay*": "ask",
+      "sox*": "ask",
+      "hyprctl dispatch*": "ask",
+      "hyprctl keyword*": "ask",
+      "*.ssh*": "ask",
+      "*.gnupg*": "ask",
+      "*.config/opencode*": "ask"
+    },
+    "os_see_screen": "ask",
+    "os_clipboard_read": "ask",
+    "os_save_anywhere": "ask",
+    "os_window_close": "ask",
+    "os_theme_reset": "ask",
+    "os_open_any": "ask"
   }
 }

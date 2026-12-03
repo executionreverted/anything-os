@@ -1,0 +1,608 @@
+//! Structural checks for generative-UI element trees against catalog.json (no GPUI linked).
+//! Errors reject the call: wrong prop type, missing required prop, enum out of range, children on a leaf.
+//! Lints are warnings returned to the agent as `LINT: CODE detail` lines (design spec §8.3).
+use crate::lang;
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// The component schema, shared with os-genui (see catalog.json "about").
+pub fn catalog() -> &'static Value {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG.get_or_init(|| serde_json::from_str(include_str!("../catalog.json")).expect("catalog.json is valid JSON"))
+}
+
+fn components() -> &'static Map<String, Value> {
+    catalog()["components"].as_object().expect("catalog.json has components")
+}
+
+pub fn tones() -> Vec<&'static str> {
+    catalog()["tones"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+fn is_red_tone(tone: &str) -> bool {
+    catalog()["red_tones"].as_array().into_iter().flatten().any(|t| t.as_str() == Some(tone))
+}
+
+/// Binding filters the renderer knows; anything else passes the value through (and lints).
+const FILTERS: &[&str] = &[
+    "round", "upper", "time", "fixed", "pct", "take", "tail", "pluck", "last", "max", "min", "sum", "abs", "sign", "day", "date",
+];
+const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
+const LABEL_MAX: usize = 18;
+const VALUE_MAX: usize = 10;
+pub const WORDS_MAX: usize = 40;
+
+/// The catalog as text for tool descriptions: "- Name: desc. props: a*, b (x|y)". * = required.
+pub fn catalog_text() -> String {
+    let mut s = String::new();
+    for (name, c) in components() {
+        let props: Vec<String> = c["props"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, p)| {
+                let req = if p["required"].as_bool() == Some(true) { "*" } else { "" };
+                match p["enum"].as_array() {
+                    Some(e) => format!("{k}{req} ({})", e.iter().map(plain).collect::<Vec<_>>().join("|")),
+                    None => format!("{k}{req}"),
+                }
+            })
+            .collect();
+        let kids = if c["children"].as_bool() == Some(true) { " Has children." } else { "" };
+        let props = if props.is_empty() { "none".to_string() } else { props.join(", ") };
+        s.push_str(&format!("- {name}: {}.{kids} props: {props}\n", c["desc"].as_str().unwrap_or("")));
+    }
+    s
+}
+
+fn plain(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A Chart point: a number, a numeric string, or an object with a numeric `y` or `value` (as os-genui reads it).
+fn series_value(v: &Value) -> Option<f64> {
+    let num = |x: &Value| x.as_f64().or_else(|| x.as_str()?.trim().trim_end_matches('%').trim().parse().ok());
+    match v {
+        Value::Object(o) => o.get("y").or_else(|| o.get("value")).and_then(num),
+        other => num(other),
+    }
+}
+
+fn is_binding(v: &Value) -> bool {
+    v.as_str().map_or(false, |s| s.contains("{{"))
+}
+
+fn type_ok(ty: &str, v: &Value) -> bool {
+    if is_binding(v) {
+        return true;
+    }
+    let each = |f: fn(&Value) -> bool| v.as_array().map_or(false, |a| a.iter().all(|x| f(x) || is_binding(x)));
+    match ty {
+        "string" => v.is_string(),
+        "text" => v.is_string() || v.is_number(),
+        "number" => v.is_number(),
+        "integer" => v.as_f64().map_or(false, |n| n.fract() == 0.0),
+        "boolean" => v.is_boolean(),
+        "strings" => each(|x| x.is_string() || x.is_number()),
+        "numbers" => each(Value::is_number),
+        "rows" => each(|x| x.is_string() || x.is_number() || x.get("text").map_or(false, |t| t.is_string() || t.is_number())),
+        "series" => each(|x| series_value(x).is_some()),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        "tone" => v.as_str().map_or(false, |t| tones().contains(&t)),
+        _ => true,
+    }
+}
+
+/// What one walk over a tree learned. Errors reject; lints warn; the counts feed tile, slide and desktop lint.
+#[derive(Default)]
+pub struct Report {
+    pub errors: Vec<String>,
+    pub lints: Vec<String>,
+    /// Red (R2) elements: red tones, a Gauge or Progress past warn, a Chart highlight, a Timeline now, an accent
+    /// Shape item.
+    pub accents: usize,
+    /// Visual weight in "lines" (see `units`), compared with the density budget of the tile size.
+    pub units: usize,
+    pub words: usize,
+    pub prose_chars: usize,
+    pub types: BTreeSet<String>,
+    /// Paths of Metric, Display, Gauge and Chart values that are literal numbers without est:true.
+    pub unsourced: Vec<String>,
+    /// A Metric, Display, Gauge or Chart is present.
+    pub hero: bool,
+    /// Headings and Card titles, to catch a repeated tile title.
+    pub headings: Vec<String>,
+    /// All visible text, for the language check.
+    pub text: String,
+    pub root_type: String,
+}
+
+impl Report {
+    pub fn check(el: &Value, path: &str) -> Report {
+        let mut r = Report { root_type: el["type"].as_str().unwrap_or("").to_string(), ..Default::default() };
+        r.walk(el, path);
+        r
+    }
+
+    fn walk(&mut self, el: &Value, path: &str) {
+        let Some(obj) = el.as_object() else {
+            self.errors.push(format!("{path}: an element must be an object {{type, props, children}}"));
+            return;
+        };
+        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        let Some(def) = components().get(ty) else {
+            let names: Vec<&str> = components().keys().map(String::as_str).collect();
+            self.errors.push(format!("{path}: unknown type \"{ty}\". Allowed: {}", names.join(", ")));
+            return;
+        };
+        let empty = Map::new();
+        let props = match obj.get("props") {
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(p)) => p,
+            Some(_) => {
+                self.errors.push(format!("{path}.props: must be an object"));
+                &empty
+            }
+        };
+        self.check_props(ty, def, props, path);
+        self.measure(ty, props, path);
+        let container = def["children"].as_bool() == Some(true);
+        match obj.get("children") {
+            None | Some(Value::Null) => {}
+            Some(_) if !container => self.errors.push(format!("{path}: {ty} is a leaf and cannot have children")),
+            Some(Value::Array(kids)) => {
+                for (i, c) in kids.iter().enumerate() {
+                    self.walk(c, &format!("{path}.children[{i}]"));
+                }
+            }
+            Some(_) => self.errors.push(format!("{path}.children: must be an array")),
+        }
+    }
+
+    fn check_props(&mut self, ty: &str, def: &Value, props: &Map<String, Value>, path: &str) {
+        let schema = def["props"].as_object();
+        for (k, p) in schema.into_iter().flatten() {
+            if p["required"].as_bool() == Some(true) && props.get(k).map_or(true, Value::is_null) {
+                self.errors.push(format!("{path}: {ty} needs props.{k}"));
+            }
+        }
+        for (k, v) in props {
+            let p = schema.and_then(|s| s.get(k)).or_else(|| catalog()["common"].get(k));
+            let at = format!("{path}.props.{k}");
+            let Some(p) = p else {
+                if ["color", "colour", "background", "bg", "fill"].contains(&k.as_str()) {
+                    self.errors.push(format!("{at}: there are no colour props; use tone"));
+                } else {
+                    self.lints.push(format!("UNKNOWN PROP {at} (ignored by {ty})"));
+                }
+                continue;
+            };
+            if v.is_null() {
+                continue;
+            }
+            let ty_name = p["type"].as_str().unwrap_or("");
+            if !type_ok(ty_name, v) {
+                let hint = if ty_name == "tone" { format!(" ({})", tones().join(", ")) } else { String::new() };
+                self.errors.push(format!("{at}: expected {ty_name}{hint}, got {v}"));
+                continue;
+            }
+            if is_binding(v) {
+                continue;
+            }
+            if let Some(allowed) = p["enum"].as_array() {
+                if !allowed.contains(v) {
+                    let list: Vec<String> = allowed.iter().map(plain).collect();
+                    self.errors.push(format!("{at}: {} is not one of {}", plain(v), list.join(", ")));
+                }
+            }
+            if let Some(n) = v.as_f64() {
+                let (lo, hi) = (p["min"].as_f64(), p["max"].as_f64());
+                if lo.map_or(false, |lo| n < lo) || hi.map_or(false, |hi| n > hi) {
+                    self.errors.push(format!("{at}: {n} is out of range ({}..{})", plain(&p["min"]), plain(&p["max"])));
+                }
+            }
+            if let (Some(shape), Some(items)) = (p["items"].as_object(), v.as_array()) {
+                for (i, it) in items.iter().enumerate() {
+                    for (field, fty) in shape {
+                        if !it.get(field).map_or(false, |f| type_ok(fty.as_str().unwrap_or(""), f)) && !is_binding(it) {
+                            self.errors.push(format!("{at}[{i}]: needs {field} ({})", plain(fty)));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(m) = props.get("menu") {
+            validate_menu(m, &format!("{path}.props.menu"), &mut self.errors);
+        }
+        match ty {
+            "Table" => self.check_table(props, path),
+            "Glyph" => self.check_glyph(props, path),
+            "Shape" => self.check_shape(props, path),
+            _ => {}
+        }
+        for v in props.values() {
+            self.check_filters(v, path);
+        }
+    }
+
+    fn check_table(&mut self, props: &Map<String, Value>, path: &str) {
+        for (i, row) in props.get("rows").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            if !row.is_array() && !is_binding(row) {
+                self.errors.push(format!("{path}.props.rows[{i}]: a row is an array of cells"));
+            }
+        }
+    }
+
+    fn check_glyph(&mut self, props: &Map<String, Value>, path: &str) {
+        let Some(rows) = props.get("bitmap").and_then(Value::as_array) else { return };
+        let rows: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
+        let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+        if rows.len() > 16 || width > 16 {
+            self.errors.push(format!("{path}.props.bitmap: {width}x{} is larger than 16x16", rows.len()));
+        }
+        if rows.iter().any(|r| r.chars().any(|c| c != '0' && c != '1')) {
+            self.errors.push(format!("{path}.props.bitmap: rows are strings of 0 and 1"));
+        }
+        let lit = rows.iter().map(|r| r.chars().filter(|c| *c == '1').count()).sum::<usize>();
+        if lit < 8 {
+            self.lints.push(format!("GLYPH {path} has {lit} lit cells (min 8)"));
+        }
+    }
+
+    /// Shape items as os-genui draws them: one of line [x1,y1,x2,y2], rect [x,y,w,h], ring [cx,cy,r] or
+    /// arc [cx,cy,r,from,to], optional weight 1|2 and accent: true.
+    fn check_shape(&mut self, props: &Map<String, Value>, path: &str) {
+        let Some(items) = props.get("items").and_then(Value::as_array) else { return };
+        for (i, it) in items.iter().enumerate() {
+            let at = format!("{path}.props.items[{i}]");
+            let geom = [("line", 4), ("rect", 4), ("ring", 3), ("arc", 5)];
+            let given: Vec<(&str, usize)> = geom.into_iter().filter(|(k, _)| it.get(*k).is_some()).collect();
+            match given.as_slice() {
+                [(kind, n)] => {
+                    let coords = it[*kind].as_array().filter(|a| a.len() == *n && a.iter().all(Value::is_number));
+                    if coords.is_none() {
+                        self.errors.push(format!("{at}.{kind}: an array of {n} numbers"));
+                    }
+                }
+                _ => self.errors.push(format!("{at}: exactly one of line, rect, ring or arc")),
+            }
+            if !matches!(it.get("weight").and_then(Value::as_u64), None | Some(1) | Some(2)) {
+                self.errors.push(format!("{at}: weight is 1 or 2"));
+            }
+            if it.get("accent").map_or(false, |a| !a.is_boolean()) {
+                self.errors.push(format!("{at}: accent is true or false"));
+            }
+        }
+    }
+
+    fn check_filters(&mut self, v: &Value, path: &str) {
+        match v {
+            Value::String(s) => {
+                for binding in s.split("{{").skip(1).filter_map(|b| b.split("}}").next()) {
+                    for f in binding.split('|').skip(1) {
+                        let name = f.split(':').next().unwrap_or("").trim();
+                        if !FILTERS.contains(&name) {
+                            self.lints.push(format!("FILTER {path}: unknown filter \"{name}\" (passed through)"));
+                        }
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| self.check_filters(x, path)),
+            Value::Object(o) => o.values().for_each(|x| self.check_filters(x, path)),
+            _ => {}
+        }
+    }
+
+    /// Counts accents, density, words and heroes, and the per-element lints.
+    fn measure(&mut self, ty: &str, props: &Map<String, Value>, path: &str) {
+        if !CONTAINERS_NO_INK.contains(&ty) {
+            self.types.insert(ty.to_string());
+        }
+        let p = |k: &str| props.get(k).unwrap_or(&Value::Null);
+        let count = |k: &str| p(k).as_array().map_or(3, Vec::len);
+        // Red (R2) sources.
+        if p("tone").as_str().map_or(false, is_red_tone) {
+            self.accents += 1;
+        }
+        match ty {
+            "Gauge" | "Progress" => {
+                if let (Some(v), Some(w)) = (p("value").as_f64(), p("warn").as_f64()) {
+                    self.accents += usize::from(v >= w);
+                }
+            }
+            "Chart" if !p("highlight").is_null() => self.accents += 1,
+            "Timeline" if !p("now").is_null() => self.accents += 1,
+            "Shape" => {
+                self.accents += p("items").as_array().into_iter().flatten().filter(|i| i["accent"].as_bool() == Some(true)).count();
+            }
+            _ => {}
+        }
+        // Density, in lines.
+        self.units += match ty {
+            "Stack" | "Grid" | "Card" | "Divider" => 0,
+            "List" | "KeyValue" | "Steps" | "Timeline" => count("items"),
+            "Table" => count("rows") + 1,
+            "Chart" => 5,
+            "Image" | "Pattern" | "Glyph" | "Shape" => 3,
+            "Display" | "Gauge" => 2,
+            _ => 1,
+        };
+        // Heroes and numbers that need a source.
+        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart") {
+            self.hero = true;
+            let value = if ty == "Chart" { p("data") } else { p("value") };
+            let literal_number = match value {
+                Value::Number(_) => true,
+                Value::String(s) => !s.contains("{{") && s.chars().any(|c| c.is_ascii_digit()),
+                Value::Array(a) => a.iter().any(|x| !is_binding(x) && series_value(x).is_some()),
+                _ => false,
+            };
+            if literal_number && p("est").as_bool() != Some(true) {
+                self.unsourced.push(path.to_string());
+            }
+        }
+        if matches!(ty, "Metric" | "Display") {
+            if let Some(v) = p("value").as_str().filter(|v| !v.contains("{{")) {
+                if v.chars().count() > VALUE_MAX {
+                    self.lints.push(format!("VALUE LONG {path}: \"{v}\" ({} chars, max {VALUE_MAX})", v.chars().count()));
+                }
+            }
+        }
+        if ty == "Chart" {
+            if let Some(n) = p("data").as_array().map(Vec::len).filter(|n| !(3..=200).contains(n)) {
+                self.lints.push(format!("CHART POINTS {path}: {n} (3-200)"));
+            }
+        }
+        if ty == "Image" && p("src").as_str().map_or(false, |s| s.starts_with("http://")) {
+            self.lints.push(format!("HTTP IMAGE {path}: use https"));
+        }
+        // Labels.
+        let label_keys: &[&str] = match ty {
+            "Badge" => &["text"],
+            "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" => &["label"],
+            "Card" | "Callout" => &["title"],
+            _ => &[],
+        };
+        for k in label_keys {
+            if let Some(l) = p(k).as_str().filter(|l| !l.contains("{{") && l.chars().count() > LABEL_MAX) {
+                self.lints.push(format!("LABEL LONG {path}: \"{l}\" ({} chars, max {LABEL_MAX})", l.chars().count()));
+            }
+        }
+        if matches!(ty, "Heading") || (ty == "Card" && p("title").is_string()) {
+            let k = if ty == "Heading" { "text" } else { "title" };
+            self.headings.push(plain(p(k)).to_lowercase());
+        }
+        // Words and prose.
+        for k in ["text", "label", "title", "value", "items", "by", "caption", "delta"] {
+            self.add_text(p(k), matches!(ty, "Text" | "Markdown" | "Quote" | "Callout") && k == "text");
+        }
+    }
+
+    fn add_text(&mut self, v: &Value, prose: bool) {
+        match v {
+            Value::String(s) => {
+                let s = strip_bindings(s);
+                self.words += s.split_whitespace().count();
+                if prose {
+                    self.prose_chars += s.chars().count();
+                }
+                self.text.push(' ');
+                self.text.push_str(&s);
+            }
+            Value::Array(a) => a.iter().for_each(|x| self.add_text(x, false)),
+            Value::Object(o) => ["key", "value", "label", "text"].iter().filter_map(|k| o.get(*k)).for_each(|x| self.add_text(x, false)),
+            _ => {}
+        }
+    }
+}
+
+fn strip_bindings(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        rest = rest[start..].find("}}").map_or("", |end| &rest[start + end + 2..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Density budget in lines for a tile size (§8.4 rule 7).
+pub fn density_budget(size: &str) -> usize {
+    match size {
+        "1x1" => 2,
+        "2x1" | "1x2" => 4,
+        "3x1" => 5,
+        "2x2" => 7,
+        "6x1" => 8,
+        "3x2" => 10,
+        _ => 12,
+    }
+}
+
+/// What a tile-level lint needs to know besides the tree.
+pub struct TileContext<'a> {
+    pub title: &'a str,
+    pub size: &'a str,
+    pub material: Option<&'a str>,
+    /// Seconds between source refreshes, when the tile has a live source.
+    pub source_every: Option<u64>,
+    /// The numbers come from a file the user named.
+    pub data_file: bool,
+}
+
+/// Tile lints (§8.3) on top of the per-element ones.
+pub fn lint_tile(r: &Report, cx: &TileContext) -> Vec<String> {
+    let mut lints = r.lints.clone();
+    if r.accents > 1 {
+        lints.push(format!("ACCENTS {} (max 1)", r.accents));
+    }
+    let budget = density_budget(cx.size);
+    if r.units > budget {
+        lints.push(format!("DENSITY {} lines (max {budget} for {})", r.units, cx.size));
+    }
+    if r.words > WORDS_MAX {
+        lints.push(format!("WORDS {} (max {WORDS_MAX})", r.words));
+    }
+    if cx.size == "2x1" && r.types.len() > 4 {
+        lints.push(format!("TYPES {} in a 2x1 (max 4)", r.types.len()));
+    }
+    if r.root_type == "Card" {
+        lints.push("CARD ROOT: the OS draws the tile frame; put the content at the root".into());
+    }
+    let title = cx.title.trim().to_lowercase();
+    if !title.is_empty() && r.headings.iter().any(|h| h.trim() == title) {
+        lints.push("TITLE REPEATED: the tile title is already in the header".into());
+    }
+    let cols = cx.size.split('x').next().and_then(|c| c.parse::<usize>().ok()).unwrap_or(2);
+    let prose_lines = r.prose_chars.div_ceil(28 * cols);
+    if cx.material == Some("glass") && prose_lines > 4 {
+        lints.push(format!("PROSE {prose_lines} lines on glass (max 4; prose reads better on solid)"));
+    }
+    if cx.material == Some("ceramic") && cx.source_every.map_or(false, |s| s < 300) {
+        lints.push("CERAMIC FAST SOURCE: ceramic is for today's most important fact, not a fast feed".into());
+    }
+    if cx.source_every.is_none() && !cx.data_file {
+        for p in &r.unsourced {
+            lints.push(format!("UNSOURCED NUMBER {p}: add a source, name the user's file in data_file, or set est:true"));
+        }
+    }
+    if let Some(l) = lang::lint(&r.text) {
+        lints.push(l);
+    }
+    lints
+}
+
+/// Validates agent-defined context menu items.
+pub fn validate_menu(menu: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(arr) = menu.as_array() else {
+        errors.push(format!("{path}: menu must be an array"));
+        return;
+    };
+    if arr.len() > 8 {
+        errors.push(format!("{path}: at most 8 items"));
+    }
+    for (i, it) in arr.iter().enumerate() {
+        let acts = ["prompt", "url", "copy", "ask"].iter().filter(|k| it.get(**k).and_then(Value::as_str).is_some()).count();
+        if it.get("label").and_then(Value::as_str).is_none() || acts != 1 {
+            errors.push(format!("{path}[{i}]: needs a label and exactly one of prompt, url, copy, ask"));
+        }
+    }
+}
+
+/// Removes emoji from every string in place; returns how many characters went.
+pub fn strip_emoji(v: &mut Value) -> usize {
+    match v {
+        Value::String(s) => {
+            let before = s.chars().count();
+            let kept: String = s.chars().filter(|c| !is_emoji(*c)).collect();
+            let removed = before - kept.chars().count();
+            if removed > 0 {
+                *s = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            removed
+        }
+        Value::Array(a) => a.iter_mut().map(strip_emoji).sum(),
+        Value::Object(o) => o.values_mut().map(strip_emoji).sum(),
+        _ => 0,
+    }
+}
+
+fn is_emoji(c: char) -> bool {
+    matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE0F | 0x200D | 0x20E3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_has_26_components() {
+        assert_eq!(components().len(), 26);
+    }
+
+    #[test]
+    fn type_errors_reject() {
+        let r = Report::check(&json!({"type": "Progress", "props": {"value": "half"}}), "spec");
+        assert!(r.errors.iter().any(|e| e.contains("expected number")), "{:?}", r.errors);
+        let r = Report::check(&json!({"type": "Text", "props": {"text": "a"}, "children": []}), "spec");
+        assert!(r.errors.iter().any(|e| e.contains("leaf")));
+        let r = Report::check(&json!({"type": "Heading", "props": {"level": 4, "text": "x"}}), "spec");
+        assert!(r.errors.iter().any(|e| e.contains("not one of")));
+        let r = Report::check(&json!({"type": "Metric", "props": {"label": "x"}}), "spec");
+        assert!(r.errors.iter().any(|e| e.contains("needs props.value")));
+    }
+
+    #[test]
+    fn bindings_pass_type_checks() {
+        let r = Report::check(&json!({"type": "List", "props": {"items": "{{feed.items|take:5}}"}}), "spec");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn two_accents_lint() {
+        let spec = json!({"type": "Stack", "children": [
+            {"type": "Metric", "props": {"label": "CPU", "value": "{{cpu}}", "tone": "warn"}},
+            {"type": "Metric", "props": {"label": "Disk", "value": "{{disk}}", "tone": "bad"}}]});
+        let r = Report::check(&spec, "spec");
+        let cx = TileContext { title: "System", size: "2x1", material: None, source_every: Some(60), data_file: false };
+        assert!(lint_tile(&r, &cx).contains(&"ACCENTS 2 (max 1)".to_string()));
+    }
+
+    #[test]
+    fn unsourced_number_fires() {
+        let spec = json!({"type": "Metric", "props": {"label": "Revenue", "value": "4.2M"}});
+        let r = Report::check(&spec, "spec");
+        let cx = TileContext { title: "Q4", size: "1x1", material: None, source_every: None, data_file: false };
+        assert!(lint_tile(&r, &cx).iter().any(|l| l.starts_with("UNSOURCED NUMBER spec")));
+        let est = json!({"type": "Metric", "props": {"label": "Revenue", "value": "4.2M", "est": true}});
+        assert!(Report::check(&est, "spec").unsourced.is_empty());
+    }
+
+    /// The schema names exactly the components os-genui renders.
+    #[test]
+    fn catalog_matches_the_renderer() {
+        let lib = include_str!("../../os-genui/src/lib.rs");
+        let list = lib.split("pub const COMPONENTS").nth(1).and_then(|s| s.split_once('=')?.1.split("];").next()).expect("os-genui COMPONENTS");
+        let rendered: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
+        let ours: BTreeSet<&str> = components().keys().map(String::as_str).collect();
+        assert_eq!(ours, rendered);
+    }
+
+    #[test]
+    fn renderer_shapes_validate() {
+        let shape = json!({"type": "Shape", "props": {"rows": 6, "items": [
+            {"line": [0, 6, 12, 0], "weight": 2}, {"ring": [6, 3, 2]}, {"arc": [6, 3, 3, 180, 360]}, {"rect": [1, 1, 4, 2], "accent": true}]}});
+        let r = Report::check(&shape, "spec");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.accents, 1);
+        let bad = json!({"type": "Shape", "props": {"items": [{"line": [0, 1]}, {"blob": [1, 2]}, {"ring": [1, 1, 1], "weight": 3}]}});
+        assert_eq!(Report::check(&bad, "spec").errors.len(), 3);
+
+        let timeline = json!({"type": "Timeline", "props": {"items": ["Kickoff", {"at": "09:00", "text": "Review"}], "now": 1}});
+        assert!(Report::check(&timeline, "spec").errors.is_empty());
+        let chart = json!({"type": "Chart", "props": {"data": [1, "2", {"y": 3}, {"value": 4}], "highlight": 2}});
+        let r = Report::check(&chart, "spec");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.unsourced.len(), 1);
+        assert!(!Report::check(&json!({"type": "Chart", "props": {"data": [{"x": 1}]}}), "spec").errors.is_empty());
+
+        let progress = json!({"type": "Progress", "props": {"value": 92, "warn": 85, "style": "segments"}});
+        assert_eq!(Report::check(&progress, "spec").accents, 1);
+        let image = json!({"type": "Image", "props": {"src": "~/Pictures/a.jpg", "caption": "Harbour", "height": 320}});
+        assert!(Report::check(&image, "spec").lints.is_empty());
+    }
+
+    #[test]
+    fn emoji_is_stripped() {
+        let mut v = json!({"text": "Done ✅ today 🚀"});
+        assert_eq!(strip_emoji(&mut v), 2);
+        assert_eq!(v["text"], "Done today");
+    }
+}

@@ -1,0 +1,122 @@
+//! The OS event inbox and the slash commands. Every line written to the inbox file (by os-ctl,
+//! os-mcp or scripts) runs as if typed: a slash command, or else a message for the agent.
+use crate::backdrop_client::Msg;
+use crate::fx::Fx;
+use crate::{i18n, session_file, PromptKind, Shell};
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// OS event inbox: every line written here becomes a message (or a slash command) for the shell.
+fn inbox_file() -> PathBuf {
+    session_file().with_file_name("inbox")
+}
+
+impl Shell {
+    /// Reads and empties the inbox (at most every 500 ms). Returns true when it ran anything.
+    pub(crate) fn poll_inbox(&mut self) -> bool {
+        if self.last_inbox.elapsed().as_millis() < 500 {
+            return false;
+        }
+        self.last_inbox = Instant::now();
+        let path = inbox_file();
+        let Ok(text) = std::fs::read_to_string(&path) else { return false };
+        let _ = std::fs::remove_file(&path);
+        let mut ran = false;
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            log::info!("[inbox] {line}");
+            self.command_or_prompt(line.to_string());
+            ran = true;
+        }
+        ran
+    }
+
+    /// Handles slash commands; anything else is queued as a user message.
+    pub(crate) fn command_or_prompt(&mut self, text: String) {
+        match text.as_str() {
+            "/new" | "/clear" => {
+                self.messages.clear();
+                let _ = std::fs::remove_file(session_file());
+                self.show_caption(i18n::t("new_session"), i18n::t("new_session_text"), false, 4.0);
+                self.new_session();
+            }
+            "/connect" => {
+                self.agent = None;
+                self.pending.clear();
+                self.reset_approvals();
+                self.connect();
+            }
+            // Forget the approvals given with S / A for this agent session (os-settings sends it).
+            "/approvals-reset" => {
+                self.reset_approvals();
+                self.show_caption(i18n::t("approvals_reset"), "", false, 2.0);
+            }
+            "/heartbeat" => self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt())),
+            "/settings" => {
+                self.settings_open = !self.settings_open;
+                self.settings_filter.clear();
+            }
+            "/prompt" => self.open_input(),
+            // "/open <tile-id>": opens a tile in the detail view (for scripts and the agent).
+            _ if text.starts_with("/open ") => {
+                let id = text["/open ".len()..].trim().to_string();
+                if !self.open_tile(&id) {
+                    log::info!("[open] {id}: nothing more to show, not expanded");
+                }
+            }
+            // "/close": closes the focus view and any open menu (for scripts and the agent).
+            "/close" => {
+                self.close_tile();
+                self.desk.menu = None;
+            }
+            // "/refer <tile-id>": attaches a tile to the next message (same as right click > refer in chat).
+            _ if text.starts_with("/refer ") => {
+                let id = text["/refer ".len()..].trim().to_string();
+                if self.canvas.views.contains_key(&id) {
+                    self.refer(&id);
+                }
+            }
+            // "/menu <tile-id>" or "/menu desktop": opens a context menu (scripts, tests, accessibility).
+            _ if text.starts_with("/menu ") => {
+                let target = text["/menu ".len()..].trim().to_string();
+                if target == "desktop" {
+                    self.desktop_menu(400.0, 300.0);
+                } else if let Some((x, y)) = self.desk.tile_center(&target) {
+                    self.tile_menu(&target, x, y);
+                }
+            }
+            "/edit" => self.toggle_edit(),
+            // "/notify <text>": a notification for the user (os-mcp notify).
+            _ if text.starts_with("/notify ") => {
+                log::info!("notify: stub ({})", text["/notify ".len()..].trim());
+                self.fx(Fx::Notify, None);
+            }
+            // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices).
+            _ if text.starts_with("/choices ") => log::info!("choices: stub ({})", text["/choices ".len()..].trim()),
+            // "/light <json>": {preset, intensity, ttl_s} for the light field (os-mcp set_light).
+            _ if text.starts_with("/light ") => match serde_json::from_str(text["/light ".len()..].trim()) {
+                Ok(args) => self.backdrop.send(Msg::Light(args)),
+                Err(e) => log::warn!("[inbox] /light: {e}"),
+            },
+            // "/present <id> [n]": opens a deck on the stage, optionally at slide n (1-based).
+            _ if text.starts_with("/present ") => {
+                let mut args = text["/present ".len()..].split_whitespace();
+                if let Some(id) = args.next() {
+                    let slide = args.next().and_then(|n| n.parse::<usize>().ok()).map(|n| n.saturating_sub(1));
+                    self.present.open(id, slide);
+                }
+            }
+            "/present-next" => {
+                self.present.next();
+                self.fx(Fx::Slide, None);
+            }
+            "/present-prev" => {
+                self.present.prev();
+                self.fx(Fx::Slide, None);
+            }
+            "/present-stop" => self.present.stop(),
+            // "/reminders-reload": os-mcp changed the reminder list.
+            "/reminders-reload" => log::info!("reminders: stub (reload)"),
+            _ => self.user_prompt(text),
+        }
+    }
+}

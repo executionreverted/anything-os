@@ -3660,6 +3660,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-genui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-pre",
+ "image",
+ "log",
+ "os-ui",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [
@@ -3668,6 +3682,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "log",
+ "os-genui",
  "os-ui",
  "serde_json",
  "sysinfo 0.37.2",
@@ -3679,6 +3694,7 @@ name = "os-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-pre",
+ "serde_json",
 ]
 
 [[package]]

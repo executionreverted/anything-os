@@ -1,0 +1,10 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Image",
+  "props": {
+   "src": "assets/ramp.png",
+   "caption": "test ramp"
+  }
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Steps",
+  "props": {
+   "current": 1,
+   "items": [
+    "Outline",
+    "Build",
+    "Review"
+   ]
+  }
+ }
+}

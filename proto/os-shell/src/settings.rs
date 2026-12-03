@@ -190,7 +190,7 @@ impl Shell {
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(style::key()))
-                        .child(div().size(px(6.0)).rounded_full().bg(if active { style::red() } else { style::dot_off() }))
+                        .child(div().size(px(6.0)).rounded_full().bg(if active { style::text() } else { style::dot_off() }))
                         .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(if active { style::text() } else { style::muted() }).child(name))
                         .on_mouse_down(
                             MouseButton::Left,

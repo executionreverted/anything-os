@@ -1,0 +1,30 @@
+{
+ "size": "2x2",
+ "lang": "tr",
+ "spec": {
+  "type": "Stack",
+  "children": [
+   {
+    "type": "Badge",
+    "props": {
+     "text": "bilgi"
+    }
+   },
+   {
+    "type": "KeyValue",
+    "props": {
+     "items": [
+      {
+       "key": "şehir",
+       "value": "İzmir"
+      },
+      {
+       "key": "ılık",
+       "value": "evet"
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

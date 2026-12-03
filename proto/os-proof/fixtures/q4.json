@@ -1,0 +1,34 @@
+{
+  "id": "q4-plans",
+  "title": "Q4 plans",
+  "lang": "en",
+  "arc": ["hook: one number", "tension: what it costs", "evidence: three bets", "evidence: the team", "evidence: growth", "turn: what ships", "turn: the rule", "close: one idea", "close: the room", "close: the plan"],
+  "signature": "giant-number: 4.2M",
+  "light": "key_left",
+  "phase": "built",
+  "slides": [
+    {"id": "s1", "move": "list", "layout": "title", "title": "Q4 plans", "spec": {"type": "Text", "props": {"text": "What we ship before the year ends", "tone": "muted"}}, "notes": "Open with the one number."},
+    {"id": "s2", "move": "giant-number", "layout": "number", "title": "Revenue this quarter", "spec": {"type": "Stack", "children": [
+      {"type": "Metric", "props": {"key": "rev", "label": "Revenue this quarter", "value": "4.2", "unit": "M", "est": true, "tone": "accent"}},
+      {"type": "Text", "props": {"text": "Estimate from the October run rate", "tone": "muted"}}
+    ]}, "notes": "Marked as an estimate."},
+    {"id": "s3", "move": "pattern", "layout": "split", "title": "Three bets", "spec": {"type": "Stack", "children": [
+      {"type": "Text", "props": {"text": "Search, sync and sound.", "tone": "muted"}},
+      {"type": "Pattern", "props": {"kind": "rings", "seed": 4, "density": 0.6, "focus": [0.4, 0.5]}}
+    ]}},
+    {"id": "s4", "move": "split-hatch", "layout": "grid", "title": "Team", "spec": {"type": "Grid", "props": {"columns": 3, "gap": 24}, "children": [
+      {"type": "Metric", "props": {"label": "people", "value": "12"}},
+      {"type": "Metric", "props": {"label": "teams", "value": "3"}},
+      {"type": "Metric", "props": {"label": "office", "value": "1"}}
+    ]}},
+    {"id": "s5", "move": "chart-hero", "layout": "chart", "title": "Weekly users", "spec": {"type": "Chart", "props": {"kind": "bar", "data": [3, 5, 4, 8, 9], "labels": ["W1", "W2", "W3", "W4", "W5"], "highlight": 4}}},
+    {"id": "s6", "move": "list", "layout": "list", "title": "Next", "spec": {"type": "List", "props": {"items": ["Ship search", "Sync beta", "Sound pass"]}}},
+    {"id": "s7", "move": "quote-ceramic", "layout": "quote", "title": "The rule", "spec": {"type": "Quote", "props": {"text": "Make it quiet.", "by": "the owner"}}},
+    {"id": "s8", "move": "glyph", "layout": "statement", "title": "One idea per slide.", "spec": {"type": "Glyph", "props": {"bitmap": ["0011100", "0100010", "1000001", "1000001", "1000001", "0100010", "0011100"], "scale": 10}}},
+    {"id": "s9", "move": "full-bleed-dither", "layout": "image-full", "title": "The studio", "spec": {"type": "Image", "props": {"src": "assets/studio.png", "caption": "Where it gets built"}}},
+    {"id": "s10", "move": "timeline", "layout": "free", "title": "The plan", "spec": {"type": "Stack", "props": {"gap": 16}, "children": [
+      {"type": "Shape", "props": {"rows": 3, "height": 60, "items": [{"line": [0, 1.5, 12, 1.5]}, {"ring": [2, 1.5, 0.5]}, {"ring": [6, 1.5, 0.5]}, {"ring": [10, 1.5, 0.5], "weight": 2}]}},
+      {"type": "Timeline", "props": {"items": [{"at": "OCT", "text": "Search"}, {"at": "NOV", "text": "Sync"}, {"at": "DEC", "text": "Sound"}]}}
+    ]}, "notes": "Close."}
+  ]
+}

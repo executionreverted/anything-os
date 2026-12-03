@@ -1,0 +1,24 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Chart",
+  "props": {
+   "kind": "bar",
+   "label": "commits",
+   "data": [
+    4,
+    7,
+    3,
+    12,
+    6,
+    5,
+    8
+   ],
+   "labels": [
+    "mon",
+    "sun"
+   ],
+   "highlight": 3
+  }
+ }
+}

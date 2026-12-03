@@ -1,0 +1,10 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Display",
+  "props": {
+   "label": "days to launch",
+   "value": "12"
+  }
+ }
+}

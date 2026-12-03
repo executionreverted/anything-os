@@ -1,8 +1,8 @@
 //! Data-bound tiles: the agent sets up a tile once with a `source`; the OS keeps it fresh without the agent.
 //!   source: {"url": "https://...", "every": 600, "headers": {"X-Key": "${MY_KEY}"}}
 //!        or {"command": "os-health", "every": 60}
-//! Spec strings bind to the fetched JSON with {{path}} (e.g. {{current.temperature_2m|round}}).
-//! A string that is exactly "{{path}}" is replaced by the raw value (arrays for List items, numbers...).
+//! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
+//! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -156,80 +156,10 @@ impl Sources {
     }
 }
 
-/// Looks up "a.b[0].c" in a JSON value.
-fn get_path<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
-    let mut cur = data;
-    for part in path.split('.').filter(|p| !p.is_empty()) {
-        let (name, indexes) = match part.find('[') {
-            Some(i) => (&part[..i], &part[i..]),
-            None => (part, ""),
-        };
-        if !name.is_empty() {
-            cur = cur.get(name)?;
-        }
-        for idx in indexes.split('[').filter(|s| !s.is_empty()) {
-            let n: usize = idx.trim_end_matches(']').parse().ok()?;
-            cur = cur.get(n)?;
-        }
-    }
-    Some(cur)
-}
-
-fn as_text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => "…".into(),
-        other => other.to_string(),
-    }
-}
-
-/// Resolves "path|filter" against the data. Filters: round, upper, time (HH:MM from an ISO timestamp).
-fn resolve(expr: &str, data: Option<&Value>) -> Value {
-    let mut parts = expr.split('|').map(str::trim);
-    let path = parts.next().unwrap_or("");
-    let Some(mut v) = data.and_then(|d| get_path(d, path)).cloned() else { return Value::Null };
-    for filter in parts {
-        v = match (filter, &v) {
-            ("round", Value::Number(n)) => Value::from(n.as_f64().unwrap_or(0.0).round() as i64),
-            ("upper", Value::String(s)) => Value::from(s.to_uppercase()),
-            ("time", Value::String(s)) => Value::from(s.split('T').nth(1).map(|t| t.chars().take(5).collect::<String>()).unwrap_or_else(|| s.clone())),
-            _ => v,
-        };
-    }
-    v
-}
-
 /// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet).
+/// The binding syntax and filters are os-genui's (see os_genui::bind).
 pub fn bind(spec: &Value, data: Option<&Value>) -> Value {
-    match spec {
-        Value::String(s) if s.contains("{{") => {
-            let t = s.trim();
-            if t.starts_with("{{") && t.ends_with("}}") && t.matches("{{").count() == 1 {
-                let v = resolve(&t[2..t.len() - 2], data);
-                return if v.is_null() { Value::from("…") } else { v };
-            }
-            let mut out = String::new();
-            let mut rest = s.as_str();
-            while let Some(start) = rest.find("{{") {
-                out.push_str(&rest[..start]);
-                match rest[start + 2..].find("}}") {
-                    Some(end) => {
-                        out.push_str(&as_text(&resolve(&rest[start + 2..start + 2 + end], data)));
-                        rest = &rest[start + 2 + end + 2..];
-                    }
-                    None => {
-                        out.push_str(&rest[start..]);
-                        rest = "";
-                    }
-                }
-            }
-            out.push_str(rest);
-            Value::from(out)
-        }
-        Value::Array(a) => Value::Array(a.iter().map(|x| bind(x, data)).collect()),
-        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), bind(x, data))).collect()),
-        other => other.clone(),
-    }
+    os_genui::bind::bind(spec, data, crate::canvas::genui_lang())
 }
 
 /// Short "time ago" label: 12S, 5M, 2H.

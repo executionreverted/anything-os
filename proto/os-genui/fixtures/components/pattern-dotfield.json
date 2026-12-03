@@ -1,0 +1,15 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Pattern",
+  "props": {
+   "kind": "dotfield",
+   "seed": 11,
+   "density": 0.7,
+   "focus": [
+    0.7,
+    0.3
+   ]
+  }
+ }
+}

@@ -1,9 +1,11 @@
-//! Artifact store and component rendering.
+//! Artifact store and the shell's os-genui host.
 //! ~/artifacts/<id>/view.json: {"id","title","size":"2x1","spec":{...}}
 //! The user's layout (order and sizes) lives in ~/artifacts/.layout.json and wins over the agent's.
-use crate::i18n::Upper;
-use crate::{dotmatrix, style, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
+//! Component rendering itself lives in os-genui; this file supplies what it needs from the shell.
+use crate::menu::{Action, Item};
+use crate::Shell;
+use gpui::{AnyElement, Context};
+use os_genui::{FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, MenuExtra, Scope, Tier};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -37,6 +39,8 @@ pub struct Canvas {
     last_scan: Instant,
     /// Number of folder scans so far (the first one reports every artifact on disk as "added").
     pub scans: u64,
+    /// Images that Image components show (fetched, processed and cached off the render thread).
+    pub images: ImageCache,
 }
 
 pub fn parse_size(s: &str) -> (u32, u32) {
@@ -59,6 +63,7 @@ impl Canvas {
             user_sizes: HashMap::new(),
             last_scan: Instant::now() - std::time::Duration::from_secs(10),
             scans: 0,
+            images: ImageCache::for_home(crate::home_dir()),
         };
         c.load_layout();
         for (id, title_key, size) in crate::native::NATIVE {
@@ -114,8 +119,14 @@ impl Canvas {
         self.user_sizes.get(id).copied().or_else(|| self.views.get(id).map(|v| v.size)).unwrap_or((2, 1))
     }
 
-    /// Scans the folder every 500 ms; returns ids that were added.
+    /// Scans the folder every 500 ms; returns ids that were added. A tile whose image just finished
+    /// loading counts as changed, so it is drawn again.
     pub fn scan(&mut self) -> Vec<String> {
+        for id in self.images.take_ready() {
+            if let Some(v) = self.views.get_mut(&id) {
+                v.changed_at = Instant::now();
+            }
+        }
         if self.last_scan.elapsed().as_millis() < 500 {
             return Vec::new();
         }
@@ -139,6 +150,9 @@ impl Canvas {
                 }
                 let Ok(text) = std::fs::read_to_string(&path) else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                for f in os_genui::bind::unknown_filters(&v) {
+                    log::warn!("[canvas] {id}: unknown binding filter '{f}'");
+                }
                 if !self.views.contains_key(&id) {
                     added.push(id.clone());
                 }
@@ -195,248 +209,106 @@ impl Canvas {
     }
 }
 
-/// Ink and paper for one module. Dark tiles are the default; inverse tiles are light with black ink.
-/// Red is not part of the palette: it stays the same everywhere and only carries meaning.
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub bg: gpui::Rgba,
-    pub fg: gpui::Rgba,
-    pub muted: gpui::Rgba,
-    pub faint: gpui::Rgba,
-    /// Unlit matrix dots.
-    pub off: gpui::Rgba,
-    /// Lit matrix dots (drops to `muted` when the tile's data is stale).
-    pub dot: gpui::Rgba,
-    pub edge: gpui::Rgba,
-    pub edge_lit: gpui::Rgba,
-    pub key: gpui::Rgba,
-    pub key_hover: gpui::Rgba,
-    /// Keycap outlines (tile index).
-    pub cap: gpui::Rgba,
-    pub bevel: gpui::Rgba,
-    /// Hairlines inside the module (dividers).
-    pub rule: gpui::Rgba,
-}
+pub use os_genui::{Est, Palette};
 
-impl Palette {
-    pub fn dark() -> Self {
-        Self {
-            bg: style::tile(),
-            fg: style::text(),
-            muted: style::muted(),
-            faint: style::faint(),
-            off: style::dot_off_tile(),
-            dot: style::text(),
-            edge: style::edge(),
-            edge_lit: style::edge_lit(),
-            key: style::key(),
-            key_hover: style::key_hover(),
-            cap: style::cap(),
-            bevel: style::bevel(),
-            rule: style::edge(),
-        }
-    }
+/// Text metrics for layout estimates outside a frame (close to Inter and JetBrains Mono).
+const MEASURE: FixedMeasure = FixedMeasure { sans_em: 0.52, mono_em: 0.65 };
 
-    pub fn inverse() -> Self {
-        Self {
-            bg: gpui::rgb(0xf2f2f2),
-            fg: gpui::rgb(0x000000),
-            muted: gpui::rgb(0x5c5c5c),
-            faint: gpui::rgb(0x9a9a9a),
-            off: gpui::rgb(0xdcdcdc),
-            dot: gpui::rgb(0x000000),
-            edge: gpui::rgb(0xf2f2f2),
-            edge_lit: gpui::rgb(0xffffff),
-            key: gpui::rgb(0xe2e2e2),
-            key_hover: gpui::rgb(0xd6d6d6),
-            cap: gpui::rgb(0xbdbdbd),
-            bevel: gpui::rgba(0xffffffcc),
-            rule: gpui::rgb(0xdcdcdc),
-        }
-    }
-
-    pub fn for_tile(inverse: bool) -> Self {
-        if inverse {
-            Self::inverse()
-        } else {
-            Self::dark()
-        }
-    }
-
-    /// Stale data: lit dots drop to the muted ink.
-    pub fn stale(mut self) -> Self {
-        self.dot = self.muted;
-        self
-    }
-}
-
-fn s<'a>(el: &'a Value, key: &str) -> &'a str {
-    el.pointer(&format!("/props/{key}")).and_then(|v| v.as_str()).unwrap_or("")
-}
-
-fn sval(el: &Value, key: &str) -> String {
-    match el.pointer(&format!("/props/{key}")) {
-        Some(Value::String(x)) => x.replace("**", ""),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
-/// Estimated layout of an element tree: height in px, and whether the compact (in-tile) rendering
-/// cuts anything off (clamped text, truncated list items, cells or values).
-pub struct Est {
-    pub h: f32,
-    pub cut: bool,
-}
-
-/// Lines a text needs at `width` (sans, ~0.52 em average glyph width).
-fn text_lines(text: &str, size: f32, width: f32) -> usize {
-    let per_line = (width / (size * 0.52)).max(1.0) as usize;
-    text.split('\n').map(|l| l.chars().count().max(1).div_ceil(per_line)).sum::<usize>().max(1)
-}
-
-fn prop_strings(el: &Value, key: &str) -> Vec<String> {
-    el.pointer(&format!("/props/{key}"))
-        .and_then(|i| i.as_array())
-        .map(|a| a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect())
-        .unwrap_or_default()
-}
-
-/// Mirrors render_el's layout closely enough to tell whether a tile is clipped and how tall its
-/// focus view is. `compact`: in-tile rendering (clamps and truncation) vs the expanded view.
+/// Estimated height of an element tree at `width`, and whether the compact rendering clips it.
 pub fn estimate(el: &Value, width: f32, compact: bool) -> Est {
-    let ty = el.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    let kids: Vec<&Value> = el.get("children").and_then(|c| c.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
-    let gap = el.pointer("/props/gap").and_then(|g| g.as_f64()).unwrap_or(10.0) as f32;
-    let width = width.max(40.0);
-    match ty {
-        "Stack" => {
-            let n = kids.len().max(1) as f32;
-            if s(el, "direction") == "horizontal" {
-                let cw = (width - gap * (n - 1.0)) / n;
-                let ests: Vec<Est> = kids.iter().map(|k| estimate(k, cw, compact)).collect();
-                Est { h: ests.iter().map(|e| e.h).fold(0.0, f32::max), cut: ests.iter().any(|e| e.cut) }
-            } else {
-                let ests: Vec<Est> = kids.iter().map(|k| estimate(k, width, compact)).collect();
-                Est { h: ests.iter().map(|e| e.h).sum::<f32>() + gap * (n - 1.0), cut: ests.iter().any(|e| e.cut) }
-            }
-        }
-        "Card" => {
-            let ests: Vec<Est> = kids.iter().map(|k| estimate(k, width, compact)).collect();
-            let title = if s(el, "title").is_empty() { 0.0 } else { 22.0 };
-            let n = kids.len() as f32;
-            Est { h: title + ests.iter().map(|e| e.h).sum::<f32>() + 8.0 * (n - 1.0).max(0.0), cut: ests.iter().any(|e| e.cut) }
-        }
-        "Heading" => {
-            let level = el.pointer("/props/level").and_then(|l| l.as_u64()).unwrap_or(2);
-            let size = match level { 1 | 2 => style::size::TITLE, _ => style::size::LEAD };
-            let lines = text_lines(&sval(el, "text"), size, width);
-            let shown = if compact { lines.min(2) } else { lines };
-            Est { h: shown as f32 * size * 1.3, cut: compact && lines > 2 }
-        }
-        "Text" | "Markdown" => {
-            let size = match s(el, "size") { "sm" => 13.0, "lg" => style::size::LEAD, _ => style::size::BODY };
-            let lines = text_lines(&sval(el, "text"), size, width);
-            let shown = if compact { lines.min(3) } else { lines };
-            Est { h: shown as f32 * size * 1.45, cut: compact && lines > 3 }
-        }
-        // Dot numerals shrink to fit inside a tile; in the focus view they get up to 9 px dots.
-        "Metric" => {
-            let delta = if s(el, "delta").is_empty() { 0.0 } else { 22.0 };
-            Est { h: 22.0 + if compact { 31.0 } else { 92.0 } + delta, cut: false }
-        }
-        "Badge" => Est { h: 20.0, cut: false },
-        "Progress" => Est { h: 6.0 + if s(el, "label").is_empty() { 0.0 } else { 22.0 }, cut: false },
-        "Divider" => Est { h: 1.0, cut: false },
-        "Button" => Est { h: 34.0, cut: false },
-        "List" => {
-            let items = prop_strings(el, "items");
-            let n = items.len() as f32;
-            if compact {
-                let cut = items.iter().any(|t| text_lines(t, style::size::BODY, width - 32.0) > 1);
-                Est { h: n * 20.0 + (n - 1.0).max(0.0) * 10.0, cut }
-            } else {
-                let h: f32 = items.iter().map(|t| 16.0 + text_lines(t, style::size::BODY, width - 62.0) as f32 * 20.0).sum();
-                Est { h: h + (n - 1.0).max(0.0) * 4.0, cut: false }
-            }
-        }
-        "KeyValue" => {
-            let rows: Vec<(String, String)> = el
-                .pointer("/props/items")
-                .and_then(|i| i.as_array())
-                .map(|a| {
-                    a.iter()
-                        .map(|x| {
-                            let v = match &x["value"] { Value::String(s) => s.clone(), other => other.to_string() };
-                            (x["key"].as_str().unwrap_or("").to_string(), v)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let n = rows.len() as f32;
-            let cut = compact && rows.iter().any(|(k, v)| k.chars().count() as f32 * 6.5 + v.chars().count() as f32 * 7.3 + 16.0 > width);
-            let h: f32 = rows
-                .iter()
-                .map(|(k, v)| if compact { 20.0 } else { text_lines(v, 14.0, (width - k.chars().count() as f32 * 6.5 - 16.0).max(60.0)) as f32 * 24.0 })
-                .sum();
-            Est { h: h + (n - 1.0).max(0.0) * 8.0, cut }
-        }
-        "Table" => {
-            let cols = prop_strings(el, "columns").len().max(1) as f32;
-            let rows: Vec<Vec<String>> = el
-                .pointer("/props/rows")
-                .and_then(|r| r.as_array())
-                .map(|a| a.iter().map(|row| row.as_array().map(|c| c.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect()).unwrap_or_default()).collect())
-                .unwrap_or_default();
-            let cw = (width - 8.0 * (cols - 1.0)) / cols;
-            let cut = compact && rows.iter().flatten().any(|c| c.chars().count() as f32 * 6.8 > cw);
-            let h: f32 = rows
-                .iter()
-                .map(|r| if compact { 18.0 } else { r.iter().map(|c| text_lines(c, 13.0, cw)).max().unwrap_or(1) as f32 * 18.0 })
-                .sum();
-            Est { h: 16.0 + (rows.len() as f32) * 6.0 + h, cut }
-        }
-        _ => Est { h: 16.0, cut: false },
+    os_genui::estimate(el, width, compact, &MEASURE)
+}
+
+/// The UI language as the renderer and the binding filters see it.
+pub(crate) fn genui_lang() -> Lang {
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Tr => Lang::Tr,
+        _ => Lang::En,
     }
 }
 
-fn label(text: String, pal: &Palette) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(text.upper())
+/// The prompt a list item asks when the user wants to know more about it.
+fn tell_more(text: &str) -> String {
+    format!("Tell me more about this (use a tile if useful): {text}")
 }
 
-/// Big value: dot matrix when possible, otherwise large thin text.
-fn big_value(text: &str, dot: f32, color: gpui::Rgba, off: gpui::Rgba) -> AnyElement {
-    if dotmatrix::supports(text) {
-        dotmatrix::dot_text(text, dot, color, off)
-    } else {
-        div().font_family(style::sans()).text_size(px(dot * 7.0)).text_color(color).child(text.to_string()).into_any_element()
+/// How long a changed dot-matrix number stays marked: a 450 ms white flash on Full, one 120 ms
+/// dot-off step on Lean.
+fn fresh_ms(tier: Tier) -> u128 {
+    match tier {
+        Tier::Full => 450,
+        Tier::Lean => 120,
+    }
+}
+
+impl GenuiHost for Shell {
+    fn body(&self) -> (f32, f32) {
+        self.desk.body.get()
+    }
+
+    fn set_body(&self, body: (f32, f32)) {
+        self.desk.body.set(body);
+    }
+
+    /// Previous value of a dot-matrix number while its change is still "fresh", else None.
+    /// A fresh change keeps the desktop drawing until the flash is over.
+    fn changed_prev(&self, key: &str, value: &str) -> Option<String> {
+        let mut memory = self.desk.dot_memory.borrow_mut();
+        let now = Instant::now();
+        let Some(entry) = memory.get_mut(key) else {
+            memory.insert(key.to_string(), (value.to_string(), None, now));
+            return None;
+        };
+        if entry.0 != value {
+            entry.1 = Some(std::mem::replace(&mut entry.0, value.to_string()));
+            entry.2 = now;
+        }
+        let prev = if entry.2.elapsed().as_millis() < fresh_ms(self.tier()) { entry.1.clone() } else { None };
+        if prev.is_some() {
+            self.desk.flash_live.set(true);
+        }
+        prev
+    }
+
+    fn on_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.user_prompt(prompt);
+        cx.notify();
+    }
+
+    fn on_item(&mut self, text: String, cx: &mut Context<Self>) {
+        self.user_prompt(tell_more(&text));
+        cx.notify();
+    }
+
+    fn on_menu(&mut self, menu: MenuExtra) {
+        let items = match menu {
+            MenuExtra::Spec(v) => crate::menu::from_json(&v),
+            MenuExtra::Item(text) => vec![
+                Item::new(crate::i18n::t("m_tell_more"), Action::Prompt(tell_more(&text))),
+                Item::new(crate::i18n::t("m_copy"), Action::Copy(text)),
+            ],
+        };
+        if items.is_empty() {
+            return;
+        }
+        self.desk.menu_extra.extend(items);
+        self.desk.menu_extra.push(Item::sep());
+    }
+
+    fn image_path(&self, artifact: &str, src: &str, dither: bool) -> ImageState {
+        self.canvas.images.get(artifact, &self.canvas.dir.join(artifact), src, dither)
+    }
+
+    fn lint(&self, lint: Lint) {
+        log::debug!("[genui] {lint}");
+    }
+
+    fn tier(&self) -> Tier {
+        os_ui::look::look().tier
     }
 }
 
 impl Shell {
-    /// Previous value of a dot-matrix number while its change is still "fresh" (450 ms), else None.
-    fn changed_prev(&self, key: &str, value: &str) -> Option<String> {
-        let mut memory = self.desk.dot_memory.borrow_mut();
-        let now = Instant::now();
-        match memory.get_mut(key) {
-            None => {
-                memory.insert(key.to_string(), (value.to_string(), None, now));
-                None
-            }
-            Some(entry) => {
-                if entry.0 != value {
-                    entry.1 = Some(std::mem::replace(&mut entry.0, value.to_string()));
-                    entry.2 = now;
-                }
-                if entry.2.elapsed().as_millis() < 450 {
-                    entry.1.clone()
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
     /// The tile's spec with live data bound in (unchanged for tiles without a source).
     pub(crate) fn bound_spec(&self, id: &str) -> Value {
         let Some(view) = self.canvas.views.get(id) else { return Value::Null };
@@ -472,293 +344,11 @@ impl Shell {
         st.last_ok.map(|t| (crate::i18n::tf("updated_ago", &crate::datasrc::ago(t)), false))
     }
 
-    /// `compact`: inside a tile (text is clamped); false in the expanded detail view.
-    /// Any element may carry `props.menu`: its items join the tile's context menu when right-clicked.
-    /// `pal` is the module's ink and paper (dark or inverse; lit dots muted when the data is stale).
+    /// Renders a tile body (`path` = the tile id) or a focus view (`path` = "x-<id>") through os-genui.
+    /// `compact`: inside a tile (text is clamped); `pal`: the module's ink and paper.
     pub(crate) fn render_el(&self, el: &Value, path: &str, compact: bool, pal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let inner = self.render_el_inner(el, path, compact, pal, cx);
-        let Some(items) = el.pointer("/props/menu").map(crate::menu::from_json).filter(|i| !i.is_empty()) else { return inner };
-        div()
-            .id(gpui::SharedString::from(format!("menu-{path}")))
-            .min_w_0()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _e, _w, _cx| {
-                    this.desk.menu_extra.extend(items.iter().cloned());
-                    this.desk.menu_extra.push(crate::menu::Item::sep());
-                }),
-            )
-            .child(inner)
-            .into_any_element()
-    }
-
-    fn render_el_inner(&self, el: &Value, path: &str, compact: bool, pal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let ty = el.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        // Children of a Stack share its space: content that scales (dot numerals) sizes to its share.
-        let saved = self.desk.body.get();
-        if ty == "Stack" {
-            let n = el.get("children").and_then(|c| c.as_array()).map_or(1, |a| a.len().max(1)) as f32;
-            let gap = el.pointer("/props/gap").and_then(|g| g.as_f64()).unwrap_or(10.0) as f32;
-            if s(el, "direction") == "horizontal" {
-                self.desk.body.set(((saved.0 - gap * (n - 1.0)) / n, saved.1));
-            } else {
-                self.desk.body.set((saved.0, (saved.1 - gap * (n - 1.0)) / n));
-            }
-        }
-        let children: Vec<AnyElement> = el
-            .get("children")
-            .and_then(|c| c.as_array())
-            .map(|arr| arr.iter().enumerate().map(|(i, c)| self.render_el(c, &format!("{path}.{i}"), compact, pal, cx)).collect())
-            .unwrap_or_default();
-        self.desk.body.set(saved);
-        let tone = s(el, "tone");
-
-        match ty {
-            "Stack" => {
-                let gap = el.pointer("/props/gap").and_then(|g| g.as_f64()).unwrap_or(10.0) as f32;
-                let d = div().flex().gap(px(gap));
-                let d = if s(el, "direction") == "horizontal" { d.flex_row().flex_wrap().items_start() } else { d.flex_col() };
-                d.children(children).into_any_element()
-            }
-            // The OS draws the tile frame; a nested Card is just a labeled group.
-            "Card" => {
-                let mut d = div().flex().flex_col().gap_2();
-                if !s(el, "title").is_empty() {
-                    d = d.child(label(sval(el, "title"), pal));
-                }
-                d.children(children).into_any_element()
-            }
-            "Heading" => {
-                let level = el.pointer("/props/level").and_then(|l| l.as_u64()).unwrap_or(2);
-                let size = match level { 1 | 2 => style::size::TITLE, _ => style::size::LEAD };
-                let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(pal.fg).child(sval(el, "text"));
-                if compact { d.line_clamp(2) } else { d }.into_any_element()
-            }
-            "Text" | "Markdown" => {
-                let size = match s(el, "size") { "sm" => 13.0, "lg" => style::size::LEAD, _ => style::size::BODY };
-                let color = match tone {
-                    "bad" | "warn" | "accent" => style::red(),
-                    "muted" => pal.muted,
-                    _ => pal.fg,
-                };
-                let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(color).child(sval(el, "text"));
-                if compact { d.line_clamp(3) } else { d }.into_any_element()
-            }
-            "Metric" => {
-                let color = if tone == "bad" || tone == "warn" || tone == "accent" { style::red() } else { pal.dot };
-                // Hero numerals: the dot size follows the space this metric has, not a constant.
-                let value = sval(el, "value");
-                let (bw, bh) = self.desk.body.get();
-                let chars = value.chars().count().max(1);
-                let mut dot = ((bh - 40.0) / (7.0 * 1.45)).clamp(3.0, 9.0);
-                while dot > 2.5 && dotmatrix::width_for(chars, dot) > bw - 4.0 {
-                    dot -= 0.25;
-                }
-                let big = if dotmatrix::supports(&value) {
-                    // Dots that just turned on are red for one beat.
-                    let prev = self.changed_prev(path, &value);
-                    if prev.is_some() {
-                        self.desk.flash_live.set(true);
-                    }
-                    dotmatrix::dot_text_diff(&value, prev.as_deref(), dot, color, pal.off, style::red())
-                } else {
-                    big_value(&value, dot, color, pal.off)
-                };
-                let mut d = div().flex().flex_col().gap(px(8.0)).child(label(sval(el, "label"), pal)).child(big);
-                if !s(el, "delta").is_empty() {
-                    d = d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.muted).child(sval(el, "delta")));
-                }
-                d.into_any_element()
-            }
-            "Badge" => {
-                let plain = tone.is_empty() || tone == "muted" || tone == "good";
-                div()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(if plain { pal.faint } else { style::red() })
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(if plain { pal.muted } else { style::red() })
-                    .child(sval(el, "text").upper())
-                    .into_any_element()
-            }
-            "Progress" => {
-                // Segmented dot bar.
-                let v = el.pointer("/props/value").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 100.0);
-                let lit = ((v / 100.0) * 16.0).round() as usize;
-                let on = if tone == "bad" || tone == "warn" || v >= 85.0 { style::red() } else { pal.dot };
-                let off = pal.off;
-                let mut d = div().flex().flex_col().gap(px(6.0));
-                if !s(el, "label").is_empty() {
-                    d = d.child(
-                        div().flex().justify_between().child(label(sval(el, "label"), pal)).child(
-                            div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.muted).child(format!("{v:.0}%")),
-                        ),
-                    );
-                }
-                d.child(div().flex().gap(px(4.0)).children((0..16).map(move |i| {
-                    div().size(px(6.0)).rounded_full().bg(if i < lit { on } else { off })
-                })))
-                .into_any_element()
-            }
-            "List" => {
-                let items: Vec<String> = el
-                    .pointer("/props/items")
-                    .and_then(|i| i.as_array())
-                    .map(|a| a.iter().map(|x| x.as_str().map(|s| s.replace("**", "")).unwrap_or_else(|| x.to_string())).collect())
-                    .unwrap_or_default();
-                let path = path.to_string();
-                let pal = *pal;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if compact { 10.0 } else { 4.0 }))
-                    .children(items.into_iter().enumerate().map(|(i, t)| {
-                        let text = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(t.clone());
-                        let row = div()
-                            .id(gpui::SharedString::from(format!("li-{path}-{i}")))
-                            .flex()
-                            .items_start()
-                            .gap(px(12.0))
-                            .child(div().flex_none().pt(px(2.0)).font_family(style::mono()).text_size(px(11.0)).text_color(pal.faint).child(format!("{:02}", i + 1)))
-                            .on_mouse_down(MouseButton::Right, {
-                                let t = t.clone();
-                                cx.listener(move |this, _e, _w, _cx| {
-                                    use crate::menu::{Action, Item};
-                                    this.desk.menu_extra.push(Item::new(
-                                        crate::i18n::t("m_tell_more"),
-                                        Action::Prompt(format!("Tell me more about this (use a tile if useful): {t}")),
-                                    ));
-                                    this.desk.menu_extra.push(Item::new(crate::i18n::t("m_copy"), Action::Copy(t.clone())));
-                                    this.desk.menu_extra.push(Item::sep());
-                                })
-                            });
-                        if compact {
-                            row.child(text.truncate()).into_any_element()
-                        } else {
-                            // Detail view: each item is a key that asks the agent about it.
-                            row.px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(10.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(pal.key))
-                                .active(move |s| s.bg(pal.key_hover))
-                                .child(text)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _e, _w, cx| {
-                                        this.user_prompt(format!("Tell me more about this (use a tile if useful): {t}"));
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }),
-                                )
-                                .into_any_element()
-                        }
-                    }))
-                    .into_any_element()
-            }
-            "KeyValue" => {
-                let rows: Vec<(String, String)> = el
-                    .pointer("/props/items")
-                    .and_then(|i| i.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .map(|x| {
-                                let v = match &x["value"] { Value::String(s) => s.clone(), other => other.to_string() };
-                                (x["key"].as_str().unwrap_or("").to_string(), v)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .children(rows.into_iter().map(|(k, v)| {
-                        let value = div().min_w_0().text_right().font_family(style::sans()).text_size(px(14.0)).text_color(pal.fg).child(v);
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_start()
-                            .gap_4()
-                            .child(label(k, pal).flex_none().pt(px(2.0)))
-                            .child(if compact { value.truncate() } else { value })
-                    }))
-                    .into_any_element()
-            }
-            "Table" => {
-                let cols: Vec<String> = el
-                    .pointer("/props/columns")
-                    .and_then(|c| c.as_array())
-                    .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
-                    .unwrap_or_default();
-                let rows: Vec<Vec<String>> = el
-                    .pointer("/props/rows")
-                    .and_then(|r| r.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .map(|row| {
-                                row.as_array()
-                                    .map(|cells| cells.iter().map(|c| c.as_str().map(str::to_string).unwrap_or_else(|| c.to_string())).collect())
-                                    .unwrap_or_default()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(div().flex().gap_2().children(cols.into_iter().map(|c| div().flex_1().child(label(c, pal)))))
-                    .children(rows.into_iter().map(|r| {
-                        div().flex().gap_2().children(r.into_iter().map(|c| {
-                            let cell = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(13.0)).text_color(pal.fg).child(c);
-                            if compact { cell.truncate() } else { cell }
-                        }))
-                    }))
-                    .into_any_element()
-            }
-            "Divider" => div().h(px(1.0)).w_full().bg(pal.rule).into_any_element(),
-            // Teenage Engineering style key.
-            "Button" => {
-                let prompt = sval(el, "prompt");
-                let accent = tone == "accent" || tone == "bad";
-                let pal = *pal;
-                div()
-                    .id(gpui::SharedString::from(format!("btn-{path}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(10.0))
-                    .bg(pal.key)
-                    .border_1()
-                    .border_color(pal.edge)
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(pal.key_hover).border_color(pal.faint))
-                    .active(move |st| st.bg(pal.faint))
-                    .child(div().size(px(6.0)).rounded_full().bg(if accent { style::red() } else { pal.muted }))
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(sval(el, "label").upper()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _ev, _w, cx| {
-                            if !prompt.is_empty() {
-                                this.user_prompt(prompt.clone());
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .into_any_element()
-            }
-            other => div()
-                .font_family(style::mono())
-                .text_size(px(11.0))
-                .text_color(style::red())
-                .child(format!("? {other}"))
-                .into_any_element(),
-        }
+        let artifact = path.strip_prefix("x-").unwrap_or(path);
+        let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang() };
+        os_genui::render_spec(self, el, path, &scope, cx)
     }
 }

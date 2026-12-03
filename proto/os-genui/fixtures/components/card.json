@@ -1,0 +1,23 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Card",
+  "props": {
+   "title": "today"
+  },
+  "children": [
+   {
+    "type": "Text",
+    "props": {
+     "text": "Two meetings, one review."
+    }
+   },
+   {
+    "type": "Badge",
+    "props": {
+     "text": "calm"
+    }
+   }
+  ]
+ }
+}

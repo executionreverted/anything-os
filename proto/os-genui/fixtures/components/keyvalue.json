@@ -1,0 +1,22 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "KeyValue",
+  "props": {
+   "items": [
+    {
+     "key": "host",
+     "value": "arch-dev"
+    },
+    {
+     "key": "uptime",
+     "value": "3 days"
+    },
+    {
+     "key": "kernel",
+     "value": "6.18"
+    }
+   ]
+  }
+ }
+}

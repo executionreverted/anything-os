@@ -1,0 +1,134 @@
+//! Row components: List, KeyValue, Table, Timeline and Steps.
+use crate::layout::row_text;
+use crate::props;
+use crate::render::Ren;
+use crate::{GenuiHost, MenuExtra};
+use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use os_ui::style;
+use serde_json::Value;
+
+impl<H: GenuiHost> Ren<'_, H> {
+    fn cell(&self, text: String, size: f32) -> gpui::Div {
+        let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(self.pal().fg).child(text);
+        if self.sc.compact {
+            d.truncate()
+        } else {
+            d
+        }
+    }
+
+    fn index(&self, i: usize, color: gpui::Rgba) -> gpui::Div {
+        div().flex_none().pt(px(2.0)).font_family(style::mono()).text_size(px(11.0)).text_color(color).child(format!("{:02}", i + 1))
+    }
+
+    /// Numbered rows. Right-click offers the host's item actions; in the focus view each row is a
+    /// key that asks the agent about it.
+    pub(crate) fn list(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let compact = self.sc.compact;
+        let pal = *self.pal();
+        let rows: Vec<AnyElement> = props::strings(el, "items")
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let text = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(t.clone());
+                let menu_text = t.clone();
+                let row = div()
+                    .id(SharedString::from(format!("li-{path}-{i}")))
+                    .flex()
+                    .items_start()
+                    .gap(px(12.0))
+                    .child(self.index(i, pal.faint))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut H, _e, _w, _cx| this.on_menu(MenuExtra::Item(menu_text.clone()))));
+                if compact {
+                    return row.child(text.truncate()).into_any_element();
+                }
+                row.px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pal.key))
+                    .active(move |s| s.bg(pal.key_hover))
+                    .child(text)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut H, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.on_item(t.clone(), cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div().flex().flex_col().gap(px(if compact { 10.0 } else { 4.0 })).children(rows).into_any_element()
+    }
+
+    pub(crate) fn key_value(&self, el: &Value) -> AnyElement {
+        let rows = props::items(el, "items").iter().map(|x| {
+            let value = div().min_w_0().text_right().font_family(style::sans()).text_size(px(14.0)).text_color(self.pal().fg).child(props::display(&x["value"]));
+            div()
+                .flex()
+                .justify_between()
+                .items_start()
+                .gap_4()
+                .child(self.label(&props::display(&x["key"])).flex_none().pt(px(2.0)))
+                .child(if self.sc.compact { value.truncate() } else { value })
+        });
+        div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+    }
+
+    pub(crate) fn table(&self, el: &Value) -> AnyElement {
+        let head = div().flex().gap_2().children(props::strings(el, "columns").into_iter().map(|c| div().flex_1().child(self.label(&c))));
+        let rows = props::items(el, "rows").iter().map(|r| {
+            let cells = r.as_array().map(|c| c.iter().map(props::display).collect::<Vec<_>>()).unwrap_or_default();
+            div().flex().gap_2().children(cells.into_iter().map(|c| self.cell(c, 13.0).flex_1()))
+        });
+        div().flex().flex_col().gap(px(6.0)).child(head).children(rows).into_any_element()
+    }
+
+    /// `items`: strings or `{at, text}`; `now`: the current row, marked with the key-datum red.
+    pub(crate) fn timeline(&self, el: &Value) -> AnyElement {
+        let pal = *self.pal();
+        let now = props::num(el, "now").map(|n| n as usize);
+        let now_ink = if props::demoted(el) { pal.fg } else { style::red() }; // red: KEY-DATUM
+        let rows = props::items(el, "items").iter().enumerate().map(|(i, r)| {
+            let (marker, ink) = match now {
+                Some(n) if i == n => (now_ink, pal.fg),
+                Some(n) if i < n => (pal.muted, pal.muted),
+                Some(_) => (pal.off, pal.fg),
+                None => (pal.muted, pal.fg),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().w(px(44.0)).flex_none().font_family(style::mono()).text_size(px(11.0)).text_color(pal.muted).child(props::display(&r["at"])))
+                .child(div().size(px(7.0)).flex_none().rounded_full().bg(marker))
+                .child(self.cell(row_text(r), style::size::BODY).flex_1().text_color(ink))
+        });
+        div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+    }
+
+    /// Numbered steps: done ones are muted with a filled marker, `current` has a ring, later ones are faint.
+    pub(crate) fn steps(&self, el: &Value) -> AnyElement {
+        let pal = *self.pal();
+        let current = props::num(el, "current").map_or(0, |n| n as usize);
+        let rows = props::items(el, "items").iter().enumerate().map(|(i, r)| {
+            let marker = div().size(px(9.0)).flex_none().rounded_full();
+            let (marker, ink) = if i < current {
+                (marker.bg(pal.muted), pal.muted)
+            } else if i == current {
+                (marker.border_1().border_color(pal.fg), pal.fg)
+            } else {
+                (marker.border_1().border_color(pal.faint), pal.faint)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(self.index(i, if i == current { pal.fg } else { pal.faint }).pt(px(0.0)))
+                .child(marker)
+                .child(self.cell(row_text(r), style::size::BODY).flex_1().text_color(ink))
+        });
+        div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+    }
+}

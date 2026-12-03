@@ -1,0 +1,34 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 14
+  },
+  "children": [
+   {
+    "type": "Progress",
+    "props": {
+     "label": "dots",
+     "value": 62
+    }
+   },
+   {
+    "type": "Progress",
+    "props": {
+     "label": "bar",
+     "value": 35,
+     "style": "bar"
+    }
+   },
+   {
+    "type": "Progress",
+    "props": {
+     "label": "segments",
+     "value": 80,
+     "style": "segments"
+    }
+   }
+  ]
+ }
+}

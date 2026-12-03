@@ -4,29 +4,38 @@
 // - A dot-sphere orb in the dock; pressing any key morphs the dock into a text input
 // - Agent replies type out in a slim ticker strip above the dock and fade (no chat list)
 // - Heartbeat: every OS_HEARTBEAT_SECS (default 600) seconds the agent reviews the desktop
-// - Slash commands: /new, /clear, /connect, /heartbeat, /settings, /prompt
-// - Shortcuts: Ctrl+E edit mode, Ctrl+, settings, Ctrl+Shift+D frame stats, Esc closes
+// - Slash commands and the OS inbox: inbox.rs; keyboard: keys.rs; windows and frame pacing: surfaces.rs
 // - Under Hyprland (Wayland): two layer-shell surfaces, os-desktop (background) and os-dock (top);
 //   elsewhere a single normal window.
+// This file holds the shell state and the agent (ACP) session.
 mod acp;
 mod apps;
 mod attic;
+mod backdrop_client;
 mod canvas;
 mod datasrc;
 mod desktop;
+mod dock;
+mod expanded;
+mod fx;
 mod i18n;
+mod inbox;
+mod island;
+mod keys;
 mod menu;
 mod native;
 mod orb;
+mod present;
 mod settings;
+mod sfx;
+mod surfaces;
+mod tile;
+mod topbar;
 use os_ui::{dotmatrix, style};
 
-use desktop::Part;
-use gpui::{
-    div, point, prelude::*, px, size, AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ScrollWheelEvent,
-    SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-};
+use dock::Caption;
+use fx::Fx;
+use gpui::{prelude::*, AnyWindowHandle, App, Context, FocusHandle};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -67,74 +76,48 @@ struct PermissionAsk {
     id: Value,
     allow: Option<String>,
     reject: Option<String>,
+    /// What a session approval covers (see `approval_key`).
+    key: String,
+    /// When the ask appeared: keys are ignored for a moment so an Enter meant for the prompt can't allow it.
+    since: Instant,
 }
 
-pub(crate) struct Caption {
-    pub label: String,
-    pub text: String,
-    pub alert: bool,
-    /// None: indefinite (while the agent is writing); Some: visible until this instant.
-    pub until: Option<Instant>,
-    /// When the typewriter started revealing `text` (kept while streamed text only grows).
-    pub since: Instant,
-    /// A tool is running: the text is a verb followed by a stepped 3-dot progress.
-    pub progress: bool,
+/// Keys pressed this soon after an ask appears are swallowed.
+const PERMISSION_KEY_GUARD: Duration = Duration::from_millis(800);
+
+/// How permission requests are handled (os-settings writes "approvals" into ~/.config/os/agent.json):
+/// ask every time, ask once per command for this agent session, or allow everything.
+#[derive(Clone, Copy, PartialEq)]
+enum Approvals {
+    Ask,
+    Session,
+    All,
 }
 
-impl Caption {
-    /// Characters revealed so far: ~60 chars/s until `window` characters are visible, then reading
-    /// speed (~18 chars/s) so a long line ticks past slowly enough to read.
-    pub fn revealed(&self, window: usize) -> usize {
-        let len = self.text.chars().count();
-        if self.progress {
-            return len;
-        }
-        let t = self.since.elapsed().as_secs_f32();
-        let fast = (t * 60.0) as usize;
-        let n = if fast <= window { fast } else { window + ((t - window as f32 / 60.0) * 18.0) as usize };
-        n.min(len)
-    }
-
-    pub fn visible(&self) -> bool {
-        self.until.map_or(true, |u| Instant::now() < u)
+fn approvals_pref() -> Approvals {
+    match settings::load_prefs().get("approvals").and_then(|v| v.as_str()) {
+        Some("session") => Approvals::Session,
+        Some("all") => Approvals::All,
+        _ => Approvals::Ask,
     }
 }
 
-struct FrameStats {
-    last: Instant,
-    window_start: Instant,
-    frames: u32,
-    sum: Duration,
-    max: Duration,
-    text: SharedString,
-}
-
-impl FrameStats {
-    fn new() -> Self {
-        let now = Instant::now();
-        Self { last: now, window_start: now, frames: 0, sum: Duration::ZERO, max: Duration::ZERO, text: "".into() }
+/// The unit a session approval covers: the command name for shell commands ("sudo pacman" keeps both
+/// words, since sudo alone says nothing), otherwise the tool kind or title.
+fn approval_key(tool: &Value) -> String {
+    if let Some(cmd) = tool.pointer("/rawInput/command").and_then(|c| c.as_str()) {
+        let mut words = cmd.split_whitespace();
+        return match words.next() {
+            Some("sudo") => format!("sudo {}", words.next().unwrap_or("")),
+            Some(w) => w.to_string(),
+            None => "shell".into(),
+        };
     }
-
-    fn tick(&mut self) {
-        let now = Instant::now();
-        let dt = now - self.last;
-        self.last = now;
-        self.frames += 1;
-        self.sum += dt;
-        self.max = self.max.max(dt);
-        let elapsed = now - self.window_start;
-        if elapsed >= Duration::from_secs(1) {
-            let fps = self.frames as f64 / elapsed.as_secs_f64();
-            let avg = self.sum.as_secs_f64() * 1000.0 / self.frames as f64;
-            let max = self.max.as_secs_f64() * 1000.0;
-            self.text = format!("{fps:.0} FPS · AVG {avg:.1} MS · MAX {max:.1} MS").into();
-            log::info!("fps: {fps:.1} avg_ms: {avg:.2} max_ms: {max:.2}");
-            self.window_start = now;
-            self.frames = 0;
-            self.sum = Duration::ZERO;
-            self.max = Duration::ZERO;
-        }
-    }
+    tool.get("kind")
+        .and_then(|k| k.as_str())
+        .or_else(|| tool.get("title").and_then(|t| t.as_str()))
+        .unwrap_or("action")
+        .to_string()
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -149,11 +132,6 @@ fn session_file() -> PathBuf {
     };
     let _ = std::fs::create_dir_all(&dir);
     dir.join("session")
-}
-
-/// OS event inbox: every line written here becomes a message (or a slash command) for the shell.
-fn inbox_file() -> PathBuf {
-    session_file().with_file_name("inbox")
 }
 
 fn host_name() -> String {
@@ -196,7 +174,7 @@ pub struct Shell {
     input: String,
     messages: Vec<(Role, String)>,
     state: AgentState,
-    stats: FrameStats,
+    stats: surfaces::FrameStats,
     show_stats: bool,
     agent_cmd: String,
     agent: Option<acp::Client>,
@@ -207,8 +185,14 @@ pub struct Shell {
     replay_user: Option<usize>,
     loading: bool,
     permission: Option<PermissionAsk>,
+    /// Approvals granted for this agent session (keys from `approval_key`), and "allow all" for it.
+    session_grants: std::collections::HashSet<String>,
+    allow_all_session: bool,
     canvas: canvas::Canvas,
     desk: desktop::Desktop,
+    island: island::Island,
+    present: present::Present,
+    backdrop: backdrop_client::Backdrop,
     queue: VecDeque<(PromptKind, String)>,
     last_inbox: Instant,
     current_kind: PromptKind,
@@ -255,7 +239,7 @@ impl Shell {
             input: String::new(),
             messages: Vec::new(),
             state: AgentState::Connecting,
-            stats: FrameStats::new(),
+            stats: surfaces::FrameStats::new(),
             show_stats: std::env::var("OS_SHOW_STATS").is_ok(),
             agent_cmd,
             agent: None,
@@ -266,8 +250,13 @@ impl Shell {
             replay_user: None,
             loading: false,
             permission: None,
+            session_grants: std::collections::HashSet::new(),
+            allow_all_session: false,
             canvas: canvas::Canvas::new(artifacts_dir()),
             desk: desktop::Desktop::new(),
+            island: island::Island,
+            present: present::Present,
+            backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),
             last_inbox: Instant::now(),
             current_kind: PromptKind::Os,
@@ -287,60 +276,10 @@ impl Shell {
             last_activity: Instant::now(),
         };
         attic::purge();
+        shell.fx(Fx::Birth, None);
         shell.connect();
-        // 20 Hz ticker for shared state. The full-screen desktop is redrawn only when something changed
-        // (agent events, scans, data), once a second (clock, stats), and at 8 fps while the build scanner runs.
-        // Captions live on the dock, which has its own frames.
-        cx.spawn(async move |this, cx| {
-            let mut last_sec = 0i64;
-            let mut last_scan_step = u64::MAX;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let alive = this.update(cx, |shell, cx| {
-                    let changed = shell.tick_shared();
-                    let sec = chrono::Utc::now().timestamp();
-                    let scan_step = shell.desk.scanner_step().unwrap_or(u64::MAX);
-                    if changed || sec != last_sec || scan_step != last_scan_step {
-                        last_sec = sec;
-                        last_scan_step = scan_step;
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        surfaces::start_ticker(cx);
         shell
-    }
-
-    pub(crate) fn show_caption(&mut self, label: &str, text: &str, alert: bool, secs: f32) {
-        // Streaming: the text only grows, so the typewriter keeps going instead of starting over.
-        let since = match &self.caption {
-            Some(c) if !c.progress && c.label == label && !c.text.is_empty() && text.starts_with(c.text.as_str()) && c.visible() => c.since,
-            _ => Instant::now(),
-        };
-        self.caption = Some(Caption {
-            label: label.to_string(),
-            text: text.to_string(),
-            alert,
-            until: if secs > 0.0 { Some(Instant::now() + Duration::from_secs_f32(secs)) } else { None },
-            since,
-            progress: false,
-        });
-    }
-
-    /// A tool call is running: "<VERB> ···" with stepped dots, until the next caption.
-    fn show_progress(&mut self, label: &str, verb: &str) {
-        self.caption = Some(Caption {
-            label: label.to_string(),
-            text: verb.to_string(),
-            alert: false,
-            until: None,
-            since: Instant::now(),
-            progress: true,
-        });
     }
 
     /// The agent's turn is over (or broke off): no tile is being built any more.
@@ -373,6 +312,7 @@ impl Shell {
             Err(e) => {
                 self.sys(format!("failed to start agent: {e}"));
                 self.show_caption(i18n::t("error"), &i18n::tf("agent_start_failed", e), true, 10.0);
+                self.fx(Fx::Error, None);
                 self.state = AgentState::Offline;
             }
         }
@@ -390,6 +330,7 @@ impl Shell {
     }
 
     fn new_session(&mut self) {
+        self.reset_approvals();
         self.request("session/new", json!({ "cwd": Self::cwd(), "mcpServers": mcp_servers() }), Pending::NewSession);
         self.state = AgentState::Connecting;
     }
@@ -434,6 +375,10 @@ impl Shell {
         )
     }
 
+    fn caption_label(&self) -> &'static str {
+        if self.current_kind == PromptKind::Heartbeat { i18n::t("heartbeat") } else { i18n::t("agent") }
+    }
+
     fn on_response(&mut self, kind: Pending, result: Option<Value>, error: Option<Value>) {
         if let Some(err) = error {
             let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("unknown error").to_string();
@@ -446,6 +391,7 @@ impl Shell {
                 _ => {
                     self.sys(format!("agent error: {msg}"));
                     self.show_caption(i18n::t("error"), &msg, true, 8.0);
+                    self.fx(Fx::Error, None);
                     self.state = AgentState::Idle;
                 }
             }
@@ -505,13 +451,14 @@ impl Shell {
                 log::info!("[agent] {reply}");
                 let reason = result.get("stopReason").and_then(|r| r.as_str()).unwrap_or("?");
                 log::info!("[prompt done] stopReason={reason}");
-                let label = if self.current_kind == PromptKind::Heartbeat { i18n::t("heartbeat") } else { i18n::t("agent") };
+                let label = self.caption_label();
                 if self.current_kind == PromptKind::Heartbeat {
                     self.last_heartbeat_done = Some(Instant::now());
                 }
                 if !reply.is_empty() {
                     let secs = (4.0 + reply.chars().count() as f32 / 18.0).min(14.0);
                     self.show_caption(label, &reply.replace("**", ""), false, secs);
+                    self.fx(Fx::Reply, None);
                 } else if let Some(c) = self.caption.as_mut() {
                     c.until = Some(Instant::now() + Duration::from_secs(2));
                 }
@@ -533,8 +480,7 @@ impl Shell {
         if !self.loading {
             if let Some(i) = self.streaming {
                 let current = self.messages[i].1.replace("**", "");
-                let label = if self.current_kind == PromptKind::Heartbeat { i18n::t("heartbeat") } else { i18n::t("agent") };
-                self.show_caption(label, current.trim(), false, 0.0);
+                self.show_caption(self.caption_label(), current.trim(), false, 0.0);
             }
         }
     }
@@ -593,8 +539,11 @@ impl Shell {
                         self.desk.building = Some(desktop::Building { since: Instant::now(), size });
                     }
                 }
+                if !self.loading {
+                    self.fx(Fx::Tool, None);
+                }
                 if !self.loading && self.streaming.is_none() {
-                    let label = if self.current_kind == PromptKind::Heartbeat { i18n::t("heartbeat") } else { i18n::t("agent") };
+                    let label = self.caption_label();
                     // A verb, not the raw tool name (that is shown only with the debug overlay, Ctrl+Shift+D).
                     if self.show_stats {
                         self.show_caption(label, &format!("⚙ {title}"), false, 0.0);
@@ -610,21 +559,64 @@ impl Shell {
     fn on_request(&mut self, id: Value, method: &str, params: &Value) {
         if method == "session/request_permission" {
             let title = params.pointer("/toolCall/title").and_then(|t| t.as_str()).unwrap_or("an action").to_string();
+            let key = params.get("toolCall").map(approval_key).unwrap_or_else(|| "action".into());
             let options = params.get("options").and_then(|o| o.as_array()).cloned().unwrap_or_default();
-            let find = |prefix: &str| {
-                options
-                    .iter()
-                    .find(|o| o.get("kind").and_then(|k| k.as_str()).map_or(false, |k| k.starts_with(prefix)))
-                    .and_then(|o| o.get("optionId").and_then(|i| i.as_str()).map(str::to_string))
+            // Prefer the one-shot options: session approvals are kept by the OS, not by the harness.
+            let find = |kinds: &[&str]| {
+                kinds.iter().find_map(|kind| {
+                    options
+                        .iter()
+                        .find(|o| o.get("kind").and_then(|k| k.as_str()) == Some(*kind))
+                        .and_then(|o| o.get("optionId").and_then(|i| i.as_str()).map(str::to_string))
+                })
             };
-            self.permission = Some(PermissionAsk { id, allow: find("allow"), reject: find("reject") });
+            let ask = PermissionAsk {
+                id,
+                allow: find(&["allow_once", "allow_always"]),
+                reject: find(&["reject_once", "reject_always"]),
+                key,
+                since: Instant::now(),
+            };
+            let auto = match approvals_pref() {
+                Approvals::All => true,
+                Approvals::Session => self.allow_all_session || self.session_grants.contains(&ask.key),
+                Approvals::Ask => self.allow_all_session,
+            };
+            if auto {
+                self.sys(format!("permission auto-allowed ({}): {title}", ask.key));
+                self.permission = Some(ask);
+                self.answer_permission(true);
+                self.show_caption(i18n::t("auto_allowed"), &title, false, 2.0);
+                return;
+            }
+            self.permission = Some(ask);
             self.sys(format!("permission requested: {title}"));
-            self.show_caption(i18n::t("permission"), &title, true, 0.0);
+            let label = format!("{} · {}", i18n::t("allow_prompt"), i18n::t("permission_keys"));
+            self.show_caption(&label, &title, true, 0.0);
+            self.fx(Fx::Permission, None);
             self.state = AgentState::Permission;
         } else if let Some(agent) = self.agent.as_mut() {
             // Client capabilities we don't offer (fs, terminal): empty reply.
             agent.respond(id, Value::Null);
         }
+    }
+
+    /// Allows the pending request and every later one with the same command for this agent session
+    /// (`all`: every request of any kind).
+    fn allow_for_session(&mut self, all: bool) {
+        let Some(ask) = self.permission.as_ref() else { return };
+        if all {
+            self.allow_all_session = true;
+        } else {
+            self.session_grants.insert(ask.key.clone());
+        }
+        self.answer_permission(true);
+    }
+
+    /// Session approvals end with the agent session (/new, reconnect) or on request.
+    fn reset_approvals(&mut self) {
+        self.session_grants.clear();
+        self.allow_all_session = false;
     }
 
     fn answer_permission(&mut self, allow: bool) {
@@ -666,6 +658,7 @@ impl Shell {
                     self.end_building();
                     self.sys("agent process exited");
                     self.show_caption(i18n::t("offline"), i18n::t("agent_exited"), true, 0.0);
+                    self.fx(Fx::Error, None);
                 }
             }
         }
@@ -679,6 +672,7 @@ impl Shell {
         if text.is_empty() {
             return;
         }
+        self.fx(Fx::Submit, None);
         if !self.refs.is_empty() && !text.starts_with('/') {
             let ctx = self.refs_context();
             self.refs.clear();
@@ -686,121 +680,6 @@ impl Shell {
             return;
         }
         self.command_or_prompt(text);
-    }
-
-    /// Describes the referenced tiles for the agent (ids, titles, sizes, source and spec).
-    fn refs_context(&self) -> String {
-        let mut out = String::from("[Tiles the user is pointing at; use these ids with render_ui / remove_ui]");
-        for id in &self.refs {
-            let Some(v) = self.canvas.views.get(id) else { continue };
-            let (w, h) = self.canvas.size_of(id);
-            out.push_str(&format!("\n- id \"{id}\", title \"{}\", size {w}x{h}", v.title));
-            if v.native {
-                out.push_str(" (built-in OS tile)");
-                continue;
-            }
-            if let Some(src) = &v.source {
-                out.push_str(&format!(", live source {src}"));
-            }
-            let spec: String = v.spec.to_string().chars().take(1500).collect();
-            out.push_str(&format!(", spec {spec}"));
-        }
-        out
-    }
-
-    /// "@query" being typed at the end of the input, if any.
-    pub(crate) fn mention_query(&self) -> Option<String> {
-        if !self.desk.typing {
-            return None;
-        }
-        let last = self.input.rsplit(' ').next()?;
-        last.strip_prefix('@').map(|q| q.to_lowercase())
-    }
-
-    /// Tiles matching the @query (title or id), best first, at most 6.
-    pub(crate) fn mention_matches(&self) -> Vec<(String, String)> {
-        let Some(q) = self.mention_query() else { return Vec::new() };
-        self.canvas
-            .order
-            .iter()
-            .filter(|id| !self.refs.contains(id))
-            .filter_map(|id| self.canvas.views.get(id).map(|v| (id.clone(), v.title.clone())))
-            .filter(|(id, title)| q.is_empty() || title.to_lowercase().contains(&q) || id.contains(&q))
-            .take(6)
-            .collect()
-    }
-
-    /// Replaces the "@query" with a reference chip.
-    pub(crate) fn pick_mention(&mut self, id: &str) {
-        if let Some(at) = self.input.rfind('@') {
-            self.input.truncate(at);
-        }
-        self.refer(id);
-    }
-
-    pub(crate) fn refer(&mut self, id: &str) {
-        if !self.refs.iter().any(|r| r == id) {
-            self.refs.push(id.to_string());
-        }
-        self.desk.typing = true;
-    }
-
-    /// Handles slash commands; anything else is queued as a user message.
-    fn command_or_prompt(&mut self, text: String) {
-        match text.as_str() {
-            "/new" | "/clear" => {
-                self.messages.clear();
-                let _ = std::fs::remove_file(session_file());
-                self.show_caption(i18n::t("new_session"), i18n::t("new_session_text"), false, 4.0);
-                self.new_session();
-            }
-            "/connect" => {
-                self.agent = None;
-                self.pending.clear();
-                self.connect();
-            }
-            "/heartbeat" => self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt())),
-            "/settings" => {
-                self.settings_open = !self.settings_open;
-                self.settings_filter.clear();
-            }
-            "/prompt" => self.desk.typing = true,
-            // "/open <tile-id>": opens a tile in the detail view (for scripts and the agent).
-            _ if text.starts_with("/open ") => {
-                let id = text["/open ".len()..].trim().to_string();
-                if !self.open_tile(&id) {
-                    log::info!("[open] {id}: nothing more to show, not expanded");
-                }
-            }
-            // "/close": closes the focus view and any open menu (for scripts and the agent).
-            "/close" => {
-                if let Some(ex) = self.desk.expanded.as_mut() {
-                    ex.closing = true;
-                }
-                self.desk.menu = None;
-            }
-            // "/refer <tile-id>": attaches a tile to the next message (same as right click > refer in chat).
-            _ if text.starts_with("/refer ") => {
-                let id = text["/refer ".len()..].trim().to_string();
-                if self.canvas.views.contains_key(&id) {
-                    self.refer(&id);
-                }
-            }
-            // "/menu <tile-id>" or "/menu desktop": opens a context menu (scripts, tests, accessibility).
-            _ if text.starts_with("/menu ") => {
-                let target = text["/menu ".len()..].trim().to_string();
-                if target == "desktop" {
-                    self.desktop_menu(400.0, 300.0);
-                } else if let Some((x, y)) = self.desk.tile_center(&target) {
-                    self.tile_menu(&target, x, y);
-                }
-            }
-            "/edit" => {
-                self.desk.edit = !self.desk.edit;
-                self.desk.selected = None;
-            }
-            _ => self.user_prompt(text),
-        }
     }
 
     /// Sends a message from the user (typed, or a button in a generated tile) to the agent.
@@ -816,19 +695,7 @@ impl Shell {
     /// Inbox, timeout and heartbeat; sends the next queued message when the agent is idle.
     /// Returns true when it changed something visible.
     fn tick_background(&mut self) -> bool {
-        let mut changed = false;
-        if self.last_inbox.elapsed().as_millis() >= 500 {
-            self.last_inbox = Instant::now();
-            let path = inbox_file();
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                let _ = std::fs::remove_file(&path);
-                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                    log::info!("[inbox] {line}");
-                    self.command_or_prompt(line.to_string());
-                    changed = true;
-                }
-            }
-        }
+        let mut changed = self.poll_inbox();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.
         if self.state == AgentState::Thinking && self.last_activity.elapsed() >= PROMPT_TIMEOUT {
             if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
@@ -839,6 +706,7 @@ impl Shell {
             self.streaming = None;
             self.end_building();
             self.show_caption(i18n::t("timeout_title"), i18n::t("timeout_text"), true, 0.0);
+            self.fx(Fx::Error, None);
             changed = true;
         }
         if self.last_purge.elapsed() >= Duration::from_secs(3600) {
@@ -868,194 +736,9 @@ impl Shell {
         changed
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let ks = &ev.keystroke;
-        let m = &ks.modifiers;
-        let key = ks.key.as_str();
-
-        if key == "q" && m.control && m.shift {
-            cx.quit();
-            return;
-        }
-        if key == "d" && m.control && m.shift {
-            self.show_stats = !self.show_stats;
-            cx.notify();
-            return;
-        }
-        if key == "," && m.control {
-            self.settings_open = !self.settings_open;
-            self.settings_filter.clear();
-            cx.notify();
-            return;
-        }
-        if self.settings_open && self.permission.is_none() {
-            match key {
-                "escape" => {
-                    self.settings_open = false;
-                    self.settings_filter.clear();
-                }
-                "backspace" => {
-                    self.settings_filter.pop();
-                }
-                _ => {
-                    if !(m.control || m.platform || m.alt) {
-                        if let Some(ch) = &ks.key_char {
-                            if !ch.chars().all(char::is_control) {
-                                self.settings_filter.push_str(ch);
-                            }
-                        }
-                    }
-                }
-            }
-            cx.notify();
-            return;
-        }
-        if key == "e" && m.control {
-            self.desk.edit = !self.desk.edit;
-            self.desk.selected = None;
-            cx.notify();
-            return;
-        }
-        if self.permission.is_some() {
-            match key {
-                "enter" => self.answer_permission(true),
-                "escape" => self.answer_permission(false),
-                _ => {}
-            }
-            cx.notify();
-            return;
-        }
-        if key == "enter" && (m.platform || m.control) {
-            self.desk.typing = !self.desk.typing;
-            cx.notify();
-            return;
-        }
-        if self.desk.menu.is_some() && key == "escape" {
-            self.desk.menu = None;
-            cx.notify();
-            return;
-        }
-        if matches!(key, "tab" | "enter") {
-            if let Some((id, _)) = self.mention_matches().into_iter().next() {
-                self.pick_mention(&id);
-                cx.notify();
-                return;
-            }
-        }
-        if key == "backspace" && self.desk.typing && self.input.is_empty() && !self.refs.is_empty() {
-            // Two steps, so nothing disappears by accident: arm (red), then remove.
-            if self.desk.armed_ref {
-                self.refs.pop();
-                self.desk.armed_ref = false;
-            } else {
-                self.desk.armed_ref = true;
-            }
-            cx.notify();
-            return;
-        }
-        self.desk.armed_ref = false;
-        match key {
-            "escape" => {
-                if let Some(ex) = self.desk.expanded.as_mut() {
-                    ex.closing = true;
-                } else if self.desk.typing {
-                    self.desk.typing = false;
-                    self.input.clear();
-                    self.refs.clear();
-                } else if self.desk.edit {
-                    self.desk.edit = false;
-                    self.desk.selected = None;
-                } else {
-                    self.caption = None;
-                }
-            }
-            "enter" if self.desk.typing => self.submit(),
-            "backspace" if self.desk.typing => {
-                self.input.pop();
-            }
-            "up" | "pageup" => self.desk.target_scroll -= 300.0,
-            "down" | "pagedown" => self.desk.target_scroll += 300.0,
-            _ => {
-                if !(m.control || m.platform || m.alt) {
-                    if let Some(ch) = &ks.key_char {
-                        if !ch.chars().all(char::is_control) {
-                            self.desk.typing = true;
-                            self.input.push_str(ch);
-                        }
-                    }
-                }
-            }
-        }
-        cx.notify();
-    }
-}
-
-/// Frames per second for the dock while nothing moves except the idle orb (OS_IDLE_FPS).
-/// Default 30; 12 when there is no GPU render node (e.g. a Hyper-V VM), where the shell and the
-/// compositor both draw on the CPU and every dock frame also costs a compositor redraw.
-fn idle_fps() -> u64 {
-    static FPS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FPS.get_or_init(|| {
-        if let Some(v) = std::env::var("OS_IDLE_FPS").ok().and_then(|s| s.parse::<u64>().ok()) {
-            return v.clamp(1, 120);
-        }
-        let has_gpu = std::fs::read_dir("/dev/dri")
-            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
-            .unwrap_or(true);
-        if has_gpu { 30 } else { 12 }
-    })
-}
-
-/// The dock surface has its own view, so its animation frames redraw only the dock
-/// and never the full-screen desktop (which matters a lot when rendering on the CPU).
-pub struct DockView {
-    shell: gpui::Entity<Shell>,
-    tick_pending: bool,
-}
-
-impl Render for DockView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (root, busy) = self.shell.update(cx, |shell, cx| {
-            let root = shell.render_root(Part::Dock, window, cx);
-            (root, shell.dock_busy())
-        });
-        if busy {
-            window.request_animation_frame();
-        } else if !self.tick_pending {
-            // Idle: a steady, lower frame rate is enough for the slowly turning orb (faster while a caption types out).
-            self.tick_pending = true;
-            let ms = self.shell.read(cx).dock_tick_ms();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(ms)).await;
-                let _ = this.update(cx, |view, cx| {
-                    view.tick_pending = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        root
-    }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // With layer-shell the dock is a DockView; this view only draws the desktop (or everything in one window).
-        let part = if self.dock_window.is_some() { Part::Desktop } else { Part::All };
-        self.stats.tick();
-        let root = self.render_root(part, window, cx);
-        // Redraw every frame only while something moves; otherwise the 20 Hz ticker refreshes it a few times a second.
-        if part == Part::All || self.desk.busy {
-            window.request_animation_frame();
-        }
-        root
-    }
-}
-
-impl Shell {
     /// Shared state (agent, inbox, heartbeat, tiles, data sources). Driven by a 20 Hz ticker, not by frames.
     /// Returns true when something visible changed.
-    fn tick_shared(&mut self) -> bool {
+    fn tick_state(&mut self) -> bool {
         let mut changed = self.poll_agent();
         changed |= self.tick_background();
         self.sys.tick();
@@ -1070,6 +753,7 @@ impl Shell {
             if fresh {
                 self.desk.born.insert(id, Instant::now());
                 self.end_building();
+                self.fx(Fx::TilePrint, None);
             }
         }
         if (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max()) != before {
@@ -1085,174 +769,16 @@ impl Shell {
                 changed = true;
             }
         }
+        self.sync_backdrop();
+        self.drain_fx();
         changed
     }
-
-    /// Dock timer interval when it is not animating: the idle orb rate, 50 ms while a caption types out.
-    pub(crate) fn dock_tick_ms(&self) -> u64 {
-        let idle = 1000 / idle_fps();
-        let typing_out = self.caption.as_ref().map_or(false, |c| c.visible() && c.revealed(self.desk.caption_window) < c.text.chars().count());
-        if typing_out { idle.min(50) } else { idle }
-    }
-
-    fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        match part {
-            Part::Dock => self.desk.dock_focused = self.dock_focus.is_focused(window),
-            _ => self.desk.desktop_focused = self.focus.is_focused(window),
-        }
-        let layers = self.render_part(part, window, cx);
-        if part == Part::Dock {
-            // Only the visible dock parts take pointer input; the rest clicks through.
-            let region: Vec<Bounds<gpui::Pixels>> =
-                self.desk.hit.iter().map(|(x, y, w, h)| Bounds::new(point(px(*x), px(*y)), size(px(*w), px(*h)))).collect();
-            window.set_input_region(Some(&region));
-        }
-
-        let focus = if part == Part::Dock { &self.dock_focus } else { &self.focus };
-        let mut root = div()
-            .id("os-shell")
-            .track_focus(focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| this.on_key(ev, cx)))
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            .font_family(style::sans())
-            .text_color(style::text())
-            .children(layers);
-        // A left click that nothing else took closes an open context menu.
-        root = root.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
-                if this.desk.menu.take().is_some() {
-                    cx.notify();
-                }
-            }),
-        );
-        if part != Part::Dock {
-            root = root
-                .bg(style::bg())
-                .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _window, cx| this.on_scroll(ev, cx)))
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
-                    let changed = if e.pressed_button == Some(MouseButton::Left) {
-                        this.drag_move(desktop::pixels(e.position.x), desktop::pixels(e.position.y))
-                    } else {
-                        // Released outside the window.
-                        this.drag_end()
-                    };
-                    if changed {
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _e: &MouseUpEvent, _w, cx| {
-                        if this.drag_end() {
-                            cx.notify();
-                        }
-                    }),
-                )
-                // Right click on empty desktop (tiles stop the event themselves).
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, e: &MouseDownEvent, _w, cx| {
-                        this.desktop_menu(desktop::pixels(e.position.x), desktop::pixels(e.position.y));
-                        cx.notify();
-                    }),
-                );
-        }
-        if self.show_stats && part != Part::Dock {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(12.0))
-                    .left(px(20.0))
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(style::faint())
-                    .child(format!("{} · AGENT {}", self.stats.text, self.agent_cmd.to_uppercase())),
-            );
-        }
-        root.into_any_element()
-    }
-}
-
-/// Opens the desktop and the dock as layer-shell surfaces (Hyprland / wlroots compositors).
-#[cfg(target_os = "linux")]
-fn open_layer_windows(cx: &mut App, shell: gpui::Entity<Shell>) -> bool {
-    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-    use gpui::WindowKind;
-
-    if std::env::var("WAYLAND_DISPLAY").is_err() || std::env::var("OS_SINGLE_WINDOW").is_ok() {
-        return false;
-    }
-    let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
-    const DOCK_H: f32 = 760.0;
-
-    let desktop = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), screen))),
-        kind: WindowKind::LayerShell(LayerShellOptions {
-            namespace: "os-desktop".into(),
-            layer: Layer::Background,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            exclusive_zone: Some(px(-1.0)),
-            keyboard_interactivity: KeyboardInteractivity::OnDemand,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let s = shell.clone();
-    if cx
-        .open_window(desktop, move |window, cx| {
-            window.focus(&s.read(cx).focus.clone(), cx);
-            s
-        })
-        .is_err()
-    {
-        log::warn!("layer-shell is not available; falling back to a single window");
-        return false;
-    }
-
-    let dock = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(DOCK_H))))),
-        kind: WindowKind::LayerShell(LayerShellOptions {
-            namespace: "os-dock".into(),
-            layer: Layer::Top,
-            anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            exclusive_zone: Some(px(112.0)),
-            keyboard_interactivity: KeyboardInteractivity::OnDemand,
-            ..Default::default()
-        }),
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
-    let s = shell.clone();
-    let _ = cx.open_window(dock, move |window, cx| {
-        let handle = window.window_handle();
-        s.update(cx, |shell, _| shell.dock_window = Some(handle));
-        cx.new(|_| DockView { shell: s, tick_pending: false })
-    });
-    true
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_layer_windows(_cx: &mut App, _shell: gpui::Entity<Shell>) -> bool {
-    false
 }
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     gpui_platform::application().run(|cx: &mut App| {
         let shell = cx.new(Shell::new);
-        if open_layer_windows(cx, shell.clone()) {
-            return;
-        }
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        let window_bounds =
-            if std::env::var("OS_FULLSCREEN").is_ok() { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) };
-        cx.open_window(WindowOptions { window_bounds: Some(window_bounds), ..Default::default() }, move |window, cx| {
-            window.focus(&shell.read(cx).focus.clone(), cx);
-            shell
-        })
-        .unwrap();
+        surfaces::open_windows(cx, shell);
     });
 }

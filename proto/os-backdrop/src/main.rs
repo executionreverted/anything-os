@@ -1,0 +1,495 @@
+//! os-backdrop: the light field behind the desktop (design §3). A Background layer-shell surface
+//! with all four anchors, no input and no keyboard, drawn by wgpu (`gpu`/`cpu` tiers) or once on
+//! the CPU (`still`). os-shell steers it over `$XDG_RUNTIME_DIR/os/backdrop.sock`.
+//!
+//! Usage: `os-backdrop` runs the field; `os-backdrop ctl <json> | <kind> [args]` sends one message.
+//! Exit code 3 means the compositor has no layer-shell (the restart loop stops then).
+
+mod hypr_events;
+mod ipc;
+mod pacing;
+mod params;
+mod render;
+mod scale;
+mod still;
+mod tier;
+
+use hypr_events::{Cover, OutputName};
+use ipc::{ClientMsg, Reply};
+use pacing::Pacer;
+use params::Field;
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle,
+    WaylandWindowHandle,
+};
+use render::Gpu;
+use scale::Scaler;
+use serde_json::json;
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{channel, EventLoop},
+        calloop_wayland_source::WaylandSource,
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    shell::{
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+        },
+        WaylandSurface,
+    },
+    shm::{slot::SlotPool, Shm, ShmHandler},
+};
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+use tier::Tier;
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_shm, wl_surface},
+    Connection, Proxy, QueueHandle,
+};
+
+/// Input to the render loop from the IPC and Hyprland threads.
+pub enum Event {
+    Msg(ClientMsg, Option<Reply>),
+    Cover(Cover),
+}
+
+/// How often Full re-reads the battery state.
+const BATTERY_POLL: Duration = Duration::from_secs(60);
+
+enum Painter {
+    Gpu(Gpu),
+    Still { shm: Shm, pool: Option<SlotPool> },
+}
+
+struct App {
+    registry: RegistryState,
+    outputs: OutputState,
+    compositor: CompositorState,
+    /// Declared before `layer` so the wgpu surface is dropped before the wl_surface.
+    painter: Painter,
+    layer: LayerSurface,
+    tier: Tier,
+    field: Field,
+    pacer: Pacer,
+    start: Instant,
+    last_step: Instant,
+    battery_checked: Option<Instant>,
+    /// Logical size from the last configure; 0 until the first one.
+    size: (u32, u32),
+    /// Physical px per logical px (Full only; Lean renders at logical size).
+    scale: f32,
+    /// Fractional scale + viewport (Full, when the compositor has both protocols).
+    scaler: Option<Scaler>,
+    /// A frame callback is outstanding: no drawing until it fires.
+    frame_pending: bool,
+    output_name: OutputName,
+    exit: bool,
+}
+
+/// The Wayland display pointer as a `HasDisplayHandle`, which wgpu's GL backend needs up front.
+#[derive(Debug)]
+struct WaylandDisplay(NonNull<c_void>);
+
+// SAFETY: the pointer is the process-wide wl_display of a `Connection` that outlives every wgpu
+// object; libwayland-client display calls are thread-safe.
+unsafe impl Send for WaylandDisplay {}
+unsafe impl Sync for WaylandDisplay {}
+
+impl HasDisplayHandle for WaylandDisplay {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let raw = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(self.0));
+        // SAFETY: see above; the display stays valid for the life of the process.
+        Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+    }
+}
+
+/// Creates the wgpu surface and picks an adapter; None means the still tier.
+fn probe_gpu(conn: &Connection, surface: &wl_surface::WlSurface) -> Option<(Gpu, Tier)> {
+    let display = NonNull::new(conn.backend().display_ptr() as *mut c_void)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WaylandDisplay(display)))
+    });
+    let window = NonNull::new(surface.id().as_ptr() as *mut c_void)?;
+    // SAFETY: both handles stay valid until the process exits; the layer surface is never dropped
+    // before the wgpu surface (App drops `painter` first).
+    let wgpu_surface = unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display))),
+            raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(window)),
+        })
+    };
+    let wgpu_surface = match wgpu_surface {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("probe: create_surface: {e}");
+            return None;
+        }
+    };
+    let Some((adapter, tier)) = tier::pick_adapter(&instance, &wgpu_surface) else {
+        log::warn!("probe: no adapter can present to the surface");
+        return None;
+    };
+    match Gpu::new(wgpu_surface, adapter) {
+        Ok(gpu) => Some((gpu, tier)),
+        Err(e) => {
+            log::warn!("probe: {e}");
+            None
+        }
+    }
+}
+
+impl App {
+    fn now_s(&self, now: Instant) -> f32 {
+        (now - self.start).as_secs_f32()
+    }
+
+    fn lean(&self) -> bool {
+        self.tier != Tier::Gpu
+    }
+
+    fn on_event(&mut self, event: Event) {
+        let now = Instant::now();
+        let t = self.now_s(now);
+        match event {
+            Event::Msg(ClientMsg::Ping { id }, reply) => {
+                if let Some(mut reply) = reply {
+                    reply.send(&json!({ "v": 1, "t": "pong", "id": id }));
+                }
+            }
+            Event::Msg(ClientMsg::Lock { locked }, _) => {
+                if self.pacer.set_locked(locked, self.field.rings_active(), now) {
+                    self.field.clear_rings();
+                }
+            }
+            Event::Msg(msg, _) => {
+                if self.field.apply(&msg, t).redraw {
+                    if self.tier == Tier::Still {
+                        self.field.clear_rings();
+                    }
+                    self.pacer.changed(now);
+                }
+            }
+            Event::Cover(cover) => {
+                log::debug!("cover: {cover:?}");
+                self.field.in_front = !cover.windows;
+                if self.pacer.set_cover(cover, self.field.rings_active(), now) {
+                    self.field.clear_rings();
+                }
+                // D10: a window over the output sends the light back to rest (drawn on Lean
+                // once the output is uncovered).
+                if cover.windows && self.field.rest_light(t) {
+                    self.pacer.changed(now);
+                }
+            }
+        }
+    }
+
+    /// How long the loop may sleep before `pump` has work to do.
+    fn timeout(&self) -> Option<Duration> {
+        if self.size.0 == 0 {
+            return None;
+        }
+        let now = Instant::now();
+        let deadline = self.field.next_deadline(self.now_s(now)).map(Duration::from_secs_f32);
+        let frame = (!self.frame_pending)
+            .then(|| self.pacer.due(now, self.field.rings_active()))
+            .flatten()
+            .map(|due| due.saturating_duration_since(now));
+        let battery = (self.tier == Tier::Gpu).then(|| {
+            self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
+        });
+        [deadline, frame, battery].into_iter().flatten().min()
+    }
+
+    /// Housekeeping and, when a frame is due and allowed, drawing.
+    fn pump(&mut self, qh: &QueueHandle<Self>) {
+        let now = Instant::now();
+        if self.field.tick(self.now_s(now)) {
+            self.pacer.changed(now);
+        }
+        if self.tier == Tier::Gpu && self.battery_checked.map_or(true, |c| now - c >= BATTERY_POLL) {
+            self.battery_checked = Some(now);
+            self.pacer.on_battery = pacing::on_battery();
+        }
+        if self.size.0 == 0 || self.frame_pending {
+            return;
+        }
+        if self.pacer.due(now, self.field.rings_active()).is_some_and(|due| due <= now) {
+            self.draw(qh, now);
+        }
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) {
+        if self.lean() {
+            self.field.snap();
+        } else {
+            self.field.step((now - self.last_step).as_secs_f32());
+        }
+        self.last_step = now;
+        let u = self.field.uniforms(self.now_s(now), self.scale);
+        let surface = self.layer.wl_surface().clone();
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        let presented = match &mut self.painter {
+            Painter::Gpu(gpu) => gpu.draw(&u),
+            Painter::Still { shm, pool } => {
+                let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+                let pool = pool.get_or_insert_with(|| SlotPool::new((w * h * 4) as usize, shm).expect("shm pool"));
+                match pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) {
+                    Ok((buffer, canvas)) => {
+                        still::paint(&u, canvas, w as usize, h as usize);
+                        surface.damage_buffer(0, 0, w, h);
+                        buffer.attach_to(&surface).is_ok()
+                    }
+                    Err(e) => {
+                        log::warn!("still: buffer: {e}");
+                        false
+                    }
+                }
+            }
+        };
+        if !presented || matches!(self.painter, Painter::Still { .. }) {
+            // Still commits its own buffer here; a skipped GPU frame still commits the frame request.
+            surface.commit();
+        }
+        self.frame_pending = true;
+        self.pacer.drawn(now);
+        log::debug!("frame {:.1} ms", now.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    fn set_scale(&mut self, scale: f32) {
+        if scale > 0.0 && scale != self.scale {
+            self.scale = scale;
+            if self.size.0 > 0 {
+                self.reconfigure();
+            }
+        }
+    }
+
+    /// Re-applies size and scale to the field and the painter.
+    fn reconfigure(&mut self) {
+        let (w, h) = self.size;
+        self.field.resize(w as f32, h as f32);
+        let surface = self.layer.wl_surface();
+        match &self.scaler {
+            Some(scaler) => scaler.set_destination(w, h),
+            None => surface.set_buffer_scale(self.scale as i32),
+        }
+        let opaque = Region::new(&self.compositor).ok();
+        if let Some(r) = &opaque {
+            r.add(0, 0, w as i32, h as i32);
+        }
+        surface.set_opaque_region(opaque.as_ref().map(Region::wl_region));
+        match &mut self.painter {
+            Painter::Gpu(gpu) => {
+                let physical = |v: u32| (v as f32 * self.scale).round() as u32;
+                gpu.resize(physical(w), physical(h), (w as f32, h as f32));
+            }
+            Painter::Still { pool, .. } => *pool = None,
+        }
+        self.pacer.changed(Instant::now());
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
+        // Lean renders at logical size and lets Hyprland upscale (§3.1); Full prefers the
+        // fractional scale and uses the integer one only without wp_fractional_scale_v1.
+        if self.tier == Tier::Gpu && self.scaler.is_none() {
+            self.set_scale(factor.max(1) as f32);
+        }
+    }
+
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+    }
+
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        let name = self.outputs.info(output).and_then(|i| i.name);
+        if let Ok(mut slot) = self.output_name.lock() {
+            *slot = name;
+        }
+    }
+
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.exit = true;
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        let size = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        if size != self.size {
+            self.size = size;
+            self.reconfigure();
+        }
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        match &mut self.painter {
+            Painter::Still { shm, .. } => shm,
+            Painter::Gpu(_) => unreachable!("wl_shm is bound only on the still tier"),
+        }
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_registry!(App);
+smithay_client_toolkit::delegate_dispatch2!(App);
+
+fn run() -> i32 {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!("wayland: {e}");
+            return 1;
+        }
+    };
+    let Ok((globals, queue)) = registry_queue_init::<App>(&conn) else {
+        log::error!("wayland: registry");
+        return 1;
+    };
+    let qh = queue.handle();
+    let Ok(layer_shell) = LayerShell::bind(&globals, &qh) else {
+        log::error!("no zwlr_layer_shell_v1: exiting with 3");
+        return 3;
+    };
+    let Ok(compositor) = CompositorState::bind(&globals, &qh) else {
+        log::error!("no wl_compositor");
+        return 1;
+    };
+    let surface = compositor.create_surface(&qh);
+    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Background, Some("os-backdrop"), None);
+    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    if let Ok(empty) = Region::new(&compositor) {
+        layer.wl_surface().set_input_region(Some(empty.wl_region()));
+    }
+    layer.commit();
+
+    let force_still = std::env::var("OS_FORCE_STILL").is_ok_and(|v| v == "1");
+    let probed = if force_still { None } else { probe_gpu(&conn, layer.wl_surface()) };
+    let (painter, tier, adapter) = match probed {
+        Some((gpu, tier)) => {
+            let name = gpu.adapter_name.clone();
+            (Painter::Gpu(gpu), tier, name)
+        }
+        None => match Shm::bind(&globals, &qh) {
+            Ok(shm) => (Painter::Still { shm, pool: None }, Tier::Still, String::new()),
+            Err(e) => {
+                log::error!("no wl_shm: {e}");
+                return 1;
+            }
+        },
+    };
+    let lean_idle_fps = std::env::var("OS_BACKDROP_LEAN_IDLE_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let runtime = tier::runtime_dir();
+    if let Err(e) = tier::os_dir(&runtime) {
+        log::warn!("{}: {e}", runtime.display());
+    }
+    tier::write(&runtime, tier);
+    log::info!("tier {} ({adapter})", tier.as_str());
+    let scaler = (tier == Tier::Gpu).then(|| Scaler::bind(&globals, &qh, layer.wl_surface())).flatten();
+
+    let start = Instant::now();
+    let mut app = App {
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &qh),
+        compositor,
+        painter,
+        layer,
+        tier,
+        field: Field::new(tier == Tier::Gpu),
+        pacer: Pacer::new(tier, lean_idle_fps),
+        start,
+        last_step: start,
+        battery_checked: None,
+        size: (0, 0),
+        scale: 1.0,
+        scaler,
+        frame_pending: false,
+        output_name: OutputName::default(),
+        exit: false,
+    };
+
+    let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("event loop: {e}");
+            return 1;
+        }
+    };
+    let handle = event_loop.handle();
+    if let Err(e) = WaylandSource::new(conn.clone(), queue).insert(handle.clone()) {
+        log::error!("wayland source: {e}");
+        return 1;
+    }
+    let (tx, rx) = channel::channel::<Event>();
+    let inserted = handle.insert_source(rx, |event, _, app: &mut App| {
+        if let channel::Event::Msg(event) = event {
+            app.on_event(event);
+        }
+    });
+    if let Err(e) = inserted {
+        log::error!("channel: {e}");
+        return 1;
+    }
+    if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
+        log::info!("not under Hyprland: no cover detection");
+    }
+    let hello = json!({ "v": 1, "t": "hello", "tier": tier.as_str(), "adapter": adapter, "fps": tier.idle_fps(lean_idle_fps) });
+    if let Err(e) = ipc::serve(&ipc::socket_path(&runtime), hello, tx) {
+        log::warn!("ipc: {e}");
+    }
+
+    while !app.exit {
+        if let Err(e) = event_loop.dispatch(app.timeout(), &mut app) {
+            log::error!("event loop: {e}");
+            return 1;
+        }
+        app.pump(&qh);
+    }
+    0
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("os_backdrop=info,warn")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("ctl") => ipc::ctl(&ipc::socket_path(&tier::runtime_dir()), &args[1..]),
+        Some(other) => {
+            eprintln!("os-backdrop: unknown argument {other:?} (usage: os-backdrop [ctl <message>])");
+            2
+        }
+        None => run(),
+    };
+    std::process::exit(code);
+}

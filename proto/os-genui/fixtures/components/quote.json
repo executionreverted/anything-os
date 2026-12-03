@@ -1,0 +1,10 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Quote",
+  "props": {
+   "text": "Make the common case fast and the rare case possible.",
+   "by": "design notes"
+  }
+ }
+}

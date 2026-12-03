@@ -1,0 +1,13 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Metric",
+  "props": {
+   "label": "temp",
+   "value": "14",
+   "unit": "°C",
+   "trend": "up",
+   "delta": "+2 since 9:00"
+  }
+ }
+}

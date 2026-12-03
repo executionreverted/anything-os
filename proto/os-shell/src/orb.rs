@@ -1,9 +1,9 @@
 //! Orb: a rotating 3D dot sphere (Fibonacci sphere), the agent's body. Monochrome; dot size and
-//! brightness follow depth. Red appears only with meaning (the thinking playhead, alerts).
+//! brightness follow depth. Red appears only when the agent needs the user (alerts).
 //! Motion is integrated (phase += spin * dt), so changing state never scrambles the dots.
 //! States:
 //!   idle      slow turn; every 9 s one latitude band glints
-//!   thinking  bands counter-rotate; one red dot orbits the equator like a playhead
+//!   thinking  bands counter-rotate; one larger dot orbits the equator like a playhead
 //!   tool      a tool is running: the sphere flattens into a fast-spinning disc ("writing")
 //!   listening ripples
 //!   alert     rotation freezes; dots turn red in a 3-step pulse
@@ -57,8 +57,8 @@ impl Orb {
         self.ring = Some(Instant::now());
     }
 
-    /// True while a gesture still needs every frame.
-    pub fn animating(&self) -> bool {
+    /// True while a gesture still needs every frame. `dt` is the frame step in seconds.
+    pub fn animating(&mut self, _dt: f32) -> bool {
         self.ring.map_or(false, |r| r.elapsed().as_secs_f32() < 0.4)
             || (self.mode == Mode::Offline && self.mode_since.elapsed().as_secs_f32() < 0.9)
             || (self.flat > 0.01 && self.flat < 0.99)
@@ -101,7 +101,7 @@ impl Orb {
         // Idle glint: one band lights up for 0.6 s every 9 s.
         let glint_band = if mode == Mode::Idle && t % 9.0 < 0.6 { Some(((t / 9.0).floor() * 1.7).sin() * 0.8) } else { None };
 
-        // x, y, z, radius scale, red
+        // x, y, z, radius scale, playhead, glint
         let mut pts: Vec<(f32, f32, f32, f32, bool, bool)> = Vec::with_capacity(N + 1);
         for i in 0..N {
             let y = 1.0 - (i as f32 / (N - 1) as f32) * 2.0;
@@ -128,7 +128,7 @@ impl Orb {
             pts.push((x2, y2, z2, r_scale, false, glint));
         }
         if mode == Mode::Thinking {
-            // The playhead: one red dot orbiting the equator, 1 revolution per 1.2 s.
+            // The playhead: one larger dot orbiting the equator, 1 revolution per 1.2 s.
             let a = t * TAU / 1.2;
             let (x, z) = (a.cos() * 1.06, a.sin() * 1.06);
             pts.push((x, -z * st, z * ct, 1.0, true, false));
@@ -143,15 +143,16 @@ impl Orb {
 
         let mut dots: Vec<Div> = pts
             .into_iter()
-            .map(|(x, y, z, rs, red, glint)| {
+            .map(|(x, y, z, rs, playhead, glint)| {
                 let depth = (z + 1.0) / 2.0; // 0 = back, 1 = front
                 let mut d = base_dot * (0.45 + 0.75 * depth);
                 let mut a = (0.08 + 0.92 * depth.powf(1.6)) * dim * pulse;
                 if glint {
                     a = a.max(0.95);
                 }
-                let (r, g, b) = if alert || red { (1.0, 0.165, 0.1) } else { (0.95, 0.95, 0.95) };
-                if red {
+                // red: NEEDS-YOU (the alert orb; the same #ff2a1a as style::red)
+                let (r, g, b) = if alert { (1.0, 0.165, 0.1) } else { (0.95, 0.95, 0.95) };
+                if playhead {
                     d = base_dot * 1.5;
                     a = 0.35 + 0.65 * depth;
                 }

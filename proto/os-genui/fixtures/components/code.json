@@ -1,0 +1,9 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Code",
+  "props": {
+   "text": "fn main() {\n    println!(\"hello\");\n}"
+  }
+ }
+}

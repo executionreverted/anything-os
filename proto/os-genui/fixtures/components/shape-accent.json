@@ -1,0 +1,27 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Shape",
+  "props": {
+   "rows": 6,
+   "items": [
+    {
+     "line": [
+      0,
+      5,
+      12,
+      5
+     ]
+    },
+    {
+     "ring": [
+      6,
+      3,
+      2
+     ],
+     "accent": true
+    }
+   ]
+  }
+ }
+}
