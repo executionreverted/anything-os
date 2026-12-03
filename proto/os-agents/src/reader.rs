@@ -5,6 +5,7 @@
 //! visible blocks are built per frame), content morphs in place on reselect, and tool chips / notes expand
 //! on springs. Frames only while something moves.
 use crate::actions::{self, Why};
+use crate::composer::{user_turns, Pending};
 use crate::i18n::t;
 use crate::model::*;
 use crate::{claude, codex, hhmm, keycap, label, opencode, Hub, BAR_H, CARD_H, CARD_W, GAP, INNER, LIVE_EMPTY_H, LIVE_H, LIVE_LABEL_H, PAD, ROW_H};
@@ -503,6 +504,32 @@ fn detail_el(detail: &str, error: bool) -> Div {
         .children(detail.lines().map(|l| div().whitespace_nowrap().overflow_hidden().child(if l.is_empty() { " ".to_string() } else { l.to_string() })))
 }
 
+/// A sent message the transcript does not hold yet: the user bubble, faint.
+fn pending_el(text: &str, width: f32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(4.0))
+        .opacity(0.55)
+        .child(label(format!("{} · {}", t("you"), t("queued")), style::faint()))
+        .child(
+            div()
+                .max_w(px(width * 0.86))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(12.0))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .font_family(style::sans())
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .text_color(style::muted())
+                .child(text.to_string()),
+        )
+}
+
 fn detail_est(detail: &str) -> f32 {
     detail.lines().count() as f32 * 14.0 + 16.0
 }
@@ -566,6 +593,7 @@ impl Hub {
         self.reader.tx.target = 1.0;
         self.reader.last = None;
         if self.reader.key() != Some(s.key()) {
+            self.blur_composer(window, cx);
             if !fresh {
                 // Content morphs in place: the new header fades in from zero.
                 self.reader.c.kick(0.0);
@@ -589,10 +617,11 @@ impl Hub {
     }
 
     /// Retracts the reader into the row that owns it (Esc, the CLOSE key, or a click on the open row).
-    pub fn hide_reader(&mut self, window: &mut Window) {
+    pub fn hide_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.reader.open {
             return;
         }
+        self.blur_composer(window, cx);
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         if let Some(k) = self.reader.key().filter(|k| self.row_of(k).is_some()) {
@@ -661,10 +690,49 @@ impl Hub {
         );
     }
 
+    /// Whether the shown transcript is `key`'s.
+    pub fn reader_shows(&self, key: &(Harness, String)) -> bool {
+        self.reader.tx_key.as_ref() == Some(key)
+    }
+
+    /// Re-reads the open transcript now when it shows `key` (the composer following a reply).
+    pub fn reload_now(&mut self, key: &(Harness, String), cx: &mut Context<Self>) {
+        if self.reader.open && self.reader_shows(key) && !self.reader.pending {
+            self.load_transcript(cx);
+        }
+    }
+
+    /// Whether the composer's pending bubble ends the shown transcript (it is the list's last entry).
+    fn bubble_shown(&self) -> bool {
+        self.reader.transcript.is_some() && self.composer.pending.as_ref().map_or(false, |p| self.reader_shows(&p.key))
+    }
+
+    /// Sets (or clears) the pending bubble and grows or shrinks the transcript list by it.
+    pub fn set_pending(&mut self, pending: Option<Pending>) {
+        let before = self.bubble_shown();
+        self.composer.pending = pending;
+        let after = self.bubble_shown();
+        let n = self.reader.blocks.len() + self.reader.transcript.as_ref().map_or(0, |t| t.head_cut as usize);
+        match (before, after) {
+            (false, true) => self.reader.list.splice(n..n, 1),
+            (true, false) => self.reader.list.splice(n..n + 1, 0),
+            (true, true) => self.reader.list.splice(n..n + 1, 1),
+            (false, false) => {}
+        }
+        if after {
+            self.reader.list.set_follow_mode(FollowMode::Tail);
+        }
+    }
+
     fn set_transcript(&mut self, tr: Transcript, key: (Harness, String), same: bool) {
+        // The sent message is here once the session holds a new user turn.
+        if self.composer.pending.as_ref().map_or(false, |p| p.key == key && p.users_before.map_or(false, |b| user_turns(&tr.items) > b)) {
+            self.composer.pending = None;
+        }
+        let bubble = self.composer.pending.as_ref().map_or(false, |p| p.key == key);
         let r = &mut self.reader;
         r.blocks = build_blocks(&tr.items);
-        let count = r.blocks.len() + tr.head_cut as usize;
+        let count = r.blocks.len() + tr.head_cut as usize + bubble as usize;
         if same {
             // Live tail: stay at the bottom when following, otherwise keep the reading position.
             let following = r.list.is_following_tail();
@@ -984,6 +1052,12 @@ impl Hub {
         if tr.head_cut && ix == 0 {
             return div().pb(px(14.0)).flex().justify_center().child(label(t("head_cut"), style::faint())).into_any_element();
         }
+        if ix - off == self.reader.blocks.len() {
+            return match &self.composer.pending {
+                Some(p) => div().w(px(width)).pb(px(14.0)).child(pending_el(&p.text, width)).into_any_element(),
+                None => div().into_any_element(),
+            };
+        }
         let harness = self.reader.tx_key.as_ref().map_or(Harness::Os, |k| k.0);
         let Some(block) = self.reader.blocks.get(ix - off).cloned() else { return div().into_any_element() };
         let el = match block {
@@ -1179,7 +1253,7 @@ impl Hub {
                 div().flex_1().flex().items_center().justify_center().child(label(t("reading"), style::faint())).into_any_element()
             }
             None => div().flex_1().into_any_element(),
-            Some(tr) if tr.items.is_empty() => {
+            Some(tr) if tr.items.is_empty() && !self.bubble_shown() => {
                 div().flex_1().flex().items_center().justify_center().opacity(t_opacity).child(label(t("empty_transcript"), style::faint())).into_any_element()
             }
             Some(_) => div()
@@ -1190,6 +1264,7 @@ impl Hub {
                 .into_any_element(),
         };
 
+        let composer = self.composer_el(window, cx);
         let close_key = div()
             .id("reader-close")
             .h(px(18.0))
@@ -1208,7 +1283,7 @@ impl Hub {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, w, cx| {
-                    this.hide_reader(w);
+                    this.hide_reader(w, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -1262,7 +1337,8 @@ impl Hub {
                     .when(any_disabled, |d| d.child(div().h(px(12.0)).child(label(reason.unwrap_or_default(), style::faint())))),
             )
             .child(div().h(px(1.0)).bg(style::edge()))
-            .child(body);
+            .child(body)
+            .child(div().flex_none().opacity(opacity).child(composer));
 
         // Shared elements: the origin's keycap and title travel into the header and scale up.
         let (cx0, cy0) = o.cap;

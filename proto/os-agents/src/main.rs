@@ -1,11 +1,13 @@
 //! os-agents: the agent hub of the LLM-first OS. Shows the coding agents running right now (Claude Code,
 //! Codex, OpenCode and the OS's own agent) and their recent sessions; a session opens as a clean transcript
-//! in a reader that grows out of its row. Strictly local and read-only: nothing is sent anywhere, session
-//! files are never written, and transcript content never reaches the log.
+//! in a reader that grows out of its row; on the shell's current OS session the reader ends in a composer
+//! that messages the OS agent through the shell's inbox. Otherwise local and read-only: nothing is sent
+//! anywhere, session files are never written, and transcript content never reaches the log.
 //! A background thread polls every 2 s; the UI redraws only when a new snapshot differs (or springs move).
 mod actions;
 mod claude;
 mod codex;
+mod composer;
 mod i18n;
 mod jsonl;
 mod model;
@@ -84,6 +86,7 @@ pub struct Hub {
     pub scroll: UniformListScrollHandle,
     pub focus: FocusHandle,
     pub reader: reader::Reader,
+    pub composer: composer::Composer,
     status: Option<Status>,
     rx: Receiver<Snapshot>,
     minute: i64,
@@ -180,7 +183,7 @@ fn row_ix(r: &Row) -> Option<usize> {
 }
 
 impl Hub {
-    fn new(rx: Receiver<Snapshot>, cx: &mut Context<Self>) -> Self {
+    fn new(rx: Receiver<Snapshot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Pull snapshots from the poller; redraw only when one arrives (or the minute changes for ages).
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -199,6 +202,7 @@ impl Hub {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             reader: reader::Reader::new(),
+            composer: composer::Composer::new(window, cx),
             status: None,
             rx,
             minute: now_ms() / 60_000,
@@ -489,6 +493,11 @@ impl Hub {
     // ---------- input ----------
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The composer gets every key first; whatever it leaves (Tab, Alt+digits, typed text on its way to
+        // the input) must not drive the list or the reader.
+        if self.composer_focused(window) {
+            return;
+        }
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         let key = ks.key.as_str();
@@ -512,10 +521,12 @@ impl Hub {
             "right" => self.group_key(true),
             "left" => self.group_key(false),
             "space" if self.filter.is_empty() => self.group_key(true),
+            // Enter on the open OS session moves into its composer.
+            "enter" if self.composer_on() && self.reader.key() == self.sel => self.focus_composer(window, cx),
             "enter" => self.show_reader(None, window, cx),
             "escape" => {
                 if self.reader.open {
-                    self.hide_reader(window);
+                    self.hide_reader(window, cx);
                 } else if !self.filter.is_empty() {
                     self.filter.clear();
                     self.rebuild_rows();
@@ -997,7 +1008,7 @@ impl Hub {
                                 cx.listener(move |this, _e, w, cx| {
                                     // A click on the open row retracts the reader into it.
                                     if this.reader.open && this.reader.key() == Some(key.clone()) {
-                                        this.hide_reader(w);
+                                        this.hide_reader(w, cx);
                                     } else {
                                         this.sel = Some(key.clone());
                                         this.show_reader(None, w, cx);
@@ -1063,7 +1074,7 @@ impl Render for Hub {
         let shift = p * (reader::reader_w(vw) + GAP);
         // The list column really narrows (it is positioned, not a 100% box with a margin).
         self.row_w = vw - PAD * 2.0 - shift - 2.0 - INNER * 2.0;
-        let focused = self.focus.is_focused(window);
+        let focused = self.focus.contains_focused(window, cx);
         let header = self.render_header(focused);
         let live = self.render_live(cx);
         let sessions = self.render_sessions(window, cx);
@@ -1117,6 +1128,8 @@ fn main() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("os-agents-scan".into()).spawn(move || worker::run(tx)).expect("could not start the scanner");
     gpui_platform::application().run(move |cx: &mut App| {
+        os_ui::input::bind_keys(cx);
+        composer::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1120.0), px(720.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1127,7 +1140,7 @@ fn main() {
         let mut rx = Some(rx);
         cx.open_window(options, move |window, cx| {
             let rx = rx.take().expect("one window");
-            let view = cx.new(|cx| Hub::new(rx, cx));
+            let view = cx.new(|cx| Hub::new(rx, window, cx));
             window.focus(&view.read(cx).focus.clone(), cx);
             view.update(cx, |_, cx| {
                 cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();

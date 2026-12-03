@@ -1,4 +1,4 @@
-//! Side effects the user asks for: resume a session in a terminal, open its folder, ask the OS agent.
+//! Side effects the user asks for: resume a session in a terminal, open its folder, ask or message the OS agent.
 //! Programs run detached (setsid -f) so they outlive the hub. Session files are never modified.
 //! Everything that reaches another program's argv or the shell's inbox comes from transcript files, so it
 //! is validated first: ids must match the harness's id format, folders must be absolute, and nothing
@@ -102,15 +102,36 @@ pub fn inbox_line(s: &Session) -> Option<String> {
     Some(line)
 }
 
-/// Appends a request to the shell's inbox (~/.local/state/os-shell/inbox); the shell forwards it to the
+/// The inbox line for a message typed in the composer. The inbox is one prompt per line, so a multi-line
+/// message keeps its breaks as a visible " ⏎ " instead of becoming several prompts; every other control
+/// character is dropped. None when nothing is left to send.
+pub fn message_line(text: &str) -> Option<String> {
+    let flat = text.trim().replace("\r\n", "\n").replace(['\r', '\n'], " ⏎ ").replace('\t', " ");
+    let flat = no_controls(&flat);
+    let flat = flat.trim();
+    (!flat.is_empty()).then(|| format!("{flat}\n"))
+}
+
+/// Appends one line to the shell's inbox (~/.local/state/os-shell/inbox); the shell forwards it to the
 /// agent. Written with one write_all so the line lands in one piece.
-pub fn ask_os_agent(s: &Session) -> std::io::Result<()> {
-    let line = inbox_line(s).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe session id"))?;
+fn append_inbox(line: &str) -> std::io::Result<()> {
     let dir = home().join(".local/state/os-shell");
     std::fs::create_dir_all(&dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("inbox"))?;
-    log::info!("[ask] {} session {}", s.harness.slug(), s.id);
     f.write_all(line.as_bytes())
+}
+
+/// Asks the OS agent to summarize a session.
+pub fn ask_os_agent(s: &Session) -> std::io::Result<()> {
+    let line = inbox_line(s).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe session id"))?;
+    log::info!("[ask] {} session {}", s.harness.slug(), s.id);
+    append_inbox(&line)
+}
+
+/// Sends a composer message (made one line by `message_line`) to the OS agent. The text is not logged.
+pub fn message_os_agent(line: &str) -> std::io::Result<()> {
+    log::info!("[send] message of {} bytes", line.len());
+    append_inbox(line)
 }
 
 #[cfg(test)]
@@ -163,5 +184,12 @@ mod tests {
         assert_eq!(inbox_line(&bad), None);
         let oc = session(Harness::OpenCode, "ses_abc", "/p", "/db");
         assert!(inbox_line(&oc).unwrap().contains("session ses_abc"));
+    }
+
+    #[test]
+    fn message_line_is_one_line() {
+        assert_eq!(message_line("say hi\r\nin three\nwords\t!").as_deref(), Some("say hi ⏎ in three ⏎ words !\n"));
+        assert_eq!(message_line("a\u{1b}[31mb").as_deref(), Some("a[31mb\n"));
+        assert_eq!(message_line(" \n \t "), None);
     }
 }

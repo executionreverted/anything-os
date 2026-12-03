@@ -89,6 +89,14 @@ pub fn t(key: &'static str) -> &'static str {
         "tools" => ("TOOLS", "ARAÇ"),
         "failed_n" => ("FAILED", "HATALI"),
         "close" => ("CLOSE", "KAPAT"),
+        // Composer
+        "composer_ph" => ("MESSAGE THE OS AGENT", "OS AJANINA YAZ"),
+        "send" => ("SEND", "GÖNDER"),
+        "send_failed" => ("COULD NOT SEND", "GÖNDERİLEMEDİ"),
+        "queued" => ("QUEUED", "SIRADA"),
+        "resume_hint" => ("CONTINUE THIS SESSION IN ITS OWN TERMINAL — RESUME", "BU OTURUMA KENDİ TERMİNALİNDE DEVAM ET — SÜRDÜR"),
+        "picker_hint" => ("TAB OPEN · ENTER PICK · ESC CLOSE", "TAB AÇ · ENTER SEÇ · ESC KAPAT"),
+        "picker_empty" => ("NOTHING MATCHES", "EŞLEŞEN YOK"),
         // Key feedback (the pressed key itself says what happened)
         "copied_key" => ("COPIED ✓", "KOPYALANDI ✓"),
         "sent_key" => ("SENT ✓", "GÖNDERİLDİ ✓"),
