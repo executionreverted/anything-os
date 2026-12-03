@@ -1,5 +1,5 @@
 //! DESIGN_BRIEF (prepended to render_ui and create_deck) and get_design_guide.
-//! The deck topic's worked example decks (en and tr) are added with os-proof (package W22).
+//! The deck topic ends with three worked example decks (en and tr) as JSON.
 use crate::deck::{LAYOUTS, LIGHTS, MOVES};
 use crate::registry::{arg, object, ok, Outcome, Tool};
 use crate::spec;
@@ -90,9 +90,89 @@ fn deck_guide() -> String {
          dithered Image, Pattern or Glyph; titles at most 8 words, statements at most 12, lists at most 5 items; a \
          deck over 8 slides has a number or image-full slide; the signature's move appears in a slide.\n\
          Every slide gets the system identity automatically: a mono kicker (03 / 12 · SECTION), capsule segments at the \
-         bottom and at most one dot-matrix hero. The stage opens only when the user presses PRESENT (play_deck offers it).",
+         bottom and at most one dot-matrix hero. The stage opens only when the user presses PRESENT (play_deck offers it).\n\
+         EXAMPLE DECKS (the two create_deck calls of each; the numbers come from the user's data_file or carry est:true):\n{}",
         MOVES.join(", "),
         LAYOUTS.join(", "),
-        LIGHTS.join("|")
+        LIGHTS.join("|"),
+        example_decks().iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
     )
+}
+
+/// Three short worked decks (en and tr), each as its outline and build calls. They pass the deck lint.
+pub fn example_decks() -> Vec<Value> {
+    vec![
+        json!({
+            "outline": {
+                "phase": "outline", "id": "cloud-bill", "title": "Cloud bill Q4", "lang": "en", "audience": "engineering leads",
+                "data_file": "~/Documents/cloud-costs.csv", "light": "key_left", "signature": "giant-number: 2× in one quarter",
+                "arc": ["hook: the bill doubled in one quarter", "evidence: storage drove most of the growth",
+                        "turn: three cuts bring it back", "close: one sprint pays for itself"],
+                "slides": [{ "title": "The bill doubled", "move": "giant-number" }, { "title": "Storage drove the growth", "move": "chart-hero" },
+                           { "title": "Three cuts", "move": "list" }, { "title": "One sprint pays for itself", "move": "pattern" }]
+            },
+            "build": { "phase": "build", "id": "cloud-bill", "slides": [
+                { "id": "s1", "move": "giant-number", "layout": "number", "title": "The bill doubled", "notes": "Pause after the number.",
+                  "spec": { "type": "Metric", "props": { "key": "bill", "label": "Q4 vs Q3", "value": "2×", "tone": "accent" } } },
+                { "id": "s2", "move": "chart-hero", "layout": "chart", "title": "Storage drove the growth",
+                  "spec": { "type": "Stack", "children": [
+                    { "type": "Chart", "props": { "key": "bill", "kind": "bar", "data": [41, 44, 52, 61, 78, 90],
+                      "labels": ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], "highlight": 5, "unit": "k" } },
+                    { "type": "Text", "props": { "text": "Storage is most of the rise.", "tone": "muted" } }] } },
+                { "id": "s3", "move": "list", "layout": "list", "title": "Three cuts",
+                  "spec": { "type": "List", "props": { "items": ["Expire old snapshots", "Move logs to cold storage", "Right-size the build fleet"] } } },
+                { "id": "s4", "move": "pattern", "layout": "split", "title": "One sprint pays for itself", "transition": "cut",
+                  "spec": { "type": "Stack", "children": [
+                    { "type": "Text", "props": { "text": "Approve one sprint for the cuts." } },
+                    { "type": "Pattern", "props": { "kind": "rings", "seed": 4, "focus": [0.5, 0.5], "reach": 0.9 } }] } }
+            ] }
+        }),
+        json!({
+            "outline": {
+                "phase": "outline", "id": "onboarding", "title": "Ready on day one", "lang": "en", "light": "top",
+                "signature": "giant-number: five days to get access",
+                "arc": ["hook: new hires wait a week for access", "tension: every team does it by hand",
+                        "turn: one request covers all of it", "close: ready to work on day one"],
+                "slides": [{ "title": "Five days to get access", "move": "giant-number" }, { "title": "I lost my first week", "move": "quote-ceramic" },
+                           { "title": "One request, three steps", "move": "timeline" }, { "title": "Ready on day one", "move": "glyph" }]
+            },
+            "build": { "phase": "build", "id": "onboarding", "slides": [
+                { "id": "s1", "move": "giant-number", "layout": "number", "title": "Five days to get access",
+                  "spec": { "type": "Display", "props": { "key": "days", "label": "Days to access", "value": "5", "est": true } } },
+                { "id": "s2", "move": "quote-ceramic", "layout": "quote", "title": "I lost my first week",
+                  "spec": { "type": "Quote", "props": { "text": "I lost my whole first week to tickets.", "by": "A new engineer" } } },
+                { "id": "s3", "move": "timeline", "layout": "split", "title": "One request, three steps",
+                  "spec": { "type": "Stack", "children": [
+                    { "type": "Timeline", "props": { "now": 2, "items": [
+                      { "at": "Day 1", "text": "One request" }, { "at": "Day 1", "text": "Accounts ready" }, { "at": "Day 2", "text": "First change in" }] } },
+                    { "type": "Shape", "props": { "rows": 6, "items": [
+                      { "line": [1, 3, 11, 3] }, { "ring": [2, 3, 1] }, { "ring": [6, 3, 1] }, { "ring": [10, 3, 1], "weight": 2 }] } }] } },
+                { "id": "s4", "move": "glyph", "layout": "statement", "title": "Ready on day one",
+                  "spec": { "type": "Glyph", "props": { "key": "mark", "bitmap": [
+                    "000000001", "000000011", "000000110", "100001100", "110011000", "011110000", "001100000"] } } }
+            ] }
+        }),
+        json!({
+            "outline": {
+                "phase": "outline", "id": "haftalik-ozet", "title": "Haftalık özet", "lang": "tr", "light": "center",
+                "signature": "giant-number: satış yüzde 18 arttı",
+                "arc": ["hook: bu hafta satış rekor kırdı", "evidence: artış yeni müşterilerden geldi",
+                        "turn: iade oranı da yükseldi", "close: gelecek hafta iadelere odaklanıyoruz"],
+                "slides": [{ "title": "Satış rekor kırdı", "move": "giant-number" }, { "title": "Artış yeni müşterilerden", "move": "split-hatch" },
+                           { "title": "İadeler de arttı", "move": "giant-number" }, { "title": "Gelecek hafta her iadeyi bir gün içinde arıyoruz", "move": "quote-ceramic" }]
+            },
+            "build": { "phase": "build", "id": "haftalik-ozet", "slides": [
+                { "id": "s1", "move": "giant-number", "layout": "number", "title": "Satış rekor kırdı",
+                  "spec": { "type": "Metric", "props": { "key": "satis", "label": "Haftalık satış", "value": "+18", "unit": "%", "est": true, "tone": "accent" } } },
+                { "id": "s2", "move": "split-hatch", "layout": "split", "title": "Artış yeni müşterilerden",
+                  "spec": { "type": "Stack", "children": [
+                    { "type": "Text", "props": { "text": "Artışın çoğu bu hafta gelen yeni müşterilerden." } },
+                    { "type": "Pattern", "props": { "kind": "hatch", "density": 0.6, "focus": [0.7, 0.3], "reach": 0.7 } }] } },
+                { "id": "s3", "move": "giant-number", "layout": "number", "title": "İadeler de arttı",
+                  "spec": { "type": "Metric", "props": { "key": "iade", "label": "İade oranı", "value": "4.1", "unit": "%", "est": true } } },
+                { "id": "s4", "move": "quote-ceramic", "layout": "statement", "title": "Gelecek hafta her iadeyi bir gün içinde arıyoruz",
+                  "spec": { "type": "Text", "props": { "text": "Sorumlu: destek ekibi", "tone": "muted" } } }
+            ] }
+        }),
+    ]
 }

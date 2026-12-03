@@ -78,7 +78,10 @@ impl<'a> Composer<'a> {
             self.page.push(Role::Display, rect, ink, Paint::Dots { text: shown, dot });
             rect
         } else {
-            self.fault(format!("DOTS FALLBACK '{shown}'"));
+            // A live {{binding}} is filled by the shell from the tile's source; a proof has no data to judge it by.
+            if !value.contains("{{") {
+                self.fault(format!("DOTS FALLBACK '{shown}'"));
+            }
             let area = Rect::new(area.x, area.y, area.w, target_h);
             self.text(Role::Display, area, &shown, Style::new(target_h * 0.8, 600, false, 1), ink)
         }
@@ -104,13 +107,12 @@ impl<'a> Composer<'a> {
 
     pub fn pattern(&mut self, area: Rect, el: &Value) -> Rect {
         let spec = pattern::Spec::from_el(el);
-        let (fx, fy) = (spec.focus.0 * area.w, spec.focus.1 * area.h);
         let marks = pattern::marks(&spec, area.w, area.h)
             .into_iter()
             .map(|m| match m {
                 pattern::Mark::Dot { x, y, d, a } => Mark::Dot { x, y, d, a, ink: Ink::Fg },
                 pattern::Mark::Line { x1, y1, x2, y2, a } => Mark::Line { pts: vec![(x1, y1), (x2, y2)], weight: 1.0, a, ink: Ink::Fg },
-                pattern::Mark::Ring { r, a } => Mark::Arc { c: (fx, fy), r, from: 0.0, to: 360.0, weight: 1.0, a, ink: Ink::Fg },
+                pattern::Mark::Ring { x, y, r, a } => Mark::Arc { c: (x, y), r, from: 0.0, to: 360.0, weight: 1.0, a, ink: Ink::Fg },
             })
             .collect();
         self.marks(Role::Pattern, area, marks)

@@ -90,7 +90,7 @@ pacstrap -K "$MNT" \
   firefox xdg-utils nodejs npm git ripgrep \
   zram-generator \
   hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
-  hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils noto-fonts-cjk noto-fonts-emoji \
+  hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.

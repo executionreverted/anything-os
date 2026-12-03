@@ -1,7 +1,7 @@
 //! Number components: Metric, Display, Gauge and Progress. Numbers are heroes: dot-matrix numerals
 //! sized to the space they have, a `~` prefix for estimates, the key-datum red past a threshold.
 use crate::check::Lint;
-use crate::layout::gauge_size;
+use crate::layout::{gauge_beside, gauge_size, DISPLAY_MIN_DOT, GAUGE_SIDE_GAP, GAUGE_STACKED_MIN};
 use crate::paint;
 use crate::props;
 use crate::render::Ren;
@@ -108,7 +108,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let (bw, bh) = self.host.body();
         let label = props::text(el, "label");
         let room = bh - if label.is_empty() { 0.0 } else { 22.0 };
-        let hi = (room / (7.0 * ROW)).clamp(3.0, if self.sc.compact { 14.0 } else { 48.0 });
+        let hi = (room / (7.0 * ROW)).clamp(DISPLAY_MIN_DOT, if self.sc.compact { 14.0 } else { 48.0 });
         let chars = value.chars().count().max(1) + usize::from(props::flag(el, "est"));
         let dot = self.fit_dot(chars, bw - 4.0, 2.5, hi);
         let color = self.value_ink(el, props::red_tone(el));
@@ -120,46 +120,80 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// A 270° arc of dots, lit up to the value; past `warn` the lit dots carry the key-datum red.
+    /// In a short tile (1x1, 2x1) the dial stands beside the label and a readable value; with room
+    /// to spare the label sits above the dial and the value inside it.
     pub(crate) fn gauge(&self, el: &Value) -> AnyElement {
         let (min, max) = (props::num(el, "min").unwrap_or(0.0), props::num(el, "max").unwrap_or(100.0));
         let value = props::num(el, "value").unwrap_or(min);
         let frac = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let past_warn = props::num(el, "warn").is_some_and(|w| value >= w);
-        let lit_color = self.value_ink(el, past_warn || props::red_tone(el));
+        let lit = self.value_ink(el, past_warn || props::red_tone(el));
+        let shown = props::text(el, "value");
+        let label = props::text(el, "label");
         let (bw, bh) = self.host.body();
+        if self.sc.compact && gauge_beside(bh) {
+            let d = gauge_size(bh.min(bw * 0.45), GAUGE_STACKED_MIN);
+            let unit_w = if props::s(el, "unit").is_empty() { 0.0 } else { 40.0 };
+            let room = d - if label.is_empty() { 0.0 } else { 24.0 };
+            let hi = (room / (7.0 * ROW)).clamp(2.5, 6.0);
+            let dot = self.fit_dot(shown.chars().count().max(1), bw - d - GAUGE_SIDE_GAP - unit_w, 2.0, hi);
+            let mut reading = div().flex().items_end().gap(px(6.0)).child(self.gauge_value(&shown, dot));
+            if let Some(u) = self.unit(el) {
+                reading = reading.child(u);
+            }
+            let mut side = div().flex().flex_col().justify_center().gap(px(10.0)).min_w_0();
+            if !label.is_empty() {
+                side = side.child(self.label(&label));
+            }
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(GAUGE_SIDE_GAP))
+                .child(self.dial(d, frac, lit).flex_none())
+                .child(side.child(reading))
+                .into_any_element();
+        }
         let d = if self.sc.compact { gauge_size(bw.min(bh - 22.0), 160.0) } else { gauge_size(bw, 220.0) };
+        // The value sits inside the ring: it fits half the dial.
+        let num_dot = self.fit_dot(shown.chars().count().max(1), d * 0.5, 1.0, (d * 0.028).clamp(1.5, 5.0));
+        let mut middle = div().flex().flex_col().items_center().gap(px(4.0)).child(self.gauge_value(&shown, num_dot));
+        if let Some(u) = self.unit(el) {
+            middle = middle.child(u);
+        }
+        let face = self.dial(d, frac, lit).flex_none().flex().items_center().justify_center().child(middle);
+        let mut col = div().flex().flex_col().gap(px(8.0));
+        if !label.is_empty() {
+            col = col.child(self.label(&label));
+        }
+        col.child(face).into_any_element()
+    }
+
+    /// A `d` px dial with `frac` of its dots lit in `lit`.
+    fn dial(&self, d: f32, frac: f32, lit: Rgba) -> gpui::Div {
         let off = self.pal().off;
-        let dial = canvas(
+        let dots = canvas(
             |_, _, _| (),
             move |b, (), window, _| {
                 let r = d / 2.0;
-                let dot_d = (d * 0.045).clamp(2.0, 7.0);
+                let dot_d = (d * 0.05).clamp(2.5, 7.0);
+                let on = (frac * GAUGE_DOTS as f32).round() as usize;
                 for (i, (x, y)) in gauge_dots(r - dot_d).into_iter().enumerate() {
-                    let lit = (i as f32) < (frac * GAUGE_DOTS as f32).round();
-                    paint::dot(window, &b, r + x, r + y, dot_d, if lit { lit_color } else { off });
+                    paint::dot(window, &b, r + x, r + y, dot_d, if i < on { lit } else { off });
                 }
             },
         )
         .absolute()
         .size_full();
-        let shown = props::text(el, "value");
-        // The value sits inside the ring: it fits half the dial.
-        let num_dot = self.fit_dot(shown.chars().count().max(1), d * 0.5, 1.0, (d * 0.028).clamp(1.5, 5.0));
-        let center = if dotmatrix::supports(&shown) {
-            dotmatrix::dot_text(&shown, num_dot, self.pal().dot, off)
+        div().relative().size(px(d)).child(dots)
+    }
+
+    /// The gauge's value in dot-matrix numerals (mono text when the matrix font lacks a character).
+    fn gauge_value(&self, shown: &str, dot: f32) -> AnyElement {
+        if dotmatrix::supports(shown) {
+            dotmatrix::dot_text(shown, dot, self.pal().dot, self.pal().off)
         } else {
-            div().font_family(style::mono()).text_size(px(d * 0.16)).text_color(self.pal().fg).child(shown).into_any_element()
-        };
-        let mut middle = div().flex().flex_col().items_center().gap(px(4.0)).child(center);
-        if let Some(u) = self.unit(el) {
-            middle = middle.child(u);
+            div().font_family(style::mono()).text_size(px(dot * 7.0)).text_color(self.pal().fg).child(shown.to_string()).into_any_element()
         }
-        let face = div().relative().flex_none().size(px(d)).flex().items_center().justify_center().child(dial).child(middle);
-        let mut col = div().flex().flex_col().gap(px(8.0));
-        if !props::s(el, "label").is_empty() {
-            col = col.child(self.label(&props::text(el, "label")));
-        }
-        col.child(face).into_any_element()
     }
 
     /// `style`: the dot row (default), `bar` (a hairline track) or `segments` (ten capsules).

@@ -52,6 +52,33 @@ pub fn footer() -> String {
     format!("LANG: {}", ui_lang())
 }
 
+/// Uppercase for labels. Turkish maps i→İ and ı→I first (os_ui's i18n rule; os-mcp links no GPUI).
+pub fn upper(s: &str, lang: &str) -> String {
+    if lang == "tr" {
+        s.chars().map(|c| match c {
+            'i' => 'İ',
+            'ı' => 'I',
+            c => c,
+        }).collect::<String>().to_uppercase()
+    } else {
+        s.to_uppercase()
+    }
+}
+
+/// The label of a narrative beat (hook, tension, evidence, turn, close) in a deck's language, uppercased.
+/// None for anything that is not a beat.
+pub fn beat_label(beat: &str, lang: &str) -> Option<String> {
+    const BEATS: &[(&str, &str, &str)] = &[
+        ("hook", "hook", "kanca"),
+        ("tension", "tension", "gerilim"),
+        ("evidence", "evidence", "kanıt"),
+        ("turn", "turn", "dönüş"),
+        ("close", "close", "kapanış"),
+    ];
+    let (_, en, tr) = BEATS.iter().find(|(key, _, _)| *key == beat.trim().to_lowercase())?;
+    Some(upper(if lang == "tr" { tr } else { en }, lang))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -59,5 +86,15 @@ mod tests {
         assert_eq!(super::detect("Bu hafta toplam satış çok iyi oldu"), Some("tr"));
         assert_eq!(super::detect("The week was better than the last one"), Some("en"));
         assert_eq!(super::detect("CPU 12%"), None);
+    }
+
+    #[test]
+    fn turkish_uppercase_keeps_the_dots() {
+        assert_eq!(super::upper("bilgi ılık", "tr"), "BİLGİ ILIK");
+        assert_eq!(super::upper("bilgi", "en"), "BILGI");
+        assert_eq!(super::beat_label("Tension", "tr").as_deref(), Some("GERİLİM"));
+        assert_eq!(super::beat_label("evidence", "tr").as_deref(), Some("KANIT"));
+        assert_eq!(super::beat_label("hook", "en").as_deref(), Some("HOOK"));
+        assert_eq!(super::beat_label("intro", "en"), None);
     }
 }

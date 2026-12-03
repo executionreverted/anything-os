@@ -31,7 +31,10 @@ pub fn parse(el: &Value) -> (Vec<Vec<bool>>, Option<String>) {
 }
 
 /// Pitch between dot centres relative to the dot diameter.
-const PITCH: f32 = 1.5;
+pub(crate) const PITCH: f32 = 1.5;
+
+/// The smallest dot a fitted Glyph gets.
+pub(crate) const MIN_DOT: f32 = 2.0;
 
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn glyph(&self, el: &Value) -> AnyElement {
@@ -43,7 +46,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let rows = cells.len().max(1);
         let (bw, bh) = self.host.body();
         let fit = (bw / (cols as f32 * PITCH)).min(if self.sc.compact { bh / (rows as f32 * PITCH) } else { 24.0 });
-        let dot = props::num(el, "scale").map_or(fit, |s| s as f32).clamp(2.0, 24.0);
+        let dot = props::num(el, "scale").map_or(fit, |s| s as f32).clamp(MIN_DOT, 24.0);
         let (on, off) = (self.pal().dot, self.pal().off);
         canvas(
             |_, _, _| (),

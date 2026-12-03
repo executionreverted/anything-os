@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[tr]=Ayarlar
+Exec=os-settings
+Icon=os-settings
+Categories=Settings;System;
+Keywords=settings;wifi;sound;bluetooth;display;ayarlar;ses;
+StartupWMClass=os-settings
+Terminal=false

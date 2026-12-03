@@ -125,6 +125,9 @@ pub fn lint(page: &Page) -> Vec<String> {
     } else if fill > 0.7 && !full_bleed {
         out.push(format!("FILL {:.0}% (dense: no breathing room)", fill * 100.0));
     }
+    if !page.balanced {
+        return out;
+    }
     let (dx, dy) = centroid_offset(page);
     if dy.abs() > 0.5 {
         out.push(format!("BALANCE content sits at the {} ({:+.0}%)", if dy < 0.0 { "top" } else { "bottom" }, dy * 100.0));
@@ -145,8 +148,10 @@ mod tests {
         Item { role: Role::Body, rect, ink, paint: Paint::Text(f) }
     }
 
+    /// A slide-like page: held to BALANCE.
     fn page(items: Vec<Item>) -> Page {
-        let mut p = Page::new(1000.0, 1000.0, 0x0b0b0c, Rect::new(0.0, 0.0, 1000.0, 1000.0));
+        let mut p = Page::new(1000.0, 1000.0, crate::page::plate(), Rect::new(0.0, 0.0, 1000.0, 1000.0));
+        p.balanced = true;
         p.items = items;
         p
     }
@@ -161,7 +166,37 @@ mod tests {
 
     #[test]
     fn red_on_the_plate_is_readable() {
-        assert!(contrast(Ink::Red.rgb(false), 0x0b0b0c) >= 4.5);
+        assert!(contrast(Ink::Red.rgb(false), crate::page::plate()) >= 4.5);
+    }
+
+    #[test]
+    fn inks_are_the_os_ui_tokens() {
+        assert_eq!(Ink::Fg.rgb(false), 0xf2f2f2);
+        assert_eq!(Ink::Muted.rgb(false), 0x9a9da3);
+        assert_eq!(Ink::Red.rgb(true), 0xff2a1a);
+        assert_eq!(crate::page::plate(), 0x0b0b0c);
+        assert_eq!(crate::page::tile_bg(false), 0x0f0f0f);
+    }
+
+    /// Tiles flow from the top by design: a plain 2x1 Metric is not off balance.
+    #[test]
+    fn a_plain_metric_tile_has_no_balance_lint() {
+        use crate::compose::Source;
+        use crate::picture::Pictures;
+        use os_genui::{FixedMeasure, Lang};
+        let pictures = Pictures::new();
+        let src = Source { artifact: "test", dir: std::path::Path::new("/nonexistent"), lang: Lang::En, pictures: &pictures };
+        let spec = serde_json::json!({"type": "Metric", "props": {"label": "CPU", "value": "42%"}});
+        let mut top_heavy = false;
+        for size in [(2, 1), (2, 2), (3, 2)] {
+            let tile = crate::flow::tile_page(&FixedMeasure::default(), &src, "System", &spec, size, false);
+            assert!(!tile.balanced);
+            let lints = lint(&tile);
+            assert!(!lints.iter().any(|l| l.starts_with("BALANCE")), "{size:?}: {lints:?}");
+            top_heavy |= centroid_offset(&tile).1 < -0.5;
+        }
+        // The content does sit at the top: a slide-style BALANCE check would have fired.
+        assert!(top_heavy);
     }
 
     #[test]

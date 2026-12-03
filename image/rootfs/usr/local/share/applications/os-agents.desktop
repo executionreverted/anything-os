@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Agents
+Name[tr]=Ajanlar
+Exec=os-agents
+Icon=os-agents
+Categories=Utility;Development;
+Keywords=agents;claude;codex;opencode;sessions;ajan;
+StartupWMClass=os-agents
+Terminal=false

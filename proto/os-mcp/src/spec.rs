@@ -271,8 +271,10 @@ impl Report {
                 }
                 _ => self.errors.push(format!("{at}: exactly one of line, rect, ring or arc")),
             }
-            if !matches!(it.get("weight").and_then(Value::as_u64), None | Some(1) | Some(2)) {
-                self.errors.push(format!("{at}: weight is 1 or 2"));
+            match it.get("weight") {
+                None | Some(Value::Null) => {}
+                Some(w) if matches!(w.as_f64(), Some(n) if n == 1.0 || n == 2.0) => {}
+                Some(w) => self.errors.push(format!("{at}.weight: the number 1 or 2, got {w}")),
             }
             if it.get("accent").map_or(false, |a| !a.is_boolean()) {
                 self.errors.push(format!("{at}: accent is true or false"));
@@ -584,6 +586,13 @@ mod tests {
         assert_eq!(r.accents, 1);
         let bad = json!({"type": "Shape", "props": {"items": [{"line": [0, 1]}, {"blob": [1, 2]}, {"ring": [1, 1, 1], "weight": 3}]}});
         assert_eq!(Report::check(&bad, "spec").errors.len(), 3);
+        for weight in [json!("heavy"), json!(2.5), json!(-1), json!(0), json!(true)] {
+            let shape = json!({"type": "Shape", "props": {"items": [{"line": [0, 0, 1, 1], "weight": weight}]}});
+            let errors = Report::check(&shape, "spec").errors;
+            assert!(errors.iter().any(|e| e.contains(".weight: the number 1 or 2")), "{weight}: {errors:?}");
+        }
+        let fine = json!({"type": "Shape", "props": {"items": [{"line": [0, 0, 1, 1], "weight": 1}, {"ring": [2, 2, 1], "weight": 2.0}]}});
+        assert!(Report::check(&fine, "spec").errors.is_empty());
 
         let timeline = json!({"type": "Timeline", "props": {"items": ["Kickoff", {"at": "09:00", "text": "Review"}], "now": 1}});
         assert!(Report::check(&timeline, "spec").errors.is_empty());
@@ -597,6 +606,20 @@ mod tests {
         assert_eq!(Report::check(&progress, "spec").accents, 1);
         let image = json!({"type": "Image", "props": {"src": "~/Pictures/a.jpg", "caption": "Harbour", "height": 320}});
         assert!(Report::check(&image, "spec").lints.is_empty());
+    }
+
+    /// `span` is the common Grid prop on every component; Pattern's own reach has its own name.
+    #[test]
+    fn pattern_spans_grid_columns_and_has_a_reach() {
+        let grid = json!({"type": "Grid", "props": {"columns": 12}, "children": [
+            {"type": "Pattern", "props": {"kind": "rings", "span": 8, "reach": 0.6}},
+            {"type": "Metric", "props": {"value": "{{v}}", "span": 4}}]});
+        let r = Report::check(&grid, "spec");
+        assert!(r.errors.is_empty() && r.lints.is_empty(), "{:?} {:?}", r.errors, r.lints);
+        let far = Report::check(&json!({"type": "Pattern", "props": {"kind": "halftone", "reach": 3}}), "spec");
+        assert!(far.errors.iter().any(|e| e.contains("props.reach: 3 is out of range")), "{:?}", far.errors);
+        let half = Report::check(&json!({"type": "Pattern", "props": {"kind": "hatch", "span": 1.5}}), "spec");
+        assert!(half.errors.iter().any(|e| e.contains("props.span: expected integer")), "{:?}", half.errors);
     }
 
     #[test]

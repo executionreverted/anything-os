@@ -1,5 +1,8 @@
 //! The laid-out page: every element of a slide or tile as a rect with its role, ink and fitted text.
 //! Layout produces it, the view paints it, and lint, critique and the PDF text layer read it.
+use gpui::Rgba;
+use os_genui::Palette;
+use os_ui::style;
 
 /// Inks. Text ink is always grayscale; red is the one accent, allowed only as R2 (KEY-DATUM) or
 /// R1 (NEEDS-YOU: an unknown component).
@@ -14,20 +17,39 @@ pub enum Ink {
 }
 
 impl Ink {
-    /// The ink on a dark module (`inverse` false) or a light one, as 0xRRGGBB (os_ui::style values).
-    pub fn rgb(self, inverse: bool) -> u32 {
-        match (self, inverse) {
-            (Ink::Fg, false) => 0xf2f2f2,
-            (Ink::Muted, false) => 0x9a9da3,
-            (Ink::Faint, false) => 0x5a5d63,
-            (Ink::Off, false) => 0x1f1f1f,
-            (Ink::Fg, true) => 0x000000,
-            (Ink::Muted, true) => 0x5c5c5c,
-            (Ink::Faint, true) => 0x9a9a9a,
-            (Ink::Off, true) => 0xdcdcdc,
-            (Ink::Red, _) => 0xff2a1a,
+    /// The ink on a dark module (`inverse` false) or a light one: the renderer's palette, so a proof
+    /// can never drift from what the shell draws.
+    pub fn color(self, inverse: bool) -> Rgba {
+        let p = Palette::for_tile(inverse);
+        match self {
+            Ink::Fg => p.fg,
+            Ink::Muted => p.muted,
+            Ink::Faint => p.faint,
+            Ink::Off => p.off,
+            Ink::Red => style::red(), // red: KEY-DATUM or NEEDS-YOU: each Ink::Red site names which
         }
     }
+
+    /// The same ink as 0xRRGGBB, for contrast measurements.
+    pub fn rgb(self, inverse: bool) -> u32 {
+        hex(self.color(inverse))
+    }
+}
+
+/// An opaque colour as 0xRRGGBB (alpha dropped).
+pub fn hex(c: Rgba) -> u32 {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    b(c.r) << 16 | b(c.g) << 8 | b(c.b)
+}
+
+/// The module colour behind a tile: the dark tile or the light inverse module.
+pub fn tile_bg(inverse: bool) -> u32 {
+    hex(Palette::for_tile(inverse).bg)
+}
+
+/// The solid presentation plate behind every slide.
+pub fn plate() -> u32 {
+    hex(style::plate())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,6 +247,9 @@ pub struct Page {
     pub inverse: bool,
     /// The content area that fill and balance are measured against.
     pub content: Rect,
+    /// The content is composed to sit balanced on the page (slides). Tile content flows from the top
+    /// by design, so tiles are not held to BALANCE.
+    pub balanced: bool,
     pub items: Vec<Item>,
     /// Problems found while laying out (DOTS FALLBACK, IMAGE FAILED, UNKNOWN TYPE, ...).
     pub faults: Vec<String>,
@@ -232,7 +257,7 @@ pub struct Page {
 
 impl Page {
     pub fn new(w: f32, h: f32, bg: u32, content: Rect) -> Self {
-        Self { w, h, bg, inverse: false, content, items: Vec::new(), faults: Vec::new() }
+        Self { w, h, bg, inverse: false, content, balanced: false, items: Vec::new(), faults: Vec::new() }
     }
 
     pub fn push(&mut self, role: Role, rect: Rect, ink: Ink, paint: Paint) {

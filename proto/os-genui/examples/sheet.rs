@@ -9,7 +9,7 @@
 //! pixels, the layout estimate and the lints the renderer reported.
 //!
 //! Checks: a fixture without a red source (no R2 prop, no unknown type) has no red pixel, and one
-//! with a red source shows some. A failed check makes the run exit 1.
+//! with a red source shows some. A failed check makes the run exit 1 (2 when it cannot run).
 //! No display is needed: GPUI's headless app renders with wgpu (lavapipe works). `GENUI_TIER=lean`
 //! renders the Lean tier.
 use gpui::{div, prelude::*, px, size, AnyWindowHandle, AppContext, Context, HeadlessAppContext, PlatformTextSystem, Window};
@@ -19,6 +19,7 @@ use os_ui::style;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -241,8 +242,33 @@ fn contact_sheet(shots: &[RgbaImage]) -> RgbaImage {
     sheet
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() {
     env_logger::init();
+    let (ts, own_fonts) = text_system();
+    let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(()), gpui_platform::current_headless_renderer);
+    println!("fonts: {}", if own_fonts { "Inter + JetBrains Mono" } else { "system fallback" });
+    let code = match run(&mut cx) {
+        Ok(failed) if failed.is_empty() => 0,
+        Ok(failed) => {
+            eprintln!("red check failed: {}", failed.join(", "));
+            1
+        }
+        Err(e) => {
+            eprintln!("sheet: {e:#}");
+            2
+        }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // The GPU driver's threads outlive the headless app, and the library destructors that a normal
+    // exit runs crash under them (SIGSEGV on WSL's D3D12 driver), which would hide the result.
+    // Everything is written, so leave without them.
+    // SAFETY: `_exit` ends the process at once; nothing runs after it.
+    unsafe { libc::_exit(code) }
+}
+
+/// Renders and checks the fixtures; returns the ones that failed the red check.
+fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = args.first().map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("os-genui-sheet"));
     let filter = args.get(1).cloned().unwrap_or_default();
@@ -259,10 +285,7 @@ fn main() -> anyhow::Result<()> {
         .collect();
     paths.sort();
 
-    let (ts, own_fonts) = text_system();
-    let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(()), gpui_platform::current_headless_renderer);
     let images = ImageCache::new(out.join("img-cache"), out.clone());
-    println!("fonts: {}", if own_fonts { "Inter + JetBrains Mono" } else { "system fallback" });
 
     let mut shots = Vec::new();
     let mut failed = Vec::new();
@@ -293,7 +316,7 @@ fn main() -> anyhow::Result<()> {
         let (bw, bh) = tile.body_box();
         let est = os_genui::estimate(&spec, bw, true, &FixedMeasure::default());
         let started = Instant::now();
-        let shot = render(&mut cx, tile)?;
+        let shot = render(cx, tile)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         shot.save(out.join(format!("{name}.png")))?;
 
@@ -312,16 +335,12 @@ fn main() -> anyhow::Result<()> {
             if want_red { " (expected)" } else { "" },
             est.h,
             bh,
-            if est.cut { " cut" } else { "" },
+            if est.clipped(bh) { " clipped" } else { "" },
             if lints.is_empty() { String::new() } else { format!("  lint: {}", lints.join(" · ")) },
         );
         shots.push(shot);
     }
     contact_sheet(&shots).save(out.join("sheet.png"))?;
     println!("{} fixtures -> {}", shots.len(), out.display());
-    if !failed.is_empty() {
-        eprintln!("red check failed: {}", failed.join(", "));
-        std::process::exit(1);
-    }
-    Ok(())
+    Ok(failed)
 }

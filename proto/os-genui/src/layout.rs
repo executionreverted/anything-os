@@ -1,7 +1,8 @@
 //! Layout estimation without a window: how tall an element tree is at a width, and whether the
 //! compact (in-tile) rendering cuts anything off. Text widths come from a [`Measure`].
+use crate::glyph::{MAX_SIDE, MIN_DOT as GLYPH_MIN_DOT, PITCH as GLYPH_PITCH};
 use crate::props::{self, children, ty};
-use os_ui::style;
+use os_ui::{dotmatrix, style};
 use serde_json::Value;
 
 /// Text metrics. The shell and os-proof implement it with the window's text system; tests and
@@ -45,6 +46,12 @@ pub struct Est {
 impl Est {
     const fn fixed(h: f32) -> Self {
         Self { h, cut: false }
+    }
+
+    /// Does a compact estimate overflow a tile body `body_h` px tall, or cut something off?
+    /// Visuals that fit their box count only with their smallest size, so they never clip alone.
+    pub fn clipped(&self, body_h: f32) -> bool {
+        self.cut || self.h > body_h + 2.0
     }
 }
 
@@ -132,8 +139,13 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             let delta = if props::s(el, "delta").is_empty() && props::s(el, "trend").is_empty() { 0.0 } else { label_h };
             Est::fixed(label_h + if compact { 31.0 } else { 92.0 } + delta)
         }
-        "Display" => Est::fixed(label_h + if compact { 64.0 } else { 160.0 }),
-        "Gauge" => Est::fixed(gauge_size(width, if compact { 120.0 } else { 220.0 }) + label_h),
+        // Display and Gauge fit the box they get inside a tile: they need only their smallest size.
+        "Display" => {
+            let label = if props::s(el, "label").is_empty() { 0.0 } else { label_h };
+            Est::fixed(label + if compact { dotmatrix::height_for(&props::text(el, "value"), DISPLAY_MIN_DOT) } else { 160.0 })
+        }
+        "Gauge" if compact => Est::fixed(GAUGE_MIN),
+        "Gauge" => Est::fixed(gauge_size(width, 220.0) + label_h),
         "Badge" => Est::fixed(20.0),
         "Progress" => Est::fixed(8.0 + if props::s(el, "label").is_empty() { 0.0 } else { label_h }),
         "Divider" => Est::fixed(1.0),
@@ -181,12 +193,36 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             let cut = compact && rows.iter().any(|r| m.advance(&row_text(r), style::size::BODY, 400, false) > text_w);
             Est { h: rows.len() as f32 * 22.0 + (rows.len() as f32 - 1.0).max(0.0) * 8.0, cut }
         }
-        "Chart" => Est::fixed(label_h + if compact { 64.0 } else { 200.0 } + if props::items(el, "labels").is_empty() { 0.0 } else { 16.0 }),
-        "Image" => Est::fixed(props::num(el, "height").map_or(if compact { 96.0 } else { 260.0 }, |h| h as f32)),
-        "Pattern" | "Shape" => Est::fixed(props::num(el, "height").map_or(if compact { 48.0 } else { 200.0 }, |h| h as f32)),
+        // Visuals without a `height` fill the tile's box (see `Ren::visual_h`): their smallest size.
+        "Chart" => {
+            let rows = chart_rows(el);
+            match props::num(el, "height") {
+                Some(h) if compact => Est::fixed((h as f32 - rows).max(CHART_MIN_PLOT) + rows),
+                Some(h) => Est::fixed(h as f32 + rows),
+                None if compact => Est::fixed(VISUAL_MIN.max(rows + CHART_MIN_PLOT)),
+                None => Est::fixed(200.0 + rows),
+            }
+        }
+        "Image" => {
+            let caption = if props::s(el, "caption").is_empty() { 0.0 } else { label_h };
+            match props::num(el, "height") {
+                // Inside a tile the caption comes out of the picture's height.
+                Some(h) => Est::fixed(h as f32 + if compact { 0.0 } else { caption }),
+                None if compact => Est::fixed(VISUAL_MIN),
+                None => Est::fixed(260.0 + caption),
+            }
+        }
+        "Pattern" | "Shape" => Est::fixed(props::num(el, "height").map_or(if compact { VISUAL_MIN } else { 200.0 }, |h| h as f32)),
         "Glyph" => {
-            let rows = props::items(el, "bitmap").len().clamp(1, 16) as f32;
-            Est::fixed(rows * if compact { 4.0 } else { 9.0 } * 1.5)
+            let bitmap = props::strings(el, "bitmap");
+            let rows = bitmap.len().clamp(1, MAX_SIDE) as f32;
+            let cols = bitmap.iter().map(|r| r.chars().count()).max().unwrap_or(1).clamp(1, MAX_SIDE) as f32;
+            let dot = match props::num(el, "scale") {
+                Some(s) => s as f32,
+                None if compact => GLYPH_MIN_DOT,
+                None => (width / (cols * GLYPH_PITCH)).min(24.0),
+            };
+            Est::fixed(rows * dot.clamp(GLYPH_MIN_DOT, 24.0) * GLYPH_PITCH)
         }
         _ => Est::fixed(16.0),
     }
@@ -200,6 +236,39 @@ fn stacked(ests: impl Iterator<Item = Est>, gap: f32) -> Est {
         n += 1;
     }
     Est { h: h + gap * (n as f32 - 1.0).max(0.0), cut }
+}
+
+/// The smallest box a visual without a `height` (Chart, Image, Pattern, Shape) takes in a tile.
+pub(crate) const VISUAL_MIN: f32 = 48.0;
+
+/// A chart's header or axis-label row (a label line and its gap) inside a tile.
+pub(crate) const CHART_ROW: f32 = 21.0;
+
+/// The smallest chart plot inside a tile.
+pub(crate) const CHART_MIN_PLOT: f32 = 32.0;
+
+/// Height of a chart's header and axis-label rows inside a tile.
+pub(crate) fn chart_rows(el: &Value) -> f32 {
+    let header = !props::s(el, "label").is_empty() || !props::s(el, "unit").is_empty();
+    let labels = !props::items(el, "labels").is_empty();
+    CHART_ROW * f32::from(u8::from(header) + u8::from(labels))
+}
+
+/// The smallest dot of a Display value inside a tile.
+pub(crate) const DISPLAY_MIN_DOT: f32 = 3.0;
+
+/// The smallest Gauge dial (and the compact gauge's smallest height).
+pub(crate) const GAUGE_MIN: f32 = 56.0;
+
+/// A tile gauge stacks its label over the dial only when the dial gets at least this much.
+pub(crate) const GAUGE_STACKED_MIN: f32 = 120.0;
+
+/// Space between a side-by-side gauge's dial and its reading.
+pub(crate) const GAUGE_SIDE_GAP: f32 = 16.0;
+
+/// Does a tile gauge in a body `body_h` px tall put its reading beside the dial?
+pub(crate) fn gauge_beside(body_h: f32) -> bool {
+    body_h - 22.0 < GAUGE_STACKED_MIN
 }
 
 /// Code blocks show this many lines inside a tile.
@@ -238,7 +307,7 @@ pub(crate) fn grid_span(el: &Value, cols: usize) -> usize {
 
 /// Diameter of a Gauge dial in a box of `width`, at most `max`.
 pub(crate) fn gauge_size(width: f32, max: f32) -> f32 {
-    width.min(max).max(56.0)
+    width.min(max).max(GAUGE_MIN)
 }
 
 /// Timeline and Steps rows are strings or `{at, text}` objects.
@@ -284,5 +353,50 @@ mod tests {
             let e = estimate(&json!({ "type": t, "props": {} }), 300.0, true, &m);
             assert!(e.h >= 0.0, "{t}");
         }
+    }
+
+    /// Tile body boxes (w, h) as the shell computes them: 1x1, 2x1 and 2x2 tiles.
+    const BODIES: [(f32, f32); 3] = [(250.0, 76.0), (554.0, 76.0), (554.0, 258.0)];
+
+    #[test]
+    fn fitted_visuals_never_clip() {
+        let m = FixedMeasure::default();
+        let visuals = [
+            json!({ "type": "Chart", "props": { "kind": "line", "label": "temp", "unit": "°", "data": [1, 3, 2, 5], "labels": ["06", "15"] } }),
+            json!({ "type": "Chart", "props": { "kind": "bar", "data": [1, 3, 2, 5] } }),
+            json!({ "type": "Gauge", "props": { "label": "disk", "value": 91, "warn": 85, "unit": "%" } }),
+            json!({ "type": "Display", "props": { "label": "days to launch", "value": "12" } }),
+            json!({ "type": "Image", "props": { "src": "assets/a.png", "caption": "ramp" } }),
+            json!({ "type": "Pattern", "props": { "kind": "rings" } }),
+            json!({ "type": "Shape", "props": {} }),
+            json!({ "type": "Glyph", "props": { "bitmap": ["0110", "1001", "1001", "0110", "0110", "1001", "1001", "0110"] } }),
+        ];
+        for el in &visuals {
+            for (bw, bh) in BODIES {
+                let e = estimate(el, bw, true, &m);
+                assert!(!e.clipped(bh), "{} in {bw}x{bh}: {e:?}", ty(el));
+            }
+        }
+        // Side by side, a chart and a gauge still fit a 2x1 tile.
+        let pair = json!({ "type": "Stack", "props": { "direction": "horizontal" }, "children": [visuals[0], visuals[2]] });
+        assert!(!estimate(&pair, 554.0, true, &m).clipped(76.0));
+    }
+
+    #[test]
+    fn overflowing_content_clips() {
+        let m = FixedMeasure::default();
+        let (bw, bh) = BODIES[1];
+        let items: Vec<String> = (1..=6).map(|i| format!("item {i}")).collect();
+        let list = json!({ "type": "List", "props": { "items": items } });
+        assert!(estimate(&list, bw, true, &m).clipped(bh), "six list items overflow a 2x1 tile");
+        let text = json!({ "type": "Text", "props": { "text": "word ".repeat(200) } });
+        assert!(estimate(&text, bw, true, &m).clipped(bh), "clamped text is cut");
+        let rows: Vec<Vec<String>> = (1..=6).map(|i| vec![format!("r{i}"), "x".into()]).collect();
+        let table = json!({ "type": "Table", "props": { "columns": ["a", "b"], "rows": rows } });
+        assert!(estimate(&table, bw, true, &m).clipped(bh), "six table rows overflow a 2x1 tile");
+        // A fitted visual above a list still counts the list's rows.
+        let chart = json!({ "type": "Chart", "props": { "data": [1, 2, 3] } });
+        let both = json!({ "type": "Stack", "children": [chart, list] });
+        assert!(estimate(&both, bw, true, &m).clipped(bh));
     }
 }

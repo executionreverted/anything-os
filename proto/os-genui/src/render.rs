@@ -199,10 +199,11 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// The box a visual component fills: the body height inside a tile, `height` or `full` elsewhere.
-    pub(crate) fn visual_h(&self, el: &Value, min: f32, full: f32) -> f32 {
+    /// `layout::estimate` counts a fitted visual with its smallest box, `VISUAL_MIN`.
+    pub(crate) fn visual_h(&self, el: &Value, full: f32) -> f32 {
         match props::num(el, "height") {
             Some(h) => h as f32,
-            None if self.sc.compact => self.host.body().1.max(min),
+            None if self.sc.compact => self.host.body().1.max(layout::VISUAL_MIN),
             None => full,
         }
     }

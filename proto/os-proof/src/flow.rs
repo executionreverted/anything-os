@@ -33,7 +33,7 @@ pub fn parse_size(s: &str) -> (u32, u32) {
 pub fn tile_page(m: &dyn Measure, src: &Source, title: &str, spec: &Value, size: (u32, u32), inverse: bool) -> Page {
     let (w, h) = tile_px(size.0, size.1);
     let body = Rect::new(TILE_PAD, TILE_PAD + TILE_HEADER, w - 2.0 * TILE_PAD, h - 2.0 * TILE_PAD - TILE_HEADER);
-    let mut page = Page::new(w, h, if inverse { 0xf2f2f2 } else { 0x0f0f0f }, body);
+    let mut page = Page::new(w, h, crate::page::tile_bg(inverse), body);
     page.inverse = inverse;
     let mut c = Composer::new(m, page, src);
     c.label(Rect::new(TILE_PAD, TILE_PAD, w - 2.0 * TILE_PAD, TILE_HEADER - 8.0), title, size::LABEL, Ink::Muted);
@@ -458,7 +458,7 @@ mod tests {
         let pictures = Pictures::new();
         let src = Source { artifact: "test", dir: Path::new("/nonexistent"), lang: Lang::En, pictures: &pictures };
         let m = FixedMeasure::default();
-        let mut c = Composer::new(&m, Page::new(w, h, 0x0f0f0f, Rect::new(0.0, 0.0, w, h)), &src);
+        let mut c = Composer::new(&m, Page::new(w, h, crate::page::tile_bg(false), Rect::new(0.0, 0.0, w, h)), &src);
         let spec = budget(&mut c, spec);
         layout(&mut c, &spec, Rect::new(0.0, 0.0, w, h), Flow::TILE);
         c.page

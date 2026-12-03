@@ -22,3 +22,4 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features =
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
 env_logger = "0.11"
 anyhow = "1"
+libc = "0.2"

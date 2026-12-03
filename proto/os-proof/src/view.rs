@@ -10,7 +10,7 @@ pub struct PageView {
 }
 
 fn color(page: &Page, ink: Ink) -> Rgba {
-    rgb(ink.rgb(page.inverse))
+    ink.color(page.inverse)
 }
 
 fn alpha(c: Rgba, a: f32) -> Rgba {
@@ -118,7 +118,7 @@ fn paint(page: &Page, item: &Item) -> gpui::AnyElement {
                         |_, _, _| (),
                         move |b, (), window, _| {
                             for m in &marks {
-                                paint_mark(window, &b, m, |i| rgb(i.rgb(inverse)));
+                                paint_mark(window, &b, m, |i| i.color(inverse));
                             }
                         },
                     )
@@ -142,7 +142,11 @@ fn paint(page: &Page, item: &Item) -> gpui::AnyElement {
                 .flex()
                 .gap(px(8.0))
                 .children((0..*count).map(|i| {
-                    let c = if i == *lit { color(page, Ink::Fg) } else { color(page, Ink::Faint) };
+                    let c = match i.cmp(lit) {
+                        std::cmp::Ordering::Less => style::segment_past(),
+                        std::cmp::Ordering::Equal => style::segment_current(),
+                        std::cmp::Ordering::Greater => style::segment_future(),
+                    };
                     div().w(px(seg)).h_full().rounded_full().bg(c)
                 }))
                 .into_any_element()

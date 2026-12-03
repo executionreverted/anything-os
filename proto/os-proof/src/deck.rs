@@ -19,8 +19,6 @@ pub const H: f32 = 1080.0;
 pub const MARGIN: f32 = 120.0;
 pub const COLS: usize = 12;
 pub const GUTTER: f32 = 24.0;
-/// The solid presentation plate.
-pub const PLATE: u32 = 0x0b0b0c;
 /// Slide type scale relative to a tile: body 14 px becomes 35 px.
 pub const K: f32 = 2.5;
 const SLIDE: Flow = Flow { k: K, compact: false };
@@ -74,7 +72,10 @@ pub fn page(deck: &Value, n: usize, m: &dyn Measure, src: &Source) -> Page {
     let all = slides(deck);
     let slide = &all[n];
     let content = Rect::new(MARGIN, MARGIN, W - 2.0 * MARGIN, H - 2.0 * MARGIN);
-    let mut c = Composer::new(m, Page::new(W, H, PLATE, content), src);
+    let mut page = Page::new(W, H, crate::page::plate(), content);
+    // A slide is composed on the plate, so its content is held to BALANCE.
+    page.balanced = true;
+    let mut c = Composer::new(m, page, src);
 
     // System identity: the kicker "03 / 12 · DECK TITLE" and the capsule segments.
     let section = c.upper(deck["title"].as_str().unwrap_or(""));

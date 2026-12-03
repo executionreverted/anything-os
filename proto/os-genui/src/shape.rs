@@ -94,7 +94,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             },
         )
         .w_full()
-        .h(px(self.visual_h(el, 48.0, 200.0)))
+        .h(px(self.visual_h(el, 200.0)))
         .into_any_element()
     }
 }

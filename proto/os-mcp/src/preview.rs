@@ -1,49 +1,173 @@
-//! preview: structured self-review of a tile, a deck or the whole desktop. This is the structural part
-//! (element counts, lint, the 3 weakest items). Measured lint and images come from os-proof (package W22).
+//! preview: self-review of a tile, a deck or the whole desktop (§8.6). Structural lint (element counts,
+//! the checks in spec.rs) always runs; measured lint comes from os-proof, run as a subprocess with a 5 s
+//! limit, when it is installed. Then the 3 weakest items, ranked over both.
+//! A PNG of the weakest page is attached only when the client takes images: whoever launches os-mcp sets
+//! OS_MCP_IMAGES=1 when its agent advertises image support. There is no screenshot fallback.
 use crate::artifact::{self, all_views};
 use crate::fsops::read_json;
-use crate::registry::{arg, object, ok, Outcome, Tool};
+use crate::registry::{arg, object, Image, Outcome, Reply, Tool};
 use crate::spec::{self, Report, TileContext};
+use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long os-proof may take (§8.3).
+const PROOF_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest image preview attaches (§8.6).
+const IMAGE_MAX: (u32, u32) = (1280, 720);
 
 pub const TOOLS: &[Tool] = &[Tool {
     name: "preview",
     describe: || {
         "Reviews what you built: target \"tile:<id>\", \"deck:<id>\" or \"desktop\". Returns, per tile or slide, its \
-         element counts, hero, words and every LINT line, then the 3 weakest items with reasons. Fix every LINT line \
-         and the weakest items, then preview again."
+         element counts, hero, words, the measured layout (fill, largest element, element rects on the 12-column \
+         grid) and every LINT line, then the 3 weakest items with reasons. Fix every LINT line and the weakest \
+         items, then preview again."
             .into()
     },
     schema: || object(json!({ "target": { "type": "string", "description": "tile:<id>, deck:<id> or desktop" } }), &["target"]),
     run: preview,
 }];
 
-/// Whether measured lint is available; appended to previews and deck builds.
-pub fn proof_note() -> String {
-    let found = std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join("os-proof").is_file()));
-    if found {
-        "PROOF: os-proof is installed; measured lint is not wired into preview yet.".into()
-    } else {
-        "PROOF: structural lint only (os-proof is not installed, so nothing was measured).".into()
+/// os-proof's JSON report, or the PROOF line that says why nothing was measured.
+type Proof = Result<Value, String>;
+
+/// Runs `os-proof <args>` with the 5 s limit. Never fails the calling tool: a missing, slow or broken
+/// os-proof becomes a PROOF line and the review stays structural.
+fn run_proof(args: &[&str]) -> Proof {
+    let mut child = Command::new("os-proof")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "PROOF: structural lint only (os-proof is not installed, so nothing was measured).".to_string(),
+            _ => format!("PROOF: structural lint only (os-proof could not start: {e})."),
+        })?;
+    // Read stdout on a thread so a large report cannot fill the pipe and stall the child.
+    let mut stdout = child.stdout.take().ok_or("PROOF: structural lint only (os-proof has no output).")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        out
+    });
+    let deadline = Instant::now() + PROOF_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("PROOF: structural lint only (os-proof did not finish within {} s).", PROOF_TIMEOUT.as_secs()));
+            }
+        }
     }
+    let out = reader.join().unwrap_or_default();
+    let report: Value = serde_json::from_str(&out).map_err(|_| "PROOF: structural lint only (os-proof returned no report).".to_string())?;
+    match report["error"].as_str() {
+        Some(e) => Err(format!("PROOF: structural lint only (os-proof failed: {e}).")),
+        None => Ok(report),
+    }
+}
+
+/// Whether the client takes images in tool results (see the module header).
+fn client_takes_images() -> bool {
+    std::env::var("OS_MCP_IMAGES").is_ok_and(|v| v == "1")
+}
+
+/// What one review found, before it is written out.
+struct Review {
+    head: String,
+    items: Vec<Item>,
+    extra: Vec<String>,
+    proof: Proof,
 }
 
 fn preview(args: &Value) -> Outcome {
     let target = arg(args, "target");
-    let text = match target.split_once(':') {
+    let review = match target.split_once(':') {
         Some(("tile", id)) => tile(id.trim())?,
         Some(("deck", id)) => deck(id.trim())?,
         _ if target == "desktop" => desktop(),
         _ => return Err("target is tile:<id>, deck:<id> or desktop".into()),
     };
-    ok(format!("{text}\n{}", proof_note()))
+    let mut text = review.head.clone() + &render(&review.items, &review.extra);
+    let image = match &review.proof {
+        Ok(report) => {
+            text.push_str("\nPROOF: measured by os-proof.");
+            client_takes_images().then(|| weakest_png(report)).flatten().map(|(img, page)| {
+                text.push_str(&format!(" The image shows {page}."));
+                img
+            })
+        }
+        Err(note) => {
+            text.push('\n');
+            text.push_str(note);
+            None
+        }
+    };
+    Ok(Reply { text, image })
 }
 
 struct Item {
     name: String,
     line: String,
+    /// os-proof's layout facts for this item, when it was measured.
+    measured: Option<String>,
     lints: Vec<String>,
+}
+
+/// The lint code: the first word of a lint line.
+fn code(lint: &str) -> &str {
+    lint.split_whitespace().next().unwrap_or("")
+}
+
+/// Adds os-proof's measurements to the items they belong to (`index` maps a report page to an item):
+/// the layout facts, and every measured lint whose code the structural lint has not already reported.
+fn merge(items: &mut [Item], proof: &Proof, index: impl Fn(&Value) -> Option<usize>) {
+    let Ok(report) = proof else { return };
+    for page in report["pages"].as_array().into_iter().flatten() {
+        let Some(it) = index(page).and_then(|i| items.get_mut(i)) else { continue };
+        let pct = |k: &str| (page[k].as_f64().unwrap_or(0.0) * 100.0).round();
+        let rects: Vec<&str> = page["rects"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        it.measured = Some(format!(
+            "measured: fill {}%, largest element {}%, {} words, hero {}; rects {}",
+            pct("fill"),
+            pct("largest_share"),
+            page["words"].as_u64().unwrap_or(0),
+            if page["hero"].as_bool() == Some(true) { "yes" } else { "no" },
+            if rects.is_empty() { "none".to_string() } else { rects.join(" | ") }
+        ));
+        let known: Vec<String> = it.lints.iter().map(|l| code(l).to_string()).collect();
+        for l in page["lints"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !known.iter().any(|k| k == code(l)) {
+                it.lints.push(l.to_string());
+            }
+        }
+    }
+}
+
+/// The weakest page's PNG, fitted into 1280x720, and which page it is.
+fn weakest_png(report: &Value) -> Option<(Image, String)> {
+    let pngs = report["png"].as_array()?;
+    let weakest = &report["weakest"][0];
+    let n = weakest["number"].as_u64().unwrap_or(1).max(1) as usize;
+    let path = pngs.get(n - 1)?.as_str()?;
+    let img = image::open(path).ok()?;
+    let img = if img.width() > IMAGE_MAX.0 || img.height() > IMAGE_MAX.1 {
+        img.resize(IMAGE_MAX.0, IMAGE_MAX.1, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    let page = format!("{} ({})", weakest["name"].as_str().unwrap_or(""), n);
+    Some((Image { base64: base64::engine::general_purpose::STANDARD.encode(&png), mime: "image/png" }, page))
 }
 
 fn tile_item(id: &str, v: &Value) -> (Item, Report) {
@@ -67,13 +191,16 @@ fn tile_item(id: &str, v: &Value) -> (Item, Report) {
         r.accents,
         if r.hero { "yes" } else { "no" }
     );
-    (Item { name: format!("tile {id}"), line, lints }, r)
+    (Item { name: format!("tile {id}"), line, measured: None, lints }, r)
 }
 
 fn render(items: &[Item], extra: &[String]) -> String {
     let mut out = String::new();
     for it in items {
         out.push_str(&format!("- {}\n", it.line));
+        if let Some(m) = &it.measured {
+            out.push_str(&format!("  {m}\n"));
+        }
         for l in &it.lints {
             out.push_str(&format!("  LINT: {l}\n"));
         }
@@ -94,15 +221,18 @@ fn render(items: &[Item], extra: &[String]) -> String {
     out
 }
 
-fn tile(id: &str) -> Result<String, String> {
+fn tile(id: &str) -> Result<Review, String> {
     let v = artifact::read_view(id).filter(|v| v["kind"] != "deck").ok_or_else(|| format!("There is no tile named \"{id}\"."))?;
-    Ok(render(&[tile_item(id, &v).0], &[]))
+    let mut items = vec![tile_item(id, &v).0];
+    let proof = run_proof(&["tile", id]);
+    merge(&mut items, &proof, |_| Some(0));
+    Ok(Review { head: String::new(), items, extra: Vec::new(), proof })
 }
 
-fn deck(id: &str) -> Result<String, String> {
+fn deck(id: &str) -> Result<Review, String> {
     let deck = artifact::read_deck(id).ok_or_else(|| format!("There is no deck named \"{id}\"."))?;
     let slides = deck["slides"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let items: Vec<Item> = slides
+    let mut items: Vec<Item> = slides
         .iter()
         .enumerate()
         .map(|(i, s)| {
@@ -125,7 +255,7 @@ fn deck(id: &str) -> Result<String, String> {
                 r.accents,
                 if r.hero { "yes" } else { "no" }
             );
-            Item { name: format!("slide {}", i + 1), line, lints }
+            Item { name: format!("slide {}", i + 1), line, measured: None, lints }
         })
         .collect();
     let facts: Vec<crate::deck_lint::SlideFacts> = slides
@@ -139,8 +269,32 @@ fn deck(id: &str) -> Result<String, String> {
         })
         .collect();
     let deck_lints = crate::deck_lint::lint(&facts, deck["signature"].as_str().unwrap_or(""), deck["lang"].as_str().unwrap_or("en"), true);
+    let proof = if deck["phase"] == "built" {
+        run_proof(&["deck", id])
+    } else {
+        Err("PROOF: the deck is still an outline; build it to measure its slides.".into())
+    };
+    merge(&mut items, &proof, |page| page["number"].as_u64().and_then(|n| (n as usize).checked_sub(1)));
     let head = format!("deck {id}: {} slides, {}, light {}\n", slides.len(), deck["phase"].as_str().unwrap_or("outline"), deck["light"].as_str().unwrap_or("center"));
-    Ok(head + &render(&items, &deck_lints))
+    Ok(Review { head, items, extra: deck_lints, proof })
+}
+
+/// create_deck build: os-proof's measured lint for the new deck, one LINT line per finding, then the
+/// PROOF line. ACCENTS is left out: the structural deck lint already reports it.
+pub fn measure_deck(id: &str) -> String {
+    match run_proof(&["deck", id]) {
+        Ok(report) => {
+            let mut out = String::new();
+            for page in report["pages"].as_array().into_iter().flatten() {
+                let n = page["number"].as_u64().unwrap_or(0);
+                for l in page["lints"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|l| code(l) != "ACCENTS") {
+                    out.push_str(&format!("LINT: slide {n}: {l}\n"));
+                }
+            }
+            out + "PROOF: measured by os-proof; call preview for the layout of each slide."
+        }
+        Err(note) => note,
+    }
 }
 
 /// The element type a tile is mostly made of.
@@ -159,10 +313,15 @@ fn main_type(spec: &Value) -> String {
     counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(t, _)| t).unwrap_or_default()
 }
 
-fn desktop() -> String {
+fn desktop() -> Review {
     let views: Vec<(String, Value)> = all_views().into_iter().filter(|(_, v)| v["kind"] != "deck").collect();
     if views.is_empty() {
-        return "The desktop has no agent tiles.".into();
+        return Review {
+            head: "The desktop has no agent tiles.\n".into(),
+            items: Vec::new(),
+            extra: Vec::new(),
+            proof: Err("PROOF: nothing to measure.".into()),
+        };
     }
     let n = views.len();
     let analysed: Vec<(Item, Report)> = views.iter().map(|(id, v)| tile_item(id, v)).collect();
@@ -188,8 +347,10 @@ fn desktop() -> String {
         lints.push(format!("RED on {red} of {n} tiles (keep red for the few that need it)"));
     }
     lints.extend(dense_rows(&views, &analysed));
-    let items: Vec<Item> = analysed.into_iter().map(|(i, _)| i).collect();
-    format!("desktop: {n} tiles\n{}", render(&items, &lints))
+    let mut items: Vec<Item> = analysed.into_iter().map(|(i, _)| i).collect();
+    let proof = run_proof(&["desktop"]);
+    merge(&mut items, &proof, |page| page["name"].as_str().and_then(|id| views.iter().position(|(v, _)| v == id)));
+    Review { head: format!("desktop: {n} tiles\n"), items, extra: lints, proof }
 }
 
 /// Packs tiles into 6-column rows in desktop order and flags rows filled past 90% of their density budget.
@@ -218,4 +379,37 @@ fn dense_rows(views: &[(String, Value)], analysed: &[(Item, Report)]) -> Vec<Str
         out.push(format!("ROW {row} dense: {units} lines for a budget of {budget}"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(lints: &[&str]) -> Item {
+        Item { name: "slide 1".into(), line: "slide 1".into(), measured: None, lints: lints.iter().map(|l| l.to_string()).collect() }
+    }
+
+    #[test]
+    fn measured_lint_merges_without_repeating_structural_codes() {
+        let mut items = vec![item(&["ACCENTS 2 (max 1)"]), item(&[])];
+        let report = json!({ "pages": [
+            { "number": 1, "fill": 0.42, "largest_share": 0.5, "words": 7, "hero": true, "rects": ["display c1-12 y320-740"],
+              "lints": ["ACCENTS 2 (max 1)", "TRUNCATED body \"long\""] },
+            { "number": 2, "fill": 0.01, "largest_share": 1.0, "words": 1, "hero": false, "rects": [], "lints": ["FILL 1% (sparse: the page reads empty)"] },
+            { "number": 9, "lints": ["FILL 0%"] }
+        ]});
+        merge(&mut items, &Ok(report), |p| p["number"].as_u64().and_then(|n| (n as usize).checked_sub(1)));
+        assert_eq!(items[0].lints, ["ACCENTS 2 (max 1)", "TRUNCATED body \"long\""]);
+        assert_eq!(items[0].measured.as_deref(), Some("measured: fill 42%, largest element 50%, 7 words, hero yes; rects display c1-12 y320-740"));
+        assert_eq!(items[1].lints, ["FILL 1% (sparse: the page reads empty)"]);
+        let text = render(&items, &[]);
+        assert!(text.contains("WEAKEST:\n- slide 1: ACCENTS 2 (max 1); TRUNCATED"), "{text}");
+    }
+
+    #[test]
+    fn no_proof_leaves_the_structural_review() {
+        let mut items = vec![item(&[])];
+        merge(&mut items, &Err("PROOF: none".into()), |_| Some(0));
+        assert!(items[0].measured.is_none() && items[0].lints.is_empty());
+    }
 }

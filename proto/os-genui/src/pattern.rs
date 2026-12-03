@@ -1,8 +1,9 @@
 //! Pattern: the agent's illustration primitive. Deterministic grayscale dots or lines.
 //!   {"type":"Pattern","props":{"kind":"halftone|hatch|dotfield|rings","seed":7,"density":0.5,
-//!    "focus":[0.3,0.6],"span":0.8}}
-//! `focus` is where the pattern is strongest (0..1 of the box), `span` how far it reaches (0..1 of
-//! the diagonal). `rings` is static and concentric: a composition element, never animated.
+//!    "focus":[0.3,0.6],"reach":0.8}}
+//! `focus` is where the pattern is strongest (0..1 of the box), `reach` how far it reaches (0..1 of
+//! the diagonal). `rings` is static and concentric: a composition element, never animated. Its
+//! rings stay whole: `reach` sizes the outer ring (0..1 of the largest that fits the box).
 use crate::paint;
 use crate::props;
 use crate::render::Ren;
@@ -45,7 +46,7 @@ impl Spec {
             seed: props::num(el, "seed").map_or(1, |s| s as u64),
             density: props::num(el, "density").map_or(0.5, |d| d as f32).clamp(0.0, 1.0),
             focus: (f(0, 0.5), f(1, 0.5)),
-            span: props::num(el, "span").map_or(0.8, |s| s as f32).clamp(0.05, 2.0),
+            span: props::num(el, "reach").map_or(0.8, |s| s as f32).clamp(0.05, 2.0),
         }
     }
 }
@@ -55,7 +56,7 @@ impl Spec {
 pub enum Mark {
     Dot { x: f32, y: f32, d: f32, a: f32 },
     Line { x1: f32, y1: f32, x2: f32, y2: f32, a: f32 },
-    Ring { r: f32, a: f32 },
+    Ring { x: f32, y: f32, r: f32, a: f32 },
 }
 
 /// A small deterministic generator (xorshift64*), so the same seed draws the same picture.
@@ -137,13 +138,16 @@ pub fn marks(p: &Spec, w: f32, h: f32) -> Vec<Mark> {
             }
         }
         Kind::Rings => {
-            let spacing = lerp(28.0, 8.0, p.density);
-            let max_r = p.span * diag;
+            // Whole rings around one centre: the outer ring fits the box (`reach` of the largest
+            // radius that fits), and the centre moves in from the focus as far as that needs.
+            let max_r = p.span.min(1.0) * (w.min(h) / 2.0 - 1.0);
+            let (cx, cy) = (fx.clamp(max_r, w - max_r), fy.clamp(max_r, h - max_r));
+            let spacing = (max_r / lerp(3.0, 12.0, p.density).round()).max(3.0);
             let mut r = spacing;
-            while r <= max_r && out.len() < MAX_MARKS {
+            while r <= max_r + 0.01 && out.len() < MAX_MARKS {
                 // The seed leaves a few rings out, so different seeds compose differently.
                 if rng.next() > 0.18 {
-                    out.push(Mark::Ring { r, a: (1.0 - r / max_r).max(0.2) });
+                    out.push(Mark::Ring { x: cx, y: cy, r, a: (1.0 - r / max_r).max(0.2) });
                 }
                 r += spacing;
             }
@@ -172,9 +176,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                             let level = ((a * LINE_LEVELS as f32).ceil() as usize).clamp(1, LINE_LEVELS) - 1;
                             levels[level].push(vec![(x1, y1), (x2, y2)]);
                         }
-                        Mark::Ring { r, a } => {
-                            paint::arc(window, &b, (spec.focus.0 * w, spec.focus.1 * h), r, 0.0, 360.0, 1.0, paint::alpha(ink, a))
-                        }
+                        Mark::Ring { x, y, r, a } => paint::arc(window, &b, (x, y), r, 0.0, 360.0, 1.0, paint::alpha(ink, a)),
                     }
                 }
                 for (i, lines) in levels.iter().enumerate() {
@@ -184,7 +186,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             },
         )
         .w_full()
-        .h(px(self.visual_h(el, 48.0, 200.0)))
+        .h(px(self.visual_h(el, 200.0)))
         .into_any_element()
     }
 }
@@ -225,6 +227,24 @@ mod tests {
             if let Mark::Line { x1, y1, x2, y2, .. } = m {
                 assert!((-0.01..=300.01).contains(&x1) && (-0.01..=300.01).contains(&x2));
                 assert!((-0.01..=120.01).contains(&y1) && (-0.01..=120.01).contains(&y2));
+            }
+        }
+    }
+
+    #[test]
+    fn rings_are_whole_and_concentric() {
+        // A short, wide tile body with the focus near a corner and a reach past the box.
+        let mut s = spec("rings");
+        s.focus = (0.05, 0.9);
+        s.span = 2.0;
+        for (w, h) in [(250.0, 76.0), (554.0, 76.0), (250.0, 258.0)] {
+            let rings: Vec<(f32, f32, f32)> =
+                marks(&s, w, h).into_iter().filter_map(|m| if let Mark::Ring { x, y, r, .. } = m { Some((x, y, r)) } else { None }).collect();
+            assert!(rings.len() >= 3, "{w}x{h}: {}", rings.len());
+            let (cx, cy, _) = rings[0];
+            for (x, y, r) in rings {
+                assert_eq!((x, y), (cx, cy), "{w}x{h}: one centre");
+                assert!(x - r >= 0.0 && x + r <= w && y - r >= 0.0 && y + r <= h, "{w}x{h}: ring {r} at ({x}, {y}) leaves the box");
             }
         }
     }

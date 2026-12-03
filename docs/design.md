@@ -778,7 +778,7 @@ Each segment has `RectSpring`, `presence` and `attach` (gap 0 → 8 px when deta
 **Catalog: 26 components.**
 - **Existing:** Stack, Card, Heading, Text, Badge, Progress (+`style:"bar"|"segments"`), List, KeyValue, Table, Divider, Button, Metric (+`unit`, `trend`, `est`), Markdown (alias).
 - **New:** Grid, Chart, Gauge, Display, Image, Quote, Code, Timeline, Steps, Callout, plus three **generative** components:
-  - **`Pattern`** `{kind: "halftone|hatch|dotfield|rings", seed, density 0..1, focus:[x,y], span}`
+  - **`Pattern`** `{kind: "halftone|hatch|dotfield|rings", seed, density 0..1, focus:[x,y], reach}`
     - Deterministic, drawn as dots or lines in `canvas()`, grayscale.
     - It is the agent's illustration primitive. `rings` is concentric and static, a composition element rather than an orbit ornament.
   - **`Glyph`** `{bitmap: ["0011100", …], size: 9|16, scale}`

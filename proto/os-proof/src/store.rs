@@ -9,8 +9,9 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/root"))
 }
 
+/// OS_ARTIFACTS, else ~/artifacts (the same rule as os-mcp and the shell, so preview proofs what it wrote).
 pub fn artifacts() -> PathBuf {
-    home().join("artifacts")
+    std::env::var_os("OS_ARTIFACTS").map(PathBuf::from).unwrap_or_else(|| home().join("artifacts"))
 }
 
 pub fn artifact(id: &str) -> PathBuf {

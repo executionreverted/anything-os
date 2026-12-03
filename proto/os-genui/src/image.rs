@@ -229,7 +229,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn image(&self, el: &Value) -> AnyElement {
         let src = props::s(el, "src");
         let dithered = props::flag_or(el, "dither", true);
-        let h = self.visual_h(el, 48.0, 260.0) - if self.sc.compact && !props::s(el, "caption").is_empty() { 22.0 } else { 0.0 };
+        let h = self.visual_h(el, 260.0) - if self.sc.compact && !props::s(el, "caption").is_empty() { 22.0 } else { 0.0 };
         let pal = self.pal();
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).border_1().border_color(pal.rule);
         let picture = match self.host.image_path(self.sc.artifact, src, dithered) {

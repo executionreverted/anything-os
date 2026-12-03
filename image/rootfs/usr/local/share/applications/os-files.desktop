@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[tr]=Dosyalar
+Exec=os-files %U
+Icon=os-files
+Categories=System;FileManager;
+Keywords=files;folder;explorer;dosya;klasör;
+StartupWMClass=os-files
+Terminal=false

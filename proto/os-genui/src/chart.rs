@@ -3,6 +3,7 @@
 //!   {"type":"Chart","props":{"kind":"line|area|bar|dots","data":[...],"labels":[...],
 //!    "highlight":3,"min":0,"max":100,"label":"temp","unit":"°"}}
 use crate::check::Lint;
+use crate::layout::{chart_rows, CHART_MIN_PLOT};
 use crate::paint;
 use crate::props;
 use crate::render::Ren;
@@ -13,9 +14,6 @@ use serde_json::Value;
 
 /// At most this many points are drawn (the most recent ones).
 pub const MAX_POINTS: usize = 200;
-
-/// Height of a header or axis-label row above or below the plot, with its gap.
-const AXIS_ROW: f32 = 21.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -100,10 +98,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let labels = props::strings(el, "labels");
         let has_labels = !labels.is_empty();
         // Inside a tile the plot takes what the header and axis rows leave (each a label line + gap).
-        let has_header = !props::s(el, "label").is_empty() || !props::s(el, "unit").is_empty();
-        let room = if self.sc.compact { AXIS_ROW * (f32::from(u8::from(has_header)) + f32::from(u8::from(has_labels))) } else { 0.0 };
-        let h = self.visual_h(el, 40.0, 200.0) - room;
-        let h = h.max(32.0);
+        let room = if self.sc.compact { chart_rows(el) } else { 0.0 };
+        let h = (self.visual_h(el, 200.0) - room).max(CHART_MIN_PLOT);
 
         let plot_area = canvas(
             |_, _, _| (),

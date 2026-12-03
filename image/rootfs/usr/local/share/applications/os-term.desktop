@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[tr]=Terminal
+Exec=os-term
+Icon=os-term
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;komut;
+StartupWMClass=os-terminal
+Terminal=false

@@ -342,7 +342,7 @@ fn build(id: &str, args: &Value) -> Outcome {
     );
     push_lints(&mut text, &lints);
     text.push('\n');
-    text.push_str(&preview::proof_note());
+    text.push_str(&preview::measure_deck(id));
     text.push('\n');
     text.push_str(&lang::footer());
     ok(text)
@@ -352,12 +352,7 @@ fn build(id: &str, args: &Value) -> Outcome {
 /// draws decks with their own chrome).
 fn write_tile(id: &str, deck: &Value) -> Result<(), String> {
     let slides = deck["slides"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let beat = |i: usize| match deck["phase"].as_str() {
-        Some("outline") => deck["arc"][i].as_str().and_then(|l| l.split_once(':')).map(|(b, _)| format!("{} · ", b.trim().to_uppercase())),
-        _ => None,
-    };
-    let items: Vec<String> =
-        slides.iter().enumerate().map(|(i, s)| format!("{:02}  {}{}", i + 1, beat(i).unwrap_or_default(), s["title"].as_str().unwrap_or(""))).collect();
+    let items = tile_items(deck);
     let idea = deck["signature"].as_str().and_then(|s| s.split_once(':')).map(|(_, idea)| idea.trim()).unwrap_or("");
     let mut children = vec![json!({ "type": "List", "props": { "items": items } })];
     if !idea.is_empty() {
@@ -373,6 +368,20 @@ fn write_tile(id: &str, deck: &Value) -> Result<(), String> {
         "updated": now_secs(),
     });
     artifact::write_view(id, &view)
+}
+
+/// The deck tile's lines: "01  HOOK · title", the beat label in the deck's language while it is an outline.
+fn tile_items(deck: &Value) -> Vec<String> {
+    let deck_lang = deck["lang"].as_str().unwrap_or("en");
+    let beat = |i: usize| match deck["phase"].as_str() {
+        Some("outline") => {
+            let (b, _) = deck["arc"][i].as_str()?.split_once(':')?;
+            lang::beat_label(b, deck_lang).map(|label| format!("{label} · "))
+        }
+        _ => None,
+    };
+    let slides = deck["slides"].as_array().map(Vec::as_slice).unwrap_or_default();
+    slides.iter().enumerate().map(|(i, s)| format!("{:02}  {}{}", i + 1, beat(i).unwrap_or_default(), s["title"].as_str().unwrap_or(""))).collect()
 }
 
 fn push_lints(text: &mut String, lints: &[String]) {
@@ -478,5 +487,48 @@ fn export_deck(args: &Value) -> Outcome {
         Ok(o) if o.status.success() => ok(format!("Exported \"{id}\" to {}.\n{}", out.display(), String::from_utf8_lossy(&o.stdout).trim())),
         Ok(o) => Err(format!("os-proof failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
         Err(_) => Err("PDF export needs os-proof, which is not installed on this system yet.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The design guide's example decks are what the tools accept, and they model a clean deck.
+    #[test]
+    fn example_decks_validate_and_lint_clean() {
+        for ex in brief::example_decks() {
+            let (outline, build) = (&ex["outline"], &ex["build"]);
+            let id = outline["id"].as_str().unwrap();
+            assert_eq!(build["id"], outline["id"]);
+            let lang = outline["lang"].as_str().unwrap();
+            let arc: Vec<&str> = outline["arc"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            let outline_slides = outline["slides"].as_array().unwrap();
+            assert_eq!(arc.len(), outline_slides.len(), "{id}");
+            assert!(arc.iter().all(|l| lang::beat_label(l.split(':').next().unwrap(), lang).is_some()), "{id}: {arc:?}");
+            let mut errors = Vec::new();
+            let slides: Vec<Value> = build["slides"].as_array().unwrap().iter().enumerate().map(|(i, s)| check_slide(s, &format!("slides[{i}]"), &mut errors)).collect();
+            assert!(errors.is_empty(), "{id}: {errors:?}");
+            for (o, s) in outline_slides.iter().zip(&slides) {
+                assert_eq!(o["move"], s["move"], "{id}");
+            }
+            let mut deck = json!({ "lang": lang, "signature": outline["signature"], "slides": slides });
+            if let Some(f) = outline.get("data_file") {
+                deck["data_file"] = f.clone();
+            }
+            let lints = check_slides(&deck).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(lints.is_empty(), "{id}: {lints:?}");
+        }
+    }
+
+    #[test]
+    fn outline_tile_names_beats_in_the_deck_language() {
+        let deck = json!({ "phase": "outline", "lang": "tr", "signature": "giant-number: x",
+            "arc": ["hook: a", "tension: b", "evidence: c", "turn: d", "close: e"],
+            "slides": [{ "title": "Bir" }, { "title": "İki" }, { "title": "Üç" }, { "title": "Dört" }, { "title": "Beş" }] });
+        let items = tile_items(&deck);
+        assert_eq!(items, ["01  KANCA · Bir", "02  GERİLİM · İki", "03  KANIT · Üç", "04  DÖNÜŞ · Dört", "05  KAPANIŞ · Beş"]);
+        let en = json!({ "phase": "outline", "lang": "en", "arc": ["hook: a"], "slides": [{ "title": "One" }] });
+        assert_eq!(tile_items(&en), ["01  HOOK · One"]);
     }
 }
