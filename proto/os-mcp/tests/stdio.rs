@@ -62,3 +62,27 @@ fn dangerous_action_is_rejected() {
     assert!(text.contains("not an allowed program"), "{text}");
     assert!(!home.join("artifacts/cleanup/view.json").exists());
 }
+
+#[test]
+fn bulk_retire_then_restore_batch() {
+    let (replies, home) = run("bulk-retire.jsonl");
+    let text = |id: i64| {
+        let reply = replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("a reply to request {id}"));
+        assert_ne!(reply["result"]["isError"], Value::Bool(true), "{}", reply["result"]["content"][0]["text"]);
+        reply["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+    };
+    assert!(text(2).contains("Rendered 2 tiles"));
+    assert!(text(3).contains("Retired 2 tiles to the attic as batch retire-"));
+    // The fixture runs every request before these checks, so the retired state is asserted through reply 3.
+    assert!(text(4).contains("Restored 2 tiles from batch retire-"));
+    assert!(home.join("artifacts/alpha/view.json").exists());
+    assert!(home.join("artifacts/beta/view.json").exists());
+    assert!(text(5).contains("alpha") && text(5).contains("beta"));
+    let leftovers = std::fs::read_dir(home.join("attic"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join(".batch.json").exists())
+        .count();
+    assert_eq!(leftovers, 0);
+}

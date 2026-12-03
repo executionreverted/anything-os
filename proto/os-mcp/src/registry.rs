@@ -28,6 +28,7 @@ pub fn ok(text: impl Into<String>) -> Outcome {
 pub fn all() -> Vec<&'static Tool> {
     let groups: &[&'static [Tool]] = &[
         crate::tiles::TOOLS,
+        crate::bulk::TOOLS,
         crate::deck::TOOLS,
         crate::history::TOOLS,
         crate::desktop::TOOLS,

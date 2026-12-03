@@ -19,7 +19,8 @@ pub const TOOLS: &[Tool] = &[
         name: "remove_ui",
         describe: || {
             "Removes a tile or deck from the desktop. It goes to the attic (restorable for 7 days), never deleted \
-             outright. Removing a deck needs kind:\"deck\"."
+             outright. Removing a deck needs kind:\"deck\". For more than one tile use retire instead of calling this \
+             in a loop."
                 .into()
         },
         schema: || {
@@ -91,7 +92,7 @@ fn describe_render_ui() -> String {
     )
 }
 
-fn schema_render_ui() -> Value {
+pub(crate) fn schema_render_ui() -> Value {
     object(
         json!({
             "id": { "type": "string", "description": "short, stable id (lowercase, dashes). E.g. server-status" },
@@ -211,7 +212,14 @@ fn ceramic_lint(id: &str, material: Option<&str>) -> Option<String> {
     (ceramic > max).then(|| format!("CERAMIC {ceramic} on the desktop (max {max} for {} tiles)", others.len() + 1))
 }
 
-fn render_ui(args: &Value) -> Outcome {
+/// A validated tile that is ready to write; render_ui and render_many share this path.
+pub(crate) struct Prepared {
+    pub(crate) id: String,
+    view: Value,
+    lints: Vec<String>,
+}
+
+pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let id = arg(args, "id");
     writable_id(id)?;
     if artifact::kind(id).as_deref() == Some("deck") && opt(args, "replace_kind").and_then(Value::as_bool) != Some(true) {
@@ -281,13 +289,19 @@ fn render_ui(args: &Value) -> Outcome {
             view[key] = v;
         }
     }
-    // The replaced version (a deck's deck.json too) is in the history ring, so revert can bring it back.
-    history::push(id, "replaced by render_ui")?;
-    if artifact::deck_path(id).exists() {
-        std::fs::remove_file(artifact::deck_path(id)).map_err(|e| format!("could not replace the deck: {e}"))?;
-    }
-    artifact::write_view(id, &view)?;
+    Ok(Prepared { id: id.to_string(), view, lints })
+}
 
+/// Writes a validated tile; the replaced version (a deck's deck.json too) goes to history first.
+pub(crate) fn place(p: Prepared) -> Result<String, String> {
+    let Prepared { id, view, lints } = p;
+    history::push(&id, "replaced by render_ui")?;
+    if artifact::deck_path(&id).exists() {
+        std::fs::remove_file(artifact::deck_path(&id)).map_err(|e| format!("could not replace the deck: {e}"))?;
+    }
+    artifact::write_view(&id, &view)?;
+
+    let size = view["size"].as_str().unwrap_or("2x1");
     let live = if view.get("source").is_some() { " The OS keeps it updated from its source; no need to refresh it yourself." } else { "" };
     let mut text = format!("Tile \"{id}\" placed on the desktop ({size}).{live} Call again with the same id to update it.");
     for l in &lints {
@@ -295,7 +309,11 @@ fn render_ui(args: &Value) -> Outcome {
     }
     text.push('\n');
     text.push_str(&lang::footer());
-    ok(text)
+    Ok(text)
+}
+
+fn render_ui(args: &Value) -> Outcome {
+    ok(place(prepare(args)?)?)
 }
 
 fn remove_ui(args: &Value) -> Outcome {

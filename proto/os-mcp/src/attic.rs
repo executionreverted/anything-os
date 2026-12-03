@@ -80,6 +80,9 @@ fn list_attic(_: &Value) -> Outcome {
     let mut rows = Vec::new();
     for e in std::fs::read_dir(attic_dir()).into_iter().flatten().flatten() {
         let m = read_json(&e.path().join(".attic.json")).unwrap_or(Value::Null);
+        if m.is_null() && e.path().join(".batch.json").exists() {
+            continue;
+        }
         let age_days = now_secs().saturating_sub(m["discarded_at"].as_u64().unwrap_or(0)) / 86_400;
         rows.push(format!(
             "- {} : from {} ({}), {age_days} d old, {} d left",
@@ -93,8 +96,17 @@ fn list_attic(_: &Value) -> Outcome {
     ok(if rows.is_empty() { "The attic is empty.".into() } else { rows.join("\n") })
 }
 
-fn restore(args: &Value) -> Outcome {
-    let name = arg(args, "name");
+/// The original path recorded in an entry's manifest, if the entry exists.
+pub fn original_of(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return None;
+    }
+    let m = read_json(&attic_dir().join(name).join(".attic.json"))?;
+    m["original"].as_str().map(PathBuf::from)
+}
+
+/// Moves one entry back to its original path; returns that path.
+pub fn restore_entry(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains('/') || name.contains("..") {
         return Err("invalid entry name".into());
     }
@@ -110,5 +122,11 @@ fn restore(args: &Value) -> Outcome {
     }
     move_path(&entry.join(file_name), &original).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&entry);
+    Ok(original)
+}
+
+fn restore(args: &Value) -> Outcome {
+    let name = arg(args, "name");
+    let original = restore_entry(name)?;
     ok(format!("Restored {}.", original.display()))
 }

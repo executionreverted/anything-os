@@ -129,7 +129,9 @@ const DESKTOP_GUIDE: &str = "DESKTOP GUIDE
 - Vary the forms: no more than 3 tiles built from the same main component; mix numbers, a chart, a list, a visual.
 - Spread red: at most one red element per tile, and only a few tiles with red at all.
 - Keep rows balanced: a dense tile next to a light one.
-- Group related tiles with arrange groups; remove what is stale (remove_ui sends it to the attic).
+- Group related tiles with arrange groups; remove one stale tile with remove_ui, many with retire.
+- Chores in one call: for anything that touches more than one tile use select first, then retire, edit_many, \
+  render_many, append_item or restore_batch. Never call remove_ui or render_ui in a loop.
 - Before a desktop-wide change, desktop_snapshot exists; arrange takes one automatically.";
 
 fn deck_guide() -> String {

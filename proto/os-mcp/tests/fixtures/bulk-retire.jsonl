@@ -1,0 +1,6 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "render_many", "arguments": {"tiles": [{"id": "alpha", "title": "Alpha", "spec": {"type": "Text", "props": {"text": "a"}}}, {"id": "beta", "title": "Beta", "spec": {"type": "Text", "props": {"text": "b"}}}]}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "retire", "arguments": {"selector": {"ids": ["alpha", "beta"]}, "reason": "fixture cleanup"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "restore_batch", "arguments": {"last": true}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "list_ui", "arguments": {}}}
