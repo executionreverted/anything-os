@@ -318,6 +318,7 @@ impl Files {
             keys.push(("m_terminal", Act::Terminal(d.path.clone()), false));
         }
         keys.push(("k_ask", Act::Ask(d.path.clone()), false));
+        keys.push(("k_attach", Act::Attach(d.path.clone()), false));
         keys.push(("m_attic", Act::Attic(d.path.clone()), true));
         let key_els = keys.into_iter().enumerate().map(|(i, (k, act, danger))| {
             div()

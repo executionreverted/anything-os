@@ -107,10 +107,23 @@ pub fn open_terminal(dir: &Path) -> std::io::Result<()> {
 
 /// Appends a request to the shell's inbox (~/.local/state/os-shell/inbox); the shell forwards it to the agent.
 pub fn ask_agent(path: &Path) -> std::io::Result<()> {
+    write_inbox(&format!("Tell me about this file: {}", path.display()))
+}
+
+/// Asks the shell to attach `path` to the agent's prompt as a file chip ("/attach <path>").
+pub fn attach_to_agent(path: &Path) -> std::io::Result<()> {
+    write_inbox(&format!("/attach {}", path.display()))
+}
+
+/// Appends one line to the inbox: control characters are stripped so a path can't inject extra lines,
+/// and the line goes out in a single write.
+fn write_inbox(line: &str) -> std::io::Result<()> {
     let dir = home().join(".local/state/os-shell");
     std::fs::create_dir_all(&dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("inbox"))?;
-    writeln!(f, "Tell me about this file: {}", path.display())
+    let mut clean: String = line.chars().filter(|c| !c.is_control()).collect();
+    clean.push('\n');
+    f.write_all(clean.as_bytes())
 }
 
 /// Creates "<base>", "<base> 2", ... in `dir`; returns the new path.

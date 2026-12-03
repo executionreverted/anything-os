@@ -47,6 +47,7 @@ enum Act {
     Rename(PathBuf),
     NewFolder,
     Ask(PathBuf),
+    Attach(PathBuf),
     Attic(PathBuf),
 }
 
@@ -342,6 +343,10 @@ impl Files {
                 Ok(()) => self.set_status(t("sent_agent"), false),
                 Err(e) => self.set_status(format!("{} · {e}", t("error")), true),
             },
+            Act::Attach(p) => match fsops::attach_to_agent(&p) {
+                Ok(()) => self.set_status(t("attached_orb"), false),
+                Err(e) => self.set_status(format!("{} · {e}", t("error")), true),
+            },
             Act::Attic(p) => {
                 let next = self.sel.and_then(|s| self.entry_at(s + 1).or_else(|| s.checked_sub(1).and_then(|s| self.entry_at(s)))).map(|e| e.name.clone());
                 match fsops::move_to_attic(&p) {
@@ -373,6 +378,7 @@ impl Files {
                 items.push(item("m_rename", Act::Rename(e.path.clone())));
                 items.push(item("m_new_folder", Act::NewFolder));
                 items.push(item("m_ask", Act::Ask(e.path.clone())));
+                items.push(item("m_attach", Act::Attach(e.path.clone())));
                 items.push(sep());
                 items.push(MenuItem { label: "m_attic", act: Some(Act::Attic(e.path.clone())), danger: true });
             }
@@ -382,6 +388,7 @@ impl Files {
                 items.push(item("m_copy_path", Act::CopyPath(self.cwd.clone())));
                 items.push(item("m_new_folder", Act::NewFolder));
                 items.push(item("m_ask", Act::Ask(self.cwd.clone())));
+                items.push(item("m_attach", Act::Attach(self.cwd.clone())));
             }
         }
         self.menu = Some(Menu { x, y, title, items });
