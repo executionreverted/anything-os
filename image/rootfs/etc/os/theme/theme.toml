@@ -11,8 +11,8 @@ edge = "#1a1a1a"
 edge_lit = "#333333"
 key = "#1d1d1d"
 text = "#f2f2f2"
-muted = "#8a8a8a"
-faint = "#4a4a4a"
+muted = "#9a9da3"
+faint = "#5a5d63"
 accent = "#ff2a1a"
 
 # type
