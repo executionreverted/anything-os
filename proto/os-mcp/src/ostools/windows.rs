@@ -74,7 +74,7 @@ pub const TOOLS: &[Tool] = &[
 fn address(args: &Value) -> Result<String, String> {
     let a = arg(args, "address").to_lowercase();
     let hex = a.strip_prefix("0x").unwrap_or("");
-    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if hex.is_empty() || hex.len() > 16 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("address is a window address from windows, e.g. 0x55d0c3a1b2c0".into());
     }
     Ok(a)
@@ -102,34 +102,65 @@ fn windows(_: &Value) -> Outcome {
     ok(if rows.is_empty() { "No windows are open.".into() } else { rows.join("\n") })
 }
 
-fn dispatch(args: &[&str]) -> Result<(), String> {
-    let mut argv = vec!["dispatch"];
-    argv.extend_from_slice(args);
-    let out = run("hyprctl", &argv)?;
+/// Hyprland 0.57 (Lua config) dispatch expressions. `addr` must come from `address()` (0x + hex only),
+/// so it can't break out of the Lua string literal.
+mod dsp {
+    pub fn focus(addr: &str) -> String {
+        format!("hl.dsp.focus({{ window = \"address:{addr}\" }})")
+    }
+    pub fn fullscreen(addr: &str) -> String {
+        format!("hl.dsp.window.fullscreen({{ mode = \"fullscreen\", action = \"toggle\", window = \"address:{addr}\" }})")
+    }
+    pub fn float(addr: &str) -> String {
+        format!("hl.dsp.window.float({{ action = \"toggle\", window = \"address:{addr}\" }})")
+    }
+    pub fn to_workspace(addr: &str, ws: u64) -> String {
+        format!("hl.dsp.window.move({{ workspace = {ws}, window = \"address:{addr}\", silent = true }})")
+    }
+    pub fn close(addr: &str) -> String {
+        format!("hl.dsp.window.close({{ window = \"address:{addr}\" }})")
+    }
+}
+
+/// One `hl.dsp.*` expression, passed to hyprctl as a single argv element (no shell).
+fn dispatch(expr: &str) -> Result<(), String> {
+    let out = run("hyprctl", &["dispatch", expr])?;
     if out.is_empty() || out == "ok" { Ok(()) } else { Err(format!("hyprctl: {out}")) }
 }
 
+/// Window dispatchers answer "ok" for addresses that don't exist, so check first.
+fn ensure_window(addr: &str) -> Result<(), String> {
+    let out = run("hyprctl", &["clients", "-j"])?;
+    let clients: Value = serde_json::from_str(&out).map_err(|e| format!("hyprctl clients: {e}"))?;
+    let found = clients.as_array().into_iter().flatten().any(|c| c["address"].as_str().map(str::to_lowercase).as_deref() == Some(addr));
+    if found { Ok(()) } else { Err(format!("no window has address {addr}; list them with windows")) }
+}
+
 fn window(args: &Value) -> Outcome {
-    let addr = format!("address:{}", address(args)?);
-    match arg(args, "action") {
-        "focus" => dispatch(&["focuswindow", &addr])?,
-        "fullscreen" => {
-            dispatch(&["focuswindow", &addr])?;
-            dispatch(&["fullscreen", "0"])?;
-        }
-        "float" => dispatch(&["togglefloating", &addr])?,
+    let addr = address(args)?;
+    let action = arg(args, "action");
+    let expr = match action {
+        "focus" => dsp::focus(&addr),
+        "fullscreen" => dsp::fullscreen(&addr),
+        "float" => dsp::float(&addr),
         "workspace" => {
             let ws = args["workspace"].as_u64().filter(|w| (1..=10).contains(w)).ok_or("workspace is 1-10")?;
-            dispatch(&["movetoworkspacesilent", &format!("{ws},{addr}")])?;
+            dsp::to_workspace(&addr, ws)
         }
         other => return Err(format!("action \"{other}\" is not focus, fullscreen, float or workspace")),
+    };
+    ensure_window(&addr)?;
+    if action == "fullscreen" {
+        dispatch(&dsp::focus(&addr))?;
     }
+    dispatch(&expr)?;
     ok("Done.")
 }
 
 fn window_close(args: &Value) -> Outcome {
-    let addr = format!("address:{}", address(args)?);
-    dispatch(&["closewindow", &addr])?;
+    let addr = address(args)?;
+    ensure_window(&addr)?;
+    dispatch(&dsp::close(&addr))?;
     ok("Window closed.")
 }
 
@@ -162,5 +193,46 @@ fn open_any(args: &Value) -> Outcome {
     } else {
         spawn(target, &extra)?;
         ok(format!("Started {target}."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_strings_are_lua() {
+        let a = "0x55d0c3a1b2c0";
+        assert_eq!(dsp::focus(a), r#"hl.dsp.focus({ window = "address:0x55d0c3a1b2c0" })"#);
+        assert_eq!(
+            dsp::fullscreen(a),
+            r#"hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle", window = "address:0x55d0c3a1b2c0" })"#
+        );
+        assert_eq!(dsp::float(a), r#"hl.dsp.window.float({ action = "toggle", window = "address:0x55d0c3a1b2c0" })"#);
+        assert_eq!(
+            dsp::to_workspace(a, 3),
+            r#"hl.dsp.window.move({ workspace = 3, window = "address:0x55d0c3a1b2c0", silent = true })"#
+        );
+        assert_eq!(dsp::close(a), r#"hl.dsp.window.close({ window = "address:0x55d0c3a1b2c0" })"#);
+        for s in [dsp::focus(a), dsp::fullscreen(a), dsp::float(a), dsp::to_workspace(a, 10), dsp::close(a)] {
+            assert_eq!(s.matches("hl.dsp.").count(), 1, "{s}");
+        }
+    }
+
+    #[test]
+    fn address_is_hex_only() {
+        assert_eq!(address(&json!({ "address": "0x55D0C3A1B2C0" })).unwrap(), "0x55d0c3a1b2c0");
+        assert_eq!(address(&json!({ "address": " 0x1\n" })).unwrap(), "0x1");
+        for bad in ["", "0x", "55d0c3", "0xzz", "0x1\" }) hl.dsp.exec_cmd(\"x", "0x1 2", "address:0x1", "0x12345678901234567"] {
+            assert!(address(&json!({ "address": bad })).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn bad_input_fails_before_dispatch() {
+        assert!(window(&json!({ "address": "0x1", "action": "minimize" })).is_err());
+        assert!(window(&json!({ "address": "0x1", "action": "workspace", "workspace": 11 })).is_err());
+        assert!(window(&json!({ "address": "nope", "action": "focus" })).is_err());
+        assert!(window_close(&json!({ "address": "0x1\"" })).is_err());
     }
 }
