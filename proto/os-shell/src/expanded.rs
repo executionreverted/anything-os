@@ -25,7 +25,8 @@ impl Desktop {
 
 impl Shell {
     /// A tile opens into the focus view only when there is more to see: it has a `detail` spec, or
-    /// its content is clipped in the tile (estimated). Native tiles show everything already.
+    /// its content is clipped in the tile (estimated). Native tiles show everything already, and
+    /// visuals that fit the tile (charts, gauges, displays, images) never count as clipped.
     pub(crate) fn can_expand(&self, id: &str) -> bool {
         let Some(v) = self.canvas.views.get(id) else { return false };
         if v.detail.is_some() {
@@ -37,8 +38,7 @@ impl Shell {
         let Some(r) = self.desk.rects.iter().find(|r| r.0 == id) else { return false };
         // Body box as in render_tile: padding 20, header 14, footer 14, two 12 px gaps.
         let (bw, bh) = (r.3 - 40.0, r.4 - 40.0 - 14.0 - 14.0 - 24.0);
-        let e = crate::canvas::estimate(&self.bound_spec(id), bw, true);
-        e.cut || e.h > bh + 2.0
+        crate::canvas::estimate(&self.bound_spec(id), bw, true).clipped(bh)
     }
 
     /// Opens a tile's focus view if it has one (see `can_expand`); otherwise does nothing.

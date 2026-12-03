@@ -39,10 +39,10 @@ impl Msg {
     /// The NDJSON line for this message.
     pub fn to_line(&self) -> String {
         let v = match self {
-            Msg::State(mode) => json!({ "v": 1, "t": "state", "mode": mode.as_str() }),
-            Msg::Ring { x, y } => json!({ "v": 1, "t": "ring", "x": x, "y": y }),
+            Msg::State(mode) => json!({ "t": "state", "mode": mode.as_str() }),
+            Msg::Ring { x, y } => json!({ "t": "ring", "x": x, "y": y }),
             Msg::Light(args) => {
-                let mut v = json!({ "v": 1, "t": "light" });
+                let mut v = json!({ "t": "light" });
                 if let (Some(obj), Some(args)) = (v.as_object_mut(), args.as_object()) {
                     obj.extend(args.clone());
                 }

@@ -20,6 +20,31 @@ const TRAIL_LINE: f32 = 24.0;
 const TRAIL_OPEN: usize = 5;
 /// Opacity of trail lines from the newest upwards: they fade out towards the top.
 const TRAIL_FADE: [f32; 5] = [0.95, 0.62, 0.38, 0.22, 0.1];
+/// A line pushed out of the top of the trail shreds into this many horizontal strips that drift upwards.
+const SHRED_SLICES: usize = 5;
+const SHRED_SECS: f32 = 0.45;
+
+/// One trail line. `key` identifies it across frames (the message index; non-message lines use
+/// `NO_KEY` and never shred).
+#[derive(Clone, PartialEq)]
+pub(crate) struct TrailLine {
+    pub key: usize,
+    pub label: String,
+    pub text: String,
+    pub emphasis: bool,
+}
+
+const NO_KEY: usize = usize::MAX;
+
+/// A line leaving the top of the trail, shredding upwards.
+pub(crate) struct Shred {
+    line: TrailLine,
+    x: f32,
+    y: f32,
+    w: f32,
+    alpha: f32,
+    start: Instant,
+}
 
 pub(crate) struct Caption {
     pub label: String,
@@ -262,12 +287,19 @@ impl Shell {
         }
         // The trail: the conversation's last lines while typing; the caption (1-2 lines) while closed.
         let lines = self.trail_lines();
+        let trail_x = (vw - self.desk.dock_full_w) / 2.0;
         if !lines.is_empty() {
             let h = lines.len() as f32 * TRAIL_LINE;
             // Keep clear air between the trail and the orb.
             top -= 26.0 + h;
-            out.push(self.render_trail(&lines, (vw - self.desk.dock_full_w) / 2.0, top, self.desk.dock_full_w));
-        } else if self.caption.as_ref().map_or(false, |c| c.visible() && c.progress) {
+            self.track_shreds(&lines, trail_x, top);
+            out.push(self.render_trail(&lines, trail_x, top, self.desk.dock_full_w));
+        } else {
+            self.track_shreds(&[], trail_x, top);
+        }
+        self.desk.shreds.retain(|s| s.start.elapsed().as_secs_f32() < SHRED_SECS);
+        out.extend(self.desk.shreds.iter().map(render_shred));
+        if lines.is_empty() && self.caption.as_ref().map_or(false, |c| c.visible() && c.progress) {
             top -= 6.0 + STRIP_H;
             if let Some(strip) = self.render_caption((vw - dock_w) / 2.0, top, dock_w) {
                 out.push(strip);
@@ -312,7 +344,7 @@ impl Shell {
 
     /// Trail lines, oldest first: (label, text, emphasis). While typing: the last turns of the
     /// conversation plus a running tool; while closed: only the current caption (up to 2 lines).
-    fn trail_lines(&self) -> Vec<(String, String, bool)> {
+    fn trail_lines(&self) -> Vec<TrailLine> {
         let one_line = |t: &str| t.replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ");
         let caption = self.caption.as_ref().filter(|c| c.visible());
         if !self.desk.typing {
@@ -327,30 +359,41 @@ impl Shell {
                 // Two lines: the tail of the text, split at a word boundary near the middle.
                 let tail: String = chars[chars.len().saturating_sub(width * 2)..].iter().collect();
                 let cut = tail.char_indices().filter(|(_, ch)| *ch == ' ').map(|(i, _)| i).find(|i| *i >= tail.len() / 2).unwrap_or(tail.len() / 2);
-                out.push((c.label.clone(), tail[..cut].trim().to_string(), c.alert));
-                out.push((String::new(), tail[cut..].trim().to_string(), c.alert));
+                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: tail[..cut].trim().to_string(), emphasis: c.alert });
+                out.push(TrailLine { key: NO_KEY, label: String::new(), text: tail[cut..].trim().to_string(), emphasis: c.alert });
             } else {
-                out.push((c.label.clone(), shown, c.alert));
+                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: shown, emphasis: c.alert });
+            }
+            if self.permission.is_some() {
+                out.push(TrailLine { key: NO_KEY, label: String::new(), text: i18n::t("permission_keys").to_string(), emphasis: false });
             }
             return out;
         }
-        let mut out: Vec<(String, String, bool)> = self
+        let mut out: Vec<TrailLine> = self
             .messages
             .iter()
+            .enumerate()
             // The OS's own prompts ("[OS]", "[OS event]", "[OS heartbeat]") are not part of the conversation.
-            .filter(|(role, text)| !matches!(role, crate::Role::System) && !text.trim().is_empty() && !text.trim_start().starts_with("[OS"))
+            .filter(|(_, (role, text))| !matches!(role, crate::Role::System) && !text.trim().is_empty() && !text.trim_start().starts_with("[OS"))
             .rev()
             .take(TRAIL_OPEN)
-            .map(|(role, text)| {
+            .map(|(key, (role, text))| {
                 // The user's own turns carry only what they typed (references are appended after a blank line).
                 let text = text.split("\n\n[").next().unwrap_or(text);
                 let label = if matches!(role, crate::Role::User) { i18n::t("you") } else { i18n::t("agent") };
-                (label.to_string(), one_line(text), !matches!(role, crate::Role::User))
+                TrailLine { key, label: label.to_string(), text: one_line(text), emphasis: !matches!(role, crate::Role::User) }
             })
             .collect();
         out.reverse();
         if let Some(c) = caption.filter(|c| c.progress) {
-            out.push((c.label.clone(), format!("{} ···", c.text), false));
+            out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: format!("{} ···", c.text), emphasis: false });
+        }
+        // A pending permission ask stays readable with the input open: the request, then its keys.
+        if self.permission.is_some() {
+            if let Some(c) = caption.filter(|c| c.alert) {
+                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: c.text.clone(), emphasis: true });
+            }
+            out.push(TrailLine { key: NO_KEY, label: String::new(), text: i18n::t("permission_keys").to_string(), emphasis: false });
         }
         let n = out.len();
         out.into_iter().skip(n.saturating_sub(TRAIL_OPEN)).collect()
@@ -358,46 +401,42 @@ impl Shell {
 
     /// Lines with no box: newest at the bottom at full ink, older ones fading out upwards.
     /// Click-through (not part of the input region).
-    fn render_trail(&self, lines: &[(String, String, bool)], x: f32, y: f32, w: f32) -> AnyElement {
+    fn render_trail(&self, lines: &[TrailLine], x: f32, y: f32, w: f32) -> AnyElement {
         let n = lines.len();
         div()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(w))
-            .px(px(22.0))
             .flex()
             .flex_col()
-            .children(lines.iter().enumerate().map(|(i, (label, text, emphasis))| {
-                let age = n - 1 - i;
-                let alpha = TRAIL_FADE[age.min(TRAIL_FADE.len() - 1)];
-                div()
-                    .h(px(TRAIL_LINE))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .opacity(alpha)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(64.0))
-                            .font_family(style::mono())
-                            .text_size(px(style::size::LABEL))
-                            .text_color(style::muted())
-                            .child(label.upper()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(style::sans())
-                            .text_size(px(style::size::BODY))
-                            .text_color(if *emphasis { style::text() } else { style::muted() })
-                            .child(text.clone()),
-                    )
-            }))
+            .children(lines.iter().enumerate().map(|(i, line)| trail_row(line).opacity(trail_alpha(n - 1 - i))))
             .into_any_element()
+    }
+
+    /// Notices the conversation line that scrolled out of the top of the open trail and starts its
+    /// shred. Only message lines shred, and only while the input is open (the closed caption types out
+    /// in place, so its text changing is not a line leaving).
+    fn track_shreds(&mut self, lines: &[TrailLine], x: f32, top: f32) {
+        if self.desk.typing && !lines.is_empty() {
+            let newest_left = lines.iter().map(|l| l.key).filter(|k| *k != NO_KEY).min();
+            let n = self.desk.trail_prev.len();
+            for (i, prev) in self.desk.trail_prev.iter().enumerate() {
+                let gone = prev.key != NO_KEY && newest_left.map_or(false, |k| prev.key < k) && !lines.iter().any(|l| l.key == prev.key);
+                if gone {
+                    self.desk.shreds.push(Shred {
+                        line: prev.clone(),
+                        x,
+                        y: self.desk.trail_prev_top + i as f32 * TRAIL_LINE,
+                        w: self.desk.dock_full_w,
+                        alpha: trail_alpha(n - 1 - i),
+                        start: Instant::now(),
+                    });
+                }
+            }
+        }
+        self.desk.trail_prev = if self.desk.typing { lines.to_vec() } else { Vec::new() };
+        self.desk.trail_prev_top = top;
     }
 
     /// The open input's atmosphere: a dark scrim rising from the bottom edge (keeps the trail readable over
@@ -760,9 +799,72 @@ impl Shell {
         .into_any_element()
     }
 
-    /// The dock needs every frame while it morphs, listens, or the agent is busy or asking.
+    /// The dock needs every frame while it morphs, listens, shreds a line, or the agent is busy or asking.
     pub(crate) fn dock_busy(&self) -> bool {
         let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-        self.desk.dock_anim || listening || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
+        self.desk.dock_anim
+            || listening
+            || !self.desk.shreds.is_empty()
+            || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
     }
+}
+
+fn trail_alpha(age: usize) -> f32 {
+    TRAIL_FADE[age.min(TRAIL_FADE.len() - 1)]
+}
+
+/// One trail line: a mono label column and the text, never wrapping.
+fn trail_row(line: &TrailLine) -> gpui::Div {
+    div()
+        .h(px(TRAIL_LINE))
+        .px(px(22.0))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_none()
+                .min_w(px(64.0))
+                .whitespace_nowrap()
+                .font_family(style::mono())
+                .text_size(px(style::size::LABEL))
+                .text_color(style::muted())
+                .child(line.label.upper()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(style::sans())
+                .text_size(px(style::size::BODY))
+                .text_color(if line.emphasis { style::text() } else { style::muted() })
+                .child(line.text.clone()),
+        )
+}
+
+/// A leaving line cut into horizontal strips: each strip is a clipped window onto the same row, drifting
+/// up at its own speed with a little sideways jitter while it fades. Upper strips fly faster, so the line
+/// tears from the top. Pure layout (clipping + offsets), no shader.
+fn render_shred(s: &Shred) -> AnyElement {
+    let p = (s.start.elapsed().as_secs_f32() / SHRED_SECS).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - p) * (1.0 - p);
+    let slice_h = TRAIL_LINE / SHRED_SLICES as f32;
+    let strips = (0..SHRED_SLICES).map(move |i| {
+        // A stable pseudo-random jitter per line and strip.
+        let seed = ((s.line.key as u64).wrapping_mul(2654435761).wrapping_add(i as u64 * 40503) % 1000) as f32 / 500.0 - 1.0;
+        let lift = (SHRED_SLICES - i) as f32 * 7.0 + 10.0 + seed.abs() * 8.0;
+        let dy = -ease * lift;
+        let dx = seed * ease * 14.0;
+        div()
+            .absolute()
+            .left(px(dx))
+            .top(px(i as f32 * slice_h + dy))
+            .w(px(s.w))
+            .h(px(slice_h))
+            .overflow_hidden()
+            .opacity(s.alpha * (1.0 - p))
+            .child(trail_row(&s.line).absolute().left_0().top(px(-(i as f32) * slice_h)).w(px(s.w)))
+    });
+    div().absolute().left(px(s.x)).top(px(s.y)).w(px(s.w)).h(px(TRAIL_LINE)).children(strips).into_any_element()
 }

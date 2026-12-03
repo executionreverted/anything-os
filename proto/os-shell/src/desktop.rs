@@ -87,6 +87,10 @@ pub struct Desktop {
     pub born: HashMap<String, Instant>,
     /// How many caption characters fit the ticker strip (for the typewriter's pacing).
     pub caption_window: usize,
+    /// The trail as last drawn (to notice the line that scrolls out of the top) and the lines shredding away.
+    pub(crate) trail_prev: Vec<crate::dock::TrailLine>,
+    pub(crate) trail_prev_top: f32,
+    pub(crate) shreds: Vec<crate::dock::Shred>,
     pub(crate) dock_closed_w: f32,
     pub(crate) dock_full_w: f32,
     /// The fx bus (fx.rs): events that visuals and sounds read, drained by the shared ticker.
@@ -141,6 +145,9 @@ impl Desktop {
             building: None,
             born: HashMap::new(),
             caption_window: 40,
+            trail_prev: Vec::new(),
+            trail_prev_top: 0.0,
+            shreds: Vec::new(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
             fx_queue: Vec::new(),

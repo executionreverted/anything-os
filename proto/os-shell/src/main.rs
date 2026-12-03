@@ -591,7 +591,8 @@ impl Shell {
             }
             self.permission = Some(ask);
             self.sys(format!("permission requested: {title}"));
-            let label = format!("{} · {}", i18n::t("allow_prompt"), i18n::t("permission_keys"));
+            // The keys are shown on their own line under the request (see dock trail_lines).
+            let label = i18n::t("allow_prompt").to_string();
             self.show_caption(&label, &title, true, 0.0);
             self.fx(Fx::Permission, None);
             self.state = AgentState::Permission;
