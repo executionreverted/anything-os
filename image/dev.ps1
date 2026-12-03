@@ -45,7 +45,7 @@ switch ($Action) {
     $env:WSL_UTF8 = 1
     wsl -d archlinux -u cnr --cd /home/cnr -- bash /mnt/c/Users/Cnr/Desktop/os/image/build-shell-linux.sh
     $rel = '\\wsl.localhost\archlinux\home\cnr\os-proto\target-linux\release'
-    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-ws") {
+    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-ws", "os-backdrop", "os-proof") {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"

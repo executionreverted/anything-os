@@ -3,7 +3,7 @@
 //! from here and from menus; the composer sends everything as a message.
 use crate::backdrop_client::Msg;
 use crate::fx::Fx;
-use crate::{i18n, session_file, PromptKind, Shell};
+use crate::{i18n, session_file, sfx, PromptKind, Shell};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -13,15 +13,24 @@ fn inbox_file() -> PathBuf {
 }
 
 impl Shell {
-    /// Reads and empties the inbox (at most every 500 ms). Returns true when it ran anything.
+    /// Reads and empties the inbox (at most every 500 ms) under its lock, so a line appended meanwhile is
+    /// never lost (writers append under the same lock). Returns true when it ran anything.
+    /// Lines starting with `[OS`, `/ws` or `/forget` are ordinary text here: OS prompts never come
+    /// through the inbox (docs/workspaces.md 7.1).
     pub(crate) fn poll_inbox(&mut self) -> bool {
+        use std::io::Read;
         if self.last_inbox.elapsed().as_millis() < 500 {
             return false;
         }
         self.last_inbox = Instant::now();
-        let path = inbox_file();
-        let Ok(text) = std::fs::read_to_string(&path) else { return false };
-        let _ = std::fs::remove_file(&path);
+        let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(inbox_file()) else { return false };
+        if file.lock().is_err() {
+            return false;
+        }
+        let mut text = String::new();
+        let _ = file.read_to_string(&mut text);
+        let _ = file.set_len(0);
+        let _ = file.unlock();
         let mut ran = false;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             log::info!("[inbox] {line}");
@@ -57,6 +66,8 @@ impl Shell {
                 self.settings_filter.clear();
             }
             "/prompt" => self.open_input(),
+            // "/launcher": opens or closes the app launcher (the catalog key, Super+Space via os-ctl).
+            "/launcher" => self.toggle_launcher(),
             // "/open <tile-id>": opens a tile in the detail view (for scripts and the agent).
             _ if text.starts_with("/open ") => {
                 let id = text["/open ".len()..].trim().to_string();
@@ -101,8 +112,11 @@ impl Shell {
                 log::info!("notify: stub ({})", text["/notify ".len()..].trim());
                 self.fx(Fx::Notify, None);
             }
-            // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices).
-            _ if text.starts_with("/choices ") => log::info!("choices: stub ({})", text["/choices ".len()..].trim()),
+            // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices) in the Island.
+            _ if text.starts_with("/choices ") => self.offer_choices(text["/choices ".len()..].trim()),
+            // "/whisper <text>" or "/whisper <json with text, prompt>": a one-line suggestion in the Island
+            // (Tab sends it to the agent, Esc dismisses, it hides by itself after 20 s).
+            _ if text.starts_with("/whisper ") => self.whisper(&text["/whisper ".len()..]),
             // "/light <json>": {preset, intensity, ttl_s} for the light field (os-mcp set_light).
             _ if text.starts_with("/light ") => match serde_json::from_str(text["/light ".len()..].trim()) {
                 Ok(args) => self.backdrop.send(Msg::Light(args)),
@@ -125,6 +139,8 @@ impl Shell {
                 self.fx(Fx::Slide, None);
             }
             "/present-stop" => self.present.stop(),
+            // "/sound preview" | "/sound <cue>": auditions through the shell at the current level (os-ctl sound).
+            _ if text.starts_with("/sound ") => sfx::command(text["/sound ".len()..].trim()),
             // "/reminders-reload": os-mcp changed the reminder list.
             "/reminders-reload" => log::info!("reminders: stub (reload)"),
             _ => self.user_prompt(text),

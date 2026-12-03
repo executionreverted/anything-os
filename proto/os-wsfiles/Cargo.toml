@@ -1,0 +1,10 @@
+[package]
+name = "os-wsfiles"
+version = "0.1.0"
+edition = "2021"
+description = "Workspace files the OS UI writes after a user action: consent, confirmations, user definitions"
+
+[dependencies]
+serde_json = "1"
+toml_edit = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

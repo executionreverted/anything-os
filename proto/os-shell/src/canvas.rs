@@ -4,8 +4,10 @@
 //! Component rendering itself lives in os-genui; this file supplies what it needs from the shell.
 use crate::menu::{Action, Item};
 use crate::Shell;
-use gpui::{AnyElement, Context};
-use os_genui::{action::Run, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Tier};
+use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Window};
+use os_genui::{action::Run, Change, Field, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Tier};
+use os_ui::input::{TextInput, TextInputEvent};
+use std::cell::RefCell;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -26,7 +28,12 @@ pub struct ArtifactView {
     pub native: bool,
     /// `"tone": "inverse"`: a light module (#f2f2f2, black ink) for the one or two most important tiles.
     pub inverse: bool,
-    modified: SystemTime,
+    /// The intent workspace the tile belongs to (`"workspace"` in view.json; none = global).
+    pub workspace: Option<String>,
+    /// When view.json last changed (the age of a static tile's data).
+    pub modified: SystemTime,
+    /// What the user set with the tile's interactive components (state.json, by element key).
+    pub state: Value,
 }
 
 pub struct Canvas {
@@ -37,10 +44,16 @@ pub struct Canvas {
     /// Sizes the user set by hand.
     pub user_sizes: HashMap<String, (u32, u32)>,
     last_scan: Instant,
+    /// .layout.json's mtime as last read or written: a newer one (the agent's `arrange`) is applied.
+    layout_stamp: std::cell::Cell<Option<SystemTime>>,
     /// Number of folder scans so far (the first one reports every artifact on disk as "added").
     pub scans: u64,
     /// Images that Image components show (fetched, processed and cached off the render thread).
     pub images: ImageCache,
+    /// Editable fields of Input elements, by "artifact#key" (kept across frames).
+    inputs: RefCell<HashMap<String, (Entity<TextInput>, os_genui::Field)>>,
+    /// Interactive elements with a drag in progress (not saved yet), by "artifact#key".
+    drafts: HashSet<String>,
 }
 
 pub fn parse_size(s: &str) -> (u32, u32) {
@@ -62,8 +75,11 @@ impl Canvas {
             order: Vec::new(),
             user_sizes: HashMap::new(),
             last_scan: Instant::now() - std::time::Duration::from_secs(10),
+            layout_stamp: std::cell::Cell::new(None),
             scans: 0,
             images: ImageCache::for_home(crate::home_dir()),
+            inputs: RefCell::new(HashMap::new()),
+            drafts: HashSet::new(),
         };
         c.load_layout();
         for (id, title_key, size) in crate::native::NATIVE {
@@ -80,7 +96,9 @@ impl Canvas {
                     native: true,
                     // The clock is the desktop's anchor: an inverse (light) module by default.
                     inverse: *id == "os-clock",
+                    workspace: None,
                     modified: SystemTime::UNIX_EPOCH,
+                    state: Value::Null,
                 },
             );
             if !c.order.iter().any(|x| x == id) {
@@ -94,7 +112,12 @@ impl Canvas {
         self.dir.join(".layout.json")
     }
 
+    fn layout_mtime(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.layout_path()).and_then(|m| m.modified()).ok()
+    }
+
     fn load_layout(&mut self) {
+        self.layout_stamp.set(self.layout_mtime());
         let Ok(text) = std::fs::read_to_string(self.layout_path()) else { return };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
         let mut seen = HashSet::new();
@@ -102,6 +125,7 @@ impl Canvas {
             .as_array()
             .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).filter(|id| seen.insert(id.clone())).collect())
             .unwrap_or_default();
+        self.user_sizes.clear();
         if let Some(m) = v["sizes"].as_object() {
             for (k, s) in m {
                 self.user_sizes.insert(k.clone(), parse_size(s.as_str().unwrap_or("2x1")));
@@ -113,6 +137,7 @@ impl Canvas {
         let sizes: serde_json::Map<String, Value> =
             self.user_sizes.iter().map(|(k, (w, h))| (k.clone(), json!(format!("{w}x{h}")))).collect();
         let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes }).to_string());
+        self.layout_stamp.set(self.layout_mtime());
     }
 
     pub fn size_of(&self, id: &str) -> (u32, u32) {
@@ -132,6 +157,11 @@ impl Canvas {
         }
         self.last_scan = Instant::now();
         self.scans += 1;
+        // Someone else (the agent's `arrange`) rewrote the layout: apply it; the grid's LAYOUT springs
+        // carry every tile to its new place in one move.
+        if self.layout_mtime() != self.layout_stamp.get() {
+            self.load_layout();
+        }
         let mut seen = Vec::new();
         let mut added = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
@@ -168,7 +198,13 @@ impl Canvas {
                         changed_at: Instant::now(),
                         native: false,
                         inverse: v["tone"].as_str() == Some("inverse"),
+                        workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
                         modified,
+                        // os-mcp writes state.json before view.json, so both are read together.
+                        state: std::fs::read_to_string(e.path().join("state.json"))
+                            .ok()
+                            .and_then(|t| serde_json::from_str(&t).ok())
+                            .unwrap_or(Value::Null),
                     },
                 );
             }
@@ -270,6 +306,20 @@ impl GenuiHost for Shell {
         prev
     }
 
+    /// A fresh number rolls in on the DATA spring (exact at any frame time); Lean holds the half-way
+    /// (dot-off) step for its one flash frame, reduce-motion none (the flash stays).
+    fn changed_roll(&self, key: &str) -> f32 {
+        let m = os_ui::motion::mode();
+        if m.reduce {
+            return 1.0;
+        }
+        if m.lean {
+            return 0.5;
+        }
+        let age = self.desk.dot_memory.borrow().get(key).map(|e| e.2.elapsed().as_secs_f32());
+        age.map_or(1.0, |a| os_ui::motion::Preset::Data.response_at(a))
+    }
+
     fn on_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.user_prompt(prompt);
         cx.notify();
@@ -287,6 +337,71 @@ impl GenuiHost for Shell {
     fn on_item(&mut self, text: String, cx: &mut Context<Self>) {
         self.user_prompt(tell_more(&text));
         cx.notify();
+    }
+
+    fn state(&self, artifact: &str) -> Option<&Value> {
+        self.canvas.views.get(artifact).map(|v| &v.state).filter(|s| s.is_object())
+    }
+
+    /// Keeps the value in the tile's state (in memory while a drag runs, in state.json once committed)
+    /// and, with on_change agent, queues the sentence for the agent.
+    fn on_change(&mut self, change: Change, cx: &mut Context<Self>) {
+        let Change { artifact, key, value, tell, commit } = change;
+        let Some(view) = self.canvas.views.get_mut(&artifact) else { return };
+        if !view.state.is_object() {
+            view.state = Value::Object(Default::default());
+        }
+        let same = view.state.get(&key) == Some(&value);
+        view.state[key.as_str()] = value;
+        let draft = format!("{artifact}#{key}");
+        if !commit {
+            self.canvas.drafts.insert(draft);
+        } else {
+            self.canvas.drafts.remove(&draft);
+            let path = self.canvas.dir.join(&artifact).join("state.json");
+            let tmp = path.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&tmp, view.state.to_string()).and_then(|()| std::fs::rename(&tmp, &path)) {
+                log::warn!("[state] {artifact}: {e}");
+            }
+            if let Some(line) = tell {
+                self.user_prompt(line);
+            }
+        }
+        if !same || commit {
+            cx.notify();
+        }
+    }
+
+    fn draft(&self, artifact: &str, key: &str) -> bool {
+        self.canvas.drafts.contains(&format!("{artifact}#{key}"))
+    }
+
+    /// Links from tiles open like the tile's own menu links (a workspace tile asks first).
+    fn on_url(&mut self, artifact: String, url: String, cx: &mut Context<Self>) {
+        let action = if self.tile_ws(&artifact).is_some() { Action::UrlAsk(url) } else { Action::Url(url) };
+        self.run_action(action, cx);
+    }
+
+    /// One os-ui TextInput per Input element, made on first draw; Enter submits it as a change.
+    fn text_input(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = format!("{}#{}", field.artifact, field.key);
+        let mut inputs = self.canvas.inputs.borrow_mut();
+        if inputs.get(&id).map_or(true, |(_, f)| *f != field) {
+            let placeholder = field.placeholder.clone();
+            let input = cx.new(|cx| TextInput::new(cx, placeholder));
+            input.update(cx, |i, cx| i.set_max_rows(1, cx));
+            let f = field.clone();
+            cx.subscribe(&input, move |this: &mut Shell, _input, ev: &TextInputEvent, cx| {
+                if let TextInputEvent::Submit(text) = ev {
+                    if !text.trim().is_empty() {
+                        this.on_change(f.submit(text.trim().to_string()), cx);
+                    }
+                }
+            })
+            .detach();
+            inputs.insert(id.clone(), (input, field));
+        }
+        inputs.get(&id).map(|(input, _)| input.clone().into_any_element())
     }
 
     fn on_menu(&mut self, menu: MenuExtra) {
@@ -317,6 +432,13 @@ impl GenuiHost for Shell {
     }
 }
 
+impl Canvas {
+    /// Does a tile's Input field have the keyboard? Then keys are typed into it, not into the composer.
+    pub(crate) fn input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.inputs.borrow().values().any(|(input, _)| input.focus_handle(cx).is_focused(window))
+    }
+}
+
 impl Shell {
     /// Tiles whose fast data sources may poll now (see datasrc.rs).
     pub(crate) fn visible_tiles(&self) -> HashSet<String> {
@@ -324,16 +446,17 @@ impl Shell {
     }
 
     /// The tile's spec with live data and the clock bound in. Every tile binds, so `{{clock|...}}`
-    /// works without a source; the desktop redraws each second, which turns the minute over.
+    /// works without a source; the desktop redraws when the minute turns.
     pub(crate) fn bound_spec(&self, id: &str) -> Value {
         let Some(view) = self.canvas.views.get(id) else { return Value::Null };
-        crate::datasrc::bind(&view.spec, self.source_data(id))
+        crate::datasrc::bind(&view.spec, self.source_data(id), Some(&view.state))
     }
 
     /// The tile's focus view (`detail`) with live data and the clock bound in, if it has one.
     pub(crate) fn bound_detail(&self, id: &str) -> Option<Value> {
         let detail = self.canvas.views.get(id)?.detail.as_ref()?;
-        Some(crate::datasrc::bind(detail, self.source_data(id)))
+        let state = &self.canvas.views.get(id)?.state;
+        Some(crate::datasrc::bind(detail, self.source_data(id), Some(state)))
     }
 
     /// The latest data of a tile's source (None without a source or before the first fetch).
@@ -356,7 +479,7 @@ impl Shell {
         if st.error.is_some() {
             return Some((crate::i18n::t("source_error").to_string(), true));
         }
-        st.last_ok.map(|t| (crate::i18n::tf("updated_ago", &crate::datasrc::ago(t)), false))
+        st.last_ok.map(|t| (crate::datasrc::ago(t).map_or_else(|| crate::i18n::t("updated_now").to_string(), |a| crate::i18n::tf("updated_ago", a)), false))
     }
 
     /// Renders a tile body (`path` = the tile id) or a focus view (`path` = "x-<id>") through os-genui.

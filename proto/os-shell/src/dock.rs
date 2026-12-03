@@ -1,32 +1,33 @@
-//! Dock layer, stacked upwards from the dock: the dock itself (app keys + orb, morphing into the text
-//! input), the window shelf (windows without a key and minimized ones, while the dock is hovered), the
-//! message trail (the conversation's last lines, fading out upwards, with no box), the chip tray, then
-//! the @/$ picker or the settings panel. The open input (os_ui's TextInput, 1-3 rows)
-//! has no panel: it floats on a dark scrim with a soft light spilling from it down to the bottom of the
-//! screen. The dock, open or closed, takes files dropped on it. Also the caption model.
+//! Dock layer: the Island (island.rs) and what floats above it. The Island stacks, bottom to top,
+//! the dock itself (app keys + orb, morphing into the text input), the caption tab, the whisper, the
+//! agent's choice chips, the chip tray and one top segment (permission, a dock menu, the launcher,
+//! settings or the @/$ picker), drawn as one silhouette. Above it: the window shelf (windows without a
+//! key and minimized ones, while the dock is hovered) and the agent's voice (voice.rs: the conversation
+//! panel). The open input sits on a dark scrim with a soft light spilling from it down to the bottom of
+//! the screen. The dock, open or closed, takes dropped files. Also the caption model.
 use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::desktop::pixels;
-use crate::mention::{display_path, Chip, Pick};
+use crate::island::{self, Placed, Slot, Strip, Target, Top};
+use crate::mention::{display_path, Pick};
 use crate::{apps, home_dir, i18n, orb, style, AgentState, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
 use std::time::{Duration, Instant};
 
 const ORB: f32 = 76.0;
-const TRAY_H: f32 = 40.0;
+/// The orb's size while the input is open.
+const ORB_OPEN: f32 = 44.0;
+/// Height of the closed dock, and of the open one with one row of text.
+const CLOSED_H: f32 = ORB + 16.0;
+const OPEN_H: f32 = 68.0;
 /// One row of the text input; the open dock grows by this per extra row.
 const INPUT_ROW: f32 = 22.0;
-/// Caption ticker strip above the dock.
-const STRIP_H: f32 = 36.0;
-/// One line of the message trail.
-const TRAIL_LINE: f32 = 24.0;
-/// Lines the trail shows while the input is open (newest at the bottom).
-const TRAIL_OPEN: usize = 5;
-/// Opacity of trail lines from the newest upwards: they fade out towards the top.
-const TRAIL_FADE: [f32; 5] = [0.95, 0.62, 0.38, 0.22, 0.1];
-/// A line pushed out of the top of the trail shreds into this many horizontal strips that drift upwards.
-const SHRED_SLICES: usize = 5;
-const SHRED_SECS: f32 = 0.45;
+/// Where the input starts in the open dock: padding, the open orb's well, a gap.
+const INPUT_X: f32 = 16.0 + ORB_OPEN + 6.0 + 14.0;
+/// The submitted text fades out of the input this fast before the dock closes (the swallow).
+const SWALLOW_FADE: Duration = Duration::from_millis(80);
+/// The orb's breath on submit (px/s).
+const BREATH_KICK: f32 = 120.0;
 /// Window shelf: a chip's height, and the strip the chips sit in (with the air down to the dock, so the
 /// pointer moves from the dock onto a chip without leaving the hover area).
 const SHELF_CHIP: f32 = 22.0;
@@ -36,33 +37,16 @@ const SHELF_MAX: usize = 8;
 const SHELF_LABEL: usize = 18;
 /// Advance of a mono 10 px character (sizes the shelf's input region).
 const MONO_10_CH: f32 = 6.2;
+/// The picker's rows and its hint line.
+const PICK_ROW: f32 = 36.0;
+const PICK_HEAD: f32 = 30.0;
+/// The settings panel's height until it has been measured once.
+const SETTINGS_GUESS: f32 = 420.0;
 
 /// Key places on the closed dock: the keys split evenly around the orb, so an odd count gets one
 /// invisible spacer key on the right and the orb always sits in the middle.
 fn key_slots() -> usize {
     apps::APPS.len().div_ceil(2) * 2
-}
-
-/// One trail line. `key` identifies it across frames (the message index; non-message lines use
-/// `NO_KEY` and never shred).
-#[derive(Clone, PartialEq)]
-pub(crate) struct TrailLine {
-    pub key: usize,
-    pub label: String,
-    pub text: String,
-    pub emphasis: bool,
-}
-
-const NO_KEY: usize = usize::MAX;
-
-/// A line leaving the top of the trail, shredding upwards.
-pub(crate) struct Shred {
-    line: TrailLine,
-    x: f32,
-    y: f32,
-    w: f32,
-    alpha: f32,
-    start: Instant,
 }
 
 pub(crate) struct Caption {
@@ -71,26 +55,13 @@ pub(crate) struct Caption {
     pub alert: bool,
     /// None: indefinite (while the agent is writing); Some: visible until this instant.
     pub until: Option<Instant>,
-    /// When the typewriter started revealing `text` (kept while streamed text only grows).
+    /// When it was shown (a tool's verb: when the tool started).
     pub since: Instant,
-    /// A tool is running: the text is a verb followed by a stepped 3-dot progress.
+    /// A tool is running: the text is a verb, shown on the caption tab.
     pub progress: bool,
 }
 
 impl Caption {
-    /// Characters revealed so far: ~60 chars/s until `window` characters are visible, then reading
-    /// speed (~18 chars/s) so a long line ticks past slowly enough to read.
-    pub fn revealed(&self, window: usize) -> usize {
-        let len = self.text.chars().count();
-        if self.progress {
-            return len;
-        }
-        let t = self.since.elapsed().as_secs_f32();
-        let fast = (t * 60.0) as usize;
-        let n = if fast <= window { fast } else { window + ((t - window as f32 / 60.0) * 18.0) as usize };
-        n.min(len)
-    }
-
     pub fn visible(&self) -> bool {
         self.until.map_or(true, |u| Instant::now() < u)
     }
@@ -98,22 +69,17 @@ impl Caption {
 
 impl Shell {
     pub(crate) fn show_caption(&mut self, label: &str, text: &str, alert: bool, secs: f32) {
-        // Streaming: the text only grows, so the typewriter keeps going instead of starting over.
-        let since = match &self.caption {
-            Some(c) if !c.progress && c.label == label && !c.text.is_empty() && text.starts_with(c.text.as_str()) && c.visible() => c.since,
-            _ => Instant::now(),
-        };
         self.caption = Some(Caption {
             label: label.to_string(),
             text: text.to_string(),
             alert,
             until: if secs > 0.0 { Some(Instant::now() + Duration::from_secs_f32(secs)) } else { None },
-            since,
+            since: Instant::now(),
             progress: false,
         });
     }
 
-    /// A tool call is running: "<VERB> ···" with stepped dots, until the next caption.
+    /// A tool call is running: its verb shows on the caption tab until the next caption.
     pub(crate) fn show_progress(&mut self, label: &str, verb: &str) {
         self.caption = Some(Caption {
             label: label.to_string(),
@@ -129,6 +95,7 @@ impl Shell {
     pub(crate) fn open_input(&mut self) {
         if !self.desk.typing {
             self.desk.typing = true;
+            self.island.launcher.open = false;
             self.fx(Fx::DockOpen, None);
         }
         self.desk.focus_input = Some(true);
@@ -143,6 +110,12 @@ impl Shell {
         }
     }
 
+    /// The swallow: the sent text fades out of the input, then the dock closes and the orb breathes.
+    pub(crate) fn swallow(&mut self, text: &str) {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.island.swallow = Some((line, Instant::now()));
+    }
+
     pub(crate) fn refer(&mut self, id: &str) {
         if !self.refs.iter().any(|r| r == id) {
             self.refs.push(id.to_string());
@@ -150,171 +123,181 @@ impl Shell {
         self.open_input();
     }
 
-    /// Caption ticker strip: a slim module attached above the dock, as wide as the dock. The label
-    /// sits left; the text types out in steps (~60 chars/s, timer-driven on the dock surface) and, when
-    /// longer than the strip, ticks on at reading speed showing its tail.
-    fn render_caption(&mut self, x: f32, y: f32, w: f32) -> Option<AnyElement> {
-        let c = self.caption.as_ref().filter(|c| c.visible())?;
-        // A permission ask reads "ALLOW?" in ink (the orb carries the red); other alerts are red.
-        let label_color = if c.alert && self.permission.is_none() {
-            style::red() // red: NEEDS-YOU
-        } else if c.alert {
-            style::text()
-        } else {
-            style::muted()
-        };
-        let label_w = c.label.chars().count() as f32 * 6.2 + 14.0;
-        let text_w = (w - 28.0 - label_w - if c.progress { 30.0 } else { 0.0 }).max(40.0);
-        // Characters that surely fit (Inter 14px averages ~7.4 px).
-        let window = (text_w / 7.4).max(4.0) as usize;
-        let chars: Vec<char> = c.text.chars().collect();
-        let n = c.revealed(window);
-        let overflow = n > window;
-        // Overflowing: show a generous tail, right-aligned, clipped on the left (the newest words stay visible).
-        let start = if overflow { n.saturating_sub(window * 3 / 2) } else { 0 };
-        let shown: String = chars[start..n].iter().collect();
-        let text = if c.progress {
-            div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(shown)
-        } else {
-            div().flex_none().whitespace_nowrap().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(shown)
-        };
-        // Tool progress: three dots light one by one (4 steps per second), then start over.
-        let lit = (c.since.elapsed().as_secs_f32() * 4.0) as usize % 4;
-        let progress = c.progress;
-        let label = c.label.clone();
-        self.desk.caption_window = window;
-        Some(
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(STRIP_H))
-                .px(px(14.0))
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .overflow_hidden()
-                .rounded(px(12.0))
-                .bg(style::tile())
-                .border_1()
-                .border_color(style::edge())
-                .child(div().absolute().top_0().left(px(12.0)).right(px(12.0)).h(px(1.0)).bg(style::bevel()))
-                .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(label_color).child(label))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .overflow_hidden()
-                        .when(overflow, |d| d.justify_end())
-                        .child(text)
-                        .when(progress, |d| {
-                            d.child(div().flex_none().flex().gap(px(4.0)).children(
-                                (0..3).map(|i| div().size(px(4.0)).rounded_full().bg(if i < lit { style::text() } else { style::faint() })),
-                            ))
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Updates the dock's morphing width (closed: keys + orb; open: text input). Returns it.
-    fn update_dock_width(&mut self, vw: f32, k: f32) -> f32 {
+    /// The dock's closed width (keys + orb) and its open width (the text input).
+    fn dock_widths(&mut self, vw: f32) -> (f32, f32) {
         let slots = key_slots() as f32;
         let closed_w = slots * apps::KEY + slots * 12.0 + ORB + 6.0 + 32.0;
         let full_w = (vw - 120.0).min(640.0).max(closed_w + 40.0);
-        let target_w = if self.desk.typing { full_w } else { closed_w };
-        if self.desk.dock_w < 1.0 {
-            self.desk.dock_w = closed_w;
-        }
-        self.desk.dock_w += (target_w - self.desk.dock_w) * k;
-        if (self.desk.dock_w - target_w).abs() < 0.5 {
-            self.desk.dock_w = target_w;
-        }
-        self.desk.dock_anim = self.desk.dock_w != target_w;
         self.desk.dock_closed_w = closed_w;
         self.desk.dock_full_w = full_w;
-        self.desk.dock_w
+        (closed_w, full_w)
     }
 
-    /// Dock layer, stacked upwards from the dock: window shelf, caption strip, chip tray, then the
-    /// @mention picker or the settings panel. Records pointer-receiving areas in `desk.hit` (the layer-shell input
-    /// region; transparent parts, and the caption strip, pass clicks through to windows below).
-    pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, k: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// 0 = closed dock, 1 = fully open input (follows the dock's width morph).
+    fn input_openness(&self) -> f32 {
+        let (w, closed, full) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_full_w);
+        if full <= closed {
+            return 0.0;
+        }
+        ((w - closed) / (full - closed)).clamp(0.0, 1.0)
+    }
+
+    /// The top segment this frame: a pending permission first, then a dock menu, the launcher,
+    /// settings, and the @/$ picker.
+    fn top_target(&mut self, vw: f32) -> Option<(Top, Target)> {
+        if let Some(t) = self.permission_target(vw) {
+            return Some((Top::Permission, t));
+        }
+        if let Some(t) = self.dock_menu_target() {
+            return Some((Top::Menu, t));
+        }
+        if self.island.launcher.open {
+            return Some((Top::Launcher, self.launcher_target(vw)));
+        }
+        if self.settings_open {
+            let h = Some(self.island.settings_h.get()).filter(|h| *h > 0.0).unwrap_or(SETTINGS_GUESS);
+            return Some((Top::Settings, Target::new((vw - 120.0).min(560.0), h, style::RADIUS_BODY).detached()));
+        }
+        let picks = self.picks().len();
+        if picks > 0 {
+            let w = if matches!(self.picker.mention, Some(('$', _))) { 480.0 } else { 380.0 };
+            return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
+        }
+        None
+    }
+
+    /// The Glyph strip: red while a permission ask waits, a ping-pong segment while a tool runs.
+    fn strip(&self, t: f32) -> Strip {
+        if let Some(ask) = self.permission.as_ref() {
+            return Strip::alert(ask.since);
+        }
+        let tool = self.tool_until.map_or(false, |u| Instant::now() < u);
+        match self.caption.as_ref().filter(|c| c.progress && c.visible()) {
+            Some(c) if tool => Strip::Tool(c.since.elapsed().as_secs_f32()),
+            _ if tool => Strip::Tool(t),
+            _ => Strip::Rest,
+        }
+    }
+
+    /// Dock layer: the Island and what floats above it. Records pointer-receiving areas in `desk.hit`
+    /// (the layer-shell input region; transparent parts pass clicks through, the voice panel takes them while it is up).
+    pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         self.desk.hit.clear();
-        let dock_w = self.update_dock_width(vw, k);
-        // The open dock grows upwards with the input's rows.
+        let (center, base) = (vw / 2.0, vh - 24.0);
+        let (closed_w, full_w) = self.dock_widths(vw);
+
+        // What every segment wants this frame.
+        let swallowing = self.island.swallow.as_ref().map(|(_, at)| at.elapsed() < SWALLOW_FADE);
+        let open = self.desk.typing || swallowing == Some(true);
         let rows = if self.desk.typing { self.input.read(cx).rows() } else { 1 };
-        let dock_h = ORB + 16.0 + (rows - 1) as f32 * INPUT_ROW;
-        // Top edge of the stack so far.
-        let mut top = vh - 24.0 - dock_h;
-        // The window shelf grows out of the dock's top edge while the pointer is over either.
+        let dock = if open {
+            Target::new(full_w, OPEN_H + (rows.max(1) - 1) as f32 * INPUT_ROW, style::RADIUS_BODY)
+        } else {
+            Target::new(closed_w, CLOSED_H, style::RADIUS_BODY)
+        };
+        self.island.want(Slot::Dock, Some(dock));
+        self.island.keys.to(if open || self.input_openness() > 0.15 { 0.0 } else { 1.0 });
+        self.track_turn();
+        let tab = self.caption_tab_target();
+        self.island.want(Slot::Caption, tab);
+        let whisper = self.whisper_target(vw);
+        self.island.want(Slot::Whisper, whisper);
+        let choices = self.choices_target(vw);
+        self.island.want(Slot::Choices, choices);
+        let tray = self.tray_target(vw);
+        self.island.want(Slot::Tray, tray);
+        let top = self.top_target(vw);
+        self.island.want_top(top);
+
+        let placed = self.island.step(center, base);
+        // The swallow: once the text has faded, the orb breathes and sends out its ring.
+        match swallowing {
+            Some(true) => self.island.wake(),
+            Some(false) => {
+                self.island.swallow = None;
+                self.island.breath.kick(BREATH_KICK);
+                self.desk.orb.pulse_ring();
+                self.island.wake();
+            }
+            None => {}
+        }
+        let (dock_w, dock_h) = self.island.dock_size();
+        self.desk.dock_w = dock_w;
+
+        // Under the Island: the open input's scrim and light.
+        let openness = self.input_openness();
+        if openness > 0.0 {
+            out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
+        }
+        let active = matches!(self.state, AgentState::Thinking) || self.ws_composing().is_some() || self.desk.listening_until.map_or(false, |u| Instant::now() < u);
+        out.push(island::silhouette(&placed, active, self.strip(t)));
+        for p in &placed {
+            out.push(self.render_segment(p, t, cx));
+        }
+        self.desk.hit.extend(self.island.hits(&placed, center, base));
+
+        // Above the Island: the window shelf, then the agent's voice.
+        let mut top = placed.last().map_or(base, |p| p.y);
         if self.shelf_visible() {
             top -= SHELF_H;
             out.push(self.render_shelf(vw, top, cx));
         } else {
             self.desk.shelf_hover = false;
         }
+        let dock_top = placed.first().map_or(base, |p| p.y);
+        out.extend(self.render_voice(vw, top, dock_top, cx));
+        out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
+        out
+    }
 
-        // Open input: a scrim from the trail down to the bottom edge, and light spilling from the input.
-        let openness = self.input_openness();
-        if openness > 0.0 {
-            out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
-        }
-        // The trail: the conversation's last lines while typing; the caption (1-2 lines) while closed.
-        let lines = self.trail_lines();
-        let trail_x = (vw - self.desk.dock_full_w) / 2.0;
-        if !lines.is_empty() {
-            let h = lines.len() as f32 * TRAIL_LINE;
-            // Keep clear air between the trail and the orb.
-            top -= 26.0 + h;
-            self.track_shreds(&lines, trail_x, top);
-            out.push(self.render_trail(&lines, trail_x, top, self.desk.dock_full_w));
-        } else {
-            self.track_shreds(&[], trail_x, top);
-        }
-        self.desk.shreds.retain(|s| s.start.elapsed().as_secs_f32() < SHRED_SECS);
-        out.extend(self.desk.shreds.iter().map(render_shred));
-        if lines.is_empty() && self.caption.as_ref().map_or(false, |c| c.visible() && c.progress) {
-            top -= 6.0 + STRIP_H;
-            if let Some(strip) = self.render_caption((vw - dock_w) / 2.0, top, dock_w) {
-                out.push(strip);
-            }
-        }
-        // Chips (tiles, files, skills) live in a tray above, so the input keeps its full width.
-        let chips = self.chips();
-        if self.desk.typing && !chips.is_empty() {
-            let w = (vw - 120.0).min(640.0);
-            top -= 8.0 + TRAY_H;
-            self.desk.hit.push(((vw - w) / 2.0, top, w, TRAY_H));
-            out.push(self.render_chip_tray(chips, w, top, cx));
-        }
-        if self.settings_open {
-            let w = (vw - 120.0).min(560.0);
-            self.desk.hit.push(((vw - w) / 2.0, top - 8.0 - 600.0, w, 600.0));
-            out.push(
+    /// One segment: its content laid out at the segment's target size inside its current rect,
+    /// anchored to the bottom (it is revealed as the segment grows). The dock lays itself out live.
+    fn render_segment(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
+        let content = match p.slot {
+            Slot::Dock => return self.render_dock(p, t, cx),
+            Slot::Caption => self.render_caption_tab(),
+            Slot::Whisper => self.render_whisper(cx),
+            Slot::Choices => self.render_choices(cx),
+            Slot::Tray => self.render_chip_tray(p.content_w, cx),
+            Slot::Top => match self.island.top() {
+                Some(Top::Permission) => self.render_permission(cx),
+                Some(Top::Menu) => self.render_menu_rows(cx),
+                Some(Top::Launcher) => self.render_launcher(cx),
+                Some(Top::Settings) => {
+                    // Measured: the panel decides its height, the Island follows it next frame.
+                    let measured = self.island.settings_h.clone();
+                    let panel = self.render_settings(p.content_w + 120.0, cx);
+                    div()
+                        .w(px(p.content_w))
+                        .child(panel)
+                        .child(canvas(move |b, _, _| measured.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                        .into_any_element()
+                }
+                Some(Top::Picker) => self.render_picker(cx),
+                None => div().into_any_element(),
+            },
+        };
+        let measured = matches!(self.island.top(), Some(Top::Settings)) && p.slot == Slot::Top;
+        div()
+            .id(("island-seg", p.slot as usize))
+            .absolute()
+            .left(px(p.x))
+            .top(px(p.y))
+            .w(px(p.w))
+            .h(px(p.h))
+            .overflow_hidden()
+            .child(
                 div()
                     .absolute()
-                    .bottom(px(vh - top + 8.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(self.render_settings(vw, cx))
-                    .into_any_element(),
-            );
-        } else {
-            let picks = self.picks();
-            if !picks.is_empty() {
-                out.push(self.render_picker(picks, vw, vh, top, cx));
-            }
-        }
-        out.push(self.render_dock(vw, vh, dock_h, t, cx));
-        out
+                    .bottom_0()
+                    .left(px((p.w - p.content_w) / 2.0))
+                    .w(px(p.content_w))
+                    .when(!measured, |d| d.h(px(p.content_h)))
+                    .opacity(p.alpha)
+                    .child(content),
+            )
+            .into_any_element()
     }
 
     /// The window shelf shows above the closed dock while the pointer is over the dock or the shelf.
@@ -400,127 +383,17 @@ impl Shell {
             .into_any_element()
     }
 
-    /// 0 = closed dock, 1 = fully open input (follows the dock's width morph).
-    fn input_openness(&self) -> f32 {
-        let (w, closed, full) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_full_w);
-        if full <= closed {
-            return 0.0;
-        }
-        ((w - closed) / (full - closed)).clamp(0.0, 1.0)
-    }
-
-    /// Trail lines, oldest first: (label, text, emphasis). While typing: the last turns of the
-    /// conversation plus a running tool; while closed: only the current caption (up to 2 lines).
-    fn trail_lines(&self) -> Vec<TrailLine> {
-        let one_line = |t: &str| t.replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ");
-        let caption = self.caption.as_ref().filter(|c| c.visible());
-        if !self.desk.typing {
-            // Closed: the caption alone, typed out, at most two lines (a progress verb stays on the strip).
-            let Some(c) = caption.filter(|c| !c.progress) else { return Vec::new() };
-            let shown: String = c.text.chars().take(c.revealed(self.desk.caption_window)).collect();
-            let shown = one_line(&shown);
-            let width = self.desk.caption_window.max(20);
-            let chars: Vec<char> = shown.chars().collect();
-            let mut out = Vec::new();
-            if chars.len() > width {
-                // Two lines: the tail of the text, split at a word boundary near the middle.
-                let tail: String = chars[chars.len().saturating_sub(width * 2)..].iter().collect();
-                // Split at the first space past the middle; without one, at the middle character (always a char
-                // boundary: byte offsets would cut Turkish letters in half).
-                let mid_char = tail.chars().count() / 2;
-                let middle = tail.char_indices().nth(mid_char).map_or(tail.len(), |(i, _)| i);
-                let cut = tail.char_indices().filter(|(_, ch)| *ch == ' ').map(|(i, _)| i).find(|i| *i >= middle).unwrap_or(middle);
-                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: tail[..cut].trim().to_string(), emphasis: c.alert });
-                out.push(TrailLine { key: NO_KEY, label: String::new(), text: tail[cut..].trim().to_string(), emphasis: c.alert });
-            } else {
-                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: shown, emphasis: c.alert });
-            }
-            if self.permission.is_some() {
-                out.push(TrailLine { key: NO_KEY, label: String::new(), text: i18n::t("permission_keys").to_string(), emphasis: false });
-            }
-            return out;
-        }
-        let mut out: Vec<TrailLine> = self
-            .messages
-            .iter()
-            .enumerate()
-            // The OS's own prompts ("[OS]", "[OS event]", "[OS heartbeat]") are not part of the conversation.
-            .filter(|(_, (role, text))| !matches!(role, crate::Role::System) && !text.trim().is_empty() && !text.trim_start().starts_with("[OS"))
-            .rev()
-            .take(TRAIL_OPEN)
-            .map(|(key, (role, text))| {
-                // The user's own turns carry only what they typed (references are appended after a blank line).
-                let text = text.split("\n\n[").next().unwrap_or(text);
-                let label = if matches!(role, crate::Role::User) { i18n::t("you") } else { i18n::t("agent") };
-                TrailLine { key, label: label.to_string(), text: one_line(text), emphasis: !matches!(role, crate::Role::User) }
-            })
-            .collect();
-        out.reverse();
-        if let Some(c) = caption.filter(|c| c.progress) {
-            out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: format!("{} ···", c.text), emphasis: false });
-        }
-        // A pending permission ask stays readable with the input open: the request, then its keys.
-        if self.permission.is_some() {
-            if let Some(c) = caption.filter(|c| c.alert) {
-                out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: c.text.clone(), emphasis: true });
-            }
-            out.push(TrailLine { key: NO_KEY, label: String::new(), text: i18n::t("permission_keys").to_string(), emphasis: false });
-        }
-        let n = out.len();
-        out.into_iter().skip(n.saturating_sub(TRAIL_OPEN)).collect()
-    }
-
-    /// Lines with no box: newest at the bottom at full ink, older ones fading out upwards.
-    /// Click-through (not part of the input region).
-    fn render_trail(&self, lines: &[TrailLine], x: f32, y: f32, w: f32) -> AnyElement {
-        let n = lines.len();
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .flex()
-            .flex_col()
-            .children(lines.iter().enumerate().map(|(i, line)| trail_row(line).opacity(trail_alpha(n - 1 - i))))
-            .into_any_element()
-    }
-
-    /// Notices the conversation line that scrolled out of the top of the open trail and starts its
-    /// shred. Only message lines shred, and only while the input is open (the closed caption types out
-    /// in place, so its text changing is not a line leaving).
-    fn track_shreds(&mut self, lines: &[TrailLine], x: f32, top: f32) {
-        if self.desk.typing && !lines.is_empty() {
-            let newest_left = lines.iter().map(|l| l.key).filter(|k| *k != NO_KEY).min();
-            let n = self.desk.trail_prev.len();
-            for (i, prev) in self.desk.trail_prev.iter().enumerate() {
-                let gone = prev.key != NO_KEY && newest_left.map_or(false, |k| prev.key < k) && !lines.iter().any(|l| l.key == prev.key);
-                if gone {
-                    self.desk.shreds.push(Shred {
-                        line: prev.clone(),
-                        x,
-                        y: self.desk.trail_prev_top + i as f32 * TRAIL_LINE,
-                        w: self.desk.dock_full_w,
-                        alpha: trail_alpha(n - 1 - i),
-                        start: Instant::now(),
-                    });
-                }
-            }
-        }
-        self.desk.trail_prev = if self.desk.typing { lines.to_vec() } else { Vec::new() };
-        self.desk.trail_prev_top = top;
-    }
-
-    /// The open input's atmosphere: a dark scrim rising from the bottom edge (keeps the trail readable over
+    /// The open input's atmosphere: a dark scrim rising from the bottom edge (keeps the voice readable over
     /// tiles and windows) and a soft cold light spilling from the input line down to the screen's edge.
     /// The line sits under the input's last row and brightens while files are dragged over the shell.
     fn render_input_glow(&self, vw: f32, vh: f32, dock_h: f32, rows: usize, openness: f32, dragging: bool) -> Vec<AnyElement> {
         let w = self.desk.dock_full_w;
         let x = (vw - w) / 2.0;
         let line_y = vh - 24.0 - dock_h / 2.0 + rows as f32 * INPUT_ROW / 2.0 + 5.0;
-        // The line starts right of the orb (dock padding + the open orb's well + gap) so the light never touches it.
-        let line_x = x + 16.0 + 44.0 + 6.0 + 18.0;
+        // The line starts at the text, right of the orb, so the light never touches it.
+        let line_x = x + INPUT_X;
         let line_w = (x + w - 24.0 - line_x).max(0.0);
-        let scrim_h = dock_h + 24.0 + 10.0 + TRAIL_OPEN as f32 * TRAIL_LINE + 60.0;
+        let scrim_h = dock_h + 24.0 + 10.0 + crate::voice::PANEL_H + 60.0;
         let scrim = div()
             .absolute()
             .left_0()
@@ -578,9 +451,13 @@ impl Shell {
         vec![scrim.into_any_element(), wash.into_any_element(), light.into_any_element()]
     }
 
-    /// The @ / $ picker on top of the stack: tiles, files and folders, or skills. Up/Down move the
-    /// selection, Tab/Enter pick, Esc hides it.
-    fn render_picker(&mut self, picks: Vec<Pick>, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// The @ / $ picker (the Island's top segment): tiles, files and folders, or skills. Up/Down move
+    /// the selection, Tab/Enter pick, Esc hides it.
+    fn render_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let picks = self.picks();
+        if picks.is_empty() {
+            return div().into_any_element();
+        }
         let skills = matches!(self.picker.mention, Some(('$', _)));
         let sel = self.picker.sel.min(picks.len() - 1);
         let hint = match picks.get(sel) {
@@ -588,9 +465,6 @@ impl Shell {
             Some(Pick::Path(f)) if f.dir => i18n::t("mention_hint_dir"),
             _ => i18n::t("mention_hint"),
         };
-        let w = if skills { 480.0 } else { 380.0 };
-        let h = 44.0 + picks.len() as f32 * 36.0;
-        self.desk.hit.push(((vw - w) / 2.0, top - 8.0 - h, w, h));
         let home = home_dir();
         let mono = |size: f32, color: gpui::Rgba, text: String| div().font_family(style::mono()).text_size(px(size)).text_color(color).child(text);
         let rows: Vec<AnyElement> = picks
@@ -599,7 +473,7 @@ impl Shell {
             .map(|(i, pick)| {
                 let row = div()
                     .id(("pick", i))
-                    .h(px(36.0))
+                    .h(px(PICK_ROW))
                     .px(px(12.0))
                     .rounded(px(10.0))
                     .flex()
@@ -643,122 +517,22 @@ impl Shell {
             })
             .collect();
         div()
-            .absolute()
-            .bottom(px(vh - top + 8.0))
-            .left_0()
-            .right_0()
+            .size_full()
+            .p(px(6.0))
             .flex()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(w))
-                    .p(px(6.0))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(16.0))
-                    .bg(style::tile())
-                    .border_1()
-                    .border_color(gpui::rgb(0x3a3a3a))
-                    .child(div().h(px(30.0)).px(px(12.0)).flex().items_center().child(mono(10.0, style::muted(), hint.to_string())))
-                    .children(rows),
-            )
+            .flex_col()
+            .child(div().h(px(PICK_HEAD)).px(px(12.0)).flex().items_center().child(mono(10.0, style::muted(), hint.to_string())))
+            .children(rows)
             .into_any_element()
     }
 
-    /// A row of chips for what goes with the next message (tiles "@TITLE", files "name" or "folder/",
-    /// skills "$name"); click removes one; overflow collapses into "+N".
-    fn render_chip_tray(&self, chips: Vec<Chip>, w: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
-        let max_chips = ((w - 120.0) / 150.0).floor().max(1.0) as usize;
-        let n = chips.len();
-        let armed = if self.desk.armed_ref { chips.last().cloned() } else { None };
-        let shown: Vec<Chip> = chips.into_iter().take(if n > max_chips { max_chips - 1 } else { n }).collect();
-        let hidden = n - shown.len();
-        let chip = |label: String| {
-            div()
-                .flex_none()
-                .max_w(px(150.0))
-                .h(px(26.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(8.0))
-                .bg(style::key())
-                .border_1()
-                .border_color(style::edge())
-                .font_family(style::mono())
-                .text_size(px(10.0))
-                .text_color(style::text())
-                .child(div().min_w_0().truncate().child(label))
-        };
-        let mut row = div()
-            .w(px(w))
-            .h(px(TRAY_H))
-            .px(px(14.0))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .rounded(px(14.0))
-            .bg(style::tile())
-            .border_1()
-            .border_color(style::edge())
-            .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(format!("{n:02}")));
-        for (i, item) in shown.into_iter().enumerate() {
-            let label = match &item {
-                Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).upper()),
-                Chip::File(path) => self.files.iter().find(|f| &f.path == path).map(|f| f.label()).unwrap_or_default(),
-                Chip::Skill(path) => self.skill_refs.iter().find(|s| &s.path == path).map(|s| format!("${}", s.name)).unwrap_or_default(),
-            };
-            let is_armed = armed.as_ref() == Some(&item);
-            row = row.child(
-                chip(label)
-                    .when(is_armed, |c| c.border_color(style::red())) // red: DESTRUCTIVE
-                    .id(("chip", i))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(style::edge_lit()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.remove_chip(&item);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
-            );
-        }
-        if hidden > 0 {
-            row = row.child(chip(format!("+{hidden}")).text_color(style::muted()));
-        }
-        row = row.child(div().flex_1()).child(
-            div()
-                .id("chips-clear")
-                .flex_none()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(style::key_hover()))
-                .font_family(style::mono())
-                .text_size(px(10.0))
-                .text_color(style::faint())
-                .child(i18n::t("clear"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _e, _w, cx| {
-                        this.clear_chips();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                ),
-        );
-        div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(row).into_any_element()
-    }
-
-    fn render_dock(&mut self, vw: f32, vh: f32, dock_h: f32, t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let (w, closed_w, full_w) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_full_w);
-        // 0 = closed (apps + orb), 1 = fully open text input
-        let openness = ((w - closed_w) / (full_w - closed_w)).clamp(0.0, 1.0);
+    /// The dock segment, laid out live: closed, app keys split evenly around the orb; opening, the keys
+    /// fade (SNAP), the orb shrinks from 76 to 44 and slides to the left, and the input appears at 70%
+    /// of the width travel. After a submit the sent text fades out where it was typed.
+    fn render_dock(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (w, h) = (p.w, p.h);
+        let openness = self.input_openness();
         let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-
         let tool = self.tool_until.map_or(false, |u| Instant::now() < u);
         let mode = if listening {
             orb::Mode::Listening
@@ -768,18 +542,22 @@ impl Shell {
                 AgentState::Thinking | AgentState::Connecting => orb::Mode::Thinking,
                 AgentState::Permission => orb::Mode::Alert,
                 AgentState::Offline => orb::Mode::Offline,
+                // The composer works on the active workspace: the orb thinks while the user's agent is idle.
+                AgentState::Idle if self.ws_composing().is_some() => orb::Mode::Thinking,
                 AgentState::Idle => orb::Mode::Idle,
             }
         };
-        let orb_size = ORB - (ORB - 44.0) * openness;
-        let x = (vw - w) / 2.0;
-        let y = vh - 24.0 - dock_h;
-        self.desk.hit.push((x, y, w, dock_h));
+        let orb_size = (ORB - (ORB - ORB_OPEN) * openness + self.island.breath.get()).max(24.0);
+        let well = orb_size + 6.0;
+        let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
 
         // The orb sits in a recessed well, like a grille set into the module.
         let orb_el = div()
-            .flex_none()
-            .size(px(orb_size + 6.0))
+            .id("orb")
+            .absolute()
+            .left(px(orb_x))
+            .top(px((h - well) / 2.0))
+            .size(px(well))
             .rounded_full()
             .bg(style::bg())
             .border_1()
@@ -788,7 +566,6 @@ impl Shell {
             .items_center()
             .justify_center()
             .child(self.desk.orb.sphere(t, mode, orb_size))
-            .id("orb")
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -817,43 +594,47 @@ impl Shell {
                 cx.notify();
             }))
             .absolute()
-            .top(px(y))
-            .left(px(x))
+            .top(px(p.y))
+            .left(px(p.x))
             .w(px(w))
-            .h(px(dock_h))
-            .flex()
-            .items_center()
+            .h(px(h))
             .overflow_hidden()
-            .rounded(px(22.0))
-            // The closed dock is a solid strip; opening, its body fades away and the input floats free.
-            .bg(gpui::Rgba { a: 1.0 - openness, ..style::tile() })
-            .border_1()
-            .border_color(gpui::Rgba { a: 1.0 - openness, ..style::edge() })
-            .px(px(16.0))
-            .child(div().absolute().top_0().left(px(22.0)).right(px(22.0)).h(px(1.0)).opacity(1.0 - openness).bg(style::bevel()));
+            .rounded(px(p.r));
 
-        if openness < 0.05 {
-            // Closed: a hardware strip, app keys split evenly around the orb (see `key_slots`: an odd count
-            // gets an invisible spacer key at the right end, so the orb stays centered).
+        // The app keys stay on their closed places around the middle and fade as the dock opens (an odd
+        // count leaves the last place on the right empty, so the orb stays centered).
+        let keys_alpha = self.island.keys.get();
+        if keys_alpha > 0.01 {
             let half = key_slots() / 2;
-            let left: Vec<AnyElement> = apps::APPS[..half].iter().map(|a| self.render_app_key(a, cx)).collect();
-            let mut right: Vec<AnyElement> = apps::APPS[half..].iter().map(|a| self.render_app_key(a, cx)).collect();
-            if right.len() < half {
-                right.push(div().flex_none().w(px(apps::KEY)).h(px(apps::KEY + apps::PLINTH)).into_any_element());
+            let (mid, well_closed) = (w / 2.0, ORB + 6.0);
+            let key_y = (h - (apps::KEY + apps::PLINTH)) / 2.0;
+            for (i, app) in apps::APPS.iter().enumerate() {
+                let x = if i < half {
+                    mid - well_closed / 2.0 - 12.0 - (half - i) as f32 * apps::KEY - (half - 1 - i) as f32 * 12.0
+                } else {
+                    mid + well_closed / 2.0 + 12.0 + (i - half) as f32 * (apps::KEY + 12.0)
+                };
+                dock = dock.child(div().absolute().left(px(x)).top(px(key_y)).opacity(keys_alpha).child(self.render_app_key(app, cx)));
             }
-            dock = dock.justify_center().gap(px(12.0)).children(left).child(orb_el).children(right);
-        } else {
-            dock = dock.gap(px(14.0)).child(orb_el);
-
         }
-        // The input only when nearly fully open.
-        self.desk.input_shown = self.desk.typing && openness > 0.92;
+        dock = dock.child(orb_el);
+        // The input only once the width has travelled 70% (it takes the keyboard when drawn).
+        self.desk.input_shown = self.desk.typing && openness >= 0.7;
+        let text_box = || div().absolute().left(px(INPUT_X)).right(px(18.0)).top_0().bottom_0().flex().items_center();
         if self.desk.input_shown {
-            dock = dock.child(div().flex_1().min_w_0().mr(px(12.0)).child(self.input.clone()));
+            dock = dock.child(text_box().opacity(((openness - 0.7) / 0.3).clamp(0.0, 1.0)).child(div().flex_1().min_w_0().child(self.input.clone())));
+        }
+        if let Some((text, at)) = self.island.swallow.as_ref() {
+            let fade = 1.0 - at.elapsed().as_secs_f32() / SWALLOW_FADE.as_secs_f32();
+            dock = dock.child(
+                text_box()
+                    .opacity(fade.clamp(0.0, 1.0))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(style::text()).child(text.clone())),
+            );
         }
         dock
-            // Files dragged over the dock light its border; dropped, they become chips and the input opens.
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::text()))
+            // Files dragged over the dock light it; dropped, they become chips and the input opens.
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(style::bevel()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
                 for path in paths.paths() {
                     this.attach(path.clone());
@@ -873,72 +654,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The dock needs every frame while it morphs, listens, shreds a line, or the agent is busy or asking.
+    /// The dock needs every frame while it listens, the voice scrolls or leaves, or the agent is busy
+    /// or asking (the Island reports its own motion).
     pub(crate) fn dock_busy(&self) -> bool {
         let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-        self.desk.dock_anim
-            || listening
-            || !self.desk.shreds.is_empty()
-            || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
+        listening || self.island.voice.moving() || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
     }
-}
-
-fn trail_alpha(age: usize) -> f32 {
-    TRAIL_FADE[age.min(TRAIL_FADE.len() - 1)]
-}
-
-/// One trail line: a mono label column and the text, never wrapping.
-fn trail_row(line: &TrailLine) -> gpui::Div {
-    div()
-        .h(px(TRAIL_LINE))
-        .px(px(22.0))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex_none()
-                .min_w(px(64.0))
-                .whitespace_nowrap()
-                .font_family(style::mono())
-                .text_size(px(style::size::LABEL))
-                .text_color(style::muted())
-                .child(line.label.upper()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(style::sans())
-                .text_size(px(style::size::BODY))
-                .text_color(if line.emphasis { style::text() } else { style::muted() })
-                .child(line.text.clone()),
-        )
-}
-
-/// A leaving line cut into horizontal strips: each strip is a clipped window onto the same row, drifting
-/// up at its own speed with a little sideways jitter while it fades. Upper strips fly faster, so the line
-/// tears from the top. Pure layout (clipping + offsets), no shader.
-fn render_shred(s: &Shred) -> AnyElement {
-    let p = (s.start.elapsed().as_secs_f32() / SHRED_SECS).clamp(0.0, 1.0);
-    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-    let slice_h = TRAIL_LINE / SHRED_SLICES as f32;
-    let strips = (0..SHRED_SLICES).map(move |i| {
-        // A stable pseudo-random jitter per line and strip.
-        let seed = ((s.line.key as u64).wrapping_mul(2654435761).wrapping_add(i as u64 * 40503) % 1000) as f32 / 500.0 - 1.0;
-        let lift = (SHRED_SLICES - i) as f32 * 7.0 + 10.0 + seed.abs() * 8.0;
-        let dy = -ease * lift;
-        let dx = seed * ease * 14.0;
-        div()
-            .absolute()
-            .left(px(dx))
-            .top(px(i as f32 * slice_h + dy))
-            .w(px(s.w))
-            .h(px(slice_h))
-            .overflow_hidden()
-            .opacity(s.alpha * (1.0 - p))
-            .child(trail_row(&s.line).absolute().left_0().top(px(-(i as f32) * slice_h)).w(px(s.w)))
-    });
-    div().absolute().left(px(s.x)).top(px(s.y)).w(px(s.w)).h(px(TRAIL_LINE)).children(strips).into_any_element()
 }

@@ -1,4 +1,4 @@
-//! Windows and frame pacing: the layer-shell surfaces (os-desktop, os-dock) or the single dev window,
+//! Windows and frame pacing: the layer-shell surfaces (os-desktop, os-dock, os-bar) or the single dev window,
 //! the root element of each surface, the 20 Hz shared ticker, and when each surface asks for frames
 //! (the OR of its parts' `animating`).
 use crate::desktop::{pixels, Part};
@@ -68,8 +68,10 @@ fn idle_fps() -> u64 {
 }
 
 /// 20 Hz ticker for shared state. The full-screen desktop is redrawn only when something changed
-/// (agent events, scans, data), once a second (clock, stats), and at 8 fps while the build scanner runs.
-/// Captions live on the dock, which has its own frames.
+/// (agent events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO"), every
+/// second only while a tile that shows seconds is on screen (the native clock's seconds strip, the
+/// system stats), and at 8 fps while the build scanner runs. Captions live on the dock and the clock
+/// on the top bar, which have their own frames.
 pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let mut last_sec = 0i64;
@@ -78,11 +80,15 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let alive = this.update(cx, |shell, cx| {
                 let changed = shell.tick_state();
+                // Composes wait while the dock input is open or holds a draft.
+                let input_busy = shell.desk.typing || !shell.input.read(cx).text().is_empty();
+                let changed = shell.tick_workspaces(input_busy) || changed;
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.scanner_step().unwrap_or(u64::MAX);
-                if changed || sec != last_sec || scan_step != last_scan_step {
-                    last_sec = sec;
+                let tick = sec != last_sec && (sec / 60 != last_sec / 60 || shell.shows_seconds());
+                last_sec = sec;
+                if changed || tick || scan_step != last_scan_step {
                     last_scan_step = scan_step;
                     cx.notify();
                 }
@@ -115,7 +121,7 @@ impl Render for DockView {
         if busy {
             window.request_animation_frame();
         } else if !self.tick_pending {
-            // Idle: a steady, lower frame rate is enough for the slowly turning orb (faster while a caption types out).
+            // Idle: a steady, lower frame rate is enough for the slowly turning orb.
             self.tick_pending = true;
             let ms = self.shell.read(cx).dock_tick_ms();
             cx.spawn(async move |this, cx| {
@@ -164,11 +170,9 @@ impl Shell {
         self.dock_busy() | menu | self.desk.orb.animating(dt) | self.island.animating(dt)
     }
 
-    /// Dock timer interval when it is not animating: the idle orb rate, 50 ms while a caption types out.
+    /// Dock timer interval when it is not animating: the idle orb rate.
     fn dock_tick_ms(&self) -> u64 {
-        let idle = 1000 / idle_fps();
-        let typing_out = self.caption.as_ref().map_or(false, |c| c.visible() && c.revealed(self.desk.caption_window) < c.text.chars().count());
-        if typing_out { idle.min(50) } else { idle }
+        1000 / idle_fps()
     }
 
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -209,6 +213,11 @@ impl Shell {
             .font_family(style::sans())
             .text_color(style::text())
             .children(layers);
+        // Any press on the desktop or dock surface closes the top bar's dropdown (in the single window
+        // the bar is part of this view and closes itself).
+        if part != Part::All {
+            root = root.capture_any_mouse_down(cx.listener(|this, _e: &MouseDownEvent, _w, cx| this.close_bar_panel(cx)));
+        }
         // A left click that nothing else took closes an open context menu.
         root = root.on_mouse_down(
             MouseButton::Left,
@@ -219,8 +228,11 @@ impl Shell {
             }),
         );
         if part != Part::Dock {
+            // Over os-backdrop's light field the desktop is see-through; without it (not running yet, or
+            // the single window) it is opaque.
+            let see_through = part == Part::Desktop && self.backdrop.connected();
             root = root
-                .bg(style::bg())
+                .when(!see_through, |r| r.bg(style::bg()))
                 .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| this.on_scroll(ev, cx)))
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
                     let changed = if e.pressed_button == Some(MouseButton::Left) {
@@ -277,7 +289,11 @@ pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     cx.open_window(WindowOptions { window_bounds: Some(window_bounds), ..Default::default() }, move |window, cx| {
         window.focus(&shell.read(cx).focus.clone(), cx);
         let handle = window.window_handle();
-        shell.update(cx, |shell, _| shell.input_window = Some(handle));
+        let bar = cx.new(|cx| crate::topbar::Bar::new(shell.clone(), false, window, cx));
+        shell.update(cx, |shell, _| {
+            shell.input_window = Some(handle);
+            shell.bar = Some(bar);
+        });
         shell
     })
     .unwrap();
@@ -295,16 +311,19 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
     let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
     const DOCK_H: f32 = 760.0;
 
+    // The desktop sits on the Bottom layer over os-backdrop (Background): different layers keep that
+    // order when either process restarts (inside one layer the newest surface would be on top).
     let desktop = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), screen))),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "os-desktop".into(),
-            layer: Layer::Background,
+            layer: Layer::Bottom,
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             exclusive_zone: Some(px(-1.0)),
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             ..Default::default()
         }),
+        window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
     let s = shell.clone();
@@ -340,6 +359,29 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
             shell.input_window = Some(handle);
         });
         cx.new(|_| DockView { shell: s, tick_pending: false, last_frame: Instant::now() })
+    });
+
+    // The top bar: its own surface, so its clock and status redraws never repaint the desktop. It reserves
+    // the strip's height (the desktop ignores reserved space and already lays its grid out below it).
+    // A dropdown grows the surface while it is open (topbar.rs).
+    let bar = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(crate::topbar::BAR_H))))),
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "os-bar".into(),
+            layer: Layer::Top,
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            exclusive_zone: Some(px(crate::topbar::BAR_H)),
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            ..Default::default()
+        }),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let s = shell.clone();
+    let _ = cx.open_window(bar, move |window, cx| {
+        let bar = cx.new(|cx| crate::topbar::Bar::new(s.clone(), true, window, cx));
+        s.update(cx, |shell, _| shell.bar = Some(bar.clone()));
+        bar
     });
     true
 }

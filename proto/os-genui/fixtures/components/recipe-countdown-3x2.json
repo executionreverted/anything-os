@@ -1,0 +1,32 @@
+{
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "left",
+          "label": "Holidays",
+          "span": 6,
+          "to": "2026-12-24T18:00"
+        },
+        "type": "Countdown"
+      },
+      {
+        "props": {
+          "key": "month",
+          "marked": [
+            "2026-12-24T18:00"
+          ],
+          "month": "2026-12-24T18:00",
+          "span": 6
+        },
+        "type": "Calendar"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

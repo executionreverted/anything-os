@@ -1,72 +1,32 @@
-//! Transcript reader: grows out of the selected row (or a live card) and morphs into a right-hand module.
-//! The row's keycap and title are a shared element: they travel and scale into the panel header while the
-//! row's background becomes the panel; secondary content fades in after the geometry is mostly there.
-//! Motion is a critically damped spring (~280 ms settle). The transcript is a virtualized list (only the
-//! visible blocks are built per frame), content morphs in place on reselect, and tool chips / notes expand
-//! on springs. Frames only while something moves.
+//! Transcript reader: grows out of the selected row and morphs into a right-hand module. The row's
+//! keycap and title are a shared element: they travel and scale into the panel header while the row's
+//! background becomes the panel; secondary content fades in after the geometry is mostly there.
+//! Geometry rides an OPEN spring (CLOSE when it retracts), content opacity SNAP, expanding chips POP.
+//! The transcript is a virtualized list (only the visible blocks are built per frame); after it come the
+//! in-app chat's turns (streaming) and the OS composer's pending bubble. Frames only while something moves.
 use crate::actions::{self, Why};
-use crate::composer::{user_turns, Pending};
+use crate::chat::Turn;
+use crate::composer::user_turns;
 use crate::i18n::t;
 use crate::model::*;
-use crate::{claude, codex, hhmm, keycap, label, opencode, Hub, BAR_H, CARD_H, CARD_W, GAP, INNER, LIVE_EMPTY_H, LIVE_H, LIVE_LABEL_H, PAD, ROW_H};
+use crate::{claude, codex, hhmm, keycap, label, opencode, Hub, INNER, PAD, ROW_H};
 use gpui::{
     div, font, list, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FollowMode, Font, FontWeight, ListAlignment, ListState, MouseButton,
     SharedString, StyledText, TextRun, Window,
 };
+use os_ui::icons::{icon, tip, Icon};
+use os_ui::motion::{Animated, Preset, Spring};
 use os_ui::style;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
-/// Natural frequency for a critically damped spring that settles (2%) in ~280 ms: 5.8 / 0.28.
-const OMEGA: f32 = 20.7;
 /// While a session is live, its transcript is re-read at most this often.
 const RELOAD_EVERY: Duration = Duration::from_secs(5);
 /// Show READING… only when a load takes longer than this.
 const READING_DELAY: Duration = Duration::from_millis(150);
 /// Pressed-key feedback stays this long.
 const FLASH: Duration = Duration::from_millis(1200);
-
-#[derive(Clone, Copy, Debug)]
-pub struct Spring {
-    pub x: f32,
-    v: f32,
-    pub target: f32,
-}
-
-impl Spring {
-    pub fn new(x: f32) -> Self {
-        Self { x, v: 0.0, target: x }
-    }
-
-    /// Exact critically damped step; returns true while still moving.
-    pub fn step(&mut self, dt: f32) -> bool {
-        let d = self.x - self.target;
-        let scale = self.target.abs().max(1.0);
-        if d.abs() < 0.0015 * scale && self.v.abs() < 0.01 * scale {
-            self.x = self.target;
-            self.v = 0.0;
-            return false;
-        }
-        let e = (-OMEGA * dt).exp();
-        let k = self.v + OMEGA * d;
-        self.x = self.target + (d + k * dt) * e;
-        self.v = (self.v - OMEGA * k * dt) * e;
-        true
-    }
-
-    pub fn snap(&mut self, x: f32) {
-        self.x = x;
-        self.v = 0.0;
-        self.target = x;
-    }
-
-    /// Restart from `x` toward the current target (content morph).
-    pub fn kick(&mut self, x: f32) {
-        self.x = x;
-        self.v = 0.0;
-    }
-}
 
 /// Where the reader grows from: the rect, plus the shared elements (keycap, title) inside it.
 #[derive(Clone, Copy)]
@@ -90,9 +50,8 @@ impl Origin {
 
 #[derive(Clone, Copy)]
 struct Flash {
-    key: usize,
-    text: &'static str,
-    bad: bool,
+    key: Key,
+    ok: bool,
     tok: u64,
 }
 
@@ -122,15 +81,36 @@ pub fn build_blocks(items: &[Item]) -> Vec<Block> {
     out
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Key {
-    Resume = 0,
-    CopyId = 1,
-    OpenFolder = 2,
-    Ask = 3,
+/// The reader's keys, in Alt+digit order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Key {
+    Resume,
+    CopyId,
+    OpenFolder,
+    Ask,
+    Rename,
+    Export,
+    Delete,
 }
 
-const KEYS: [(Key, &str); 4] = [(Key::Resume, "resume"), (Key::CopyId, "copy_id"), (Key::OpenFolder, "open_folder"), (Key::Ask, "ask")];
+const KEYS: [(Key, Icon, &str); 7] = [
+    (Key::Resume, Icon::Terminal, "resume"),
+    (Key::CopyId, Icon::Copy, "copy_id"),
+    (Key::OpenFolder, Icon::FolderOpen, "open_folder"),
+    (Key::Ask, Icon::Ask, "ask"),
+    (Key::Rename, Icon::Rename, "rename"),
+    (Key::Export, Icon::Download, "export"),
+    (Key::Delete, Icon::Trash, "delete"),
+];
+
+/// What the open session allows, checked off the UI thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Can {
+    pub resume: Result<(), Why>,
+    pub folder: Result<(), Why>,
+    /// The in-app chat (an ACP agent for the harness, a folder to run it in).
+    pub chat: Result<(), Why>,
+}
 
 pub struct Reader {
     pub open: bool,
@@ -141,13 +121,12 @@ pub struct Reader {
     /// Transcript opacity (fades out while a new transcript loads, back in when it arrives).
     tx: Spring,
     origin: Origin,
-    last: Option<Instant>,
     pub session: Option<Session>,
     pub transcript: Option<Transcript>,
     /// Session the shown transcript belongs to (it can lag behind `session` during a reselect).
     tx_key: Option<(Harness, String)>,
     blocks: Vec<Block>,
-    list: ListState,
+    pub list: ListState,
     gen: u64,
     /// A newer transcript is loading; the old one stays visible and fades.
     pending: bool,
@@ -155,14 +134,13 @@ pub struct Reader {
     /// Expanded chips / notes / tool groups, by stable id, and their open/close springs.
     expanded: HashSet<String>,
     anim: HashMap<String, Spring>,
-    /// (resume, open folder) availability, checked off the UI thread; None while checking.
-    can: Option<(Result<(), Why>, Result<(), Why>)>,
+    pub can: Option<Can>,
     flash: Option<Flash>,
     flash_tok: u64,
-    keyw: [Spring; 4],
-    hover_key: Option<usize>,
     last_load: Option<Instant>,
     reload_queued: bool,
+    /// List entries after the transcript blocks (chat turns, the pending bubble).
+    tail_n: usize,
 }
 
 impl Reader {
@@ -171,11 +149,10 @@ impl Reader {
         list.set_follow_mode(FollowMode::Tail);
         Self {
             open: false,
-            p: Spring::new(0.0),
-            c: Spring::new(0.0),
-            tx: Spring::new(0.0),
+            p: Spring::ratio(Preset::Open, 0.0),
+            c: Spring::ratio(Preset::Snap, 0.0),
+            tx: Spring::ratio(Preset::Snap, 0.0),
             origin: Origin::zero(),
-            last: None,
             session: None,
             transcript: None,
             tx_key: None,
@@ -189,10 +166,9 @@ impl Reader {
             can: None,
             flash: None,
             flash_tok: 0,
-            keyw: [Spring::new(0.0); 4],
-            hover_key: None,
             last_load: None,
             reload_queued: false,
+            tail_n: 0,
         }
     }
 
@@ -201,13 +177,13 @@ impl Reader {
     }
 
     pub fn progress(&self) -> f32 {
-        self.p.x.clamp(0.0, 1.0)
+        self.p.get().clamp(0.0, 1.0)
     }
 
     /// Expansion progress of an id (0 closed, 1 open).
     fn prog(&self, id: &str) -> f32 {
         match self.anim.get(id) {
-            Some(s) => s.x.clamp(0.0, 1.0),
+            Some(s) => s.get().clamp(0.0, 1.0),
             None if self.expanded.contains(id) => 1.0,
             None => 0.0,
         }
@@ -218,15 +194,14 @@ impl Reader {
         if open {
             self.expanded.insert(id.to_string());
         }
-        let s = self.anim.entry(id.to_string()).or_insert_with(|| Spring::new(if open { 0.0 } else { 1.0 }));
-        s.target = if open { 1.0 } else { 0.0 };
-        self.last = None;
+        let s = self.anim.entry(id.to_string()).or_insert_with(|| Spring::ratio(Preset::Pop, if open { 0.0 } else { 1.0 }));
+        s.to_with(if open { 1.0 } else { 0.0 }, if open { Preset::Pop } else { Preset::Close });
     }
 }
 
-/// Docked reader width for a window width.
-pub fn reader_w(vw: f32) -> f32 {
-    (vw * 0.56).clamp(380.0, 780.0).min((vw - PAD * 2.0 - 300.0).max(320.0))
+/// Docked reader width for a main-area width.
+pub fn reader_w(mw: f32) -> f32 {
+    (mw * 0.58).clamp(380.0, 800.0).min((mw - PAD * 2.0 - 300.0).max(320.0))
 }
 
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -237,23 +212,19 @@ pub fn mix(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
     gpui::Rgba { r: lerp(a.r, b.r, t), g: lerp(a.g, b.g, t), b: lerp(a.b, b.b, t), a: lerp(a.a, b.a, t) }
 }
 
-/// Width of a reader key for its label (JetBrains Mono advance is 0.6 em).
-fn key_w(text: &str) -> f32 {
-    46.0 + text.chars().count() as f32 * 6.3
-}
-
-fn why_text(w: Why) -> String {
+pub fn why_text(w: Why) -> String {
     match w {
         Why::ShellOwned => t("why_shell").to_string(),
         Why::NoFolder => t("why_folder").to_string(),
         Why::NoProgram(p) => format!("{p} {}", t("why_program")),
         Why::BadId => t("why_id").to_string(),
+        Why::Running => t("why_running").to_string(),
     }
 }
 
 /// i18n label of a note key; unknown keys (literal commands) are shown in ASCII upper case.
 pub fn note_label(key: &str) -> String {
-    const KNOWN: [&str; 16] = [
+    const KNOWN: [&str; 21] = [
         "compacted",
         "api_error",
         "auth_error",
@@ -270,8 +241,27 @@ pub fn note_label(key: &str) -> String {
         "shell_input",
         "tools",
         "failed_n",
+        "refused",
+        "turn_limit",
+        "agent_exited",
+        "needs_signin",
+        "chat_failed",
     ];
     KNOWN.iter().find(|k| **k == key).map(|k| t(k).to_string()).unwrap_or_else(|| key.to_ascii_uppercase())
+}
+
+/// The line icon of a tool, by its name or ACP kind.
+pub fn tool_icon(name: &str) -> Icon {
+    let n = name.to_ascii_lowercase();
+    match n.as_str() {
+        "bash" | "shell" | "exec_command" | "local_shell" | "execute" | "container.exec" => Icon::Terminal,
+        "read" | "view" | "cat" => Icon::FileText,
+        "edit" | "write" | "multiedit" | "apply_patch" | "patch" | "notebookedit" | "delete" | "move" => Icon::Rename,
+        "grep" | "glob" | "search" | "list" | "ls" | "find" => Icon::Search,
+        "webfetch" | "fetch" | "websearch" | "web_search" => Icon::Link,
+        "todowrite" | "todo" | "think" | "task" | "agent" => Icon::List,
+        _ => Icon::Wand,
+    }
 }
 
 // ---------- minimal markdown ----------
@@ -494,6 +484,7 @@ fn detail_el(detail: &str, error: bool) -> Div {
         .pl(px(10.0))
         .py(px(4.0))
         .border_l_1()
+        // red: NEEDS-YOU (the output of a failed call)
         .border_color(if error { style::red() } else { style::edge_lit() })
         .flex()
         .flex_col()
@@ -505,6 +496,7 @@ fn detail_el(detail: &str, error: bool) -> Div {
 }
 
 /// A sent message the transcript does not hold yet: the user bubble, faint.
+/// A message waiting in the OS shell's inbox: the user bubble, faint.
 fn pending_el(text: &str, width: f32) -> Div {
     div()
         .flex()
@@ -512,44 +504,50 @@ fn pending_el(text: &str, width: f32) -> Div {
         .items_end()
         .gap(px(4.0))
         .opacity(0.55)
-        .child(label(format!("{} · {}", t("you"), t("queued")), style::faint()))
-        .child(
-            div()
-                .max_w(px(width * 0.86))
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(12.0))
-                .bg(style::key())
-                .border_1()
-                .border_color(style::edge())
-                .font_family(style::sans())
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .text_color(style::muted())
-                .child(text.to_string()),
-        )
+        .child(div().flex().gap(px(8.0)).child(label(t("you"), style::faint())).child(label(t("queued"), style::faint())))
+        .child(bubble(text, width, style::muted()))
+}
+
+fn bubble(text: &str, width: f32, color: gpui::Rgba) -> Div {
+    div()
+        .max_w(px(width * 0.86))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(12.0))
+        .bg(style::key())
+        .border_1()
+        .border_color(style::edge())
+        .font_family(style::sans())
+        .text_size(px(13.0))
+        .line_height(px(19.0))
+        .text_color(color)
+        .child(text.to_string())
 }
 
 fn detail_est(detail: &str) -> f32 {
     detail.lines().count() as f32 * 14.0 + 16.0
 }
 
+/// "WHO  12:30" over a message.
+fn stamp(who: String, ts: Option<i64>) -> Div {
+    div().flex().gap(px(8.0)).child(label(who, style::faint())).children(ts.map(|ts| label(hhmm(ts), style::faint())))
+}
+
 impl Hub {
-    /// On-screen rect of a session row at full list width, in body coordinates (clamped into the list).
-    fn row_rect(&self, key: &(Harness, String), vw: f32, body_h: f32) -> (f32, f32, f32, f32) {
-        let live_h = if self.snap.live.is_empty() { LIVE_EMPTY_H } else { LIVE_H };
+    /// On-screen rect of a session row at full list width, in main-area coordinates (clamped into the list).
+    fn row_rect(&self, key: &(Harness, String)) -> (f32, f32, f32, f32) {
         let scroll_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
         let r = self.row_of(key).unwrap_or(0) as f32;
-        let top = PAD + live_h + GAP + 1.0 + BAR_H;
-        let y = (top + r * ROW_H + scroll_y).clamp(top, (body_h - PAD - ROW_H).max(top));
-        (PAD + 1.0 + INNER, y, vw - PAD * 2.0 - 2.0 - INNER * 2.0, ROW_H)
+        let top = self.list_top;
+        let y = (top + r * ROW_H + scroll_y).clamp(top, (self.main_h - PAD - ROW_H).max(top));
+        (PAD + 1.0 + INNER, y, self.main_w - PAD * 2.0 - 2.0 - INNER * 2.0, ROW_H)
     }
 
     /// The row as a shared element: rect, keycap and title positions (matches list_rows' layout).
-    pub fn row_origin(&self, key: &(Harness, String), vw: f32, body_h: f32) -> Origin {
-        let (x, y, w, h) = self.row_rect(key, vw, body_h);
+    fn row_origin(&self, key: &(Harness, String)) -> Origin {
+        let (x, y, w, h) = self.row_rect(key);
         let lead = self.row_lead(key);
-        let cols = crate::row_cols_w(w);
+        let cols = crate::sessions::row_cols_w(w);
         Origin {
             rect: (x, y, w, h),
             cap: (x + 1.0 + 10.0 + lead, y + (ROW_H - 18.0) / 2.0),
@@ -561,51 +559,50 @@ impl Hub {
         }
     }
 
-    /// A live card as the origin: its keycap and title line become the panel header.
-    pub fn card_origin(&self, card: usize) -> Origin {
-        let x = PAD + 1.0 + INNER + card as f32 * (CARD_W + GAP);
-        let y = PAD + 1.0 + LIVE_LABEL_H;
-        Origin {
-            rect: (x, y, CARD_W, CARD_H),
-            cap: (x + 11.0, y + 12.0),
-            title: (x + 11.0, y + 36.0, CARD_W - 22.0),
-            title_size: 12.0,
-            radius: 12.0,
-            bg: style::bg(),
-            row: false,
-        }
+    /// A session without a row (a fresh in-app chat): the panel pops in from a slightly smaller rect.
+    fn pop_origin(&self) -> Origin {
+        let rw = reader_w(self.main_w);
+        let (fx, fy, fh) = (self.main_w - PAD - rw, PAD, self.main_h - PAD * 2.0);
+        let (x, y, w, h) = (fx + rw * 0.04, fy + fh * 0.04, rw * 0.92, fh * 0.92);
+        Origin { rect: (x, y, w, h), cap: (x + 17.0, y + 17.0), title: (x + 17.0, y + 45.0, w - 34.0), title_size: style::size::LEAD, radius: style::RADIUS, bg: style::tile(), row: false }
     }
 
     /// Opens the reader on the selected session (or re-targets it), growing out of `origin` or the row.
     pub fn show_reader(&mut self, origin: Option<Origin>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.selected().cloned() else { return };
-        let fresh = !self.reader.open && self.reader.p.x < 0.02;
+        self.show_reader_for(s, origin, window, cx);
+    }
+
+    pub fn show_reader_for(&mut self, s: Session, origin: Option<Origin>, window: &mut Window, cx: &mut Context<Self>) {
+        let fresh = !self.reader.open && self.reader.p.get() < 0.02;
         if fresh {
-            let vp = window.viewport_size();
-            let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-            self.reader.origin = origin.unwrap_or_else(|| self.row_origin(&s.key(), vw, vh - crate::HEADER_H));
+            let k = s.key();
+            self.reader.origin = origin.unwrap_or_else(|| if self.row_of(&k).is_some() { self.row_origin(&k) } else { self.pop_origin() });
             self.reader.c.snap(0.0);
             self.reader.tx.snap(0.0);
         }
         self.reader.open = true;
-        self.reader.p.target = 1.0;
-        self.reader.c.target = 1.0;
-        self.reader.tx.target = 1.0;
-        self.reader.last = None;
+        self.reader.p.to_with(1.0, Preset::Open);
+        self.reader.c.to(1.0);
+        self.reader.tx.to(1.0);
         if self.reader.key() != Some(s.key()) {
             self.blur_composer(window, cx);
             if !fresh {
                 // Content morphs in place: the new header fades in from zero.
-                self.reader.c.kick(0.0);
+                self.reader.c.snap(0.0);
+                self.reader.c.to(1.0);
             }
             self.reader.can = None;
-            self.reader.hover_key = None;
             self.reader.flash = None;
             self.reader.session = Some(s.clone());
             let key = s.key();
             self.bg(
                 cx,
-                move || (actions::resume_check(&s).map(|_| ()), actions::folder_check(&s.cwd)),
+                move || Can {
+                    resume: actions::resume_check(&s).map(|_| ()),
+                    folder: actions::folder_check(&s.cwd),
+                    chat: actions::chat_check(&s),
+                },
                 move |this, can, _cx| {
                     if this.reader.key() == Some(key) {
                         this.reader.can = Some(can);
@@ -616,22 +613,53 @@ impl Hub {
         }
     }
 
-    /// Retracts the reader into the row that owns it (Esc, the CLOSE key, or a click on the open row).
+    /// A session the in-app chat just opened: show it in the Sessions view with its composer focused.
+    pub fn open_new_session(&mut self, s: Session, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != crate::View::Sessions || self.harness.map_or(false, |h| h != s.harness) {
+            self.go(crate::View::Sessions, None, window, cx);
+        }
+        if self.reader.open {
+            self.hide_reader_now(window, cx);
+        }
+        self.sel = Some(s.key());
+        self.show_reader_for(s, None, window, cx);
+        self.focus_composer(window, cx);
+    }
+
+    /// Retracts the reader into the row that owns it (Esc, the close key, or a click on the open row).
     pub fn hide_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.reader.open {
             return;
         }
         self.blur_composer(window, cx);
-        let vp = window.viewport_size();
-        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         if let Some(k) = self.reader.key().filter(|k| self.row_of(k).is_some()) {
-            self.reader.origin = self.row_origin(&k, vw, vh - crate::HEADER_H);
+            self.reader.origin = self.row_origin(&k);
         }
         self.reader.open = false;
-        self.reader.p.target = 0.0;
-        self.reader.c.target = 0.0;
-        self.reader.tx.target = 0.0;
-        self.reader.last = None;
+        self.reader.p.to_with(0.0, Preset::Close);
+        self.reader.c.to(0.0);
+        self.reader.tx.to(0.0);
+    }
+
+    /// Closes the reader without motion (the view under it changes).
+    pub fn hide_reader_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blur_composer(window, cx);
+        self.reader.open = false;
+        self.reader.p.snap(0.0);
+        self.reader.c.snap(0.0);
+        self.reader.tx.snap(0.0);
+        self.clear_reader();
+    }
+
+    fn clear_reader(&mut self) {
+        let r = &mut self.reader;
+        r.session = None;
+        r.transcript = None;
+        r.tx_key = None;
+        r.blocks.clear();
+        r.list.reset(0);
+        r.tail_n = 0;
+        r.pending = false;
     }
 
     fn load_transcript(&mut self, cx: &mut Context<Self>) {
@@ -646,7 +674,7 @@ impl Hub {
             self.reader.pending = true;
             self.reader.show_reading = false;
             if self.reader.transcript.is_some() {
-                self.reader.tx.target = 0.0;
+                self.reader.tx.to(0.0);
             }
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(READING_DELAY).await;
@@ -677,13 +705,12 @@ impl Hub {
                     }
                 }
             },
-            move |this, (tr, failed), _cx| {
+            move |this, (tr, failed), cx| {
                 if this.reader.gen != gen {
                     return;
                 }
                 if failed {
-                    // A background failure, not tied to a key: the header status reports it.
-                    this.set_status(t("read_failed"), true);
+                    this.set_status(t("read_failed"), true, cx);
                 }
                 this.set_transcript(tr, key, same);
             },
@@ -695,33 +722,57 @@ impl Hub {
         self.reader.tx_key.as_ref() == Some(key)
     }
 
-    /// Re-reads the open transcript now when it shows `key` (the composer following a reply).
+    /// Re-reads the open transcript now when it shows `key` (a reply landed in the harness's files).
     pub fn reload_now(&mut self, key: &(Harness, String), cx: &mut Context<Self>) {
-        if self.reader.open && self.reader_shows(key) && !self.reader.pending {
+        if self.reader.open && self.reader_shows(key) && !self.reader.pending && !self.chat_busy(key) {
             self.load_transcript(cx);
         }
     }
 
-    /// Whether the composer's pending bubble ends the shown transcript (it is the list's last entry).
-    fn bubble_shown(&self) -> bool {
-        self.reader.transcript.is_some() && self.composer.pending.as_ref().map_or(false, |p| self.reader_shows(&p.key))
+    /// The chat turns shown after the reader's transcript.
+    fn tail_turns(&self) -> &[Turn] {
+        match self.reader.tx_key.as_ref().and_then(|k| self.chat(k)) {
+            Some(c) => &c.turns,
+            None => &[],
+        }
     }
 
-    /// Sets (or clears) the pending bubble and grows or shrinks the transcript list by it.
-    pub fn set_pending(&mut self, pending: Option<Pending>) {
-        let before = self.bubble_shown();
-        self.composer.pending = pending;
-        let after = self.bubble_shown();
-        let n = self.reader.blocks.len() + self.reader.transcript.as_ref().map_or(0, |t| t.head_cut as usize);
-        match (before, after) {
-            (false, true) => self.reader.list.splice(n..n, 1),
-            (true, false) => self.reader.list.splice(n..n + 1, 0),
-            (true, true) => self.reader.list.splice(n..n + 1, 1),
-            (false, false) => {}
+    /// Whether the composer's pending bubble ends the shown transcript.
+    fn bubble_shown(&self) -> bool {
+        self.composer.pending.as_ref().map_or(false, |p| self.reader_shows(&p.key))
+    }
+
+    fn tail_len(&self) -> usize {
+        self.tail_turns().len() + self.bubble_shown() as usize
+    }
+
+    /// Brings the list's tail entries in line with the chat turns and the pending bubble; every tail entry
+    /// is measured again (streamed text changes their height).
+    pub fn sync_tail(&mut self) {
+        if self.reader.transcript.is_none() {
+            return;
         }
-        if after {
+        let want = self.tail_len();
+        let n0 = self.reader.blocks.len() + self.reader.transcript.as_ref().map_or(0, |t| t.head_cut as usize);
+        let following = self.reader.list.is_following_tail();
+        self.reader.list.splice(n0..n0 + self.reader.tail_n, want);
+        self.reader.tail_n = want;
+        if following || want > 0 {
             self.reader.list.set_follow_mode(FollowMode::Tail);
         }
+    }
+
+    /// A chat's turns changed: re-measure them when the reader shows that session.
+    pub fn tail_changed(&mut self, key: &(Harness, String)) {
+        if self.reader_shows(key) {
+            self.sync_tail();
+        }
+    }
+
+    /// Sets (or clears) the OS composer's pending bubble.
+    pub fn set_pending(&mut self, pending: Option<crate::composer::Pending>) {
+        self.composer.pending = pending;
+        self.sync_tail();
     }
 
     fn set_transcript(&mut self, tr: Transcript, key: (Harness, String), same: bool) {
@@ -729,10 +780,17 @@ impl Hub {
         if self.composer.pending.as_ref().map_or(false, |p| p.key == key && p.users_before.map_or(false, |b| user_turns(&tr.items) > b)) {
             self.composer.pending = None;
         }
-        let bubble = self.composer.pending.as_ref().map_or(false, |p| p.key == key);
+        self.reconcile_turns(&key, &tr);
         let r = &mut self.reader;
         r.blocks = build_blocks(&tr.items);
-        let count = r.blocks.len() + tr.head_cut as usize + bubble as usize;
+        r.transcript = Some(tr);
+        r.tx_key = Some(key);
+        r.pending = false;
+        r.show_reading = false;
+        let tail = self.tail_len();
+        let r = &mut self.reader;
+        let count = r.blocks.len() + r.transcript.as_ref().map_or(0, |t| t.head_cut as usize) + tail;
+        r.tail_n = tail;
         if same {
             // Live tail: stay at the bottom when following, otherwise keep the reading position.
             let following = r.list.is_following_tail();
@@ -749,24 +807,19 @@ impl Hub {
             r.list.set_follow_mode(FollowMode::Tail);
             r.expanded.clear();
             r.anim.clear();
-            r.tx.kick(0.0);
-            r.tx.target = if r.open { 1.0 } else { 0.0 };
-            r.last = None;
+            r.tx.snap(0.0);
+            r.tx.to(if r.open { 1.0 } else { 0.0 });
         }
-        r.transcript = Some(tr);
-        r.tx_key = Some(key);
-        r.pending = false;
-        r.show_reading = false;
     }
 
     /// Snapshot arrived: refresh the open session's metadata and live-tail its transcript when it changed
-    /// (at most every RELOAD_EVERY while it keeps changing).
+    /// (at most every RELOAD_EVERY while it keeps changing; never while an in-app turn streams).
     pub fn reader_sync(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.reader.key() else { return };
         let Some(s) = self.session(&key).cloned() else { return };
-        let changed = self.reader.session.as_ref().map_or(true, |old| old.updated_ms != s.updated_ms || old.messages != s.messages);
+        let changed = self.reader.session.as_ref().map_or(true, |old| old.updated_ms != s.updated_ms || old.messages != s.messages || old.source != s.source);
         self.reader.session = Some(s);
-        if !(changed && self.reader.open && self.reader.transcript.is_some() && !self.reader.pending) {
+        if !(changed && self.reader.open && self.reader.transcript.is_some() && !self.reader.pending) || self.chat_busy(&key) {
             return;
         }
         let since = self.reader.last_load.map_or(RELOAD_EVERY, |l| l.elapsed());
@@ -779,7 +832,7 @@ impl Hub {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |v, cx| {
                     v.reader.reload_queued = false;
-                    if v.reader.open && v.reader.key() == Some(key) && !v.reader.pending {
+                    if v.reader.open && v.reader.key() == Some(key.clone()) && !v.reader.pending && !v.chat_busy(&key) {
                         v.load_transcript(cx);
                     }
                 });
@@ -789,47 +842,31 @@ impl Hub {
     }
 
     /// Advances the reader's springs. Returns true while any of them moves.
-    pub fn reader_frame(&mut self, dt: f32) -> bool {
+    pub fn reader_frame(&mut self, dt: f32, reduce: bool) -> bool {
         let r = &mut self.reader;
-        let mut moving = r.p.step(dt);
-        moving |= r.c.step(dt);
-        moving |= r.tx.step(dt);
-        for k in r.keyw.iter_mut() {
-            moving |= k.step(dt);
-        }
-        let mut done = Vec::new();
-        for (id, s) in r.anim.iter_mut() {
-            if s.step(dt) {
-                moving = true;
-            } else {
-                done.push(id.clone());
-            }
-        }
-        for id in done {
-            r.anim.remove(&id);
-        }
-        if !moving && !r.open && r.p.x <= 0.0005 {
-            r.session = None;
-            r.transcript = None;
-            r.tx_key = None;
-            r.blocks.clear();
-            r.list.reset(0);
-            r.pending = false;
+        let mut moving = r.p.step(dt, reduce);
+        moving |= r.c.step(dt, reduce);
+        moving |= r.tx.step(dt, reduce);
+        r.anim.retain(|_, s| {
+            let m = s.step(dt, reduce);
+            moving |= m;
+            m
+        });
+        if !moving && !self.reader.open && self.reader.p.get() <= 0.0005 && self.reader.session.is_some() {
+            self.clear_reader();
         }
         moving
     }
 
-    fn flash_key(&mut self, key: Key, text: &'static str, bad: bool, cx: &mut Context<Self>) {
+    fn flash_key(&mut self, key: Key, ok: bool, cx: &mut Context<Self>) {
         self.reader.flash_tok += 1;
         let tok = self.reader.flash_tok;
-        self.reader.flash = Some(Flash { key: key as usize, text, bad, tok });
-        self.reader.last = None;
+        self.reader.flash = Some(Flash { key, ok, tok });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FLASH).await;
             let _ = this.update(cx, |v, cx| {
                 if v.reader.flash.map_or(false, |f| f.tok == tok) {
                     v.reader.flash = None;
-                    v.reader.last = None;
                     cx.notify();
                 }
             });
@@ -837,70 +874,82 @@ impl Hub {
         .detach();
     }
 
+    /// Whether a key can run now; Err(None) while its check is still running.
     fn key_enabled(&self, k: Key) -> Result<(), Option<Why>> {
         let s = self.reader.session.as_ref().ok_or(None)?;
+        let live = self.snap.live.iter().any(|l| l.session.as_ref() == Some(&s.key()) && !l.in_app);
         match k {
-            Key::CopyId => Ok(()),
+            Key::CopyId | Key::Rename => Ok(()),
+            Key::Export => self.reader.transcript.as_ref().filter(|_| self.reader_shows(&s.key())).map(|_| ()).ok_or(None),
             Key::Ask => valid_id(s.harness, &s.id).then_some(()).ok_or(Some(Why::BadId)),
+            Key::Delete if s.harness == Harness::Os && self.snap.os_current.as_deref() == Some(s.id.as_str()) => Err(Some(Why::ShellOwned)),
+            Key::Delete if live || self.chat_busy(&s.key()) => Err(Some(Why::Running)),
+            Key::Delete => valid_id(s.harness, &s.id).then_some(()).ok_or(Some(Why::BadId)),
             Key::Resume => match &self.reader.can {
                 None => Err(None),
-                Some((r, _)) => r.map_err(Some),
+                Some(c) => c.resume.map_err(Some),
             },
             Key::OpenFolder => match &self.reader.can {
                 None => Err(None),
-                Some((_, f)) => f.map_err(Some),
+                Some(c) => c.folder.map_err(Some),
             },
         }
     }
 
-    fn run_key(&mut self, k: Key, cx: &mut Context<Self>) {
+    fn run_key(&mut self, k: Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.reader.session.clone() else { return };
         if self.key_enabled(k).is_err() {
             return;
         }
-        match k {
-            Key::Resume => {
-                self.bg(cx, move || actions::resume(&s).map_err(|e| e.to_string()), move |this, r, cx| match r {
-                    Ok(()) => this.flash_key(k, "opened_key", false, cx),
-                    Err(e) => {
-                        log::warn!("[resume] {e}");
-                        this.flash_key(k, "failed", true, cx)
-                    }
-                });
+        let report = move |this: &mut Hub, r: std::io::Result<()>, what: &str, cx: &mut Context<Hub>| {
+            if let Err(e) = &r {
+                log::warn!("[{what}] {e}");
             }
+            this.flash_key(k, r.is_ok(), cx);
+        };
+        match k {
+            Key::Resume => self.bg(cx, move || actions::resume(&s), move |this, r, cx| report(this, r, "resume", cx)),
             Key::CopyId => {
                 cx.write_to_clipboard(ClipboardItem::new_string(s.id.clone()));
-                self.flash_key(k, "copied_key", false, cx);
+                self.flash_key(k, true, cx);
             }
             Key::OpenFolder => {
                 let dir = s.cwd.clone();
-                self.bg(cx, move || actions::open_folder(&dir).map_err(|e| e.to_string()), move |this, r, cx| match r {
-                    Ok(()) => this.flash_key(k, "opened_key", false, cx),
-                    Err(e) => {
-                        log::warn!("[open folder] {e}");
-                        this.flash_key(k, "failed", true, cx)
-                    }
-                });
+                self.bg(cx, move || actions::open_folder(&dir), move |this, r, cx| report(this, r, "open folder", cx));
             }
-            Key::Ask => {
-                self.bg(cx, move || actions::ask_os_agent(&s).map_err(|e| e.to_string()), move |this, r, cx| match r {
-                    Ok(()) => this.flash_key(k, "sent_key", false, cx),
-                    Err(e) => {
-                        log::warn!("[ask] {e}");
-                        this.flash_key(k, "failed", true, cx)
-                    }
-                });
-            }
+            Key::Ask => self.bg(cx, move || actions::ask_os_agent(&s), move |this, r, cx| report(this, r, "ask", cx)),
+            Key::Rename => self.open_rename(window, cx),
+            Key::Export => self.reader_export(cx),
+            Key::Delete => self.ask_delete(cx),
         }
     }
 
-    /// Alt+1..4 from the keyboard.
-    pub fn reader_key(&mut self, i: usize, cx: &mut Context<Self>) {
+    /// Writes the open transcript to a markdown file.
+    pub fn reader_export(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.reader.session.clone() else { return };
+        let Some(tr) = self.reader.transcript.clone().filter(|_| self.reader_shows(&s.key())) else { return };
+        let title = crate::title_of(&s);
+        self.bg(cx, move || actions::export(&s, &title, &tr), move |this, r, cx| match r {
+            Ok(path) => {
+                let shown = path.strip_prefix(home()).map(|p| format!("~/{}", p.display())).unwrap_or_else(|_| path.display().to_string());
+                this.flash_key(Key::Export, true, cx);
+                this.set_status(format!("{} {shown}", t("exported")), false, cx);
+            }
+            Err(e) => {
+                log::warn!("[export] {e}");
+                this.flash_key(Key::Export, false, cx);
+            }
+        });
+    }
+
+    /// Alt+1..7 from the keyboard.
+    pub fn reader_key(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.reader.open {
             return;
         }
-        let k = KEYS[i.min(3)].0;
-        self.run_key(k, cx);
+        if let Some((k, ..)) = KEYS.get(i) {
+            self.run_key(*k, window, cx);
+        }
     }
 
     // ---------- transcript blocks ----------
@@ -908,9 +957,11 @@ impl Hub {
     fn chip(&self, id: &str, name: &str, arg: &str, error: bool, cx: &mut Context<Self>) -> AnyElement {
         let open = self.reader.expanded.contains(id);
         let idc = id.to_string();
+        // red: NEEDS-YOU (a failed tool call)
+        let ink = if error { style::red() } else { style::muted() };
         div()
             .id(SharedString::from(format!("tool-{id}")))
-            .max_w(px(300.0))
+            .max_w(px(320.0))
             .h(px(22.0))
             .px(px(7.0))
             .flex()
@@ -923,9 +974,10 @@ impl Hub {
             .cursor_pointer()
             .hover(|s| s.bg(style::key()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::key_hover()))
-            .child(label("⌁", if error { style::red() } else { style::faint() }).flex_none())
-            .child(label(name.to_ascii_uppercase(), if error { style::red() } else { style::muted() }).flex_none().font_weight(FontWeight::BOLD))
-            .when(!arg.is_empty(), |d| d.child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::muted()).child(arg.to_string())))
+            .tooltip(tip(name.to_ascii_uppercase()))
+            .child(icon(tool_icon(name), 12.0, ink))
+            .when(!arg.is_empty(), |d| d.child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(ink).child(arg.to_string())))
+            .when(arg.is_empty(), |d| d.child(label(name.to_ascii_uppercase(), ink)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
@@ -962,11 +1014,12 @@ impl Hub {
         } else if arg.is_empty() {
             note_label(key)
         } else {
-            format!("{} · {}", note_label(key), one_line(arg, 60))
+            format!("{}  {}", note_label(key), one_line(arg, 60))
         };
         if let Some(ts) = ts {
-            text = format!("{text} · {}", hhmm(*ts));
+            text = format!("{text}  {}", hhmm(*ts));
         }
+        // red: NEEDS-YOU (an error the session hit)
         let color = if *error { style::red() } else { style::faint() };
         let clickable = !detail.trim().is_empty();
         let p = self.reader.prog(id);
@@ -977,6 +1030,7 @@ impl Hub {
             .items_center()
             .gap(px(8.0))
             .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::rgba(0xff2a1a40) } else { style::edge() }))
+            // red: NEEDS-YOU (an error the session hit)
             .child(label(text, color).when(clickable, |d| d.text_color(if *error { style::red() } else { style::muted() })))
             .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::rgba(0xff2a1a40) } else { style::edge() }))
             .when(clickable, |d| {
@@ -1009,18 +1063,14 @@ impl Hub {
             .into_any_element()
     }
 
-    fn item_el(&self, it: &Item, harness: Harness, width: f32, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let stamp = |who: String, ts: Option<i64>| match ts {
-            Some(ts) => format!("{who} · {}", hhmm(ts)),
-            None => who,
-        };
+    fn item_el(&self, it: &Item, harness: Harness, width: f32, ix: &str, cx: &mut Context<Self>) -> AnyElement {
         match it {
             Item::User { text, ts } => div()
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(px(4.0))
-                .child(label(stamp(t("you").to_string(), *ts), style::faint()))
+                .child(stamp(t("you").to_string(), *ts))
                 .child(
                     div()
                         .max_w(px(width * 0.86))
@@ -1037,7 +1087,7 @@ impl Hub {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(label(stamp(harness.cap().to_string(), *ts), style::faint()))
+                .child(stamp(harness.cap().to_string(), *ts))
                 .child(markdown(text, 13.0, gpui::rgba(0xdcdcdcff), &format!("a{ix}")))
                 .into_any_element(),
             Item::Tool { .. } => self.tool_run(std::slice::from_ref(it), cx).into_any_element(),
@@ -1045,26 +1095,88 @@ impl Hub {
         }
     }
 
-    /// One list entry of the transcript (virtualized: called only for visible blocks).
+    /// Items laid out as blocks (runs of tools folded), for a chat turn.
+    fn items_col(&self, items: &[Item], harness: Harness, width: f32, prefix: &str, cx: &mut Context<Self>) -> Div {
+        let mut col = div().flex().flex_col().gap(px(14.0));
+        for b in build_blocks(items) {
+            col = col.child(match b {
+                Block::Item(i) => self.item_el(&items[i], harness, width, &format!("{prefix}{i}"), cx),
+                Block::Tools(a, z) => self.tool_group(&items[a..z], cx),
+            });
+        }
+        col
+    }
+
+    /// One chat turn: the prompt, what streamed back, and while it runs, what the agent is doing.
+    fn turn_el(&self, turn: &Turn, ix: usize, harness: Harness, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let busy = !turn.done;
+        let doing = turn.items.iter().rev().find_map(|i| match i {
+            Item::Tool { name, arg, .. } => Some(if arg.is_empty() { name.to_ascii_uppercase() } else { one_line(arg, 60) }),
+            _ => None,
+        });
+        let elapsed = self.chat(&(harness, self.reader.tx_key.as_ref().map(|k| k.1.clone()).unwrap_or_default())).and_then(|c| c.turn_started).map(|s| s.elapsed().as_secs());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(4.0))
+                    .child(stamp(t("you").to_string(), Some(turn.at)))
+                    .child(bubble(&turn.user, width, style::text()))
+                    .when(!turn.files.is_empty(), |d| {
+                        d.child(div().flex().flex_wrap().justify_end().gap(px(4.0)).children(turn.files.iter().map(|f| {
+                            let name = f.rsplit('/').next().unwrap_or(f).to_string();
+                            div().flex().items_center().gap(px(4.0)).px(px(6.0)).h(px(20.0)).rounded(px(6.0)).border_1().border_color(style::edge()).child(icon(Icon::Paperclip, 11.0, style::faint())).child(label(name, style::muted()))
+                        })))
+                    }),
+            )
+            .child(self.items_col(&turn.items, harness, width, &format!("t{ix}-"), cx))
+            .when(busy, |d| {
+                let secs = elapsed.unwrap_or(0);
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(Icon::Loader, 14.0, style::text()))
+                        .child(label(t("working"), style::text()))
+                        .child(label(format!("{}:{:02}", secs / 60, secs % 60), style::muted()))
+                        .children(doing.map(|d| label(d, style::muted()).truncate())),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// One list entry of the reader (virtualized: called only for visible entries).
     fn block_el(&mut self, ix: usize, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(tr) = self.reader.transcript.as_ref() else { return div().into_any_element() };
         let off = tr.head_cut as usize;
         if tr.head_cut && ix == 0 {
             return div().pb(px(14.0)).flex().justify_center().child(label(t("head_cut"), style::faint())).into_any_element();
         }
-        if ix - off == self.reader.blocks.len() {
+        let harness = self.reader.tx_key.as_ref().map_or(Harness::Os, |k| k.0);
+        let n = self.reader.blocks.len();
+        if ix - off >= n {
+            let t_ix = ix - off - n;
+            let turns = self.tail_turns().to_vec();
+            if let Some(turn) = turns.get(t_ix) {
+                return div().w(px(width)).pb(px(14.0)).child(self.turn_el(turn, t_ix, harness, width, cx)).into_any_element();
+            }
             return match &self.composer.pending {
                 Some(p) => div().w(px(width)).pb(px(14.0)).child(pending_el(&p.text, width)).into_any_element(),
                 None => div().into_any_element(),
             };
         }
-        let harness = self.reader.tx_key.as_ref().map_or(Harness::Os, |k| k.0);
         let Some(block) = self.reader.blocks.get(ix - off).cloned() else { return div().into_any_element() };
         let el = match block {
             Block::Item(i) => match tr.items.get(i) {
                 Some(it) => {
                     let it = it.clone();
-                    self.item_el(&it, harness, width, i, cx)
+                    self.item_el(&it, harness, width, &i.to_string(), cx)
                 }
                 None => div().into_any_element(),
             },
@@ -1115,9 +1227,10 @@ impl Hub {
             .cursor_pointer()
             .hover(|s| s.bg(style::key()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::key_hover()))
-            .child(label("⌁", style::faint()).flex_none())
+            .child(icon(Icon::Wand, 12.0, style::faint()))
             .child(label(format!("{} {}", items.len(), t("tools")), style::text()).flex_none().font_weight(FontWeight::BOLD))
             .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::muted()).child(summary))
+            // red: NEEDS-YOU (failed tool calls in the run)
             .when(failed > 0, |d| d.child(label(format!("{failed} {}", t("failed_n")), style::red()).flex_none()))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1143,29 +1256,32 @@ impl Hub {
             .into_any_element()
     }
 
-    pub fn render_reader(&mut self, vw: f32, body_h: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_reader(&mut self, mw: f32, mh: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.reader.progress();
         let s = self.reader.session.clone()?;
         if p < 0.0005 && !self.reader.open {
             return None;
         }
-        let rw = reader_w(vw);
+        let rw = reader_w(mw);
         let o = self.reader.origin;
         let (ox, oy, ow, oh) = o.rect;
-        let (fx, fy, fw, fh) = (vw - PAD - rw, PAD, rw, body_h - PAD * 2.0);
+        let (fx, fy, fw, fh) = (mw - PAD - rw, PAD, rw, mh - PAD * 2.0);
         let (x, y, w, h) = (lerp(ox, fx, p), lerp(oy, fy, p), lerp(ow, fw, p), lerp(oh, fh, p));
         let radius = lerp(o.radius, style::RADIUS, p);
         // Secondary content appears late in the open and leaves early in the close.
         let reveal = ((p - 0.45) / 0.55).clamp(0.0, 1.0);
-        let opacity = (self.reader.c.x * reveal).clamp(0.0, 1.0);
-        let t_opacity = (self.reader.tx.x * reveal).clamp(0.0, 1.0);
+        let opacity = (self.reader.c.get() * reveal).clamp(0.0, 1.0);
+        let t_opacity = (self.reader.tx.get() * reveal).clamp(0.0, 1.0);
         let inner_w = rw - 2.0 - 32.0;
         let morphing = p < 0.999 || !self.reader.open;
         let title = crate::title_of(&s);
 
-        // Meta: PROJECT · BRANCH · MODEL · N MSG · DATE
+        // Facts: project, branch, model, messages, date.
         let model = self.reader.transcript.as_ref().and_then(|t| t.model.clone()).or_else(|| s.model.clone());
-        let mut meta: Vec<String> = vec![s.project().to_ascii_uppercase()];
+        let mut meta: Vec<String> = Vec::new();
+        if !s.project().is_empty() {
+            meta.push(s.project().to_ascii_uppercase());
+        }
         if let Some(b) = &s.branch {
             meta.push(b.to_ascii_uppercase());
         }
@@ -1174,88 +1290,81 @@ impl Hub {
         }
         meta.push(format!("{}{} {}", if s.approx { "~" } else { "" }, s.messages, t("msgs")));
         let (_, mo, d, ..) = local(s.updated_ms);
-        meta.push(format!("{d:02} {} {} · {}", crate::i18n::month(mo), hhmm(s.updated_ms), crate::i18n::age(now_ms() - s.updated_ms)));
+        meta.push(format!("{d:02} {} {}", crate::i18n::month(mo), hhmm(s.updated_ms)));
+        meta.push(crate::i18n::age(now_ms() - s.updated_ms));
 
-        // Keys: the pressed key itself reports what happened; disabled keys lose their face and say why on hover.
-        let mut any_disabled = false;
-        let mut reason: Option<String> = None;
-        let mut key_els = Vec::new();
-        for (i, (k, text)) in KEYS.iter().enumerate() {
+        // Keys: icons with their words (and why a key is off) as the tooltip; a pressed key turns into a
+        // check, or a red mark when it failed.
+        let mut key_els: Vec<AnyElement> = Vec::new();
+        for (i, (k, ic, words)) in KEYS.iter().enumerate() {
             let enabled = self.key_enabled(*k);
-            let flash = self.reader.flash.filter(|f| f.key == i);
-            let shown = flash.map_or(t(text), |f| t(f.text));
-            let target = key_w(shown);
-            let sp = &mut self.reader.keyw[i];
-            if sp.target == 0.0 {
-                sp.snap(target);
-            } else if (sp.target - target).abs() > 0.1 {
-                sp.target = target;
-                window.request_animation_frame();
-            }
-            let width = sp.x;
-            if let Err(why) = enabled {
-                any_disabled = true;
-                if self.reader.hover_key == Some(i) {
-                    reason = Some(why.map_or_else(|| t("checking").to_string(), why_text));
-                }
-            }
+            let flash = self.reader.flash.filter(|f| f.key == *k);
+            let tip_text = match enabled {
+                Ok(()) => format!("{}  ALT+{}", t(words), i + 1),
+                Err(None) => format!("{}  {}", t(words), t("checking")),
+                Err(Some(why)) => format!("{}  {}", t(words), why_text(why)),
+            };
             let on = enabled.is_ok();
             let kk = *k;
-            let text_color = match flash {
-                Some(f) if f.bad => style::red(),
-                Some(_) => style::text(),
-                None if on => style::text(),
-                None => style::faint(),
+            let (ic, ink) = match flash {
+                Some(f) if f.ok => (Icon::Check, style::text()),
+                // red: NEEDS-YOU (the action failed)
+                Some(_) => (Icon::Close, style::red()),
+                None => (*ic, if on { style::text() } else { style::faint() }),
             };
+            let destructive = *k == Key::Delete;
             key_els.push(
                 div()
                     .id(SharedString::from(format!("rkey-{i}")))
-                    .w(px(width))
-                    .h(px(30.0))
-                    .px(px(10.0))
-                    .flex()
                     .flex_none()
+                    .size(px(30.0))
+                    .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .justify_center()
                     .rounded(px(9.0))
                     .border_1()
-                    .border_color(match flash {
-                        Some(f) if f.bad => style::red(),
-                        Some(_) => style::edge_lit(),
-                        None => style::edge(),
-                    })
+                    .border_color(style::edge())
+                    .tooltip(tip(tip_text))
+                    .child(icon(ic, 16.0, ink))
                     .when(on, |d| {
-                        d.bg(style::key()).cursor_pointer().hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit())).active(|s| s.bg(style::faint())).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _e, _w, cx| {
-                                this.run_key(kk, cx);
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
+                        d.bg(style::key())
+                            .cursor_pointer()
+                            // red: DESTRUCTIVE (delete, shown only while hovered)
+                            .hover(move |s| if destructive { s.bg(style::key_hover()).border_color(style::red()) } else { s.bg(style::key_hover()).border_color(style::edge_lit()) })
+                            .active(|s| s.bg(style::faint()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _e, w, cx| {
+                                    this.run_key(kk, w, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
                     })
-                    .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
-                        let next = if *hovered { Some(i) } else if this.reader.hover_key == Some(i) { None } else { this.reader.hover_key };
-                        if next != this.reader.hover_key {
-                            this.reader.hover_key = next;
-                            cx.notify();
-                        }
-                    }))
-                    .child(label(format!("{:02}", i + 1), style::faint()).flex_none())
-                    .child(div().font_family(style::mono()).text_size(px(10.5)).text_color(text_color).child(shown)),
+                    .into_any_element(),
             );
+            // Destructive keys stand apart.
+            if *k == Key::Export {
+                key_els.push(div().flex_1().into_any_element());
+            }
         }
 
+        let tail = self.tail_len();
         let body: AnyElement = match &self.reader.transcript {
             _ if self.reader.pending && self.reader.show_reading => {
                 div().flex_1().flex().items_center().justify_center().child(label(t("reading"), style::faint())).into_any_element()
             }
             None => div().flex_1().into_any_element(),
-            Some(tr) if tr.items.is_empty() && !self.bubble_shown() => {
-                div().flex_1().flex().items_center().justify_center().opacity(t_opacity).child(label(t("empty_transcript"), style::faint())).into_any_element()
-            }
+            Some(tr) if tr.items.is_empty() && tail == 0 => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .opacity(t_opacity)
+                .child(label(t("empty_transcript"), style::faint()))
+                .into_any_element(),
             Some(_) => div()
                 .flex_1()
                 .min_h_0()
@@ -1267,19 +1376,18 @@ impl Hub {
         let composer = self.composer_el(window, cx);
         let close_key = div()
             .id("reader-close")
-            .h(px(18.0))
-            .px(px(6.0))
+            .size(px(24.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .rounded(px(5.0))
+            .justify_center()
+            .rounded(px(7.0))
             .border_1()
             .border_color(style::edge())
             .cursor_pointer()
             .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::faint()))
-            .child(label("ESC", style::faint()))
-            .child(label(t("close"), style::muted()))
+            .tooltip(tip(format!("{}  ESC", t("close"))))
+            .child(icon(Icon::Close, 14.0, style::muted()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, w, cx| {
@@ -1304,14 +1412,7 @@ impl Hub {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(keycap(s.harness, true).opacity(if morphing { 0.0 } else { 1.0 }))
-                            .child(label(t("reader"), style::faint()).opacity(opacity)),
-                    )
+                    .child(keycap(s.harness, true).opacity(if morphing { 0.0 } else { 1.0 }))
                     .child(close_key.opacity(opacity)),
             )
             .child(
@@ -1325,17 +1426,9 @@ impl Hub {
                     .text_color(style::text())
                     .child(title.clone()),
             )
-            .child(label(meta.join(" · "), style::muted()).opacity(opacity))
+            .child(div().flex().flex_wrap().gap_x(px(14.0)).gap_y(px(2.0)).opacity(opacity).children(meta.into_iter().map(|m| label(m, style::muted()))))
             .child(label(s.id.clone(), style::faint()).opacity(opacity))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .opacity(opacity)
-                    .child(div().flex().flex_wrap().gap(px(6.0)).children(key_els))
-                    .when(any_disabled, |d| d.child(div().h(px(12.0)).child(label(reason.unwrap_or_default(), style::faint())))),
-            )
+            .child(div().flex().gap(px(6.0)).opacity(opacity).children(key_els))
             .child(div().h(px(1.0)).bg(style::edge()))
             .child(body)
             .child(div().flex_none().opacity(opacity).child(composer));
@@ -1350,7 +1443,7 @@ impl Hub {
         let t_max = lerp(18.0, 44.0, p);
         let row_fade = (1.0 - p / 0.25).clamp(0.0, 1.0);
         let count = if s.approx { format!("~{}", s.messages) } else { s.messages.to_string() };
-        let cols = crate::row_cols(ow);
+        let cols = crate::sessions::row_cols(ow);
 
         Some(
             div()

@@ -2,6 +2,7 @@
 //! live registry ~/.claude/sessions/<pid>.json. Read-only; never touches .credentials.json or ide/*.lock.
 use crate::jsonl::{self, Opts};
 use crate::model::*;
+use crate::usage::{self, Cost, Days};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,11 @@ struct Acc {
     prompts: usize,
     replies: usize,
     last_reply_id: Option<String>,
+    /// Tokens per day; streamed records of one message repeat its usage, so the newest one replaces the last.
+    days: Days,
+    last_usage: Option<(Option<String>, i64, Cost)>,
+    /// The tool the agent called last and has no result for yet.
+    tool: Option<String>,
 }
 
 fn str_of<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -87,8 +93,26 @@ fn is_interrupt(text: &str) -> bool {
 }
 
 impl Acc {
+    fn count_usage(&mut self, v: &Value) {
+        let Some(ts) = str_of(v, "timestamp").and_then(parse_iso_ms) else { return };
+        let Some((id, cost)) = usage::claude_record(v) else { return };
+        if let Some((last_id, day_ms, last)) = self.last_usage.take() {
+            if id.is_some() && last_id == id {
+                if let Some(d) = self.days.get_mut(&local(day_ms).5) {
+                    d.tokens.sub(&last.tokens);
+                    d.usd -= last.usd;
+                }
+            }
+        }
+        usage::add_day(&mut self.days, ts, &cost);
+        self.last_usage = Some((id, ts, cost));
+    }
+
     fn feed(&mut self, v: &Value) {
         let ty = str_of(v, "type").unwrap_or("");
+        if ty == "assistant" {
+            self.count_usage(v);
+        }
         match ty {
             "custom-title" => self.custom_title = str_of(v, "customTitle").map(str::to_string).or(self.custom_title.take()),
             "agent-name" => self.agent_name = str_of(v, "agentName").map(str::to_string).or(self.agent_name.take()),
@@ -109,6 +133,17 @@ impl Acc {
                     self.last_ts = Some(self.last_ts.map_or(ts, |l| l.max(ts)));
                 }
                 let meta = v.get("isMeta").and_then(|b| b.as_bool()) == Some(true);
+                let blocks = v.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array());
+                if ty == "user" && blocks.map_or(false, |a| a.iter().any(|b| str_of(b, "type") == Some("tool_result"))) {
+                    self.tool = None;
+                }
+                if ty == "assistant" {
+                    if let Some(name) = blocks.and_then(|a| a.iter().rev().find(|b| str_of(b, "type") == Some("tool_use"))).and_then(|b| str_of(b, "name")) {
+                        self.tool = Some(name.to_string());
+                    } else if blocks.map_or(false, |a| a.iter().any(|b| str_of(b, "type") == Some("text"))) {
+                        self.tool = None;
+                    }
+                }
                 if ty == "user" && !meta && v.get("isCompactSummary").and_then(|b| b.as_bool()) != Some(true) {
                     if let Some(text) = user_text(v) {
                         if !is_injected(&text) && !is_interrupt(&text) && os_injection(&text).is_none() && !text.trim().is_empty() {
@@ -181,6 +216,18 @@ pub struct Summ {
     acc: Acc,
     offset: u64,
     approx: bool,
+}
+
+impl Summ {
+    /// Tokens per day of this transcript (a sampled huge file counts its head and tail only).
+    pub fn days(&self) -> &Days {
+        &self.acc.days
+    }
+
+    /// The tool call still waiting for its result.
+    pub fn tool(&self) -> Option<&str> {
+        self.acc.tool.as_deref()
+    }
 }
 
 const INC: Opts = Opts { max_line: jsonl::MAX_LINE, skip_first: false, unterminated: false };
@@ -636,6 +683,31 @@ mod tests {
         let s = summarize(&p, 0, jsonl::size(&p)).unwrap();
         assert_eq!(s.title, "<div> why is this misaligned");
         assert_eq!(s.messages, 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn usage_per_day_counts_each_message_once() {
+        let d = tmpdir("usage");
+        let p = d.join("77777777-7777-4777-8777-777777777777.jsonl");
+        let rec = |id: &str, out: u64, tool: bool| {
+            let block = if tool { serde_json::json!({"type":"tool_use","id":"t1","name":"Bash","input":{}}) } else { serde_json::json!({"type":"text","text":"hi"}) };
+            serde_json::json!({"type":"assistant","cwd":"/p","timestamp":"2026-12-01T10:00:00.000Z","message":{"id":id,"model":"m","content":[block],"usage":{"input_tokens":10,"output_tokens":out,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}).to_string()
+        };
+        let user = serde_json::json!({"type":"user","cwd":"/p","timestamp":"2026-12-01T10:00:00.000Z","message":{"role":"user","content":"go"}}).to_string();
+        let rows = [user, rec("m1", 3, false), rec("m1", 7, true), rec("m2", 1, true)];
+        std::fs::write(&p, rows.join("
+") + "
+").unwrap();
+        let (st, _) = summarize_inc(None, &p, 0, jsonl::size(&p));
+        let st = st.unwrap();
+        let day = local(parse_iso_ms("2026-12-01T10:00:00.000Z").unwrap()).5;
+        let c = st.days()[&day];
+        // m1 counted once (its newest record), plus m2.
+        assert_eq!(c.tokens.output, 8);
+        assert_eq!(c.tokens.input, 20);
+        assert_eq!(c.tokens.cache_read, 200);
+        assert_eq!(st.tool(), Some("Bash"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

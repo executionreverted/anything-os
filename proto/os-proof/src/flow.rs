@@ -1,4 +1,4 @@
-//! render_ui specs ({type, props, children}) laid out with real text metrics: the 26-component
+//! render_ui specs ({type, props, children}) laid out with real text metrics: the component
 //! catalog at os-genui's type scale times `k` (1 in a tile, larger on a slide). The flow mirrors
 //! os-genui's layout closely enough to measure fit, fill and balance and to place the PDF text layer.
 use crate::compose::{Composer, Source};
@@ -297,6 +297,16 @@ fn place(c: &mut Composer, el: &Value, x: f32, y: &mut f32, width: f32, bottom: 
             let rows = el["props"]["bitmap"].as_array().map_or(1, |a| a.len().clamp(1, 16)) as f32;
             let h = num(el, "scale").map_or(room, |s| rows * s * 1.5 * k).min(room);
             c.glyph(at(0.0, h), el).h
+        }
+        // The rest of the catalog (small visuals, cards, controls): os-genui's estimated box, with the
+        // element's words as one text line so fit, word count and the PDF text layer still see them.
+        t if os_genui::COMPONENTS.contains(&t) => {
+            let h = (os_genui::estimate(el, width / k, f.compact, c.m).h * k).min(room);
+            let words: Vec<String> = ["label", "title", "name", "text", "value"].iter().map(|key| text_of(el, key)).filter(|s| !s.is_empty()).collect();
+            if !words.is_empty() {
+                c.text(Role::Body, at(0.0, h.max(16.0 * k)), &words.join(" "), Style::new(size::BODY * k, 400, false, 1), tone(el));
+            }
+            h
         }
         other => {
             c.fault(format!("UNKNOWN TYPE {other}"));

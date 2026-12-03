@@ -1,74 +1,692 @@
-//! Top status strip: clock, date, agent state word and the EDIT key.
+//! The top bar: clock, date and agent state word on the left; status modules (network, sound,
+//! battery, weather, agent) and the EDIT key on the right.
+//!
+//! It is its own view. Under Hyprland it is its own layer-shell surface (`os-bar`, top layer, the
+//! strip's height reserved), so the minute tick and status changes repaint only this strip, never the
+//! full-screen desktop; in the single dev window it is embedded over the desktop. The bar redraws when
+//! the minute turns, when a status source wakes it (bar/), when the shell's agent state, usage or edit
+//! mode change, and every frame only while its dropdown morphs.
+//!
+//! One dropdown at a time. It grows out of its module (a RectSpring from the module's rect to the
+//! panel's), morphs across when another module is clicked, and collapses back into the module on
+//! Esc, a click outside, or when the surface loses focus. While it is open the surface grows to hold it
+//! and takes all pointer input; closed, it is a strip that takes input only on itself.
+use crate::bar::{self, net, Hub, Status};
 use crate::{i18n, style, AgentState, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
+use gpui::{
+    canvas, div, point, prelude::*, px, size, AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
+    Pixels, Subscription, Window,
+};
+use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::motion::{Animated, Clock, Preset, RectSpring};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-impl Shell {
-    pub(crate) fn render_topbar(&self, cx: &mut Context<Self>) -> AnyElement {
+/// Height of the strip (and of the space it reserves at the top of the screen).
+pub const BAR_H: f32 = 56.0;
+/// Height of the bar surface while a dropdown is open: the tallest panel and its shadow.
+const OPEN_H: f32 = 700.0;
+/// Content fades out this fast before the panel collapses.
+const FADE_OUT: f32 = 0.08;
+/// The radius a module's highlight has (the panel starts as this pill).
+const MODULE_R: f32 = 10.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Module {
+    Net,
+    Sound,
+    Battery,
+    Weather,
+    Agent,
+}
+
+/// What the agent reported about its usage (ACP).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// Tokens in the context now, and the context window.
+    pub used: u64,
+    pub size: u64,
+    /// The session's cost so far (amount, currency).
+    pub cost: Option<(f64, String)>,
+    /// Input and output tokens of the last turn.
+    pub turn: Option<(u64, u64)>,
+}
+
+impl Usage {
+    /// A `usage_update` session update (OpenCode sends one after each turn): used, size, cost.
+    pub fn on_update(&mut self, u: &Value) {
+        if let Some(v) = u["used"].as_u64() {
+            self.used = v;
+        }
+        if let Some(v) = u["size"].as_u64() {
+            self.size = v;
+        }
+        if let Some(a) = u["cost"]["amount"].as_f64() {
+            self.cost = Some((a, u["cost"]["currency"].as_str().unwrap_or("USD").to_string()));
+        }
+    }
+
+    /// The `usage` of a session/prompt result: the turn's tokens.
+    pub fn on_turn(&mut self, u: &Value) {
+        if let (Some(i), Some(o)) = (u["inputTokens"].as_u64(), u["outputTokens"].as_u64()) {
+            self.turn = Some((i, o));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Usage::default()
+    }
+}
+
+/// The open dropdown.
+struct Panel {
+    module: Module,
+    rect: RectSpring,
+    /// Where the current morph started (content fades in over its last 40%).
+    from: Bounds<Pixels>,
+    /// The content reached full opacity once; later size changes don't fade it again.
+    shown: bool,
+    closing: Option<Instant>,
+}
+
+/// What the bar shows from the shell; the bar redraws only when this changes.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Snap {
+    pub(crate) state: AgentState,
+    pub(crate) edit: bool,
+    pub(crate) usage: Usage,
+    pub(crate) model: String,
+    /// The harness's program ("opencode").
+    pub(crate) harness: String,
+}
+
+pub struct Bar {
+    pub(crate) shell: Entity<Shell>,
+    pub(crate) hub: Hub,
+    focus: FocusHandle,
+    /// The bar has its own layer-shell surface (false: embedded in the single dev window).
+    own_surface: bool,
+    /// The surface is currently tall enough for a dropdown.
+    surface_open: bool,
+    panel: Option<Panel>,
+    clock: Clock,
+    /// Where each module was drawn (window coordinates), for the morph's start and end.
+    rects: Rc<RefCell<HashMap<Module, Bounds<Pixels>>>>,
+    /// Wi-Fi password entry: the network it is for, and the input.
+    pub(crate) password_for: Option<String>,
+    pub(crate) password: Entity<TextInput>,
+    pub(crate) focus_password: bool,
+    /// The volume track's bounds, and whether it is being dragged.
+    pub(crate) track: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) dragging: bool,
+    snap: Option<Snap>,
+    _subs: Vec<Subscription>,
+}
+
+fn snap(shell: &Shell) -> Snap {
+    let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness }
+}
+
+/// The harness's current model, by its display name.
+pub(crate) fn model_name(shell: &Shell) -> String {
+    shell
+        .config
+        .iter()
+        .find(|o| o.id == "model")
+        .map(|o| o.options.iter().find(|(v, _)| *v == o.current).map_or(o.current.clone(), |(_, n)| n.clone()))
+        .unwrap_or_default()
+}
+
+impl Bar {
+    pub fn new(shell: Entity<Shell>, own_surface: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (hub, wake) = Hub::start();
+        // A status source changed.
+        cx.spawn(async move |this, cx| {
+            while wake.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // The clock shows minutes: wake once when the minute turns.
+        cx.spawn(async move |this, cx| loop {
+            use chrono::Timelike;
+            let now = chrono::Local::now();
+            let ms = (60 - now.second() as u64) * 1000 - (now.timestamp_subsec_millis() as u64).min(999) + 20;
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+        let password = cx.new(|cx| {
+            let mut input = TextInput::new(cx, bar::ui::t("password"));
+            input.set_max_rows(1, cx);
+            input
+        });
+        let mut subs = vec![
+            cx.observe(&shell, |bar, shell, cx| {
+                let next = snap(shell.read(cx));
+                if bar.snap.as_ref() != Some(&next) {
+                    bar.snap = Some(next);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&password, window, |bar, input, ev: &TextInputEvent, window, cx| match ev {
+                TextInputEvent::Submit(text) => {
+                    if let Some(ssid) = bar.password_for.take() {
+                        net::connect(&bar.hub, ssid, false, text.clone());
+                    }
+                    input.update(cx, |i, cx| i.clear(window, cx));
+                    window.focus(&bar.focus, cx);
+                    cx.notify();
+                }
+                TextInputEvent::Cancel => {
+                    bar.password_for = None;
+                    input.update(cx, |i, cx| i.clear(window, cx));
+                    window.focus(&bar.focus, cx);
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        ];
+        if own_surface {
+            // Clicking a window or another surface takes the keyboard from the bar: close the dropdown.
+            subs.push(cx.observe_window_activation(window, |bar, window, cx| {
+                if !window.is_window_active() {
+                    bar.close(cx);
+                }
+            }));
+        }
+        Self {
+            shell,
+            hub,
+            focus: cx.focus_handle(),
+            own_surface,
+            surface_open: false,
+            panel: None,
+            clock: Clock::new(),
+            rects: Rc::new(RefCell::new(HashMap::new())),
+            password_for: None,
+            password,
+            focus_password: false,
+            track: Rc::new(Cell::new(None)),
+            dragging: false,
+            snap: None,
+            _subs: subs,
+        }
+    }
+
+    fn module_rect(&self, m: Module) -> Bounds<Pixels> {
+        self.rects.borrow().get(&m).copied().unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1.0), px(BAR_H))))
+    }
+
+    /// Opens a module's dropdown, morphs the open one across to it, or closes it (same module).
+    fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
+        match self.panel.as_mut() {
+            Some(p) if p.closing.is_none() && p.module == m => return self.close(cx),
+            // Morph across from wherever the panel is (also from mid-collapse).
+            Some(p) => {
+                p.module = m;
+                p.from = p.rect.bounds();
+                p.shown = false;
+                p.closing = None;
+            }
+            None => {
+                let start = self.module_rect(m);
+                self.panel = Some(Panel { module: m, rect: RectSpring::new(Preset::Morph, start, MODULE_R), from: start, shown: false, closing: None });
+            }
+        }
+        self.password_for = None;
+        if m == Module::Net {
+            net::scan(&self.hub);
+        }
+        if self.own_surface && !self.surface_open {
+            self.surface_open = true;
+            let w = window.viewport_size().width;
+            window.resize(size(w, px(OPEN_H)));
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Collapses the dropdown back into its module.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.panel.as_mut() else { return };
+        if p.closing.is_some() {
+            return;
+        }
+        p.closing = Some(Instant::now());
+        let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
+        p.rect.to_with(home, MODULE_R, Preset::Close);
+        self.password_for = None;
+        self.dragging = false;
+        cx.notify();
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "escape" {
+            self.close(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// The volume under the pointer while the track is pressed.
+    fn drag_volume(&mut self, x: Pixels) {
+        if let Some(b) = self.track.get() {
+            let f = ((x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+            bar::sound::set_volume(&self.hub, (f * 100.0).round() as u32);
+        }
+    }
+
+    // ----- the strip ---------------------------------------------------------------------------
+
+    fn render_left(&self, shell: &Snap) -> AnyElement {
         use chrono::{Datelike, Timelike};
         let now = chrono::Local::now();
         let days = i18n::weekdays_short();
         let months = i18n::months_short();
         let date = format!("{} {:02} {}", days[now.weekday().num_days_from_monday() as usize], now.day(), months[now.month0() as usize]);
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-        // Agent state word. A permission ask is shown by the orb and the caption, so here it stays ink;
-        // red only when there is no agent at all.
-        let (state_word, state_color) = match self.state {
-            AgentState::Idle => (i18n::t("state_idle"), style::faint()),
-            AgentState::Thinking => (i18n::t("state_thinking"), style::text()),
-            AgentState::Connecting => (i18n::t("state_connecting"), style::muted()),
-            AgentState::Permission => (i18n::t("state_alert"), style::text()),
-            AgentState::Offline => (i18n::t("state_offline"), style::red()), // red: NEEDS-YOU
-        };
-        let edit_label = if self.desk.edit { i18n::t("done") } else { i18n::t("edit") };
-
+        let (word, color) = state_word(shell.state);
         div()
+            .flex()
+            .items_center()
+            .gap(px(18.0))
+            .child(div().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(clock))
+            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(date))
+            .child(div().w(px(1.0)).h(px(10.0)).bg(style::edge()))
+            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(color).child(word))
+            .into_any_element()
+    }
+
+    /// One module: a glyph and a short value; clicking opens its dropdown.
+    fn module(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.panel.as_ref().map_or(false, |p| p.module == m && p.closing.is_none());
+        let rects = self.rects.clone();
+        div()
+            .id(gpui::ElementId::Name(format!("bar-{m:?}").into()))
+            .relative()
+            .h(px(30.0))
+            .px(px(9.0))
+            .rounded(px(MODULE_R))
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .cursor_pointer()
+            .when(active, |d| d.bg(style::key()))
+            .hover(|s| s.bg(style::key_hover()))
+            .child(icon)
+            .children(text.map(|(t, c)| div().font_family(style::mono()).text_size(px(11.0)).text_color(c).child(t)))
+            .child(canvas(move |b, _, _| rects.borrow_mut().insert(m, b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |bar, _, window, cx| {
+                    cx.stop_propagation();
+                    bar.toggle(m, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_right(&self, shell: &Snap, st: &Status, cx: &mut Context<Self>) -> AnyElement {
+        use bar::ui::{bars, dim, glyph, or, t, Rows};
+        let on = style::text();
+        let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
+        let mut row = div().flex().items_center().gap(px(4.0));
+        if let Some(n) = &st.net {
+            let (icon, text) = match &n.link {
+                net::Link::Wifi { ssid, signal } => {
+                    let (lit, shape) = bars(signal_level(*signal));
+                    (g(lit, shape, on), Some((short(ssid, 12), style::muted())))
+                }
+                net::Link::Wired(_) => (g(bar::ui::ETHERNET, bar::ui::ETHERNET, on), None),
+                net::Link::None if n.has_wifi && !n.radio_on => {
+                    let (_, shape) = bars(0);
+                    (g([0; 7], shape, on), Some((t("off").to_string(), style::muted())))
+                }
+                net::Link::None => {
+                    let (_, shape) = bars(0);
+                    (g([0; 7], shape, on), Some((t("no_net").to_string(), style::red()))) // red: NEEDS-YOU
+                }
+            };
+            row = row.child(self.module(Module::Net, icon, text, cx));
+        }
+        if let Some(s) = &st.sound {
+            let waves = match (s.muted, s.volume) {
+                (true, _) | (_, 0) => [0; 7],
+                (_, 1..=50) => bar::ui::WAVE_NEAR,
+                _ => or(bar::ui::WAVE_NEAR, bar::ui::WAVE_FAR),
+            };
+            let shape = or(bar::ui::SPEAKER, or(bar::ui::WAVE_NEAR, bar::ui::WAVE_FAR));
+            let text = if s.muted { t("mute").to_string() } else { format!("{}%", s.volume) };
+            row = row.child(self.module(Module::Sound, g(or(bar::ui::SPEAKER, waves), shape, on), Some((text, style::muted())), cx));
+        }
+        if let Some(p) = &st.power {
+            let (lit, shape) = bar::ui::battery(p.percent, p.ac);
+            let color = if p.critical() { style::red() } else { style::muted() }; // red: NEEDS-YOU (battery almost empty)
+            let text = format!("{}%{}", p.percent, if p.charging { "↑" } else { "" });
+            row = row.child(self.module(Module::Battery, g(lit, shape, on), Some((text, color)), cx));
+        }
+        if let Some(w) = &st.weather {
+            let icon = sky_glyph(w.code, w.day);
+            row = row.child(self.module(Module::Weather, g(icon, icon, on), Some((format!("{:.0}°", w.temp), style::muted())), cx));
+        }
+        let (_, agent_color) = state_word(shell.state);
+        let used = (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted()));
+        row = row.child(self.module(Module::Agent, g(bar::ui::AGENT, bar::ui::AGENT, agent_color), used, cx));
+        let edit = shell.edit;
+        let shell_entity = self.shell.clone();
+        row.child(div().w(px(8.0)))
+            .child(
+                div()
+                    .id("edit-key")
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(10.0))
+                    .bg(if edit { style::text() } else { style::key() })
+                    .border_1()
+                    .border_color(style::edge())
+                    .cursor_pointer()
+                    .font_family(style::mono())
+                    .text_size(px(11.0))
+                    .text_color(if edit { style::bg() } else { style::text() })
+                    .child(if edit { i18n::t("done") } else { i18n::t("edit") })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        shell_entity.update(cx, |shell, cx| {
+                            shell.toggle_edit();
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
+    // ----- the dropdown ------------------------------------------------------------------------
+
+    /// Steps the morph and draws the panel. Returns it and whether it still moves.
+    fn render_panel(&mut self, shell: &Snap, st: &Status, vw: f32, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
+        let Some(module) = self.panel.as_ref().map(|p| p.module) else { return (None, false) };
+        let content = self.panel_content(module, shell, st, cx);
+        let Some((rows, w, h)) = content else {
+            // The module went away (no battery any more, the place was removed).
+            if let Some(p) = self.panel.as_mut() {
+                p.closing.get_or_insert_with(Instant::now);
+            }
+            return (None, self.finish_close(window, cx));
+        };
+        let anchor = self.module_rect(module);
+        let right = f32::from(anchor.origin.x + anchor.size.width);
+        let x = (right - w + 8.0).clamp(8.0, (vw - w - 8.0).max(8.0));
+        let target = Bounds::new(point(px(x), px(BAR_H - 6.0)), size(px(w), px(h)));
+        let reduce = os_ui::look::look().reduce_motion;
+        let p = self.panel.as_mut().expect("panel");
+        if p.closing.is_none() && p.rect.target_bounds() != target {
+            p.rect.to_with(target, style::RADIUS_PANEL, Preset::Morph);
+        }
+        let moving = p.rect.step(dt, reduce);
+        let cur = p.rect.bounds();
+        let opacity = match p.closing {
+            Some(t) => (1.0 - t.elapsed().as_secs_f32() / FADE_OUT).max(0.0),
+            None if p.shown || reduce => 1.0,
+            None => {
+                let total = distance(p.from, target);
+                let travel = if total < 1.0 { 1.0 } else { 1.0 - distance(cur, target) / total };
+                let o = ((travel - 0.6) / 0.4).clamp(0.0, 1.0);
+                p.shown = o >= 1.0;
+                o
+            }
+        };
+        let fading = p.closing.map_or(false, |t| t.elapsed().as_secs_f32() < FADE_OUT);
+        let radius = p.rect.radius();
+        if p.closing.is_some() && !moving {
+            return (None, self.finish_close(window, cx));
+        }
+        let glass = style::g2(os_ui::look::look().tier, false);
+        let mut el = div()
+            .id("bar-panel")
+            .absolute()
+            .left(cur.origin.x)
+            .top(cur.origin.y)
+            .w(cur.size.width)
+            .h(cur.size.height)
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(glass.fill)
+            .border_1()
+            .border_color(glass.edge)
+            // Clicks inside the panel never reach the catcher behind it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        if let Some(s) = style::shadow_island(os_ui::look::look().tier) {
+            el = el.shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0.0, 0.0, 0.0, s.alpha),
+                offset: point(px(s.x), px(s.y)),
+                blur_radius: px(s.blur),
+                spread_radius: px(0.0),
+                inset: false,
+            }]);
+        }
+        // Content is laid out at its final place and size; the growing rect reveals it.
+        let content = div()
+            .absolute()
+            .left(px(x) - cur.origin.x)
+            .top(px(BAR_H - 6.0) - cur.origin.y)
+            .w(px(w))
+            .h(px(h))
+            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .opacity(opacity)
+            .children(rows);
+        let bevel = div()
+            .absolute()
+            .top_0()
+            .left(px(radius))
+            .right(px(radius))
+            .h(px(1.0))
+            .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0)));
+        (Some(el.child(content).child(bevel).into_any_element()), moving || fading)
+    }
+
+    /// The panel finished collapsing: drop it and give the surface back its strip height.
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.panel = None;
+        self.track.set(None);
+        if self.own_surface && self.surface_open {
+            self.surface_open = false;
+            cx.defer_in(window, |_, window, _| window.resize(size(window.viewport_size().width, px(BAR_H))));
+        }
+        false
+    }
+}
+
+/// Inner padding of a panel.
+pub(crate) const PAD: f32 = 8.0;
+
+fn distance(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
+    f32::from((a.origin.x - b.origin.x).abs() + (a.origin.y - b.origin.y).abs() + (a.size.width - b.size.width).abs() + (a.size.height - b.size.height).abs())
+}
+
+/// The agent state word and its ink. A permission ask is shown by the orb and the caption, so here it
+/// stays ink; red only when there is no agent at all.
+pub(crate) fn state_word(state: AgentState) -> (&'static str, gpui::Rgba) {
+    match state {
+        AgentState::Idle => (i18n::t("state_idle"), style::faint()),
+        AgentState::Thinking => (i18n::t("state_thinking"), style::text()),
+        AgentState::Connecting => (i18n::t("state_connecting"), style::muted()),
+        AgentState::Permission => (i18n::t("state_alert"), style::text()),
+        AgentState::Offline => (i18n::t("state_offline"), style::red()), // red: NEEDS-YOU
+    }
+}
+
+/// Signal percent → 0–4 bars.
+pub(crate) fn signal_level(signal: u32) -> usize {
+    match signal {
+        0 => 0,
+        1..=29 => 1,
+        30..=54 => 2,
+        55..=79 => 3,
+        _ => 4,
+    }
+}
+
+pub(crate) fn sky_glyph(code: u32, day: bool) -> bar::ui::Rows {
+    use bar::weather::Sky;
+    match bar::weather::sky(code) {
+        Sky::Clear if day => bar::ui::SUN,
+        Sky::Clear => bar::ui::MOON,
+        Sky::Partly => bar::ui::PARTLY,
+        Sky::Cloudy => bar::ui::CLOUD,
+        Sky::Fog => bar::ui::FOG,
+        Sky::Rain => bar::ui::RAIN,
+        Sky::Snow => bar::ui::SNOW,
+        Sky::Storm => bar::ui::STORM,
+    }
+}
+
+/// At most `n` characters, with an ellipsis.
+pub(crate) fn short(text: &str, n: usize) -> String {
+    if text.chars().count() <= n {
+        text.to_string()
+    } else {
+        text.chars().take(n - 1).collect::<String>() + "…"
+    }
+}
+
+impl Render for Bar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dt = self.clock.tick();
+        let vw = f32::from(window.viewport_size().width);
+        let st = self.hub.read().clone();
+        let shell = snap(self.shell.read(cx));
+        self.snap = Some(shell.clone());
+        let left = self.render_left(&shell);
+        let right = self.render_right(&shell, &st, cx);
+        let (panel, moving) = self.render_panel(&shell, &st, vw, dt, window, cx);
+        if moving {
+            window.request_animation_frame();
+        } else {
+            self.clock.rest();
+        }
+        if self.focus_password && self.password_for.is_some() {
+            self.focus_password = false;
+            window.focus(&self.password.focus_handle(cx), cx);
+        }
+        if self.own_surface {
+            // Closed: only the strip takes input. Open: the whole (grown) surface, so a click beside the
+            // panel closes it.
+            let open = self.panel.is_some();
+            let strip = [Bounds::new(point(px(0.0), px(0.0)), size(px(vw), px(BAR_H)))];
+            window.set_input_region(if open { None } else { Some(&strip) });
+        }
+        let strip = div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
-            .h(px(56.0))
+            .h(px(BAR_H))
             .px(px(28.0))
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(div().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(clock))
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(date))
-                    .child(div().w(px(1.0)).h(px(10.0)).bg(style::edge()))
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(state_color).child(state_word)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .id("edit-key")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(10.0))
-                            .bg(if self.desk.edit { style::text() } else { style::key() })
-                            .border_1()
-                            .border_color(style::edge())
-                            .cursor_pointer()
-                            .font_family(style::mono())
-                            .text_size(px(11.0))
-                            .text_color(if self.desk.edit { style::bg() } else { style::text() })
-                            .child(edit_label)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _e, _w, cx| {
-                                    this.toggle_edit();
-                                    cx.notify();
-                                }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+            .child(left)
+            .child(right);
+        let catcher = self.panel.as_ref().map(|_| {
+            div()
+                .id("bar-catcher")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(MouseButton::Left, cx.listener(|bar, _, _, cx| bar.close(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|bar, _, _, cx| bar.close(cx)))
+        });
+        let mut root = div()
+            .id("os-bar")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|bar, ev: &KeyDownEvent, _, cx| bar.on_key(ev, cx)))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .font_family(style::sans())
+            .text_color(style::text())
+            .children(catcher)
+            .child(strip)
+            .children(panel);
+        if self.dragging {
+            root = root
+                .on_mouse_move(cx.listener(|bar, e: &MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        bar.drag_volume(e.position.x);
+                    } else {
+                        bar.dragging = false;
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|bar, _, _, cx| {
+                    bar.dragging = false;
+                    cx.notify();
+                }));
+        }
+        root
+    }
+}
+
+impl Bar {
+    /// Starts a volume drag at the pointer.
+    pub(crate) fn start_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.dragging = true;
+        self.drag_volume(x);
+        cx.notify();
+    }
+
+    /// Runs an app and closes the dropdown.
+    pub(crate) fn launch(&mut self, cmd: &str, cx: &mut Context<Self>) {
+        crate::apps::spawn(cmd);
+        self.close(cx);
+    }
+}
+
+impl Shell {
+    /// The bar drawn inside the single dev window (with layer-shell it has its own surface).
+    pub(crate) fn embedded_bar(&self, part: crate::desktop::Part) -> Option<AnyElement> {
+        (part == crate::desktop::Part::All).then(|| self.bar.clone().map(|b| b.into_any_element())).flatten()
+    }
+
+    /// A click on the desktop or the dock surface closes the bar's dropdown.
+    pub(crate) fn close_bar_panel(&self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.bar.clone() {
+            bar.update(cx, |bar, cx| bar.close(cx));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_from_acp() {
+        let mut u = Usage::default();
+        assert!(u.is_empty());
+        u.on_update(&json!({ "sessionUpdate": "usage_update", "used": 12400, "size": 200000, "cost": { "amount": 0.04, "currency": "USD" } }));
+        u.on_turn(&json!({ "inputTokens": 1200, "outputTokens": 340, "totalTokens": 1540 }));
+        assert_eq!(u, Usage { used: 12400, size: 200000, cost: Some((0.04, "USD".into())), turn: Some((1200, 340)) });
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(signal_level(72), 3);
+        assert_eq!(short("Very long network name", 8), "Very lo…");
+        assert_eq!(short("Home", 8), "Home");
     }
 }

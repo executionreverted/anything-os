@@ -1,9 +1,9 @@
 //! Sound: default output and input with their levels, a picker for the default device, per-device
 //! volume and mute, and the applications that are playing or recording.
-use super::{list_row, loading, missing};
+use super::{list_row, loading, missing, Body, Ctl, Val};
 use crate::audio::{self, Audio, Kind, Node};
 use crate::{i18n, ui, Load, Settings};
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, SharedString};
+use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
 use os_ui::style;
 
 impl Settings {
@@ -57,111 +57,73 @@ impl Settings {
         self.audio_write(cx, move |b| audio::set_default(b, kind, &id));
     }
 
-    pub(super) fn sound_section(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn sound_ctl(&self, id: &str) -> Ctl {
         let a = match &self.sound {
-            Load::Loading => return vec![loading()],
-            Load::Failed(e) => return vec![super::failed(1, i18n::t("audio_server"), e)],
-            Load::Ready(Err(m)) => {
-                let mut out = vec![missing(1, i18n::t("audio_server"), i18n::t("sound_missing"), &m.checks, &m.detail)];
-                out.push(ui::module().child(div().flex().child(self.sound_refresh(cx))).into_any_element());
-                return out;
-            }
+            Load::Loading => return Ctl::Loading,
+            Load::Failed(e) => return Ctl::Off(e.clone()),
+            Load::Ready(Err(_)) => return Ctl::Off(i18n::t("not_available").to_string()),
+            Load::Ready(Ok(a)) => a,
+        };
+        let kind = if matches!(id, "mic" | "mic_mute") { Kind::Input } else { Kind::Output };
+        let dev = a.default_of(kind);
+        match (id, dev) {
+            ("volume" | "mic", Some(d)) => Ctl::Level { v: d.volume.min(100) as f64, min: 0.0, max: 100.0, step: 5.0, text: format!("{}%", d.volume) },
+            ("mute" | "mic_mute", Some(d)) => Ctl::Toggle(d.muted),
+            ("volume" | "mute", None) => Ctl::Off(i18n::t("no_outputs").to_string()),
+            ("mic" | "mic_mute", None) => Ctl::Off(i18n::t("no_inputs").to_string()),
+            ("sound_devices", _) => Ctl::Open(a.default_of(Kind::Output).map(|d| d.name.clone()).unwrap_or_default()),
+            ("sound_apps", _) => Ctl::Open(a.of(Kind::Playback).chain(a.of(Kind::Record)).count().to_string()),
+            _ => Ctl::Hidden,
+        }
+    }
+
+    pub(super) fn sound_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
+        let kind = if matches!(id, "mic" | "mic_mute") { Kind::Input } else { Kind::Output };
+        let Some(dev) = (match &self.sound {
+            Load::Ready(Ok(a)) => a.default_of(kind).map(|d| d.id.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        match v {
+            Val::Num(n) => self.audio_volume(kind, dev, n.round() as u32, cx),
+            Val::Bool(_) => self.audio_mute(kind, dev, cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn sound_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
+        let a = match &self.sound {
+            Load::Loading => return b.push(loading()),
+            Load::Failed(e) => return b.push(super::failed(i18n::t("audio_server"), e)),
+            Load::Ready(Err(m)) => return b.push(missing(i18n::t("audio_server"), i18n::t("sound_missing"), &m.checks, &m.detail)),
             Load::Ready(Ok(a)) => a.clone(),
         };
-        let mut out = vec![
-            self.device_module(1, Kind::Output, &a, cx).into_any_element(),
-            self.device_module(2, Kind::Input, &a, cx).into_any_element(),
-            self.streams_module(&a, cx).into_any_element(),
-        ];
-        out.push(
-            ui::module()
-                .child(ui::kv(i18n::t("audio_server"), a.server.clone()))
-                .child(ui::kv(i18n::t("controls"), a.backend.label()))
-                .child(ui::label(i18n::t("sound_live")).text_color(style::faint()))
-                .into_any_element(),
-        );
-        out
+        self.rows(b, Some(i18n::t("output")), &["volume", "mute"], cx);
+        self.rows(b, Some(i18n::t("input")), &["mic", "mic_mute"], cx);
+        b.push(self.devices_module(&a, cx));
+        b.push(self.streams_module(&a, cx));
     }
 
-    fn sound_refresh(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        ui::key("sound-refresh", i18n::t("refresh"), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.sound_msg = None;
-            this.sound = Load::Loading;
-            this.load_sound(cx);
-            cx.notify();
-        }))
-    }
-
-    /// Output (sinks) or input (sources): the default device large, then every device in a list.
-    fn device_module(&self, n: usize, kind: Kind, a: &Audio, cx: &mut Context<Self>) -> Div {
-        let (title, empty) = if kind == Kind::Output { (i18n::t("output"), i18n::t("no_outputs")) } else { (i18n::t("input"), i18n::t("no_inputs")) };
-        let mut head = ui::module_head(n, title);
-        if n == 1 {
-            head = head.child(self.sound_refresh(cx));
-        }
-        let mut m = ui::module().child(head);
-        let Some(d) = a.default_of(kind).cloned() else {
-            return m.child(ui::status(empty));
-        };
-        let vol = d.volume.min(100);
-        let tag = if kind == Kind::Output { "out" } else { "in" };
-        m = m
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(ui::dots(&format!("{vol}%"), 5.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(ui::mono(d.name.clone()).truncate())
-                            .child(ui::label(if kind == Kind::Input { i18n::t("input_level") } else { i18n::t("volume") }).text_color(style::faint())),
-                    )
-                    .when(d.muted, |x| x.child(div().flex().items_center().gap(px(8.0)).child(ui::dot(true)).child(ui::error(i18n::t("muted"))))),
-            )
-            .child(level_bar(format!("{tag}-main"), kind, d.id.clone(), vol, d.muted, 20, 18.0, 34.0, cx))
-            .child({
-                let (id_down, id_up, id_mute) = (d.id.clone(), d.id.clone(), d.id.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(ui::key(SharedString::from(format!("{tag}-down")), "−", false).w(px(44.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.audio_volume(kind, id_down.clone(), vol.saturating_sub(5) / 5 * 5, cx);
-                        cx.notify();
-                    })))
-                    .child(ui::key(SharedString::from(format!("{tag}-up")), "+", false).w(px(44.0)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.audio_volume(kind, id_up.clone(), (vol + 5) / 5 * 5, cx);
-                        cx.notify();
-                    })))
-                    .child(ui::key(SharedString::from(format!("{tag}-mute")), if d.muted { i18n::t("unmute") } else { i18n::t("mute") }, d.muted).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.audio_mute(kind, id_mute.clone(), cx);
-                            cx.notify();
-                        },
-                    )))
-            });
-        let devices: Vec<Node> = a.of(kind).cloned().collect();
-        if devices.len() > 1 {
-            m = m.child(ui::label(i18n::t("devices_pick")).text_color(style::faint()).pt(px(6.0)));
+    /// Every output and input device: click a name to make it the default; level and mute per device.
+    fn devices_module(&self, a: &Audio, cx: &mut Context<Self>) -> Div {
+        let mut m = ui::module().child(ui::head(i18n::t("l_sound_devices")));
+        for (kind, tag, title) in [(Kind::Output, "out", i18n::t("output")), (Kind::Input, "in", i18n::t("input"))] {
+            let devices: Vec<Node> = a.of(kind).cloned().collect();
+            m = m.child(ui::label(title).text_color(style::faint()).pt(px(4.0)));
+            if devices.is_empty() {
+                m = m.child(ui::status(if kind == Kind::Output { i18n::t("no_outputs") } else { i18n::t("no_inputs") }));
+            }
             for (i, dev) in devices.iter().enumerate() {
                 m = m.child(self.node_row(format!("{tag}-{i}"), dev, true, cx));
             }
         }
-        if n == 1 {
-            m = m.when_some(ui::message(&self.sound_msg), |x, msg| x.child(msg));
-        }
-        m
+        m.when_some(ui::message(&self.sound_msg), |x, msg| x.child(msg))
     }
 
     fn streams_module(&self, a: &Audio, cx: &mut Context<Self>) -> Div {
         let streams: Vec<Node> = a.of(Kind::Playback).chain(a.of(Kind::Record)).cloned().collect();
-        let mut m = ui::module().child(ui::module_head(3, i18n::t("applications")).child(ui::label(format!("{}", streams.len())).text_color(style::faint())));
+        let mut m = ui::module().child(ui::head(i18n::t("applications")).child(ui::label(format!("{}", streams.len())).text_color(style::faint())));
         if streams.is_empty() {
             return m.child(ui::status(i18n::t("nothing_playing")));
         }
@@ -188,7 +150,7 @@ impl Settings {
                     cx.notify();
                 }))
             })
-            .when(kind == Kind::Record, |d| d.child(ui::label(i18n::t("rec")).text_color(style::red())))
+            .when(kind == Kind::Record, |d| d.child(ui::label(i18n::t("rec")).text_color(style::red()))) // red: KEY-DATUM
             .child(
                 div()
                     .min_w_0()

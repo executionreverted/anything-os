@@ -1,0 +1,12 @@
+{
+ "size": "1x1",
+ "lang": "tr",
+ "spec": {
+  "type": "Countdown",
+  "props": {
+   "label": "bitiş",
+   "to": "2020-01-01T09:00",
+   "done": "bitti"
+  }
+ }
+}

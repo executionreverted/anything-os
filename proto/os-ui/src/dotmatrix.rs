@@ -129,15 +129,19 @@ pub fn supports(text: &str) -> bool {
 
 /// Draws text as dot matrix. `dot` is the dot diameter in px; unlit dots use the `off` color.
 pub fn dot_text(text: &str, dot: f32, on: Rgba, off: Rgba) -> AnyElement {
-    dot_text_diff(text, None, dot, on, off, on)
+    dot_text_diff(text, None, 1.0, dot, on, off, on)
 }
 
 /// Like `dot_text`, but dots that were off in `prev` and are on now are drawn `hot` (the "the machine
 /// just wrote this" flash for changed values). Characters are compared position by position.
-pub fn dot_text_diff(text: &str, prev: Option<&str>, dot: f32, on: Rgba, off: Rgba, hot: Rgba) -> AnyElement {
+/// `roll` (0..1, from the host's DATA spring) rolls each changed character in by whole dot rows,
+/// like an odometer: the old glyph leaves, one blank row passes, the new glyph arrives (upward when
+/// the number grew, downward when it shrank); rows of the new glyph are `hot` while they roll.
+pub fn dot_text_diff(text: &str, prev: Option<&str>, roll: f32, dot: f32, on: Rgba, off: Rgba, hot: Rgba) -> AnyElement {
     let gap = (dot * 0.45).max(1.0);
     let tall = tall(text);
     let before: Option<Vec<Vec<u8>>> = prev.map(|p| p.chars().map(|c| glyph(c).map_or_else(Vec::new, |g| rows(g, tall))).collect());
+    let down = prev.and_then(|p| Some((number(p)?, number(text)?))).is_some_and(|(a, b)| b < a);
     div()
         .flex()
         .gap(px(dot * 1.6))
@@ -147,16 +151,52 @@ pub fn dot_text_diff(text: &str, prev: Option<&str>, dot: f32, on: Rgba, off: Rg
                 Some(b) => b.get(ci).cloned().unwrap_or_default(),
                 None => now.clone(),
             };
-            div().flex().flex_col().gap(px(gap)).children(now.into_iter().enumerate().map(move |(ri, row)| {
+            let shown = roll_rows(&was, &now, roll, down);
+            div().flex().flex_col().gap(px(gap)).children(shown.into_iter().enumerate().map(move |(ri, (row, rolling_in))| {
                 let was_row = was.get(ri).copied().unwrap_or(0);
                 div().flex().gap(px(gap)).children((0..5).rev().map(move |bit| {
                     let lit = row & (1 << bit) != 0;
-                    let fresh = lit && was_row & (1 << bit) == 0;
+                    let fresh = lit && (rolling_in || was_row & (1 << bit) == 0);
                     div().size(px(dot)).rounded_full().bg(if fresh { hot } else if lit { on } else { off })
                 }))
             }))
         }))
         .into_any_element()
+}
+
+/// A plain number (digits, one sign, one point or comma, spaces), for the roll direction.
+fn number(text: &str) -> Option<f64> {
+    let t: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == ',' { '.' } else { c }).collect();
+    t.parse().ok()
+}
+
+/// The rows a character shows while it rolls from `was` to `now`: a strip of the old glyph, one
+/// blank row and the new glyph, scrolled by whole rows. Each row says whether it belongs to the
+/// incoming glyph. A character that did not change (or a finished roll) shows `now` as is.
+fn roll_rows(was: &[u8], now: &[u8], roll: f32, down: bool) -> Vec<(u8, bool)> {
+    let n = now.len();
+    let changed = was.iter().copied().chain(std::iter::repeat(0)).take(n).ne(now.iter().copied());
+    let shift = ((roll.clamp(0.0, 1.0) * (n + 1) as f32).round() as usize).min(n + 1);
+    if !changed || shift == n + 1 {
+        return now.iter().map(|r| (*r, false)).collect();
+    }
+    let old = |i: usize| was.get(i).copied().unwrap_or(0);
+    (0..n)
+        .map(|ri| {
+            // Upward the strip is [old, blank, new] read from `shift`; downward [new, blank, old]
+            // read from `n + 1 - shift`.
+            let k = if down { ri + n + 1 - shift } else { ri + shift };
+            if k == n {
+                return (0, false);
+            }
+            let (from_new, i) = if k < n { (down, k) } else { (!down, k - n - 1) };
+            if from_new {
+                (now[i], true)
+            } else {
+                (old(i), false)
+            }
+        })
+        .collect()
 }
 
 /// Width in px of `chars` dot-matrix characters at a given dot size (for fitting values into tiles).
@@ -331,5 +371,32 @@ mod tests {
             assert!(icon.iter().all(|r| *r < 512));
             assert!(icon.iter().any(|r| *r != 0));
         }
+    }
+
+    #[test]
+    fn roll_scrolls_whole_rows_from_old_to_new() {
+        let (was, now) = (rows(glyph('1').unwrap(), false), rows(glyph('2').unwrap(), false));
+        let bits = |v: Vec<(u8, bool)>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(bits(roll_rows(&was, &now, 0.0, false)), was);
+        assert_eq!(bits(roll_rows(&was, &now, 1.0, false)), now);
+        // Halfway up: the old glyph's bottom, the blank row, the new glyph's top.
+        let mid = roll_rows(&was, &now, 0.5, false);
+        assert_eq!(mid[0], (was[4], false));
+        assert_eq!(mid[3], (0, false));
+        assert_eq!(mid[4], (now[0], true));
+        // Downward the new glyph enters from the top, its bottom rows first.
+        let down = roll_rows(&was, &now, 0.5, true);
+        assert_eq!(down[0], (now[4], true));
+        assert_eq!(down[3], (0, false));
+        assert_eq!(down[6], (was[2], false));
+        // An unchanged character never moves.
+        assert_eq!(bits(roll_rows(&now, &now, 0.3, false)), now);
+    }
+
+    #[test]
+    fn roll_direction_follows_the_value() {
+        assert_eq!(number("1 204,5"), Some(1204.5));
+        assert_eq!(number("-3"), Some(-3.0));
+        assert_eq!(number("12:30"), None);
     }
 }

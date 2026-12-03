@@ -7,7 +7,7 @@
 //! `render` exits 1 if a cue misses its target by more than 0.5 LU / dB or peaks above −12 dBFS.
 use os_sound::bank::{render, Target};
 use os_sound::loudness::db;
-use os_sound::{Cue, Settings, Sound, TARGETS};
+use os_sound::{Cue, Sound, TARGETS};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -79,7 +79,7 @@ fn play(name: &str) -> ExitCode {
         eprintln!("os-sound: unknown cue {name:?} (see `os-sound list`)");
         return ExitCode::from(2);
     };
-    let sound = Sound::start(Settings::load());
+    let sound = Sound::start();
     sound.preview(cue);
     sound.wait_idle();
     ExitCode::SUCCESS

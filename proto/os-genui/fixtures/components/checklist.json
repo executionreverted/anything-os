@@ -1,0 +1,25 @@
+{
+ "size": "2x2",
+ "state": {
+  "todo": {
+   "Milk": true,
+   "bread": false
+  }
+ },
+ "spec": {
+  "type": "Checklist",
+  "props": {
+   "key": "todo",
+   "items": [
+    "Milk",
+    {
+     "id": "bread",
+     "text": "Bread",
+     "done": true
+    },
+    "Coffee beans",
+    "Batteries for the remote"
+   ]
+  }
+ }
+}

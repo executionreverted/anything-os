@@ -530,7 +530,12 @@ fn propose(paths: &Paths, rest: &[String]) -> i32 {
     }
     let user = paths.config.join(format!("{name}.toml"));
     let def = paths.defaults.join(format!("{name}.toml"));
-    let base = std::fs::read_to_string(&user).or_else(|_| std::fs::read_to_string(&def)).unwrap_or_default();
+    // A pending proposal is the base, so several keys proposed one after another add up.
+    let pending = paths.proposals_dir().join(format!("{name}.toml"));
+    let base = std::fs::read_to_string(&pending)
+        .or_else(|_| std::fs::read_to_string(&user))
+        .or_else(|_| std::fs::read_to_string(&def))
+        .unwrap_or_default();
     if base.is_empty() {
         eprintln!("os-ws propose: unknown workspace {name} (use propose-new)");
         return 1;

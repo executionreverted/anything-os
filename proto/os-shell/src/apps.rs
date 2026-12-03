@@ -21,8 +21,8 @@ pub struct App {
 }
 
 pub const APPS: &[App] = &[
-    // The app catalog (fuzzel); pressing the key again closes it.
-    App { id: "catalog", label_key: "app_catalog", key_label: "key_catalog", class: "", cmd: "pkill -x fuzzel || fuzzel", icon: [0b1001001, 0b0000000, 0b0000000, 0b1001001, 0b0000000, 0b0000000, 0b1001001] },
+    // The app catalog: the launcher grows out of the Island (launcher.rs); pressing the key again closes it.
+    App { id: "catalog", label_key: "app_catalog", key_label: "key_catalog", class: "", cmd: "", icon: [0b1001001, 0b0000000, 0b0000000, 0b1001001, 0b0000000, 0b0000000, 0b1001001] },
     App { id: "terminal", label_key: "app_terminal", key_label: "key_terminal", class: "os-terminal", cmd: "os-term", icon: [0b0000000, 0b0100000, 0b0010000, 0b0001000, 0b0010000, 0b0100111, 0b0000000] },
     App { id: "browser", label_key: "app_browser", key_label: "key_browser", class: "firefox", cmd: "firefox", icon: [0b0011100, 0b0101010, 0b1111111, 0b1010101, 0b1111111, 0b0101010, 0b0011100] },
     App { id: "files", label_key: "app_files", key_label: "key_files", class: "os-files", cmd: "os-files", icon: [0b0000000, 0b1110000, 0b1111111, 0b1000001, 0b1000001, 0b1111111, 0b0000000] },
@@ -224,6 +224,8 @@ impl Shell {
             .items_center()
             .justify_center()
             .hover(|s| s.bg(style::key_hover()))
+            // The catalog key stays lit while the launcher it opened is up.
+            .when(app.id == "catalog" && self.island.launcher.open, |d| d.bg(style::key_hover()))
             // Lit top edge, like the tiles.
             .child(div().absolute().top_0().left(px(12.0)).right(px(12.0)).h(px(1.0)).bg(style::bevel()))
             .child(icon(app.icon, style::text()))
@@ -288,16 +290,17 @@ impl Shell {
     /// A pressed app key: restores the app when all its windows are minimized, focuses one of its windows
     /// when it has any, otherwise starts it.
     fn press_app(&mut self, app: &'static App) {
+        if app.id == "catalog" {
+            self.toggle_launcher();
+            return;
+        }
         let windows = self.running.windows_of(app.class);
         if let Some(w) = windows.iter().find(|w| !w.minimized()).or(windows.first()) {
             w.raise();
             return;
         }
         spawn(app.cmd);
-        // The catalog is a toggle that shows itself; apps get a caption while they start.
-        if app.id != "catalog" {
-            self.show_caption(i18n::t(app.label_key), i18n::t("opening"), false, 1.5);
-        }
+        self.show_caption(i18n::t(app.label_key), i18n::t("opening"), false, 1.5);
     }
 }
 

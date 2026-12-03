@@ -158,6 +158,12 @@ impl TextInput {
         self.set_text("", window, cx);
     }
 
+    /// Selects `range` (UTF-8 byte offsets, clamped to the text).
+    pub fn select_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.select_range(range);
+        self.selection_changed(window, cx);
+    }
+
     pub fn insert_at_caret(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(window, cx, |buffer| buffer.insert(text));
     }

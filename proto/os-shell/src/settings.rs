@@ -123,11 +123,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(16.0))
+            // No box: the panel is the Island's top segment, which draws the glass.
             .p(px(20.0))
-            .rounded(px(24.0))
-            .bg(style::tile())
-            .border_1()
-            .border_color(style::edge())
             .child(
                 div()
                     .flex()
@@ -218,6 +215,6 @@ impl Shell {
                 );
             }
         }
-        panel.into_any_element()
+        panel.child(self.render_ws_consent(cx)).into_any_element()
     }
 }

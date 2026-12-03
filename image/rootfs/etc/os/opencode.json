@@ -8,7 +8,12 @@
       "*.config/os/settings.json": "deny",
       "*.config/os/grants.json": "deny",
       "*/etc/os/*": "deny",
-      "etc/os/*": "deny"
+      "etc/os/*": "deny",
+      "**/.config/os/workspaces/**": "deny",
+      "**/.local/state/os/**": "deny",
+      "**/.local/state/os-shell/**": "deny",
+      "**/.local/share/os/memory/**": "deny",
+      "**/.local/share/os/agent-browser/**": "deny"
     },
     "webfetch": "allow",
     "bash": {
@@ -61,7 +66,13 @@
       "hyprctl keyword*": "ask",
       "*.ssh*": "ask",
       "*.gnupg*": "ask",
-      "*.config/opencode*": "ask"
+      "*.config/opencode*": "ask",
+      "*os-ws *": "deny",
+      "*.config/os/workspaces*": "deny",
+      "*.local/state/os*": "deny",
+      "*share/os/memory*": "deny",
+      "*agent-browser*": "deny",
+      "*os-shell/inbox*": "deny"
     },
     "os_see_screen": "ask",
     "os_clipboard_read": "ask",

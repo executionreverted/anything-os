@@ -1,0 +1,14 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Calendar",
+  "props": {
+   "month": "2026-12",
+   "marked": [
+    5,
+    12,
+    24
+   ]
+  }
+ }
+}

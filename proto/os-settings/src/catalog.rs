@@ -1,0 +1,273 @@
+//! What can be found: the sections (the keys on the home grid) and every setting in them, with search
+//! words in English and Turkish. Search matches both languages whatever the UI language is, folds
+//! Turkish letters (ı/i/İ, ş, ğ, ü, ö, ç) and accents, and ranks label hits above keyword hits.
+use crate::i18n;
+
+pub struct Section {
+    pub id: &'static str,
+    /// i18n key of the title.
+    pub title: &'static str,
+    /// Extra search words (both languages).
+    pub words: &'static str,
+}
+
+/// Home grid order: connectivity and output first, then look and input, then system and agent.
+pub const SECTIONS: [Section; 19] = [
+    Section { id: "network", title: "sec_network", words: "internet wifi wi-fi wlan ethernet ip dns kablosuz internet" },
+    Section { id: "bluetooth", title: "sec_bluetooth", words: "bt wireless headphones kulaklık eşle" },
+    Section { id: "display", title: "sec_display", words: "monitor screen resolution ekran monitör çözünürlük" },
+    Section { id: "sound", title: "sec_sound", words: "audio volume speaker microphone ses hoparlör mikrofon" },
+    Section { id: "uisounds", title: "sec_uisounds", words: "ui sounds clicks feedback arayüz sesleri tık" },
+    Section { id: "appearance", title: "sec_appearance", words: "look theme style font görünüm tema yazı tipi" },
+    Section { id: "input", title: "sec_input", words: "keyboard mouse touchpad pointer klavye fare dokunmatik" },
+    Section { id: "power", title: "sec_power", words: "battery sleep lock idle güç pil uyku kilit" },
+    Section { id: "notifications", title: "sec_notifications", words: "alerts mako dnd bildirim uyarı" },
+    Section { id: "datetime", title: "sec_datetime", words: "clock time zone date saat tarih saat dilimi" },
+    Section { id: "language", title: "sec_language", words: "locale language dil türkçe english" },
+    Section { id: "apps", title: "sec_apps", words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
+    Section { id: "workspaces", title: "sec_workspaces", words: "intent work focus fun çalışma alanları" },
+    Section { id: "agent", title: "sec_agent", words: "ai assistant model harness llm yapay zeka asistan" },
+    Section { id: "permissions", title: "sec_permissions", words: "approvals grants allow security izin onay güvenlik" },
+    Section { id: "user", title: "sec_user", words: "account password login kullanıcı hesap şifre parola" },
+    Section { id: "data", title: "sec_data", words: "storage attic artifacts disk depolama çatı" },
+    Section { id: "updates", title: "sec_updates", words: "upgrade pacman packages güncelleme paket" },
+    Section { id: "about", title: "sec_about", words: "system info version hardware sistem bilgi donanım" },
+];
+
+pub fn section_index(id: &str) -> Option<usize> {
+    SECTIONS.iter().position(|s| s.id == id)
+}
+
+pub struct Item {
+    pub id: &'static str,
+    pub section: &'static str,
+    /// i18n keys.
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub words: &'static str,
+}
+
+macro_rules! items {
+    ($($id:literal, $sec:literal, $label:literal, $hint:literal, $words:literal;)*) => {
+        &[$(Item { id: $id, section: $sec, label: $label, hint: $hint, words: $words }),*]
+    };
+}
+
+/// Every setting. A section renders its generic rows from these ids; ids whose control is "open"
+/// stand for a custom module (lists, pickers) and appear only in search.
+pub const ITEMS: &[Item] = items![
+    "wifi", "network", "l_wifi", "h_wifi", "wifi wireless radio kablosuz radyo";
+    "wifi_networks", "network", "l_wifi_networks", "", "wifi ssid password connect hidden network şifre bağlan gizli ağ";
+    "saved_networks", "network", "l_saved_networks", "", "forget known unut bilinen";
+    "bt_power", "bluetooth", "l_bt_power", "", "on off aç kapat";
+    "bt_visible", "bluetooth", "l_bt_visible", "h_bt_visible", "discoverable visible görünür";
+    "bt_devices", "bluetooth", "l_bt_devices", "", "pair connect headphones speaker mouse eşle bağlan kulaklık";
+    "display_mode", "display", "l_display_mode", "", "resolution refresh rate hz çözünürlük yenileme";
+    "display_scale", "display", "l_display_scale", "", "ui scale zoom hidpi size ölçek büyüt boyut";
+    "volume", "sound", "l_volume", "", "loudness speaker output ses düzeyi hoparlör çıkış";
+    "mute", "sound", "l_mute", "", "silence quiet sessiz";
+    "mic", "sound", "l_mic", "", "microphone input level mikrofon giriş";
+    "mic_mute", "sound", "l_mic_mute", "", "microphone off mikrofon kapat";
+    "sound_devices", "sound", "l_sound_devices", "", "output input speakers headphones hdmi çıkış giriş hoparlör";
+    "sound_apps", "sound", "l_sound_apps", "", "playing recording streams çalan kaydeden";
+    "ui_sounds", "uisounds", "l_ui_sounds", "h_ui_sounds", "sound effects feedback ses efekt";
+    "ui_sound_level", "uisounds", "l_ui_sound_level", "", "volume loudness ses düzeyi";
+    "key_clicks", "uisounds", "l_key_clicks", "h_key_clicks", "typing keyboard click yazma klavye tık";
+    "sound_preview", "uisounds", "l_sound_preview", "", "test listen dinle dene";
+    "look", "appearance", "l_look", "h_look", "effects glass blur quality performance efekt cam kalite performans";
+    "reduce_motion", "appearance", "l_reduce_motion", "h_reduce_motion", "animation accessibility animasyon erişilebilirlik";
+    "font_size", "appearance", "l_font_size", "h_font_size", "text size font yazı boyutu";
+    "font_mono_size", "appearance", "l_font_mono_size", "", "monospace code terminal kod";
+    "cursor_size", "appearance", "l_cursor_size", "", "pointer mouse işaretçi fare";
+    "gaps_in", "appearance", "l_gaps_in", "", "window spacing pencere boşluk";
+    "gaps_out", "appearance", "l_gaps_out", "", "window margin pencere kenar";
+    "radius", "appearance", "l_radius", "", "corners rounding köşe yuvarlak";
+    "border", "appearance", "l_border", "", "window outline pencere çerçeve";
+    "theme_reset", "appearance", "l_theme_reset", "h_theme_reset", "default restore varsayılan geri";
+    "kb_layouts", "input", "l_kb_layouts", "", "keyboard language layout klavye düzeni q f";
+    "kb_switch", "input", "l_kb_switch", "h_kb_switch", "switch layout shortcut düzen değiştir kısayol";
+    "repeat_rate", "input", "l_repeat_rate", "", "keyboard repeat speed klavye tekrar hız";
+    "repeat_delay", "input", "l_repeat_delay", "", "keyboard repeat delay klavye tekrar gecikme";
+    "sensitivity", "input", "l_sensitivity", "", "mouse speed acceleration fare hız";
+    "natural_scroll", "input", "l_natural_scroll", "h_natural_scroll", "mouse wheel reverse fare tekerlek ters";
+    "tp_natural_scroll", "input", "l_tp_natural_scroll", "", "touchpad scroll reverse dokunmatik ters";
+    "tap_to_click", "input", "l_tap_to_click", "", "touchpad tap dokunmatik dokun";
+    "dwt", "input", "l_dwt", "", "touchpad typing palm dokunmatik yazarken";
+    "battery", "power", "l_battery", "", "charge charging şarj";
+    "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
+    "idle_lock", "power", "l_idle_lock", "", "lock screen timeout kilit ekran süre";
+    "idle_screen_off", "power", "l_idle_screen_off", "", "display sleep blank ekran uyku kapan";
+    "lock_now", "power", "l_lock_now", "", "lock screen kilitle";
+    "dnd", "notifications", "l_dnd", "h_dnd", "do not disturb quiet focus rahatsız etme sessiz odak";
+    "notif_dismiss", "notifications", "l_notif_dismiss", "", "clear dismiss history temizle kapat geçmiş";
+    "timezone", "datetime", "l_timezone", "", "zone region city bölge şehir";
+    "ntp", "datetime", "l_ntp", "h_ntp", "automatic sync network time otomatik eşitle";
+    "lang", "language", "l_lang", "h_lang", "english turkish türkçe ingilizce";
+    "restart_shell", "language", "l_restart_shell", "h_restart_shell", "reload desktop yeniden başlat masaüstü";
+    "app_browser", "apps", "l_app_browser", "", "web firefox internet tarayıcı";
+    "app_image", "apps", "l_app_image", "", "pictures photos viewer resim fotoğraf görüntüleyici";
+    "app_video", "apps", "l_app_video", "", "movies player film oynatıcı";
+    "app_audio", "apps", "l_app_audio", "", "music player müzik oynatıcı";
+    "app_pdf", "apps", "l_app_pdf", "", "documents reader belge okuyucu";
+    "app_text", "apps", "l_app_text", "", "editor notes düzenleyici not";
+    "app_folder", "apps", "l_app_folder", "", "files folders dosya klasör";
+    "ws_list", "workspaces", "l_ws_list", "", "label brief hints urls apps refresh ad özet ipucu adres uygulama yenileme";
+    "ws_prompts", "workspaces", "l_ws_prompts", "", "compose budget per day düzenleme günlük";
+    "harness", "agent", "l_harness", "", "opencode claude codex";
+    "agent_cmd", "agent", "l_agent_cmd", "", "acp command komut";
+    "heartbeat", "agent", "l_heartbeat", "h_heartbeat", "interval review aralık";
+    "model_prefs", "agent", "l_model_prefs", "", "model thinking effort düşünme";
+    "api_keys", "agent", "l_api_keys", "", "key token secret anthropic openai anahtar gizli";
+    "restart_agent", "agent", "l_restart_agent", "", "reconnect yeniden bağlan";
+    "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
+    "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";
+    "grants", "permissions", "l_grants", "", "always allowed revoke her zaman geri al";
+    "user_name", "user", "l_user_name", "", "name login ad giriş";
+    "password", "user", "l_password", "h_password", "change passwd şifre parola değiştir";
+    "attic_days", "data", "l_attic_days", "h_attic_days", "retention trash keep saklama çöp";
+    "open_attic", "data", "l_open_attic", "", "trash discarded çöp atılan";
+    "artifacts", "data", "l_artifacts", "", "files outputs dosyalar çıktılar";
+    "updates_check", "updates", "l_updates_check", "h_updates_check", "check pending kontrol bekleyen";
+    "updates_run", "updates", "l_updates_run", "h_updates_run", "upgrade install yükselt kur";
+    "hostname", "about", "l_hostname", "", "computer name makine adı";
+    "kernel", "about", "l_kernel", "", "linux version sürüm";
+    "cpu", "about", "l_cpu", "", "processor işlemci";
+    "memory", "about", "l_memory", "", "ram bellek";
+    "gpu", "about", "l_gpu", "", "graphics card ekran kartı";
+    "uptime", "about", "l_uptime", "", "running since açık kalma";
+];
+
+pub fn item(id: &str) -> Option<&'static Item> {
+    ITEMS.iter().find(|i| i.id == id)
+}
+
+/// Lowercase with Turkish letters and accents folded to ASCII ("Işık" → "isik", "AĞ" → "ag").
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'ı' | 'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ş' => 's',
+            'ğ' => 'g',
+            'ü' | 'û' | 'ú' | 'ù' => 'u',
+            'ö' | 'ô' | 'ó' | 'ò' => 'o',
+            'ç' => 'c',
+            'â' | 'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            // The combining dot of "İ".to_lowercase() ("i̇").
+            '\u{307}' => '\0',
+            c => c,
+        })
+        .filter(|c| *c != '\0')
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Section(usize),
+    Item(usize),
+}
+
+/// How well `token` matches `field`: 2 at a word start, 1 inside a word, 0 not at all.
+fn token_score(field: &str, token: &str) -> u32 {
+    let mut best = 0;
+    for (i, _) in field.match_indices(token) {
+        let start = i == 0 || !field[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+        best = best.max(if start { 2 } else { 1 });
+    }
+    best
+}
+
+/// Score of one candidate: every token must hit some field; labels weigh 3, words 2, the rest 1.
+fn score(tokens: &[String], fields: &[(String, u32)]) -> u32 {
+    let mut total = 0;
+    for t in tokens {
+        let best = fields.iter().map(|(f, w)| token_score(f, t) * w).max().unwrap_or(0);
+        if best == 0 {
+            return 0;
+        }
+        total += best;
+    }
+    total
+}
+
+fn both(key: &'static str) -> String {
+    let (en, tr) = i18n::both(key);
+    fold(&format!("{en} {tr}"))
+}
+
+/// Sections and settings matching `query`, best first (sections before settings on equal score).
+pub fn search(query: &str) -> Vec<Hit> {
+    let tokens: Vec<String> = fold(query).split_whitespace().map(str::to_string).collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u32, usize, Hit)> = Vec::new();
+    for (i, s) in SECTIONS.iter().enumerate() {
+        let fields = [(both(s.title), 3), (fold(s.words), 2)];
+        let sc = score(&tokens, &fields);
+        if sc > 0 {
+            hits.push((sc + 1, i, Hit::Section(i)));
+        }
+    }
+    for (i, it) in ITEMS.iter().enumerate() {
+        let sec = SECTIONS.iter().find(|s| s.id == it.section).map(|s| both(s.title)).unwrap_or_default();
+        let mut fields = vec![(both(it.label), 3), (fold(it.words), 2), (sec, 1)];
+        if !it.hint.is_empty() {
+            fields.push((both(it.hint), 1));
+        }
+        let sc = score(&tokens, &fields);
+        if sc > 0 {
+            hits.push((sc, SECTIONS.len() + i, Hit::Item(i)));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter().map(|(_, _, h)| h).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folding_is_turkish_aware() {
+        assert_eq!(fold("IŞIK"), "isik");
+        assert_eq!(fold("İzin"), "izin");
+        assert_eq!(fold("Ağ Güç Çözünürlük"), "ag guc cozunurluk");
+    }
+
+    #[test]
+    fn every_item_has_a_section_and_labels() {
+        for it in ITEMS {
+            assert!(section_index(it.section).is_some(), "{}", it.id);
+            assert!(i18n::has(it.label), "{} label", it.id);
+            assert!(it.hint.is_empty() || i18n::has(it.hint), "{} hint", it.id);
+        }
+        for s in &SECTIONS {
+            assert!(i18n::has(s.title), "{}", s.id);
+        }
+        let mut ids: Vec<&str> = ITEMS.iter().map(|i| i.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), ITEMS.len(), "duplicate item id");
+    }
+
+    #[test]
+    fn finds_in_both_languages() {
+        let first_item = |q: &str| {
+            search(q).into_iter().find_map(|h| match h {
+                Hit::Item(i) => Some(ITEMS[i].id),
+                _ => None,
+            })
+        };
+        assert_eq!(first_item("volume"), Some("volume"));
+        assert_eq!(first_item("ses duzeyi"), Some("volume"));
+        assert_eq!(first_item("rahatsız"), Some("dnd"));
+        assert_eq!(first_item("RAHATSIZ"), Some("dnd"));
+        assert_eq!(first_item("tap"), Some("tap_to_click"));
+        assert_eq!(first_item("saat dilimi"), Some("timezone"));
+        assert!(search("zzzz").is_empty());
+        assert!(search("  ").is_empty());
+        assert_eq!(search("wifi").first(), Some(&Hit::Section(0)));
+    }
+}

@@ -1,0 +1,24 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 16
+  },
+  "children": [
+   {
+    "type": "Skeleton",
+    "props": {
+     "kind": "metric"
+    }
+   },
+   {
+    "type": "Skeleton",
+    "props": {
+     "kind": "text",
+     "lines": 3
+    }
+   }
+  ]
+ }
+}

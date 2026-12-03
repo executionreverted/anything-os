@@ -90,6 +90,25 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Pattern" => self.pattern(el),
             "Glyph" => self.glyph(el),
             "Shape" => self.shape(el),
+            "Sparkline" => self.sparkline(el),
+            "Ring" => self.ring(el),
+            "Heatmap" => self.heatmap(el),
+            "Delta" => self.delta(el, path),
+            "Countdown" => self.countdown(el, path),
+            "Agenda" => self.agenda(el),
+            "Calendar" => self.calendar(el),
+            "Rating" => self.rating(el),
+            "Avatar" => self.avatar(el),
+            "NowPlaying" => self.now_playing(el, path, cx),
+            "LinkCard" => self.link_card(el, path, cx),
+            "Checklist" => self.checklist(el, path, cx),
+            "Toggle" => self.toggle(el, path, cx),
+            "Slider" => self.slider(el, path, cx),
+            "Segmented" => self.segmented(el, path, cx),
+            "Input" => self.input(el, path, cx),
+            "Actions" => self.actions(el, path, cx),
+            "Skeleton" => self.skeleton(el),
+            "Icon" => self.icon(el),
             other => {
                 self.host.lint(Lint::UnknownType(other.to_string()));
                 div()
@@ -201,6 +220,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .hover(move |st| st.bg(pal.key_hover).border_color(pal.faint))
             .active(move |st| st.bg(pal.faint))
             .child(div().size(px(6.0)).rounded_full().bg(dot))
+            .children(self.prop_icon(el, 14.0, pal.fg))
             .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&props::text(el, "label"))))
             .on_mouse_down(
                 MouseButton::Left,

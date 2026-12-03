@@ -81,22 +81,69 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.desk.menu.is_some() && key == "escape" {
-            self.desk.menu = None;
+        // The launcher takes every key while it is open (it closes when the input opens).
+        if self.island.launcher.open {
+            self.launcher_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // An open menu: Up/Down move its slab, Enter runs the item under it, Esc closes it.
+        if let Some(menu) = self.desk.menu.as_mut() {
+            let taken = match key {
+                "escape" => {
+                    self.desk.menu = None;
+                    true
+                }
+                "up" => {
+                    menu.move_hover(-1);
+                    true
+                }
+                "down" => {
+                    menu.move_hover(1);
+                    true
+                }
+                "enter" => {
+                    self.run_hovered(cx);
+                    true
+                }
+                _ => false,
+            };
+            if taken {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        // A whisper with the input closed: Tab accepts it, Esc dismisses it.
+        if !self.desk.typing && self.whisper_visible() && matches!(key, "tab" | "escape") {
+            if key == "tab" {
+                self.accept_whisper();
+            } else {
+                self.dismiss_whisper();
+            }
+            cx.stop_propagation();
             cx.notify();
             return;
         }
         if self.desk.input_shown && self.input.focus_handle(cx).is_focused(window) {
-            // The input has the keyboard and edits itself. Tab belongs to the picker (and never types a tab).
+            // The input has the keyboard and edits itself. Tab belongs to the picker, else it accepts a
+            // whisper (it never types a tab).
             if key == "tab" {
                 if !self.picks().is_empty() {
                     self.pick(self.picker.sel, true, cx);
+                } else if self.whisper_visible() {
+                    self.accept_whisper();
                 }
                 cx.stop_propagation();
             } else if typed.is_some() {
                 self.fx(if key == "space" { Fx::KeySpace } else { Fx::Key }, None);
             }
             cx.notify();
+            return;
+        }
+        // A tile's Input field has the keyboard: it edits itself, nothing goes to the composer.
+        if self.canvas.input_focused(window, cx) {
             return;
         }
 

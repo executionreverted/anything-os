@@ -1,0 +1,43 @@
+{
+ "size": "2x2",
+ "state": {
+  "vol": 65
+ },
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 12
+  },
+  "children": [
+   {
+    "type": "Toggle",
+    "props": {
+     "key": "lights",
+     "label": "Desk lights",
+     "value": true
+    }
+   },
+   {
+    "type": "Slider",
+    "props": {
+     "key": "vol",
+     "label": "Volume",
+     "value": 40,
+     "step": 5,
+     "unit": "%"
+    }
+   },
+   {
+    "type": "Segmented",
+    "props": {
+     "key": "units",
+     "options": [
+      "°C",
+      "°F"
+     ],
+     "value": "°C"
+    }
+   }
+  ]
+ }
+}

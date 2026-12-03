@@ -1,0 +1,16 @@
+{
+  "size": "2x1",
+  "spec": {
+    "props": {
+      "items": [
+        "Milk",
+        {
+          "done": true,
+          "text": "Bread"
+        }
+      ],
+      "key": "todo"
+    },
+    "type": "Checklist"
+  }
+}

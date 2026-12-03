@@ -1,6 +1,6 @@
 //! The still tier (design §3.1): no wgpu. The field is evaluated on the CPU at screen/6,
-//! upscaled bilinearly into a wl_shm XRGB8888 buffer, and the grille dots are drawn on top.
-//! It is recomputed only when the state changes; rings are not shown.
+//! upscaled bilinearly into a wl_shm XRGB8888 buffer, and the grille dots and crop marks are drawn
+//! on top. It is recomputed only when the state changes; rings are not shown.
 
 use crate::params::{Uniforms, CELL, PITCH};
 
@@ -8,6 +8,10 @@ const TOP: [f32; 3] = [11.0, 12.0, 14.0];
 const BOTTOM: [f32; 3] = [4.0, 4.0, 5.0];
 const POOL: f32 = 180.0;
 const ICE: [f32; 3] = [148.0, 158.0, 168.0];
+/// Crop marks, as in field.wgsl.
+const MARK_REST: f32 = 0.098;
+const MARK_EDIT: f32 = 0.19;
+const MARK_ARM: i64 = 3;
 const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
 
 /// The field at logical/6: (L, P4 share) per cell.
@@ -62,6 +66,7 @@ pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
         }
     }
     dots(u, &grid, &mut rgb, w, h);
+    marks(u, &grid, &mut rgb, w, h);
     for (i, (px, out)) in rgb.iter().zip(canvas.as_chunks_mut::<4>().0).enumerate() {
         let d = (BAYER[(i / w % 4) * 4 + i % w % 4] + 0.5) / 16.0 - 0.5;
         let q = |v: f32| (v + d).round().clamp(0.0, 255.0) as u8;
@@ -102,6 +107,47 @@ fn dots(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
             }
         }
     }
+}
+
+/// Crop marks over the composite: a 1 px `+` with 3 px arms on every gutter crossing of the
+/// shell's grid, lit by the field at its centre and by the focus glow.
+fn marks(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
+    let [x0, y0, dx, dy] = u.grid;
+    let [cols, top, edit, glow] = u.marks;
+    if cols <= 0.0 || u.misc[3] >= 0.0 {
+        return;
+    }
+    let rest = if edit > 0.5 { MARK_EDIT } else { MARK_REST };
+    let rows = ((h as f32 - y0) / dy).ceil().max(0.0) as i64;
+    for row in 0..=rows {
+        let cy = (y0 + row as f32 * dy + 0.5).floor();
+        if cy < top || cy >= h as f32 {
+            continue;
+        }
+        for col in 0..=cols as i64 {
+            let cx = (x0 + col as f32 * dx + 0.5).floor();
+            let (l, _) = grid.sample(cx + 0.5, cy + 0.5);
+            let lit = glow * focus_near(u, cx + 0.5, cy + 0.5);
+            let arm = MARK_ARM + i64::from(lit > 0.5);
+            let a = ((rest + 0.45 * l + 0.22 * lit).min(0.6) * u.misc[1]).clamp(0.0, 1.0);
+            let (cx, cy) = (cx as i64, cy as i64);
+            let horizontal = (-arm..=arm).map(|d| (cx + d, cy));
+            let vertical = (-arm..=arm).filter(|d| *d != 0).map(|d| (cx, cy + d));
+            for (x, y) in horizontal.chain(vertical) {
+                if (0..w as i64).contains(&x) && (0..h as i64).contains(&y) {
+                    for v in rgb[y as usize * w + x as usize].iter_mut() {
+                        *v += (255.0 - *v) * a;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn focus_near(u: &Uniforms, x: f32, y: f32) -> f32 {
+    let [x0, y0, x1, y1] = u.focus;
+    let q = ((x0 - x).max(x - x1).max(0.0), (y0 - y).max(y - y1).max(0.0));
+    1.0 - smoothstep(8.0, 40.0, (q.0 * q.0 + q.1 * q.1).sqrt())
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -187,5 +233,22 @@ mod tests {
             .map(|px| (px[2] as i32 - px[1] as i32).abs().max((px[1] as i32 - px[0] as i32).abs()))
             .max();
         assert!(worst.unwrap() <= 2, "channel spread {worst:?}");
+    }
+
+    #[test]
+    fn marks_sit_on_the_shells_pixels() {
+        use crate::ipc::{ClientMsg, Grid};
+        let mut f = Field::new(false);
+        f.resize(480.0, 270.0);
+        let grid = Grid { x: 20.6, y: 49.4, dx: 100.0, dy: 90.0, cols: 4, top: 60.0, edit: false };
+        f.apply(&ClientMsg::Grid(grid), 0.0);
+        let mut canvas = vec![0u8; 480 * 270 * 4];
+        paint(&f.uniforms(0.0, 1.0), &mut canvas, 480, 270);
+        let g = |x: usize, y: usize| canvas[(y * 480 + x) * 4 + 1];
+        // Row 0 (y 49) is above the top limit; row 1 is at y 139, the first column at x 21.
+        assert!(g(21, 139) > g(21, 134) + 10, "centre {} vs off {}", g(21, 139), g(21, 134));
+        assert!(g(24, 139) > g(26, 139) + 10, "arm end {} vs past it {}", g(24, 139), g(26, 139));
+        assert!(g(21, 49) < g(21, 139), "no mark above the top limit");
+        assert!(g(521 - 100, 139) > g(421, 134) + 10, "column 4 exists");
     }
 }

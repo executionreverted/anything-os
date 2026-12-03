@@ -101,8 +101,12 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn badge(&self, el: &Value) -> AnyElement {
         let red = props::red_tone(el) && !props::demoted(el);
         let pal = self.pal();
+        let ink = if red { style::red() } else { pal.muted }; // red: KEY-DATUM
         div()
             .self_start()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
             .px(px(8.0))
             .py(px(2.0))
             .rounded(px(6.0))
@@ -110,7 +114,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             .border_color(if red { style::red() } else { pal.faint }) // red: KEY-DATUM
             .font_family(style::mono())
             .text_size(px(10.0))
-            .text_color(if red { style::red() } else { pal.muted }) // red: KEY-DATUM
+            .text_color(ink)
+            .children(self.prop_icon(el, 12.0, ink))
             .child(self.upper(&props::text(el, "text")))
             .into_any_element()
     }

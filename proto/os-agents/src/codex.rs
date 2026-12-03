@@ -3,6 +3,7 @@
 //! event_msg, compacted); older ones put the items directly on the line. Both are accepted. Read-only.
 use crate::jsonl::{self, Opts};
 use crate::model::*;
+use crate::usage::{self, Cost, Days, Tokens};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,12 @@ struct Acc {
     first_ts: Option<i64>,
     last_ts: Option<i64>,
     count: usize,
+    /// Tokens per day, from the growth of total_token_usage between token_count events.
+    days: Days,
+    total: Tokens,
+    /// The newest rate_limits seen: (event time, the object).
+    limits: Option<(i64, Value)>,
+    tool: Option<String>,
 }
 
 impl Acc {
@@ -85,6 +92,28 @@ impl Acc {
             self.last_ts = Some(self.last_ts.map_or(ts, |l| l.max(ts)));
         }
         match kind {
+            "event_msg" if str_of(p, "type") == Some("token_count") => {
+                let at = ts.unwrap_or(0);
+                if let Some(total) = p.get("info").and_then(usage::codex_total) {
+                    let mut delta = total;
+                    if total.total() >= self.total.total() {
+                        delta.sub(&self.total);
+                    }
+                    if at > 0 && delta.total() > 0 {
+                        usage::add_day(&mut self.days, at, &Cost { tokens: delta, usd: 0.0 });
+                    }
+                    self.total = total;
+                }
+                if let Some(rl) = p.get("rate_limits").filter(|r| r.is_object()) {
+                    if self.limits.as_ref().map_or(true, |(t, _)| at >= *t) {
+                        self.limits = Some((at, rl.clone()));
+                    }
+                }
+            }
+            "response_item" if matches!(str_of(p, "type"), Some("function_call" | "custom_tool_call" | "local_shell_call")) => {
+                self.tool = Some(call_parts(p).0);
+            }
+            "response_item" if matches!(str_of(p, "type"), Some("function_call_output" | "custom_tool_call_output")) => self.tool = None,
             "session_meta" => {
                 self.id = self.id.take().or(str_of(p, "id").map(str::to_string));
                 self.cwd = self.cwd.take().or(str_of(p, "cwd").map(str::to_string));
@@ -112,7 +141,10 @@ impl Acc {
                             self.first_prompt = Some(prompt_title(&text));
                         }
                     }
-                    Some("assistant") if !text.trim().is_empty() => self.count += 1,
+                    Some("assistant") if !text.trim().is_empty() => {
+                        self.count += 1;
+                        self.tool = None;
+                    }
                     _ => {}
                 }
             }
@@ -153,6 +185,21 @@ pub struct Summ {
     acc: Acc,
     offset: u64,
     approx: bool,
+}
+
+impl Summ {
+    pub fn days(&self) -> &Days {
+        &self.acc.days
+    }
+
+    /// The newest rate_limits of this rollout: (event time, object).
+    pub fn limits(&self) -> Option<&(i64, Value)> {
+        self.acc.limits.as_ref()
+    }
+
+    pub fn tool(&self) -> Option<&str> {
+        self.acc.tool.as_deref()
+    }
 }
 
 const INC: Opts = Opts { max_line: jsonl::MAX_LINE, skip_first: false, unterminated: false };
@@ -358,6 +405,34 @@ mod tests {
         assert_eq!(s.title, "make the tests pass");
         // 1 user prompt + 2 assistant messages (injected environment/instructions turns do not count).
         assert_eq!(s.messages, 3);
+    }
+
+    #[test]
+    fn token_counts_and_limits() {
+        let d = std::env::temp_dir().join(format!("os-agents-codex-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let p = d.join("rollout-2026-12-01T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c.jsonl");
+        let tc = |ts: &str, input: u64, out: u64, used: f64| {
+            serde_json::json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": input, "cached_input_tokens": 0, "output_tokens": out, "total_tokens": input + out}},
+                "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300, "resets_in_seconds": 60}}}}).to_string()
+        };
+        let meta = serde_json::json!({"timestamp": "2026-12-01T10:00:00.000Z", "type": "session_meta", "payload": {"id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c", "cwd": "/p"}}).to_string();
+        let user = serde_json::json!({"timestamp": "2026-12-01T10:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]}}).to_string();
+        let rows = [meta, user, tc("2026-12-01T10:00:02.000Z", 100, 10, 5.0), tc("2026-12-01T10:00:03.000Z", 100, 10, 5.0), tc("2026-12-01T10:00:04.000Z", 300, 30, 9.0)];
+        std::fs::write(&p, rows.join("
+") + "
+").unwrap();
+        let (st, s) = summarize_inc(None, &p, 0, jsonl::size(&p));
+        assert!(s.is_some());
+        let st = st.unwrap();
+        let total: u64 = st.days().values().map(|c| c.tokens.total()).sum();
+        // A repeated total adds nothing.
+        assert_eq!(total, 330);
+        let (at, rl) = st.limits().unwrap();
+        assert_eq!(*at, parse_iso_ms("2026-12-01T10:00:04.000Z").unwrap());
+        assert_eq!(rl["primary"]["used_percent"], 9.0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

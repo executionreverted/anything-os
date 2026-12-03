@@ -1,0 +1,42 @@
+{
+  "data": {
+    "visitors": {
+      "today": 1204,
+      "week": [
+        900,
+        1000,
+        950,
+        1100,
+        1204
+      ],
+      "yesterday": 1100
+    }
+  },
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "value",
+          "label": "Visitors",
+          "previous": "{{visitors.yesterday}}",
+          "value": "{{visitors.today}}"
+        },
+        "type": "Delta"
+      },
+      {
+        "props": {
+          "data": "{{visitors.week}}",
+          "key": "series",
+          "kind": "area"
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "left",
+          "label": "Holidays",
+          "to": "2026-12-24T18:00"
+        },
+        "type": "Countdown"
+      },
+      {
+        "props": {
+          "key": "month",
+          "marked": [
+            "2026-12-24T18:00"
+          ],
+          "month": "2026-12-24T18:00"
+        },
+        "type": "Calendar"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

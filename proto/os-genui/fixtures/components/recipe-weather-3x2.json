@@ -1,0 +1,134 @@
+{
+  "data": {
+    "current": {
+      "apparent_temperature": 2.8,
+      "relative_humidity_2m": 75,
+      "temperature_2m": 7.4,
+      "weather_code": 3,
+      "wind_speed_10m": 20.9
+    },
+    "daily": {
+      "precipitation_probability_max": [
+        98
+      ],
+      "temperature_2m_max": [
+        7.5
+      ],
+      "temperature_2m_min": [
+        6.4
+      ]
+    },
+    "hourly": {
+      "temperature_2m": [
+        7.5,
+        7.3,
+        7.1,
+        7.0,
+        6.8,
+        6.6,
+        6.5,
+        6.4,
+        6.6,
+        6.9,
+        7.2,
+        7.4
+      ],
+      "time": [
+        "2026-12-03T16:00",
+        "2026-12-03T17:00",
+        "2026-12-03T18:00",
+        "2026-12-03T19:00",
+        "2026-12-03T20:00",
+        "2026-12-03T21:00",
+        "2026-12-03T22:00",
+        "2026-12-03T23:00",
+        "2026-12-04T00:00",
+        "2026-12-04T01:00",
+        "2026-12-04T02:00",
+        "2026-12-04T03:00"
+      ]
+    }
+  },
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "children": [
+          {
+            "props": {
+              "icon": "{{current.weather_code|weather_icon}}",
+              "key": "temp",
+              "label": "{{current.weather_code|weather}}",
+              "span": 4,
+              "value": "{{current.temperature_2m|round}}°"
+            },
+            "type": "Metric"
+          },
+          {
+            "props": {
+              "items": [
+                {
+                  "key": "Feels like",
+                  "value": "{{current.apparent_temperature|round}}°"
+                },
+                {
+                  "key": "Humidity",
+                  "value": "{{current.relative_humidity_2m|round}}%"
+                },
+                {
+                  "key": "Wind",
+                  "value": "{{current.wind_speed_10m|round}} km/h"
+                }
+              ],
+              "key": "now",
+              "span": 4
+            },
+            "type": "KeyValue"
+          },
+          {
+            "props": {
+              "items": [
+                {
+                  "key": "High",
+                  "value": "{{daily.temperature_2m_max[0]|round}}°"
+                },
+                {
+                  "key": "Low",
+                  "value": "{{daily.temperature_2m_min[0]|round}}°"
+                },
+                {
+                  "key": "Rain",
+                  "value": "{{daily.precipitation_probability_max[0]|round}}%"
+                }
+              ],
+              "key": "day",
+              "span": 4
+            },
+            "type": "KeyValue"
+          }
+        ],
+        "props": {
+          "columns": 12,
+          "gap": 16
+        },
+        "type": "Grid"
+      },
+      {
+        "props": {
+          "data": "{{hourly.temperature_2m|take:12}}",
+          "key": "hours",
+          "kind": "area",
+          "label": "Next 12 h",
+          "labels": "{{hourly.time|take:12|time}}",
+          "unit": "°"
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

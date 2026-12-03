@@ -1,0 +1,20 @@
+{
+  "size": "2x1",
+  "spec": {
+    "props": {
+      "items": [
+        {
+          "at": "09:30",
+          "end": "10:00",
+          "text": "Standup"
+        },
+        {
+          "at": "11:00",
+          "text": "1:1 with Ada"
+        }
+      ],
+      "key": "events"
+    },
+    "type": "Agenda"
+  }
+}

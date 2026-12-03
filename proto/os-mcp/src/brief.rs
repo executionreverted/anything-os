@@ -7,25 +7,30 @@ use crate::tiles::SIZES;
 use serde_json::{json, Value};
 
 pub const DESIGN_BRIEF: &str = "\
-DESIGN BRIEF - this OS is an instrument in a room with light (Teenage Engineering x Nothing x early-2000s future).
-1 One idea per tile/slide: one hero, one support line, details last.
-2 Numbers are heroes: Metric/Display/Gauge with a short unit, never inside sentences.
-3 NEVER invent numbers. Every value comes from a `source`, a file the user named, or is marked est:true.
-4 Ink is grayscale. Red at most ONCE per tile/slide, only for the key datum or a warning.
-5 Make visuals, not paragraphs: Pattern, Glyph, Shape, Chart, a dithered image. One bold move per view.
-6 Materials: glass for numbers, solid is automatic for prose, ceramic only for today's most important fact.
-7 Density: 1x1 = 1 number + 1 line; 2x1 <= 3 metrics; 2x2 <= 6 lines or 1 chart + 1 line.
-8 Labels: short nouns. No emoji, no exclamation marks, no filler.
-9 Give elements stable `key`s. Prefer live `source` over hardcoded values. The time and date are always live:
-  {{clock|time}}, {{clock|day}}, {{clock|date}}, {{ts|ago}}; never type them.
-10 Write in the language the last tool result names (LANG: ..). Sound and motion are automatic.
-11 After building anything non-trivial, call preview and fix every LINT line and the weakest slides it names.";
+DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing). Make it beautiful unless told otherwise.
+1 Use a recipe when one fits (render_ui RECIPES): it is designed for every size. Write a spec only when none fits.
+2 Compose: one hero, large (Display, Metric, Ring); supporting facts in a structured grid (KeyValue rows, a Metric
+  row); a visual when the data allows (Chart, Sparkline, Ring, Calendar, Pattern). Fill the tile, align left edges,
+  one gap size.
+3 Numbers are heroes or rows, never inside sentences: \"Humidity 75%\" is a KeyValue row.
+4 NEVER invent numbers: every value comes from a `source`, a file the user named, or est:true.
+5 Ink is grayscale; red at most once per tile/slide, for the key datum or a warning. Icons come from the OS line
+  set (Icon, icon props): never pictures of icons, never emoji.
+6 Type: at most 3 styles per tile (hero, body, muted). Labels are short nouns.
+7 Banned: separators \"·\" \"—\" \"//\" \"|\", numbering ornaments (\"01\", \"02/04\"), exclamation marks, filler, the
+  current time or date typed as text ({{clock|time}}, {{clock|date}} are live).
+8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
+9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input), with at
+  most one Actions row of next steps.
+10 Write in the language the last result names (LANG). Sound and motion are automatic.
+11 One tile: its render_ui result already carries its lint; call preview only for decks or several tiles at once.";
 
 pub const TOOLS: &[Tool] = &[Tool {
     name: "get_design_guide",
     describe: || {
         "The full design guide behind the DESIGN BRIEF: topic tile (components, density budgets, materials, red), \
-         desktop (how tiles work together) or deck (the two-phase deck flow, moves, layouts, the narrative arc)."
+         desktop (how tiles work together) or deck (the two-phase deck flow, moves, layouts, the narrative arc). \
+         The render_ui description is complete for ordinary tiles; use this for decks or a whole-desktop redesign."
             .into()
     },
     schema: || object(json!({ "topic": { "type": "string", "enum": ["tile", "desktop", "deck"] } }), &["topic"]),
@@ -34,7 +39,7 @@ pub const TOOLS: &[Tool] = &[Tool {
 
 fn guide(args: &Value) -> Outcome {
     match arg(args, "topic") {
-        "tile" => ok(tile_guide()),
+        "tile" => ok(tile_guide().replace("{ICONS}", &spec::icon_names().join(", "))),
         "desktop" => ok(DESKTOP_GUIDE),
         "deck" => ok(deck_guide()),
         other => Err(format!("unknown topic \"{other}\" (tile, desktop, deck)")),
@@ -46,8 +51,8 @@ fn tile_guide() -> String {
     format!(
         "TILE GUIDE\n\
          Components (* = required):\n{}\n\
-         Density budget (a List/KeyValue/Steps/Timeline item or Table row is a line, a Chart is 5, Image/Pattern/Glyph/\
-         Shape 3, Display/Gauge 2, anything else 1): {}.\n\
+         Density budget (a List/KeyValue/Steps/Timeline item or Table row is a line, a Chart, Calendar, Image, Pattern, \
+         Glyph or Shape 3, Display/Gauge 2, anything else 1): {}.\n\
          Words: at most {} per tile. Labels at most 18 characters, Metric/Display values at most 10.\n\
          Red (one per tile): tone accent|warn|bad, a Gauge or Progress past warn, a Chart highlight, a Timeline now, or \
          one Shape item with accent:true. A second red element is drawn as plain ink.\n\
@@ -65,11 +70,69 @@ fn tile_guide() -> String {
          pictogram, rows of 0/1) for a mark, Shape (hairlines on the 12-column grid) for a diagram, Image with dither \
          for a printed photo (import_image first). Image tone:\"color\" only where colour is the content: album art, \
          a photo the user wants to see as it is.\n\
-         {}",
+         {}\n{}\n{}",
         spec::catalog_text(),
         budgets.join(", "),
         spec::WORDS_MAX,
+        COMPONENT_GUIDE,
+        golden_text(),
         controller_guide()
+    )
+}
+
+/// When to reach for which component (tile topic).
+pub const COMPONENT_GUIDE: &str = "WHICH COMPONENT
+- A number with its change: Delta (value + previous) rather than Metric + text. A trend beside a number or in a \
+row: Sparkline. A share of a whole or a fill level: Ring (segments for parts, value + warn for a level). \
+Activity over days: Heatmap (rows 7, one cell per day; a year wants 3x2). Several numbers side by side: Metrics \
+in a horizontal Stack or Grid (there is no separate stat row).
+- Time: Countdown to a moment (live, no source needed for a fixed date), Agenda for today's schedule (it marks \
+what is on and draws the current-time line), Calendar for a month with marked days, Timeline for a story of \
+steps.
+- People and links: Avatar (initials unless you have a picture), LinkCard (a press opens it; https only), Rating.
+- Media: NowPlaying is the compact player card for a media source (bind title, artist, art, progress, time, \
+playing; set player when you pass -p to playerctl).
+- Interactive (each needs its own key): Checklist (at most 12 items), Toggle, Slider, Segmented (2 to 5 \
+options), Input. The user's value is kept in the tile's state.json, bound as {{state.<key>}} and shown by \
+list_ui. on_change state (default) keeps it quietly; on_change agent also sends you one line (Tile 'groceries': \
+the user checked 'Milk' in Groceries.): use it only when you must act on the change. Re-rendering keeps the \
+user's values; pass render_ui state to change them.
+- Next steps: one Actions row per tile, at most 4 chips, each {label, icon?, prompt} (asks you) or {label, run} \
+(an allowed command). Offer the obvious next moves (Reply, Summarize, Snooze), not a menu of everything.
+- Icons: Icon, or the icon prop of Badge, Button, Metric, Delta, List and Actions chips. Names: {ICONS}.
+- Skeleton: placeholder shapes (text, metric, chart, list) for a tile you are about to fill.";
+
+/// What beautiful means here: three hand-made tiles (for when no recipe fits), each filling its size with
+/// one hero, a structured grid of facts and a visual. They pass render_ui's taste checks unchanged.
+pub fn golden() -> Vec<(&'static str, Value)> {
+    vec![
+        ("3x1", json!({ "type": "Grid", "props": { "columns": 12, "gap": 16 }, "children": [
+            { "type": "Metric", "props": { "span": 4, "key": "cpu", "label": "CPU", "icon": "cpu", "value": "{{cpu|round}}", "unit": "%" } },
+            { "type": "Metric", "props": { "span": 4, "key": "mem", "label": "Memory", "icon": "memory-stick", "value": "{{mem|round}}", "unit": "%" } },
+            { "type": "Sparkline", "props": { "span": 4, "key": "load", "label": "Load", "data": "{{load|tail:30}}" } }] })),
+        ("2x2", json!({ "type": "Stack", "props": { "gap": 16 }, "children": [
+            { "type": "Grid", "props": { "columns": 12, "gap": 16 }, "children": [
+                { "type": "Metric", "props": { "span": 5, "key": "unread", "label": "Unread", "icon": "mail", "value": "{{unread}}" } },
+                { "type": "KeyValue", "props": { "span": 7, "key": "latest", "items": [
+                    { "key": "From", "value": "{{latest.from}}" }, { "key": "Received", "value": "{{latest.date|ago}}" }] } }] },
+            { "type": "List", "props": { "key": "subjects", "items": "{{subjects|take:6}}" } }] })),
+        ("3x2", json!({ "type": "Stack", "props": { "gap": 16 }, "children": [
+            { "type": "Grid", "props": { "columns": 12, "gap": 16 }, "children": [
+                { "type": "Metric", "props": { "span": 4, "key": "passed", "label": "Tests passed", "icon": "check", "value": "{{passed|round}}" } },
+                { "type": "KeyValue", "props": { "span": 8, "key": "build", "items": [
+                    { "key": "Branch", "value": "{{branch}}" }, { "key": "Commit", "value": "{{sha}}" }, { "key": "Took", "value": "{{seconds|round}} s" }] } }] },
+            { "type": "Chart", "props": { "key": "times", "kind": "bar", "data": "{{durations|tail:20}}", "label": "Build time", "unit": "s" } }] })),
+    ]
+}
+
+fn golden_text() -> String {
+    let tiles: Vec<String> = golden().into_iter().map(|(size, spec)| format!("{size}: {spec}")).collect();
+    format!(
+        "WHAT BEAUTIFUL MEANS (when no recipe fits): one hero; facts in a 12-column Grid or KeyValue rows; a visual \
+         from the same data; one gap (16) everywhere; the tile filled. render_ui fixes slop typography and numbers \
+         chained in a sentence, moves a half-empty tile to the size that fits, and refuses pictures used as icons, \
+         numbers buried in prose and empty tiles.\n{}",
+        tiles.join("\n")
     )
 }
 
@@ -81,7 +144,8 @@ pub fn controller_guide() -> String {
          string, never {{{{bindings}}}} inside run. Allowed: {}.\n\
          - Fast sources: command and media sources may refresh every 1 s (urls stay at 30 s or more); the OS polls \
          them only while the tile is on screen.\n\
-         - MEDIA RECIPE (\"make a Spotify tile\", \"a media player\"): source {{\"media\": true}}; add \"player\": \
+         - MEDIA (\"make a Spotify tile\", \"a media player\"): render_ui recipe:\"media\" (field player) does it all. \
+         By hand: source {{\"media\": true}}; add \"player\": \
          \"spotify\" and pass -p spotify to playerctl when the user names Spotify, leave both out for any player. It \
          yields status (playing|paused|stopped|none), playing, title, artist, album, art (cover URL), position and \
          length (s), progress (0-100), elapsed, total, time (\"1:24 / 3:20\"), player, state and toggle (localized \
@@ -249,6 +313,21 @@ pub fn example_decks() -> Vec<Value> {
 mod tests {
     use super::*;
     use crate::spec::{lint_tile, Report, TileContext};
+
+    /// The golden tiles in the guide pass validation and every taste check at their size.
+    #[test]
+    fn golden_tiles_are_clean() {
+        for (size, spec) in golden() {
+            let r = Report::check(&spec, "spec");
+            assert!(r.errors.is_empty(), "{size}: {:?}", r.errors);
+            let mut fixed = Vec::new();
+            let mut repaired = spec.clone();
+            crate::taste::repair(&mut repaired, "spec", &mut fixed);
+            assert!(fixed.is_empty() && repaired == spec, "{size}: {fixed:?}");
+            let v = crate::taste::judge(&spec, "spec", size, true);
+            assert!(v.errors.is_empty() && v.lints.is_empty() && v.size == size, "{size}: {v:?}");
+        }
+    }
 
     /// The media recipe the agent copies must pass validation and the tile lint in both languages.
     #[test]

@@ -88,10 +88,12 @@ pacstrap -K "$MNT" \
   nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
   firefox xdg-utils nodejs npm git ripgrep \
-  imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip \
+  imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip librsvg \
+  poppler ffmpeg udisks2 \
   zram-generator \
   hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
+  pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
@@ -111,7 +113,7 @@ cat "$MNT/etc/fstab"
 echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
-for app in os-term os-files os-settings os-agents os-ws; do
+for app in os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
 done
 
@@ -141,7 +143,7 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 # Device-independent hooks (no autodetect, no kms) come from /etc/mkinitcpio.conf.d/os.conf.
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
-systemctl enable bluetooth NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
+systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
   os-grow-root.service os-drop.service os-health.timer >/dev/null 2>&1
 
 sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"/' /etc/default/grub

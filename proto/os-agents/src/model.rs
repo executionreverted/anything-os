@@ -23,6 +23,16 @@ impl Harness {
         }
     }
 
+    /// The product's full name (sidebar, account cards).
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+            Harness::OpenCode => "OpenCode",
+            Harness::Os => crate::i18n::t("os_agent"),
+        }
+    }
+
     pub fn slug(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
@@ -57,7 +67,7 @@ impl Session {
     pub fn project(&self) -> String {
         let c = self.cwd.trim_end_matches(['/', '\\']);
         if c.is_empty() {
-            return "—".into();
+            return String::new();
         }
         if Some(c) == home().to_str().map(|h| h.trim_end_matches('/')) {
             return "~".into();
@@ -130,13 +140,17 @@ pub struct Live {
     pub name: Option<String>,
     /// Hosted in tmux/screen: listed but not focusable.
     pub in_mux: bool,
+    /// The tool call the agent is waiting on right now (from its transcript), if any.
+    pub tool: Option<String>,
+    /// A child of this app (an in-app chat's ACP agent).
+    pub in_app: bool,
 }
 
 impl Live {
     pub fn project(&self) -> String {
         let c = self.cwd.trim_end_matches('/');
         if c.is_empty() {
-            return "—".into();
+            return String::new();
         }
         if Some(c) == home().to_str().map(|h| h.trim_end_matches('/')) {
             return "~".into();
@@ -169,8 +183,10 @@ pub struct Snapshot {
     /// Newest first.
     pub sessions: Vec<Session>,
     pub installed: Installed,
-    /// The OS shell's current agent session (the only one the composer talks to).
+    /// The OS shell's current agent session (the composer messages it through the shell's inbox).
     pub os_current: Option<String>,
+    /// Accounts, quotas and usage per harness (Claude, Codex, OpenCode, OS agent).
+    pub accounts: Vec<crate::usage::Account>,
 }
 
 /// Newest-first sort, then one row per (harness, id): a session resumed from a second folder, a Codex

@@ -1,0 +1,353 @@
+//! Time components: Countdown, Agenda and Calendar. They read the local clock while a frame is
+//! built; the host redraws when the minute turns (the same tick as `{{clock}}` bindings), so they
+//! need no timer of their own.
+//!   {"type":"Countdown","props":{"to":"2026-12-24T18:00","label":"launch","done":"live"}}
+//!   {"type":"Agenda","props":{"items":[{"at":"09:30","end":"10:00","text":"Standup"}]}}
+//!   {"type":"Calendar","props":{"month":"2026-12","marked":["2026-12-05",12]}}
+use crate::bind::instant;
+use crate::props;
+use crate::render::Ren;
+use crate::text::{countdown, months, relative, upper, weekday_initials, weekdays, word, Lang, Word};
+use crate::GenuiHost;
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
+use gpui::{div, prelude::*, px, AnyElement};
+use os_ui::style;
+use serde_json::{json, Value};
+
+/// The local wall clock.
+pub(crate) fn now() -> NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
+
+/// A Countdown as the Metric it draws: the time left as the hero (H:MM under a day, else days with a
+/// D / GÜN unit) and the sentence under it (IN 2 H 05 MIN). Past the moment the hero is 0:00 and the
+/// line is `done`, or how long ago it was.
+pub(crate) fn countdown_metric(el: &Value, now: NaiveDateTime, lang: Lang) -> Value {
+    let target = props::get(el, "to").and_then(instant);
+    let secs = target.map(|t| (t - now).num_seconds());
+    let (value, unit, line) = match secs {
+        None => ("…".to_string(), String::new(), String::new()),
+        Some(s) if s <= 0 => {
+            let done = props::text(el, "done");
+            let line = if done.is_empty() { relative(-s, lang) } else { upper(&done, lang) };
+            ("0:00".to_string(), String::new(), line)
+        }
+        Some(s) => {
+            let mins = (s + 59) / 60;
+            if mins >= 1440 {
+                ((mins / 1440).to_string(), word(Word::Days, lang).to_string(), countdown(s, lang))
+            } else {
+                (format!("{}:{:02}", mins / 60, mins % 60), String::new(), countdown(s, lang))
+            }
+        }
+    };
+    let mut p = json!({ "label": props::text(el, "label"), "value": value, "unit": unit, "delta": line });
+    for k in ["tone", "demoted", "key"] {
+        if let Some(v) = props::get(el, k) {
+            p[k] = v.clone();
+        }
+    }
+    json!({ "type": "Metric", "props": p })
+}
+
+/// Where an Agenda row stands against now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Phase {
+    Past,
+    Current,
+    Later,
+}
+
+/// One Agenda row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row {
+    pub start: Option<NaiveDateTime>,
+    pub time: String,
+    pub text: String,
+    pub phase: Phase,
+    /// A day heading goes above this row (the agenda spans more than one day).
+    pub day: Option<NaiveDate>,
+    /// The current-time line runs above this row.
+    pub now_line: bool,
+}
+
+/// `at` / `end`: "HH:MM" (today), an ISO date-time, or unix seconds.
+fn moment(v: &Value, today: NaiveDate) -> Option<NaiveDateTime> {
+    if let Some(t) = v.as_str().and_then(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()) {
+        return Some(today.and_time(t));
+    }
+    instant(v)
+}
+
+/// The rows of an Agenda at `now`, in the order given.
+pub(crate) fn agenda_rows(el: &Value, now: NaiveDateTime) -> Vec<Row> {
+    let today = now.date();
+    let mut rows: Vec<Row> = props::items(el, "items")
+        .iter()
+        .map(|it| {
+            let (start, end, text) = match it {
+                Value::Object(_) => (moment(&it["at"], today), moment(&it["end"], today), props::display(&it["text"])),
+                other => (None, None, props::display(other)),
+            };
+            let phase = match (start, end) {
+                (Some(s), _) if s > now => Phase::Later,
+                (Some(_), Some(e)) if e <= now => Phase::Past,
+                (Some(_), _) => Phase::Current,
+                (None, _) => Phase::Later,
+            };
+            Row { start, time: start.map(|s| s.format("%H:%M").to_string()).unwrap_or_default(), text, phase, day: None, now_line: false }
+        })
+        .collect();
+    // A started item without an end lasts until the next one starts.
+    for i in 0..rows.len() {
+        if rows[i].phase == Phase::Current && rows[i + 1..].iter().any(|r| r.start.is_some_and(|s| s <= now)) {
+            rows[i].phase = Phase::Past;
+        }
+    }
+    let days: Vec<Option<NaiveDate>> = rows.iter().map(|r| r.start.map(|s| s.date())).collect();
+    let mut distinct = days.iter().flatten().collect::<Vec<_>>();
+    distinct.dedup();
+    if distinct.len() > 1 {
+        let mut last = None;
+        for (r, d) in rows.iter_mut().zip(&days) {
+            if d.is_some() && *d != last {
+                r.day = *d;
+                last = *d;
+            }
+        }
+    }
+    // The line sits above the first later item of today.
+    if let Some(r) = rows.iter_mut().find(|r| r.phase == Phase::Later && r.start.is_some_and(|s| s.date() == today)) {
+        r.now_line = true;
+    }
+    rows
+}
+
+/// Height of an Agenda row and of a day heading (each with the gap under it).
+pub(crate) const AGENDA_ROW: f32 = 22.0;
+pub(crate) const AGENDA_GAP: f32 = 8.0;
+
+/// The month a Calendar shows: `month` ("2026-12" or a date in it), else the current month.
+pub(crate) fn calendar_month(el: &Value, now: NaiveDateTime) -> (i32, u32) {
+    let s = props::s(el, "month");
+    let parsed = NaiveDate::parse_from_str(&format!("{}-01", s.get(..7).unwrap_or("")), "%Y-%m-%d").ok();
+    let d = parsed.unwrap_or(now.date());
+    (d.year(), d.month())
+}
+
+/// Monday-first offset of the 1st and the number of days in the month.
+pub(crate) fn month_shape(year: i32, month: u32) -> (u32, u32) {
+    let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_default();
+    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
+    let days = next.map_or(31, |n| (n - first).num_days() as u32);
+    (first.weekday().num_days_from_monday(), days)
+}
+
+pub(crate) fn calendar_weeks(year: i32, month: u32) -> u32 {
+    let (offset, days) = month_shape(year, month);
+    (offset + days).div_ceil(7)
+}
+
+/// The days of the shown month that `marked` names: "2026-12-05" dates (other months are ignored) or
+/// day numbers.
+pub(crate) fn marked_days(el: &Value, year: i32, month: u32) -> Vec<u32> {
+    props::items(el, "marked")
+        .iter()
+        .filter_map(|v| match v {
+            Value::String(s) => match NaiveDate::parse_from_str(s.get(..10).unwrap_or(""), "%Y-%m-%d") {
+                Ok(d) => (d.year() == year && d.month() == month).then_some(d.day()),
+                Err(_) => s.trim().parse().ok(),
+            },
+            other => props::as_num(other).map(|n| n as u32),
+        })
+        .collect()
+}
+
+/// The smallest Calendar cell inside a tile, and the largest anywhere.
+pub(crate) const CAL_MIN_CELL: f32 = 9.0;
+pub(crate) const CAL_MAX_CELL: f32 = 36.0;
+/// The weekday-initials row with its gap.
+pub(crate) const CAL_HEAD: f32 = 18.0;
+/// Day numbers are drawn from this cell size up; smaller cells are dots.
+const CAL_NUMBERS: f32 = 16.0;
+
+impl<H: GenuiHost> Ren<'_, H> {
+    pub(crate) fn countdown(&self, el: &Value, path: &str) -> AnyElement {
+        self.metric(&countdown_metric(el, now(), self.sc.lang), path)
+    }
+
+    /// A day (or few days) schedule: a time column, the items and a hairline at the current time.
+    pub(crate) fn agenda(&self, el: &Value) -> AnyElement {
+        let pal = *self.pal();
+        let now = now();
+        let lang = self.sc.lang;
+        let mut col = div().flex().flex_col().gap(px(AGENDA_GAP));
+        for r in agenda_rows(el, now) {
+            if let Some(d) = r.day {
+                let head = if d == now.date() {
+                    word(Word::Today, lang).to_string()
+                } else {
+                    format!("{} {} {}", weekdays(lang)[d.weekday().num_days_from_monday() as usize], d.day(), months(lang)[d.month0() as usize])
+                };
+                col = col.child(self.label(&head).h(px(AGENDA_ROW - AGENDA_GAP)).flex().items_end());
+            }
+            let (marker, ink, time_ink) = match r.phase {
+                Phase::Past => (pal.off, pal.muted, pal.faint),
+                Phase::Current => (pal.fg, pal.fg, pal.fg),
+                Phase::Later => (pal.faint, pal.fg, pal.muted),
+            };
+            let mut row = div()
+                .relative()
+                .h(px(AGENDA_ROW))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().w(px(44.0)).flex_none().font_family(style::mono()).text_size(px(11.0)).text_color(time_ink).child(r.time))
+                .child(div().size(px(7.0)).flex_none().rounded_full().bg(marker))
+                .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(ink).child(r.text));
+            if r.now_line {
+                // Drawn in the gap above the row, so it takes no room of its own.
+                let y = -(AGENDA_GAP / 2.0) - 0.5;
+                row = row
+                    .child(div().absolute().left(px(56.0)).right_0().top(px(y)).h(px(1.0)).bg(pal.fg))
+                    .child(div().absolute().left(px(53.5)).top(px(y - 2.5)).size(px(6.0)).rounded_full().bg(pal.fg));
+            }
+            col = col.child(row);
+        }
+        col.into_any_element()
+    }
+
+    /// A month grid: weekday initials, day numbers (dots in a small box), marked days filled, today ringed.
+    pub(crate) fn calendar(&self, el: &Value) -> AnyElement {
+        let pal = *self.pal();
+        let now = now();
+        let (year, month) = calendar_month(el, now);
+        let (offset, days) = month_shape(year, month);
+        let weeks = calendar_weeks(year, month);
+        let marked = marked_days(el, year, month);
+        let today = (now.year() == year && now.month() == month).then(|| now.day());
+        let label = props::text(el, "label");
+        let label_h = if label.is_empty() { 0.0 } else { 22.0 };
+        let (bw, bh) = self.host.body();
+        let by_width = (bw / 7.0).min(CAL_MAX_CELL);
+        let cell = if self.sc.compact { by_width.min((bh - label_h - CAL_HEAD) / weeks as f32) } else { by_width }.floor().max(CAL_MIN_CELL);
+        let numbers = cell >= CAL_NUMBERS;
+        let lang = self.sc.lang;
+        let mut col = div().flex().flex_col();
+        if !label.is_empty() {
+            col = col.child(self.label(&label).h(px(label_h)));
+        }
+        let head = div().flex().h(px(CAL_HEAD)).children(weekday_initials(lang).into_iter().map(|w| {
+            div().w(px(cell)).flex().justify_center().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(w)
+        }));
+        col = col.child(head);
+        for w in 0..weeks {
+            let row = (0..7).map(|d| {
+                let n = (w * 7 + d + 1) as i64 - offset as i64;
+                let slot = div().w(px(cell)).h(px(cell)).flex().items_center().justify_center();
+                if n < 1 || n > days as i64 {
+                    return slot;
+                }
+                let n = n as u32;
+                let is_marked = marked.contains(&n);
+                let is_today = today == Some(n);
+                let mark = (cell - 3.0).max(4.0);
+                if numbers {
+                    let mut disc = div()
+                        .size(px(mark))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(style::mono())
+                        .text_size(px((cell * 0.42).clamp(9.0, 13.0)))
+                        .text_color(if is_marked { pal.bg } else if is_today { pal.fg } else { pal.muted })
+                        .child(n.to_string());
+                    if is_marked {
+                        disc = disc.bg(pal.fg);
+                    }
+                    if is_today {
+                        disc = disc.border_1().border_color(pal.fg);
+                    }
+                    slot.child(disc)
+                } else {
+                    let d = (cell * 0.45).max(3.0);
+                    let dot = div().size(px(d)).rounded_full();
+                    let dot = match (is_marked, is_today) {
+                        (true, _) => dot.bg(pal.fg),
+                        (false, true) => dot.border_1().border_color(pal.fg),
+                        (false, false) => dot.bg(pal.off),
+                    };
+                    slot.child(dot)
+                }
+            });
+            col = col.child(div().flex().children(row));
+        }
+        col.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").unwrap()
+    }
+
+    #[test]
+    fn countdown_turns_into_a_metric() {
+        let el = json!({ "type": "Countdown", "props": { "to": "2026-12-03T16:40", "label": "launch" } });
+        let m = countdown_metric(&el, at("2026-12-03T14:35"), Lang::En);
+        assert_eq!((m["props"]["value"].as_str(), m["props"]["delta"].as_str()), (Some("2:05"), Some("IN 2 H 05 MIN")));
+        let tr = countdown_metric(&el, at("2026-12-03T14:35"), Lang::Tr);
+        assert_eq!(tr["props"]["delta"], "2 SA 05 DK SONRA");
+        let far = countdown_metric(&el, at("2026-11-30T12:00"), Lang::En);
+        assert_eq!((far["props"]["value"].as_str(), far["props"]["unit"].as_str()), (Some("3"), Some("D")));
+        let done = json!({ "type": "Countdown", "props": { "to": "2026-12-03T14:00", "done": "live" } });
+        let past = countdown_metric(&done, at("2026-12-03T14:35"), Lang::Tr);
+        assert_eq!((past["props"]["value"].as_str(), past["props"]["delta"].as_str()), (Some("0:00"), Some("LİVE")));
+        let missing = countdown_metric(&json!({ "type": "Countdown", "props": { "to": "…" } }), at("2026-12-03T14:35"), Lang::En);
+        assert_eq!(missing["props"]["value"], "…");
+    }
+
+    #[test]
+    fn agenda_marks_the_current_item_and_the_now_line() {
+        let el = json!({ "type": "Agenda", "props": { "items": [
+            { "at": "09:00", "end": "09:30", "text": "Standup" },
+            { "at": "14:00", "text": "Review" },
+            { "at": "16:00", "end": "17:00", "text": "Call" }
+        ] } });
+        let rows = agenda_rows(&el, at("2026-12-03T14:35"));
+        assert_eq!(rows.iter().map(|r| r.phase).collect::<Vec<_>>(), vec![Phase::Past, Phase::Current, Phase::Later]);
+        assert_eq!(rows.iter().map(|r| r.now_line).collect::<Vec<_>>(), vec![false, false, true]);
+        assert!(rows.iter().all(|r| r.day.is_none()));
+        // After the last start, an item without an end is still on; no line.
+        let late = agenda_rows(&el, at("2026-12-03T18:00"));
+        assert_eq!(late[2].phase, Phase::Past);
+        assert!(late.iter().all(|r| !r.now_line));
+    }
+
+    #[test]
+    fn agenda_over_days_gets_headings() {
+        let el = json!({ "type": "Agenda", "props": { "items": [
+            { "at": "2026-12-03T10:00", "text": "a" }, { "at": "2026-12-03T12:00", "text": "b" }, { "at": "2026-12-04T09:00", "text": "c" }
+        ] } });
+        let rows = agenda_rows(&el, at("2026-12-03T11:00"));
+        assert_eq!(rows.iter().map(|r| r.day.is_some()).collect::<Vec<_>>(), vec![true, false, true]);
+        assert!(rows[1].now_line);
+    }
+
+    #[test]
+    fn month_grid() {
+        // December 2026 starts on a Tuesday and has 31 days: 5 week rows.
+        assert_eq!(month_shape(2026, 12), (1, 31));
+        assert_eq!(calendar_weeks(2026, 12), 5);
+        // February 2027 starts on a Monday: exactly 4 rows.
+        assert_eq!(calendar_weeks(2027, 2), 4);
+        let el = json!({ "type": "Calendar", "props": { "month": "2026-12", "marked": ["2026-12-05", 12, "2027-01-02", "24"] } });
+        assert_eq!(calendar_month(&el, at("2026-01-01T00:00")), (2026, 12));
+        assert_eq!(marked_days(&el, 2026, 12), vec![5, 12, 24]);
+        assert_eq!(calendar_month(&json!({ "type": "Calendar" }), at("2027-03-09T08:00")), (2027, 3));
+    }
+}

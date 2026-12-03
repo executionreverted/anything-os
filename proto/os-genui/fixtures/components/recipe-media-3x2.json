@@ -1,0 +1,111 @@
+{
+  "data": {
+    "art": "assets/ramp.png",
+    "artist": "Signal generator",
+    "playing": true,
+    "progress": 42,
+    "time": "1:24 / 3:20",
+    "title": "Test tone",
+    "toggle": "Pause"
+  },
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "fit": "cover",
+          "key": "art",
+          "span": 5,
+          "src": "{{art}}",
+          "tone": "color"
+        },
+        "type": "Image"
+      },
+      {
+        "children": [
+          {
+            "props": {
+              "key": "title",
+              "level": 2,
+              "text": "{{title}}"
+            },
+            "type": "Heading"
+          },
+          {
+            "props": {
+              "key": "artist",
+              "text": "{{artist}}",
+              "tone": "muted"
+            },
+            "type": "Text"
+          },
+          {
+            "props": {
+              "key": "pos",
+              "style": "bar",
+              "value": "{{progress}}"
+            },
+            "type": "Progress"
+          },
+          {
+            "props": {
+              "key": "time",
+              "size": "sm",
+              "text": "{{time}}",
+              "tone": "muted"
+            },
+            "type": "Text"
+          },
+          {
+            "props": {
+              "items": [
+                {
+                  "icon": "skip-back",
+                  "label": "Previous",
+                  "run": [
+                    "playerctl",
+                    "-p",
+                    "spotify",
+                    "previous"
+                  ]
+                },
+                {
+                  "label": "{{toggle}}",
+                  "run": [
+                    "playerctl",
+                    "-p",
+                    "spotify",
+                    "play-pause"
+                  ]
+                },
+                {
+                  "icon": "skip-forward",
+                  "label": "Next",
+                  "run": [
+                    "playerctl",
+                    "-p",
+                    "spotify",
+                    "next"
+                  ]
+                }
+              ],
+              "key": "keys"
+            },
+            "type": "Actions"
+          }
+        ],
+        "props": {
+          "direction": "vertical",
+          "gap": 12,
+          "span": 7
+        },
+        "type": "Stack"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

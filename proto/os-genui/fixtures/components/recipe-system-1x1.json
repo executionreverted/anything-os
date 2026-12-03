@@ -1,0 +1,35 @@
+{
+  "data": {
+    "cpu": 12.5,
+    "disk": 30,
+    "history": [
+      8,
+      12,
+      31,
+      22,
+      14,
+      9,
+      11,
+      40,
+      63,
+      35,
+      18,
+      12,
+      10,
+      14,
+      12.5
+    ],
+    "memory": 41
+  },
+  "size": "1x1",
+  "spec": {
+    "props": {
+      "icon": "cpu",
+      "key": "cpu",
+      "label": "CPU",
+      "unit": "%",
+      "value": "{{cpu|round}}"
+    },
+    "type": "Metric"
+  }
+}

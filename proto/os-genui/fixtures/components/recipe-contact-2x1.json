@@ -1,0 +1,38 @@
+{
+  "size": "2x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "who",
+          "name": "Ada Lovelace",
+          "span": 6,
+          "sub": "Engineer"
+        },
+        "type": "Avatar"
+      },
+      {
+        "props": {
+          "items": [
+            {
+              "key": "E-mail",
+              "value": "ada@example.com"
+            },
+            {
+              "key": "Phone",
+              "value": "+44 20 7946 0000"
+            }
+          ],
+          "key": "reach",
+          "span": 6
+        },
+        "type": "KeyValue"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

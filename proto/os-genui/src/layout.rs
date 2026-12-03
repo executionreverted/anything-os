@@ -2,6 +2,7 @@
 //! compact (in-tile) rendering cuts anything off. Text widths come from a [`Measure`].
 use crate::glyph::{MAX_SIDE, MIN_DOT as GLYPH_MIN_DOT, PITCH as GLYPH_PITCH};
 use crate::props::{self, children, ty};
+use crate::{cards, interact, time, viz};
 use os_ui::{dotmatrix, style};
 use serde_json::Value;
 
@@ -224,6 +225,89 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             };
             Est::fixed(rows * dot.clamp(GLYPH_MIN_DOT, 24.0) * GLYPH_PITCH)
         }
+        "Delta" => estimate(&crate::numbers::delta_metric(el), width, compact, m),
+        "Countdown" => estimate(&time::countdown_metric(el, time::now(), crate::Lang::En), width, compact, m),
+        "Sparkline" => Est::fixed(props::num(el, "height").map_or(viz::SPARK_H, |h| h as f32)),
+        "Ring" => {
+            let label = if props::s(el, "label").is_empty() { 0.0 } else { label_h };
+            let legend = if props::items(el, "segments").is_empty() { 0.0 } else { viz::ring_parts(el).len() as f32 * viz::LEGEND_ROW };
+            let side = label + legend;
+            Est::fixed(if compact { viz::RING_MIN.max(side) } else { gauge_size(width * 0.5, 200.0).max(side) })
+        }
+        "Heatmap" => {
+            let rows = chart_rows(el);
+            if compact {
+                Est::fixed(VISUAL_MIN.max(rows + CHART_MIN_PLOT))
+            } else {
+                let pitch = (width / viz::heat_cols(el) as f32).min(viz::HEATMAP_PITCH);
+                Est::fixed(rows + pitch * viz::heat_rows(el) as f32)
+            }
+        }
+        "Rating" => Est::fixed(viz::RATING_MARK + 4.0),
+        "Avatar" => Est::fixed(cards::AVATAR),
+        "NowPlaying" => Est::fixed(if compact { cards::NOW_PLAYING } else { cards::NOW_PLAYING_FULL }),
+        "LinkCard" => {
+            let desc = if props::s(el, "text").is_empty() { 0.0 } else { 4.0 + cards::LINK_TEXT };
+            let thumb = if props::s(el, "image").is_empty() { 0.0 } else { cards::LINK_THUMB };
+            Est::fixed((cards::LINK_TITLE + 4.0 + cards::LINK_HOST + desc).max(thumb))
+        }
+        "Skeleton" => {
+            let n = cards::skeleton_lines(el) as f32;
+            Est::fixed(match props::s(el, "kind") {
+                "metric" => 8.0 + cards::SKEL_GAP + if compact { 31.0 } else { 92.0 },
+                "chart" => props::num(el, "height").map_or(if compact { VISUAL_MIN } else { 200.0 }, |h| (h as f32).max(VISUAL_MIN)),
+                "list" => n * cards::SKEL_ROW + (n - 1.0) * cards::SKEL_GAP,
+                _ => n * cards::SKEL_LINE + (n - 1.0) * cards::SKEL_GAP,
+            })
+        }
+        "Agenda" => {
+            let rows = time::agenda_rows(el, time::now());
+            let heads = rows.iter().filter(|r| r.day.is_some()).count() as f32;
+            let n = rows.len() as f32;
+            let cut = compact && rows.iter().any(|r| m.advance(&r.text, style::size::BODY, 400, false) > width - 68.0);
+            Est { h: n * time::AGENDA_ROW + heads * (time::AGENDA_ROW - time::AGENDA_GAP) + (n + heads - 1.0).max(0.0) * time::AGENDA_GAP, cut }
+        }
+        "Calendar" => {
+            let (year, month) = time::calendar_month(el, time::now());
+            let weeks = time::calendar_weeks(year, month) as f32;
+            let label = if props::s(el, "label").is_empty() { 0.0 } else { label_h };
+            let cell = if compact { time::CAL_MIN_CELL } else { (width / 7.0).min(time::CAL_MAX_CELL).floor().max(time::CAL_MIN_CELL) };
+            Est::fixed(label + time::CAL_HEAD + weeks * cell)
+        }
+        "Checklist" => {
+            let items: Vec<String> = props::items(el, "items").iter().map(|it| interact::check_item(it).1).collect();
+            let n = items.len() as f32;
+            let text_w = width - 23.0;
+            let gaps = (n - 1.0).max(0.0) * interact::CHECK_GAP;
+            if compact {
+                let cut = items.iter().any(|t| lines(m, t, style::size::BODY, text_w, false) > 1);
+                Est { h: n * interact::CHECK_ROW + gaps, cut }
+            } else {
+                let h: f32 = items.iter().map(|t| (lines(m, t, style::size::BODY, text_w, false) as f32 * 20.0).max(interact::CHECK_ROW)).sum();
+                Est::fixed(h + gaps)
+            }
+        }
+        "Toggle" => Est::fixed(interact::TOGGLE_H),
+        "Slider" => {
+            let head = !props::s(el, "label").is_empty() || !props::s(el, "unit").is_empty();
+            Est::fixed(if head { interact::FIELD_LABEL } else { 0.0 } + interact::SLIDER_H)
+        }
+        "Segmented" | "Input" => {
+            let label = if props::s(el, "label").is_empty() { 0.0 } else { interact::FIELD_LABEL };
+            Est::fixed(label + if ty(el) == "Input" { interact::INPUT_H } else { interact::SEGMENTED_H })
+        }
+        "Actions" => {
+            let w: f32 = props::items(el, "items")
+                .iter()
+                .take(interact::ACTIONS_MAX)
+                .map(|it| {
+                    let icon = if it.get("icon").and_then(serde_json::Value::as_str).is_some_and(|i| !i.is_empty()) { interact::CHIP_ICON + 6.0 } else { 0.0 };
+                    m.advance(&props::display(&it["label"]), interact::CHIP_TEXT, 400, true) + interact::CHIP_EXTRA + icon
+                })
+                .sum();
+            Est { h: interact::CHIP_H, cut: compact && w - 6.0 > width }
+        }
+        "Icon" => Est::fixed(crate::icon::size(el)),
         _ => Est::fixed(16.0),
     }
 }
@@ -370,6 +454,11 @@ mod tests {
             json!({ "type": "Pattern", "props": { "kind": "rings" } }),
             json!({ "type": "Shape", "props": {} }),
             json!({ "type": "Glyph", "props": { "bitmap": ["0110", "1001", "1001", "0110", "0110", "1001", "1001", "0110"] } }),
+            json!({ "type": "Ring", "props": { "label": "disk", "value": 72, "unit": "%" } }),
+            json!({ "type": "Heatmap", "props": { "label": "commits", "data": vec![1; 120], "labels": ["Aug", "Dec"] } }),
+            json!({ "type": "Calendar", "props": { "month": "2026-11", "marked": [3, 9] } }),
+            json!({ "type": "Sparkline", "props": { "data": [1, 3, 2, 5], "label": "cpu", "value": 5 } }),
+            json!({ "type": "NowPlaying", "props": { "title": "a", "artist": "b", "art": "" } }),
         ];
         for el in &visuals {
             for (bw, bh) in BODIES {
@@ -394,6 +483,12 @@ mod tests {
         let rows: Vec<Vec<String>> = (1..=6).map(|i| vec![format!("r{i}"), "x".into()]).collect();
         let table = json!({ "type": "Table", "props": { "columns": ["a", "b"], "rows": rows } });
         assert!(estimate(&table, bw, true, &m).clipped(bh), "six table rows overflow a 2x1 tile");
+        let todo: Vec<String> = (1..=5).map(|i| format!("task {i}")).collect();
+        assert!(estimate(&json!({ "type": "Checklist", "props": { "items": todo } }), bw, true, &m).clipped(bh), "five checklist rows overflow a 2x1 tile");
+        let chips = json!({ "type": "Actions", "props": { "items": [
+            { "label": "Summarize everything", "prompt": "a" }, { "label": "Reply to all of them", "prompt": "b" },
+            { "label": "Snooze until tomorrow", "prompt": "c" }, { "label": "Archive the thread", "prompt": "d" }] } });
+        assert!(estimate(&chips, 250.0, true, &m).cut, "four long chips do not fit a 1x1 tile");
         // A fitted visual above a list still counts the list's rows.
         let chart = json!({ "type": "Chart", "props": { "data": [1, 2, 3] } });
         let both = json!({ "type": "Stack", "children": [chart, list] });

@@ -1,0 +1,36 @@
+{
+  "size": "2x2",
+  "spec": {
+    "props": {
+      "items": [
+        {
+          "at": "09:30",
+          "end": "10:00",
+          "text": "Standup"
+        },
+        {
+          "at": "11:00",
+          "text": "1:1 with Ada"
+        },
+        {
+          "at": "12:30",
+          "text": "Lunch"
+        },
+        {
+          "at": "14:00",
+          "text": "Design review"
+        },
+        {
+          "at": "16:00",
+          "text": "Ship notes"
+        },
+        {
+          "at": "18:00",
+          "text": "Gym"
+        }
+      ],
+      "key": "events"
+    },
+    "type": "Agenda"
+  }
+}

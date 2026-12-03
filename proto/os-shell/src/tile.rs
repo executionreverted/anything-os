@@ -1,8 +1,8 @@
 //! One tile on the grid: index keycap, title, body (agent spec or native), footer (position, data
 //! freshness, LIVE / RETRY), print-in cover and the edit-mode keys (size, delete, resize grip).
 use crate::canvas::{Palette, SIZE_CYCLE};
-use crate::desktop::{pixels, Drag, PRINT_STEPS};
-use crate::expanded::Expanded;
+use crate::deskmotion::{TileDraw, PRINT_RISE};
+use crate::desktop::{pixels, Drag};
 use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
@@ -13,9 +13,13 @@ impl Shell {
         div().px(px(7.0)).py(px(2.0)).rounded(px(6.0)).bg(style::key()).font_family(style::mono()).text_size(px(10.0)).text_color(color).child(text)
     }
 
-    /// `num`: the tile's 1-based position; `print`: print-in step (0..6) for a tile that just arrived.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_tile(&self, num: usize, id: &str, x: f32, y: f32, w: f32, h: f32, print: Option<usize>, lift: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// `num`: the tile's 1-based position; `d`: where and how it is drawn this frame (deskmotion.rs).
+    /// The paper grows by `d.grow` on each side while the content box keeps its size, so lift,
+    /// recede and arrival never reflow the content.
+    pub(crate) fn render_tile(&self, num: usize, id: &str, d: &TileDraw, cx: &mut Context<Self>) -> AnyElement {
+        let (x, y, w, h) = (d.x, d.y, d.w, d.h);
+        let grow = d.grow.max(-19.0);
+        let lean = self.desk.motion.mode.lean;
         let id_open = id.to_string();
         let view = &self.canvas.views[id];
         let (src_error, stale) = self.source_health(id);
@@ -31,7 +35,7 @@ impl Shell {
         let id_retry = id.to_string();
         let group = gpui::SharedString::from(format!("tile-g-{id}"));
         // While printing in, the index counts up 00 -> NN.
-        let shown_num = print.map_or(num, |s| num * s / PRINT_STEPS);
+        let shown_num = d.reveal.map_or(num, |r| (num as f32 * r.clamp(0.0, 1.0)).round() as usize);
 
         // Index as a tiny keycap; it lights up on hover and stays lit while the tile is referenced in chat.
         let index = div()
@@ -99,7 +103,7 @@ impl Shell {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
-                                    this.canvas.remove(&id_close);
+                                    this.remove_tile(&id_close);
                                     this.fx(Fx::AtticIn, Some((pixels(e.position.x), pixels(e.position.y))));
                                     cx.stop_propagation();
                                     cx.notify();
@@ -157,51 +161,49 @@ impl Shell {
             footer = footer.child(div().flex_1()).child(div().text_color(pal.muted).child(i18n::t("live")));
         }
 
-        let border = if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
+        let rest = if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
+        // Lifted: the edge brightens toward the ink (depth by light, not by shadow).
+        let border = mix_rgba(rest, pal.fg, 0.55 * d.lift.clamp(0.0, 1.0));
         // Body size for content sizing (dot numerals scale to the module).
         self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0));
         let body = if view.native { self.render_native(id, w - 40.0, &pal) } else { self.render_el(&self.bound_spec(id), id, true, &pal, cx) };
-        // Print head: an overlay of paper whose top edge steps down, revealing the body.
-        let head_top = 20.0 + 14.0 + 12.0;
-        let print_cover = print.map(|s| head_top + (h - head_top) * s as f32 / PRINT_STEPS as f32);
+        // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
+        // the content rises the last few px behind it.
+        let head_top = grow + 20.0 + 14.0 + 12.0;
+        let print_cover = d.reveal.map(|r| head_top + (h + 2.0 * grow - head_top) * r.clamp(0.0, 1.0));
+        let rise = d.reveal.map_or(0.0, |r| PRINT_RISE * (1.0 - r.clamp(0.0, 1.0)));
         div()
             .id(gpui::SharedString::from(format!("tile-{id}")))
             .group(group)
             .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
+            .left(px(x - grow))
+            .top(px(y - grow))
+            .w(px(w + 2.0 * grow))
+            .h(px(h + 2.0 * grow))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .p(px(20.0))
+            .p(px(20.0 + grow))
             .rounded(px(style::RADIUS))
             .bg(pal.bg)
             .border_1()
             .border_color(border)
             .overflow_hidden()
             .cursor_pointer()
-            // Instant states, no tweens: the edge lights on hover, the module travels 2px when pressed.
-            .when(!self.desk.edit && !selected, |d| d.hover(move |s| s.border_color(pal.edge_lit)))
-            .when(!self.desk.edit, |d| d.active(move |s| s.top(px(y + 2.0))))
-            .when(lift > 0.0, |d| {
-                // Only a held tile (dragging) casts a shadow.
-                d.shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, 0.6),
-                    offset: gpui::point(px(0.0), px(12.0)),
-                    blur_radius: px(24.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
+            .when(d.opacity < 1.0, |e| e.opacity(d.opacity.max(0.0)))
+            // Hover is instant: the edge lights. The press is a SNAP spring on Full (deskmotion.rs);
+            // on Lean it is a single frame: the module travels 2 px while held.
+            .when(!self.desk.edit && !selected, |e| e.hover(move |s| s.border_color(pal.edge_lit)))
+            .when(lean && !self.desk.edit, |e| e.active(move |s| s.top(px(y - grow + 2.0))))
+            // Lifted: a faint sheen over the paper.
+            .when(d.lift > 0.01, |e| e.child(div().absolute().top_0().left_0().size_full().bg(gpui::hsla(0.0, 0.0, 1.0, 0.035 * d.lift.min(1.0)))))
             // Lit top edge: light catching a machined surface.
             .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
             // Referenced in chat: a 2 px bar on the top edge.
             .when(referenced, |d| d.child(div().absolute().top_0().left(px(20.0)).w(px(14.0)).h(px(2.0)).bg(pal.fg)))
             .child(header)
             // A broken source dims the body; the footer says why and offers RETRY.
-            .child(div().flex_1().min_h_0().overflow_hidden().when(src_error, |d| d.opacity(0.4)).child(body))
+            .child(div().flex_1().min_h_0().overflow_hidden().when(src_error, |e| e.opacity(0.4)).when(rise > 0.0, |e| e.relative().top(px(rise))).child(body))
             .child(footer)
             .when_some(print_cover, |d, top| {
                 d.child(
@@ -212,7 +214,7 @@ impl Shell {
                         .bottom_0()
                         .top(px(top))
                         .bg(pal.bg)
-                        .child(div().absolute().top_0().left(px(20.0)).right(px(20.0)).h(px(1.0)).bg(pal.faint)),
+                        .child(div().absolute().top_0().left(px(20.0 + grow)).right(px(20.0 + grow)).h(px(1.0)).bg(pal.fg)),
                 )
             })
             .when(self.desk.edit, |d| {
@@ -267,8 +269,9 @@ impl Shell {
                     if !this.desk.edit {
                         // Open the focus view (morphing from the tile's rect) only when there is more to see;
                         // otherwise the press travel is all that happens.
+                        this.desk.motion.press(&id_open);
                         if this.desk.expanded.is_none() && this.can_expand(&id_open) {
-                            this.desk.expanded = Some(Expanded { id: id_open.clone(), from: (x, y, w, h), t: 0.0, closing: false });
+                            this.desk.open_tile(&id_open);
                         }
                         cx.notify();
                         return;
@@ -279,4 +282,34 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+impl Shell {
+    /// A removed tile on its way out: paper and title only (its content is already gone), shrinking
+    /// and fading where it was.
+    pub(crate) fn render_leaving(d: &TileDraw, title: gpui::SharedString, inverse: bool) -> AnyElement {
+        let pal = Palette::for_tile(inverse);
+        let grow = d.grow.max(-19.0);
+        div()
+            .absolute()
+            .left(px(d.x - grow))
+            .top(px(d.y - grow))
+            .w(px(d.w + 2.0 * grow))
+            .h(px(d.h + 2.0 * grow))
+            .p(px(20.0 + grow))
+            .rounded(px(style::RADIUS))
+            .bg(pal.bg)
+            .border_1()
+            .border_color(pal.edge)
+            .overflow_hidden()
+            .opacity(d.opacity.clamp(0.0, 1.0))
+            .child(div().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(title.as_ref().upper()))
+            .into_any_element()
+    }
+}
+
+/// Linear blend of two colours.
+fn mix_rgba(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    gpui::Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }

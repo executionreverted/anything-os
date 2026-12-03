@@ -1,0 +1,27 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 12
+  },
+  "children": [
+   {
+    "type": "Rating",
+    "props": {
+     "label": "review",
+     "value": 4.5
+    }
+   },
+   {
+    "type": "Rating",
+    "props": {
+     "label": "effort",
+     "value": 3,
+     "max": 6,
+     "style": "dots"
+    }
+   }
+  ]
+ }
+}

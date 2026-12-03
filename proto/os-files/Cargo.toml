@@ -3,7 +3,8 @@ name = "os-files"
 version = "0.1.0"
 edition = "2021"
 
-# The OS file manager: a GPUI front end in the OS style. Never deletes; discarded items go to ~/attic.
+# The OS file manager: a keyboard-first GPUI front end in the OS style. Deleting goes to the
+# freedesktop trash; listing, thumbnails, search and copies run off the UI thread.
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
@@ -12,3 +13,10 @@ serde_json = "1"
 libc = "0.2"
 env_logger = "0.11"
 log = "0.4"
+futures = "0.3"
+notify = "9"
+ignore = "0.4"
+mime_guess = "2"
+md-5 = "0.10"
+png = "0.18"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }

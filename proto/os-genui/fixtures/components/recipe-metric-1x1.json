@@ -1,0 +1,25 @@
+{
+  "data": {
+    "visitors": {
+      "today": 1204,
+      "week": [
+        900,
+        1000,
+        950,
+        1100,
+        1204
+      ],
+      "yesterday": 1100
+    }
+  },
+  "size": "1x1",
+  "spec": {
+    "props": {
+      "key": "value",
+      "label": "Visitors",
+      "previous": "{{visitors.yesterday}}",
+      "value": "{{visitors.today}}"
+    },
+    "type": "Delta"
+  }
+}

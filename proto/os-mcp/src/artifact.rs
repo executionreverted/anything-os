@@ -35,6 +35,15 @@ pub fn deck_path(id: &str) -> PathBuf {
     dir(id).join("deck.json")
 }
 
+/// The tile's state: what the user set with its interactive components, by element `key`.
+pub fn state_path(id: &str) -> PathBuf {
+    dir(id).join("state.json")
+}
+
+pub fn read_state(id: &str) -> Option<Value> {
+    read_json(&state_path(id))
+}
+
 pub fn layout_path() -> PathBuf {
     artifacts_dir().join(".layout.json")
 }

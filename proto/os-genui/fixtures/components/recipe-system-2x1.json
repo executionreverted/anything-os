@@ -1,0 +1,67 @@
+{
+  "data": {
+    "cpu": 12.5,
+    "disk": 30,
+    "history": [
+      8,
+      12,
+      31,
+      22,
+      14,
+      9,
+      11,
+      40,
+      63,
+      35,
+      18,
+      12,
+      10,
+      14,
+      12.5
+    ],
+    "memory": 41
+  },
+  "size": "2x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "icon": "cpu",
+          "key": "cpu",
+          "label": "CPU",
+          "span": 4,
+          "unit": "%",
+          "value": "{{cpu|round}}"
+        },
+        "type": "Metric"
+      },
+      {
+        "props": {
+          "icon": "memory-stick",
+          "key": "memory",
+          "label": "Memory",
+          "span": 4,
+          "unit": "%",
+          "value": "{{memory|round}}"
+        },
+        "type": "Metric"
+      },
+      {
+        "props": {
+          "icon": "hard-drive",
+          "key": "disk",
+          "label": "Disk",
+          "span": 4,
+          "unit": "%",
+          "value": "{{disk|round}}"
+        },
+        "type": "Metric"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

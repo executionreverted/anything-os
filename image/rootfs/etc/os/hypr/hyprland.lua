@@ -52,7 +52,11 @@ end
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 load_if_exists(home .. "/.config/os/display.lua")
 
--- OS shell: desktop (background layer) + dock (top layer). os-shell-start restarts it if it exits.
+-- OS shell: os-backdrop's light field (background layer), the desktop (bottom layer) and the dock and bar
+-- (top layer). os-shell-start starts the backdrop, then the shell, and restarts either if it exits.
+-- The field and the desktop must not fade in: a restarted one would flash over the other.
+hl.layer_rule({ name = "os-backdrop", match = { namespace = "^os-backdrop$" }, no_anim = true })
+hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- Idle: lock after idle_lock, screen off after idle_screen_off (~/.config/hypr/hypridle.conf, from os-theme).
@@ -103,21 +107,34 @@ hl.config({
     },
 })
 
--- Calm, springy motion
+-- Motion: the os-ui presets (proto/os-ui/src/motion.rs), as springs with mass 1. `os-<preset>` must equal
+-- the preset (a motion.rs test checks it). Springs advance on the real frame time and ignore `speed`
+-- (hyprutils reads speed only for beziers), so a window opening and a tile opening share one curve.
+-- Opening grows (OPEN), closing lands without bounce (CLOSE), moves reflow (LAYOUT), large travel glides
+-- (GLIDE), opacity follows the hand (SNAP); geometry always moves with the fade, never a bare fade.
 hl.curve("soft", { type = "bezier", points = { { 0.2, 0.9 }, { 0.2, 1.0 } } })
-hl.curve("linear", { type = "bezier", points = { { 0, 0 }, { 1, 1 } } })
-hl.curve("spring", { type = "spring", mass = 1, stiffness = 260, damping = 26 })
-hl.animation({ leaf = "global", enabled = true, speed = 8, bezier = "soft" })
-hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "spring", style = "popin 92%" })
-hl.animation({ leaf = "windowsOut", enabled = true, speed = 2, bezier = "linear", style = "popin 92%" })
-hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, spring = "spring" })
-hl.animation({ leaf = "border", enabled = true, speed = 5, bezier = "soft" })
-hl.animation({ leaf = "fade", enabled = true, speed = 3, bezier = "soft" })
-hl.animation({ leaf = "layersIn", enabled = true, speed = 4, bezier = "soft", style = "fade" })
-hl.animation({ leaf = "layersOut", enabled = true, speed = 2, bezier = "linear", style = "fade" })
-hl.animation({ leaf = "workspaces", enabled = true, speed = 4, bezier = "soft", style = "slidefade 12%" })
+hl.curve("os-snap", { type = "spring", mass = 1, stiffness = 1366.0, damping = 73.92 })
+hl.curve("os-pop", { type = "spring", mass = 1, stiffness = 584.0, damping = 34.80 })
+hl.curve("os-close", { type = "spring", mass = 1, stiffness = 438.6, damping = 41.89 })
+hl.curve("os-open", { type = "spring", mass = 1, stiffness = 259.6, damping = 26.10 })
+hl.curve("os-layout", { type = "spring", mass = 1, stiffness = 304.6, damping = 32.11 })
+hl.curve("os-glide", { type = "spring", mass = 1, stiffness = 195.0, damping = 27.93 })
+hl.animation({ leaf = "global", enabled = true, speed = 4, bezier = "soft" })
+hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "os-open", style = "popin 92%" })
+hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, spring = "os-close", style = "popin 94%" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, spring = "os-layout" })
+hl.animation({ leaf = "border", enabled = true, speed = 4, spring = "os-snap" })
+hl.animation({ leaf = "fade", enabled = true, speed = 4, spring = "os-snap" })
+hl.animation({ leaf = "fadeDim", enabled = true, speed = 4, spring = "os-glide" })
+hl.animation({ leaf = "layersIn", enabled = true, speed = 4, spring = "os-pop", style = "popin 96%" })
+hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close", style = "popin 96%" })
+hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-glide", style = "slidefade 10%" })
+hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
 
 hl.config({ dwindle = { preserve_split = true } })
+
+-- The debug log grows ~2 MB/min into /run/user (the tmpfs that holds the sockets) and records window titles.
+hl.config({ debug = { disable_logs = true } })
 
 hl.config({
     misc = {
@@ -138,6 +155,8 @@ hl.config({
         },
     },
 })
+-- Keyboard and mouse as set in Settings (written by os-settings, overrides the defaults above).
+load_if_exists(home .. "/.config/os/input.lua")
 
 -- Windows open floating by default (above the bento tiles on the desktop).
 hl.window_rule({
@@ -160,8 +179,8 @@ hl.bind(mod .. " + Return", hl.dsp.exec_cmd("os-term"))
 hl.bind(mod .. " + B", hl.dsp.exec_cmd("firefox"))
 hl.bind(mod .. " + Q", hl.dsp.window.close())
 hl.bind(mod .. " + F", hl.dsp.window.float({ action = "toggle" }))
--- App launcher (fuzzel, themed by os-theme); the agent's input moved to SUPER + A.
-hl.bind(mod .. " + Space", hl.dsp.exec_cmd("pkill -x fuzzel || fuzzel"))
+-- App launcher: the shell's own, grown out of the Island (pressing it again closes it); the agent's input is SUPER + A.
+hl.bind(mod .. " + Space", hl.dsp.exec_cmd("/usr/local/bin/os-ctl launcher"))
 hl.bind(mod .. " + A", hl.dsp.exec_cmd("/usr/local/bin/os-ctl prompt"))
 hl.bind(mod .. " + comma", hl.dsp.exec_cmd("/usr/local/bin/os-ctl settings"))
 hl.bind(mod .. " + L", hl.dsp.exec_cmd("/usr/local/bin/os-lock"))

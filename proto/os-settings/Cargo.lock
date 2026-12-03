@@ -3652,6 +3652,7 @@ dependencies = [
  "gpui-pre-platform",
  "log",
  "os-ui",
+ "os-wsfiles",
  "serde_json",
 ]
 
@@ -3661,6 +3662,15 @@ version = "0.1.0"
 dependencies = [
  "gpui-pre",
  "serde_json",
+]
+
+[[package]]
+name = "os-wsfiles"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

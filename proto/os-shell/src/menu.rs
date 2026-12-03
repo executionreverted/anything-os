@@ -1,17 +1,29 @@
 //! Right-click context menus. Everything has one: tiles, elements inside tiles, the desktop, the orb, dock apps.
 //! The OS adds built-in items; the agent can add its own through render_ui (`menu` on the tile, or
 //! `props.menu` on any element): [{"label": "...", "prompt": "..."} | {"label", "url"} | {"label", "copy"} | {"label", "ask"}].
+//!
+//! A desktop menu is a mini-island: G2 glass that grows from the pointer (POP; on Lean it opens in
+//! two steps), its rows sharing one highlight slab that slides to the hovered row (SLAB). A danger
+//! row turns red only while hovered (R3). Dock menus (orb, app keys) are the Island's top segment.
 use crate::fx::Fx;
 use crate::i18n::Upper;
+use crate::island::{slab_el, Slab, Target};
 use crate::{apps, canvas::SIZE_CYCLE, desktop::Part, i18n, style, Shell};
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton};
+use gpui::{div, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem, Context, MouseButton};
+use os_ui::look::{look, Tier};
+use os_ui::motion::{Animated, Clock, Preset, RectSpring};
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 const MENU_W: f32 = 248.0;
 const ITEM_H: f32 = 32.0;
 const SEP_H: f32 = 9.0;
 const HEAD_H: f32 = 28.0;
 const PAD: f32 = 6.0;
+/// A desktop menu grows out of a pill this size at the pointer.
+const BUD: f32 = 24.0;
+/// On Lean a menu opens in two steps: half grown, then whole after this long.
+const LEAN_STEP: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 pub enum Action {
@@ -32,6 +44,12 @@ pub enum Action {
     Copy(String),
     /// Attach a tile to the next message (like an @mention).
     Refer(String),
+    /// Mark a workspace stale and compose it now (tiles of intent workspaces).
+    WsRefresh(String),
+    /// A link from a workspace tile: show its host first (the composer may have read it on the web).
+    UrlAsk(String),
+    /// Open the app launcher.
+    Launcher,
 }
 
 #[derive(Clone)]
@@ -61,13 +79,53 @@ pub struct Menu {
     pub y: f32,
     pub title: String,
     pub items: Vec<Item>,
-    t: f32,
+    /// The hovered (or keyboard-selected) item, an index into `items`.
+    pub hover: Option<usize>,
+    /// The mini-island's rect (desktop menus; it starts as a pill at the pointer).
+    rect: Option<RectSpring>,
+    slab: Slab,
+    clock: Clock,
+    opened: Instant,
+    moving: bool,
 }
 
 impl Menu {
-    /// True while the menu still fades in. `dt` is the frame step in seconds.
+    /// True while the menu still grows or its slab slides. `dt` is the frame step in seconds.
     pub fn animating(&mut self, _dt: f32) -> bool {
-        self.t < 0.99
+        self.moving
+    }
+
+    /// Moves the keyboard selection to the next (or previous) item that has an action.
+    pub fn move_hover(&mut self, delta: isize) {
+        let rows: Vec<usize> = self.items.iter().enumerate().filter(|(_, it)| it.action.is_some()).map(|(i, _)| i).collect();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self.hover.and_then(|h| rows.iter().position(|r| *r == h));
+        let next = match at {
+            Some(p) => (p as isize + delta).rem_euclid(rows.len() as isize) as usize,
+            None if delta < 0 => rows.len() - 1,
+            None => 0,
+        };
+        self.hover = Some(rows[next]);
+    }
+
+    /// The hovered item's action.
+    pub fn hovered_action(&self) -> Option<Action> {
+        self.hover.and_then(|h| self.items.get(h)).and_then(|it| it.action.clone())
+    }
+
+    /// Top of each item inside the menu (below the padding and the title).
+    fn tops(&self) -> Vec<f32> {
+        let mut y = PAD + HEAD_H;
+        self.items
+            .iter()
+            .map(|it| {
+                let top = y;
+                y += if it.action.is_some() { ITEM_H } else { SEP_H };
+                top
+            })
+            .collect()
     }
 }
 
@@ -120,7 +178,19 @@ impl Shell {
         if items.is_empty() {
             return;
         }
-        self.desk.menu = Some(Menu { part, x, y, title, items, t: 0.0 });
+        self.desk.menu = Some(Menu {
+            part,
+            x,
+            y,
+            title,
+            items,
+            hover: None,
+            rect: None,
+            slab: Slab::new(),
+            clock: Clock::new(),
+            opened: Instant::now(),
+            moving: true,
+        });
         self.fx(Fx::MenuOpen, Some((x, y)));
     }
 
@@ -132,10 +202,18 @@ impl Shell {
         if let Some(m) = &view.menu {
             // Agent items can bind live data too.
             let data = self.sources.states.get(id).and_then(|s| s.data.as_ref());
-            items.extend(from_json(&crate::datasrc::bind(m, data)));
+            items.extend(from_json(&crate::datasrc::bind(m, data, Some(&view.state))));
             items.push(Item::sep());
         }
         let title = view.title.clone();
+        let ws = self.tile_ws(id);
+        if ws.is_some() {
+            for it in items.iter_mut() {
+                if let Some(Action::Url(u)) = &it.action {
+                    it.action = Some(Action::UrlAsk(u.clone()));
+                }
+            }
+        }
         if self.desk.expanded.as_ref().map_or(true, |e| e.id != id) && self.can_expand(id) {
             items.push(Item::new(i18n::t("m_open"), Action::OpenTile(id.to_string())));
         }
@@ -147,6 +225,9 @@ impl Shell {
             items.push(Item::new(i18n::t("m_make_live"), Action::Prompt(format!(
                 "Convert the '{title}' tile (id: {id}) into a live tile: give it a source (url or command) and bind its values, so the OS keeps it updated."
             ))));
+        }
+        if let Some(ws) = ws {
+            items.push(Item::new(i18n::t("workspace_refresh"), Action::WsRefresh(ws)));
         }
         let (w, h) = self.canvas.size_of(id);
         items.push(Item::sep());
@@ -188,7 +269,9 @@ impl Shell {
     pub(crate) fn app_menu(&mut self, app: &'static apps::App, x: f32, y: f32) {
         let label = i18n::t(app.label_key);
         let mut items = Vec::new();
-        if app.cmd.is_empty() {
+        if app.id == "catalog" {
+            items.push(Item::new(i18n::t("m_open"), Action::Launcher));
+        } else if app.cmd.is_empty() {
             if app.id == "settings" {
                 items.push(Item::new(i18n::t("m_open"), Action::Settings));
             }
@@ -227,7 +310,7 @@ impl Shell {
                 if self.desk.expanded.as_ref().map_or(false, |e| e.id == id) {
                     self.desk.expanded = None;
                 }
-                self.canvas.remove(&id);
+                self.remove_tile(&id);
                 self.fx(Fx::AtticIn, None);
             }
             Action::ToggleEdit => self.toggle_edit(),
@@ -238,18 +321,32 @@ impl Shell {
             Action::Launch(cmd) => apps::spawn(cmd),
             Action::Url(u) => apps::spawn(&format!("xdg-open '{}'", u.replace('\'', "%27"))),
             Action::Refer(id) => self.refer(&id),
+            Action::WsRefresh(ws) => self.refresh_workspace(ws),
+            Action::UrlAsk(u) => {
+                self.ws.notify(crate::workspaces::NoticeKind::OpenUrl(u), None, None);
+            }
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.show_caption(i18n::t("m_copied"), "", false, 1.2);
             }
+            Action::Launcher => self.open_launcher(),
         }
         cx.notify();
     }
 
-    /// Transparent layer under the open text input: a left click outside it closes the input and goes
+    /// Runs the open menu's hovered item (Enter).
+    pub(crate) fn run_hovered(&mut self, cx: &mut Context<Self>) {
+        if let Some(action) = self.desk.menu.as_ref().and_then(Menu::hovered_action) {
+            self.desk.menu = None;
+            self.fx(Fx::MenuSelect, None);
+            self.run_action(action, cx);
+        }
+    }
+
+    /// Transparent layer under the open text input or launcher: a left click outside closes it and goes
     /// nowhere else (so the click doesn't also open a tile). The draft stays for the next time.
     pub(crate) fn render_input_catcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.desk.typing || self.desk.menu.is_some() {
+        if !(self.desk.typing || self.island.launcher.open) || self.desk.menu.is_some() {
             return None;
         }
         Some(
@@ -263,6 +360,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(|this, _e, _w, cx| {
                         this.close_input();
+                        this.close_launcher();
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -293,58 +391,114 @@ impl Shell {
         )
     }
 
-    /// The menu itself if it belongs to this part; returns it with its on-screen rect (for input regions).
-    pub(crate) fn render_menu(&mut self, part: Part, vw: f32, vh: f32, k: f32, cx: &mut Context<Self>) -> Option<(AnyElement, (f32, f32, f32, f32))> {
+    /// A desktop menu as a mini-island growing from the pointer. Dock menus are
+    /// the Island's top segment (`render_menu_rows`), so this draws nothing for them.
+    pub(crate) fn render_menu(&mut self, part: Part, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.desk.menu.as_mut()?;
-        if !(m.part == part || part == Part::All) {
+        if m.part == Part::Dock || !(m.part == part || part == Part::All) {
             return None;
         }
-        m.t += (1.0 - m.t) * (k * 1.6).min(1.0);
-        if m.t < 0.99 {
-            self.desk.busy = true;
-        }
-        let e = 1.0 - (1.0 - m.t).powi(3);
         let h = height(&m.items);
         let x = m.x.min(vw - MENU_W - 8.0).max(8.0);
-        // Open downwards when there is room, otherwise upwards (always upwards from the dock).
-        let y = if m.part != Part::Dock && m.y + h + 8.0 < vh { m.y } else { (m.y - h).max(8.0) };
+        // Open downwards when there is room, otherwise upwards.
+        let down = m.y + h + 8.0 < vh;
+        let y = if down { m.y } else { (m.y - h).max(8.0) };
+        let target = Bounds::new(point(px(x), px(y)), size(px(MENU_W), px(h)));
+        let bud_x = m.x.clamp(x, x + MENU_W - BUD);
+        let bud = Bounds::new(point(px(bud_x), px(if down { m.y } else { m.y - BUD / 2.0 })), size(px(BUD), px(BUD / 2.0)));
+        let (cur, radius, travel) = m.step(Some((bud, target)))?;
+        if m.moving {
+            self.desk.busy = true;
+        }
+        let tier = look().tier;
+        let glass = style::g2(tier, false);
+        let rows = self.render_menu_rows(cx);
+        let el = div()
+            .id("context-menu")
+            .absolute()
+            .left(cur.origin.x)
+            .top(cur.origin.y)
+            .w(cur.size.width)
+            .h(cur.size.height)
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(glass.fill)
+            .border_1()
+            .border_color(glass.edge)
+            .when_some(style::shadow_island(tier), |d, s| {
+                d.shadow(vec![gpui::BoxShadow {
+                    color: gpui::hsla(0.0, 0.0, 0.0, s.alpha),
+                    offset: point(px(s.x), px(s.y)),
+                    blur_radius: px(s.blur),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+            })
+            // Clicks on the menu itself must not reach the desktop (or open another menu below it).
+            .on_mouse_down(MouseButton::Right, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(radius))
+                    .right(px(radius))
+                    .h(px(1.0))
+                    .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0))),
+            )
+            // Laid out at its final size, anchored to the corner it grows from.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x - f32::from(cur.origin.x)))
+                    .when(down, |d| d.top_0())
+                    .when(!down, |d| d.bottom_0())
+                    .opacity(((travel - 0.6) / 0.4).clamp(0.0, 1.0))
+                    .child(rows),
+            )
+            .into_any_element();
+        Some(el)
+    }
+
+    /// The open menu's title and rows over the shared slab (also the dock menus' Island content).
+    pub(crate) fn render_menu_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(m) = self.desk.menu.as_ref() else { return div().into_any_element() };
+        let hover = m.hover;
+        let slab_y = m.slab.y();
         let title = m.title.upper();
         let items = m.items.clone();
+        let danger_hovered = hover.and_then(|h| items.get(h)).map_or(false, |it| it.danger);
         let mut n = 0;
         let rows: Vec<AnyElement> = items
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(i, it)| {
-                let Some(action) = it.action else {
+                let Some(action) = it.action.clone() else {
                     return div().h(px(SEP_H)).flex().items_center().px(px(10.0)).child(div().h(px(1.0)).w_full().bg(style::edge())).into_any_element();
                 };
                 n += 1;
-                let danger = it.danger;
+                let hot = hover == Some(i);
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))
                     .h(px(ITEM_H))
                     .px(px(10.0))
-                    .rounded(px(10.0))
                     .flex()
                     .items_center()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .text_color(style::text())
-                    .hover(move |s| {
-                        let s = s.bg(style::key_hover());
-                        if danger { s.text_color(style::red()) } else { s } // red: DESTRUCTIVE
-                    })
-                    .active(|s| s.bg(style::faint()))
+                    .text_color(if it.danger && hot { style::red() } else { style::text() }) // red: DESTRUCTIVE (hovered only)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
+                        if let Some(m) = this.desk.menu.as_mut() {
+                            if *hovered {
+                                m.hover = Some(i);
+                            } else if m.hover == Some(i) {
+                                m.hover = None;
+                            }
+                            cx.notify();
+                        }
+                    }))
                     .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(format!("{n:02}")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(style::mono())
-                            .text_size(px(11.0))
-                            .child(it.label.upper()),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
@@ -357,30 +511,14 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        let el = div()
-            .id("context-menu")
-            .absolute()
-            .left(px(x))
-            .top(px(y + (1.0 - e) * 6.0))
+        div()
+            .relative()
             .w(px(MENU_W))
+            .h(px(height(&items)))
             .p(px(PAD))
-            .opacity(e)
             .flex()
             .flex_col()
-            .rounded(px(16.0))
-            .bg(style::tile())
-            .border_1()
-            .border_color(gpui::rgb(0x3a3a3a))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0.0, 0.0, 0.0, 0.7),
-                offset: gpui::point(px(0.0), px(18.0)),
-                blur_radius: px(48.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
-            // Right clicks on the menu itself must not open another menu below it.
-            .on_mouse_down(MouseButton::Right, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
+            .when(hover.is_some(), |d| d.child(slab_el(PAD, PAD, slab_y, ITEM_H, danger_hovered)))
             .child(
                 div()
                     .h(px(HEAD_H))
@@ -392,7 +530,69 @@ impl Shell {
                     .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(title)),
             )
             .children(rows)
-            .into_any_element();
-        Some((el, (x, y, MENU_W, h)))
+            .into_any_element()
     }
+
+    /// The dock menu in the Island: its size, after stepping its slab.
+    pub(crate) fn dock_menu_target(&mut self) -> Option<Target> {
+        let m = self.desk.menu.as_mut().filter(|m| m.part == Part::Dock)?;
+        m.step(None);
+        let t = Target::new(MENU_W, height(&m.items), style::RADIUS);
+        if m.moving {
+            self.island.wake();
+        }
+        Some(t)
+    }
+}
+
+impl Menu {
+    /// Advances the menu one frame: the slab toward the hovered row and, for a desktop menu, the
+    /// mini-island from its bud toward `grow`'s target. Returns the rect as drawn, its radius and how
+    /// far it has grown (0..1).
+    fn step(&mut self, grow: Option<(Bounds<gpui::Pixels>, Bounds<gpui::Pixels>)>) -> Option<(Bounds<gpui::Pixels>, f32, f32)> {
+        let reduce = look().reduce_motion;
+        let dt = self.clock.tick();
+        let slab_y = self.hover.and_then(|h| self.tops().get(h).copied()).unwrap_or(0.0);
+        let mut moving = self.slab.to(self.hover, slab_y) | self.slab.step(dt, reduce);
+        let drawn = grow.map(|(bud, target)| {
+            let rect = self.rect.get_or_insert_with(|| RectSpring::new(Preset::Pop, bud, style::RADIUS));
+            if rect.target_bounds() != target {
+                rect.to(target, style::RADIUS);
+            }
+            if look().tier == Tier::Lean && !reduce {
+                // Two steps: half grown, then whole.
+                rect.snap(target, style::RADIUS);
+                let half = self.opened.elapsed() < LEAN_STEP;
+                moving |= half;
+                if half {
+                    let b = mix(bud, target, 0.5);
+                    (b, style::RADIUS.min(f32::from(b.size.height) / 2.0), 0.0)
+                } else {
+                    (target, style::RADIUS, 1.0)
+                }
+            } else {
+                moving |= rect.step(dt, reduce);
+                let cur = rect.bounds();
+                let total = spread(bud, target);
+                let travel = if total < 1.0 { 1.0 } else { 1.0 - spread(cur, target) / total };
+                (cur, rect.radius(), travel)
+            }
+        });
+        self.moving = moving;
+        if !moving {
+            self.clock.rest();
+        }
+        drawn.or(Some((Bounds::default(), 0.0, 1.0)))
+    }
+}
+
+/// The largest coordinate difference between two rects.
+fn spread(a: Bounds<gpui::Pixels>, b: Bounds<gpui::Pixels>) -> f32 {
+    let d = |p: gpui::Pixels, q: gpui::Pixels| f32::from(p - q).abs();
+    d(a.origin.x, b.origin.x).max(d(a.origin.y, b.origin.y)).max(d(a.size.width, b.size.width)).max(d(a.size.height, b.size.height))
+}
+
+fn mix(a: Bounds<gpui::Pixels>, b: Bounds<gpui::Pixels>, t: f32) -> Bounds<gpui::Pixels> {
+    let l = |p: gpui::Pixels, q: gpui::Pixels| p + (q - p) * t;
+    Bounds::new(point(l(a.origin.x, b.origin.x), l(a.origin.y, b.origin.y)), size(l(a.size.width, b.size.width), l(a.size.height, b.size.height)))
 }

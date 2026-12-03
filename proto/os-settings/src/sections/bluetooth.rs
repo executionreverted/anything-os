@@ -1,6 +1,6 @@
 //! Bluetooth: adapter power / visibility / scan, paired devices (connect, disconnect, forget) and
 //! nearby devices (pair). Live while visible: the snapshot is re-read every 2 s.
-use super::{list_row, loading, missing};
+use super::{list_row, loading, missing, Body, Ctl, Val};
 use crate::bt::{self, Bt, Device};
 use crate::{i18n, ui, Load, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, SharedString};
@@ -25,10 +25,52 @@ impl Settings {
         });
     }
 
-    pub(super) fn bluetooth(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn bluetooth_ctl(&self, id: &str) -> Ctl {
+        let b = match &self.bt {
+            Load::Loading => return Ctl::Loading,
+            Load::Failed(e) => return Ctl::Off(e.clone()),
+            Load::Ready(Err(_)) => return Ctl::Off(i18n::t("not_available").to_string()),
+            Load::Ready(Ok(b)) => b,
+        };
+        let busy = self.bt_busy.is_some();
+        match id {
+            "bt_power" if busy => Ctl::Loading,
+            "bt_power" => Ctl::Toggle(b.adapter.powered),
+            "bt_visible" if !b.adapter.powered => Ctl::Off(i18n::t("bt_off").to_string()),
+            "bt_visible" if busy => Ctl::Loading,
+            "bt_visible" => Ctl::Toggle(b.adapter.discoverable),
+            "bt_devices" => Ctl::Open(i18n::tf("count_connected", b.devices.iter().filter(|d| d.connected).count())),
+            _ => Ctl::Hidden,
+        }
+    }
+
+    pub(super) fn bluetooth_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
+        match (id, v) {
+            ("bt_power", Val::Bool(on)) => {
+                let text = i18n::t(if on { "power_on" } else { "power_off" }).to_string();
+                self.bt_action("power".into(), text, cx, move || bt::set_power(on));
+            }
+            ("bt_visible", Val::Bool(on)) => {
+                let text = i18n::t(if on { "visible_to_others" } else { "hidden_from_others" }).to_string();
+                self.bt_action("discoverable".into(), text, cx, move || bt::set_discoverable(on));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn bluetooth(&mut self, b: &mut Body, cx: &mut Context<Self>) {
+        if matches!(self.bt, Load::Ready(Ok(_))) {
+            self.rows(b, None, &["bt_power", "bt_visible"], cx);
+        }
+        for e in self.bluetooth_modules(cx) {
+            b.push(e);
+        }
+    }
+
+    fn bluetooth_modules(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let b = match &self.bt {
             Load::Loading => return vec![loading()],
-            Load::Failed(e) => return vec![super::failed(1, i18n::t("adapter"), e)],
+            Load::Failed(e) => return vec![super::failed(i18n::t("adapter"), e)],
             Load::Ready(Err(m)) => {
                 let note = if m.checks.iter().any(|(n, ok)| *n == "adapter" && !ok) && m.checks.iter().take(2).all(|(_, ok)| *ok) {
                     i18n::t("bt_no_adapter")
@@ -36,7 +78,7 @@ impl Settings {
                     i18n::t("bt_missing")
                 };
                 return vec![
-                    missing(1, i18n::t("adapter"), note, &m.checks, &m.detail),
+                    missing(i18n::t("adapter"), note, &m.checks, &m.detail),
                     ui::module().child(ui::note(i18n::t("bt_packages"))).into_any_element(),
                 ];
             }
@@ -45,7 +87,7 @@ impl Settings {
         let mut out = vec![self.adapter_module(&b, cx).into_any_element()];
         let paired: Vec<&Device> = b.devices.iter().filter(|d| d.paired).collect();
         let nearby: Vec<&Device> = b.devices.iter().filter(|d| !d.paired).collect();
-        let mut pm = ui::module().child(ui::module_head(2, i18n::t("paired_devices")).child(ui::label(format!("{}", paired.len())).text_color(style::faint())));
+        let mut pm = ui::module().child(ui::head(i18n::t("paired_devices")).child(ui::label(format!("{}", paired.len())).text_color(style::faint())));
         if paired.is_empty() {
             pm = pm.child(ui::status(i18n::t("no_paired")));
         }
@@ -53,7 +95,7 @@ impl Settings {
             pm = pm.child(self.bt_row(d, b.adapter.powered, cx));
         }
         out.push(pm.into_any_element());
-        let mut nm = ui::module().child(ui::module_head(3, i18n::t("nearby_devices")).child(ui::label(format!("{}", nearby.len())).text_color(style::faint())));
+        let mut nm = ui::module().child(ui::head(i18n::t("nearby_devices")).child(ui::label(format!("{}", nearby.len())).text_color(style::faint())));
         if !b.adapter.powered {
             nm = nm.child(ui::status(i18n::t("bt_off")));
         } else if nearby.is_empty() {
@@ -70,28 +112,9 @@ impl Settings {
 
     fn adapter_module(&mut self, b: &Bt, cx: &mut Context<Self>) -> Div {
         let a = &b.adapter;
-        let busy = self.bt_busy.clone();
-        let (powered, discoverable) = (a.powered, a.discoverable);
-        let scanning = a.discovering || busy.as_deref() == Some("scan");
-        let power = if busy.is_some() {
-            ui::key_off("bt-power", if powered { i18n::t("power_on") } else { i18n::t("power_off") })
-        } else {
-            ui::key("bt-power", if powered { i18n::t("power_on") } else { i18n::t("power_off") }, powered).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let text = if powered { i18n::t("power_off") } else { i18n::t("power_on") }.to_string();
-                this.bt_action("power".into(), text, cx, move || bt::set_power(!powered));
-                cx.notify();
-            }))
-        };
-        let visible = if busy.is_some() || !powered {
-            ui::key_off("bt-discoverable", i18n::t("discoverable"))
-        } else {
-            ui::key("bt-discoverable", i18n::t("discoverable"), discoverable).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let text = if discoverable { i18n::t("hidden_from_others") } else { i18n::t("visible_to_others") }.to_string();
-                this.bt_action("discoverable".into(), text, cx, move || bt::set_discoverable(!discoverable));
-                cx.notify();
-            }))
-        };
-        let scan = if busy.is_some() || !powered || scanning {
+        let busy = self.bt_busy.is_some();
+        let scanning = a.discovering || self.bt_busy.as_deref() == Some("scan");
+        let scan = if busy || !a.powered || scanning {
             ui::key_off("bt-scan", if scanning { i18n::t("scanning") } else { i18n::t("scan") })
         } else {
             ui::key("bt-scan", i18n::t("scan"), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -100,16 +123,14 @@ impl Settings {
             }))
         };
         ui::module()
-            .child(ui::module_head(1, i18n::t("adapter")).child(div().flex().items_center().gap(px(8.0)).child(ui::dot(powered)).child(ui::label(if powered { "ON" } else { "OFF" }))))
+            .child(ui::head(i18n::t("adapter")).child(scan))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .child(ui::kv(i18n::t("name"), if a.name.is_empty() { "--".to_string() } else { a.name.clone() }))
-                    .child(ui::kv(i18n::t("address"), a.address.clone()))
-                    .child(ui::kv(i18n::t("visibility"), if discoverable { i18n::t("visible_to_others") } else { i18n::t("hidden_from_others") })),
+                    .child(ui::kv(i18n::t("address"), a.address.clone())),
             )
-            .child(div().flex().gap(px(8.0)).child(power).child(visible).child(scan))
             .when(scanning, |d| d.child(ui::status(i18n::tf("scanning_for", bt::SCAN_SECS))))
             .when_some(ui::message(&self.bt_msg), |d, m| d.child(m))
     }
@@ -167,7 +188,7 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .child(ui::mono(d.name.clone()).truncate())
-                    .child(ui::label(format!("{} · {}", i18n::t(d.kind_key()), d.address)).text_color(style::faint())),
+                    .child(div().flex().gap(px(10.0)).child(ui::label(i18n::t(d.kind_key())).text_color(style::faint())).child(ui::label(d.address.clone()).text_color(style::faint()))),
             )
             .when_some(d.battery, |x, b| x.child(ui::label(i18n::tf("battery", format!("{b}%")))))
             .when(!d.paired, |x| x.when_some(d.rssi, |x, r| x.child(ui::label(format!("{r} DBM")).text_color(style::faint()))))

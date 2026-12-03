@@ -1,0 +1,63 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "density": 0.5,
+          "focus": [
+            0.5,
+            0.4
+          ],
+          "key": "mark",
+          "kind": "halftone",
+          "reach": 0.8,
+          "seed": 3
+        },
+        "type": "Pattern"
+      },
+      {
+        "props": {
+          "key": "who",
+          "name": "Ada Lovelace",
+          "sub": "Engineer"
+        },
+        "type": "Avatar"
+      },
+      {
+        "props": {
+          "items": [
+            {
+              "key": "E-mail",
+              "value": "ada@example.com"
+            },
+            {
+              "key": "Phone",
+              "value": "+44 20 7946 0000"
+            }
+          ],
+          "key": "reach"
+        },
+        "type": "KeyValue"
+      },
+      {
+        "props": {
+          "items": [
+            {
+              "icon": "mail",
+              "label": "Write",
+              "prompt": "Draft a message to Ada Lovelace"
+            }
+          ],
+          "key": "act"
+        },
+        "type": "Actions"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

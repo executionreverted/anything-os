@@ -65,7 +65,16 @@ fn segments(pct: f32, n: usize, warn_at: f32, pal: &Palette) -> gpui::Div {
     div().flex().gap(px(3.0)).children((0..n).map(move |i| div().size(px(5.0)).rounded_full().bg(if i < lit { on } else { off })))
 }
 
+/// Native tiles whose content changes every second (the clock's seconds strip, the system stats).
+const PER_SECOND: &[&str] = &["os-clock", "os-system"];
+
 impl Shell {
+    /// A tile that changes every second is on screen: only then does the desktop redraw every second.
+    pub(crate) fn shows_seconds(&self) -> bool {
+        let visible = self.visible_tiles();
+        PER_SECOND.iter().any(|id| visible.contains(*id))
+    }
+
     pub(crate) fn render_native(&self, id: &str, w: f32, pal: &Palette) -> AnyElement {
         let pal = *pal;
         match id {

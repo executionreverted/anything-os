@@ -14,14 +14,6 @@ pub enum Backend {
     Pulse,
 }
 
-impl Backend {
-    pub fn label(self) -> &'static str {
-        match self {
-            Backend::PipeWire => "PIPEWIRE · WPCTL",
-            Backend::Pulse => "PULSE · PACTL",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

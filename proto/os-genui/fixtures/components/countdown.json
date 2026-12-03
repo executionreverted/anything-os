@@ -1,0 +1,10 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Countdown",
+  "props": {
+   "label": "launch",
+   "to": "2031-01-01T09:00"
+  }
+ }
+}

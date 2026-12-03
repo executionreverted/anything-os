@@ -2,6 +2,7 @@
 //! session, message and part (message/part rows carry a JSON `data` column). Opened strictly read-only
 //! (mode=ro, never immutable so the WAL is seen). Never reads the account / credential tables or auth.json.
 use crate::model::*;
+use crate::usage::{self, Cost, Days, Tokens};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -172,6 +173,43 @@ fn first_prompt(conn: &Connection, id: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Tokens and cost per day of the assistant messages created since `since_ms`: (OpenCode, OS agent),
+/// split by whether the message's root session is one the OS shell opened.
+pub fn usage_days(path: &Path, since_ms: i64, os_ids: &HashSet<String>) -> rusqlite::Result<(Days, Days)> {
+    let conn = open(path)?;
+    let mut st = conn.prepare(
+        "SELECT coalesce(s.parent_id, m.session_id), coalesce(json_extract(m.data, '$.time.created'), m.time_created),
+                coalesce(json_extract(m.data, '$.tokens.input'), 0),
+                coalesce(json_extract(m.data, '$.tokens.output'), 0) + coalesce(json_extract(m.data, '$.tokens.reasoning'), 0),
+                coalesce(json_extract(m.data, '$.tokens.cache.read'), 0), coalesce(json_extract(m.data, '$.tokens.cache.write'), 0),
+                coalesce(json_extract(m.data, '$.cost'), 0)
+         FROM message m LEFT JOIN session s ON s.id = m.session_id
+         WHERE m.time_created >= ?1 AND json_extract(m.data, '$.role') = 'assistant'",
+    )?;
+    let rows = st.query_map(params![since_ms], |r| {
+        let n = |i: usize| -> rusqlite::Result<u64> { Ok(r.get::<_, Option<f64>>(i)?.unwrap_or(0.0).max(0.0) as u64) };
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, Tokens { input: n(2)?, output: n(3)?, cache_read: n(4)?, cache_write: n(5)? }, r.get::<_, Option<f64>>(6)?.unwrap_or(0.0)))
+    })?;
+    let (mut oc, mut os) = (Days::new(), Days::new());
+    for (root, at, tokens, usd) in rows.flatten() {
+        let days = if os_ids.contains(&root) { &mut os } else { &mut oc };
+        usage::add_day(days, at, &Cost { tokens, usd });
+    }
+    Ok((oc, os))
+}
+
+/// The tool a session is running right now, if any.
+pub fn running_tool(path: &Path, id: &str) -> Option<String> {
+    let conn = open(path).ok()?;
+    conn.query_row(
+        "SELECT json_extract(data, '$.tool') FROM part WHERE session_id = ?1 AND json_extract(data, '$.state.status') = 'running' ORDER BY id DESC LIMIT 1",
+        params![id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
 }
 
 /// (still generating, last reply failed) for a session, from its newest message.
@@ -381,6 +419,25 @@ mod tests {
         // The shell session's last reply is still streaming (no time.completed).
         assert_eq!(status(&db, "ses_shell000000000000000000001"), Some((true, false)));
         assert_eq!(status(&db, "ses_proj0000000000000000000002"), Some((false, false)));
+    }
+
+    #[test]
+    fn usage_split_by_os_sessions() {
+        let db = fixture_db();
+        let w = Connection::open(&db).unwrap();
+        w.execute_batch(
+            r#"
+            INSERT INTO message VALUES ('msg_u0001', 'ses_proj0000000000000000000002', 1796300001000, 1796300001000, '{"role":"assistant","cost":0.5,"tokens":{"input":10,"output":2,"reasoning":3,"cache":{"read":100,"write":0}},"time":{"created":1796300001000}}');
+            INSERT INTO message VALUES ('msg_u0002', 'ses_shell000000000000000000001', 1796300002000, 1796300002000, '{"role":"assistant","cost":0.25,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"created":1796300002000}}');
+            "#,
+        )
+        .unwrap();
+        let os_ids = HashSet::from(["ses_shell000000000000000000001".to_string()]);
+        let (oc, os) = usage_days(&db, 1796300000000, &os_ids).unwrap();
+        let day = local(1796300001000).5;
+        assert_eq!(oc[&day].tokens, Tokens { input: 10, output: 5, cache_read: 100, cache_write: 0 });
+        assert_eq!(oc[&day].usd, 0.5);
+        assert_eq!(os[&day].usd, 0.25);
     }
 
     #[test]

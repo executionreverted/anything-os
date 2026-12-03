@@ -1,13 +1,14 @@
 //! The sound thread. `Sound` is the handle the shell keeps: every call is a non-blocking send to
 //! a dedicated thread that owns the gate, the bank and the device, so the GPUI thread never
-//! waits on audio. The stream opens on the first cue and closes after 20 s of silence.
+//! waits on audio. The stream opens on the first cue and closes after 20 s of silence. Without an
+//! output device every cue stays silent, logged once.
 use crate::bank::{Bank, Cue};
 use crate::gate::{Context, Gate};
 use crate::output::{Device, Output};
 use crate::player::Voice;
 use crate::settings::Settings;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long the first device search may take (the sound server can start after the shell).
 const DEVICE_WAIT: Duration = Duration::from_secs(10);
@@ -17,7 +18,6 @@ const FALLBACK_RATE: u32 = 48_000;
 enum Cmd {
     Play { cue: Cue, pan: f32, ctx: Context, at: Instant },
     Preview(Cue),
-    Settings(Settings),
     WaitIdle(Sender<()>),
 }
 
@@ -27,12 +27,13 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Spawns the sound thread with these settings.
-    pub fn start(settings: Settings) -> Sound {
+    /// Spawns the sound thread. It reads the settings file there, and again before a cue
+    /// whenever the file changed (os-settings may write it at any time).
+    pub fn start() -> Sound {
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("os-sound".into())
-            .spawn(move || Engine::start(settings).run(rx));
+            .spawn(move || Engine::start().run(rx));
         if let Err(e) = spawned {
             log::warn!("sound: cannot start the sound thread: {e}");
         }
@@ -48,10 +49,6 @@ impl Sound {
     /// Plays `cue` past the gate and the mode (settings PREVIEW, `os-sound play`).
     pub fn preview(&self, cue: Cue) {
         self.send(Cmd::Preview(cue));
-    }
-
-    pub fn set_settings(&self, settings: Settings) {
-        self.send(Cmd::Settings(settings));
     }
 
     /// Blocks until everything queued so far has finished playing.
@@ -84,10 +81,20 @@ struct Engine {
     output: Option<Output>,
     /// When the last started voice ends (device latency not included).
     busy_until: Instant,
+    /// The settings file's modification time when it was last read.
+    settings_seen: Option<SystemTime>,
+    /// The missing output has been logged (until a stream opens again).
+    silence_logged: bool,
+}
+
+fn settings_mtime() -> Option<SystemTime> {
+    std::fs::metadata(Settings::path()).and_then(|m| m.modified()).ok()
 }
 
 impl Engine {
-    fn start(settings: Settings) -> Engine {
+    fn start() -> Engine {
+        let settings_seen = settings_mtime();
+        let settings = Settings::load();
         let device = Device::find_within(DEVICE_WAIT);
         match &device {
             Some(d) => log::info!("sound: output {}", d.describe()),
@@ -101,6 +108,20 @@ impl Engine {
             bank,
             output: None,
             busy_until: Instant::now(),
+            settings_seen,
+            silence_logged: false,
+        }
+    }
+
+    /// Re-reads the settings file when it changed (one stat per cue, on this thread).
+    fn follow_settings(&mut self) {
+        let now = settings_mtime();
+        if now != self.settings_seen {
+            self.settings_seen = now;
+            let s = Settings::load();
+            log::info!("sound: settings {:?}, level {:.2}, key clicks {}", s.mode, s.level, s.keys);
+            self.level = s.level;
+            self.gate.set_settings(s);
         }
     }
 
@@ -124,6 +145,9 @@ impl Engine {
                     Err(_) => return,
                 },
             };
+            if matches!(cmd, Cmd::Play { .. } | Cmd::Preview(_)) {
+                self.follow_settings();
+            }
             match cmd {
                 Cmd::Play { cue, pan, ctx, at } => {
                     // The gate sees every event, stale or not, so turns and batches stay right.
@@ -136,10 +160,6 @@ impl Engine {
                     }
                 }
                 Cmd::Preview(cue) => self.sound(cue, 0.0),
-                Cmd::Settings(s) => {
-                    self.level = s.level;
-                    self.gate.set_settings(s);
-                }
                 Cmd::WaitIdle(done) => {
                     std::thread::sleep(self.busy_until.saturating_duration_since(Instant::now()) + Duration::from_millis(150));
                     let _ = done.send(());
@@ -149,9 +169,20 @@ impl Engine {
     }
 
     fn sound(&mut self, cue: Cue, pan: f32) {
-        let Some(voices) = self.voices() else {
-            log::info!("sound: null sink: {}", cue.name());
-            return;
+        let voices = match self.voices() {
+            Ok(v) => {
+                self.silence_logged = false;
+                v
+            }
+            Err(e) => {
+                if self.silence_logged {
+                    log::debug!("sound: null sink: {}", cue.name());
+                } else {
+                    log::warn!("sound: {e}; cues stay silent");
+                    self.silence_logged = true;
+                }
+                return;
+            }
         };
         let pcm = self.bank.get(cue).clone();
         let ends = Instant::now() + Duration::from_secs_f32(pcm.len() as f32 / self.bank.sr as f32);
@@ -163,10 +194,11 @@ impl Engine {
 
     /// The voice queue of the open stream, opening it first if needed. If the device has gone,
     /// looks for another one once and re-renders the bank when the rate changed.
-    fn voices(&mut self) -> Option<Sender<Voice>> {
+    fn voices(&mut self) -> Result<Sender<Voice>, String> {
         if self.output.is_none() {
-            let opened = self.device.as_ref()?.open().or_else(|e| {
-                log::warn!("sound: cannot open {}: {e}", self.device.as_ref().map_or(String::new(), Device::describe));
+            let first = self.device.as_ref().ok_or_else(|| "no output device".to_string())?.open();
+            let opened = first.or_else(|e| {
+                log::debug!("sound: cannot open the output ({e}); looking again");
                 self.device = Device::find();
                 let d = self.device.as_ref().ok_or_else(|| "no output device".to_string())?;
                 if d.sample_rate() != self.bank.sr {
@@ -174,15 +206,9 @@ impl Engine {
                 }
                 d.open()
             });
-            match opened {
-                Ok(o) => self.output = Some(o),
-                Err(e) => {
-                    log::warn!("sound: {e}");
-                    return None;
-                }
-            }
+            self.output = Some(opened?);
         }
-        self.output.as_ref().map(|o| o.voices.clone())
+        self.output.as_ref().map(|o| o.voices.clone()).ok_or_else(|| "no stream".to_string())
     }
 }
 

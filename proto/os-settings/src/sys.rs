@@ -1,6 +1,6 @@
-//! System access shared by every section (command runner, JSON config files) plus the small
-//! sections: language, display (hyprctl), data and about. Sound, Wi-Fi, Bluetooth and the agent have
-//! their own modules. Everything here blocks; the UI calls it from background tasks only.
+//! System access shared by every section (command runner, detached programs, JSON config files) plus
+//! the small sections: language, display (hyprctl), data and about. The other sections have their own
+//! modules. Everything here blocks; the UI calls it from background tasks only.
 use serde_json::{json, Map, Value};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -288,47 +288,28 @@ pub fn fmt_rate(r: f64) -> String {
     format!("{r:.2}")
 }
 
-/// Applies a mode live (Lua `hl.monitor` via hyprctl eval on Hyprland 0.57+, `hyprctl keyword monitor`
-/// as fallback) and persists it to monitors.conf and display.lua.
+/// Applies a mode live (Lua `hl.monitor` via `hyprctl eval`) and saves it to display.lua, the file
+/// hyprland.lua loads at start.
 pub fn apply_monitor(name: &str, w: u32, h: u32, rate: f64, scale: f64) -> Result<(), String> {
     let mode = format!("{w}x{h}@{}", fmt_rate(rate));
-    let scale_s = fmt_scale(scale);
-    let lua = format!("hl.monitor({{ output = \"{name}\", mode = \"{mode}\", position = \"auto\", scale = {scale_s} }})");
-    let applied = match run("hyprctl", &["eval", &lua]) {
-        Ok(out) if out.trim() == "ok" || out.trim().is_empty() => Ok(()),
-        Ok(out) => Err(out.trim().to_string()),
-        Err(e) => Err(e.text()),
-    };
-    if let Err(eval_err) = applied {
-        let kw = format!("{name},{mode},auto,{scale_s}");
-        match run("hyprctl", &["keyword", "monitor", &kw]) {
-            Ok(out) if out.trim() == "ok" || out.trim().is_empty() => {}
-            Ok(out) => return Err(format!("{eval_err} / {}", out.trim())),
-            Err(e) => return Err(format!("{eval_err} / {}", e.text())),
-        }
-    }
-    persist_monitor(name, &mode, &scale_s, &lua)
-}
-
-fn persist_monitor(name: &str, mode: &str, scale: &str, lua: &str) -> Result<(), String> {
-    // monitors.conf: one line per monitor, "name,mode,position,scale".
-    let conf = config_dir().join("monitors.conf");
-    let old = std::fs::read_to_string(&conf).unwrap_or_default();
-    let mut lines: Vec<String> = old
-        .lines()
-        .filter(|l| l.split(',').next().map(str::trim) != Some(name))
-        .map(str::to_string)
-        .collect();
-    lines.push(format!("{name},{mode},auto,{scale}"));
-    write_atomic(&conf, &(lines.join("\n") + "\n"))?;
-
-    // display.lua: the file hyprland.lua loads at start. Replace only this output's hl.monitor line.
+    let lua = format!("hl.monitor({{ output = \"{name}\", mode = \"{mode}\", position = \"auto\", scale = {} }})", fmt_scale(scale));
+    hypr_eval(&lua)?;
+    // Replace only this output's hl.monitor line.
     let lua_path = config_dir().join("display.lua");
     let old = std::fs::read_to_string(&lua_path).unwrap_or_default();
     let needle = format!("output = \"{name}\"");
     let mut lines: Vec<String> = old.lines().filter(|l| !(l.contains("hl.monitor") && l.contains(&needle))).map(str::to_string).collect();
-    lines.push(lua.to_string());
+    lines.push(lua);
     write_atomic(&lua_path, &(lines.join("\n") + "\n"))
+}
+
+/// Runs Lua in the compositor (`hyprctl eval`); Hyprland answers "ok" or the error.
+pub fn hypr_eval(lua: &str) -> Result<(), String> {
+    match run("hyprctl", &["eval", lua]) {
+        Ok(out) if out.trim() == "ok" || out.trim().is_empty() => Ok(()),
+        Ok(out) => Err(out.trim().to_string()),
+        Err(e) => Err(e.text()),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -400,22 +381,34 @@ pub fn fmt_bytes(b: u64) -> String {
     }
 }
 
-/// Opens the attic in the file manager (detached; the child is reaped by a thread).
-pub fn open_attic() -> Result<(), CmdErr> {
-    let dir = attic_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let child = Command::new("os-files").arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
-        if e.kind() == ErrorKind::NotFound {
-            CmdErr::Missing("os-files".into())
-        } else {
-            CmdErr::Failed(format!("os-files: {e}"))
-        }
-    })?;
+/// Opens a folder in os-files (created first, so a fresh account opens an empty folder).
+pub fn open_folder(dir: &Path) -> Result<(), CmdErr> {
+    let _ = std::fs::create_dir_all(dir);
+    spawn("os-files", &[&dir.to_string_lossy()])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Detached programs
+
+/// Starts a program without waiting for it; a thread reaps it so no zombie is left behind.
+pub fn spawn(prog: &str, args: &[&str]) -> Result<(), CmdErr> {
+    let mut child = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| spawn_err(prog, e))?;
     std::thread::spawn(move || {
-        let mut child = child;
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Opens os-term running `script` in sh. The window stays open until Enter, so the user can read
+/// the outcome (password changes, updates). `$1` in the script is the closing hint.
+pub fn terminal(title: &str, script: &str) -> Result<(), CmdErr> {
+    let full = format!("{script}; printf '\\n%s' \"$1\"; read -r _");
+    spawn("os-term", &["--title", title, "-e", "sh", "-c", &full, "sh", crate::i18n::t("press_enter")])
+}
+
+/// Hands a prompt to the OS agent through the shell's inbox (`os-ctl say`).
+pub fn ask_agent(text: &str) -> Result<(), CmdErr> {
+    run("os-ctl", &["say", text]).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------------------------

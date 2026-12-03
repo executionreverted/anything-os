@@ -1,9 +1,10 @@
 //! Network: connections with their addresses, the Wi-Fi radio, visible networks (connect, hidden
 //! network), details of the connected one, and saved networks (forget).
-use super::{list_row, loading, masked, signal_bars, text_box};
+use super::{list_row, loading, masked, signal_bars, text_box, Body, Ctl, Val};
 use crate::wifi::{self, Net, Wifi};
 use crate::{i18n, ui, Field, Load, Settings};
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, SharedString};
+use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
+use os_ui::icons::Icon;
 use os_ui::style;
 
 impl Settings {
@@ -78,36 +79,55 @@ impl Settings {
         self.net_action(cx, "connecting", done, move || wifi::connect(&ssid, pw, true));
     }
 
-    pub(super) fn network(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn network(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         let net = match &self.net {
-            Load::Loading => return vec![loading()],
+            Load::Loading => return b.push(loading()),
             Load::Failed(e) => {
-                return vec![ui::module()
-                    .child(ui::module_head(1, i18n::t("connection")).child(self.net_refresh(cx)))
-                    .child(div().flex().items_center().gap(px(12.0)).child(ui::dot(false)).child(ui::status(i18n::t("not_available"))))
-                    .child(ui::note(i18n::t("nmcli_missing")))
-                    .child(ui::error(e))
-                    .into_any_element()]
+                return b.push(
+                    ui::module()
+                        .child(ui::head(i18n::t("connection")))
+                        .child(div().flex().items_center().gap(px(12.0)).child(ui::dot(false)).child(ui::status(i18n::t("not_available"))))
+                        .child(ui::note(i18n::t("nmcli_missing")))
+                        .child(ui::error(e)),
+                )
             }
             Load::Ready(n) => n.clone(),
         };
-        vec![self.connections(&net, cx).into_any_element(), self.wifi_module(&net, cx).into_any_element(), self.saved_module(&net, cx).into_any_element()]
+        self.rows(b, None, &["wifi"], cx);
+        b.push(self.connections(&net));
+        if net.has_wifi_device && net.radio_on {
+            b.push(self.wifi_module(&net, cx));
+        }
+        b.push(self.saved_module(&net, cx));
     }
 
-    fn net_refresh(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        if self.net_scanning {
-            ui::key_off("net-refresh", i18n::t("loading"))
-        } else {
-            ui::key("net-refresh", i18n::t("refresh"), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.load_network(None, cx);
-                cx.notify();
-            }))
+    pub(super) fn network_ctl(&self, id: &str) -> Ctl {
+        let n = match &self.net {
+            Load::Loading => return Ctl::Loading,
+            Load::Failed(e) => return Ctl::Off(e.clone()),
+            Load::Ready(n) => n,
+        };
+        match id {
+            "wifi" if !n.has_wifi_device => Ctl::Off(i18n::t(if n.radio_hw { "no_wifi_device" } else { "radio_hw_missing" }).to_string()),
+            "wifi" if self.net_busy => Ctl::Loading,
+            "wifi" => Ctl::Toggle(n.radio_on),
+            "wifi_networks" => Ctl::Open(n.wifi.iter().find(|w| w.in_use).map(|w| w.ssid.clone()).unwrap_or_default()),
+            "saved_networks" => Ctl::Open(n.saved.len().to_string()),
+            _ => Ctl::Hidden,
         }
     }
 
-    fn connections(&self, net: &Net, cx: &mut Context<Self>) -> Div {
+    pub(super) fn network_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
+        if let ("wifi", Val::Bool(on)) = (id, v) {
+            self.close_connect();
+            let text = i18n::t(if on { "radio_on" } else { "radio_off" }).to_string();
+            self.net_action(cx, "loading", text, move || wifi::set_radio(on));
+        }
+    }
+
+    fn connections(&self, net: &Net) -> Div {
         ui::module()
-            .child(ui::module_head(1, i18n::t("connection")).child(self.net_refresh(cx)))
+            .child(ui::head(i18n::t("connection")))
             .children(net.devices.iter().map(|d| {
                 let up = d.up();
                 let mut facts: Vec<String> = Vec::new();
@@ -146,29 +166,14 @@ impl Settings {
 
     fn wifi_module(&mut self, net: &Net, cx: &mut Context<Self>) -> Div {
         let busy = self.net_busy || self.net_scanning;
-        let radio_on = net.radio_on;
-        let mut keys = div().flex().gap(px(8.0));
-        if net.has_wifi_device {
-            keys = keys.child(if busy {
-                ui::key_off("wifi-radio", if radio_on { i18n::t("radio_on") } else { i18n::t("radio_off") })
-            } else {
-                ui::key("wifi-radio", if radio_on { i18n::t("radio_on") } else { i18n::t("radio_off") }, radio_on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let text = if radio_on { i18n::t("radio_off") } else { i18n::t("radio_on") }.to_string();
-                    this.close_connect();
-                    this.net_action(cx, "loading", text, move || wifi::set_radio(!radio_on));
-                    cx.notify();
-                }))
-            });
-        }
-        if net.has_wifi_device && radio_on {
-            keys = keys
-                .child(if busy {
-                    ui::key_off("wifi-rescan", i18n::t("rescan"))
-                } else {
-                    ui::key("wifi-rescan", i18n::t("rescan"), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let keys = div()
+            .flex()
+            .gap(px(8.0))
+                .when(!busy, |d| {
+                    d.child(ui::icon_key("wifi-rescan", Icon::Refresh, i18n::t("rescan")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.load_network(Some(true), cx);
                         cx.notify();
-                    }))
+                    })))
                 })
                 .child(ui::key("wifi-hidden", i18n::t("hidden_network"), self.hidden_open).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let open = !this.hidden_open;
@@ -180,31 +185,21 @@ impl Settings {
                     }
                     cx.notify();
                 })));
+        let mut m = ui::module().child(ui::head(i18n::t("l_wifi_networks")).child(keys));
+        if self.hidden_open {
+            m = m.child(self.hidden_box(cx));
         }
-        let mut m = ui::module().child(ui::module_head(2, i18n::t("wifi")).child(keys));
-        if !net.has_wifi_device {
-            m = m.child(ui::status(i18n::t("no_wifi_device")));
-            if !net.radio_hw {
-                m = m.child(ui::label(i18n::t("radio_hw_missing")).text_color(style::faint()));
-            }
-        } else if !radio_on {
-            m = m.child(ui::status(i18n::t("wifi_off")));
-        } else {
-            if self.hidden_open {
-                m = m.child(self.hidden_box(cx));
-            }
-            if net.wifi.is_empty() {
-                m = m.child(ui::status(i18n::t("no_wifi")));
-            }
-            let sel = self.wifi_sel.clone();
-            for (i, w) in net.wifi.iter().enumerate() {
-                let is_sel = sel.as_deref() == Some(w.ssid.as_str());
-                m = m.child(self.wifi_row(i, w, is_sel, cx));
-                if w.in_use {
-                    m = m.child(self.connected_box(net, w, cx));
-                } else if is_sel {
-                    m = m.child(self.connect_box(w, cx));
-                }
+        if net.wifi.is_empty() {
+            m = m.child(ui::status(i18n::t("no_wifi")));
+        }
+        let sel = self.wifi_sel.clone();
+        for (i, w) in net.wifi.iter().enumerate() {
+            let is_sel = sel.as_deref() == Some(w.ssid.as_str());
+            m = m.child(self.wifi_row(i, w, is_sel, cx));
+            if w.in_use {
+                m = m.child(self.connected_box(net, w, cx));
+            } else if is_sel {
+                m = m.child(self.connect_box(w, cx));
             }
         }
         m.when_some(ui::message(&self.net_msg), |d, msg| d.child(msg))
@@ -256,7 +251,7 @@ impl Settings {
                     .flex_col()
                     .child(ui::kv(i18n::t("signal"), format!("{}%", w.signal)))
                     .child(ui::kv(i18n::t("security"), if w.open() { i18n::t("open_network").to_string() } else { w.security.clone() }))
-                    .child(ui::kv(i18n::t("channel"), format!("{} · {}", w.chan, w.rate)))
+                    .child(ui::kv(i18n::t("channel"), format!("{}, {}", w.chan, w.rate)))
                     .child(ui::kv("IPV4", ip))
                     .when_some(dev.filter(|d| !d.gateway.is_empty()), |x, d| x.child(ui::kv(i18n::t("gateway"), d.gateway.clone()))),
             )
@@ -348,7 +343,7 @@ impl Settings {
     }
 
     fn saved_module(&self, net: &Net, cx: &mut Context<Self>) -> Div {
-        let mut m = ui::module().child(ui::module_head(3, i18n::t("saved_networks")).child(ui::label(format!("{}", net.saved.len())).text_color(style::faint())));
+        let mut m = ui::module().child(ui::head(i18n::t("saved_networks")).child(ui::label(format!("{}", net.saved.len())).text_color(style::faint())));
         if net.saved.is_empty() {
             return m.child(ui::status(i18n::t("no_saved")));
         }

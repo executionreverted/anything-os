@@ -29,12 +29,30 @@ pub enum Mode {
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ClientMsg {
     State { mode: Mode },
-    Focus { x: Option<f32>, y: Option<f32> },
+    /// The tile the agent works on: centre and size as fractions of the output; null clears it.
+    Focus { x: Option<f32>, y: Option<f32>, w: Option<f32>, h: Option<f32> },
+    /// The shell's tile grid, in logical px, so the crop marks sit on its gutter crossings.
+    Grid(Grid),
     Ring { x: f32, y: f32 },
     Light { preset: String, intensity: Option<f32>, ttl_s: Option<f32> },
     Stage { on: bool, floor_y: Option<f32> },
     Lock { locked: bool },
     Ping { id: Value },
+}
+
+/// Crop-mark geometry: the mark of column `c`, row `r` sits at `(x + c·dx, y + r·dy)` rounded to
+/// whole px, for `c` in `0..=cols`, `r ≥ 0`, and only where that y is at least `top`. `cols` 0 hides
+/// the marks; `edit` brightens them (the desktop's edit mode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Grid {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub cols: u32,
+    pub top: f32,
+    pub edit: bool,
 }
 
 /// A connected client's write half, used for `hello` and `pong`.
@@ -105,7 +123,9 @@ fn client(stream: UnixStream, hello: &Value, events: Sender<Event>) {
 fn positional(kind: &str) -> &'static [&'static str] {
     match kind {
         "state" => &["mode"],
-        "focus" | "ring" => &["x", "y"],
+        "focus" => &["x", "y", "w", "h"],
+        "ring" => &["x", "y"],
+        "grid" => &["x", "y", "dx", "dy", "cols", "top", "edit"],
         "light" => &["preset", "intensity", "ttl_s"],
         "stage" => &["on", "floor_y"],
         "lock" => &["locked"],
@@ -119,11 +139,15 @@ fn scalar(s: &str) -> Value {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
         "null" => Value::Null,
-        _ => s
-            .parse::<f64>()
-            .ok()
-            .and_then(serde_json::Number::from_f64)
-            .map_or_else(|| Value::String(s.to_string()), Value::Number),
+        // Whole numbers stay integers, so they also fill integer fields (`grid` cols).
+        _ => match s.parse::<i64>() {
+            Ok(n) => Value::from(n),
+            Err(_) => s
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or_else(|| Value::String(s.to_string()), Value::Number),
+        },
     }
 }
 
@@ -214,6 +238,8 @@ mod tests {
         assert_eq!(m, json!({"t":"light","preset":"center","intensity":1.0}));
         let m = ctl_message(&args("ring 0.5 0.95")).unwrap();
         assert_eq!(m, json!({"t":"ring","x":0.5,"y":0.95}));
+        let m = ctl_message(&args("grid 93 69 222 182 6")).unwrap();
+        assert_eq!(m, json!({"t":"grid","x":93,"y":69,"dx":222,"dy":182,"cols":6}));
         let m = ctl_message(&args("ping")).unwrap();
         assert_eq!(m["id"], 1);
         assert!(ctl_message(&args("nope 1")).is_err());
@@ -224,7 +250,10 @@ mod tests {
         let m: ClientMsg = serde_json::from_str(r#"{"t":"state","mode":"thinking"}"#).unwrap();
         assert_eq!(m, ClientMsg::State { mode: Mode::Thinking });
         let m: ClientMsg = serde_json::from_str(r#"{"t":"focus","x":null}"#).unwrap();
-        assert_eq!(m, ClientMsg::Focus { x: None, y: None });
+        assert_eq!(m, ClientMsg::Focus { x: None, y: None, w: None, h: None });
+        let m: ClientMsg =
+            serde_json::from_str(r#"{"t":"grid","x":93,"y":69,"dx":222,"dy":182,"cols":6,"top":60}"#).unwrap();
+        assert_eq!(m, ClientMsg::Grid(Grid { x: 93.0, y: 69.0, dx: 222.0, dy: 182.0, cols: 6, top: 60.0, edit: false }));
         let m: ClientMsg =
             serde_json::from_str(r#"{"t":"light","preset":"top","intensity":0.5,"ttl_s":60}"#).unwrap();
         assert!(matches!(m, ClientMsg::Light { ttl_s: Some(t), .. } if t == 60.0));

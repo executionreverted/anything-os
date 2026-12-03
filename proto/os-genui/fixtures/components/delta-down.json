@@ -1,0 +1,13 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Delta",
+  "props": {
+   "label": "build",
+   "value": "3.10",
+   "previous": "3.4",
+   "unit": "s",
+   "icon": "clock"
+  }
+ }
+}

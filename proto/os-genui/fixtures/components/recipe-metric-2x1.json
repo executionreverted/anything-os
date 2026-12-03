@@ -1,0 +1,44 @@
+{
+  "data": {
+    "visitors": {
+      "today": 1204,
+      "week": [
+        900,
+        1000,
+        950,
+        1100,
+        1204
+      ],
+      "yesterday": 1100
+    }
+  },
+  "size": "2x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "value",
+          "label": "Visitors",
+          "previous": "{{visitors.yesterday}}",
+          "span": 5,
+          "value": "{{visitors.today}}"
+        },
+        "type": "Delta"
+      },
+      {
+        "props": {
+          "data": "{{visitors.week}}",
+          "key": "series",
+          "kind": "area",
+          "span": 7
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

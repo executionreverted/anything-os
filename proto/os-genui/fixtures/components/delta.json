@@ -1,0 +1,11 @@
+{
+ "size": "1x1",
+ "spec": {
+  "type": "Delta",
+  "props": {
+   "label": "visitors",
+   "value": 1250,
+   "previous": 1200
+  }
+ }
+}

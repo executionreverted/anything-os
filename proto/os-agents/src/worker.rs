@@ -1,18 +1,55 @@
-//! Background poller: every 2 s it scans processes and the harnesses' session stores and sends a new
-//! Snapshot to the UI only when something visible changed. Transcripts are summarized incrementally (a
-//! growing file costs only its appended bytes), OpenCode is re-queried only when its db/WAL changed.
+//! Background poller: scans processes and the harnesses' session stores every 2 s while the window is
+//! active (every 15 s otherwise) and sends a new Snapshot to the UI only when something visible changed.
+//! Transcripts are summarized incrementally (a growing file costs only its appended bytes), OpenCode is
+//! re-queried only when its db/WAL changed, and the usage per day rides on the same incremental passes.
+//! Claude's plan windows are asked for at most every 5 minutes, and only while the window is active.
 //! Every parser call is panic-isolated: a bad file drops out of the list, it never stops the poller.
 //! Logs counts and file names only, never transcript content.
 use crate::model::*;
+use crate::usage::{self, Account, Days, Limits, SignIn};
 use crate::{claude, codex, opencode, procs};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// What the UI tells the poller: whether the window is active, and "refresh now".
+#[derive(Default)]
+pub struct Ctl {
+    pub active: AtomicBool,
+    refresh: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Ctl {
+    /// Rescans right away and asks for fresh plan windows.
+    pub fn refresh(&self) {
+        *self.refresh.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.wake.notify_all();
+    }
+
+    /// The window became active: the next scan runs now.
+    pub fn poke(&self) {
+        self.wake.notify_all();
+    }
+
+    /// Sleeps up to `d` or until poked; returns whether a refresh was asked for.
+    fn sleep(&self, d: Duration) -> bool {
+        let mut r = self.refresh.lock().unwrap_or_else(|e| e.into_inner());
+        if !*r {
+            r = self.wake.wait_timeout(r, d).map(|x| x.0).unwrap_or_else(|e| e.into_inner().0);
+        }
+        std::mem::take(&mut *r)
+    }
+}
+
 const POLL: Duration = Duration::from_secs(2);
+const POLL_IDLE: Duration = Duration::from_secs(15);
+/// Claude's plan windows are asked for at most this often.
+const LIMITS_EVERY: Duration = Duration::from_secs(300);
 /// Newest transcripts parsed per harness (older ones are not listed).
 const MAX_FILES: usize = 400;
 /// The first snapshot only parses this many newest files per harness, so the list appears at once.
@@ -46,6 +83,41 @@ struct State {
     agent_set: Vec<i32>,
     client_pids: HashSet<i32>,
     clients_at: Option<Instant>,
+    /// OpenCode usage per day (OpenCode, OS agent), re-queried with the session list.
+    oc_days: (Days, Days),
+    claude_limits: Limits,
+    claude_asked: Option<Instant>,
+    titles: Titles,
+}
+
+/// The user's own session names (~/.local/state/os-agents/titles.json: {"claude:<id>": "name"}),
+/// re-read when the file changes. Harness data is never written to rename a session.
+#[derive(Default)]
+struct Titles {
+    mtime: i64,
+    map: HashMap<String, String>,
+}
+
+pub fn titles_path() -> PathBuf {
+    home().join(".local/state/os-agents/titles.json")
+}
+
+pub fn title_key(h: Harness, id: &str) -> String {
+    format!("{}:{id}", h.slug())
+}
+
+impl Titles {
+    fn refresh(&mut self) {
+        let m = std::fs::metadata(titles_path()).map(|m| mtime_ms(&m)).unwrap_or(0);
+        if m == self.mtime {
+            return;
+        }
+        self.mtime = m;
+        self.map = std::fs::read_to_string(titles_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
+            .unwrap_or_default();
+    }
 }
 
 /// Locates a program on PATH or in the usual per-user install folders.
@@ -113,6 +185,10 @@ impl State {
         let os_ids = opencode::os_session_ids();
         let stamp = opencode::stamp(&oc_db);
         if stamp != self.oc_stamp || os_ids != self.oc_os_ids {
+            let since = now_ms() - (usage::DAYS + 1) * 86_400_000;
+            if let Ok(Ok(days)) = catch_unwind(AssertUnwindSafe(|| opencode::usage_days(&oc_db, since, &os_ids))) {
+                self.oc_days = days;
+            }
             match catch_unwind(AssertUnwindSafe(|| opencode::sessions(&oc_db, &os_ids))) {
                 Ok(Ok(list)) => {
                     log::info!("[scan] opencode sessions: {}", list.len());
@@ -133,6 +209,12 @@ impl State {
             }
         }
         all.extend(self.oc_sessions.iter().cloned());
+        self.titles.refresh();
+        for s in all.iter_mut() {
+            if let Some(t) = self.titles.map.get(&title_key(s.harness, &s.id)).filter(|t| !t.trim().is_empty()) {
+                s.title = one_line(t, 140);
+            }
+        }
         sort_dedup(&mut all);
         all.truncate(MAX_SESSIONS);
         (all, installed)
@@ -230,13 +312,25 @@ impl State {
                 Harness::OpenCode => newest(sessions, Harness::OpenCode, &cwd),
                 Harness::Os => os_id.clone().map(|id| (Harness::Os, id)),
             };
+            let mut tool = None;
             if let Some((Harness::OpenCode | Harness::Os, id)) = &session {
                 if let Ok(Some((running, failed))) = catch_unwind(AssertUnwindSafe(|| opencode::status(&oc_db, id))) {
                     let recent = sessions.iter().find(|s| &s.id == id).map_or(false, |s| now - s.updated_ms < 5 * 60_000);
                     busy |= running && recent;
                     attention |= failed;
+                    if running && recent {
+                        tool = catch_unwind(AssertUnwindSafe(|| opencode::running_tool(&oc_db, id))).ok().flatten();
+                    }
                 }
             }
+            if let Some(src) = session.as_ref().and_then(|k| sessions.iter().find(|s| &s.key() == k)).map(|s| &s.source) {
+                match harness {
+                    Harness::Claude => tool = self.claude_cache.get(src).and_then(|e| e.state.as_ref()).and_then(|st| st.tool()).map(str::to_string),
+                    Harness::Codex => tool = self.codex_cache.get(src).and_then(|e| e.state.as_ref()).and_then(|st| st.tool()).map(str::to_string),
+                    _ => {}
+                }
+            }
+            let in_app = anc.contains(&(std::process::id() as i32));
             let recent_write = session
                 .as_ref()
                 .and_then(|k| sessions.iter().find(|s| &s.key() == k))
@@ -248,7 +342,9 @@ impl State {
             } else {
                 Activity::Idle
             };
-            out.push(Live { pid, harness, cwd, started_ms, activity, history: h.iter().copied().collect(), window_pid, session, name, in_mux });
+            // A tool call left open by an idle agent is not "running" (an interrupted turn).
+            let tool = tool.filter(|_| activity != Activity::Idle);
+            out.push(Live { pid, harness, cwd, started_ms, activity, history: h.iter().copied().collect(), window_pid, session, name, in_mux, tool, in_app });
         }
         self.prev_ticks.retain(|p, _| alive.contains(p));
         self.history.retain(|p, _| alive.contains(p));
@@ -265,8 +361,103 @@ fn newest(sessions: &[Session], h: Harness, cwd: &str) -> Option<(Harness, Strin
     sessions.iter().filter(|s| s.harness == h && s.cwd == cwd).max_by_key(|s| s.updated_ms).map(Session::key)
 }
 
+fn merge_days<'a>(all: impl Iterator<Item = &'a Days>) -> Days {
+    let mut out = Days::new();
+    for d in all {
+        for (day, c) in d {
+            out.entry(*day).or_default().add(c);
+        }
+    }
+    out
+}
+
+impl State {
+    /// Asks for Claude's plan windows when they are due (or `force`), signed in and the window active.
+    fn claude_limits(&mut self, signin: SignIn, force: bool, active: bool) {
+        if signin != SignIn::Yes {
+            self.claude_limits = Limits::Unknown(if signin == SignIn::Expired { "limits_expired" } else { "limits_signin" });
+            self.claude_asked = None;
+            return;
+        }
+        let due = self.claude_asked.map_or(true, |t| t.elapsed() >= LIMITS_EVERY);
+        if !(force || (due && active)) {
+            return;
+        }
+        self.claude_asked = Some(Instant::now());
+        self.claude_limits = match catch_unwind(usage::claude_limits) {
+            Ok(Ok(list)) => Limits::Windows { list, at_ms: now_ms() },
+            // Keep the last good numbers through a network blip.
+            Ok(Err(e)) => match &self.claude_limits {
+                Limits::Windows { .. } if e == "limits_offline" => self.claude_limits.clone(),
+                _ => Limits::Unknown(e),
+            },
+            Err(_) => Limits::Unknown("limits_unknown"),
+        };
+    }
+
+    fn accounts(&mut self, installed: Installed, os_current: Option<&str>, force: bool, active: bool) -> Vec<Account> {
+        let today = local(now_ms()).5;
+        let auth = usage::claude_auth();
+        self.claude_limits(auth.signin, force, active);
+        let claude_days = merge_days(self.claude_cache.values().filter_map(|e| e.state.as_ref()).map(|s| s.days()));
+        let codex_days = merge_days(self.codex_cache.values().filter_map(|e| e.state.as_ref()).map(|s| s.days()));
+        let codex_rl = self.codex_cache.values().filter_map(|e| e.state.as_ref()).filter_map(|s| s.limits()).max_by_key(|(t, _)| *t);
+        let (codex_limits, codex_plan) = match codex_rl {
+            Some((at, rl)) => {
+                let (list, plan) = usage::codex_limits(rl, *at);
+                (Limits::Windows { list, at_ms: *at }, plan)
+            }
+            None => (Limits::Unknown("limits_codex_none"), None),
+        };
+        let oc_signed = opencode::data_dir().join("auth.json").is_file();
+        let live = usage::os_live().filter(|u| Some(u.session.as_str()) == os_current);
+        vec![
+            Account {
+                harness: Harness::Claude,
+                installed: installed.claude,
+                signin: auth.signin,
+                plan: auth.plan,
+                limits: self.claude_limits.clone(),
+                days: usage::window(&claude_days, today),
+                has_cost: false,
+                live: None,
+            },
+            Account {
+                harness: Harness::Codex,
+                installed: installed.codex,
+                signin: usage::codex_signin(),
+                plan: codex_plan,
+                limits: codex_limits,
+                days: usage::window(&codex_days, today),
+                has_cost: false,
+                live: None,
+            },
+            Account {
+                harness: Harness::OpenCode,
+                installed: installed.opencode,
+                signin: if oc_signed { SignIn::Yes } else { SignIn::No },
+                plan: None,
+                limits: Limits::None,
+                days: usage::window(&self.oc_days.0, today),
+                has_cost: true,
+                live: None,
+            },
+            Account {
+                harness: Harness::Os,
+                installed: installed.opencode,
+                signin: if oc_signed { SignIn::Yes } else { SignIn::No },
+                plan: None,
+                limits: Limits::None,
+                days: usage::window(&self.oc_days.1, today),
+                has_cost: true,
+                live,
+            },
+        ]
+    }
+}
+
 /// Runs forever on its own thread; exits when the UI side of the channel is gone.
-pub fn run(tx: Sender<Snapshot>) {
+pub fn run(tx: async_channel::Sender<Snapshot>, ctl: Arc<Ctl>) {
     let mut st = State {
         claude_cache: HashMap::new(),
         codex_cache: HashMap::new(),
@@ -278,23 +469,32 @@ pub fn run(tx: Sender<Snapshot>) {
         agent_set: Vec::new(),
         client_pids: HashSet::new(),
         clients_at: None,
+        oc_days: Default::default(),
+        claude_limits: Limits::Unknown("limits_wait"),
+        claude_asked: None,
+        titles: Titles::default(),
     };
     let mut last: Option<Snapshot> = None;
     let mut first = true;
+    let mut force = false;
     loop {
         let t0 = Instant::now();
         let limit = if first { FIRST_FILES } else { MAX_FILES };
+        let active = ctl.active.load(Ordering::Relaxed);
         // One bad poll (a panic anywhere in scanning) is logged and skipped; the next one runs normally.
         let snap = catch_unwind(AssertUnwindSafe(|| {
             let (sessions, installed) = st.sessions(limit);
             let live = st.live(&sessions);
-            Snapshot { live, sessions, installed, os_current: opencode::os_session_id() }
+            let os_current = opencode::os_session_id();
+            let accounts = st.accounts(installed, os_current.as_deref(), force, active);
+            Snapshot { live, sessions, installed, os_current, accounts }
         }));
+        force = false;
         match snap {
             Ok(snap) => {
                 if last.as_ref() != Some(&snap) {
                     log::info!("[scan] {} live, {} sessions ({} ms)", snap.live.len(), snap.sessions.len(), t0.elapsed().as_millis());
-                    if tx.send(snap.clone()).is_err() {
+                    if tx.send_blocking(snap.clone()).is_err() {
                         return;
                     }
                     last = Some(snap);
@@ -302,11 +502,15 @@ pub fn run(tx: Sender<Snapshot>) {
             }
             Err(_) => log::warn!("[scan] poll failed; retrying"),
         }
+        if tx.is_closed() {
+            return;
+        }
         if first {
             // The partial first snapshot is out; fill in the rest right away.
             first = false;
             continue;
         }
-        std::thread::sleep(POLL.saturating_sub(t0.elapsed()).max(Duration::from_millis(500)));
+        let every = if ctl.active.load(Ordering::Relaxed) { POLL } else { POLL_IDLE };
+        force = ctl.sleep(every.saturating_sub(t0.elapsed()).max(Duration::from_millis(500)));
     }
 }

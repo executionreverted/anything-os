@@ -1,6 +1,7 @@
-//! Desktop: the vertically scrolling bento grid with crop marks, the ghost module of a tile being built,
+//! Desktop: the vertically scrolling bento grid (its crop marks are drawn by os-backdrop underneath, see
+//! backdrop_client.rs), the ghost module of a tile being built,
 //! the empty-desktop placeholders, edit-mode dragging and scrolling. Tiles are drawn by tile.rs, the
-//! focus view by expanded.rs, the status strip by topbar.rs and the dock layer by dock.rs.
+//! focus view by expanded.rs, the dock layer by dock.rs; the status strip is its own view (topbar.rs).
 //! Under Hyprland the desktop and the dock live in separate layer-shell surfaces (os-desktop, os-dock);
 //! elsewhere (e.g. Windows during development) everything renders in one window.
 use crate::expanded::Expanded;
@@ -19,13 +20,8 @@ const BOTTOM_RESERVE: f32 = 150.0;
 const GHOST: &str = "~building";
 /// Placeholder modules on an empty desktop.
 const EMPTY: &str = "~empty-";
-/// Print-in of a new tile: 6 steps of 30 ms.
-pub(crate) const PRINT_STEPS: usize = 6;
-const PRINT_STEP_S: f32 = 0.03;
-/// Crop marks at the grid's gutter intersections (brighter in edit mode).
-fn crop_color(edit: bool) -> gpui::Rgba {
-    gpui::rgb(if edit { 0x3a3a3a } else { 0x232323 })
-}
+/// Crop marks start below the top bar.
+const MARKS_TOP: f32 = 60.0;
 
 /// Which part of the UI a window renders.
 #[derive(Clone, Copy, PartialEq)]
@@ -35,16 +31,11 @@ pub enum Part {
     Dock,
 }
 
-#[derive(Clone, Copy)]
-pub struct Anim {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) w: f32,
-    pub(crate) h: f32,
-}
-
 pub struct Desktop {
-    pub anims: HashMap<String, Anim>,
+    /// Every tile's springs, the scroll, the recede and the frame policy (deskmotion.rs).
+    pub(crate) motion: crate::deskmotion::DeskMotion,
+    /// A desktop spring moved or was retargeted this frame.
+    pub(crate) moving: bool,
     pub scroll: f32,
     pub target_scroll: f32,
     pub edit: bool,
@@ -68,8 +59,6 @@ pub struct Desktop {
     pub orb: crate::orb::Orb,
     /// Tile opened in the detail view (morphs from its grid rect to the center).
     pub expanded: Option<Expanded>,
-    last_desktop_frame: Instant,
-    last_dock_frame: Instant,
     /// Open context menu, and items that inner elements contributed to the next one (innermost first).
     pub menu: Option<crate::menu::Menu>,
     pub menu_extra: Vec<crate::menu::Item>,
@@ -78,23 +67,18 @@ pub struct Desktop {
     pub pointer: (f32, f32),
     /// Something on the desktop is moving this frame (keep requesting frames).
     pub busy: bool,
-    /// The dock is morphing between its closed and open widths.
-    pub(crate) dock_anim: bool,
     pub(crate) rects: Vec<(String, f32, f32, f32, f32)>,
     /// Height of the desktop viewport at the last frame (which tile rects are on screen).
     pub(crate) view_h: f32,
     col_w: f32,
+    /// Grid columns and the grid's top edge at the last frame (a workspace's tile region narrows them).
+    pub(crate) cols: u32,
+    grid_top: f32,
     drag_over: Option<String>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds index 00.
     pub building: Option<Building>,
     /// Tiles that just arrived (print-in).
     pub born: HashMap<String, Instant>,
-    /// How many caption characters fit the ticker strip (for the typewriter's pacing).
-    pub caption_window: usize,
-    /// The trail as last drawn (to notice the line that scrolls out of the top) and the lines shredding away.
-    pub(crate) trail_prev: Vec<crate::dock::TrailLine>,
-    pub(crate) trail_prev_top: f32,
-    pub(crate) shreds: Vec<crate::dock::Shred>,
     pub(crate) dock_closed_w: f32,
     pub(crate) dock_full_w: f32,
     /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
@@ -121,7 +105,8 @@ pub struct Drag {
 impl Desktop {
     pub fn new() -> Self {
         Self {
-            anims: HashMap::new(),
+            motion: crate::deskmotion::DeskMotion::new(),
+            moving: false,
             scroll: 0.0,
             target_scroll: 0.0,
             edit: false,
@@ -138,24 +123,19 @@ impl Desktop {
             input_shown: false,
             orb: crate::orb::Orb::new(),
             expanded: None,
-            last_desktop_frame: Instant::now(),
-            last_dock_frame: Instant::now(),
             menu: None,
             menu_extra: Vec::new(),
             drag: None,
             pointer: (0.0, 0.0),
             busy: true,
-            dock_anim: true,
             rects: Vec::new(),
             view_h: 0.0,
             col_w: 100.0,
+            cols: COLS,
+            grid_top: TOP,
             drag_over: None,
             building: None,
             born: HashMap::new(),
-            caption_window: 40,
-            trail_prev: Vec::new(),
-            trail_prev_top: 0.0,
-            shreds: Vec::new(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
             dock_hover: false,
@@ -186,25 +166,28 @@ impl Desktop {
         self.rects.iter().find(|r| r.0 == id).map(|r| (r.1 + r.3 / 2.0, r.2 + r.4 / 2.0))
     }
 
-    /// The desktop surface still moves (scroll, reflow, print-in, focus view, drag). `dt` is the frame step
-    /// in seconds; the grid's springs (W12) will step here.
+    /// The desktop surface wants vsync frames (Full motion, a drag, the menu, a dot flash). The grid's
+    /// springs step at the top of each desktop frame on their own clock (deskmotion.rs), because Lean
+    /// keyframes are farther apart than the frame stats' dt clamp; on Lean they pace themselves.
     pub fn animating(&mut self, _dt: f32) -> bool {
         self.busy
     }
 }
 
-/// Dense bento packing: each tile goes into the first free cell where it fits.
-fn pack(items: &[(String, (u32, u32))]) -> Vec<(String, u32, u32, u32, u32)> {
+/// Dense bento packing into `cols` (at most `COLS`) columns: each tile goes into the first free cell
+/// where it fits.
+fn pack(items: &[(String, (u32, u32))], cols: u32) -> Vec<(String, u32, u32, u32, u32)> {
+    let cols = cols.clamp(1, COLS);
     let mut occ: Vec<[bool; COLS as usize]> = Vec::new();
     let mut out = Vec::new();
     for (id, (w, h)) in items {
-        let (w, h) = ((*w).min(COLS), *h);
+        let (w, h) = ((*w).min(cols), *h);
         let mut row = 0u32;
         'search: loop {
             while occ.len() < (row + h) as usize {
                 occ.push([false; COLS as usize]);
             }
-            for col in 0..=(COLS - w) {
+            for col in 0..=(cols - w) {
                 let free = (row..row + h).all(|r| (col..col + w).all(|c| !occ[r as usize][c as usize]));
                 if free {
                     for r in row..row + h {
@@ -226,14 +209,6 @@ pub(crate) fn pixels(p: gpui::Pixels) -> f32 {
     f32::from(p)
 }
 
-/// Frame-rate independent smoothing factor (spring-like approach).
-fn smoothing(last: &mut Instant) -> f32 {
-    let now = Instant::now();
-    let dt = (now - *last).as_secs_f32().min(0.1);
-    *last = now;
-    1.0 - (-dt * 18.0).exp()
-}
-
 impl Shell {
     pub(crate) fn render_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vp = window.viewport_size();
@@ -241,40 +216,53 @@ impl Shell {
         let t = self.start.elapsed().as_secs_f32();
 
         if part == Part::Dock {
-            let k = smoothing(&mut self.desk.last_dock_frame);
-            let mut out = self.render_dock_layer(vw, vh, t, k, cx);
-            if let Some((menu, rect)) = self.render_menu(Part::Dock, vw, vh, k, cx) {
-                self.desk.hit.push(rect);
-                out.push(menu);
-            }
-            return out;
+            // Dock menus are the Island's top segment.
+            return self.render_dock_layer(vw, vh, t, cx);
         }
 
-        let k = smoothing(&mut self.desk.last_desktop_frame);
         self.desk.busy = self.desk.drag.is_some();
-        let mut out = self.render_grid(vw, vh, k, cx);
-        out.push(self.render_topbar(cx));
+        self.desk.motion.surface = Some(window.window_handle());
+        self.motion_begin_frame();
+        let mut out = self.render_grid(vw, vh, cx);
+        self.motion_end_frame(cx);
+        out.extend(self.embedded_bar(part));
         // While the input is open, a click anywhere on the desktop closes it (the draft is kept).
         // It sits under the dock, so clicks on the dock itself still reach it.
         out.extend(self.render_input_catcher(cx));
         if part == Part::All {
-            out.extend(self.render_dock_layer(vw, vh, t, k, cx));
+            out.extend(self.render_dock_layer(vw, vh, t, cx));
         }
         // The catcher lives on the desktop even for dock menus, so clicking anywhere else closes them.
         out.extend(self.render_menu_catcher(cx));
-        if let Some((menu, _)) = self.render_menu(part, vw, vh, k, cx) {
+        if let Some(menu) = self.render_menu(part, vw, vh, cx) {
             out.push(menu);
         }
         out
     }
 
-    fn render_grid(&mut self, vw: f32, vh: f32, k: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let grid_w = (vw - 96.0).min(1320.0).max(600.0);
-        let left = (vw - grid_w) / 2.0;
-        let col_w = (grid_w - GAP * (COLS as f32 - 1.0)) / COLS as f32;
+    fn render_grid(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The active intent workspace decides which tiles show, and may confine them to its tile region
+        // (a column of its layout); stored sizes stay, the display clamps them to the region's columns.
+        let (shown, region) = self.ws_tiles();
+        let (left, grid_w, cols, top, bottom) = match region {
+            Some(r) => (r.x, r.w, crate::workspaces::region_cols(r.w), r.y.max(TOP), r.y + r.h),
+            None => {
+                let grid_w = (vw - 96.0).min(1320.0).max(600.0);
+                ((vw - grid_w) / 2.0, grid_w, COLS, TOP, vh - BOTTOM_RESERVE)
+            }
+        };
+        let col_w = (grid_w - GAP * (cols as f32 - 1.0)) / cols as f32;
+        self.desk.cols = cols;
+        self.desk.grid_top = top;
+        let composing = self.ws_composing().map(String::from);
 
-        let mut items: Vec<(String, (u32, u32))> =
-            self.canvas.order.iter().filter(|id| self.canvas.views.contains_key(*id)).map(|id| (id.clone(), self.canvas.size_of(id))).collect();
+        let mut items: Vec<(String, (u32, u32))> = shown
+            .into_iter()
+            .map(|id| {
+                let (w, h) = self.canvas.size_of(&id);
+                (id, (w.min(cols), h))
+            })
+            .collect();
         // The tile being built takes slot 00 (new tiles land at the top).
         let building = self.desk.building.as_ref().map(|b| b.size);
         if let Some(size) = building {
@@ -285,15 +273,17 @@ impl Shell {
         if empty {
             items.extend((0..3).map(|i| (format!("{EMPTY}{i}"), (2, 1))));
         }
-        let placed = pack(&items);
+        let placed = pack(&items, cols);
         let rows = placed.iter().map(|(_, _, r, _, h)| r + h).max().unwrap_or(0);
-        let content_h = TOP + rows as f32 * (ROW_H + GAP);
-        let max_scroll = (content_h - (vh - BOTTOM_RESERVE)).max(0.0);
+        let content_h = top + rows as f32 * (ROW_H + GAP);
+        let max_scroll = (content_h - bottom).max(0.0);
         self.desk.target_scroll = self.desk.target_scroll.clamp(0.0, max_scroll);
-        self.desk.scroll += (self.desk.target_scroll - self.desk.scroll) * k;
-        if (self.desk.target_scroll - self.desk.scroll).abs() > 0.5 {
-            self.desk.busy = true;
+        if self.desk.motion.scroll.target() != self.desk.target_scroll {
+            // Each wheel notch retargets the SCROLL spring; its velocity carries over.
+            self.desk.motion.scroll.to(self.desk.target_scroll);
+            self.desk.moving = true;
         }
+        self.desk.scroll = self.desk.motion.scroll.get();
 
         let mut out: Vec<AnyElement> = Vec::new();
         self.desk.col_w = col_w;
@@ -302,53 +292,50 @@ impl Shell {
         let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
         let mut on_top: Vec<AnyElement> = Vec::new();
 
-        out.push(self.render_crop_marks(left, col_w, vh));
+        // y in whole px: rows are a whole number of px apart, so each mark lands where rounding it alone
+        // would put it, and the scroll's sub-px settling never costs the backdrop a frame.
+        self.backdrop.grid(crate::backdrop_client::Grid {
+            x: left - GAP / 2.0,
+            y: (top - GAP / 2.0 - self.desk.scroll).round(),
+            dx: col_w + GAP,
+            dy: ROW_H + GAP,
+            cols,
+            top: MARKS_TOP,
+            edit: self.desk.edit,
+        });
+        if self.desk.edit {
+            out.extend(self.render_column_numbers(left, col_w));
+        }
+        let mut ghost_rect = None;
 
         let ghost_shift = usize::from(building.is_some());
+        // Tiles that are no longer placed shrink and fade where they were, under the grid.
+        self.motion_prune(&placed);
+        for (d, title, inverse) in self.motion_leaving() {
+            out.push(Self::render_leaving(&d, title, inverse));
+        }
+        let origin = (left, top);
+        let held_lift = dragging.as_ref().and_then(|(d, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
         for (idx, (id, col, row, w, h)) in placed.iter().enumerate() {
             let tx = left + *col as f32 * (col_w + GAP);
-            let ty = TOP + *row as f32 * (ROW_H + GAP);
+            let ty = top + *row as f32 * (ROW_H + GAP);
             let tw = *w as f32 * col_w + (*w as f32 - 1.0) * GAP;
             let th = *h as f32 * ROW_H + (*h as f32 - 1.0) * GAP;
+            let held = dragging.as_ref().filter(|(d, _)| d == id).map(|(_, g)| *g);
+            let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
-                out.push(self.render_ghost(tx, ty - self.desk.scroll, tw, th));
+                ghost_rect = Some((tx, ty - self.desk.scroll, tw, th));
+                out.push(self.render_ghost(d.x, d.y, d.w, d.h));
                 continue;
             }
             if id.starts_with(EMPTY) {
-                out.push(self.render_empty_slot(id, tx, ty - self.desk.scroll, tw, th, cx));
+                out.push(self.render_empty_slot(id, d.x, d.y, d.w, d.h, cx));
                 continue;
             }
             let num = idx + 1 - ghost_shift;
-            // Print-in: a new tile's frame is there at once; its body is printed top to bottom in 6 steps.
-            let print = self.desk.born.get(id).map(|b| ((b.elapsed().as_secs_f32() / PRINT_STEP_S) as usize).min(PRINT_STEPS)).filter(|s| *s < PRINT_STEPS);
-            if print.is_some() {
-                self.desk.busy = true;
-            }
             self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
-            // New tiles start at their final rect (no grow); later moves (reorder, resize) glide.
-            let a = self.desk.anims.entry(id.clone()).or_insert(Anim { x: tx, y: ty, w: tw, h: th });
-            a.x += (tx - a.x) * k;
-            a.y += (ty - a.y) * k;
-            a.w += (tw - a.w) * k;
-            a.h += (th - a.h) * k;
-            if (tx - a.x).abs() + (ty - a.y).abs() + (tw - a.w).abs() + (th - a.h).abs() > 0.5 {
-                self.desk.busy = true;
-            }
-            let held = dragging.as_ref().filter(|(d, _)| d == id).map(|(_, g)| *g);
-            if let Some(grab) = held {
-                // The held tile follows the pointer; the others flow around its slot.
-                a.x = self.desk.pointer.0 - grab.0;
-                a.y = self.desk.pointer.1 - grab.1 + self.desk.scroll;
-            }
-            let a = *a;
-            // Only a held tile is lifted; hover is an instant edge highlight (no frames needed).
-            let lift = if held.is_some() { 1.0 } else { 0.0 };
-            if self.canvas.views.get(id).map_or(false, |v| v.changed_at.elapsed().as_secs_f32() < 0.5) {
-                self.desk.busy = true;
-            }
-            let y = a.y - self.desk.scroll - 4.0 * lift;
             if held.is_some() {
-                // Ghost of the slot the tile will drop into.
+                // The slot the held tile will drop into.
                 out.push(
                     div()
                         .absolute()
@@ -356,28 +343,51 @@ impl Shell {
                         .top(px(ty - self.desk.scroll))
                         .w(px(tw))
                         .h(px(th))
-                        .rounded(px(24.0))
+                        .rounded(px(style::RADIUS))
                         .border_1()
                         .border_color(style::faint())
                         .bg(gpui::rgba(0xffffff06))
                         .into_any_element(),
                 );
-                on_top.push(self.render_tile(num, id, a.x, y, a.w, a.h, None, lift, cx));
+                on_top.push(self.render_tile(num, id, &d, cx));
                 continue;
             }
-            if y > vh || y + a.h < 0.0 {
+            self.motion_ambient(id, &mut d, held_lift);
+            if d.opacity <= 0.001 || d.y > vh || d.y + d.h < 0.0 {
                 continue;
             }
-            out.push(self.render_tile(num, id, a.x, y, a.w, a.h, print, lift, cx));
+            out.push(self.render_tile(num, id, &d, cx));
+            // The composer is preparing this tile's workspace: its edge breathes once a second.
+            if composing.is_some() && self.tile_ws(id) == composing {
+                let lit = chrono::Utc::now().timestamp() % 2 == 0;
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(d.x))
+                        .top(px(d.y))
+                        .w(px(d.w))
+                        .h(px(d.h))
+                        .rounded(px(style::RADIUS))
+                        .border_1()
+                        .border_color(if lit { style::edge_lit() } else { style::cap() })
+                        .into_any_element(),
+                );
+            }
         }
         out.extend(on_top);
+        self.send_focus(ghost_rect, (vw, vh));
+        // A changed number: Full flashes and rolls on vsync; Lean draws its one dot-off step and
+        // then the new value, nothing in between.
         if self.desk.flash_live.replace(false) {
-            self.desk.busy = true;
+            if self.desk.motion.mode.lean {
+                self.desk.motion.wake_in(0.12);
+            } else {
+                self.desk.busy = true;
+            }
         }
-        self.desk.anims.retain(|id, _| placed.iter().any(|p| &p.0 == id));
 
         if self.desk.expanded.is_some() {
-            out.extend(self.render_expanded(vw, vh, k, cx));
+            out.extend(self.render_expanded(vw, vh, cx));
         }
 
         if empty {
@@ -400,47 +410,23 @@ impl Shell {
         out
     }
 
-    /// `+` crop marks at the grid's gutter intersections (one element, ~50 small bars), always on;
-    /// in edit mode they brighten and column numbers 01-06 appear above the grid.
-    fn render_crop_marks(&self, left: f32, col_w: f32, vh: f32) -> AnyElement {
-        let color = crop_color(self.desk.edit);
-        let step_y = ROW_H + GAP;
-        let scroll = self.desk.scroll;
-        let mut marks: Vec<gpui::Div> = Vec::new();
-        let mut r = ((scroll - TOP) / step_y).floor().max(0.0) as i32;
-        loop {
-            let y = (TOP - GAP / 2.0 + r as f32 * step_y - scroll).round();
-            if y > vh {
-                break;
-            }
-            if y >= 60.0 {
-                for c in 0..=COLS {
-                    let x = (left - GAP / 2.0 + c as f32 * (col_w + GAP)).round();
-                    marks.push(div().absolute().left(px(x - 3.0)).top(px(y)).w(px(7.0)).h(px(1.0)).bg(color));
-                    marks.push(div().absolute().left(px(x)).top(px(y - 3.0)).w(px(1.0)).h(px(7.0)).bg(color));
-                }
-            }
-            r += 1;
+    /// Column numbers 01-06 above the grid in edit mode (the crop marks brighten in os-backdrop).
+    fn render_column_numbers(&self, left: f32, col_w: f32) -> Option<AnyElement> {
+        let y = self.desk.grid_top - GAP / 2.0 - 18.0 - self.desk.scroll;
+        if y <= 40.0 {
+            return None;
         }
-        if self.desk.edit {
-            let y = TOP - GAP / 2.0 - 18.0 - scroll;
-            if y > 40.0 {
-                for c in 0..COLS {
-                    let x = left + c as f32 * (col_w + GAP);
-                    marks.push(
-                        div()
-                            .absolute()
-                            .left(px(x))
-                            .top(px(y))
-                            .font_family(style::mono())
-                            .text_size(px(9.0))
-                            .text_color(style::faint())
-                            .child(format!("{:02}", c + 1)),
-                    );
-                }
-            }
-        }
-        div().absolute().top_0().left_0().size_full().children(marks).into_any_element()
+        let numbers = (0..self.desk.cols).map(|c| {
+            div()
+                .absolute()
+                .left(px(left + c as f32 * (col_w + GAP)))
+                .top(px(y))
+                .font_family(style::mono())
+                .text_size(px(9.0))
+                .text_color(style::faint())
+                .child(format!("{:02}", c + 1))
+        });
+        Some(div().absolute().top_0().left_0().size_full().children(numbers).into_any_element())
     }
 
     /// Ghost module at index 00 while the agent builds a tile: outline only, NEW · BUILDING,
@@ -532,6 +518,7 @@ impl Shell {
     pub(crate) fn drag_move(&mut self, x: f32, y: f32) -> bool {
         self.desk.pointer = (x, y);
         let Some(d) = self.desk.drag.as_mut() else { return false };
+        self.desk.motion.pointer(x, y);
         if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 5.0 {
             d.moved = true;
             self.desk.selected = None;
@@ -544,7 +531,7 @@ impl Shell {
         let (id, resize) = (d.id.clone(), d.resize);
         if resize {
             if let Some((_, rx, ry, _, _)) = self.desk.rects.iter().find(|r| r.0 == id).cloned() {
-                let cols = ((x - rx + GAP) / (self.desk.col_w + GAP)).round().clamp(1.0, COLS as f32) as u32;
+                let cols = ((x - rx + GAP) / (self.desk.col_w + GAP)).round().clamp(1.0, self.desk.cols as f32) as u32;
                 let rows = ((y - ry + GAP) / (ROW_H + GAP)).round().clamp(1.0, 3.0) as u32;
                 if self.canvas.size_of(&id) != (cols, rows) {
                     self.canvas.user_sizes.insert(id, (cols, rows));
@@ -577,9 +564,13 @@ impl Shell {
 
     /// Mouse released. A press without movement is a tap: select, then tap another tile to swap.
     pub(crate) fn drag_end(&mut self) -> bool {
-        let Some(d) = self.desk.drag.take() else { return false };
+        let released = self.desk.motion.release();
+        let Some(d) = self.desk.drag.take() else { return released };
         self.desk.drag_over = None;
         if d.moved {
+            if !d.resize {
+                self.desk.motion.throw(&d.id);
+            }
             self.canvas.save_layout();
             self.fx(Fx::DragDrop, Some(self.desk.pointer));
         } else if !d.resize {

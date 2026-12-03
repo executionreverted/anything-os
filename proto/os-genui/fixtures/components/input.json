@@ -1,0 +1,12 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Input",
+  "props": {
+   "key": "city",
+   "label": "City",
+   "placeholder": "type a city",
+   "on_change": "agent"
+  }
+ }
+}

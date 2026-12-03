@@ -3,8 +3,9 @@ name = "os-agents"
 version = "0.1.0"
 edition = "2021"
 
-# Agent hub of the LLM-first OS: live coding agents (Claude Code, Codex, OpenCode, the OS agent)
-# and their recent sessions, readable as clean transcripts. Strictly local and read-only.
+# Agent hub of the LLM-first OS: live coding agents (Claude Code, Codex, OpenCode, the OS agent), their
+# accounts and usage, and their sessions, readable as clean transcripts and resumable in a terminal or
+# in the app's own chat (ACP).
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
@@ -15,3 +16,5 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 libc = "0.2"
 env_logger = "0.11"
 log = "0.4"
+# Wakes the UI from the scanner thread and the in-app chats' ACP readers.
+async-channel = "2"

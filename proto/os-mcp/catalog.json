@@ -1,5 +1,5 @@
 {
-  "about": "Generative-UI component schema, matched to what os-genui renders. os-mcp validates and lints against it. Prop types: string, text (string or number), number, integer, boolean, strings (array of string/number), numbers (array of numbers), rows (array of strings, numbers or {at?, text} objects), series (array of numbers, numeric strings or {y|value} objects), array, object, tone. A string that contains a {{binding}} is accepted for any type.",
+  "about": "Generative-UI component schema, matched to what os-genui renders. os-mcp validates and lints against it. Prop types: string, text (string or number), number, integer, boolean, strings (array of string/number), numbers (array of numbers), rows (array of strings, numbers or {at?, text} objects), series (array of numbers, numeric strings or {y|value} objects), array, object, tone, icon (a name from the OS icon set). A string that contains a {{binding}} is accepted for any type.",
   "tones": ["default", "muted", "accent", "good", "warn", "bad"],
   "red_tones": ["accent", "warn", "bad"],
   "common": {
@@ -65,7 +65,8 @@
         "delta": { "type": "text" },
         "trend": { "type": "string", "enum": ["up", "down", "flat"] },
         "est": { "type": "boolean", "desc": "estimated value: drawn with a dot-matrix ~" },
-        "tone": { "type": "tone" }
+        "tone": { "type": "tone" },
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
       }
     },
     "Display": {
@@ -82,7 +83,8 @@
       "desc": "small label",
       "props": {
         "text": { "type": "text", "required": true },
-        "tone": { "type": "tone" }
+        "tone": { "type": "tone" },
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
       }
     },
     "Progress": {
@@ -122,9 +124,10 @@
       }
     },
     "List": {
-      "desc": "bulleted list",
+      "desc": "list rows (numbered, or marked with `icon`)",
       "props": {
-        "items": { "type": "strings", "required": true }
+        "items": { "type": "strings", "required": true },
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
       }
     },
     "KeyValue": {
@@ -222,6 +225,189 @@
         "label": { "type": "text", "required": true },
         "prompt": { "type": "string" },
         "run": { "type": "array", "desc": "argv, e.g. [\"playerctl\", \"-p\", \"spotify\", \"play-pause\"]: never a shell string, no {{bindings}}" },
+        "tone": { "type": "tone" },
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
+      }
+    },
+    "Sparkline": {
+      "desc": "line or bars the height of a text line, for a trend next to a number or in a row; data like Chart",
+      "props": {
+        "data": { "type": "series", "required": true },
+        "kind": { "type": "string", "enum": ["line", "bar"] },
+        "label": { "type": "text" },
+        "value": { "type": "text", "desc": "the current value, shown at the right" },
+        "unit": { "type": "string" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "height": { "type": "number", "min": 12, "max": 200, "desc": "height in px (default 20)" }
+      }
+    },
+    "Ring": {
+      "desc": "ring of dots: one value of max (red past warn), or up to 4 segments in grays with a legend (share of a whole); exactly one of value or segments",
+      "props": {
+        "value": { "type": "number" },
+        "max": { "type": "number" },
+        "segments": { "type": "array", "items": { "value": "number" }, "desc": "[{value, label}], at most 4" },
+        "label": { "type": "text" },
+        "unit": { "type": "string" },
+        "warn": { "type": "number" },
+        "tone": { "type": "tone" }
+      }
+    },
+    "Heatmap": {
+      "desc": "cells in gray levels filled column by column (rows 7 = days of the week: a contribution calendar); highlight marks the key cell in red",
+      "props": {
+        "data": { "type": "array", "required": true, "desc": "numbers, one per cell (null = 0), at most 400" },
+        "rows": { "type": "integer", "min": 1, "max": 12 },
+        "levels": { "type": "integer", "min": 1, "max": 6 },
+        "max": { "type": "number" },
+        "labels": { "type": "strings", "desc": "first and last are drawn under the grid" },
+        "label": { "type": "text" },
+        "highlight": { "type": "integer", "min": 0 },
+        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" }
+      }
+    },
+    "Delta": {
+      "desc": "a number and its change against previous: an arrow and +50 (+4.2%); direction is never red",
+      "props": {
+        "value": { "type": "text", "required": true },
+        "previous": { "type": "text", "required": true },
+        "label": { "type": "text" },
+        "unit": { "type": "string" },
+        "est": { "type": "boolean" },
+        "tone": { "type": "tone" },
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
+      }
+    },
+    "Countdown": {
+      "desc": "time left until `to`, live with the clock: 2:05 and IN 2 H 05 MIN (days past 24 h); after it, `done` or how long ago",
+      "props": {
+        "to": { "type": "text", "required": true, "desc": "ISO date-time or unix seconds; a {{binding}} works" },
+        "label": { "type": "text" },
+        "done": { "type": "text", "desc": "shown once the moment has passed" },
+        "tone": { "type": "tone" }
+      }
+    },
+    "Agenda": {
+      "desc": "a schedule: a time column and items, what is on now marked and a hairline at the current time; items on several days get day headings",
+      "props": {
+        "items": { "type": "rows", "required": true, "desc": "{at: \"09:30\" (today) or ISO date-time, end?, text}" }
+      }
+    },
+    "Calendar": {
+      "desc": "month grid: marked days filled, today ringed; numbers when there is room, dots when small",
+      "props": {
+        "month": { "type": "string", "desc": "YYYY-MM (default: this month, live)" },
+        "marked": { "type": "array", "desc": "dates YYYY-MM-DD or day numbers" },
+        "label": { "type": "text" }
+      }
+    },
+    "Rating": {
+      "desc": "stars or dots out of max; a half step is muted",
+      "props": {
+        "value": { "type": "number", "required": true },
+        "max": { "type": "integer", "min": 1, "max": 10 },
+        "style": { "type": "string", "enum": ["stars", "dots"] },
+        "label": { "type": "text" }
+      }
+    },
+    "Avatar": {
+      "desc": "a person or source: initials (or a picture) in a disc, a name and a second line",
+      "props": {
+        "name": { "type": "text", "required": true },
+        "sub": { "type": "text" },
+        "src": { "type": "string", "desc": "picture, same sources as Image" },
+        "tone": { "type": "string", "enum": ["mono", "color"] }
+      }
+    },
+    "NowPlaying": {
+      "desc": "music card for a media source: cover art, title, artist, position and previous / play-pause / next keys that run playerctl directly",
+      "props": {
+        "title": { "type": "text" },
+        "artist": { "type": "text" },
+        "art": { "type": "string" },
+        "progress": { "type": "number", "min": 0, "max": 100 },
+        "time": { "type": "text" },
+        "playing": { "type": "boolean" },
+        "player": { "type": "string", "desc": "the player the keys control, e.g. spotify (default: the first one)" }
+      }
+    },
+    "LinkCard": {
+      "desc": "link preview: thumbnail, title, host and one line; a press opens it in the browser",
+      "props": {
+        "url": { "type": "string", "required": true },
+        "title": { "type": "text" },
+        "text": { "type": "text" },
+        "image": { "type": "string", "desc": "thumbnail, same sources as Image" },
+        "host": { "type": "text", "desc": "shown host (default: from url)" },
+        "tone": { "type": "string", "enum": ["mono", "color"] }
+      }
+    },
+    "Checklist": {
+      "desc": "items the user ticks off; needs key; the ticks are kept in the tile state ({{state.<key>}} = {id: true})",
+      "props": {
+        "items": { "type": "rows", "required": true, "desc": "strings or {id?, text, done?}, at most 12" },
+        "label": { "type": "text", "desc": "what you call the list when the user ticks" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
+    "Toggle": {
+      "desc": "a labeled on/off switch; needs key",
+      "props": {
+        "label": { "type": "text", "required": true },
+        "value": { "type": "boolean", "desc": "default until the user flips it" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
+    "Slider": {
+      "desc": "a value on a track, pressed or dragged; needs key",
+      "props": {
+        "label": { "type": "text" },
+        "value": { "type": "number" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number", "min": 0 },
+        "unit": { "type": "string" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
+    "Segmented": {
+      "desc": "one choice of 2 to 5 options; needs key",
+      "props": {
+        "options": { "type": "array", "required": true, "desc": "strings or {value, label}" },
+        "value": { "type": "text" },
+        "label": { "type": "text" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
+    "Input": {
+      "desc": "a single-line text field, Enter submits; needs key; use on_change agent to receive what the user typed",
+      "props": {
+        "label": { "type": "text" },
+        "placeholder": { "type": "text" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
+    "Actions": {
+      "desc": "next-step chips (at most 4, one row per tile): each sends its prompt to you or runs an allowed command, like Button",
+      "props": {
+        "items": { "type": "array", "required": true, "items": { "label": "text" }, "desc": "[{label, icon?, prompt | run}]" }
+      }
+    },
+    "Skeleton": {
+      "desc": "placeholder shapes while content is being written",
+      "props": {
+        "kind": { "type": "string", "enum": ["text", "metric", "chart", "list"] },
+        "lines": { "type": "integer", "min": 1, "max": 8 },
+        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" }
+      }
+    },
+    "Icon": {
+      "desc": "one thin line icon from the OS set, alone or with a short label",
+      "props": {
+        "name": { "type": "icon", "required": true },
+        "label": { "type": "text" },
+        "size": { "type": "number", "min": 12, "max": 64 },
         "tone": { "type": "tone" }
       }
     }

@@ -8,35 +8,48 @@
 //! `2026-12-03T14:32`; bare `{{clock}}` shows the time. The shell redraws the desktop every second
 //! and binds on every frame, so a clock binding turns over with the minute.
 //!
+//! The root `state` is the tile's own state (state.json next to view.json): what the user set with
+//! its interactive components (Checklist, Toggle, Slider, Segmented, Input), keyed by their `key`, as
+//! `{{state.volume}}`. It is reserved like `clock`.
+//!
 //! Filters: `round`, `fixed:N` (N decimals), `pct` (0..1 fraction -> 0..100), `abs`, `sign` (+3 / −3),
 //! `take:N`, `tail:N`, `pluck:key`, `last`, `max`, `min`, `sum`, `upper`, `time` (HH:MM), `day`
 //! (MON / PZT), `date` (2 DEC / 2 ARA), `ago` (an ISO timestamp or unix seconds relative to now:
-//! 5 MIN AGO / 5 DK ÖNCE, IN 2 H / 2 SA SONRA). An unknown filter passes the value through;
+//! 5 MIN AGO / 5 DK ÖNCE, IN 2 H / 2 SA SONRA), `weather` and `weather_icon` (a WMO code as Overcast /
+//! Kapalı and its icon name). Filters of one value map over an array. An unknown filter passes the value through;
 //! [`unknown_filters`] lists them for lint.
 use crate::text::{months, relative, upper, weekdays, Lang};
+use crate::weather;
 use chrono::NaiveDateTime;
 use serde_json::Value;
 
-pub const FILTERS: [&str; 17] = [
-    "round", "fixed", "pct", "abs", "sign", "take", "tail", "pluck", "last", "max", "min", "sum", "upper", "time", "day", "date", "ago",
+pub const FILTERS: [&str; 19] = [
+    "round", "fixed", "pct", "abs", "sign", "take", "tail", "pluck", "last", "max", "min", "sum", "upper", "time", "day", "date", "ago", "weather", "weather_icon",
 ];
+
+/// The filters that read one value; given an array they map over its items.
+const SCALAR: &[&str] = &["round", "fixed", "pct", "abs", "sign", "upper", "time", "day", "date", "ago", "weather", "weather_icon"];
 
 /// The reserved root name for the local wall clock.
 pub const CLOCK: &str = "clock";
 
-/// Returns the spec with `{{...}}` placeholders filled from `data` and the clock.
-pub fn bind(spec: &Value, data: Option<&Value>, lang: Lang) -> Value {
-    bind_at(spec, data, lang, chrono::Local::now().naive_local())
+/// The reserved root name for the tile's own state.
+pub const STATE: &str = "state";
+
+/// Returns the spec with `{{...}}` placeholders filled from `data`, the tile's `state` and the clock.
+pub fn bind(spec: &Value, data: Option<&Value>, state: Option<&Value>, lang: Lang) -> Value {
+    bind_at(spec, data, state, lang, chrono::Local::now().naive_local())
 }
 
 /// [`bind`] at a given local time.
-pub fn bind_at(spec: &Value, data: Option<&Value>, lang: Lang, now: NaiveDateTime) -> Value {
-    let cx = Cx { data, lang, now };
+pub fn bind_at(spec: &Value, data: Option<&Value>, state: Option<&Value>, lang: Lang, now: NaiveDateTime) -> Value {
+    let cx = Cx { data, state, lang, now };
     cx.bind(spec)
 }
 
 struct Cx<'a> {
     data: Option<&'a Value>,
+    state: Option<&'a Value>,
     lang: Lang,
     now: NaiveDateTime,
 }
@@ -78,6 +91,11 @@ impl Cx<'_> {
                 return self.apply("time", None, &v).unwrap_or(v);
             }
             v
+        } else if let Some(rest) = path.strip_prefix(STATE).filter(|r| r.is_empty() || r.starts_with('.')) {
+            match self.state.and_then(|d| get_path(d, rest)) {
+                Some(v) => v.clone(),
+                None => return Value::Null,
+            }
         } else {
             match self.data.and_then(|d| get_path(d, path)) {
                 Some(v) => v.clone(),
@@ -100,6 +118,10 @@ impl Cx<'_> {
     fn apply(&self, name: &str, arg: Option<&str>, v: &Value) -> Option<Value> {
         let lang = self.lang;
         let n = arg.and_then(|a| a.parse::<usize>().ok());
+        // Filters of one value map over an array: {{hourly.time|take:12|time}} is twelve HH:MM labels.
+        if let (Value::Array(a), true) = (v, SCALAR.contains(&name)) {
+            return Some(Value::Array(a.iter().map(|x| self.apply(name, arg, x).unwrap_or_else(|| x.clone())).collect()));
+        }
         match name {
             "round" => num(v).map(|x| Value::from(x.round() as i64)),
             "fixed" => num(v).map(|x| Value::from(format!("{:.*}", n.unwrap_or(0).min(6), x))),
@@ -130,6 +152,8 @@ impl Cx<'_> {
                 Value::from(format!("{} {}", d.day(), months(lang)[d.month0() as usize]))
             }),
             "ago" => instant(v).map(|t| Value::from(relative((self.now - t).num_seconds(), lang))),
+            "weather" => num(v).and_then(|c| weather::word(c, lang)).map(Value::from),
+            "weather_icon" => num(v).and_then(weather::icon).map(Value::from),
             _ => None,
         }
     }
@@ -228,7 +252,7 @@ fn date(s: &str) -> Option<chrono::NaiveDate> {
 
 /// A moment as local time: unix seconds (or milliseconds), RFC 3339 with an offset, or a local ISO
 /// date or date-time.
-fn instant(v: &Value) -> Option<NaiveDateTime> {
+pub(crate) fn instant(v: &Value) -> Option<NaiveDateTime> {
     let from_unix = |x: f64| {
         let secs = if x.abs() > 1e11 { x / 1000.0 } else { x };
         chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.with_timezone(&chrono::Local).naive_local())
@@ -255,7 +279,7 @@ mod tests {
     use serde_json::json;
 
     fn b(spec: Value, data: Value) -> Value {
-        bind(&spec, Some(&data), Lang::En)
+        bind(&spec, Some(&data), None, Lang::En)
     }
 
     fn at(s: &str) -> NaiveDateTime {
@@ -270,6 +294,16 @@ mod tests {
     }
 
     #[test]
+    fn scalar_filters_map_over_arrays_and_weather_codes_read() {
+        let data = json!({ "hourly": { "time": ["2026-12-03T16:00", "2026-12-03T17:00", "2026-12-03T18:00"], "t": [7.5, 7.3, 6.6] }, "code": 3 });
+        assert_eq!(b(json!("{{hourly.time|take:2|time}}"), data.clone()), json!(["16:00", "17:00"]));
+        assert_eq!(b(json!("{{hourly.t|round}}"), data.clone()), json!([8, 7, 7]));
+        assert_eq!(b(json!("{{code|weather}}"), data.clone()), json!("Overcast"));
+        assert_eq!(bind(&json!("{{code|weather}}"), Some(&data), None, Lang::Tr), json!("Kapalı"));
+        assert_eq!(b(json!("{{code|weather_icon}}"), data), json!("cloud"));
+    }
+
+    #[test]
     fn raw_value_and_text_interpolation() {
         let data = json!({ "now": { "t": 21.6 }, "list": ["a", "b"] });
         assert_eq!(b(json!("{{now.t|round}}"), data.clone()), json!(22));
@@ -280,8 +314,8 @@ mod tests {
 
     #[test]
     fn no_data_yet() {
-        assert_eq!(bind(&json!("{{a}}"), None, Lang::En), json!("…"));
-        assert_eq!(bind(&json!("x {{a}} y"), None, Lang::En), json!("x … y"));
+        assert_eq!(bind(&json!("{{a}}"), None, None, Lang::En), json!("…"));
+        assert_eq!(bind(&json!("x {{a}} y"), None, None, Lang::En), json!("x … y"));
     }
 
     #[test]
@@ -304,35 +338,46 @@ mod tests {
         assert_eq!(b(json!("{{t|day}}"), data.clone()), json!("WED"));
         assert_eq!(b(json!("{{t|date}}"), data.clone()), json!("2 DEC"));
         assert_eq!(b(json!("{{t|time}}"), data.clone()), json!("14:05"));
-        assert_eq!(bind(&json!("{{t|day}} {{t|date}}"), Some(&data), Lang::Tr), json!("ÇAR 2 ARA"));
+        assert_eq!(bind(&json!("{{t|day}} {{t|date}}"), Some(&data), None, Lang::Tr), json!("ÇAR 2 ARA"));
     }
 
     #[test]
     fn the_clock_needs_no_source() {
         let now = at("2026-12-03T09:07:42");
         let spec = json!({ "type": "Display", "props": { "value": "{{clock}}", "label": "{{clock|day}} {{clock|date}}" } });
-        let out = bind_at(&spec, None, Lang::En, now);
+        let out = bind_at(&spec, None, None, Lang::En, now);
         assert_eq!(out["props"]["value"], json!("09:07"));
         assert_eq!(out["props"]["label"], json!("THU 3 DEC"));
-        assert_eq!(bind_at(&json!("{{clock|time}}"), None, Lang::Tr, now), json!("09:07"));
-        assert_eq!(bind_at(&json!("{{clock|day}}, {{clock|date}}"), None, Lang::Tr, now), json!("PER, 3 ARA"));
+        assert_eq!(bind_at(&json!("{{clock|time}}"), None, None, Lang::Tr, now), json!("09:07"));
+        assert_eq!(bind_at(&json!("{{clock|day}}, {{clock|date}}"), None, None, Lang::Tr, now), json!("PER, 3 ARA"));
         // The minute turns over on the next bind: nothing is cached.
-        assert_eq!(bind_at(&json!("{{clock}}"), None, Lang::En, at("2026-12-03T09:08:00")), json!("09:08"));
+        assert_eq!(bind_at(&json!("{{clock}}"), None, None, Lang::En, at("2026-12-03T09:08:00")), json!("09:08"));
     }
 
     #[test]
     fn the_clock_is_reserved_and_other_roots_stay_data() {
         let now = at("2026-12-03T09:07:00");
         let data = json!({ "clock": "stale", "now": { "t": 4 } });
-        assert_eq!(bind_at(&json!("{{clock}}"), Some(&data), Lang::En, now), json!("09:07"));
-        assert_eq!(bind_at(&json!("{{now.t}}"), Some(&data), Lang::En, now), json!(4));
+        assert_eq!(bind_at(&json!("{{clock}}"), Some(&data), None, Lang::En, now), json!("09:07"));
+        assert_eq!(bind_at(&json!("{{now.t}}"), Some(&data), None, Lang::En, now), json!(4));
+    }
+
+    #[test]
+    fn state_is_a_reserved_root() {
+        let now = at("2026-12-03T09:07:00");
+        let state = json!({ "volume": 40, "todo": { "milk": true } });
+        let data = json!({ "state": "source", "v": 1 });
+        let spec = json!({ "a": "{{state.volume}}", "b": "{{state.todo.milk}}", "c": "{{state.gone}}", "d": "{{v}}", "e": "{{stateful}}" });
+        let out = bind_at(&spec, Some(&data), Some(&state), Lang::En, now);
+        assert_eq!(out, json!({ "a": 40, "b": true, "c": "…", "d": 1, "e": "…" }));
+        assert_eq!(bind_at(&json!("{{state.volume}}"), None, None, Lang::En, now), json!("…"));
     }
 
     #[test]
     fn ago_is_relative_to_now() {
         let now = at("2026-12-03T14:30:00");
         let data = json!({ "a": "2026-12-03T14:25:00", "b": "2026-12-03 11:10", "c": "2026-12-01", "d": "2026-12-03T14:29:30", "e": "2026-12-03T16:30" });
-        let ago = |p: &str, lang| bind_at(&json!(format!("{{{{{p}|ago}}}}")), Some(&data), lang, now);
+        let ago = |p: &str, lang| bind_at(&json!(format!("{{{{{p}|ago}}}}")), Some(&data), None, lang, now);
         assert_eq!(ago("a", Lang::En), json!("5 MIN AGO"));
         assert_eq!(ago("a", Lang::Tr), json!("5 DK ÖNCE"));
         assert_eq!(ago("b", Lang::En), json!("3 H AGO"));
@@ -342,13 +387,13 @@ mod tests {
         assert_eq!(ago("e", Lang::Tr), json!("2 SA SONRA"));
         let local = chrono::Local::now();
         let unix = json!({ "t": local.timestamp() - 600 });
-        assert_eq!(bind_at(&json!("{{t|ago}}"), Some(&unix), Lang::En, local.naive_local()), json!("10 MIN AGO"));
+        assert_eq!(bind_at(&json!("{{t|ago}}"), Some(&unix), None, Lang::En, local.naive_local()), json!("10 MIN AGO"));
     }
 
     #[test]
     fn upper_is_turkish_aware() {
         let data = json!({ "w": "bilgi" });
-        assert_eq!(bind(&json!("{{w|upper}}"), Some(&data), Lang::Tr), json!("BİLGİ"));
+        assert_eq!(bind(&json!("{{w|upper}}"), Some(&data), None, Lang::Tr), json!("BİLGİ"));
     }
 
     #[test]

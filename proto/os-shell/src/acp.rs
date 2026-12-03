@@ -26,7 +26,8 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn spawn(cmd: &str) -> std::io::Result<Self> {
+    /// `env` is added to the agent's environment; `cwd` is its working folder (default: the shell's).
+    pub fn spawn(cmd: &str, env: &[(&str, String)], cwd: Option<&std::path::Path>) -> std::io::Result<Self> {
         let mut command = if cfg!(windows) {
             let mut c = Command::new("cmd");
             c.args(["/C", cmd]);
@@ -38,6 +39,10 @@ impl Client {
             crate::childenv::for_agent(&mut c);
             c
         };
+        command.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {

@@ -1,0 +1,34 @@
+{
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "density": 0.45,
+          "focus": [
+            0.8,
+            0.5
+          ],
+          "key": "mark",
+          "kind": "rings",
+          "reach": 0.7,
+          "seed": 7
+        },
+        "type": "Pattern"
+      },
+      {
+        "props": {
+          "by": "Edsger Dijkstra",
+          "key": "quote",
+          "text": "Simplicity is prerequisite for reliability."
+        },
+        "type": "Quote"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

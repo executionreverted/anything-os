@@ -1,0 +1,35 @@
+#!/bin/bash
+# Keeps os-backdrop (the light field under the desktop) running for this Hyprland session. Started by
+# os-shell-start before the shell, which connects to it lazily. One supervisor per session (a lock), so
+# running it again is harmless.
+# - Exit code 3: the compositor has no layer-shell; the loop stops.
+# - Otherwise it restarts after 1 s; more than 5 starts within a minute switch to the still tier
+#   (OS_FORCE_STILL=1: drawn once on the CPU, no wgpu).
+[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || exit 0
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os
+mkdir -p "$RUN" "$HOME/.local/state"
+exec 9>"$RUN/backdrop.lock"
+flock -n 9 || exit 0
+LOG=$HOME/.local/state/os-backdrop.log
+starts=()
+still=
+while true; do
+  # LP_NUM_THREADS caps llvmpipe's thread pool for this process only (Lean machines render on the CPU).
+  LP_NUM_THREADS=2 OS_FORCE_STILL=$still /usr/local/bin/os-backdrop >> "$LOG" 2>&1 9>&-
+  rc=$?
+  if [ "$rc" = 3 ]; then
+    echo "[os-backdrop-start $(date '+%F %T')] no layer-shell, not restarting" >> "$LOG"
+    exit 0
+  fi
+  now=$(date +%s)
+  recent=()
+  for t in "${starts[@]}" "$now"; do [ $((now - t)) -lt 60 ] && recent+=("$t"); done
+  starts=("${recent[@]}")
+  if [ -z "$still" ] && [ "${#starts[@]}" -gt 5 ]; then
+    still=1
+    echo "[os-backdrop-start $(date '+%F %T')] os-backdrop exited rc=$rc, 6 starts in a minute: still tier" >> "$LOG"
+  else
+    echo "[os-backdrop-start $(date '+%F %T')] os-backdrop exited rc=$rc, restarting" >> "$LOG"
+  fi
+  sleep 1
+done

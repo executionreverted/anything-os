@@ -1,0 +1,44 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal",
+   "gap": 16
+  },
+  "children": [
+   {
+    "type": "Stack",
+    "props": {
+     "gap": 10
+    },
+    "children": [
+     {
+      "type": "Icon",
+      "props": {
+       "name": "calendar",
+       "label": "today"
+      }
+     },
+     {
+      "type": "Badge",
+      "props": {
+       "text": "synced",
+       "icon": "cloud"
+      }
+     }
+    ]
+   },
+   {
+    "type": "List",
+    "props": {
+     "icon": "check",
+     "items": [
+      "Backups",
+      "Updates"
+     ]
+    }
+   }
+  ]
+ }
+}

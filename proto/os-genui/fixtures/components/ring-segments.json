@@ -1,0 +1,23 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Ring",
+  "props": {
+   "label": "sprint",
+   "segments": [
+    {
+     "value": 12,
+     "label": "done"
+    },
+    {
+     "value": 5,
+     "label": "review"
+    },
+    {
+     "value": 3,
+     "label": "open"
+    }
+   ]
+  }
+ }
+}

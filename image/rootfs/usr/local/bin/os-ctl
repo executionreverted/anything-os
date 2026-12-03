@@ -1,10 +1,15 @@
 #!/bin/bash
-# Sends commands to the OS shell (for Hyprland keybindings and scripts). E.g.: os-ctl prompt | settings | new | heartbeat
+# Sends commands to the OS shell (for Hyprland keybindings and scripts). E.g.: os-ctl prompt | launcher | settings | new | heartbeat | sound preview
 INBOX="$HOME/.local/state/os-shell/inbox"
 mkdir -p "$(dirname "$INBOX")"
 case "${1:-}" in
-  prompt|settings|new|heartbeat|connect) echo "/$1" >> "$INBOX" ;;
-  say) shift; echo "$*" >> "$INBOX" ;;
+  # Under the inbox lock (flock): the shell reads and empties the file under it too.
+  prompt|launcher|settings|new|heartbeat|connect) { flock 9; echo "/$1" >&9; } 9>>"$INBOX" ;;
+  say) shift; { flock 9; echo "$*" >&9; } 9>>"$INBOX" ;;
+  # "sound preview" plays a short turn as the current mode does, "sound <cue>" one cue (see os-sound list);
+  # both go through the shell, at the level set in Settings.
+  sound) [ -n "${2:-}" ] || { echo "usage: os-ctl sound preview|<cue>"; exit 1; }
+    { flock 9; echo "/sound $2" >&9; } 9>>"$INBOX" ;;
   minimize)
     # Hyprland has no minimize: the active window goes to the hidden special workspace "minimized".
     addr=$(hyprctl activewindow -j | jq -r .address)
@@ -16,5 +21,5 @@ case "${1:-}" in
     [ -n "$addr" ] || exit 1
     hyprctl dispatch "hl.dsp.window.move({ workspace = \"$ws\", window = \"address:$addr\" })" >/dev/null
     hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null ;;
-  *) echo "usage: os-ctl prompt|settings|new|heartbeat|connect|say <message>|minimize|restore <class>"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>"; exit 1 ;;
 esac

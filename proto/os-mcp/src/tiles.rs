@@ -3,7 +3,7 @@ use crate::artifact::{self, all_views, writable_id};
 use crate::paths::{expand_home, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec::{self, Report, TileContext};
-use crate::{attic, brief, history, lang};
+use crate::{attic, brief, history, lang, probe, recipes, taste, workspaces};
 use serde_json::{json, Value};
 
 /// Bento grid sizes: columns x rows (6-column grid, one row is ~170 px).
@@ -37,61 +37,71 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_ui",
-        describe: || "Lists the tiles and decks on the desktop with their ids, kinds, titles, sizes, materials and age.".into(),
-        schema: || object(json!({}), &[]),
+        describe: || {
+            "Lists the tiles and decks on the desktop with their ids, kinds, titles, sizes, materials and age; \
+             tiles of an intent workspace are tagged [ws: name]; tiles with interactive elements show their state \
+             (what the user ticked, toggled, chose or typed, by element key)."
+                .into()
+        },
+        schema: || {
+            object(
+                json!({ "workspace": { "type": "string", "description": "only the tiles of this workspace (\"all\": only global tiles)" } }),
+                &[],
+            )
+        },
         run: list_ui,
     },
 ];
 
 fn describe_render_ui() -> String {
+    let text = describe_render_ui_full();
+    if workspaces::composer() {
+        // Composing a workspace: no shell to try URLs with; workspace rules instead.
+        return text.replace(" render_ui tries the source once and answers SOURCE OK (its keys) or UNBOUND paths, so there is no need to curl it first.", "")
+            + "\nWORKSPACE: always pass workspace (the workspace you are composing) and ids starting with ws-<workspace>-. \
+               Sources: url only (https, public hosts, no ${SECRET} headers); command sources are not available.";
+    }
+    text
+}
+
+fn describe_render_ui_full() -> String {
     format!(
-        "{}\n\nPuts a tile on the OS desktop. The desktop is a vertically scrolling 6-column bento grid; it is a living \
-         desktop, not a chat app. When the user wants to see, monitor or use something, use this instead of answering \
-         with text. Calling it again with the same id updates the tile (the old version goes to its history). The OS \
-         draws the tile frame and title: do not put a Card at the root of the spec, write the content directly.\n\
-         spec is an element tree: {{\"type\": ..., \"props\": {{...}}, \"children\": [...]}}. Every element also takes \
-         key, min, span, grow and menu. There are no colour props.\nComponents (* = required):\n{}tone values: {}. \
-         Red comes only from tone accent/warn/bad, a Gauge or Progress past warn, a Chart highlight, a Timeline now or \
-         a Shape item with accent:true: at most one per tile.\nsize (columns x rows): {}.\n\
-         material: glass (numbers, the default for data), solid (chosen automatically for prose), ceramic (a light \
-         slab: only today's single most important fact). motion: {{appear: print|grow|none, update: roll|flash|none}}. \
-         salience: ambient|normal|notable (how loudly the OS announces the tile; sound and motion are automatic).\n\
-         LIVE DATA: for anything that changes over time (weather, prices, server status, feeds), add a `source` \
-         instead of hardcoding values. The OS polls it every `every` seconds and re-renders the tile; you are not \
-         involved again unless the user asks. source = {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} \
-         (JSON response, every >= 30) or {{\"command\": \"shell command printing JSON\", \"every\": 60}} (every >= 1) or \
-         {{\"media\": true, \"player\": \"spotify\"}} (what a music player is playing, every 1 s by default). Sources \
-         faster than 30 s are polled only while the tile is on screen. Non-JSON output becomes {{\"text\": ...}}. Bind values in any spec string with {{{{path}}}} using dots and [index], e.g. \
-         \"{{{{current.temperature_2m|round}}}}\"; filters: round upper time fixed:N pct take:N tail:N pluck:key last max \
-         min sum abs sign day date ago. A string that is exactly \"{{{{path}}}}\" takes the raw value (e.g. a List's items \
-         array). CLOCK: {{{{clock}}}} is the local time in every tile, with or without a source, and redraws with the \
-         minute: {{{{clock|time}}}} (14:32), {{{{clock|day}}}} (THU / PER), {{{{clock|date}}}} (3 DEC / 3 ARA); \
-         {{{{ts|ago}}}} turns a source timestamp (ISO or unix seconds) into 5 MIN AGO / 5 DK ÖNCE. Never type the current \
-         time, weekday or date as text: render_ui rejects it. Secrets: write ${{NAME}} (filled from the user's secrets.env), never the key itself. Prefer keyless APIs \
-         (weather: api.open-meteo.com). Check the URL with curl first so the paths are right. Numbers from a file the \
-         user named: set data_file to its path.\n\
-         CONTEXT MENUS: everything on the OS has a right-click menu. The OS adds its own items (open, refer in chat, \
-         refresh, resize, move to attic); add the ones that make sense with `menu`, and for a single element with \
-         props.menu. Items: {{\"label\", \"prompt\"}} (asks you), {{\"label\", \"url\"}} (opens in the browser), \
-         {{\"label\", \"copy\"}} (copies text), {{\"label\", \"ask\"}} (prefills the input); optional \"danger\": true. \
-         Max 8, short labels, {{{{path}}}} bindings work.\n\
-         DIRECT ACTIONS: a Button with `run` (an argv array, never a shell string, no {{{{bindings}}}} in it) is run by \
-         the OS itself on click, with no agent turn; then the tile's source refreshes at once. Use it for controller \
-         tiles (media, volume, brightness). Allowed: {}.\n\
-         MEDIA (\"make a Spotify tile\", \"media player\"): one call. Source {{\"media\": true}} yields status, playing, \
-         title, artist, album, art, position, length, progress (0-100), time, toggle (Play/Pause word) and player; \
-         with no player the title says Nothing playing (the empty state). Image tone:\"color\" shows the cover art. \
-         For Spotify add \"player\": \"spotify\" and -p spotify in run; for any player leave both out. Example:\n{}\n\
-         The result lists LINT lines (fix them) and ends with LANG: the language to write in.\n\
-         Example (2x1): {{\"type\":\"Stack\",\"props\":{{\"direction\":\"horizontal\",\"gap\":24}},\"children\":[{{\"type\":\
-         \"Metric\",\"props\":{{\"label\":\"CPU\",\"value\":\"{{{{cpu|round}}}}\",\"unit\":\"%\"}}}},{{\"type\":\"Metric\",\
-         \"props\":{{\"label\":\"Disk\",\"value\":\"{{{{disk|round}}}}\",\"unit\":\"%\",\"tone\":\"warn\"}}}}]}}",
+        "{}\n\nPuts a tile on the OS desktop (a scrolling 6-column bento grid; the OS draws the frame and title). When \
+         the user wants to see, monitor or use something, use this instead of answering with text. The same id again \
+         updates the tile (the old version goes to its history).\n\
+         RECIPES (use one when it fits: the OS designs the tile for its size): recipe + fields (+ source), no spec. A \
+         field is a path into the source's JSON (\"current.temp\") or, with no source, the value itself.\n{}\n\
+         SPEC (when no recipe fits): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
+         key, min, span, grow and menu; no colour props, never a Card at the root.\nComponents (* = required):\n{}tone: {}. \
+         Red only from tone accent/warn/bad, a Gauge, Ring or Progress past warn, a Chart highlight, a Timeline now or \
+         a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (data, default), solid \
+         (automatic for prose), ceramic (only today's single most important fact). motion {{appear: print|grow|none, \
+         update: roll|flash|none}}, salience ambient|normal|notable.\n\
+         LIVE DATA: anything that changes gets a `source` the OS polls; you are not involved again. \
+         {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, every >= 30), {{\"command\": \"shell \
+         command printing JSON\", \"every\": 60}} (every >= 1) or {{\"media\": true, \"player\": \"spotify\"}}. Non-JSON \
+         output becomes {{\"text\": ...}}. render_ui tries the source once and answers SOURCE OK (its keys) or UNBOUND \
+         paths, so there is no need to curl it first. Bind with {{{{path|filter}}}} (dots and [index]); filters: round \
+         fixed:N pct take:N tail:N pluck:key last max min sum abs sign upper time day date ago weather weather_icon \
+         (scalar filters map over arrays). A string that is exactly \"{{{{path}}}}\" takes the raw value (a List's items). \
+         {{{{clock|time}}}} 14:32, {{{{clock|day}}}} THU, {{{{clock|date}}}} 3 DEC are live in every tile; never type \
+         the current time or date (rejected). Secrets: ${{NAME}} from secrets.env. Prefer keyless APIs (weather: \
+         api.open-meteo.com). Numbers from a file the user named: data_file.\n\
+         MENUS: `menu` (tile) or props.menu (element): [{{\"label\", \"prompt\"|\"url\"|\"copy\"|\"ask\", \"danger\"?}}], \
+         max 8; the OS adds open, refresh, resize, attic.\n\
+         DIRECT ACTIONS: a Button or Actions item with `run` (an argv array, no shell, no bindings) runs in the OS on \
+         click, then the source refreshes. Allowed: {}.\n\
+         INTERACTIVE: Checklist, Toggle, Slider, Segmented and Input need a key; what the user sets is kept in the \
+         tile state ({{{{state.<key>}}}}, shown by list_ui); on_change:\"agent\" also sends you a line about it. Actions \
+         is one row of next-step chips (prompt or run, at most 4).\n\
+         The result lists FIXED (what the OS applied for you), LINT (fix these) and ends with LANG: the language to \
+         write in. A refusal says exactly what to change.",
         brief::DESIGN_BRIEF,
+        recipes::catalog_text(),
         spec::catalog_text(),
         spec::tones().join(", "),
         SIZES.join(", "),
         brief::ACTION_RULES,
-        brief::media_example(&crate::paths::ui_lang())
     )
 }
 
@@ -101,7 +111,9 @@ pub(crate) fn schema_render_ui() -> Value {
             "id": { "type": "string", "description": "short, stable id (lowercase, dashes). E.g. server-status" },
             "title": { "type": "string", "description": "short tile label (e.g. Istanbul, Servers)" },
             "size": { "type": "string", "enum": SIZES, "description": "tile size (default 2x1)" },
-            "spec": { "type": "object", "description": "element tree" },
+            "recipe": { "type": "string", "enum": recipes::RECIPES.iter().map(|r| r.name).collect::<Vec<_>>(), "description": "a designed tile (see RECIPES); instead of spec" },
+            "fields": { "type": "object", "description": "recipe fields: paths into the source's JSON, or values when there is no source" },
+            "spec": { "type": "object", "description": "element tree (when no recipe fits)" },
             "detail": {
                 "type": "object",
                 "description": "optional focus view shown when the user opens the tile: an element tree with the same \
@@ -133,10 +145,44 @@ pub(crate) fn schema_render_ui() -> Value {
                 }
             },
             "data_file": { "type": "string", "description": "the file the user named that the tile's numbers come from" },
-            "replace_kind": { "type": "boolean", "description": "true to replace a deck with this tile" }
+            "workspace": {
+                "type": "string",
+                "description": "intent workspace the tile belongs to (a name from workspace_list); default \"all\" (every workspace that shows global tiles)"
+            },
+            "replace_kind": { "type": "boolean", "description": "true to replace a deck with this tile" },
+            "state": {
+                "type": "object",
+                "description": "optional values for interactive elements by key (Toggle true/false, Slider number, Segmented value, Checklist {item id: done}); overrides what the user set. Omit it to keep the user's values."
+            }
         }),
-        &["id", "title", "spec"],
+        &["id", "title"],
     )
+}
+
+/// A usable id from what the agent wrote ("Server Status" -> server-status), with a FIXED line when it
+/// had to change.
+fn normalize_id(raw: &str) -> (String, Option<String>) {
+    let mut id = String::new();
+    for c in raw.trim().chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            'ı' => 'i',
+            'ş' => 's',
+            'ğ' => 'g',
+            'ü' => 'u',
+            'ö' => 'o',
+            'ç' => 'c',
+            '\u{307}' => continue,
+            c => c,
+        };
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.is_empty() && !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    let id: String = id.chars().take(64).collect::<String>().trim_end_matches('-').to_string();
+    let note = (id != raw && !id.is_empty()).then(|| format!("id \"{raw}\" -> {id}"));
+    (id, note)
 }
 
 fn check_enum(args: &Value, key: &str, allowed: &[&str]) -> Result<Option<String>, String> {
@@ -219,17 +265,51 @@ fn ceramic_lint(id: &str, material: Option<&str>) -> Option<String> {
 pub(crate) struct Prepared {
     pub(crate) id: String,
     view: Value,
+    /// The tile state to write next to view.json (None: no interactive elements, nothing to keep).
+    state: Option<Value>,
+    /// What render_ui applied for the agent (a recipe, repairs, a smaller size), one line each.
+    fixed: Vec<String>,
     lints: Vec<String>,
 }
 
 pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
-    let id = arg(args, "id");
+    let (id, id_fixed) = normalize_id(arg(args, "id"));
+    let id = id.as_str();
     writable_id(id)?;
+    let workspace = workspaces::check_render(id, args)?;
     if artifact::kind(id).as_deref() == Some("deck") && opt(args, "replace_kind").and_then(Value::as_bool) != Some(true) {
         let n = artifact::read_deck(id).map_or(0, |d| d["slides"].as_array().map_or(0, Vec::len));
         return Err(format!("\"{id}\" is a deck with {n} slides. Pick another id, or pass replace_kind:true to replace the deck."));
     }
-    let mut spec = args.get("spec").cloned().unwrap_or(Value::Null);
+    let mut fixed: Vec<String> = id_fixed.into_iter().collect();
+    let recipe = match arg(args, "recipe") {
+        "" => None,
+        name => Some(recipes::find(name)?),
+    };
+    let source = opt(args, "source").cloned().or_else(|| recipe.and_then(|r| r.default_source(args)));
+    let source_lints = match &source {
+        Some(src) => check_source(src)?,
+        None => Vec::new(),
+    };
+    // The source is tried once: a recipe maps its fields to the data, and every binding is checked.
+    let probed = source.as_ref().and_then(probe::fetch);
+    let data = probed.as_ref().and_then(|p| p.as_ref().ok());
+    let mut size = match arg(args, "size") {
+        s if SIZES.contains(&s) => s.to_string(),
+        _ => "2x1".to_string(),
+    };
+    let mut spec = match (recipe, opt(args, "spec")) {
+        (Some(_), Some(_)) => return Err("pass recipe (with fields) or spec, not both".into()),
+        (Some(r), None) => {
+            let e = recipes::expand(r, args, source.is_some(), data)?;
+            size = e.size;
+            let notes = if e.notes.is_empty() { String::new() } else { format!(": {}", e.notes.join("; ")) };
+            fixed.insert(0, format!("recipe {} {size}{notes}", r.name));
+            e.spec
+        }
+        (None, Some(spec)) => spec.clone(),
+        (None, None) => return Err("give spec (an element tree) or recipe with its fields".into()),
+    };
     let mut detail = opt(args, "detail").cloned();
     let mut menu = opt(args, "menu").cloned();
     let mut title = Value::String(args.get("title").and_then(Value::as_str).unwrap_or(id).to_string());
@@ -238,6 +318,12 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         + menu.as_mut().map_or(0, spec::strip_emoji)
         + spec::strip_emoji(&mut title);
 
+    taste::repair(&mut spec, "spec", &mut fixed);
+    if let Some(d) = detail.as_mut() {
+        taste::repair(d, "detail", &mut fixed);
+    }
+    let verdict = taste::judge(&spec, "spec", &size, true);
+    let detail_verdict = detail.as_ref().map(|d| taste::judge(d, "detail", &size, false));
     let report = Report::check(&spec, "spec");
     let detail_report = detail.as_ref().map(|d| Report::check(d, "detail"));
     let mut errors = report.errors.clone();
@@ -249,14 +335,13 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     if let Some(m) = &menu {
         spec::validate_menu(m, "menu", &mut errors);
     }
+    errors.extend(verdict.errors);
+    errors.extend(detail_verdict.iter().flat_map(|v| v.errors.clone()));
     if !errors.is_empty() {
         return Err(format!("Invalid tile, fix it and try again:\n{}", errors.join("\n")));
     }
-    let source = opt(args, "source").cloned();
-    let source_lints = match &source {
-        Some(src) => check_source(src)?,
-        None => Vec::new(),
-    };
+    fixed.extend(verdict.fixed);
+    let size = verdict.size;
     let material = check_enum(args, "material", MATERIALS)?;
     let salience = check_enum(args, "salience", SALIENCE)?;
     let motion = opt(args, "motion").cloned();
@@ -268,15 +353,18 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         f if expand_home(f).is_file() => Some(f.to_string()),
         f => return Err(format!("data_file {f} does not exist")),
     };
-    let size = arg(args, "size");
-    let size = if SIZES.contains(&size) { size } else { "2x1" };
+    let state = tile_state(id, &spec, detail.as_ref(), opt(args, "state"))?;
 
     let title_text = title.as_str().unwrap_or(id).to_string();
     let source_every = source.as_ref().map(source_every);
-    let cx = TileContext { title: &title_text, size, material: material.as_deref(), source_every, data_file: data_file.is_some() };
+    let cx = TileContext { title: &title_text, size: &size, material: material.as_deref(), source_every, data_file: data_file.is_some() };
     let mut lints = spec::lint_tile(&report, &cx);
+    lints.extend(verdict.lints);
+    lints.extend(detail_verdict.into_iter().flat_map(|v| v.lints));
     lints.extend(source_lints);
     lints.extend(detail_report.iter().flat_map(|r| r.lints.clone()));
+    let trees: Vec<&Value> = std::iter::once(&spec).chain(detail.as_ref()).collect();
+    lints.extend(probe::lint(&probed, &trees));
     lints.extend(ceramic_lint(id, material.as_deref()));
     if emoji > 0 {
         lints.push(format!("EMOJI {emoji} stripped"));
@@ -291,18 +379,42 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("material", material.map(Value::String)),
         ("salience", salience.map(Value::String)),
         ("data_file", data_file.map(Value::String)),
+        ("workspace", workspace.map(Value::String)),
     ] {
         if let Some(v) = value {
             view[key] = v;
         }
     }
-    Ok(Prepared { id: id.to_string(), view, lints })
+    Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
+}
+
+/// The state a tile keeps: what the user already set wins over the elements' defaults, and an explicit
+/// `state` argument wins over both (that is how the agent changes a value the user set).
+fn tile_state(id: &str, spec: &Value, detail: Option<&Value>, given: Option<&Value>) -> Result<Option<Value>, String> {
+    let mut state = serde_json::Map::new();
+    spec::state_defaults(spec, &mut state);
+    if let Some(d) = detail {
+        spec::state_defaults(d, &mut state);
+    }
+    if let Some(Value::Object(kept)) = artifact::read_state(id) {
+        state.extend(kept);
+    }
+    match given {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(g)) => state.extend(g.clone()),
+        Some(other) => return Err(format!("state: an object of element keys and values, got {other}")),
+    }
+    Ok((!state.is_empty()).then_some(Value::Object(state)))
 }
 
 /// Writes a validated tile; the replaced version (a deck's deck.json too) goes to history first.
 pub(crate) fn place(p: Prepared) -> Result<String, String> {
-    let Prepared { id, view, lints } = p;
+    let Prepared { id, view, state, fixed, lints } = p;
     history::push(&id, "replaced by render_ui")?;
+    // State first: the shell reloads both when it sees view.json change.
+    if let Some(st) = &state {
+        crate::fsops::write_json(&artifact::state_path(&id), st)?;
+    }
     if artifact::deck_path(&id).exists() {
         std::fs::remove_file(artifact::deck_path(&id)).map_err(|e| format!("could not replace the deck: {e}"))?;
     }
@@ -311,6 +423,9 @@ pub(crate) fn place(p: Prepared) -> Result<String, String> {
     let size = view["size"].as_str().unwrap_or("2x1");
     let live = if view.get("source").is_some() { " The OS keeps it updated from its source; no need to refresh it yourself." } else { "" };
     let mut text = format!("Tile \"{id}\" placed on the desktop ({size}).{live} Call again with the same id to update it.");
+    for f in &fixed {
+        text.push_str(&format!("\nFIXED: {f}"));
+    }
     for l in &lints {
         text.push_str(&format!("\nLINT: {l}"));
     }
@@ -328,6 +443,7 @@ fn remove_ui(args: &Value) -> Outcome {
     if !artifact::slug_ok(id) {
         return Err("invalid id".into());
     }
+    workspaces::check_remove(id)?;
     let Some(kind) = artifact::kind(id) else { return Err(format!("There is no tile named \"{id}\".")) };
     if kind == "deck" && arg(args, "kind") != "deck" {
         let n = artifact::read_deck(id).map_or(0, |d| d["slides"].as_array().map_or(0, Vec::len));
@@ -341,10 +457,23 @@ fn remove_ui(args: &Value) -> Outcome {
     ok(format!("\"{id}\" moved to the attic as {entry} (restorable for 7 days)."))
 }
 
-fn list_ui(_: &Value) -> Outcome {
+/// At most `max` characters, with an ellipsis when cut.
+fn short(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+fn list_ui(args: &Value) -> Outcome {
+    let filter = arg(args, "workspace");
     let items: Vec<String> = all_views()
         .into_iter()
-        .map(|(id, v)| {
+        .filter_map(|(id, v)| {
+            let (tag, pass) = workspaces::tag(&id, &v, filter);
+            pass.then_some((id, v, tag))
+        })
+        .map(|(id, v, tag)| {
             let kind = v["kind"].as_str().unwrap_or("tile");
             let what = if kind == "deck" {
                 let deck = artifact::read_deck(&id).unwrap_or(Value::Null);
@@ -362,7 +491,8 @@ fn list_ui(_: &Value) -> Outcome {
             } else {
                 format!("updated {} s ago", now_secs().saturating_sub(v["updated"].as_u64().unwrap_or(0)))
             };
-            format!("- {id} : {} ({what}{material}, {age})", v["title"].as_str().unwrap_or(""))
+            let state = artifact::read_state(&id).map(|st| format!(" state: {}", short(&st.to_string(), 300))).unwrap_or_default();
+            format!("- {id} : {} ({what}{material}, {age}){tag}{state}", v["title"].as_str().unwrap_or(""))
         })
         .collect();
     ok(if items.is_empty() { "The desktop has no agent tiles.".into() } else { items.join("\n") })

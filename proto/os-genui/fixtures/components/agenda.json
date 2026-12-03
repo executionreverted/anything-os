@@ -1,0 +1,33 @@
+{
+ "size": "2x2",
+ "spec": {
+  "type": "Agenda",
+  "props": {
+   "items": [
+    {
+     "at": "00:00",
+     "end": "00:05",
+     "text": "Backup"
+    },
+    {
+     "at": "09:30",
+     "end": "10:00",
+     "text": "Standup"
+    },
+    {
+     "at": "13:00",
+     "end": "14:00",
+     "text": "Design review"
+    },
+    {
+     "at": "16:00",
+     "text": "Ship notes"
+    },
+    {
+     "at": "23:59",
+     "text": "Nightly build"
+    }
+   ]
+  }
+ }
+}

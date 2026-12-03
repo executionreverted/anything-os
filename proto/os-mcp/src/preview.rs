@@ -25,7 +25,8 @@ pub const TOOLS: &[Tool] = &[Tool {
         "Reviews what you built: target \"tile:<id>\", \"deck:<id>\" or \"desktop\". Returns, per tile or slide, its \
          element counts, hero, words, the measured layout (fill, largest element, element rects on the 12-column \
          grid) and every LINT line, then the 3 weakest items with reasons. Fix every LINT line and the weakest \
-         items, then preview again."
+         items, then preview again. This is how you check your work: never take screenshots (they wait for the \
+         user's permission)."
             .into()
     },
     schema: || object(json!({ "target": { "type": "string", "description": "tile:<id>, deck:<id> or desktop" } }), &["target"]),
@@ -144,7 +145,8 @@ fn merge(items: &mut [Item], proof: &Proof, index: impl Fn(&Value) -> Option<usi
             if rects.is_empty() { "none".to_string() } else { rects.join(" | ") }
         ));
         let known: Vec<String> = it.lints.iter().map(|l| code(l).to_string()).collect();
-        for l in page["lints"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        // os-proof draws a live tile's {{bindings}} unfilled: what it finds about that raw text is not real.
+        for l in page["lints"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|l| !l.contains("{{")) {
             if !known.iter().any(|k| k == code(l)) {
                 it.lints.push(l.to_string());
             }
@@ -404,6 +406,14 @@ mod tests {
         assert_eq!(items[1].lints, ["FILL 1% (sparse: the page reads empty)"]);
         let text = render(&items, &[]);
         assert!(text.contains("WEAKEST:\n- slide 1: ACCENTS 2 (max 1); TRUNCATED"), "{text}");
+    }
+
+    #[test]
+    fn measured_lint_about_unbound_templates_is_dropped() {
+        let mut items = vec![item(&[])];
+        let report = json!({ "pages": [{ "number": 1, "lints": ["TRUNCATED display \"{{temp|roun…\"", "FILL 3% (sparse)"] }] });
+        merge(&mut items, &Ok(report), |_| Some(0));
+        assert_eq!(items[0].lints, ["FILL 3% (sparse)"]);
     }
 
     #[test]

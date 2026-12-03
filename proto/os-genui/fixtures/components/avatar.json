@@ -1,0 +1,27 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "direction": "horizontal",
+   "gap": 16
+  },
+  "children": [
+   {
+    "type": "Avatar",
+    "props": {
+     "name": "Ada Lovelace",
+     "sub": "reviewer"
+    }
+   },
+   {
+    "type": "Avatar",
+    "props": {
+     "name": "Ramp",
+     "sub": "assets",
+     "src": "assets/ramp.png"
+    }
+   }
+  ]
+ }
+}

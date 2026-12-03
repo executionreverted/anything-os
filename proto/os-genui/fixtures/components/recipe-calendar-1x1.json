@@ -1,0 +1,11 @@
+{
+  "size": "1x1",
+  "spec": {
+    "props": {
+      "key": "day",
+      "label": "{{clock|day}}",
+      "value": "{{clock|date}}"
+    },
+    "type": "Display"
+  }
+}

@@ -1,7 +1,8 @@
 // The light field (design §3.3–3.4). Pass 1 renders the field at logical/6 into an Rgba16Float
 // texture: R = pool light L, G = the agent pool's share of L, B = grille ripple and reply ring.
 // Pass 2 composites the base gradient, the achromatic pools (ice only on the agent's share)
-// and the dot grille, then dithers before the 8-bit store. Keep in step with params.rs.
+// and the dot grille, then the crop marks on the shell's tile grid, then dithers before the 8-bit
+// store. Keep in step with params.rs and still.rs.
 
 struct U {
     res: vec4f,     // logical w, h, physical px per logical px, grille on/off
@@ -10,6 +11,9 @@ struct U {
     ring: vec4f,    // origin x, y, ring_t 0..1, on
     pools: array<vec4f, 4>, // centre x, y, half-size x, y
     alpha: vec4f,
+    grid: vec4f,    // crop marks: first mark x, y, column step, row step
+    marks: vec4f,   // columns (0: none), top limit y, edit mode, focus glow
+    focus: vec4f,   // focus tile rect x0, y0, x1, y1
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -27,6 +31,11 @@ const RIPPLE_WAVE: f32 = 180.0;
 const RIPPLE_HZ: f32 = 0.8;
 const RING_PEAK: f32 = 0.12;
 const RING_K: f32 = 0.00055; // ~30 px wide
+// Crop marks: the rest alpha matches the shell's former #232323 (#3a3a3a in edit mode) over the base.
+const MARK_REST: f32 = 0.098;
+const MARK_EDIT: f32 = 0.19;
+const MARK_ARM: f32 = 3.0;
+const RIPPLE_PEAK: f32 = 0.04;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -82,7 +91,7 @@ fn waves(p: vec2f) -> f32 {
         // Only fronts emitted inside the window exist: three for thinking, one per tool call.
         let emitted = u.ripple.z - d / (RIPPLE_WAVE * RIPPLE_HZ);
         if (emitted >= 0.0 && emitted < u.ripple.w) {
-            b += 0.04 * max(0.0, cos(6.2831853 * (d / RIPPLE_WAVE - RIPPLE_HZ * u.ripple.z))) * exp(-d / 600.0);
+            b += RIPPLE_PEAK * max(0.0, cos(6.2831853 * (d / RIPPLE_WAVE - RIPPLE_HZ * u.ripple.z))) * exp(-d / 600.0);
         }
     }
     if (u.ring.w > 0.0) {
@@ -97,6 +106,38 @@ fn waves(p: vec2f) -> f32 {
 fn field_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let p = pos.xy * CELL;
     return vec4f(light(p), waves(p), 1.0);
+}
+
+// Lit share of the focus tile at mark centre c: 1 on its corners and edges, 0 a cell away.
+fn focus_near(c: vec2f) -> f32 {
+    let q = max(max(u.focus.xy - c, c - u.focus.zw), vec2f(0.0));
+    return 1.0 - smoothstep(8.0, 40.0, length(q));
+}
+
+// Crop-mark alpha at logical point p: a `+` on every gutter crossing of the shell's grid. A mark
+// takes the light, the waves and the focus glow at its own centre, so it reads as one element; a
+// passing wave front stretches its arms by up to 2 px, the focus tile's marks by 1 px more.
+fn marks(p: vec2f, span: vec2f) -> f32 {
+    let cols = u.marks.x;
+    if (cols <= 0.0 || u.misc.w >= 0.0) {
+        return 0.0;
+    }
+    let idx = floor((p - u.grid.xy) / u.grid.zw + 0.5);
+    // The shell drew each bar on the px its rounded position starts.
+    let c = floor(u.grid.xy + idx * u.grid.zw + 0.5) + 0.5;
+    if (idx.x < 0.0 || idx.x > cols || idx.y < 0.0 || c.y - 0.5 < u.marks.y) {
+        return 0.0;
+    }
+    let f = textureSampleLevel(field_tex, field_samp, c / span, 0.0);
+    let wave = clamp(f.z / RIPPLE_PEAK, 0.0, 1.0);
+    let lit = u.marks.w * focus_near(c);
+    let arm = MARK_ARM + floor(2.0 * wave + 0.5) + select(0.0, 1.0, lit > 0.5);
+    let d = abs(p - c);
+    if (!((d.y < 0.5 && d.x < arm + 0.5) || (d.x < 0.5 && d.y < arm + 0.5))) {
+        return 0.0;
+    }
+    let rest = select(MARK_REST, MARK_EDIT, u.marks.z > 0.5);
+    return min(rest + 0.45 * min(f.x, L_MAX) + 2.0 * f.z + 0.22 * lit, 0.6);
 }
 
 fn bayer4(c: vec2u) -> f32 {
@@ -128,6 +169,7 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let cover = 1.0 - smoothstep(radius - 0.375, radius + 0.375, distance(p, c));
     let a = clamp((0.035 + 0.10 * ld + fd.z) * dim * show, 0.0, 1.0) * cover;
     col += (vec3f(1.0) - col) * a;
+    col += (vec3f(1.0) - col) * marks(p, span) * dim;
 
     // ±0.5 LSB ordered dither, the same offset on every channel so grey stays grey.
     col += ((bayer4(vec2u(pos.xy)) + 0.5) / 16.0 - 0.5) / 255.0;

@@ -7,15 +7,16 @@ use crate::props;
 use crate::render::Ren;
 use crate::{GenuiHost, Tier};
 use gpui::{canvas, div, prelude::*, px, relative, AnyElement, FontWeight, Rgba};
+use os_ui::icons::{icon, Icon};
 use os_ui::{dotmatrix, style};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Dot pitch of the matrix font relative to the dot diameter (dots plus gaps, one glyph row).
 const ROW: f32 = 1.45;
 
 impl<H: GenuiHost> Ren<'_, H> {
     /// The value's ink: red for an undemoted key datum, else the lit-dot ink.
-    fn value_ink(&self, el: &Value, red: bool) -> Rgba {
+    pub(crate) fn value_ink(&self, el: &Value, red: bool) -> Rgba {
         if red && !props::demoted(el) {
             style::red() // red: KEY-DATUM
         } else {
@@ -35,12 +36,14 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
         });
         let body = if dotmatrix::supports(value) {
-            let prev = if self.flash { self.host.changed_prev(&self.memory_key(el, path), value) } else { None };
+            let key = self.memory_key(el, path);
+            let prev = if self.flash { self.host.changed_prev(&key, value) } else { None };
+            let roll = if prev.is_some() { self.host.changed_roll(&key) } else { 1.0 };
             let hot = match self.host.tier() {
                 Tier::Full => style::flash(),
                 Tier::Lean => pal.off,
             };
-            dotmatrix::dot_text_diff(value, prev.as_deref(), dot, color, pal.off, hot)
+            dotmatrix::dot_text_diff(value, prev.as_deref(), roll, dot, color, pal.off, hot)
         } else {
             if !value.is_empty() {
                 self.host.lint(Lint::DotsFallback(value.to_string()));
@@ -61,7 +64,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// The largest dot size in `[lo, hi]` at which `chars` matrix characters fit `width`.
-    fn fit_dot(&self, chars: usize, width: f32, lo: f32, hi: f32) -> f32 {
+    pub(crate) fn fit_dot(&self, chars: usize, width: f32, lo: f32, hi: f32) -> f32 {
         let mut dot = hi;
         while dot > lo && dotmatrix::width_for(chars, dot) > width {
             dot -= 0.25;
@@ -69,7 +72,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         dot
     }
 
-    fn unit(&self, el: &Value) -> Option<gpui::Div> {
+    pub(crate) fn unit(&self, el: &Value) -> Option<gpui::Div> {
         let unit = props::text(el, "unit");
         (!unit.is_empty()).then(|| div().font_family(style::mono()).text_size(px(12.0)).text_color(self.pal().muted).child(unit))
     }
@@ -80,26 +83,34 @@ impl<H: GenuiHost> Ren<'_, H> {
         let (bw, bh) = self.host.body();
         let unit_w = if props::s(el, "unit").is_empty() { 0.0 } else { 40.0 };
         let chars = value.chars().count().max(1) + usize::from(props::flag(el, "est"));
-        let hi = ((bh - 40.0) / (7.0 * ROW)).clamp(3.0, 9.0);
+        // The delta line under the value takes its share of the box first.
+        let line = if props::s(el, "delta").is_empty() && props::s(el, "trend").is_empty() { 0.0 } else { 22.0 };
+        let hi = ((bh - 40.0 - line) / (7.0 * ROW)).clamp(3.0, 9.0);
         let dot = self.fit_dot(chars, bw - 4.0 - unit_w, 2.5, hi);
         let color = self.value_ink(el, props::red_tone(el));
         let mut hero = div().flex().items_end().gap(px(8.0)).child(self.numeral(el, path, &value, dot, color));
         if let Some(u) = self.unit(el) {
             hero = hero.child(u);
         }
-        let mut d = div().flex().flex_col().gap(px(8.0)).child(self.label(&props::text(el, "label"))).child(hero);
+        let muted = self.pal().muted;
+        let head = div().flex().items_center().gap(px(6.0)).children(self.prop_icon(el, 14.0, muted)).child(self.label(&props::text(el, "label")));
+        let mut d = div().flex().flex_col().gap(px(8.0)).child(head).child(hero);
         let trend = match props::s(el, "trend") {
-            "up" => "↗",
-            "down" => "↘",
-            "flat" => "→",
-            _ => "",
+            "up" => Some(Icon::ArrowUp),
+            "down" => Some(Icon::ArrowDown),
+            "flat" => Some(Icon::ArrowRight),
+            _ => None,
         };
         let delta = props::text(el, "delta");
-        if !delta.is_empty() || !trend.is_empty() {
-            let line = [trend, delta.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-            d = d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(self.pal().muted).child(line));
+        if !delta.is_empty() || trend.is_some() {
+            let line = div().flex().items_center().gap(px(4.0)).font_family(style::mono()).text_size(px(11.0)).text_color(muted);
+            d = d.child(line.children(trend.map(|t| icon(t, 12.0, muted))).child(delta));
         }
         d.into_any_element()
+    }
+
+    pub(crate) fn delta(&self, el: &Value, path: &str) -> AnyElement {
+        self.metric(&delta_metric(el), path)
     }
 
     /// One giant dot-matrix value that fills its box (the slide and hero-tile number).
@@ -188,7 +199,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// The gauge's value in dot-matrix numerals (mono text when the matrix font lacks a character).
-    fn gauge_value(&self, shown: &str, dot: f32) -> AnyElement {
+    pub(crate) fn gauge_value(&self, shown: &str, dot: f32) -> AnyElement {
         if dotmatrix::supports(shown) {
             dotmatrix::dot_text(shown, dot, self.pal().dot, self.pal().off)
         } else {
@@ -233,6 +244,42 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 }
 
+/// A Delta as the Metric it draws: the value as the hero and the change against `previous` under it,
+/// "+12 (+4.1%)" with an up or down arrow. Direction is shown by the arrow, never by red; red comes only
+/// from `tone`, like any key datum.
+pub(crate) fn delta_metric(el: &Value) -> Value {
+    let value = props::text(el, "value");
+    let unit = props::text(el, "unit");
+    let (now, prev) = (props::num(el, "value"), props::num(el, "previous"));
+    let decimals = [props::get(el, "value"), props::get(el, "previous")]
+        .into_iter()
+        .flatten()
+        .map(|v| props::display(v).split_once('.').map_or(0, |(_, f)| f.trim_end_matches('%').len()))
+        .max()
+        .unwrap_or(0)
+        .min(2);
+    let (trend, line) = match (now, prev) {
+        (Some(n), Some(p)) => {
+            let d = n - p;
+            let sign = |x: f64| if x > 0.0 { "+" } else if x < 0.0 { "−" } else { "" };
+            let mut line = format!("{}{:.*}{unit}", sign(d), decimals, d.abs());
+            if p != 0.0 {
+                let pct = d / p.abs() * 100.0;
+                line.push_str(&format!(" ({}{:.1}%)", sign(pct), pct.abs()));
+            }
+            (if d > 0.0 { "up" } else if d < 0.0 { "down" } else { "flat" }, line)
+        }
+        _ => ("", String::new()),
+    };
+    let mut p = json!({ "label": props::text(el, "label"), "value": value, "unit": unit, "delta": line, "trend": trend });
+    for k in ["tone", "demoted", "key", "est", "icon"] {
+        if let Some(v) = props::get(el, k) {
+            p[k] = v.clone();
+        }
+    }
+    json!({ "type": "Metric", "props": p })
+}
+
 /// Dots on a Gauge arc.
 const GAUGE_DOTS: usize = 27;
 
@@ -249,6 +296,18 @@ pub(crate) fn gauge_dots(r: f32) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json;
+
+    #[test]
+    fn delta_against_previous() {
+        let m = delta_metric(&json!({ "type": "Delta", "props": { "label": "users", "value": 1250, "previous": 1200 } }));
+        assert_eq!((m["props"]["delta"].as_str(), m["props"]["trend"].as_str()), (Some("+50 (+4.2%)"), Some("up")));
+        let m = delta_metric(&json!({ "type": "Delta", "props": { "value": "3.10", "previous": "3.4", "unit": "s" } }));
+        assert_eq!((m["props"]["delta"].as_str(), m["props"]["trend"].as_str()), (Some("−0.30s (−8.8%)"), Some("down")));
+        let m = delta_metric(&json!({ "type": "Delta", "props": { "value": "…" } }));
+        assert_eq!(m["props"]["delta"], "");
+    }
 
     #[test]
     fn gauge_arc_is_symmetric() {

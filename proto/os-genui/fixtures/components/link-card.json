@@ -1,0 +1,12 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "LinkCard",
+  "props": {
+   "url": "https://www.example.com/articles/light",
+   "title": "Light in small rooms",
+   "text": "How one window shapes a whole day.",
+   "image": "assets/ramp.png"
+  }
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "data": {
+    "bitcoin": {
+      "usd": 97000.5,
+      "usd_24h_change": 1.25
+    },
+    "prices": [
+      95000,
+      96000,
+      95500,
+      97000
+    ]
+  },
+  "size": "1x1",
+  "spec": {
+    "props": {
+      "delta": "{{bitcoin.usd_24h_change|fixed:2|sign}}%",
+      "icon": "trending-up",
+      "key": "price",
+      "label": "BTC",
+      "unit": "$",
+      "value": "{{bitcoin.usd}}"
+    },
+    "type": "Metric"
+  }
+}

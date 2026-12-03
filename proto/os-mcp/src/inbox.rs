@@ -20,7 +20,9 @@ pub fn send(line: &str) -> Result<(), String> {
     let line = line.replace(['\n', '\r'], " ");
     let path = shell_state_dir().join("inbox");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(f, "{line}").map_err(|e| e.to_string())
+    // Under the inbox lock: the shell reads and empties the file under it too.
+    f.lock().map_err(|e| e.to_string())?;
+    f.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Puts choice chips in the tray (see the module comment for the Choice shape).

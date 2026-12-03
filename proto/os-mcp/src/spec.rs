@@ -32,12 +32,29 @@ fn is_red_tone(tone: &str) -> bool {
 
 /// Binding filters the renderer knows; anything else passes the value through (and lints).
 const FILTERS: &[&str] = &[
-    "round", "upper", "time", "fixed", "pct", "take", "tail", "pluck", "last", "max", "min", "sum", "abs", "sign", "day", "date", "ago",
+    "round", "upper", "time", "fixed", "pct", "take", "tail", "pluck", "last", "max", "min", "sum", "abs", "sign", "day", "date", "ago", "weather", "weather_icon",
 ];
 const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
+/// Components that write the tile's state under their `key` (os-genui INTERACTIVE).
+pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Segmented", "Input"];
+/// Actions chips drawn per row, and Checklist items that still read as a list in a tile.
+const ACTIONS_MAX: usize = 4;
+const CHECKLIST_MAX: usize = 12;
+const RING_SEGMENTS: usize = 4;
+const HEATMAP_CELLS: usize = 400;
 const LABEL_MAX: usize = 18;
 const VALUE_MAX: usize = 10;
 pub const WORDS_MAX: usize = 40;
+
+/// The Lucide names of the OS icon set, read from os-ui's icon table (one source of truth).
+pub fn icon_names() -> &'static [&'static str] {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let src = include_str!("../../os-ui/src/icons.rs");
+        let table = src.split("icons! {").nth(1).and_then(|t| t.split("\n}").next()).unwrap_or("");
+        table.lines().filter_map(|l| l.split_once("=> \"")).filter_map(|(_, r)| r.split('"').next()).collect()
+    })
+}
 
 /// The catalog as text for tool descriptions: "- Name: desc. props: a*, b (x|y)". * = required.
 pub fn catalog_text() -> String {
@@ -100,6 +117,7 @@ fn type_ok(ty: &str, v: &Value) -> bool {
         "array" => v.is_array(),
         "object" => v.is_object(),
         "tone" => v.as_str().map_or(false, |t| tones().contains(&t)),
+        "icon" => v.is_string(),
         _ => true,
     }
 }
@@ -128,6 +146,10 @@ pub struct Report {
     /// Headline strings made only of times, weekdays and dates: (path, text, what they name). See [`static_times`].
     pub stamps: Vec<(String, String, Stamp)>,
     pub root_type: String,
+    /// Actions rows in the tree.
+    pub actions: usize,
+    /// `key`s of interactive elements, to catch two writing the same state entry.
+    pub state_keys: Vec<String>,
 }
 
 impl Report {
@@ -202,6 +224,11 @@ impl Report {
             if is_binding(v) {
                 continue;
             }
+            if ty_name == "icon" {
+                if let Some(name) = v.as_str().filter(|n| !icon_names().contains(n)) {
+                    self.errors.push(format!("{at}: \"{name}\" is not an OS icon. Icons: {}", icon_names().join(", ")));
+                }
+            }
             if let Some(allowed) = p["enum"].as_array() {
                 if !allowed.contains(v) {
                     let list: Vec<String> = allowed.iter().map(plain).collect();
@@ -232,7 +259,31 @@ impl Report {
             "Table" => self.check_table(props, path),
             "Glyph" => self.check_glyph(props, path),
             "Shape" => self.check_shape(props, path),
+            "Actions" => self.check_actions(props, path),
+            "Ring" => self.check_ring(props, path),
+            "LinkCard" => self.check_link(props, path),
+            "Checklist" => {
+                let n = props.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                if n > CHECKLIST_MAX {
+                    self.lints.push(format!("CHECKLIST {path}: {n} items (max {CHECKLIST_MAX}; split it or put the rest in detail)"));
+                }
+            }
+            "Heatmap" => {
+                let n = props.get("data").and_then(Value::as_array).map_or(0, Vec::len);
+                if n > HEATMAP_CELLS {
+                    self.lints.push(format!("HEATMAP {path}: {n} cells (the last {HEATMAP_CELLS} are drawn)"));
+                }
+            }
             _ => {}
+        }
+        if INTERACTIVE.contains(&ty) {
+            match props.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && !k.contains("{{")) {
+                None => self.errors.push(format!("{path}: {ty} needs props.key (the user's value is kept in the tile state under it)")),
+                Some(k) if self.state_keys.iter().any(|x| x == k) => {
+                    self.errors.push(format!("{path}: key \"{k}\" is used by another interactive element; each needs its own"))
+                }
+                Some(k) => self.state_keys.push(k.to_string()),
+            }
         }
         for v in props.values() {
             self.check_filters(v, path);
@@ -251,6 +302,54 @@ impl Report {
                 }
             }
             (true, None) => {}
+        }
+    }
+
+    /// Chips: a label and exactly one of prompt or an allowed run each, at most four, an OS icon if any.
+    fn check_actions(&mut self, props: &Map<String, Value>, path: &str) {
+        self.actions += 1;
+        let Some(items) = props.get("items").and_then(Value::as_array) else { return };
+        if items.len() > ACTIONS_MAX {
+            self.errors.push(format!("{path}.props.items: at most {ACTIONS_MAX} chips (one clear next step beats many)"));
+        }
+        for (i, it) in items.iter().enumerate() {
+            let at = format!("{path}.props.items[{i}]");
+            let label = it.get("label").and_then(Value::as_str).unwrap_or("");
+            if label.chars().count() > LABEL_MAX {
+                self.lints.push(format!("LABEL LONG {at}: \"{label}\" ({} chars, max {LABEL_MAX})", label.chars().count()));
+            }
+            match (it.get("prompt").and_then(Value::as_str), it.get("run").filter(|r| !r.is_null())) {
+                (Some(_), None) => {}
+                (None, Some(run)) => {
+                    if let Err(why) = action::parse(run) {
+                        self.errors.push(format!("{at}.run: {why}"));
+                    }
+                }
+                _ => self.errors.push(format!("{at}: a chip needs a label and exactly one of prompt or run")),
+            }
+            if let Some(name) = it.get("icon").and_then(Value::as_str).filter(|n| !icon_names().contains(n)) {
+                self.errors.push(format!("{at}.icon: \"{name}\" is not an OS icon. Icons: {}", icon_names().join(", ")));
+            }
+        }
+    }
+
+    fn check_ring(&mut self, props: &Map<String, Value>, path: &str) {
+        let has = |k: &str| props.get(k).is_some_and(|v| !v.is_null());
+        if has("value") == has("segments") {
+            self.errors.push(format!("{path}: a Ring has exactly one of value or segments"));
+        }
+        let n = props.get("segments").and_then(Value::as_array).map_or(0, Vec::len);
+        if n > RING_SEGMENTS {
+            self.lints.push(format!("RING {path}: {n} segments (the first {RING_SEGMENTS} are drawn)"));
+        }
+    }
+
+    fn check_link(&mut self, props: &Map<String, Value>, path: &str) {
+        let Some(url) = props.get("url").and_then(Value::as_str).filter(|u| !u.contains("{{")) else { return };
+        if url.starts_with("http://") {
+            self.lints.push(format!("HTTP LINK {path}: use https"));
+        } else if !url.starts_with("https://") {
+            self.errors.push(format!("{path}.props.url: a web link (https://...)"));
         }
     }
 
@@ -341,7 +440,12 @@ impl Report {
                     self.accents += usize::from(v >= w);
                 }
             }
-            "Chart" if !p("highlight").is_null() => self.accents += 1,
+            "Chart" | "Heatmap" if !p("highlight").is_null() => self.accents += 1,
+            "Ring" if p("segments").is_null() => {
+                if let (Some(v), Some(w)) = (p("value").as_f64(), p("warn").as_f64()) {
+                    self.accents += usize::from(v >= w);
+                }
+            }
             "Timeline" if !p("now").is_null() => self.accents += 1,
             "Shape" => {
                 self.accents += p("items").as_array().into_iter().flatten().filter(|i| i["accent"].as_bool() == Some(true)).count();
@@ -350,29 +454,34 @@ impl Report {
         }
         // Density, in lines.
         self.units += match ty {
-            "Stack" | "Grid" | "Card" | "Divider" => 0,
-            "List" | "KeyValue" | "Steps" | "Timeline" => count("items"),
+            "Stack" | "Grid" | "Card" | "Divider" | "Skeleton" => 0,
+            "List" | "KeyValue" | "Steps" | "Timeline" | "Agenda" | "Checklist" => count("items"),
             "Table" => count("rows") + 1,
-            "Chart" => 5,
-            "Image" | "Pattern" | "Glyph" | "Shape" => 3,
-            "Display" | "Gauge" => 2,
+            "Chart" | "Calendar" | "Image" | "Pattern" | "Glyph" | "Shape" | "Heatmap" | "NowPlaying" => 3,
+            "Display" | "Gauge" | "Ring" | "LinkCard" => 2,
             _ => 1,
         };
         // Heroes and numbers that need a source.
-        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart") {
+        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart" | "Delta" | "Ring" | "Sparkline" | "Heatmap" | "Countdown") {
             self.hero = true;
-            let value = if ty == "Chart" { p("data") } else { p("value") };
+        }
+        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart" | "Delta" | "Ring" | "Sparkline" | "Heatmap") {
+            let value = match ty {
+                "Chart" | "Sparkline" | "Heatmap" => p("data"),
+                "Ring" if !p("segments").is_null() => p("segments"),
+                _ => p("value"),
+            };
             let literal_number = match value {
                 Value::Number(_) => true,
                 Value::String(s) => !s.contains("{{") && s.chars().any(|c| c.is_ascii_digit()),
-                Value::Array(a) => a.iter().any(|x| !is_binding(x) && series_value(x).is_some()),
+                Value::Array(a) => a.iter().any(|x| !is_binding(x) && (series_value(x).is_some() || x.get("value").is_some_and(|v| v.is_number()))),
                 _ => false,
             };
             if literal_number && p("est").as_bool() != Some(true) {
                 self.unsourced.push(path.to_string());
             }
         }
-        if matches!(ty, "Metric" | "Display") {
+        if matches!(ty, "Metric" | "Display" | "Delta") {
             if let Some(v) = p("value").as_str().filter(|v| !v.contains("{{")) {
                 if v.chars().count() > VALUE_MAX {
                     self.lints.push(format!("VALUE LONG {path}: \"{v}\" ({} chars, max {VALUE_MAX})", v.chars().count()));
@@ -390,7 +499,8 @@ impl Report {
         // Labels.
         let label_keys: &[&str] = match ty {
             "Badge" => &["text"],
-            "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" => &["label"],
+            "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" | "Delta" | "Countdown" | "Ring" | "Sparkline" | "Heatmap"
+            | "Rating" | "Toggle" | "Slider" | "Segmented" | "Input" | "Calendar" | "Icon" => &["label"],
             "Card" | "Callout" => &["title"],
             _ => &[],
         };
@@ -412,7 +522,7 @@ impl Report {
             }
         }
         // Words and prose.
-        for k in ["text", "label", "title", "value", "items", "by", "caption", "delta"] {
+        for k in ["text", "label", "title", "value", "items", "by", "caption", "delta", "name", "sub", "artist", "done"] {
             self.add_text(p(k), matches!(ty, "Text" | "Markdown" | "Quote" | "Callout") && k == "text");
         }
     }
@@ -594,11 +704,11 @@ pub fn density_budget(size: &str) -> usize {
     match size {
         "1x1" => 2,
         "2x1" | "1x2" => 4,
-        "3x1" => 5,
-        "2x2" => 7,
-        "6x1" => 8,
-        "3x2" => 10,
-        _ => 12,
+        "3x1" => 7,
+        "2x2" => 8,
+        "6x1" => 10,
+        "3x2" => 12,
+        _ => 14,
     }
 }
 
@@ -629,6 +739,9 @@ pub fn lint_tile(r: &Report, cx: &TileContext) -> Vec<String> {
     if cx.size == "2x1" && r.types.len() > 4 {
         lints.push(format!("TYPES {} in a 2x1 (max 4)", r.types.len()));
     }
+    if r.actions > 1 {
+        lints.push(format!("ACTIONS {} rows (max 1 per tile: one set of next steps, at the bottom)", r.actions));
+    }
     if r.root_type == "Card" {
         lints.push("CARD ROOT: the OS draws the tile frame; put the content at the root".into());
     }
@@ -653,6 +766,45 @@ pub fn lint_tile(r: &Report, cx: &TileContext) -> Vec<String> {
         lints.push(l);
     }
     lints
+}
+
+/// What the interactive elements show before the user touches them, as tile state: a Toggle's,
+/// Slider's or Segmented's `value`, a Checklist's `done` per item id. So `{{state.<key>}}` binds from
+/// the first frame.
+pub fn state_defaults(el: &Value, out: &mut Map<String, Value>) {
+    let ty = el["type"].as_str().unwrap_or("");
+    let p = &el["props"];
+    if let Some(key) = p["key"].as_str().filter(|k| INTERACTIVE.contains(&ty) && !k.is_empty()) {
+        let value = match ty {
+            "Checklist" => {
+                let done: Map<String, Value> = p["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|it| match it {
+                        Value::Object(o) => {
+                            let text = o.get("text").map(plain)?;
+                            let id = o.get("id").map(plain).filter(|s| !s.is_empty()).unwrap_or(text);
+                            Some((id, Value::Bool(o.get("done").and_then(Value::as_bool).unwrap_or(false))))
+                        }
+                        Value::String(t) if !t.contains("{{") => Some((t.clone(), Value::Bool(false))),
+                        Value::Number(n) => Some((n.to_string(), Value::Bool(false))),
+                        _ => None,
+                    })
+                    .collect();
+                Some(Value::Object(done))
+            }
+            "Toggle" => Some(Value::Bool(p["value"].as_bool().unwrap_or(false))),
+            "Slider" | "Segmented" => Some(p["value"].clone()).filter(|v| !v.is_null() && !is_binding(v)),
+            _ => None,
+        };
+        if let Some(v) = value {
+            out.insert(key.to_string(), v);
+        }
+    }
+    for c in el["children"].as_array().into_iter().flatten() {
+        state_defaults(c, out);
+    }
 }
 
 /// Validates agent-defined context menu items.
@@ -700,8 +852,81 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_has_26_components() {
-        assert_eq!(components().len(), 26);
+    fn catalog_has_45_components() {
+        assert_eq!(components().len(), 45);
+    }
+
+    #[test]
+    fn icon_names_come_from_os_ui() {
+        let names = icon_names();
+        assert!(names.contains(&"calendar") && names.contains(&"sparkles") && names.len() > 40, "{names:?}");
+        assert!(Report::check(&json!({"type": "Icon", "props": {"name": "calendar"}}), "spec").errors.is_empty());
+        let bad = Report::check(&json!({"type": "Badge", "props": {"text": "x", "icon": "rocket"}}), "spec").errors;
+        assert!(bad.iter().any(|e| e.contains("not an OS icon")), "{bad:?}");
+    }
+
+    #[test]
+    fn interactive_elements_need_their_own_key() {
+        let errs = |spec: Value| Report::check(&spec, "spec").errors;
+        assert!(errs(json!({"type": "Toggle", "props": {"label": "Lights"}})).iter().any(|e| e.contains("needs props.key")));
+        assert!(errs(json!({"type": "Toggle", "props": {"label": "Lights", "key": "l"}})).is_empty());
+        let twice = json!({"type": "Stack", "children": [
+            {"type": "Slider", "props": {"key": "v"}}, {"type": "Input", "props": {"key": "v"}}]});
+        assert!(errs(twice).iter().any(|e| e.contains("used by another")));
+        let bad_mode = errs(json!({"type": "Input", "props": {"key": "q", "on_change": "shell"}}));
+        assert!(bad_mode.iter().any(|e| e.contains("not one of")), "{bad_mode:?}");
+    }
+
+    #[test]
+    fn actions_are_few_and_checked() {
+        let chip = |i: usize| json!({"label": format!("Step {i}"), "prompt": "x"});
+        let five = json!({"type": "Actions", "props": {"items": (0..5).map(chip).collect::<Vec<_>>()}});
+        assert!(Report::check(&five, "spec").errors.iter().any(|e| e.contains("at most 4")));
+        let bad = json!({"type": "Actions", "props": {"items": [{"label": "x", "run": ["sh", "-c", "y"]}, {"label": "y"}, {"label": "z", "prompt": "p", "icon": "nope"}]}});
+        assert_eq!(Report::check(&bad, "spec").errors.len(), 3);
+        let two_rows = json!({"type": "Stack", "children": [
+            {"type": "Actions", "props": {"items": [chip(1)]}}, {"type": "Actions", "props": {"items": [chip(2)]}}]});
+        let r = Report::check(&two_rows, "spec");
+        let cx = TileContext { title: "Mail", size: "2x1", material: None, source_every: None, data_file: false };
+        assert!(lint_tile(&r, &cx).iter().any(|l| l.starts_with("ACTIONS 2")));
+        let ok = json!({"type": "Actions", "props": {"items": [{"label": "Summarize", "icon": "sparkles", "prompt": "Summarize"}, {"label": "Next", "run": ["playerctl", "next"]}]}});
+        assert!(Report::check(&ok, "spec").errors.is_empty());
+    }
+
+    #[test]
+    fn new_components_validate_and_count() {
+        let ring = |p: Value| Report::check(&json!({"type": "Ring", "props": p}), "spec");
+        assert!(ring(json!({})).errors.iter().any(|e| e.contains("exactly one of value or segments")));
+        assert_eq!(ring(json!({"value": 95, "warn": 90})).accents, 1);
+        assert_eq!(ring(json!({"segments": [{"value": 3, "label": "a"}]})).accents, 0);
+        let link = |u: &str| Report::check(&json!({"type": "LinkCard", "props": {"url": u}}), "spec");
+        assert!(link("https://example.com").errors.is_empty());
+        assert!(!link("file:///etc/passwd").errors.is_empty());
+        assert!(link("http://example.com").lints.iter().any(|l| l.starts_with("HTTP LINK")));
+        let delta = Report::check(&json!({"type": "Delta", "props": {"value": 1250, "previous": 1200}}), "spec");
+        assert!(delta.errors.is_empty() && delta.unsourced.len() == 1);
+        let heat = Report::check(&json!({"type": "Heatmap", "props": {"data": "{{days|pluck:n}}", "highlight": 3}}), "spec");
+        assert!(heat.errors.is_empty() && heat.unsourced.is_empty() && heat.accents == 1);
+        let agenda = Report::check(&json!({"type": "Agenda", "props": {"items": [{"at": "09:30", "text": "Standup"}, "Lunch"]}}), "spec");
+        assert!(agenda.errors.is_empty() && agenda.units == 2, "{:?}", agenda.errors);
+        let long: Vec<String> = (0..14).map(|i| format!("t{i}")).collect();
+        let list = Report::check(&json!({"type": "Checklist", "props": {"key": "k", "items": long}}), "spec");
+        assert!(list.lints.iter().any(|l| l.starts_with("CHECKLIST")));
+        let count = Report::check(&json!({"type": "Countdown", "props": {"to": "{{next.start}}", "label": "standup"}}), "spec");
+        assert!(count.errors.is_empty() && count.hero && count.unsourced.is_empty());
+    }
+
+    #[test]
+    fn interactive_defaults_seed_the_state() {
+        let spec = json!({"type": "Stack", "children": [
+            {"type": "Toggle", "props": {"key": "lights", "label": "Lights", "value": true}},
+            {"type": "Slider", "props": {"key": "vol", "value": 40}},
+            {"type": "Segmented", "props": {"key": "u", "options": ["C", "F"]}},
+            {"type": "Checklist", "props": {"key": "todo", "items": ["Milk", {"id": "b", "text": "Bread", "done": true}]}},
+            {"type": "Input", "props": {"key": "q"}}]});
+        let mut out = Map::new();
+        state_defaults(&spec, &mut out);
+        assert_eq!(Value::Object(out), json!({"lights": true, "vol": 40, "todo": {"Milk": false, "b": true}}));
     }
 
     #[test]

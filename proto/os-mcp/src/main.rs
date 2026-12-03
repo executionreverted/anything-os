@@ -3,7 +3,10 @@
 //! preview, the design guide, OS tools and the attic. When settings.json `lang` changes, the server sends
 //! notifications/tools/list_changed, because descriptions and results name the UI language.
 //!
-//! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it).
+//! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it);
+//! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
+//! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
+//! workspace compose turns (workspaces.rs).
 mod artifact;
 mod attic;
 mod brief;
@@ -18,9 +21,13 @@ mod lang;
 mod ostools;
 mod paths;
 mod preview;
+mod probe;
+mod recipes;
 mod registry;
 mod spec;
+mod taste;
 mod tiles;
+mod workspaces;
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -105,6 +112,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => serve(),
+        ["--caps"] => println!("{}", json!(workspaces::CAPS)),
+        ["seed-fixed", "--defs", path] => match workspaces::seed_fixed(path) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         ["desktop-revert", name] => match desktop::revert(name) {
             Ok(text) => println!("{text}"),
             Err(e) => {
@@ -113,7 +128,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
             std::process::exit(2);
         }
     }

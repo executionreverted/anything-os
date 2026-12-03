@@ -52,12 +52,20 @@ impl Shell {
 
     /// Hands every queued event to its readers. Called by the shared ticker.
     pub(crate) fn drain_fx(&mut self) {
+        // The dock is in use while its input is open or the pointer is on it (a reply there is seen).
+        let ctx = os_sound::Context { dock_focused: self.desk.typing || self.desk.dock_hover, ..Default::default() };
         for ev in std::mem::take(&mut self.desk.fx_queue) {
-            sfx::play(ev);
+            sfx::play(ev.fx, ev.at.and_then(|(x, _)| self.pan(x)), ctx);
             if ev.fx == Fx::Reply {
                 // The reply ring leaves from the orb centre (dock, bottom middle).
                 self.backdrop.send(backdrop_client::Msg::Ring { x: 0.5, y: 0.95 });
             }
         }
+    }
+
+    /// Where `x` (desktop pixels) sits across the tile grid as last drawn: −1 left .. 1 right.
+    fn pan(&self, x: f32) -> Option<f32> {
+        let (l, r) = self.desk.rects.iter().fold((f32::MAX, f32::MIN), |(l, r), t| (l.min(t.1), r.max(t.1 + t.3)));
+        (r > l).then(|| ((x - l) / (r - l) * 2.0 - 1.0).clamp(-1.0, 1.0))
     }
 }

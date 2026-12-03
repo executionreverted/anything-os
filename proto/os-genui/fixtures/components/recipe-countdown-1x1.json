@@ -1,0 +1,11 @@
+{
+  "size": "1x1",
+  "spec": {
+    "props": {
+      "key": "left",
+      "label": "Holidays",
+      "to": "2026-12-24T18:00"
+    },
+    "type": "Countdown"
+  }
+}

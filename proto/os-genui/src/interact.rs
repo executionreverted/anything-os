@@ -1,0 +1,542 @@
+//! Interactive components: Checklist, Toggle, Slider, Segmented and Input write the tile's state;
+//! Actions is a row of next-step chips.
+//!
+//! State: each interactive element has a `key`; what the user sets is kept by the host under that key
+//! in the tile's state.json (bindable as `{{state.<key>}}`, visible to the agent in list_ui). The
+//! element's own `value` (a Checklist item's `done`) is the default until the user changes it.
+//! `on_change: "agent"` also tells the agent in one sentence ("Tile "x": the user set Units to "°F".").
+//!   {"type":"Checklist","props":{"key":"todo","items":["Milk",{"id":"b","text":"Bread","done":true}]}}
+//!   {"type":"Toggle","props":{"key":"lights","label":"Lights","value":true}}
+//!   {"type":"Slider","props":{"key":"vol","label":"Volume","min":0,"max":100,"step":5,"value":40,"unit":"%"}}
+//!   {"type":"Segmented","props":{"key":"units","options":["°C","°F"],"value":"°C","on_change":"agent"}}
+//!   {"type":"Input","props":{"key":"q","label":"Ask","placeholder":"a city","on_change":"agent"}}
+//!   {"type":"Actions","props":{"items":[{"label":"Summarize","prompt":"Summarize this thread"},
+//!     {"label":"Next","run":["playerctl","next"]}]}}
+use crate::action::{self, Run};
+use crate::check::Lint;
+use crate::props;
+use crate::render::Ren;
+use crate::{GenuiHost, RunState};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString};
+use os_ui::icons::{icon, Icon};
+use os_ui::style;
+use serde_json::{Map, Value};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// What the user changed in an interactive element.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub artifact: String,
+    /// The element's `key`: the state entry it writes.
+    pub key: String,
+    pub value: Value,
+    /// `on_change: "agent"`: the sentence that tells the agent (only on a commit).
+    pub tell: Option<String>,
+    /// A final change (a press, a released drag, a submit) the host saves; a drag in progress is not.
+    pub commit: bool,
+}
+
+/// An Input element, for the host's editable field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub artifact: String,
+    pub key: String,
+    pub placeholder: String,
+    /// What the field is called in the sentence to the agent (its label, or its key).
+    pub subject: String,
+    pub agent: bool,
+}
+
+impl Field {
+    /// The change a submitted text makes.
+    pub fn submit(&self, text: String) -> Change {
+        let tell = self.agent.then(|| format!("Tile \"{}\": the user entered \"{text}\" in {}.", self.artifact, self.subject));
+        Change { artifact: self.artifact.clone(), key: self.key.clone(), value: Value::String(text), tell, commit: true }
+    }
+}
+
+/// Height of a Checklist row and the gap between rows.
+pub(crate) const CHECK_ROW: f32 = 20.0;
+pub(crate) const CHECK_GAP: f32 = 8.0;
+/// A Toggle row, a Slider track, a Segmented bar, an Input field and an Actions chip row.
+pub(crate) const TOGGLE_H: f32 = 24.0;
+pub(crate) const SLIDER_H: f32 = 16.0;
+pub(crate) const SEGMENTED_H: f32 = 28.0;
+pub(crate) const INPUT_H: f32 = 34.0;
+pub(crate) const CHIP_H: f32 = 26.0;
+/// A label line above a Slider, Segmented or Input (with its gap).
+pub(crate) const FIELD_LABEL: f32 = 22.0;
+/// At most this many Actions chips are drawn.
+pub const ACTIONS_MAX: usize = 4;
+/// Space a chip takes besides its label: padding, border and the gap after it.
+pub(crate) const CHIP_EXTRA: f32 = 26.0;
+/// Chip label size, and its icon with the gap after it.
+pub(crate) const CHIP_TEXT: f32 = 10.0;
+pub(crate) const CHIP_ICON: f32 = 12.0;
+
+/// "the user set Volume to 40" values: strings quoted, numbers and booleans as they are.
+fn shown(v: &Value) -> String {
+    match v {
+        Value::String(s) => format!("\"{s}\""),
+        other => other.to_string(),
+    }
+}
+
+/// What the agent calls the element: its label, or its key.
+fn subject(el: &Value) -> String {
+    match props::text(el, "label") {
+        l if l.is_empty() => props::text(el, "key"),
+        l => l,
+    }
+}
+
+fn tells_agent(el: &Value) -> bool {
+    props::s(el, "on_change") == "agent"
+}
+
+/// A Checklist item's id (its `id`, else its text) and text.
+pub(crate) fn check_item(it: &Value) -> (String, String, bool) {
+    match it {
+        Value::Object(o) => {
+            let text = props::display(o.get("text").unwrap_or(&Value::Null));
+            let id = o.get("id").map(props::display).filter(|s| !s.is_empty()).unwrap_or_else(|| text.clone());
+            (id, text, o.get("done").and_then(Value::as_bool).unwrap_or(false))
+        }
+        other => {
+            let t = props::display(other);
+            (t.clone(), t, false)
+        }
+    }
+}
+
+/// Slider bounds and step: (min, max, step), never empty.
+pub(crate) fn slider_range(el: &Value) -> (f64, f64, f64) {
+    let min = props::num(el, "min").unwrap_or(0.0);
+    let max = props::num(el, "max").unwrap_or(100.0).max(min + 1e-9);
+    let step = props::num(el, "step").filter(|s| *s > 0.0).unwrap_or(1.0);
+    (min, max, step)
+}
+
+/// The value at `frac` (0..1) of the track, snapped to the step; whole steps stay integers in JSON.
+pub(crate) fn slider_value((min, max, step): (f64, f64, f64), frac: f32) -> Value {
+    let raw = min + frac.clamp(0.0, 1.0) as f64 * (max - min);
+    let v = (min + ((raw - min) / step).round() * step).clamp(min, max);
+    if step.fract() == 0.0 && min.fract() == 0.0 {
+        Value::from(v.round() as i64)
+    } else {
+        Value::from((v * 1e6).round() / 1e6)
+    }
+}
+
+/// Segmented options as (value, label).
+pub(crate) fn options(el: &Value) -> Vec<(Value, String)> {
+    props::items(el, "options")
+        .iter()
+        .map(|o| match o {
+            Value::Object(m) => {
+                let v = m.get("value").cloned().unwrap_or(Value::Null);
+                let label = m.get("label").map(props::display).unwrap_or_else(|| props::display(&v));
+                (v, label)
+            }
+            other => (other.clone(), props::display(other)),
+        })
+        .collect()
+}
+
+/// What an Actions chip does.
+#[derive(Clone)]
+pub(crate) enum Act {
+    Prompt(String),
+    Run(Run),
+    /// A `run` the allowlist refused: the chip does nothing.
+    Refused,
+}
+
+impl Act {
+    pub(crate) fn of(item: &Value) -> Act {
+        if let Some(run) = item.get("run").filter(|r| !r.is_null()) {
+            return action::parse(run).map_or(Act::Refused, Act::Run);
+        }
+        item.get("prompt").and_then(Value::as_str).map_or(Act::Refused, |p| Act::Prompt(p.to_string()))
+    }
+}
+
+impl<H: GenuiHost> Ren<'_, H> {
+    /// The element's value in the tile's state.
+    fn current(&self, el: &Value) -> Option<&Value> {
+        let key = props::s(el, "key");
+        if key.is_empty() {
+            return None;
+        }
+        self.host.state(self.sc.artifact)?.get(key)
+    }
+
+    fn change(&self, el: &Value, value: Value, tell: Option<String>, commit: bool) -> Change {
+        Change { artifact: self.sc.artifact.to_string(), key: props::s(el, "key").to_string(), value, tell, commit }
+    }
+
+    /// A pill key that sends a prompt or runs an allowed action. A run chip stays down while it runs and
+    /// shows the NEEDS-YOU red when it failed.
+    pub(crate) fn chip(&self, id: String, label: &str, icon: &str, act: Act, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
+        let pal = *self.pal();
+        let state = if matches!(act, Act::Run(_)) { self.host.run_state(&id) } else { RunState::Idle };
+        if let Act::Refused = act {
+            self.host.lint(Lint::Action(format!("{label}: needs prompt or an allowed run")));
+        }
+        let mut chip = div()
+            .id(SharedString::from(id.clone()))
+            .flex_none()
+            .h(px(CHIP_H))
+            .px(px(11.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded_full()
+            .border_1()
+            .border_color(pal.faint)
+            .bg(if state == RunState::Pending { pal.key_hover } else { pal.bg })
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.key).border_color(pal.muted))
+            .active(move |s| s.bg(pal.key_hover));
+        if let RunState::Failed(_) = state {
+            chip = chip.child(div().size(px(5.0)).rounded_full().bg(style::red())); // red: NEEDS-YOU
+        }
+        let artifact = self.sc.artifact.to_string();
+        chip.children(self.named_icon(icon, CHIP_ICON, pal.fg)).child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.fg).child(self.upper(label))).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut H, _e, _w, cx| {
+                cx.stop_propagation();
+                match &act {
+                    Act::Prompt(p) => this.on_prompt(p.clone(), cx),
+                    Act::Run(run) => this.on_run(artifact.clone(), id.clone(), run.clone(), cx),
+                    Act::Refused => {}
+                }
+            }),
+        )
+    }
+
+    /// Next steps: up to four chips, each a prompt for the agent or a direct action.
+    pub(crate) fn actions(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let chips: Vec<AnyElement> = props::items(el, "items")
+            .iter()
+            .take(ACTIONS_MAX)
+            .enumerate()
+            .map(|(i, it)| {
+                let icon = it.get("icon").and_then(Value::as_str).unwrap_or("");
+                self.chip(format!("act-{path}-{i}"), &props::display(&it["label"]), icon, Act::of(it), cx).into_any_element()
+            })
+            .collect();
+        div().flex().items_center().gap(px(6.0)).overflow_hidden().children(chips).into_any_element()
+    }
+
+    /// Rows that tick off. A press flips the item and keeps the whole list's state.
+    pub(crate) fn checklist(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let saved = self.current(el).and_then(Value::as_object);
+        let items: Vec<(String, String, bool)> = props::items(el, "items")
+            .iter()
+            .map(|it| {
+                let (id, text, done) = check_item(it);
+                let done = saved.and_then(|m| m.get(&id)).and_then(Value::as_bool).unwrap_or(done);
+                (id, text, done)
+            })
+            .collect();
+        let all: Rc<Map<String, Value>> = Rc::new(items.iter().map(|(id, _, d)| (id.clone(), Value::Bool(*d))).collect());
+        let (agent, artifact, key, subject) = (tells_agent(el), self.sc.artifact.to_string(), props::text(el, "key"), subject(el));
+        let compact = self.sc.compact;
+        let rows = items.into_iter().enumerate().map(|(i, (id, text, done))| {
+            let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+            let tick = if done { tick.bg(pal.fg).border_color(pal.fg).child(icon(Icon::Check, 11.0, pal.bg)) } else { tick.border_color(pal.faint) };
+            let mut label = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(if done { pal.muted } else { pal.fg }).child(text.clone());
+            if done {
+                label = label.line_through();
+            }
+            if compact {
+                label = label.truncate();
+            }
+            let all = all.clone();
+            let (artifact, key, subject) = (artifact.clone(), key.clone(), subject.clone());
+            div()
+                .id(SharedString::from(format!("chk-{path}-{i}")))
+                .min_h(px(CHECK_ROW))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.key))
+                .child(tick)
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut H, _e, _w, cx| {
+                        cx.stop_propagation();
+                        let mut map = (*all).clone();
+                        map.insert(id.clone(), Value::Bool(!done));
+                        let verb = if done { "unchecked" } else { "checked" };
+                        let tell = agent.then(|| format!("Tile \"{artifact}\": the user {verb} \"{text}\" in {subject}."));
+                        this.on_change(Change { artifact: artifact.clone(), key: key.clone(), value: Value::Object(map), tell, commit: true }, cx);
+                    }),
+                )
+        });
+        div().flex().flex_col().gap(px(CHECK_GAP)).children(rows).into_any_element()
+    }
+
+    /// A label and an on/off switch; a press anywhere on the row flips it.
+    pub(crate) fn toggle(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let on = self.current(el).and_then(Value::as_bool).unwrap_or_else(|| props::flag(el, "value"));
+        let knob = div().size(px(12.0)).rounded_full().bg(if on { pal.bg } else { pal.muted });
+        let track = div()
+            .w(px(32.0))
+            .h(px(18.0))
+            .flex_none()
+            .rounded_full()
+            .border_1()
+            .border_color(if on { pal.fg } else { pal.faint })
+            .bg(if on { pal.fg } else { pal.key })
+            .px(px(2.0))
+            .flex()
+            .items_center()
+            .when(on, |t| t.justify_end())
+            .child(knob);
+        let tell = tells_agent(el).then(|| format!("Tile \"{}\": the user set {} to {}.", self.sc.artifact, subject(el), !on));
+        let change = self.change(el, Value::Bool(!on), tell, true);
+        div()
+            .id(SharedString::from(format!("tgl-{path}")))
+            .h(px(TOGGLE_H))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(props::text(el, "label")))
+            .child(track)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, _e, _w, cx| {
+                    cx.stop_propagation();
+                    this.on_change(change.clone(), cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// A hairline track with a knob. Pressing sets the value, dragging moves it, releasing keeps it
+    /// (and tells the agent, with on_change agent).
+    pub(crate) fn slider(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let range = slider_range(el);
+        let value = self.current(el).and_then(props::as_num).or_else(|| props::num(el, "value")).unwrap_or(range.0).clamp(range.0, range.1);
+        let frac = ((value - range.0) / (range.1 - range.0)) as f32;
+        let unit = props::text(el, "unit");
+        let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let seen = bounds.clone();
+        let track = canvas(
+            move |b, _, _| seen.set(b),
+            move |b, (), window, _| {
+                let (w, h) = (crate::paint::width(&b), crate::paint::height(&b));
+                let r = 6.0;
+                let x = r + frac * (w - 2.0 * r);
+                crate::paint::rect(window, &b, r, h / 2.0 - 1.0, w - 2.0 * r, 2.0, 1.0, pal.off);
+                crate::paint::rect(window, &b, r, h / 2.0 - 1.0, x - r, 2.0, 1.0, pal.fg);
+                crate::paint::dot(window, &b, x, h / 2.0, 2.0 * r, pal.fg);
+            },
+        )
+        .absolute()
+        .size_full();
+        let (artifact, key, agent, subject) = (self.sc.artifact.to_string(), props::text(el, "key"), tells_agent(el), subject(el));
+        let at = move |b: Bounds<Pixels>, x: Pixels| {
+            let w = (b.size.width / px(1.0) - 12.0).max(1.0);
+            slider_value(range, ((x - b.origin.x) / px(1.0) - 6.0) / w)
+        };
+        let change = move |value: Value, commit: bool| {
+            let tell = (agent && commit).then(|| format!("Tile \"{artifact}\": the user set {subject} to {value}."));
+            Change { artifact: artifact.clone(), key: key.clone(), value, tell, commit }
+        };
+        let (down, moved, up, out) = (change.clone(), change.clone(), change.clone(), change);
+        let (b1, b2, b3, b4) = (bounds.clone(), bounds.clone(), bounds.clone(), bounds);
+        let (art, k) = (self.sc.artifact.to_string(), props::text(el, "key"));
+        let (art2, k2, art3, k3) = (art.clone(), k.clone(), art.clone(), k.clone());
+        let input = div()
+            .id(SharedString::from(format!("sld-{path}")))
+            .relative()
+            .w_full()
+            .h(px(SLIDER_H))
+            .cursor_pointer()
+            .child(track)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, e: &MouseDownEvent, _w, cx| {
+                    cx.stop_propagation();
+                    this.on_change(down(at(b1.get(), e.position.x), false), cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this: &mut H, e: &MouseMoveEvent, _w, cx| {
+                if e.pressed_button == Some(MouseButton::Left) && this.draft(&art, &k) {
+                    this.on_change(moved(at(b2.get(), e.position.x), false), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, e: &MouseUpEvent, _w, cx| {
+                    if this.draft(&art2, &k2) {
+                        this.on_change(up(at(b3.get(), e.position.x), true), cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, e: &MouseUpEvent, _w, cx| {
+                    if this.draft(&art3, &k3) {
+                        this.on_change(out(at(b4.get(), e.position.x), true), cx);
+                    }
+                }),
+            );
+        let mut col = div().flex().flex_col().gap(px(6.0));
+        let label = props::text(el, "label");
+        if !label.is_empty() || !unit.is_empty() {
+            let shown = props::display(&slider_value(range, frac));
+            col = col.child(
+                div()
+                    .h(px(FIELD_LABEL - 6.0))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(self.label(&label))
+                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(format!("{shown}{unit}"))),
+            );
+        }
+        col.child(input).into_any_element()
+    }
+
+    /// One choice of a few, as a segmented bar.
+    pub(crate) fn segmented(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let chosen = self.current(el).or_else(|| props::get(el, "value")).cloned().unwrap_or(Value::Null);
+        let agent = tells_agent(el);
+        let subject = subject(el);
+        let segs = options(el).into_iter().enumerate().map(|(i, (value, label))| {
+            let on = value == chosen;
+            let tell = agent.then(|| format!("Tile \"{}\": the user set {subject} to {}.", self.sc.artifact, shown(&value)));
+            let change = self.change(el, value, tell, true);
+            div()
+                .id(SharedString::from(format!("seg-{path}-{i}")))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .when(on, |s| s.bg(pal.fg))
+                .when(!on, |s| s.cursor_pointer().hover(move |h| h.bg(pal.key_hover)))
+                .child(div().truncate().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(if on { pal.bg } else { pal.muted }).child(self.upper(&label)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut H, _e, _w, cx| {
+                        cx.stop_propagation();
+                        if !on {
+                            this.on_change(change.clone(), cx);
+                        }
+                    }),
+                )
+        });
+        let bar = div().h(px(SEGMENTED_H)).p(px(2.0)).flex().gap(px(2.0)).rounded(px(9.0)).border_1().border_color(pal.edge).bg(pal.key).children(segs);
+        self.with_label(el, bar.into_any_element())
+    }
+
+    /// A single-line field; Enter submits. Without a keyboard host it shows the last value read-only.
+    pub(crate) fn input(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let field = Field {
+            artifact: self.sc.artifact.to_string(),
+            key: props::text(el, "key"),
+            placeholder: props::text(el, "placeholder"),
+            subject: subject(el),
+            agent: tells_agent(el),
+        };
+        let placeholder = field.placeholder.clone();
+        let body = match self.host.text_input(field, cx) {
+            Some(editor) => editor,
+            None => {
+                let last = self.current(el).map(props::display).unwrap_or_default();
+                let (text, ink, mono) = if last.is_empty() { (self.upper(&placeholder), pal.faint, true) } else { (last, pal.fg, false) };
+                div()
+                    .truncate()
+                    .font_family(if mono { style::mono() } else { style::sans() })
+                    .text_size(px(if mono { 13.0 } else { style::size::BODY + 1.0 }))
+                    .text_color(ink)
+                    .child(text)
+                    .into_any_element()
+            }
+        };
+        let frame = div()
+            .id(SharedString::from(format!("inp-{path}")))
+            .h(px(INPUT_H))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(pal.edge)
+            .bg(pal.key)
+            .overflow_hidden()
+            .child(div().flex_1().min_w_0().child(body))
+            // The field takes its own presses: the tile under it does not open.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_this: &mut H, _e, _w, cx| cx.stop_propagation()));
+        self.with_label(el, frame.into_any_element())
+    }
+
+    /// A control with its mono label above it.
+    fn with_label(&self, el: &Value, control: AnyElement) -> AnyElement {
+        let label = props::text(el, "label");
+        if label.is_empty() {
+            return control;
+        }
+        div().flex().flex_col().gap(px(6.0)).child(self.label(&label).h(px(FIELD_LABEL - 6.0))).child(control).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn slider_snaps_to_the_step() {
+        let r = slider_range(&json!({ "type": "Slider", "props": { "min": 0, "max": 100, "step": 5 } }));
+        assert_eq!(slider_value(r, 0.42), json!(40));
+        assert_eq!(slider_value(r, 0.43), json!(45));
+        assert_eq!(slider_value(r, -1.0), json!(0));
+        assert_eq!(slider_value(r, 2.0), json!(100));
+        let fine = slider_range(&json!({ "type": "Slider", "props": { "min": 0, "max": 1, "step": 0.1 } }));
+        assert_eq!(slider_value(fine, 0.33), json!(0.3));
+    }
+
+    #[test]
+    fn checklist_items_have_ids() {
+        assert_eq!(check_item(&json!("Milk")), ("Milk".into(), "Milk".into(), false));
+        assert_eq!(check_item(&json!({ "id": "b", "text": "Bread", "done": true })), ("b".into(), "Bread".into(), true));
+        assert_eq!(check_item(&json!({ "text": "Eggs" })).0, "Eggs");
+    }
+
+    #[test]
+    fn options_and_submit() {
+        let el = json!({ "type": "Segmented", "props": { "options": ["°C", { "value": "f", "label": "°F" }] } });
+        assert_eq!(options(&el), vec![(json!("°C"), "°C".to_string()), (json!("f"), "°F".to_string())]);
+        let f = Field { artifact: "trip".into(), key: "city".into(), placeholder: String::new(), subject: "City".into(), agent: true };
+        let c = f.submit("Rome".into());
+        assert_eq!(c.tell.as_deref(), Some("Tile \"trip\": the user entered \"Rome\" in City."));
+        assert!(c.commit && c.value == json!("Rome"));
+        assert_eq!(Field { agent: false, ..f }.submit("x".into()).tell, None);
+    }
+
+    #[test]
+    fn chip_actions_go_through_the_allowlist() {
+        assert!(matches!(Act::of(&json!({ "label": "x", "prompt": "Summarize" })), Act::Prompt(_)));
+        assert!(matches!(Act::of(&json!({ "label": "x", "run": ["playerctl", "next"] })), Act::Run(_)));
+        assert!(matches!(Act::of(&json!({ "label": "x", "run": ["sh", "-c", "x"] })), Act::Refused));
+        assert!(matches!(Act::of(&json!({ "label": "x" })), Act::Refused));
+    }
+}

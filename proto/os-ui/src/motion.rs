@@ -1,20 +1,72 @@
-//! Motion core: named spring presets over `gpui::SpringConfig`, a spring that keeps its velocity
-//! when retargeted, a five-spring rect, a frame clock and the `Animated` trait every moving
-//! surface implements.
+//! Motion core: the OS's one vocabulary of movement. Every moving pixel in the shell and the apps
+//! comes from a spring here; nothing animates on a duration or a linear ramp.
 //!
-//! GEOMETRY SPRINGS, CONTENT STEPS, INPUT IS INSTANT. Springs move rects, the island, detail,
-//! menus and the plate; content steps; hover and press colour never animate.
+//! # Spec (normative for every surface)
 //!
-//! The integrator is gpui's analytic propagator, so a step is exact for any dt: 30 Hz and 60 Hz
-//! land on the same curve, and an idle surface costs nothing because `step` reports rest.
+//! **Physics.** A preset is a damped spring named by intent and given as `response` (the period of
+//! the undamped oscillation, in seconds: how quickly it gets there) and `damping` (the damping
+//! ratio ζ: 1.0 = critically damped, never overshoots; below 1 it overshoots once and settles).
+//! Mass is 1, so `k = (2π / response)²` and `c = 4π·ζ / response`. The integrator is gpui's
+//! analytic propagator: a step is exact for any `dt`, so 60, 30 and 12 fps sample the same curve
+//! (tested). Retargeting (`to`, `to_with`, `to_after`) keeps position and velocity, so every
+//! animation is interruptible mid-flight without a kink; `place` hands a thrown velocity (a drag
+//! release) to the spring.
 //!
-//! Hyprland: the `spring` curve in hyprland.lua (mass 1, stiffness 260, damping 26) is OPEN.
-//! hyprutils advances spring curves analytically on the real frame dt (`advanceSpring` in
-//! src/animation/Spring.cpp) and reads the animation's `speed` only for bezier curves
-//! (`getPercent`), so `speed = 4` on windowsIn/windowsMove does not scale spring time and a
-//! window opening and a tile opening share one trajectory. This was read from the hyprutils
-//! source, not traced on the VM; windowsIn additionally maps the same value onto `popin 92%`.
-//! Recommendation for W10: keep k 260 / c 26 in both places and leave `speed` as is.
+//! **Presets** (`t95` = time to stay within 5% of a step from rest; overshoot of a step):
+//!
+//! | Preset   | response | ζ    | t95    | overshoot | Use it for |
+//! |----------|----------|------|--------|-----------|------------|
+//! | SNAP     | 0.17 s   | 1.00 | 128 ms | 0         | press, light intensity, content opacity, anything the hand feels |
+//! | PRESS    | 0.21 s   | 0.62 | 172 ms | 8%        | release and drop settle (paired with `kick`) |
+//! | SLAB     | 0.21 s   | 0.90 | 134 ms | 0.2%      | a highlight slab following the pointer or keys |
+//! | POP      | 0.26 s   | 0.72 | 125 ms | 4%        | menus, chips, buds: small things appearing from a point |
+//! | MORPH    | 0.32 s   | 0.82 | 179 ms | 1%        | one shape becoming another (dock↔input, island segments, dropdowns) |
+//! | CLOSE    | 0.30 s   | 1.00 | 226 ms | 0         | anything collapsing or returning home (lands exactly, no bounce) |
+//! | OPEN     | 0.39 s   | 0.81 | 213 ms | 1.3%      | a shared element growing into a view (tile→detail); Hyprland windows |
+//! | LAYOUT   | 0.36 s   | 0.92 | 233 ms | 0.1%      | grid reflow, reorder, `arrange`, the scrim |
+//! | DATA     | 0.28 s   | 1.00 | 212 ms | 0         | number roll, bars, gauges |
+//! | SCROLL   | 0.42 s   | 1.00 | 318 ms | 0         | wheel and kinetic scrolling (`step_ramp`) |
+//! | GLIDE    | 0.45 s   | 1.00 | 340 ms | 0         | large travel: panels and sheets sliding, recede, workspace slides |
+//! | SETTLE   | 0.40 s   | 0.75 | 196 ms | 3%        | arrivals: content settling into place, cascade entrances, born tiles |
+//! | DRIFT    | 0.57 s   | 1.00 | 432 ms | 0         | slow ambient state (orb attention, cadence) |
+//! | EMPHASIS | 0.34 s   | 0.55 | 279 ms | 12%       | attention only, small amplitude (a nudge, a refused action) |
+//! | BREATH   | 0.21 s   | 0.35 | 263 ms | 31%       | the submit kick only |
+//!
+//! Picking one: ask what the motion *means*. Growing into a view: OPEN. Going back: CLOSE (a close
+//! must land on a live target without overshoot). Things rearranging: LAYOUT. Something arriving:
+//! SETTLE. A big panel sliding: GLIDE. Fading content: SNAP. Never invent a spring inline; add a
+//! preset here (with a row above and a t95 test) if none fits. Hyprland's curves are the same
+//! springs (`hl.curve("os-open", ...)` etc. in hyprland.lua; a test keeps them in sync).
+//!
+//! **Grammar.** Geometry springs (rects, presence, lift, scrim). Content steps or fades (print-in,
+//! dot flashes, number rolls). Input is instant (hover colour, keycap press colour). Opacity is
+//! never the only cue for something arriving or leaving: pair it with a few px of travel or a
+//! size change. Text-bearing content is laid out at its final size and revealed (clip, opacity),
+//! never scaled: gpui has no transforms, and a resized text box reflows. Depth is flat: lift and
+//! recede are scale-by-padding (the paper grows, the content box does not) plus brightness; no
+//! shadows on tiles.
+//!
+//! **Choreography.** One leader, then followers: the element the user touched moves first, the
+//! rest follow with `Stagger` (12–20 ms per item, capped at 120 ms total) or `Cascade` (delay by
+//! distance from the origin of the action). Closing is quicker than opening (CLOSE vs OPEN) and
+//! its content leaves first (opacity out over SNAP before the shape collapses). Entrances overlap:
+//! start the next stage at ~60% of the previous one's travel, never after it settles.
+//!
+//! **Lean (CPU rendering).** Same springs, fewer frames. A surface that is rendered on the CPU does
+//! not request vsync frames; it draws at `Keyframes` instants, chosen where the spring's step
+//! response crosses equal progress levels (so every drawn frame moves the same distance:
+//! stop-motion that decelerates in time, never a stutter). Full-screen multi-element transitions
+//! take 2–3 keys; a single-surface morph (tile→detail) takes up to 5 keys within 300 ms; the last
+//! key settles every spring exactly. Hover and press are single frames. Soft gradients never step.
+//!
+//! **Reduce motion** (`"reduce_motion": true` in settings.json or `OS_MOTION=off`, read through
+//! `look()`). Geometry snaps (no travel, no scale); opacity may still fade over SNAP so changes are
+//! not abrupt; nothing bounces; `Keyframes` collapse to a single frame.
+//!
+//! **Cost.** Idle = no frames: a spring at rest returns false from `step`, and a surface requests
+//! frames only while some `step` returned true. Springs are `Copy` with no heap; `Keyframes` is a
+//! fixed array computed once per transition. Never allocate per frame for motion state.
+use std::f32::consts::TAU;
 use std::time::Instant;
 
 use gpui::{point, px, size, Bounds, Pixels, SpringConfig, SpringState};
@@ -26,24 +78,7 @@ pub const EPS_RATIO: f32 = 0.002;
 /// Settling tolerance for angles in radians.
 pub const EPS_ANGLE: f32 = 0.001;
 
-/// The named springs (mass 1). `t95` is the time to stay within 5% of a step from rest.
-///
-/// | Preset | k    | c     | ζ    | t95    | Used for |
-/// |--------|------|-------|------|--------|----------|
-/// | SNAP   | 1400 | 2√k   | 1.00 | 127 ms | press, light intensity, content opacity |
-/// | PRESS  | 900  | 37.2  | 0.62 | 172 ms | release/drop settle |
-/// | SLAB   | 900  | 54.0  | 0.90 | 134 ms | menu highlight slab |
-/// | POP    | 600  | 35.3  | 0.72 | 122 ms | menus, chips, ghost→tile |
-/// | MORPH  | 380  | 32.0  | 0.82 | 180 ms | dock↔input, island segments |
-/// | CLOSE  | 420  | 2√k   | 1.00 | 232 ms | anything collapsing |
-/// | OPEN   | 260  | 26.0  | 0.81 | 212 ms | tile→detail, deck tile→stage (Full) |
-/// | LAYOUT | 300  | 31.9  | 0.92 | 240 ms | grid reflow, `arrange`, scrim |
-/// | DATA   | 500  | 2√k   | 1.00 | 212 ms | number roll, bars |
-/// | SCROLL | 220  | 2√k   | 1.00 | 320 ms | wheel (`step_ramp`) |
-/// | LEAN   | 120  | 2√k   | 1.00 | 433 ms | orb attention, cadence |
-/// | BREATH | 900  | 21.0  | 0.35 | 263 ms | the submit kick only |
-///
-/// The ζ = 1.00 presets are exactly critical (c = 2√k), so they never overshoot.
+/// The named springs (mass 1), specified by response and damping ratio. See the module doc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Snap,
@@ -56,12 +91,15 @@ pub enum Preset {
     Layout,
     Data,
     Scroll,
-    Lean,
+    Glide,
+    Settle,
+    Drift,
+    Emphasis,
     Breath,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 12] = [
+    pub const ALL: [Preset; 15] = [
         Preset::Snap,
         Preset::Press,
         Preset::Slab,
@@ -72,26 +110,54 @@ impl Preset {
         Preset::Layout,
         Preset::Data,
         Preset::Scroll,
-        Preset::Lean,
+        Preset::Glide,
+        Preset::Settle,
+        Preset::Drift,
+        Preset::Emphasis,
         Preset::Breath,
     ];
 
-    pub fn config(self) -> SpringConfig {
-        let critical = |k: f32| SpringConfig::new(k, 2.0 * k.sqrt(), 1.0);
+    /// `(response in seconds, damping ratio)`.
+    pub const fn spec(self) -> (f32, f32) {
         match self {
-            Preset::Snap => critical(1400.0),
-            Preset::Press => SpringConfig::new(900.0, 37.2, 1.0),
-            Preset::Slab => SpringConfig::new(900.0, 54.0, 1.0),
-            Preset::Pop => SpringConfig::new(600.0, 35.3, 1.0),
-            Preset::Morph => SpringConfig::new(380.0, 32.0, 1.0),
-            Preset::Close => critical(420.0),
-            Preset::Open => SpringConfig::new(260.0, 26.0, 1.0),
-            Preset::Layout => SpringConfig::new(300.0, 31.9, 1.0),
-            Preset::Data => critical(500.0),
-            Preset::Scroll => critical(220.0),
-            Preset::Lean => critical(120.0),
-            Preset::Breath => SpringConfig::new(900.0, 21.0, 1.0),
+            Preset::Snap => (0.17, 1.0),
+            Preset::Press => (0.21, 0.62),
+            Preset::Slab => (0.21, 0.90),
+            Preset::Pop => (0.26, 0.72),
+            Preset::Morph => (0.32, 0.82),
+            Preset::Close => (0.30, 1.0),
+            Preset::Open => (0.39, 0.81),
+            Preset::Layout => (0.36, 0.92),
+            Preset::Data => (0.28, 1.0),
+            Preset::Scroll => (0.42, 1.0),
+            Preset::Glide => (0.45, 1.0),
+            Preset::Settle => (0.40, 0.75),
+            Preset::Drift => (0.57, 1.0),
+            Preset::Emphasis => (0.34, 0.55),
+            Preset::Breath => (0.21, 0.35),
         }
+    }
+
+    /// Stiffness and damping for mass 1 (what Hyprland's `hl.curve` takes).
+    pub fn stiffness_damping(self) -> (f32, f32) {
+        let (response, zeta) = self.spec();
+        let omega = TAU / response;
+        (omega * omega, 2.0 * zeta * omega)
+    }
+
+    pub fn config(self) -> SpringConfig {
+        let (k, c) = self.stiffness_damping();
+        SpringConfig::new(k, c, 1.0)
+    }
+
+    /// Unit step response at `t` seconds (0 → 1 from rest).
+    pub fn response_at(self, t: f32) -> f32 {
+        self.config().step(SpringState::default(), 1.0, t).position
+    }
+
+    /// Seconds until a 0 → 1 step from rest settles within `eps`.
+    pub fn settle_secs(self, eps: f32) -> f32 {
+        self.config().settle_time(SpringState::default(), 1.0, eps).as_secs_f32()
     }
 }
 
@@ -108,12 +174,15 @@ pub struct Spring {
     target: f32,
     p: Preset,
     eps: f32,
+    /// A retarget waiting for its turn (`to_after`): seconds left and the target to take then.
+    delay: f32,
+    pending: f32,
 }
 
 impl Spring {
     /// A value at rest at `v`, settling within `eps`.
     pub fn new(p: Preset, v: f32, eps: f32) -> Self {
-        Spring { s: SpringState { position: v, velocity: 0.0 }, target: v, p, eps }
+        Spring { s: SpringState { position: v, velocity: 0.0 }, target: v, p, eps, delay: 0.0, pending: v }
     }
 
     /// A spring in logical pixels.
@@ -131,21 +200,40 @@ impl Spring {
         Self::new(p, v, EPS_ANGLE)
     }
 
-    /// Moves the target; the value keeps its position and velocity.
+    /// Moves the target; the value keeps its position and velocity. Cancels a pending `to_after`.
     pub fn to(&mut self, target: f32) {
         self.target = target;
+        self.delay = 0.0;
     }
 
     /// Moves the target and switches the preset (for example MORPH out, CLOSE in).
     pub fn to_with(&mut self, target: f32, p: Preset) {
-        self.target = target;
+        self.to(target);
         self.p = p;
+    }
+
+    /// Moves the target after `delay` seconds (choreography). Until then the value keeps heading
+    /// for its current target. A delay of 0 is `to`.
+    pub fn to_after(&mut self, target: f32, delay: f32) {
+        if delay <= 0.0 {
+            self.to(target);
+        } else {
+            self.delay = delay;
+            self.pending = target;
+        }
     }
 
     /// Jumps to `v` at rest.
     pub fn snap(&mut self, v: f32) {
         self.target = v;
+        self.delay = 0.0;
         self.s = SpringState { position: v, velocity: 0.0 };
+    }
+
+    /// Puts the value at `v` moving at `velocity` (units per second) and lets it spring to its
+    /// target from there: how a dragged or thrown thing is released.
+    pub fn place(&mut self, v: f32, velocity: f32) {
+        self.s = SpringState { position: v, velocity };
     }
 
     /// Adds `velocity` (units per second), as from an impulse.
@@ -161,17 +249,22 @@ impl Spring {
         self.s.velocity
     }
 
+    /// Where it is heading (a pending `to_after` target once it is due).
     pub fn target(&self) -> f32 {
-        self.target
+        if self.delay > 0.0 {
+            self.pending
+        } else {
+            self.target
+        }
     }
 
     pub fn preset(&self) -> Preset {
         self.p
     }
 
-    /// At the target with no velocity left.
+    /// At the target with no velocity and nothing pending.
     pub fn at_rest(&self) -> bool {
-        self.s.position == self.target && self.s.velocity == 0.0
+        self.delay <= 0.0 && self.s.position == self.target && self.s.velocity == 0.0
     }
 
     /// Advances toward a target moving at `target_velocity` units per second (the wheel). The
@@ -180,6 +273,7 @@ impl Spring {
         if target_velocity == 0.0 {
             return self.step(dt, reduce);
         }
+        self.delay = 0.0;
         if reduce {
             self.target += target_velocity * dt;
             self.snap(self.target);
@@ -190,13 +284,18 @@ impl Spring {
         true
     }
 
-    fn settle(&mut self) {
+    /// Lands on the target (and takes a pending target first).
+    pub fn settle(&mut self) {
+        if self.delay > 0.0 {
+            self.delay = 0.0;
+            self.target = self.pending;
+        }
         self.s = SpringState { position: self.target, velocity: 0.0 };
     }
 }
 
 impl Animated for Spring {
-    fn step(&mut self, dt: f32, reduce: bool) -> bool {
+    fn step(&mut self, mut dt: f32, reduce: bool) -> bool {
         if self.at_rest() {
             return false;
         }
@@ -205,12 +304,62 @@ impl Animated for Spring {
             return false;
         }
         let config = self.p.config();
+        if self.delay > 0.0 {
+            if dt < self.delay {
+                self.delay -= dt;
+                self.s = config.step(self.s, self.target, dt);
+                return true;
+            }
+            // The delay runs out inside this step: travel to the old target for the first part,
+            // then head for the new one with whatever velocity it has.
+            self.s = config.step(self.s, self.target, self.delay);
+            dt -= self.delay;
+            self.delay = 0.0;
+            self.target = self.pending;
+        }
         self.s = config.step(self.s, self.target, dt);
         if config.is_settled(self.s, self.target, self.eps) {
             self.settle();
             return false;
         }
         true
+    }
+}
+
+/// A point riding two springs (an offset, a pointer-following badge).
+#[derive(Clone, Copy, Debug)]
+pub struct Spring2 {
+    pub x: Spring,
+    pub y: Spring,
+}
+
+impl Spring2 {
+    pub fn px(p: Preset, x: f32, y: f32) -> Self {
+        Spring2 { x: Spring::px(p, x), y: Spring::px(p, y) }
+    }
+
+    pub fn to(&mut self, x: f32, y: f32) {
+        self.x.to(x);
+        self.y.to(y);
+    }
+
+    pub fn snap(&mut self, x: f32, y: f32) {
+        self.x.snap(x);
+        self.y.snap(y);
+    }
+
+    pub fn get(&self) -> (f32, f32) {
+        (self.x.get(), self.y.get())
+    }
+
+    pub fn at_rest(&self) -> bool {
+        self.x.at_rest() && self.y.at_rest()
+    }
+}
+
+impl Animated for Spring2 {
+    fn step(&mut self, dt: f32, reduce: bool) -> bool {
+        self.x.step(dt, reduce) | self.y.step(dt, reduce)
     }
 }
 
@@ -227,6 +376,11 @@ pub struct RectSpring {
 impl RectSpring {
     pub fn new(p: Preset, b: Bounds<Pixels>, r: f32) -> Self {
         let (x, y, w, h) = parts(b);
+        RectSpring { x: Spring::px(p, x), y: Spring::px(p, y), w: Spring::px(p, w), h: Spring::px(p, h), r: Spring::px(p, r) }
+    }
+
+    /// The same from plain `(x, y, w, h)`.
+    pub fn at(p: Preset, (x, y, w, h): (f32, f32, f32, f32), r: f32) -> Self {
         RectSpring { x: Spring::px(p, x), y: Spring::px(p, y), w: Spring::px(p, w), h: Spring::px(p, h), r: Spring::px(p, r) }
     }
 
@@ -248,8 +402,29 @@ impl RectSpring {
         self.r.to_with(r, p);
     }
 
+    /// Retargets to plain `(x, y, w, h)` with a preset, keeping every velocity.
+    pub fn to_rect(&mut self, (x, y, w, h): (f32, f32, f32, f32), r: f32, p: Preset) {
+        self.x.to_with(x, p);
+        self.y.to_with(y, p);
+        self.w.to_with(w, p);
+        self.h.to_with(h, p);
+        self.r.to_with(r, p);
+    }
+
+    /// Retargets after `delay` seconds (a follower in a stagger).
+    pub fn to_rect_after(&mut self, (x, y, w, h): (f32, f32, f32, f32), delay: f32) {
+        self.x.to_after(x, delay);
+        self.y.to_after(y, delay);
+        self.w.to_after(w, delay);
+        self.h.to_after(h, delay);
+    }
+
     pub fn snap(&mut self, b: Bounds<Pixels>, r: f32) {
         let (x, y, w, h) = parts(b);
+        self.snap_rect((x, y, w, h), r);
+    }
+
+    pub fn snap_rect(&mut self, (x, y, w, h): (f32, f32, f32, f32), r: f32) {
         self.x.snap(x);
         self.y.snap(y);
         self.w.snap(w);
@@ -259,21 +434,40 @@ impl RectSpring {
 
     /// The current rect (size never negative, even mid-overshoot).
     pub fn bounds(&self) -> Bounds<Pixels> {
-        Bounds::new(point(px(self.x.get()), px(self.y.get())), size(px(self.w.get().max(0.0)), px(self.h.get().max(0.0))))
+        let (x, y, w, h) = self.rect();
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    /// The current rect as `(x, y, w, h)`.
+    pub fn rect(&self) -> (f32, f32, f32, f32) {
+        (self.x.get(), self.y.get(), self.w.get().max(0.0), self.h.get().max(0.0))
     }
 
     pub fn target_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(point(px(self.x.target()), px(self.y.target())), size(px(self.w.target()), px(self.h.target())))
     }
 
+    pub fn target_rect(&self) -> (f32, f32, f32, f32) {
+        (self.x.target(), self.y.target(), self.w.target(), self.h.target())
+    }
+
     /// The corner radius for the current size: `min(r, w/2, h/2)`, so a bud is a pill.
     pub fn radius(&self) -> f32 {
-        let b = self.bounds();
-        self.r.get().min(b.size.width.as_f32() / 2.0).min(b.size.height.as_f32() / 2.0).max(0.0)
+        let (_, _, w, h) = self.rect();
+        self.r.get().min(w / 2.0).min(h / 2.0).max(0.0)
     }
 
     pub fn at_rest(&self) -> bool {
         self.x.at_rest() && self.y.at_rest() && self.w.at_rest() && self.h.at_rest() && self.r.at_rest()
+    }
+
+    /// Lands every spring on its target.
+    pub fn settle(&mut self) {
+        self.x.settle();
+        self.y.settle();
+        self.w.settle();
+        self.h.settle();
+        self.r.settle();
     }
 }
 
@@ -292,16 +486,173 @@ fn parts(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     (b.origin.x.as_f32(), b.origin.y.as_f32(), b.size.width.as_f32(), b.size.height.as_f32())
 }
 
+/// Index stagger: item `i` starts `i · step` seconds after the leader, never later than `max`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stagger {
+    pub step: f32,
+    pub max: f32,
+}
+
+impl Stagger {
+    /// Followers of a list or a grid (keys fading in, rows appearing).
+    pub const LIST: Stagger = Stagger { step: 0.016, max: 0.12 };
+    /// Neighbours making room after a removal or a drop.
+    pub const REFLOW: Stagger = Stagger { step: 0.012, max: 0.08 };
+
+    pub fn nth(&self, i: usize) -> f32 {
+        (i as f32 * self.step).min(self.max)
+    }
+}
+
+/// Spatial cascade: an item at distance `d` from the origin of the action starts `d / speed`
+/// seconds later, never later than `max`. Reads as a wave travelling from where it happened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cascade {
+    pub origin: (f32, f32),
+    /// Pixels per second the wave front travels.
+    pub speed: f32,
+    pub max: f32,
+}
+
+impl Cascade {
+    pub fn new(origin: (f32, f32), speed: f32, max: f32) -> Self {
+        Cascade { origin, speed, max }
+    }
+
+    pub fn delay(&self, (x, y): (f32, f32)) -> f32 {
+        let (dx, dy) = (x - self.origin.0, y - self.origin.1);
+        ((dx * dx + dy * dy).sqrt() / self.speed).min(self.max)
+    }
+}
+
+/// The current motion mode, from `look()`: the tier decides vsync frames vs `Keyframes`, and
+/// reduce-motion snaps geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    /// Rendered on the CPU: draw at keyframes, not at vsync.
+    pub lean: bool,
+    pub reduce: bool,
+}
+
+pub fn mode() -> Mode {
+    let look = crate::look::look();
+    Mode { lean: look.tier == crate::look::Tier::Lean, reduce: look.reduce_motion }
+}
+
+/// How many keyframes a stepped transition may have (fixed array, no heap).
+pub const MAX_KEYS: usize = 6;
+
+/// The frames a Lean surface draws for one transition: the instants where `preset`'s step response
+/// crosses `1/n, 2/n, …`, the last one where it has settled to 1% (every spring is then settled
+/// exactly). Each drawn frame thus moves the same distance. `capped` squeezes the schedule into a
+/// time budget (tile→detail ≤ 300 ms).
+#[derive(Clone, Copy, Debug)]
+pub struct Keyframes {
+    times: [f32; MAX_KEYS],
+    n: usize,
+    next: usize,
+    t: f32,
+}
+
+/// What a Lean surface does after drawing a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Beat {
+    /// Draw again in this many seconds.
+    In(f32),
+    /// This frame was the last key: settle every spring now and stop drawing.
+    Last,
+}
+
+impl Keyframes {
+    /// `keys` frames (1..=MAX_KEYS) after the first one. With reduce-motion there is one: the last.
+    pub fn new(p: Preset, keys: usize, reduce: bool) -> Self {
+        let n = if reduce { 1 } else { keys.clamp(1, MAX_KEYS) };
+        let mut times = [0.0; MAX_KEYS];
+        let end = p.settle_secs(0.01);
+        for (k, slot) in times.iter_mut().enumerate().take(n - 1) {
+            *slot = first_crossing(p, (k + 1) as f32 / n as f32, end);
+        }
+        times[n - 1] = if reduce { 0.0 } else { end };
+        Keyframes { times, n, next: 0, t: 0.0 }
+    }
+
+    /// Scales the schedule so its last key falls at most `secs` after the start.
+    pub fn capped(mut self, secs: f32) -> Self {
+        let end = self.times[self.n - 1];
+        if end > secs && end > 0.0 {
+            let f = secs / end;
+            self.times.iter_mut().for_each(|t| *t *= f);
+        }
+        self
+    }
+
+    /// The key instants (seconds from the start).
+    pub fn times(&self) -> &[f32] {
+        &self.times[..self.n]
+    }
+
+    /// Call once per drawn frame with the frame's dt. Returns when to draw next.
+    pub fn advance(&mut self, dt: f32) -> Beat {
+        self.t += dt;
+        // Skip keys whose time has come (a slow frame may cover several).
+        while self.next < self.n && self.times[self.next] <= self.t + 0.004 {
+            self.next += 1;
+        }
+        if self.next >= self.n {
+            Beat::Last
+        } else {
+            Beat::In(self.times[self.next] - self.t)
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.next >= self.n
+    }
+
+    /// Seconds until the last key.
+    pub fn remaining(&self) -> f32 {
+        (self.times[self.n - 1] - self.t).max(0.0)
+    }
+}
+
+/// First time the step response of `p` reaches `level` (< 1), within `[0, end]`.
+fn first_crossing(p: Preset, level: f32, end: f32) -> f32 {
+    // March in 2 ms steps to the first crossing (the response rises monotonically up to its first
+    // peak), then bisect. Runs once per transition, never per frame.
+    let mut lo = 0.0;
+    let mut hi = end;
+    let mut t = 0.0;
+    while t < end {
+        let next = t + 0.002;
+        if p.response_at(next) >= level {
+            lo = t;
+            hi = next;
+            break;
+        }
+        t = next;
+    }
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if p.response_at(mid) >= level {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
 /// Frame clock for a surface's springs. A long gap (a stall, a hidden surface) is clamped to
 /// `MAX_DT`; the first frame after `rest()` uses `FIRST_DT`, so an animation starting from idle
-/// does not jump by the idle time.
+/// does not jump by the idle time. `MAX_DT` is longer than the slowest Lean key interval, so
+/// stepped frames land on the true curve.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clock {
     last: Option<Instant>,
 }
 
 impl Clock {
-    pub const MAX_DT: f32 = 0.1;
+    pub const MAX_DT: f32 = 0.25;
     pub const FIRST_DT: f32 = 1.0 / 60.0;
 
     pub fn new() -> Self {
@@ -326,6 +677,23 @@ impl Clock {
     pub fn rest(&mut self) {
         self.last = None;
     }
+
+    /// The clock is running (a frame was ticked since the last `rest`).
+    pub fn running(&self) -> bool {
+        self.last.is_some()
+    }
+}
+
+/// Smoothstep of `t` between `a` and `b` (0 before, 1 after): for opacity derived from a
+/// geometry spring's progress ("content appears at 60% of the travel").
+pub fn ramp(t: f32, a: f32, b: f32) -> f32 {
+    let x = ((t - a) / (b - a)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Linear blend.
+pub fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 #[cfg(test)]
@@ -334,7 +702,9 @@ mod tests {
     use std::time::Duration;
 
     /// Documented t95 in ms, in `Preset::ALL` order.
-    const T95_MS: [f32; 12] = [127.0, 172.0, 134.0, 122.0, 180.0, 232.0, 212.0, 240.0, 212.0, 320.0, 433.0, 263.0];
+    const T95_MS: [f32; 15] = [128.0, 172.0, 134.0, 125.0, 179.0, 226.0, 213.0, 233.0, 212.0, 318.0, 340.0, 196.0, 432.0, 279.0, 263.0];
+    /// Documented overshoot of a step, in `Preset::ALL` order.
+    const OVERSHOOT: [f32; 15] = [0.0, 0.08, 0.002, 0.04, 0.01, 0.0, 0.013, 0.001, 0.0, 0.0, 0.0, 0.03, 0.0, 0.12, 0.31];
 
     /// Steps a 0 → 1 move at `hz` until rest; returns the trajectory sampled per frame.
     fn run(p: Preset, hz: f32) -> Vec<f32> {
@@ -350,13 +720,31 @@ mod tests {
     }
 
     #[test]
-    fn t95_matches_the_table_within_15_percent() {
+    fn t95_matches_the_table_within_10_percent() {
         let hz = 1000.0;
         for (p, want) in Preset::ALL.into_iter().zip(T95_MS) {
             let path = run(p, hz);
             let last_out = path.iter().rposition(|v| (v - 1.0).abs() > 0.05).map_or(0, |i| i + 1);
             let t95 = last_out as f32 / hz * 1000.0;
-            assert!((t95 - want).abs() <= want * 0.15, "{p:?}: t95 {t95} ms, table {want} ms");
+            assert!((t95 - want).abs() <= want * 0.10, "{p:?}: t95 {t95} ms, table {want} ms");
+        }
+    }
+
+    #[test]
+    fn overshoot_matches_the_table() {
+        for (p, want) in Preset::ALL.into_iter().zip(OVERSHOOT) {
+            let peak = run(p, 1000.0).into_iter().fold(f32::MIN, f32::max) - 1.0;
+            assert!((peak.max(0.0) - want).abs() <= 0.006 + want * 0.15, "{p:?}: overshoot {peak}, table {want}");
+        }
+    }
+
+    #[test]
+    fn spec_round_trips_through_stiffness_and_damping() {
+        for p in Preset::ALL {
+            let (response, zeta) = p.spec();
+            let (omega, z) = p.config().canonical();
+            assert!((omega - TAU / response).abs() < 1e-3, "{p:?}");
+            assert!((z - zeta).abs() < 1e-4, "{p:?}");
         }
     }
 
@@ -373,9 +761,7 @@ mod tests {
 
     #[test]
     fn critical_presets_never_overshoot() {
-        for p in [Preset::Snap, Preset::Close, Preset::Data, Preset::Scroll, Preset::Lean] {
-            let (_, zeta) = p.config().canonical();
-            assert!((zeta - 1.0).abs() < 1e-4, "{p:?} ζ {zeta}");
+        for p in Preset::ALL.into_iter().filter(|p| p.spec().1 >= 1.0) {
             for hz in [12.0, 30.0, 60.0, 144.0] {
                 let max = run(p, hz).into_iter().fold(f32::MIN, f32::max);
                 assert!(max <= 1.0 + 1e-5, "{p:?} at {hz} Hz overshoots to {max}");
@@ -383,19 +769,27 @@ mod tests {
         }
     }
 
+    /// The same trajectory at 60, 30 and 12 fps: sampled at common instants the values agree.
     #[test]
-    fn frame_rate_independent_at_0_3_s() {
+    fn frame_rate_independent_at_60_30_12() {
         for p in Preset::ALL {
-            let at = |hz: u32| {
+            let sample = |hz: u32| -> Vec<f32> {
                 let mut s = Spring::px(p, 0.0);
                 s.to(400.0);
-                for _ in 0..(hz * 3 / 10) {
+                let mut out = vec![];
+                for i in 1..=hz {
                     s.step(1.0 / hz as f32, false);
+                    // Common instants: every 1/6 s.
+                    if i % (hz / 6) == 0 {
+                        out.push(s.get());
+                    }
                 }
-                s.get()
+                out
             };
-            let (a, b) = (at(60), at(30));
-            assert!((a - b).abs() <= 0.5, "{p:?}: 60 Hz {a} vs 30 Hz {b}");
+            let (a, b, c) = (sample(60), sample(30), sample(12));
+            for i in 0..a.len() {
+                assert!((a[i] - b[i]).abs() <= 0.5 && (a[i] - c[i]).abs() <= 0.5, "{p:?} @{i}: {} / {} / {}", a[i], b[i], c[i]);
+            }
         }
     }
 
@@ -415,6 +809,47 @@ mod tests {
     }
 
     #[test]
+    fn to_after_waits_then_moves_with_exact_timing() {
+        let mut a = Spring::px(Preset::Layout, 0.0);
+        a.to_after(100.0, 0.05);
+        assert!(!a.at_rest());
+        assert_eq!(a.target(), 100.0);
+        // 3 frames of 1/60 = 0.05 s: nothing moves yet.
+        for _ in 0..3 {
+            assert!(a.step(1.0 / 60.0, false));
+        }
+        assert!(a.get().abs() < 1e-3);
+        // A delayed spring equals an undelayed one started 0.05 s later, at any frame rate.
+        let mut b = Spring::px(Preset::Layout, 0.0);
+        b.to(100.0);
+        for _ in 0..6 {
+            a.step(1.0 / 60.0, false);
+            b.step(1.0 / 60.0, false);
+        }
+        assert!((a.get() - b.get()).abs() < 1e-3);
+        // At 24 fps the delay ends inside the second frame; the remainder of that frame still moves.
+        let mut c = Spring::px(Preset::Layout, 0.0);
+        c.to_after(100.0, 0.05);
+        for _ in 0..3 {
+            c.step(1.0 / 24.0, false);
+        }
+        let mut d = Spring::px(Preset::Layout, 0.0);
+        d.to(100.0);
+        d.step(3.0 / 24.0 - 0.05, false);
+        assert!((c.get() - d.get()).abs() < 1e-2, "{} vs {}", c.get(), d.get());
+    }
+
+    #[test]
+    fn place_throws_with_velocity() {
+        let mut s = Spring::px(Preset::Press, 0.0);
+        s.place(-40.0, 900.0);
+        assert!(s.step(1.0 / 60.0, false));
+        assert!(s.get() > -40.0 + 900.0 / 60.0 * 0.7, "the throw carries it");
+        while s.step(1.0 / 60.0, false) {}
+        assert_eq!(s.get(), 0.0);
+    }
+
+    #[test]
     fn kick_from_rest_returns_to_rest() {
         let mut s = Spring::px(Preset::Breath, 0.0);
         assert!(!s.step(1.0 / 60.0, false), "idle costs nothing");
@@ -428,11 +863,14 @@ mod tests {
     }
 
     #[test]
-    fn reduce_motion_snaps() {
+    fn reduce_motion_snaps_including_pending() {
         let mut s = Spring::px(Preset::Open, 0.0);
         s.to(200.0);
         assert!(!s.step(1.0 / 60.0, true));
         assert_eq!(s.get(), 200.0);
+        s.to_after(50.0, 0.3);
+        assert!(!s.step(1.0 / 60.0, true));
+        assert_eq!(s.get(), 50.0);
     }
 
     #[test]
@@ -467,13 +905,95 @@ mod tests {
     }
 
     #[test]
+    fn spring2_moves_both_axes() {
+        let mut p = Spring2::px(Preset::Slab, 0.0, 0.0);
+        p.to(30.0, -10.0);
+        while p.step(1.0 / 60.0, false) {}
+        assert_eq!(p.get(), (30.0, -10.0));
+    }
+
+    #[test]
+    fn stagger_and_cascade_cap() {
+        assert_eq!(Stagger::LIST.nth(0), 0.0);
+        assert!((Stagger::LIST.nth(3) - 0.048).abs() < 1e-6);
+        assert_eq!(Stagger::LIST.nth(100), Stagger::LIST.max);
+        let c = Cascade::new((0.0, 0.0), 2000.0, 0.15);
+        assert!((c.delay((300.0, 400.0)) - 0.25f32.min(0.15)).abs() < 1e-6);
+        assert!((c.delay((60.0, 80.0)) - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keyframes_sample_equal_progress_and_end_settled() {
+        for p in [Preset::Open, Preset::Layout, Preset::Glide, Preset::Close] {
+            let k = Keyframes::new(p, 4, false);
+            let t = k.times();
+            assert_eq!(t.len(), 4);
+            for (i, at) in t.iter().take(3).enumerate() {
+                let want = (i + 1) as f32 / 4.0;
+                assert!((p.response_at(*at) - want).abs() < 0.01, "{p:?} key {i}: {} at {at}", p.response_at(*at));
+            }
+            assert!(t.windows(2).all(|w| w[1] > w[0]), "{p:?} increasing: {t:?}");
+            // Equal progress means the gaps grow: the spring decelerates.
+            assert!(t[2] - t[1] > t[1] - t[0], "{p:?}: {t:?}");
+            assert!((p.response_at(t[3]) - 1.0).abs() <= 0.011);
+        }
+    }
+
+    #[test]
+    fn keyframes_cap_reduce_and_advance() {
+        let k = Keyframes::new(Preset::Open, 5, false).capped(0.3);
+        assert!(*k.times().last().unwrap() <= 0.3 + 1e-6);
+        let mut k = Keyframes::new(Preset::Layout, 2, false);
+        let first = k.times()[0];
+        match k.advance(1.0 / 60.0) {
+            Beat::In(s) => assert!((s - (first - 1.0 / 60.0)).abs() < 1e-5),
+            Beat::Last => panic!("too early"),
+        }
+        // A slow frame covers both keys.
+        assert_eq!(k.advance(1.0), Beat::Last);
+        assert!(k.done());
+        let mut r = Keyframes::new(Preset::Open, 5, true);
+        assert_eq!(r.times().len(), 1);
+        assert_eq!(r.advance(1.0 / 60.0), Beat::Last);
+    }
+
+    #[test]
+    fn hyprland_curves_are_the_same_springs() {
+        // Every `hl.curve("os-<preset>", { type = "spring", ... })` must equal the preset.
+        let lua = include_str!("../../../image/rootfs/etc/os/hypr/hyprland.lua");
+        let mut seen = 0;
+        for line in lua.lines().filter(|l| l.contains("hl.curve(\"os-") && l.contains("spring")) {
+            let name = line.split("\"os-").nth(1).and_then(|s| s.split('"').next()).unwrap();
+            let num = |key: &str| -> f32 {
+                let rest = line.split(&format!("{key} = ")).nth(1).unwrap();
+                rest.split(|c: char| c == ',' || c == ' ' || c == '}').next().unwrap().parse().unwrap()
+            };
+            let p = Preset::ALL.into_iter().find(|p| format!("{p:?}").eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("no preset {name}"));
+            let (k, c) = p.stiffness_damping();
+            assert_eq!(num("mass"), 1.0, "{name}");
+            assert!((num("stiffness") - k).abs() <= k * 0.005, "{name}: stiffness {} vs {k}", num("stiffness"));
+            assert!((num("damping") - c).abs() <= c * 0.005, "{name}: damping {} vs {c}", num("damping"));
+            seen += 1;
+        }
+        assert!(seen >= 2, "hyprland.lua names its springs after presets");
+    }
+
+    #[test]
     fn clock_starts_at_one_frame_and_clamps_stalls() {
         let t0 = Instant::now();
         let mut c = Clock::new();
+        assert!(!c.running());
         assert_eq!(c.tick_at(t0), Clock::FIRST_DT);
-        assert!((c.tick_at(t0 + Duration::from_millis(33)) - 0.033).abs() < 1e-4);
+        assert!((c.tick_at(t0 + Duration::from_millis(83)) - 0.083).abs() < 1e-4, "a 12 fps frame is real time");
         assert_eq!(c.tick_at(t0 + Duration::from_secs(5)), Clock::MAX_DT);
         c.rest();
         assert_eq!(c.tick_at(t0 + Duration::from_secs(60)), Clock::FIRST_DT);
+    }
+
+    #[test]
+    fn ramp_is_a_smoothstep() {
+        assert_eq!(ramp(0.2, 0.6, 1.0), 0.0);
+        assert_eq!(ramp(1.0, 0.6, 1.0), 1.0);
+        assert!((ramp(0.8, 0.6, 1.0) - 0.5).abs() < 1e-6);
     }
 }

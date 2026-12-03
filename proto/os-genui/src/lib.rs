@@ -9,36 +9,47 @@ pub mod bind;
 pub mod chart;
 pub mod check;
 pub mod glyph;
+pub mod icon;
 pub mod image;
+pub mod interact;
 pub mod layout;
 pub mod palette;
 pub mod pattern;
 pub mod render;
 pub mod shape;
 pub mod text;
+pub mod time;
+pub mod weather;
 
+mod cards;
 mod lists;
 mod numbers;
 mod paint;
 mod props;
 mod prose;
+mod viz;
 
 pub use check::Lint;
 pub use image::{ImageCache, ImageState, Look};
+pub use interact::{Change, Field};
 pub use layout::{estimate, Est, FixedMeasure, Measure};
 pub use palette::{material_for, Material, Palette};
 pub use render::{render_spec, Scope};
 pub use text::{upper, Lang};
 
-use gpui::Context;
+use gpui::{AnyElement, Context};
 use serde_json::Value;
 
-/// The 26 components of the render_ui catalog (`Markdown` is an alias of `Text`).
-pub const COMPONENTS: [&str; 26] = [
+/// The components of the render_ui catalog (`Markdown` is an alias of `Text`).
+pub const COMPONENTS: [&str; 45] = [
     "Stack", "Card", "Heading", "Text", "Badge", "Progress", "List", "KeyValue", "Table", "Divider", "Button", "Metric",
     "Markdown", "Grid", "Chart", "Gauge", "Display", "Image", "Quote", "Code", "Timeline", "Steps", "Callout", "Pattern",
-    "Glyph", "Shape",
+    "Glyph", "Shape", "Sparkline", "Ring", "Heatmap", "Delta", "Countdown", "Agenda", "Calendar", "Rating", "Avatar",
+    "NowPlaying", "LinkCard", "Checklist", "Toggle", "Slider", "Segmented", "Input", "Actions", "Skeleton", "Icon",
 ];
+
+/// The components that write the tile's state (state.json) when the user changes them. Each needs a `key`.
+pub const INTERACTIVE: [&str; 5] = ["Checklist", "Toggle", "Slider", "Segmented", "Input"];
 
 /// Rendering tier: Lean is the CPU-rendered path (no GPU render node).
 pub use os_ui::look::Tier;
@@ -69,6 +80,11 @@ pub trait GenuiHost: Sized + 'static {
     fn set_body(&self, body: (f32, f32));
     /// The previous value of a dot-matrix number while its change is still fresh, else None.
     fn changed_prev(&self, key: &str, value: &str) -> Option<String>;
+    /// How far a fresh change of that number has rolled in (0 = the old digits, 1 = the new ones),
+    /// from the host's DATA spring. Hosts without motion show the new value at once.
+    fn changed_roll(&self, _key: &str) -> f32 {
+        1.0
+    }
     /// A Button with a `prompt` was pressed.
     fn on_prompt(&mut self, prompt: String, cx: &mut Context<Self>);
     /// A Button with a `run` was pressed: run the checked argv off the UI thread, then refresh the
@@ -81,6 +97,24 @@ pub trait GenuiHost: Sized + 'static {
     }
     /// A list item was clicked in the focus view.
     fn on_item(&mut self, text: String, cx: &mut Context<Self>);
+    /// The artifact's state (state.json: what the user set with its interactive components, by `key`).
+    fn state(&self, _artifact: &str) -> Option<&Value> {
+        None
+    }
+    /// The user changed an interactive element: keep the value (save it when `commit`), and tell the
+    /// agent when the change carries a sentence for it.
+    fn on_change(&mut self, _change: Change, _cx: &mut Context<Self>) {}
+    /// Is an uncommitted change (a drag in progress) pending for this element?
+    fn draft(&self, _artifact: &str, _key: &str) -> bool {
+        false
+    }
+    /// A link (LinkCard) was pressed: open it the way the host opens agent links.
+    fn on_url(&mut self, _artifact: String, _url: String, _cx: &mut Context<Self>) {}
+    /// An editable single-line field for an Input element. Hosts without a keyboard (os-proof, the
+    /// contact sheet) return None and the field is drawn read-only.
+    fn text_input(&self, _field: Field, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
     /// An element was right-clicked; the host merges these into its context menu.
     fn on_menu(&mut self, menu: MenuExtra);
     /// Resolves an Image `src` for an artifact, in a look (see [`ImageCache::get_look`]).

@@ -1,14 +1,16 @@
 #!/bin/bash
 # Runs inside the compositor and starts os-shell.
 # - Under cage: applies the display setting with wlr-randr, then execs os-shell (os-session restarts it when cage exits).
-# - Under Hyprland: Hyprland handles the display setting; if os-shell exits it is restarted here
-#   (deploy = replace the binary + kill os-shell).
+# - Under Hyprland: Hyprland handles the display setting; os-backdrop (the light field under the desktop)
+#   starts first under its own supervisor, then os-shell, which is restarted here if it exits
+#   (deploy = replace the binary + kill os-shell). The cage branch has no layer-shell, so no backdrop.
 LOG=$HOME/.local/state/os-shell.log
 # Hybrid GPU laptops: keep the shell's GPU probing off the discrete NVIDIA GPU (written by os-session).
 # Only the shell gets these; it strips them when it launches apps so prime-run keeps working.
 GPU_UI_ENV=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os/gpu-ui.env
 [ -f "$GPU_UI_ENV" ] && { set -a; . "$GPU_UI_ENV"; set +a; }
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  /usr/local/bin/os-backdrop-start &
   while true; do
     /usr/local/bin/os-shell >> "$LOG" 2>&1
     echo "[os-shell-start $(date '+%F %T')] os-shell exited rc=$?, restarting" >> "$LOG"

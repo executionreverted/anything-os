@@ -1,0 +1,422 @@
+//! The Island's smaller segments: the caption tab (the turn's step, state and timer while the agent
+//! works), the whisper (one suggested line: Tab accepts, Esc dismisses), the agent's choice chips, the
+//! chip tray of the composer and the permission ask with its keys. Each has a target size for the
+//! Island and its content, laid out at that size.
+use crate::fx::Fx;
+use crate::i18n::{self, Upper};
+use crate::island::{ChoiceAction, Choices, Target, Turn, Whisper};
+use crate::mention::Chip;
+use crate::{dotmatrix, style, AgentState, Shell};
+use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
+use std::time::Instant;
+
+pub(crate) const TAB_H: f32 = 30.0;
+pub(crate) const WHISPER_H: f32 = 36.0;
+pub(crate) const CHOICES_H: f32 = 42.0;
+pub(crate) const TRAY_H: f32 = 40.0;
+pub(crate) const PERMISSION_H: f32 = 84.0;
+/// Advance of a mono 10 px character (estimates segment widths).
+const MONO_10: f32 = 6.2;
+const TIMER_DOT: f32 = 1.6;
+
+fn mono(size: f32, color: gpui::Rgba, text: impl Into<gpui::SharedString>) -> gpui::Div {
+    div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(size)).text_color(color).child(text.into())
+}
+
+/// A small keycap legend (22 px keys use radius 6).
+fn keycap(label: &str) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(20.0))
+        .min_w(px(22.0))
+        .px(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(style::RADIUS_KEY_SMALL))
+        .bg(style::key())
+        .border_1()
+        .border_color(style::edge())
+        .font_family(style::mono())
+        .text_size(px(9.0))
+        .text_color(style::muted())
+        .child(label.to_string())
+}
+
+impl Shell {
+    /// The agent is working on a turn (or waits for the user's permission inside one).
+    fn turn_active(&self) -> bool {
+        matches!(self.state, AgentState::Thinking | AgentState::Permission) || self.ws_composing().is_some()
+    }
+
+    /// Follows the turn for the caption tab: it starts with the first thinking frame, and each new
+    /// tool call is one more step.
+    pub(crate) fn track_turn(&mut self) {
+        if !self.turn_active() {
+            self.island.turn = None;
+            return;
+        }
+        if self.island.turn.is_none() && self.island.choices.as_ref().map_or(false, |c| c.transient) {
+            self.island.choices = None;
+        }
+        let tool = self.caption.as_ref().filter(|c| c.progress && c.visible()).map(|c| c.since);
+        let turn = self.island.turn.get_or_insert_with(|| Turn { since: Instant::now(), step: 1, tool: None });
+        if tool.is_some() && tool != turn.tool {
+            turn.tool = tool;
+            turn.step += 1;
+        }
+    }
+
+    /// The tab's word: the running tool's verb, the permission ask, or thinking.
+    fn tab_word(&self) -> String {
+        if self.permission.is_some() {
+            return i18n::t("allow_prompt").to_string();
+        }
+        match self.caption.as_ref().filter(|c| c.progress && c.visible()) {
+            Some(c) => c.text.upper(),
+            None => i18n::t("state_thinking").to_string(),
+        }
+    }
+
+    pub(crate) fn caption_tab_target(&self) -> Option<Target> {
+        self.island.turn.as_ref()?;
+        let text = 2 + 2 + self.tab_word().chars().count();
+        let w = 14.0 + text as f32 * MONO_10 + 18.0 + dotmatrix::width_for(5, TIMER_DOT) + 14.0;
+        Some(Target::new(w.max(160.0), TAB_H, style::RADIUS_KEY))
+    }
+
+    /// "01 THINKING" and the turn's dot-matrix timer.
+    pub(crate) fn render_caption_tab(&self) -> AnyElement {
+        let Some(turn) = self.island.turn.as_ref() else { return div().into_any_element() };
+        let secs = turn.since.elapsed().as_secs();
+        let timer = format!("{:02}:{:02}", (secs / 60).min(99), secs % 60);
+        let timer = if dotmatrix::supports(&timer) {
+            dotmatrix::dot_text(&timer, TIMER_DOT, style::text(), style::dot_off_glass())
+        } else {
+            mono(10.0, style::text(), timer).into_any_element()
+        };
+        div()
+            .size_full()
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(mono(10.0, style::faint(), format!("{:02}", turn.step.min(99))))
+            .child(mono(10.0, style::text(), self.tab_word()))
+            .child(div().flex_1())
+            .child(timer)
+            .into_any_element()
+    }
+
+    /// `/whisper <text>` (or JSON with "text" and "prompt"): a suggestion line in the Island.
+    pub(crate) fn whisper(&mut self, arg: &str) {
+        match Whisper::parse(arg) {
+            Some(w) => self.island.whisper = Some(w),
+            None => log::warn!("[inbox] /whisper needs text"),
+        }
+    }
+
+    pub(crate) fn whisper_visible(&self) -> bool {
+        self.island.whisper.as_ref().map_or(false, Whisper::visible)
+    }
+
+    /// Tab: the suggestion goes to the agent as the user's message.
+    pub(crate) fn accept_whisper(&mut self) {
+        if let Some(w) = self.island.whisper.take().filter(Whisper::visible) {
+            self.fx(Fx::MenuSelect, None);
+            self.user_prompt(w.prompt);
+        }
+    }
+
+    pub(crate) fn dismiss_whisper(&mut self) {
+        self.island.whisper = None;
+    }
+
+    pub(crate) fn whisper_target(&self, vw: f32) -> Option<Target> {
+        let w = self.island.whisper.as_ref().filter(|w| w.visible())?;
+        let width = (w.text.chars().count() as f32 * 7.0 + 150.0).clamp(260.0, (vw - 120.0).min(600.0));
+        Some(Target::new(width, WHISPER_H, style::RADIUS_KEY))
+    }
+
+    pub(crate) fn render_whisper(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(w) = self.island.whisper.as_ref() else { return div().into_any_element() };
+        div()
+            .id("whisper")
+            .size_full()
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.accept_whisper();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(div().flex_none().size(px(5.0)).rounded_full().bg(style::text()))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(w.text.clone()))
+            .child(keycap("TAB"))
+            .child(
+                keycap("ESC").id("whisper-esc").cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        this.dismiss_whisper();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// `/choices <json>` (os-mcp offer_choices, decks, arrange): chips in the Island; a newer offer
+    /// replaces the old one.
+    pub(crate) fn offer_choices(&mut self, json: &str) {
+        match Choices::parse(json) {
+            Some(c) => self.island.choices = Some(c),
+            None => log::warn!("[inbox] /choices: no usable choices in {json}"),
+        }
+    }
+
+    /// A chip was picked: its message goes to the agent, or its command runs; the offer closes.
+    fn pick_choice(&mut self, i: usize) {
+        let Some(choice) = self.island.choices.take().and_then(|c| c.items.into_iter().nth(i)) else { return };
+        self.fx(Fx::MenuSelect, None);
+        match choice.action {
+            ChoiceAction::Send(text) => self.user_prompt(text),
+            ChoiceAction::Run(cmd) => match cmd.strip_prefix("/desktop-revert ") {
+                // Snapshots belong to os-mcp: the agent restores it.
+                Some(snap) => self.user_prompt(format!("REVERT: restore the desktop snapshot {} (the arrangement I did not keep).", snap.trim())),
+                None => self.command_or_prompt(cmd),
+            },
+            ChoiceAction::Dismiss => {}
+        }
+    }
+
+    fn choice_text(label: &str) -> String {
+        label.upper()
+    }
+
+    pub(crate) fn choices_target(&self, vw: f32) -> Option<Target> {
+        let c = self.island.choices.as_ref()?;
+        let title = if c.title.is_empty() { 0.0 } else { c.title.chars().count().min(28) as f32 * MONO_10 + 12.0 };
+        let chips: f32 = c.items.iter().map(|it| Self::choice_text(&it.label).chars().count() as f32 * MONO_10 + 26.0 + 6.0).sum();
+        Some(Target::new((28.0 + title + chips).clamp(200.0, vw - 120.0), CHOICES_H, 14.0))
+    }
+
+    pub(crate) fn render_choices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(c) = self.island.choices.as_ref() else { return div().into_any_element() };
+        let mut row = div().size_full().px(px(14.0)).flex().items_center().gap(px(6.0));
+        if !c.title.is_empty() {
+            row = row.child(mono(10.0, style::muted(), c.title.upper()).max_w(px(28.0 * MONO_10)).truncate().mr(px(6.0)));
+        }
+        for (i, item) in c.items.iter().enumerate() {
+            // The primary chip is the view's one ceramic key.
+            let (fill, edge, ink) = if item.primary {
+                let ceramic = style::ceramic();
+                (ceramic.fill, ceramic.edge, style::ceramic_ink())
+            } else {
+                (style::key(), style::edge(), style::text())
+            };
+            row = row.child(
+                div()
+                    .id(("choice", i))
+                    .flex_none()
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.0))
+                    .bg(fill)
+                    .border_1()
+                    .border_color(edge)
+                    .cursor_pointer()
+                    .when(!item.primary, |d| d.hover(|s| s.border_color(style::edge_lit())))
+                    .font_family(style::mono())
+                    .text_size(px(10.0))
+                    .text_color(ink)
+                    .child(Self::choice_text(&item.label))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.pick_choice(i);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        row.into_any_element()
+    }
+
+    pub(crate) fn tray_target(&self, vw: f32) -> Option<Target> {
+        (self.desk.typing && !self.chips().is_empty()).then(|| Target::new((vw - 120.0).min(640.0), TRAY_H, 14.0))
+    }
+
+    /// A row of chips for what goes with the next message (tiles "@TITLE", files "name" or "folder/",
+    /// skills "$name"); click removes one; overflow collapses into "+N".
+    pub(crate) fn render_chip_tray(&self, w: f32, cx: &mut Context<Self>) -> AnyElement {
+        let chips = self.chips();
+        let max_chips = ((w - 120.0) / 150.0).floor().max(1.0) as usize;
+        let n = chips.len();
+        let armed = if self.desk.armed_ref { chips.last().cloned() } else { None };
+        let shown: Vec<Chip> = chips.into_iter().take(if n > max_chips { max_chips - 1 } else { n }).collect();
+        let hidden = n - shown.len();
+        let chip = |label: String| {
+            div()
+                .flex_none()
+                .max_w(px(150.0))
+                .h(px(26.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(px(8.0))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .font_family(style::mono())
+                .text_size(px(10.0))
+                .text_color(style::text())
+                .child(div().min_w_0().truncate().child(label))
+        };
+        let mut row = div()
+            .size_full()
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(mono(10.0, style::faint(), format!("{n:02}")));
+        for (i, item) in shown.into_iter().enumerate() {
+            let label = match &item {
+                Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).upper()),
+                Chip::File(path) => self.files.iter().find(|f| &f.path == path).map(|f| f.label()).unwrap_or_default(),
+                Chip::Skill(path) => self.skill_refs.iter().find(|s| &s.path == path).map(|s| format!("${}", s.name)).unwrap_or_default(),
+            };
+            let is_armed = armed.as_ref() == Some(&item);
+            row = row.child(
+                chip(label)
+                    .when(is_armed, |c| c.border_color(style::red())) // red: DESTRUCTIVE
+                    .id(("chip", i))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(style::edge_lit()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.remove_chip(&item);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        if hidden > 0 {
+            row = row.child(chip(format!("+{hidden}")).text_color(style::muted()));
+        }
+        row.child(div().flex_1())
+            .child(
+                div()
+                    .id("chips-clear")
+                    .flex_none()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::key_hover()))
+                    .font_family(style::mono())
+                    .text_size(px(10.0))
+                    .text_color(style::faint())
+                    .child(i18n::t("clear"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.clear_chips();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn permission_target(&self, vw: f32) -> Option<Target> {
+        self.permission.as_ref()?;
+        Some(Target::new((vw - 120.0).min(560.0), PERMISSION_H, style::RADIUS))
+    }
+
+    /// A permission key pressed with the mouse (the same guard as the keyboard: not right after the ask).
+    fn permission_click(&mut self, answer: PermissionAnswer) {
+        let Some(ask) = self.permission.as_ref() else { return };
+        if ask.since.elapsed() < crate::PERMISSION_KEY_GUARD {
+            return;
+        }
+        match answer {
+            PermissionAnswer::Once => self.answer_permission(true),
+            PermissionAnswer::Command => self.allow_for_session(false),
+            PermissionAnswer::All => self.allow_for_session(true),
+            PermissionAnswer::Deny => self.answer_permission(false),
+        }
+    }
+
+    /// The ask ("ALLOW?" and what the agent wants to do) and its keys: Enter, S, A, Esc.
+    pub(crate) fn render_permission(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.caption.as_ref().filter(|c| c.alert).map(|c| c.text.clone()).unwrap_or_default();
+        let keys = [
+            ("ENTER", "perm_allow", PermissionAnswer::Once),
+            ("S", "perm_command", PermissionAnswer::Command),
+            ("A", "perm_all", PermissionAnswer::All),
+            ("ESC", "perm_deny", PermissionAnswer::Deny),
+        ];
+        let keys = keys.into_iter().enumerate().map(|(i, (cap, label, answer))| {
+            div()
+                .id(("perm", i))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(style::key_hover()))
+                .child(keycap(cap))
+                .child(mono(10.0, style::muted(), i18n::t(label)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.permission_click(answer);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
+        div()
+            .size_full()
+            .px(px(16.0))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    // The ask reads in ink; the orb and the strip carry the red.
+                    .child(mono(10.0, style::text(), i18n::t("allow_prompt")))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(title)),
+            )
+            .child(div().flex().items_center().gap(px(10.0)).children(keys))
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PermissionAnswer {
+    Once,
+    Command,
+    All,
+    Deny,
+}

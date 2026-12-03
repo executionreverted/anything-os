@@ -1,0 +1,152 @@
+//! A live source's data right now, so render_ui can tell the agent whether the tile's {{bindings}}
+//! resolve: the agent does not have to curl the URL or run the command itself first.
+use serde_json::Value;
+use std::process::{Command, Stdio};
+
+/// Seconds one probe may take (curl --max-time, timeout for commands).
+const LIMIT: &str = "4";
+/// Words that name OS values, not source data.
+const OS_ROOTS: &[&str] = &["clock", "state"];
+
+/// The source's current data, as the shell will see it (non-JSON output becomes {"text": ..}).
+/// None when the source is not probed: media, or ${SECRET} values only the shell fills in.
+pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
+    if src.to_string().contains("${") {
+        return None;
+    }
+    let out = if let Some(url) = src["url"].as_str() {
+        let mut c = Command::new("curl");
+        c.args(["-sSLf", "--max-time", LIMIT, "-A", "llm-first-os"]);
+        for (k, v) in src["headers"].as_object().into_iter().flatten() {
+            c.arg("-H").arg(format!("{k}: {}", v.as_str().unwrap_or_default()));
+        }
+        c.arg(url).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    } else {
+        let cmd = src["command"].as_str()?;
+        Command::new("timeout").args([LIMIT, "sh", "-c", cmd]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    };
+    Some(match out {
+        Err(e) => Err(format!("could not run: {e}")),
+        Ok(o) if !o.status.success() => Err(match o.status.code() {
+            Some(124) => format!("no answer within {LIMIT} s"),
+            Some(22) => "the server answered with an HTTP error".into(),
+            Some(c) => format!("exit code {c}"),
+            None => "killed".into(),
+        }),
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "text": text })))
+        }
+    })
+}
+
+/// Looks up "a.b[0].c" in a JSON value (the renderer's rule, os-genui bind.rs).
+pub fn get_path<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = data;
+    for part in path.split('.').filter(|p| !p.is_empty()) {
+        let (name, indexes) = match part.find('[') {
+            Some(i) => (&part[..i], &part[i..]),
+            None => (part, ""),
+        };
+        if !name.is_empty() {
+            cur = cur.get(name)?;
+        }
+        for idx in indexes.split('[').filter(|s| !s.is_empty()) {
+            cur = cur.get(idx.trim_end_matches(']').parse::<usize>().ok()?)?;
+        }
+    }
+    Some(cur)
+}
+
+/// Every binding path in an element tree ("{{a.b|round}}" gives "a.b"), in order, once each.
+fn paths(el: &Value, out: &mut Vec<String>) {
+    match el {
+        Value::String(s) => {
+            let mut rest = s.as_str();
+            while let Some(start) = rest.find("{{") {
+                let Some(len) = rest[start + 2..].find("}}") else { break };
+                let path = rest[start + 2..start + 2 + len].split('|').next().unwrap_or("").trim().to_string();
+                if !path.is_empty() && !out.contains(&path) {
+                    out.push(path);
+                }
+                rest = &rest[start + 2 + len + 2..];
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| paths(x, out)),
+        Value::Object(m) => m.values().for_each(|x| paths(x, out)),
+        _ => {}
+    }
+}
+
+/// A short picture of the data: its top-level keys, or the type of what came back.
+pub fn shape(data: &Value) -> String {
+    match data {
+        Value::Object(m) => {
+            let keys: Vec<&str> = m.keys().map(String::as_str).take(12).collect();
+            format!("keys {}{}", keys.join(", "), if m.len() > 12 { ", …" } else { "" })
+        }
+        Value::Array(a) => format!("an array of {}", a.len()),
+        other => format!("a single value {}", other.to_string().chars().take(40).collect::<String>()),
+    }
+}
+
+/// The lines render_ui adds for a source it probed (see [`fetch`]): SOURCE (what it returned) and
+/// UNBOUND (paths it lacks).
+pub fn lint(fetched: &Option<Result<Value, String>>, trees: &[&Value]) -> Vec<String> {
+    let data = match fetched {
+        None => return Vec::new(),
+        Some(Ok(d)) => d,
+        Some(Err(why)) => return vec![format!("SOURCE FAILED {why}; the tile shows no data until it answers")],
+    };
+    let mut wanted = Vec::new();
+    trees.iter().for_each(|t| paths(t, &mut wanted));
+    let missing: Vec<String> = wanted
+        .into_iter()
+        .filter(|p| !OS_ROOTS.iter().any(|r| p == r || p.starts_with(&format!("{r}."))))
+        .filter(|p| get_path(data, p).is_none())
+        .collect();
+    let mut out = vec![format!("SOURCE OK: {}", shape(data))];
+    out.extend(missing.iter().map(|p| format!("UNBOUND {{{{{p}}}}}: {}", nearest(data, p))));
+    out
+}
+
+/// Where a missing path breaks off, and what is there instead.
+fn nearest(data: &Value, path: &str) -> String {
+    let mut parts: Vec<&str> = path.split('.').collect();
+    while parts.pop().is_some() {
+        let parent = parts.join(".");
+        if let Some(v) = get_path(data, &parent) {
+            let at = if parent.is_empty() { "the data".to_string() } else { parent };
+            return format!("{at} has {}", shape(v));
+        }
+    }
+    format!("the data has {}", shape(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn command_source_bindings_are_checked() {
+        let src = json!({ "command": "echo '{\"current\": {\"temp\": 7}, \"list\": [1, 2]}'" });
+        let spec = json!({ "type": "Stack", "children": [
+            { "type": "Metric", "props": { "value": "{{current.temp|round}}" } },
+            { "type": "Text", "props": { "text": "{{current.wind}} at {{clock|time}} {{list[1]}}" } }
+        ]});
+        assert_eq!(lint(&fetch(&src), &[&spec]), ["SOURCE OK: keys current, list", "UNBOUND {{current.wind}}: current has keys temp"]);
+    }
+
+    #[test]
+    fn failing_and_secret_sources() {
+        assert_eq!(lint(&fetch(&json!({ "command": "exit 3" })), &[]), ["SOURCE FAILED exit code 3; the tile shows no data until it answers"]);
+        assert!(fetch(&json!({ "url": "https://example.invalid", "headers": { "Authorization": "Bearer ${KEY}" } })).is_none());
+        assert!(fetch(&json!({ "media": true })).is_none());
+    }
+
+    #[test]
+    fn plain_text_output_is_text() {
+        assert_eq!(lint(&fetch(&json!({ "command": "echo hello" })), &[&json!("{{text}}")]), ["SOURCE OK: keys text"]);
+    }
+}

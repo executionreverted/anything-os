@@ -17,6 +17,8 @@ pub enum Lint {
     Action(String),
     Glyph(String),
     ChartPoints(usize),
+    /// An `icon` name the shared icon set does not have (nothing is drawn).
+    Icon(String),
 }
 
 impl fmt::Display for Lint {
@@ -29,19 +31,22 @@ impl fmt::Display for Lint {
             Lint::Action(why) => write!(f, "ACTION REFUSED {why}"),
             Lint::Glyph(why) => write!(f, "GLYPH {why}"),
             Lint::ChartPoints(n) => write!(f, "CHART POINTS {n} (3..200)"),
+            Lint::Icon(name) => write!(f, "UNKNOWN ICON {name}"),
         }
     }
 }
 
-/// Does this element ask for the key-datum red (R2)? A `tone` of accent/warn/bad, a Gauge or
-/// Progress past its `warn`, a highlighted chart point, a Timeline "now", or an accent Shape item.
+/// Does this element ask for the key-datum red (R2)? A `tone` of accent/warn/bad, a Gauge, Progress or
+/// single-value Ring past its `warn`, a highlighted Chart point or Heatmap cell, a Timeline "now", or
+/// an accent Shape item.
 pub fn wants_red(el: &Value) -> bool {
     if props::red_tone(el) {
         return true;
     }
     match ty(el) {
         "Gauge" | "Progress" => matches!((props::num(el, "value"), props::num(el, "warn")), (Some(v), Some(w)) if v >= w),
-        "Chart" => props::num(el, "highlight").is_some(),
+        "Ring" => props::items(el, "segments").is_empty() && matches!((props::num(el, "value"), props::num(el, "warn")), (Some(v), Some(w)) if v >= w),
+        "Chart" | "Heatmap" => props::num(el, "highlight").is_some(),
         "Timeline" => props::num(el, "now").is_some(),
         "Shape" => props::items(el, "items").iter().any(|i| i["accent"] == Value::Bool(true)),
         _ => false,
@@ -102,5 +107,10 @@ mod tests {
         assert!(wants_red(&json!({ "type": "Timeline", "props": { "items": [], "now": 0 } })));
         assert!(wants_red(&json!({ "type": "Shape", "props": { "items": [{ "line": [0, 0, 1, 1], "accent": true }] } })));
         assert!(!wants_red(&json!({ "type": "Badge", "props": { "text": "ok", "tone": "good" } })));
+        assert!(wants_red(&json!({ "type": "Ring", "props": { "value": 95, "warn": 90 } })));
+        assert!(!wants_red(&json!({ "type": "Ring", "props": { "segments": [{ "value": 95 }], "warn": 90 } })));
+        assert!(wants_red(&json!({ "type": "Heatmap", "props": { "data": [1, 2], "highlight": 1 } })));
+        // Direction alone is never red: a falling Delta stays ink.
+        assert!(!wants_red(&json!({ "type": "Delta", "props": { "value": 3, "previous": 9 } })));
     }
 }

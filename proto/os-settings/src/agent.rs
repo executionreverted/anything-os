@@ -221,7 +221,13 @@ fn inbox(line: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
+    // Under the inbox lock: the shell reads and empties the file under it too.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.lock().and_then(|_| f.write_all(format!("{line}\n").as_bytes())))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]

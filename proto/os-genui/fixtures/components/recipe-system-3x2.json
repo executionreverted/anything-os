@@ -1,0 +1,91 @@
+{
+  "data": {
+    "cpu": 12.5,
+    "disk": 30,
+    "history": [
+      8,
+      12,
+      31,
+      22,
+      14,
+      9,
+      11,
+      40,
+      63,
+      35,
+      18,
+      12,
+      10,
+      14,
+      12.5
+    ],
+    "memory": 41
+  },
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "children": [
+          {
+            "props": {
+              "key": "cpu",
+              "label": "CPU",
+              "max": 100,
+              "span": 4,
+              "unit": "%",
+              "value": "{{cpu|round}}",
+              "warn": 90
+            },
+            "type": "Ring"
+          },
+          {
+            "props": {
+              "key": "memory",
+              "label": "Memory",
+              "max": 100,
+              "span": 4,
+              "unit": "%",
+              "value": "{{memory|round}}",
+              "warn": 90
+            },
+            "type": "Ring"
+          },
+          {
+            "props": {
+              "key": "disk",
+              "label": "Disk",
+              "max": 100,
+              "span": 4,
+              "unit": "%",
+              "value": "{{disk|round}}",
+              "warn": 90
+            },
+            "type": "Ring"
+          }
+        ],
+        "props": {
+          "columns": 12,
+          "gap": 16
+        },
+        "type": "Grid"
+      },
+      {
+        "props": {
+          "data": "{{history}}",
+          "key": "history",
+          "kind": "area",
+          "label": "CPU",
+          "max": 100,
+          "min": 0,
+          "unit": "%"
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

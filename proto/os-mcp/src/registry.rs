@@ -35,8 +35,11 @@ pub fn all() -> Vec<&'static Tool> {
         crate::preview::TOOLS,
         crate::brief::TOOLS,
     ];
-    let tail: &[&'static [Tool]] = &[crate::attic::TOOLS];
-    groups.iter().chain(crate::ostools::GROUPS).chain(tail).copied().flat_map(|g: &'static [Tool]| g.iter()).collect()
+    let tail: &[&'static [Tool]] = &[crate::attic::TOOLS, crate::workspaces::TOOLS];
+    let tools = groups.iter().chain(crate::ostools::GROUPS).chain(tail).copied().flat_map(|g: &'static [Tool]| g.iter());
+    // Workspace compose turns get a small, fixed set (docs/workspaces.md 10.2).
+    let composer = crate::workspaces::composer();
+    tools.filter(|t| !composer || crate::workspaces::COMPOSER_TOOLS.contains(&t.name)).collect()
 }
 
 pub fn list() -> Value {

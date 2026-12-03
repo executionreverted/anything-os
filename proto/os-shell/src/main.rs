@@ -13,29 +13,39 @@ mod actions;
 mod apps;
 mod attic;
 mod backdrop_client;
+mod bar;
 mod canvas;
 mod childenv;
+mod composer;
+mod ctl;
 mod datasrc;
+mod deskmotion;
 mod desktop;
 mod dock;
 mod expanded;
 mod fx;
+mod hyprws;
 mod i18n;
 mod inbox;
 mod island;
 mod keys;
+mod launcher;
 mod media;
 mod mention;
 mod menu;
 mod native;
 mod orb;
 mod present;
+mod segments;
 mod settings;
 mod sfx;
 mod skills;
 mod surfaces;
 mod tile;
 mod topbar;
+mod voice;
+mod workspaces;
+mod wsui;
 use os_ui::{dotmatrix, style};
 
 use dock::Caption;
@@ -248,6 +258,13 @@ pub struct Shell {
     settings_filter: String,
     /// Time of the last event from the agent (for the timeout).
     last_activity: Instant,
+    /// What the agent reported about its token use and cost (shown by the top bar).
+    usage: topbar::Usage,
+    /// The top bar's view (its own surface under layer-shell, embedded in the single dev window).
+    bar: Option<Entity<topbar::Bar>>,
+    /// Intent workspaces (workspaces.rs) and their composer session (composer.rs).
+    ws: workspaces::Ws,
+    composer: composer::Composer,
 }
 
 impl Shell {
@@ -292,7 +309,7 @@ impl Shell {
             allow_all_session: false,
             canvas: canvas::Canvas::new(artifacts_dir()),
             desk: desktop::Desktop::new(),
-            island: island::Island,
+            island: island::Island::new(),
             present: present::Present,
             backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),
@@ -317,6 +334,10 @@ impl Shell {
             settings_open: false,
             settings_filter: String::new(),
             last_activity: Instant::now(),
+            usage: topbar::Usage::default(),
+            bar: None,
+            ws: workspaces::Ws::new(),
+            composer: composer::Composer::new(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -340,7 +361,7 @@ impl Shell {
 
     fn connect(&mut self) {
         self.sys(format!("connecting to agent: {}", self.agent_cmd));
-        match acp::Client::spawn(&self.agent_cmd) {
+        match acp::Client::spawn(&self.agent_cmd, &[], None) {
             Ok(mut client) => {
                 let id = client.request(
                     "initialize",
@@ -383,6 +404,8 @@ impl Shell {
         let Some(sid) = self.session_id.clone() else { return };
         self.streaming = None;
         self.current_kind = kind;
+        // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
+        let text = format!("{text}\n\n{}", self.desktop_context());
         self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
         self.state = AgentState::Thinking;
         self.last_activity = Instant::now();
@@ -398,9 +421,11 @@ impl Shell {
             "[OS] You are the agent of this computer's operating system (an LLM-first OS). This is not a chat app: \
              the user sees you as a desktop. Your replies appear on screen as a one-line caption, so always keep them \
              short (1-2 sentences) and reply in {lang}. Put longer content, lists and data on the desktop as tiles with \
-             render_ui. The system just booted on machine '{host}'. First look at the desktop with list_ui. If it is \
-             empty, create 3-4 useful tiles for the user (e.g. system status via the health tool, the weather, a \
-             summary of the day). Then greet the user in one short sentence. House rule: never delete anything with rm; \
+             render_ui. The system just booted on machine '{host}'. Every message ends with the desktop and the local \
+             time ([OS context]), so you never need list_ui or `date` for them. If the desktop has no agent tiles, \
+             create 3-4 useful tiles for the user (e.g. system status via the health tool, the weather, a summary of \
+             the day). Then greet the user in one short sentence. Check a tile with preview, never with screenshots. \
+             House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
              (it is purged automatically after a few days).",
             lang = i18n::lang_name(),
@@ -410,15 +435,45 @@ impl Shell {
 
     fn heartbeat_prompt() -> String {
         format!(
-            "[OS heartbeat] Review the desktop: look at the tiles with list_ui. Update tiles whose data is stale \
+            "[OS heartbeat] Review the desktop listed in [OS context] below. Update tiles whose data is stale \
              (render_ui with the same id; tiles marked live refresh themselves, leave them alone; if a static tile \
              shows data that changes over time, convert it to a live tile with a source; if a tile shows the current \
              time, weekday or date as fixed text, re-render it with the live bindings {{{{clock|time}}}}, {{{{clock|day}}}}, \
              {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui, and add a new tile if \
-             something would be useful for the current time of day. If nothing needs to change, do nothing. Finish \
+             something would be useful for the current time of day. Tiles with ids starting ws- belong to a workspace \
+             and are managed there; leave them alone. If nothing needs to change, do nothing. Finish \
              with one short sentence, in {}, saying what you did.",
             i18n::lang_name()
         )
+    }
+
+    /// What the agent would otherwise ask list_ui and `date` for: the local time and the agent tiles on the
+    /// desktop (id, title, size, live or the age of a static tile). Built-in OS tiles are left out.
+    fn desktop_context(&self) -> String {
+        let tiles: Vec<String> = self
+            .canvas
+            .views
+            .iter()
+            .filter(|(_, v)| !v.native)
+            .take(40)
+            .map(|(id, v)| {
+                let (w, h) = self.canvas.size_of(id);
+                let state = match &v.source {
+                    Some(_) => "live".to_string(),
+                    None => format!("static, {} min old", v.modified.elapsed().map_or(0, |d| d.as_secs() / 60)),
+                };
+                let ws = v.workspace.as_deref().map(|w| format!(", workspace {w}")).unwrap_or_default();
+                format!("{id} \"{}\" {w}x{h} {state}{ws}", v.title)
+            })
+            .collect();
+        let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
+        format!("[OS context] Local time {}. Desktop: {desktop}.", chrono::Local::now().format("%a %-d %b %Y %H:%M"))
+    }
+
+    /// A timed heartbeat only has work when a global agent tile shows static data: live tiles refresh
+    /// themselves and workspace tiles are managed by their workspace.
+    fn heartbeat_has_work(&self) -> bool {
+        self.canvas.views.values().any(|v| !v.native && v.source.is_none() && v.workspace.is_none())
     }
 
     fn caption_label(&self) -> &'static str {
@@ -475,6 +530,7 @@ impl Shell {
                 let _ = std::fs::write(session_file(), &sid);
                 record_session(&sid);
                 self.session_id = Some(sid);
+                self.usage = topbar::Usage::default();
                 self.on_config_options(&result["configOptions"]);
                 self.sys("new session opened");
                 let boot = self.boot_prompt();
@@ -499,12 +555,16 @@ impl Shell {
                 log::info!("[agent] {reply}");
                 let reason = result.get("stopReason").and_then(|r| r.as_str()).unwrap_or("?");
                 log::info!("[prompt done] stopReason={reason}");
+                if let Some(usage) = result.get("usage") {
+                    self.usage.on_turn(usage);
+                    self.write_usage();
+                }
                 let label = self.caption_label();
                 if self.current_kind == PromptKind::Heartbeat {
                     self.last_heartbeat_done = Some(Instant::now());
                 }
                 if !reply.is_empty() {
-                    let secs = (4.0 + reply.chars().count() as f32 / 18.0).min(14.0);
+                    let secs = voice::reading_secs(&reply);
                     self.show_caption(label, &reply.replace("**", ""), false, secs);
                     self.fx(Fx::Reply, None);
                 } else if let Some(c) = self.caption.as_mut() {
@@ -533,10 +593,29 @@ impl Shell {
         }
     }
 
+    /// The OS agent's usage for the Agents app: $XDG_RUNTIME_DIR/os/agent-usage.json (numbers only).
+    fn write_usage(&self) {
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("os")) else { return };
+        let u = &self.usage;
+        let v = json!({
+            "session": self.session_id, "used": u.used, "size": u.size,
+            "cost": u.cost.as_ref().map(|c| c.0), "currency": u.cost.as_ref().map(|c| c.1.clone()),
+            "turn_in": u.turn.map(|t| t.0), "turn_out": u.turn.map(|t| t.1),
+        });
+        let tmp = dir.join("agent-usage.json.tmp");
+        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, v.to_string())).and_then(|_| std::fs::rename(&tmp, dir.join("agent-usage.json"))).is_err() {
+            log::warn!("[usage] could not write agent-usage.json");
+        }
+    }
+
     fn on_update(&mut self, params: &Value) {
         let Some(u) = params.get("update") else { return };
         let kind = u.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
         let text = u.pointer("/content/text").and_then(|t| t.as_str()).unwrap_or("");
+        if kind.starts_with("tool_call") && !self.loading {
+            // The tile a tool call names is the agent's focus (its crop marks light up under it).
+            self.backdrop.note_tile(u);
+        }
         if let Some(opts) = u.get("configOptions") {
             let parsed = settings::parse(opts);
             if !parsed.is_empty() {
@@ -600,6 +679,10 @@ impl Shell {
                     }
                 }
             }
+            "usage_update" => {
+                self.usage.on_update(u);
+                self.write_usage();
+            }
             _ => {}
         }
     }
@@ -639,7 +722,7 @@ impl Shell {
             }
             self.permission = Some(ask);
             self.sys(format!("permission requested: {title}"));
-            // The keys are shown on their own line under the request (see dock trail_lines).
+            // The ask and its keys are the Island's permission segment (segments.rs).
             let label = i18n::t("allow_prompt").to_string();
             self.show_caption(&label, &title, true, 0.0);
             self.fx(Fx::Permission, None);
@@ -707,6 +790,7 @@ impl Shell {
                     self.end_building();
                     self.sys("agent process exited");
                     self.show_caption(i18n::t("offline"), i18n::t("agent_exited"), true, 0.0);
+                    self.island.choices = Some(island::Choices::recovery(false));
                     self.fx(Fx::Error, None);
                 }
             }
@@ -725,6 +809,7 @@ impl Shell {
             return;
         }
         self.fx(Fx::Submit, None);
+        self.swallow(&text);
         let attached = self.attachments_context();
         if attached.is_empty() {
             self.user_prompt(text);
@@ -767,6 +852,7 @@ impl Shell {
             self.streaming = None;
             self.end_building();
             self.show_caption(i18n::t("timeout_title"), i18n::t("timeout_text"), true, 0.0);
+            self.island.choices = Some(island::Choices::recovery(true));
             self.fx(Fx::Error, None);
             changed = true;
         }
@@ -776,7 +862,8 @@ impl Shell {
         }
         if self.last_heartbeat.elapsed() >= self.heartbeat_every {
             self.last_heartbeat = Instant::now();
-            if !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
+            // An all-live desktop has nothing to review: no agent turn, and the session does not grow.
+            if self.heartbeat_has_work() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
                 self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt()));
             }
         }
@@ -838,7 +925,7 @@ impl Shell {
                 changed = true;
             }
         }
-        self.sync_backdrop();
+        changed |= self.sync_backdrop();
         self.drain_fx();
         changed
     }

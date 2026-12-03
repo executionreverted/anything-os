@@ -1,25 +1,16 @@
 //! Building blocks in the OS look: modules (tiles with a lit top bevel), TE keys, segmented controls,
-//! numbered mono labels and dot-matrix values. Hover/press states are instant (no transitions).
+//! switches, mono labels and dot-matrix values. Hover/press states are instant (no transitions).
+//! Red follows the ledger (design §0.1): errors (NEEDS-YOU) and armed destructive keys only.
 use crate::i18n::Upper;
 use gpui::{div, prelude::*, px, AnyElement, Div, SharedString, Stateful};
 use os_ui::{dotmatrix, style};
+use os_ui::icons::{icon, tip, Icon};
 
 pub const KEY_H: f32 = 32.0;
 
 /// Mono uppercase label (LABEL size).
 pub fn label(text: impl AsRef<str>) -> Div {
     div().font_family(style::mono()).text_size(px(style::size::LABEL + 1.0)).text_color(style::muted()).child(text.as_ref().upper())
-}
-
-/// Numbered section label: "01  LANGUAGE".
-pub fn numbered(n: usize, text: &str) -> Div {
-    div()
-        .flex()
-        .gap(px(10.0))
-        .font_family(style::mono())
-        .text_size(px(style::size::LABEL + 1.0))
-        .child(div().text_color(style::faint()).child(format!("{n:02}")))
-        .child(div().text_color(style::muted()).child(text.upper()))
 }
 
 /// Mono value text (BODY size).
@@ -34,7 +25,7 @@ pub fn note(text: impl Into<SharedString>) -> Div {
 
 /// Inline error: red mono.
 pub fn error(text: impl AsRef<str>) -> Div {
-    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::red()).child(text.as_ref().upper())
+    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::red()).child(text.as_ref().upper()) // red: NEEDS-YOU
 }
 
 /// Inline status (success / progress): muted mono.
@@ -64,11 +55,6 @@ pub fn module() -> Div {
         .border_1()
         .border_color(style::edge())
         .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
-}
-
-/// Header row of a module: numbered label on the left, optional extra on the right.
-pub fn module_head(n: usize, text: &str) -> Div {
-    div().flex().items_center().justify_between().gap(px(12.0)).child(numbered(n, text))
 }
 
 /// TE-style key. `on` = latched / selected (inverted). Press flashes inverted too.
@@ -146,6 +132,25 @@ pub fn segment(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> 
         .child(text.as_ref().upper())
 }
 
+/// An on/off switch: a recessed track with a square-ish knob; on = lit track, knob right.
+pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .w(px(46.0))
+        .h(px(26.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px(px(3.0))
+        .rounded(px(9.0))
+        .border_1()
+        .cursor_pointer()
+        .when(on, |d| d.bg(style::text()).border_color(style::text()).justify_end())
+        .when(!on, |d| d.bg(style::bg()).border_color(style::cap()).justify_start().hover(|s| s.border_color(style::edge_lit())))
+        .child(div().w(px(18.0)).h(px(18.0)).rounded(px(6.0)).bg(if on { style::bg() } else { style::key_hover() }))
+}
+
 /// Dot-matrix value with a regular-text fallback for unsupported characters.
 pub fn dots(text: &str, dot: f32) -> AnyElement {
     if dotmatrix::supports(text) {
@@ -168,7 +173,32 @@ pub fn kv(k: &str, v: impl Into<SharedString>) -> Div {
         .child(div().flex_1().min_w_0().font_family(style::mono()).text_size(px(12.0)).text_color(style::text()).child(v.into()))
 }
 
-/// Small status dot: red = active/meaningful, gray = off.
+/// Small status dot: lit = active (connected, default, in use), gray = off.
 pub fn dot(on: bool) -> Div {
-    div().size(px(6.0)).flex_none().rounded_full().bg(if on { style::red() } else { style::faint() })
+    div().size(px(6.0)).flex_none().rounded_full().bg(if on { style::text() } else { style::faint() })
+}
+
+/// Module header: an uppercase label on the left, room for keys on the right.
+pub fn head(text: &str) -> Div {
+    div().flex().items_center().justify_between().gap(px(12.0)).child(label(text))
+}
+
+/// A square key showing a line icon; its words appear as a tooltip.
+pub fn icon_key(id: impl Into<SharedString>, glyph: Icon, words: &str) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .size(px(KEY_H))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.0))
+        .border_1()
+        .bg(style::key())
+        .border_color(style::cap())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
+        .tooltip(tip(words.upper()))
+        .child(icon(glyph, 15.0, style::text()))
 }

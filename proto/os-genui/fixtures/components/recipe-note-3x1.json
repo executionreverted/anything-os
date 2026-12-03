@@ -1,0 +1,36 @@
+{
+  "size": "3x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "note",
+          "size": "lg",
+          "span": 9,
+          "text": "Call the bank before Friday."
+        },
+        "type": "Text"
+      },
+      {
+        "props": {
+          "density": 0.45,
+          "focus": [
+            0.8,
+            0.5
+          ],
+          "key": "mark",
+          "kind": "hatch",
+          "reach": 0.7,
+          "seed": 7,
+          "span": 3
+        },
+        "type": "Pattern"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

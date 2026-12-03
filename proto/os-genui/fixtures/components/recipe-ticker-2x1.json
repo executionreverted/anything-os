@@ -1,0 +1,45 @@
+{
+  "data": {
+    "bitcoin": {
+      "usd": 97000.5,
+      "usd_24h_change": 1.25
+    },
+    "prices": [
+      95000,
+      96000,
+      95500,
+      97000
+    ]
+  },
+  "size": "2x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "delta": "{{bitcoin.usd_24h_change|fixed:2|sign}}%",
+          "icon": "trending-up",
+          "key": "price",
+          "label": "BTC",
+          "span": 5,
+          "unit": "$",
+          "value": "{{bitcoin.usd}}"
+        },
+        "type": "Metric"
+      },
+      {
+        "props": {
+          "data": "{{prices}}",
+          "key": "series",
+          "kind": "area",
+          "span": 7
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

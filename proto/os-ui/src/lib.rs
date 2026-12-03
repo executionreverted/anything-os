@@ -3,6 +3,7 @@
 pub mod chrome;
 pub mod dotmatrix;
 pub mod edit;
+pub mod icons;
 pub mod input;
 pub mod look;
 pub mod motion;

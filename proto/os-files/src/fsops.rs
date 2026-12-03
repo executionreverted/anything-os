@@ -1,8 +1,9 @@
-//! Filesystem side of the file manager: listing, kinds, opening, the attic, and the agent inbox.
-//! Nothing here deletes user data: "remove" means moving the item to ~/attic with a manifest.
-use serde_json::json;
+//! Filesystem side of the file manager: listing, kinds, sorting, opening, naming and the agent inbox.
+//! Everything here is plain blocking code; the UI calls the slow parts from background tasks.
+use os_ui::icons::Icon;
+use std::cmp::Ordering;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,15 +12,77 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// `~` and `~/...` expanded against $HOME.
+pub fn expand_home(text: &str) -> PathBuf {
+    let text = text.trim();
+    if text == "~" {
+        home()
+    } else if let Some(rest) = text.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(text)
+    }
+}
+
+/// The path with $HOME shown as `~`.
+pub fn display_path(p: &Path) -> String {
+    match p.strip_prefix(home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Kind {
     Folder,
     Text,
+    Pdf,
     Image,
+    Video,
+    Audio,
     Code,
     Archive,
     Executable,
     Other,
+}
+
+impl Kind {
+    pub fn icon(self) -> Icon {
+        match self {
+            Kind::Folder => Icon::Folder,
+            Kind::Text => Icon::FileText,
+            Kind::Pdf => Icon::ScrollText,
+            Kind::Image => Icon::FileImage,
+            Kind::Video => Icon::FileVideo,
+            Kind::Audio => Icon::FileAudio,
+            Kind::Code => Icon::FileCode,
+            Kind::Archive => Icon::FileArchive,
+            Kind::Executable => Icon::Terminal,
+            Kind::Other => Icon::File,
+        }
+    }
+
+    /// i18n key of the kind's name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Folder => "k_folder",
+            Kind::Text => "k_text",
+            Kind::Pdf => "k_pdf",
+            Kind::Image => "k_image",
+            Kind::Video => "k_video",
+            Kind::Audio => "k_audio",
+            Kind::Code => "k_code",
+            Kind::Archive => "k_archive",
+            Kind::Executable => "k_exec",
+            Kind::Other => "k_other",
+        }
+    }
+
+    /// Kinds with a picture preview (thumbnail).
+    pub fn has_thumb(self) -> bool {
+        matches!(self, Kind::Image | Kind::Pdf | Kind::Video)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -27,27 +90,41 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub is_dir: bool,
+    pub is_link: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub kind: Kind,
     pub hidden: bool,
+    /// Entries inside a folder (folders only; None when unreadable or not counted).
+    pub items: Option<usize>,
+    /// A second line: the original location of a trashed item, the folder of a search result.
+    pub note: Option<String>,
+    /// The item's name inside the trash (trash view only).
+    pub trash_id: Option<String>,
 }
 
-fn kind_of(name: &str, is_dir: bool, mode: u32) -> Kind {
+pub fn ext_of(name: &str) -> String {
+    let lower = name.to_lowercase();
+    lower.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, e)| e.to_string()).unwrap_or_default()
+}
+
+pub fn kind_of(name: &str, is_dir: bool, mode: u32) -> Kind {
     if is_dir {
         return Kind::Folder;
     }
     let lower = name.to_lowercase();
-    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tar.xz") || lower.ends_with(".tar.zst") || lower.ends_with(".tar.bz2") {
+    if [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2"].iter().any(|s| lower.ends_with(s)) {
         return Kind::Archive;
     }
-    match ext {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "heic" => Kind::Image,
+    match ext_of(name).as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "heic" | "heif" | "jxl" => Kind::Image,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "mpg" | "mpeg" | "ogv" | "wmv" | "flv" => Kind::Video,
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" | "wma" | "aiff" => Kind::Audio,
+        "pdf" => Kind::Pdf,
         "zip" | "tar" | "gz" | "tgz" | "xz" | "zst" | "bz2" | "7z" | "rar" | "deb" | "rpm" | "iso" | "img" => Kind::Archive,
         "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "go" | "java" | "kt" | "sh" | "bash"
         | "zsh" | "fish" | "lua" | "html" | "css" | "scss" | "rb" | "php" | "swift" | "zig" | "sql" | "ps1" | "vue" | "svelte" => Kind::Code,
-        "txt" | "md" | "log" | "csv" | "tsv" | "json" | "yaml" | "yml" | "toml" | "ini" | "conf" | "cfg" | "xml" | "pdf" | "rtf" | "doc"
+        "txt" | "md" | "log" | "csv" | "tsv" | "json" | "yaml" | "yml" | "toml" | "ini" | "conf" | "cfg" | "xml" | "rtf" | "doc"
         | "docx" | "odt" | "lock" | "env" => Kind::Text,
         _ if mode & 0o111 != 0 => Kind::Executable,
         _ if matches!(lower.as_str(), "readme" | "license" | "makefile" | "dockerfile") => Kind::Text,
@@ -55,33 +132,131 @@ fn kind_of(name: &str, is_dir: bool, mode: u32) -> Kind {
     }
 }
 
-/// Reads a directory: folders first, then case-insensitive by name. Symlinks are followed for type and size.
-pub fn list(dir: &Path) -> std::io::Result<Vec<Entry>> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir)?.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let path = e.path();
-        let meta = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path));
-        let (is_dir, size, modified, mode) = match &meta {
-            Ok(m) => (m.is_dir(), m.len(), m.modified().ok(), m.permissions().mode()),
-            Err(_) => (false, 0, None, 0),
-        };
-        out.push(Entry { hidden: name.starts_with('.'), kind: kind_of(&name, is_dir, mode), name, path, is_dir, size, modified });
+/// The MIME type guessed from the name (folders are `inode/directory`).
+pub fn mime_of(path: &Path, is_dir: bool) -> String {
+    if is_dir {
+        return "inode/directory".into();
     }
-    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
+    mime_guess::from_path(path).first().map(|m| m.essence_str().to_string()).unwrap_or_else(|| "application/octet-stream".into())
+}
+
+/// One entry from a path (follows symlinks for type and size).
+pub fn entry_of(path: &Path) -> Option<Entry> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let link = std::fs::symlink_metadata(path).ok()?;
+    let meta = std::fs::metadata(path).unwrap_or_else(|_| link.clone());
+    let is_dir = meta.is_dir();
+    Some(Entry {
+        hidden: name.starts_with('.'),
+        kind: kind_of(&name, is_dir, meta.permissions().mode()),
+        name,
+        path: path.to_path_buf(),
+        is_dir,
+        is_link: link.file_type().is_symlink(),
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        items: None,
+        note: None,
+        trash_id: None,
+    })
+}
+
+/// Reads a directory (unsorted). Folders get their item count when there are not too many of them.
+pub fn list(dir: &Path) -> std::io::Result<Vec<Entry>> {
+    let mut out: Vec<Entry> = std::fs::read_dir(dir)?.flatten().filter_map(|e| entry_of(&e.path())).collect();
+    let folders = out.iter().filter(|e| e.is_dir).count();
+    if folders <= 2000 {
+        for e in out.iter_mut().filter(|e| e.is_dir) {
+            e.items = std::fs::read_dir(&e.path).ok().map(|rd| rd.take(100_000).count());
+        }
+    }
     Ok(out)
 }
 
-pub fn dir_mtime(dir: &Path) -> Option<SystemTime> {
-    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortKey {
+    Name,
+    Size,
+    Modified,
+    Kind,
 }
 
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+impl SortKey {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Size => "size",
+            SortKey::Modified => "modified",
+            SortKey::Kind => "kind",
+        }
+    }
+
+    pub fn parse(s: &str) -> SortKey {
+        match s {
+            "size" => SortKey::Size,
+            "modified" => SortKey::Modified,
+            "kind" => SortKey::Kind,
+            _ => SortKey::Name,
+        }
+    }
+}
+
+/// Natural order: digit runs compare by value ("file2" < "file10"), letters case-insensitively.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(c) = a.peek().copied().filter(char::is_ascii_digit) {
+                    na.push(c);
+                    a.next();
+                }
+                let mut nb = String::new();
+                while let Some(c) = b.peek().copied().filter(char::is_ascii_digit) {
+                    nb.push(c);
+                    b.next();
+                }
+                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let ord = x.to_lowercase().cmp(y.to_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+/// Folders first, then by `key` (ties by name); `desc` reverses the key, never the folders-first rule.
+pub fn sort(entries: &mut [Entry], key: SortKey, desc: bool) {
+    entries.sort_by(|a, b| {
+        let by_name = || natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name));
+        let ord = match key {
+            SortKey::Name => by_name(),
+            SortKey::Size => {
+                let size = |e: &Entry| if e.is_dir { e.items.unwrap_or(0) as u64 } else { e.size };
+                size(a).cmp(&size(b)).then_with(by_name)
+            }
+            SortKey::Modified => a.modified.cmp(&b.modified).then_with(by_name),
+            SortKey::Kind => a.kind.cmp(&b.kind).then_with(|| ext_of(&a.name).cmp(&ext_of(&b.name))).then_with(by_name),
+        };
+        b.is_dir.cmp(&a.is_dir).then(if desc { ord.reverse() } else { ord })
+    })
 }
 
 /// Runs a program detached from this process (setsid -f), so it outlives the file manager.
-fn spawn_detached(program: &str, args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+pub fn spawn_detached(program: &str, args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
     let mut child = Command::new("setsid")
         .arg("-f")
         .arg(program)
@@ -105,39 +280,58 @@ pub fn open_terminal(dir: &Path) -> std::io::Result<()> {
     spawn_detached("os-term", &[std::ffi::OsStr::new("--working-directory"), dir.as_os_str()])
 }
 
-/// Appends a request to the shell's inbox (~/.local/state/os-shell/inbox); the shell forwards it to the agent.
-pub fn ask_agent(path: &Path) -> std::io::Result<()> {
-    write_inbox(&format!("Tell me about this file: {}", path.display()))
+/// Is `program` on $PATH?
+pub fn have(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+        .unwrap_or(false)
 }
 
-/// Asks the shell to attach `path` to the agent's prompt as a file chip ("/attach <path>").
-pub fn attach_to_agent(path: &Path) -> std::io::Result<()> {
-    write_inbox(&format!("/attach {}", path.display()))
-}
-
-/// Appends one line to the inbox: control characters are stripped so a path can't inject extra lines,
-/// and the line goes out in a single write.
-fn write_inbox(line: &str) -> std::io::Result<()> {
+/// Appends one line to the shell's inbox (~/.local/state/os-shell/inbox); the shell runs slash
+/// commands and forwards anything else to the agent. Control characters are stripped so a path
+/// can't inject extra lines, and the line goes out in a single write.
+pub fn write_inbox(line: &str) -> std::io::Result<()> {
     let dir = home().join(".local/state/os-shell");
     std::fs::create_dir_all(&dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("inbox"))?;
     let mut clean: String = line.chars().filter(|c| !c.is_control()).collect();
     clean.push('\n');
+    // Under the inbox lock: the shell reads and empties the file under it too.
+    f.lock()?;
     f.write_all(clean.as_bytes())
 }
 
-/// Creates "<base>", "<base> 2", ... in `dir`; returns the new path.
-pub fn new_folder(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
-    let mut n = 1;
-    loop {
-        let name = if n == 1 { base.to_string() } else { format!("{base} {n}") };
-        let p = dir.join(&name);
-        match std::fs::create_dir(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 999 => n += 1,
-            Err(e) => return Err(e),
-        }
+/// Is `name` usable as a single path component?
+pub fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0'))
+}
+
+/// A free name in `dir` for `name`: "name", then "name 2.ext", "name 3.ext", ...
+pub fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if std::fs::symlink_metadata(&first).is_err() {
+        return first;
     }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    (2..)
+        .map(|n| dir.join(format!("{stem} {n}{ext}")))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .expect("an unbounded range always finds a free name")
+}
+
+/// Creates a folder (or an empty file) with a free name based on `base`; returns its path.
+pub fn create(dir: &Path, base: &str, folder: bool) -> std::io::Result<PathBuf> {
+    let p = free_name(dir, base);
+    if folder {
+        std::fs::create_dir(&p)?;
+    } else {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
+    }
+    Ok(p)
 }
 
 #[derive(Debug)]
@@ -149,11 +343,10 @@ pub enum RenameError {
 
 /// Renames within the same folder. Refuses to overwrite an existing item.
 pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, RenameError> {
-    let new_name = new_name.trim();
-    if new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains('/') || new_name.contains('\0') {
+    if !valid_name(new_name) {
         return Err(RenameError::Invalid);
     }
-    let to = path.parent().unwrap_or(Path::new("/")).join(new_name);
+    let to = path.parent().unwrap_or(Path::new("/")).join(new_name.trim());
     if to == path {
         return Ok(to);
     }
@@ -164,66 +357,21 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, RenameError> {
     Ok(to)
 }
 
-pub fn attic_dir() -> PathBuf {
-    home().join("attic")
-}
-
-/// Moves `path` to ~/attic/<unix-secs>-<name>/<name> and writes .attic.json next to it.
-pub fn move_to_attic(path: &Path) -> std::io::Result<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "item".into());
-    let abs = std::fs::canonicalize(path.parent().unwrap_or(Path::new("/")))
-        .map(|p| p.join(&name))
-        .unwrap_or_else(|_| path.to_path_buf());
-    let secs = now_secs();
-    let mut entry = attic_dir().join(format!("{secs}-{name}"));
-    let mut n = 2;
-    while entry.exists() {
-        entry = attic_dir().join(format!("{secs}-{name}-{n}"));
-        n += 1;
-    }
-    std::fs::create_dir_all(&entry)?;
-    if let Err(e) = move_path(path, &entry.join(&name)) {
-        let _ = std::fs::remove_dir(&entry);
-        return Err(e);
-    }
-    let manifest = json!({ "original": abs.to_string_lossy(), "reason": "moved by the user in Files", "discarded_at": secs });
-    std::fs::write(entry.join(".attic.json"), manifest.to_string())?;
-    log::info!("[attic] {} -> {}", abs.display(), entry.display());
-    Ok(entry)
-}
-
-/// rename(), falling back to copy + remove across filesystems (EXDEV = 18).
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(18) => {
-            copy_tree(from, to)?;
-            let meta = std::fs::symlink_metadata(from)?;
-            if meta.is_dir() {
-                std::fs::remove_dir_all(from)
-            } else {
-                std::fs::remove_file(from)
-            }
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(from)?;
-    if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(from)?;
-        std::os::unix::fs::symlink(target, to)
-    } else if meta.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()))?;
-        }
-        std::fs::set_permissions(to, meta.permissions())
-    } else {
-        std::fs::copy(from, to).map(|_| ())
-    }
+/// Owner and group names of a file (from /etc/passwd and /etc/group; numeric when unknown).
+pub fn owner_of(meta: &std::fs::Metadata) -> String {
+    let lookup = |file: &str, id: u32| {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|l| {
+                    let mut f = l.split(':');
+                    let name = f.next()?;
+                    (f.nth(1)?.parse::<u32>().ok()? == id).then(|| name.to_string())
+                })
+            })
+            .unwrap_or_else(|| id.to_string())
+    };
+    format!("{}:{}", lookup("/etc/passwd", meta.uid()), lookup("/etc/group", meta.gid()))
 }
 
 pub fn human_size(n: u64) -> String {
@@ -244,17 +392,117 @@ pub fn human_size(n: u64) -> String {
     }
 }
 
-/// Local time as "YYYY-MM-DD HH:MM".
-pub fn format_time(t: SystemTime) -> String {
-    let secs = match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_secs() as libc::time_t,
-        Err(_) => return "—".into(),
-    };
+fn local_tm(t: SystemTime) -> Option<libc::tm> {
+    let secs = t.duration_since(UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
     // SAFETY: localtime_r only writes into the tm we pass.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ok = unsafe { !libc::localtime_r(&secs, &mut tm).is_null() };
-    if !ok {
-        return "—".into();
+    ok.then_some(tm)
+}
+
+/// Local time as "YYYY-MM-DD HH:MM".
+pub fn format_time(t: SystemTime) -> String {
+    match local_tm(t) {
+        Some(tm) => format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min),
+        None => "—".into(),
     }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+}
+
+/// Local time as "YYYY-MM-DDTHH:MM:SS" (the trash spec's DeletionDate).
+pub fn iso_time(t: SystemTime) -> String {
+    match local_tm(t) {
+        Some(tm) => format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        ),
+        None => "1970-01-01T00:00:00".into(),
+    }
+}
+
+/// Percent-encodes a path for a file:// URI (RFC 3986 unreserved characters and `/` stay).
+pub fn uri_encode(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn uri_decode(text: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+pub fn file_uri(path: &Path) -> String {
+    format!("file://{}", uri_encode(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["file10", "File2", "file1", "a", "file02b"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["a", "file1", "File2", "file02b", "file10"]);
+    }
+
+    #[test]
+    fn uri_round_trip() {
+        let p = Path::new("/home/u/My Files/şey %20.txt");
+        let enc = uri_encode(p);
+        assert!(!enc.contains(' '));
+        assert_eq!(uri_decode(&enc), p);
+    }
+
+    #[test]
+    fn free_names() {
+        let dir = std::env::temp_dir().join(format!("os-files-free-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        assert_eq!(free_name(&dir, "a.txt"), dir.join("a 2.txt"));
+        assert_eq!(free_name(&dir, "b"), dir.join("b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn list_and_sort_ten_thousand() {
+        let dir = std::env::temp_dir().join(format!("os-files-10k-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..10_000 {
+            std::fs::write(dir.join(format!("f{i}.txt")), "").unwrap();
+        }
+        let t = std::time::Instant::now();
+        let mut v = list(&dir).unwrap();
+        sort(&mut v, SortKey::Name, false);
+        assert_eq!(v.len(), 10_000);
+        assert_eq!(v[2].name, "f2.txt");
+        assert!(t.elapsed().as_millis() < 3000, "{:?}", t.elapsed());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

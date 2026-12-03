@@ -1,0 +1,40 @@
+{
+ "size": "2x1",
+ "spec": {
+  "type": "Stack",
+  "props": {
+   "gap": 12
+  },
+  "children": [
+   {
+    "type": "Text",
+    "props": {
+     "text": "3 unread threads from the design team."
+    }
+   },
+   {
+    "type": "Actions",
+    "props": {
+     "items": [
+      {
+       "label": "Summarize",
+       "icon": "sparkles",
+       "prompt": "Summarize the unread design threads"
+      },
+      {
+       "label": "Reply",
+       "prompt": "Draft replies to the design threads"
+      },
+      {
+       "label": "Next",
+       "run": [
+        "playerctl",
+        "next"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

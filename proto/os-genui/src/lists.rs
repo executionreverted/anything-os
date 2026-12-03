@@ -26,6 +26,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn list(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let compact = self.sc.compact;
         let pal = *self.pal();
+        let mark = props::s(el, "icon");
         let rows: Vec<AnyElement> = props::strings(el, "items")
             .into_iter()
             .enumerate()
@@ -37,7 +38,10 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .flex()
                     .items_start()
                     .gap(px(12.0))
-                    .child(self.index(i, pal.faint))
+                    .child(match self.named_icon(mark, 14.0, pal.muted) {
+                        Some(icon) => div().flex_none().pt(px(3.0)).child(icon),
+                        None => self.index(i, pal.faint),
+                    })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut H, _e, _w, _cx| this.on_menu(MenuExtra::Item(menu_text.clone()))));
                 if compact {
                     return row.child(text.truncate()).into_any_element();

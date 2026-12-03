@@ -2,6 +2,8 @@
 //!   source: {"url": "https://...", "every": 600, "headers": {"X-Key": "${MY_KEY}"}}
 //!        or {"command": "os-health", "every": 60}
 //!        or {"media": true, "player": "spotify"}     (the now-playing state of an MPRIS player)
+//!        or {"file": "~/todo.md", "every": 30}       (a workspace's fixed tile: {text, lines}; only
+//!           ~/todo.md and the files named by `[[tiles.fixed]]` in defs.json, docs/workspaces.md 10.3)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
@@ -82,9 +84,33 @@ fn fetch(source: &Value) -> Result<Value, String> {
         Ok(parse_body(&String::from_utf8_lossy(&out)))
     } else if is_media(source) {
         media::now_playing(source["player"].as_str())
+    } else if let Some(f) = source["file"].as_str() {
+        read_file(f)
     } else {
-        Err("source needs a url, a command or media".into())
+        Err("source needs a url, a command, media or a file".into())
     }
+}
+
+/// Files a `file` source may read: ~/todo.md and the paths of fixed workspace tiles in defs.json.
+fn file_allowed(path: &str) -> bool {
+    if path == "~/todo.md" {
+        return true;
+    }
+    let defs = std::fs::read_to_string(os_wsfiles::defs_json_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    defs["workspaces"].as_array().into_iter().flatten().flat_map(|w| w["tiles"]["fixed"].as_array().into_iter().flatten()).any(|f| f["path"].as_str() == Some(path))
+}
+
+/// A small text file under ~ as {text, lines} (non-empty lines, at most 40).
+fn read_file(path: &str) -> Result<Value, String> {
+    let rest = path.strip_prefix("~/").filter(|r| !r.contains("..") && file_allowed(path)).ok_or("file not allowed")?;
+    let full = crate::home_dir().join(rest);
+    let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return Err("not a small file".into());
+    }
+    let text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(40).collect();
+    Ok(serde_json::json!({ "text": text.trim(), "lines": lines }))
 }
 
 fn is_media(source: &Value) -> bool {
@@ -97,6 +123,8 @@ pub fn every(source: &Value) -> Duration {
         (30, 600)
     } else if is_media(source) {
         (1, 1)
+    } else if source.get("file").is_some() {
+        (5, 30)
     } else {
         (1, 600)
     };
@@ -189,21 +217,22 @@ fn due(st: &SourceState, now: Instant, interval: Duration, visible: bool) -> boo
     !st.in_flight && now >= st.next_at && (visible || interval >= SLOW)
 }
 
-/// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet) and the clock.
-/// The binding syntax and filters are os-genui's (see os_genui::bind).
-pub fn bind(spec: &Value, data: Option<&Value>) -> Value {
-    os_genui::bind::bind(spec, data, crate::canvas::genui_lang())
+/// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet), the
+/// tile's `state` and the clock. The binding syntax and filters are os-genui's (see os_genui::bind).
+pub fn bind(spec: &Value, data: Option<&Value>, state: Option<&Value>) -> Value {
+    os_genui::bind::bind(spec, data, state, crate::canvas::genui_lang())
 }
 
-/// Short "time ago" label: 12S, 5M, 2H.
-pub fn ago(since: Instant) -> String {
+/// Short "time ago" label in whole minutes (5M, 2H); None under a minute. Minutes only, so the
+/// desktop needs no per-second redraw to keep it true.
+pub fn ago(since: Instant) -> Option<String> {
     let s = since.elapsed().as_secs();
     if s < 60 {
-        format!("{s}S")
+        None
     } else if s < 3600 {
-        format!("{}M", s / 60)
+        Some(format!("{}M", s / 60))
     } else {
-        format!("{}H", s / 3600)
+        Some(format!("{}H", s / 3600))
     }
 }
 

@@ -1,8 +1,9 @@
 //! The field model (design §3.2–3.5): four luminance pools on springs, the agent state map, the
-//! light presets, the thinking/tool ripple and the reply ring. Pure maths, no I/O; `uniforms`
-//! packs it for the shader (still.rs evaluates the same field on the CPU).
+//! light presets, the thinking/tool ripple, the reply ring and the crop marks on the shell's tile
+//! grid (lit by the field, brightest around the tile the agent works on). Pure maths, no I/O;
+//! `uniforms` packs it for the shader (still.rs evaluates the same field on the CPU).
 
-use crate::ipc::{ClientMsg, Mode};
+use crate::ipc::{ClientMsg, Grid, Mode};
 
 /// Grille pitch in logical px (D13).
 pub const PITCH: f32 = 24.0;
@@ -186,13 +187,25 @@ pub struct Change {
     pub redraw: bool,
 }
 
+/// The tile the agent works on: centre and size as fractions of the output.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Focus {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
 /// The light field. Times are seconds on the backdrop's own clock.
 pub struct Field {
     w: f32,
     h: f32,
     mode: Mode,
     light: Light,
-    focus: Option<(f32, f32)>,
+    focus: Option<Focus>,
+    grid: Grid,
+    /// 0..1: how much the crop marks around the focus tile are lit (agent thinking or in a tool).
+    glow: Spring,
     floor_y: Option<f32>,
     pools: [Pool; 4],
     dim: Spring,
@@ -220,6 +233,8 @@ impl Field {
             mode: Mode::Idle,
             light: REST,
             focus: None,
+            grid: Grid::default(),
+            glow: Spring::new(FIELD, 0.0),
             floor_y: None,
             pools: [Pool::new((0.0, 0.0), (1.0, 1.0), 0.0); 4],
             dim: Spring::new(FIELD, 1.0),
@@ -262,8 +277,24 @@ impl Field {
     pub fn apply(&mut self, msg: &ClientMsg, now: f32) -> Change {
         match msg {
             ClientMsg::State { mode } => self.set_mode(*mode, now),
-            ClientMsg::Focus { x, y } => {
-                self.focus = x.zip(*y).map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+            ClientMsg::Focus { x, y, w, h } => {
+                let focus = x.zip(*y).map(|(x, y)| Focus {
+                    x: x.clamp(0.0, 1.0),
+                    y: y.clamp(0.0, 1.0),
+                    w: w.unwrap_or(0.0).clamp(0.0, 1.0),
+                    h: h.unwrap_or(0.0).clamp(0.0, 1.0),
+                });
+                if focus == self.focus {
+                    return Change::default();
+                }
+                self.focus = focus;
+            }
+            ClientMsg::Grid(grid) => {
+                let grid = Grid { cols: if grid.dx > 0.0 && grid.dy > 0.0 { grid.cols } else { 0 }, ..*grid };
+                if grid == self.grid {
+                    return Change::default();
+                }
+                self.grid = grid;
             }
             ClientMsg::Ring { x, y } => {
                 let origin = (x.clamp(0.0, 1.0) * self.w, y.clamp(0.0, 1.0) * self.h);
@@ -352,7 +383,7 @@ impl Field {
 
     fn p4_target(&self) -> (f32, f32) {
         match (self.mode, self.focus) {
-            (Mode::Tool, Some((x, y))) => (x * self.w, y * self.h),
+            (Mode::Tool, Some(f)) => (f.x * self.w, f.y * self.h),
             _ => self.p4_home(),
         }
     }
@@ -400,6 +431,8 @@ impl Field {
         self.pools[3].aim(c, (0.5 * p4_w, 0.5 * P4_BOX.1), p4_alpha);
 
         self.ice.target = if self.agent_active() { 1.0 } else { 0.0 };
+        let working = matches!(self.mode, Mode::Thinking | Mode::Tool);
+        self.glow.target = if working && self.focus.is_some() { 1.0 } else { 0.0 };
         self.dim.target = if self.mode == Mode::Offline { 0.4 } else { 1.0 };
         self.flow.target = match self.mode {
             Mode::Alert | Mode::Offline => 0.0,
@@ -414,7 +447,7 @@ impl Field {
         [a, b, c, d]
             .into_iter()
             .flat_map(|p| p.springs())
-            .chain([&mut self.dim, &mut self.flow, &mut self.ice])
+            .chain([&mut self.dim, &mut self.flow, &mut self.ice, &mut self.glow])
     }
 
     /// Jumps every spring to its target (Lean: soft gradients never animate).
@@ -484,6 +517,13 @@ impl Field {
             misc: [self.phase, self.dim.x, self.ice.x.clamp(0.0, 1.0), floor],
             ..Uniforms::default()
         };
+        let g = self.grid;
+        u.grid = [g.x, g.y, g.dx, g.dy];
+        u.marks = [g.cols as f32, g.top, if g.edit { 1.0 } else { 0.0 }, self.glow.x.clamp(0.0, 1.0)];
+        if let Some(f) = self.focus {
+            let (cx, cy, hw, hh) = (f.x * self.w, f.y * self.h, 0.5 * f.w * self.w, 0.5 * f.h * self.h);
+            u.focus = [cx - hw, cy - hh, cx + hw, cy + hh];
+        }
         if let Some(r) = self.ripple {
             u.ripple = [r.origin.0, r.origin.1, now - r.start, r.window];
         }
@@ -500,7 +540,7 @@ impl Field {
     }
 }
 
-/// The shader's uniform block: 9 vec4s.
+/// The shader's uniform block: 12 vec4s.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Uniforms {
@@ -515,6 +555,12 @@ pub struct Uniforms {
     /// per pool: centre x, y, half-size x, y
     pub pools: [[f32; 4]; 4],
     pub alpha: [f32; 4],
+    /// crop marks: first mark x, y, column step, row step (logical px)
+    pub grid: [f32; 4],
+    /// crop marks: columns (0: none), top limit y, edit mode (1/0), focus glow 0..1
+    pub marks: [f32; 4],
+    /// the focus tile's rect: x0, y0, x1, y1 (logical px)
+    pub focus: [f32; 4],
 }
 
 impl Uniforms {
@@ -524,6 +570,7 @@ impl Uniforms {
         let mut out = [0u8; Self::SIZE];
         let floats = self.res.iter().chain(&self.misc).chain(&self.ripple).chain(&self.ring);
         let floats = floats.chain(self.pools.iter().flatten()).chain(&self.alpha);
+        let floats = floats.chain(&self.grid).chain(&self.marks).chain(&self.focus);
         for (chunk, f) in out.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
             *chunk = f.to_ne_bytes();
         }
@@ -542,8 +589,8 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_nine_vec4s() {
-        assert_eq!(Uniforms::SIZE, 9 * 16);
+    fn uniform_block_is_twelve_vec4s() {
+        assert_eq!(Uniforms::SIZE, 12 * 16);
     }
 
     #[test]
@@ -604,7 +651,7 @@ mod tests {
     #[test]
     fn tool_moves_p4_to_focus() {
         let mut f = idle();
-        f.apply(&ClientMsg::Focus { x: Some(0.25), y: Some(0.5) }, 0.0);
+        f.apply(&ClientMsg::Focus { x: Some(0.25), y: Some(0.5), w: None, h: None }, 0.0);
         f.apply(&ClientMsg::State { mode: Mode::Tool }, 0.0);
         for _ in 0..60 {
             f.step(1.0 / 30.0);
@@ -662,5 +709,40 @@ mod tests {
             s.step(0.25);
         }
         assert!((s.x - 1.0).abs() < 0.01, "stable at 4 fps steps");
+    }
+
+    fn grid() -> Grid {
+        Grid { x: 93.0, y: 69.0, dx: 222.0, dy: 182.0, cols: 6, top: 60.0, edit: false }
+    }
+
+    #[test]
+    fn grid_reaches_the_uniforms_and_repeats_are_free() {
+        let mut f = idle();
+        assert_eq!(f.uniforms(0.0, 1.0).marks[0], 0.0, "no marks before the shell sends its grid");
+        assert!(f.apply(&ClientMsg::Grid(grid()), 0.0).redraw);
+        assert!(!f.apply(&ClientMsg::Grid(grid()), 0.1).redraw, "an unchanged grid costs no frame");
+        let u = f.uniforms(0.0, 1.0);
+        assert_eq!(u.grid, [93.0, 69.0, 222.0, 182.0]);
+        assert_eq!(u.marks, [6.0, 60.0, 0.0, 0.0]);
+        let bad = Grid { dx: 0.0, ..grid() };
+        f.apply(&ClientMsg::Grid(bad), 0.2);
+        assert_eq!(f.uniforms(0.2, 1.0).marks[0], 0.0, "a degenerate grid hides the marks");
+    }
+
+    #[test]
+    fn focus_glow_follows_the_working_agent() {
+        let mut f = idle();
+        let focus = ClientMsg::Focus { x: Some(0.25), y: Some(0.5), w: Some(0.1), h: Some(0.2) };
+        f.apply(&focus, 0.0);
+        f.snap();
+        let u = f.uniforms(0.0, 1.0);
+        assert_eq!(u.marks[3], 0.0, "idle: the focus tile is not lit");
+        assert!((u.focus[0] - 384.0).abs() < 1e-3 && (u.focus[3] - 648.0).abs() < 1e-3);
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 1.0);
+        f.snap();
+        assert_eq!(f.uniforms(1.0, 1.0).marks[3], 1.0);
+        f.apply(&ClientMsg::State { mode: Mode::Idle }, 2.0);
+        f.snap();
+        assert_eq!(f.uniforms(2.0, 1.0).marks[3], 0.0);
     }
 }

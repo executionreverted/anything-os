@@ -3,8 +3,9 @@
 //!   cargo run --example sheet [-- OUT_DIR [NAME_FILTER]]
 //!
 //! Each `fixtures/components/<name>.json` holds `{"size": "2x1", "spec": {...}}`, optionally with
-//! `"data"` (bound into the spec like a live source's JSON) and `"lang": "tr"`. The sheet writes
-//! `<OUT_DIR>/<name>.png` (one tile on the shell's grid: cell 290 × 168 px, gap 14) plus
+//! `"data"` (bound into the spec like a live source's JSON), `"state"` (the tile's state.json, as the
+//! user left its interactive components) and `"lang": "tr"`. The sheet writes
+//! `<OUT_DIR>/<name>.png` (one tile on the shell's grid: cell 208 × 168 px, gap 14) plus
 //! `<OUT_DIR>/sheet.png` with all of them, and prints one line per fixture: size, render time, red
 //! pixels, the layout estimate and the lints the renderer reported.
 //!
@@ -26,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The shell's grid (desktop.rs): column width on a 1920 px output, row height and gap.
-const COL_W: f32 = 290.0;
+const COL_W: f32 = 208.0;
 const ROW_H: f32 = 168.0;
 const GAP: f32 = 14.0;
 /// Space around the tile in each PNG.
@@ -36,6 +37,7 @@ const MARGIN: f32 = 16.0;
 struct Tile {
     name: String,
     spec: Value,
+    state: Value,
     tile: (f32, f32),
     lang: Lang,
     tier: Tier,
@@ -71,6 +73,10 @@ impl GenuiHost for Tile {
     fn on_item(&mut self, _text: String, _cx: &mut Context<Self>) {}
 
     fn on_menu(&mut self, _menu: MenuExtra) {}
+
+    fn state(&self, _artifact: &str) -> Option<&Value> {
+        Some(&self.state)
+    }
 
     fn image_path(&self, artifact: &str, src: &str, look: Look) -> ImageState {
         self.images.get_look(artifact, &self.artifacts.join(artifact), src, look)
@@ -174,8 +180,13 @@ fn red_pixels(img: &RgbaImage) -> usize {
 }
 
 fn image_srcs(el: &Value, out: &mut Vec<(String, Look)>) {
-    if el.get("type").and_then(Value::as_str) == Some("Image") {
-        out.push((el["props"]["src"].as_str().unwrap_or("").to_string(), Look::of(el)));
+    let src = |k: &str| el["props"][k].as_str().unwrap_or("").to_string();
+    match el.get("type").and_then(Value::as_str) {
+        Some("Image") => out.push((src("src"), Look::of(el))),
+        Some("Avatar") => out.push((src("src"), Look::of(el))),
+        Some("LinkCard") => out.push((src("image"), Look::of(el))),
+        Some("NowPlaying") => out.push((src("art"), Look::Color)),
+        _ => {}
     }
     for c in el.get("children").and_then(Value::as_array).into_iter().flatten() {
         image_srcs(c, out);
@@ -292,10 +303,8 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
         let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
         let lang = if fixture["lang"].as_str() == Some("tr") { Lang::Tr } else { Lang::En };
-        let spec = match fixture.get("data") {
-            Some(data) => os_genui::bind::bind(&fixture["spec"], Some(data), lang),
-            None => fixture["spec"].clone(),
-        };
+        let state = fixture.get("state").cloned().unwrap_or(Value::Null);
+        let spec = os_genui::bind::bind(&fixture["spec"], fixture.get("data"), Some(&state), lang);
         write_test_image(&artifacts.join(&name).join("assets"))?;
         warm_images(&images, &artifacts, &name, &spec);
 
@@ -304,6 +313,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let tile = Tile {
             name: name.clone(),
             spec: spec.clone(),
+            state,
             tile: tile_px(grid),
             lang,
             tier,

@@ -1,0 +1,35 @@
+{
+  "data": {
+    "hits": [
+      {
+        "title": "Rust 2026 released"
+      },
+      {
+        "title": "A quieter GPU"
+      },
+      {
+        "title": "Mesa adds a new driver"
+      },
+      {
+        "title": "Wayland turns 18"
+      },
+      {
+        "title": "Fonts that read at 9 px"
+      },
+      {
+        "title": "Arch drops a package"
+      },
+      {
+        "title": "The case for dot matrix"
+      }
+    ]
+  },
+  "size": "2x2",
+  "spec": {
+    "props": {
+      "items": "{{hits|take:7|pluck:title}}",
+      "key": "items"
+    },
+    "type": "List"
+  }
+}

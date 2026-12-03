@@ -1,0 +1,26 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "time",
+          "label": "{{clock|day}} {{clock|date}}",
+          "value": "{{clock|time}}"
+        },
+        "type": "Display"
+      },
+      {
+        "props": {
+          "key": "month"
+        },
+        "type": "Calendar"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

@@ -3,6 +3,7 @@
 //! removes it. They are pointer-only: no keyboard path and no animation.
 use gpui::{div, prelude::*, px, Rgba, Window};
 
+use crate::icons::{icon, Icon};
 use crate::style;
 
 /// Minimizes the active window by handing it to the window manager. The child is reaped on its own
@@ -22,10 +23,10 @@ fn minimize() {
     }
 }
 
-/// The three header keys: minimize (–), fullscreen (□), close (×).
-/// The close key's glyph turns red only on hover (destructive).
+/// The three header keys: minimize, fullscreen, close (line icons).
+/// The close key's icon turns red only on hover (destructive).
 pub fn window_controls() -> impl IntoElement {
-    let key = |id: &'static str, glyph: &'static str, hover_ink: Rgba, action: fn(&mut Window)| {
+    let key = |id: &'static str, glyph: Icon, hover_ink: Rgba, action: fn(&mut Window)| {
         div()
             .id(id)
             .flex()
@@ -38,12 +39,10 @@ pub fn window_controls() -> impl IntoElement {
             .bg(style::key())
             .border_1()
             .border_color(style::edge())
-            .font_family(style::mono())
-            .text_size(px(11.0))
-            .text_color(style::muted())
             .cursor_pointer()
-            .hover(move |s| s.bg(style::key_hover()).text_color(hover_ink))
-            .child(glyph)
+            .group(id)
+            .hover(|s| s.bg(style::key_hover()))
+            .child(icon(glyph, 12.0, style::muted()).group_hover(id, move |s| s.text_color(hover_ink)))
             .on_mouse_down(gpui::MouseButton::Left, move |_ev, window, cx| {
                 cx.stop_propagation();
                 action(window)
@@ -55,7 +54,7 @@ pub fn window_controls() -> impl IntoElement {
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .child(key("window-minimize", "–", style::text(), |_| minimize()))
-        .child(key("window-fullscreen", "□", style::text(), |window| window.toggle_fullscreen()))
-        .child(key("window-close", "×", style::red(), |window| window.remove_window())) // red: DESTRUCTIVE
+        .child(key("window-minimize", Icon::Minus, style::text(), |_| minimize()))
+        .child(key("window-fullscreen", Icon::Maximize, style::text(), |window| window.toggle_fullscreen()))
+        .child(key("window-close", Icon::Close, style::red(), |window| window.remove_window())) // red: DESTRUCTIVE
 }

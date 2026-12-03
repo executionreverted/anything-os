@@ -1,0 +1,23 @@
+{
+ "size": "3x1",
+ "data": {
+  "title": "Test tone",
+  "artist": "Signal generator",
+  "art": "assets/ramp.png",
+  "progress": 42,
+  "time": "1:24 / 3:20",
+  "playing": true
+ },
+ "spec": {
+  "type": "NowPlaying",
+  "props": {
+   "title": "{{title}}",
+   "artist": "{{artist}}",
+   "art": "{{art}}",
+   "progress": "{{progress}}",
+   "time": "{{time}}",
+   "playing": "{{playing}}",
+   "player": "spotify"
+  }
+ }
+}

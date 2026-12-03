@@ -1,0 +1,69 @@
+{
+  "data": {
+    "visitors": {
+      "today": 1204,
+      "week": [
+        900,
+        1000,
+        950,
+        1100,
+        1204
+      ],
+      "yesterday": 1100
+    }
+  },
+  "size": "3x2",
+  "spec": {
+    "children": [
+      {
+        "children": [
+          {
+            "props": {
+              "key": "value",
+              "label": "Visitors",
+              "previous": "{{visitors.yesterday}}",
+              "span": 6,
+              "value": "{{visitors.today}}"
+            },
+            "type": "Delta"
+          },
+          {
+            "props": {
+              "items": [
+                {
+                  "key": "High",
+                  "value": "{{visitors.week|max}}"
+                },
+                {
+                  "key": "Low",
+                  "value": "{{visitors.week|min}}"
+                }
+              ],
+              "key": "range",
+              "span": 6
+            },
+            "type": "KeyValue"
+          }
+        ],
+        "props": {
+          "columns": 12,
+          "gap": 16
+        },
+        "type": "Grid"
+      },
+      {
+        "props": {
+          "data": "{{visitors.week}}",
+          "key": "series",
+          "kind": "area"
+        },
+        "type": "Chart"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}
