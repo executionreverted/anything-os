@@ -18,7 +18,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use i18n::Upper;
-use os_ui::style;
+use os_ui::{chrome, style};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -403,12 +403,19 @@ impl Settings {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(px(14.0))
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(style::faint())
-                    .child(i18n::t("nav_hint"))
-                    .child(format!("{:02}/{:02}", self.section + 1, SECTIONS.len())),
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(14.0))
+                            .font_family(style::mono())
+                            .text_size(px(10.0))
+                            .text_color(style::faint())
+                            .child(i18n::t("nav_hint"))
+                            .child(format!("{:02}/{:02}", self.section + 1, SECTIONS.len())),
+                    )
+                    .child(chrome::window_controls()),
             )
     }
 

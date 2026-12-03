@@ -20,7 +20,7 @@ use gpui::{
 };
 use i18n::t;
 use model::*;
-use os_ui::{dotmatrix, style};
+use os_ui::{chrome, dotmatrix, style};
 use reader::Spring;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -610,7 +610,14 @@ impl Hub {
                     .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(t("agents")))
                     .child(label(count, style::faint())),
             )
-            .child(right.mr(px(4.0)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(right.mr(px(4.0)))
+                    .child(chrome::window_controls()),
+            )
     }
 
     fn activity_bar(history: &[u32], color: gpui::Rgba) -> AnyElement {

@@ -5,5 +5,16 @@ mkdir -p "$(dirname "$INBOX")"
 case "${1:-}" in
   prompt|settings|new|heartbeat|connect) echo "/$1" >> "$INBOX" ;;
   say) shift; echo "$*" >> "$INBOX" ;;
-  *) echo "usage: os-ctl prompt|settings|new|heartbeat|connect|say <message>"; exit 1 ;;
+  minimize)
+    # Hyprland has no minimize: the active window goes to the hidden special workspace "minimized".
+    addr=$(hyprctl activewindow -j | jq -r .address)
+    hyprctl dispatch "hl.dsp.window.move({ workspace = \"special:minimized\", window = \"address:$addr\", silent = true })" ;;
+  restore)
+    # Brings the first minimized window of a class back to the current workspace and focuses it.
+    ws=$(hyprctl activeworkspace -j | jq -r .id)
+    addr=$(hyprctl clients -j | jq -r --arg c "${2:-}" '.[] | select(.class == $c and .workspace.name == "special:minimized") | .address' | head -1)
+    [ -n "$addr" ] || exit 1
+    hyprctl dispatch "hl.dsp.window.move({ workspace = \"$ws\", window = \"address:$addr\" })" >/dev/null
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null ;;
+  *) echo "usage: os-ctl prompt|settings|new|heartbeat|connect|say <message>|minimize|restore <class>"; exit 1 ;;
 esac

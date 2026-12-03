@@ -14,7 +14,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use i18n::{t, tf, Upper};
-use os_ui::style;
+use os_ui::{chrome, style};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -680,7 +680,8 @@ impl Files {
                     .children(filter_chip)
                     .child(right_text.mr(px(6.0)))
                     .child(keycap("view-list", t("list"), self.view == View::List, View::List))
-                    .child(keycap("view-grid", t("grid"), self.view == View::Grid, View::Grid)),
+                    .child(keycap("view-grid", t("grid"), self.view == View::Grid, View::Grid))
+                    .child(chrome::window_controls()),
             )
     }
 

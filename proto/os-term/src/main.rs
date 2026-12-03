@@ -26,7 +26,7 @@ use gpui::{
     MouseUpEvent, Pixels, Rgba, ScrollEvent, StrikethroughStyle, StyledText, TextRun, TitlebarOptions, UnderlineStyle,
     Window, WindowBounds, WindowOptions,
 };
-use os_ui::style;
+use os_ui::{chrome, style};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1174,7 +1174,8 @@ impl Render for TermView {
                     .gap(px(14.0))
                     .children(scroll_ind)
                     .when(fs != DEFAULT_FONT_SIZE, |d| d.child(mono().text_color(style::faint()).child(format!("{}PX", fs as u32))))
-                    .child(mono().text_color(style::muted()).child(format!("{cols}×{nrows}"))),
+                    .child(mono().text_color(style::muted()).child(format!("{cols}×{nrows}")))
+                    .child(chrome::window_controls()),
             );
 
         let x = move |col: usize| px(col as f32 * cw);
