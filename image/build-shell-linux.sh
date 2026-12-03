@@ -12,3 +12,4 @@ for p in $CRATES; do
     | grep -E "^error|^\s+-->|^\s+= help|Finished" | head -${MAXLINES:-30}
 done
 for p in $CRATES os-ws; do [ -f "$TARGET/release/$p" ] && ls -la "$TARGET/release/$p"; done
+exit 0
