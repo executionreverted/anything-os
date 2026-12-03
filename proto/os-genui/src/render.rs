@@ -3,9 +3,72 @@
 use crate::check::{self, Lint};
 use crate::props::{self, children, ty};
 use crate::{layout, GenuiHost, Lang, MenuExtra, Palette, RunState};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, relative, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
 use serde_json::Value;
+use std::cell::{Cell, RefCell};
+
+/// How far a tile the agent is writing has come (live generation).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Stage {
+    /// Written: the content as it is.
+    #[default]
+    Done,
+    /// Being written: every element is a placeholder where its content will be (the content lays the
+    /// placeholders out but is not drawn).
+    Skeleton,
+    /// Written and arriving, 0 → 1: the elements resolve in reading order, each crossfading from its
+    /// placeholder; numbers roll in from blank, charts draw left to right.
+    Resolve(f32),
+}
+
+/// The first element starts resolving at 0, the last one at this share of the tile's progress; each
+/// takes the rest of it.
+const RESOLVE_SPREAD: f32 = 0.4;
+
+/// Element `i` of `n`'s own progress when the tile's resolve is at `p`.
+pub(crate) fn resolve_at(p: f32, i: usize, n: usize) -> f32 {
+    let start = if n > 1 { RESOLVE_SPREAD * i as f32 / (n - 1) as f32 } else { 0.0 };
+    ((p - start) / (1.0 - RESOLVE_SPREAD)).clamp(0.0, 1.0)
+}
+
+/// Containers lay their children out; every other element is a leaf and resolves on its own.
+fn container(el: &Value) -> bool {
+    matches!(ty(el), "Stack" | "Card" | "Grid" | "Form")
+}
+
+/// The leaves of a spec, in reading order.
+fn leaves(el: &Value) -> usize {
+    if container(el) { children(el).iter().map(leaves).sum() } else { 1 }
+}
+
+/// What stands in for a leaf before it resolves.
+#[derive(Clone, Copy, PartialEq)]
+enum Placeholder {
+    /// One block over the element's box (numbers, headings, visuals).
+    Block,
+    /// Bars of text lines (prose, lists, tables).
+    Lines,
+    /// A block that recedes to the right while the content draws behind it (charts).
+    Sweep,
+}
+
+impl Placeholder {
+    fn of(el: &Value) -> Self {
+        match ty(el) {
+            "Chart" | "Sparkline" | "Heatmap" | "Progress" => Placeholder::Sweep,
+            "Text" | "Markdown" | "Quote" | "Code" | "Callout" | "List" | "KeyValue" | "Table" | "Timeline" | "Steps" | "Agenda"
+            | "Checklist" => Placeholder::Lines,
+            _ => Placeholder::Block,
+        }
+    }
+}
+
+/// Height and gap of a placeholder text bar.
+const LINE_BAR: f32 = 8.0;
+const LINE_GAP: f32 = 9.0;
+/// Bars drawn for a Lines placeholder (the box clips the rest).
+const LINE_BARS: usize = 12;
 
 /// Where a spec is rendered.
 pub struct Scope<'a> {
@@ -15,6 +78,7 @@ pub struct Scope<'a> {
     pub compact: bool,
     pub pal: Palette,
     pub lang: Lang,
+    pub stage: Stage,
 }
 
 /// Renders one spec (a tile body or a slide). The red budget is applied first: only the first red
@@ -25,7 +89,8 @@ pub fn render_spec<H: GenuiHost>(host: &H, spec: &Value, path: &str, scope: &Sco
         host.lint(Lint::Accents(reds));
     }
     let flash = spec.pointer("/motion/update").and_then(Value::as_str) != Some("none");
-    Ren { host, sc: scope, flash }.el(&spec, path, cx)
+    let leaves = if scope.stage == Stage::Done { 0 } else { leaves(&spec) };
+    Ren { host, sc: scope, flash, leaves, leaf: Cell::new(0), resolved: Cell::new(1.0), form: RefCell::new(None) }.el(&spec, path, cx)
 }
 
 /// One render pass over a spec.
@@ -33,6 +98,13 @@ pub(crate) struct Ren<'a, H> {
     pub host: &'a H,
     pub sc: &'a Scope<'a>,
     pub flash: bool,
+    /// Live generation: the spec's leaves, the next leaf's index, and how far the leaf being
+    /// rendered has resolved (1 outside live generation).
+    leaves: usize,
+    leaf: Cell<usize>,
+    resolved: Cell<f32>,
+    /// The Form whose fields are being rendered: they keep their values in its draft.
+    pub(crate) form: RefCell<Option<crate::apps::FormCx>>,
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
@@ -51,7 +123,12 @@ impl<H: GenuiHost> Ren<'_, H> {
 
     /// Any element may carry `props.menu`: its items join the tile's context menu when right-clicked.
     pub(crate) fn el(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let staged = self.sc.stage != Stage::Done && !container(el);
+        let q = if staged { self.next_leaf() } else { 1.0 };
+        self.resolved.set(q);
         let inner = sized(el, self.component(el, path, cx));
+        self.resolved.set(1.0);
+        let inner = if q < 1.0 { self.unresolved(el, inner, q) } else { inner };
         let Some(menu) = props::get(el, "menu").filter(|m| m.as_array().is_some_and(|a| !a.is_empty())).cloned() else {
             return inner;
         };
@@ -109,6 +186,10 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Actions" => self.actions(el, path, cx),
             "Skeleton" => self.skeleton(el),
             "Icon" => self.icon(el),
+            "Form" => self.form(el, path, cx),
+            "Records" => self.records(el, path, cx),
+            "Timer" => self.timer(el, path, cx),
+            "Keypad" => self.keypad(el, path, cx),
             other => {
                 self.host.lint(Lint::UnknownType(other.to_string()));
                 div()
@@ -119,6 +200,53 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .into_any_element()
             }
         }
+    }
+
+    /// Live generation: how far the next leaf has resolved (0 in the skeleton).
+    fn next_leaf(&self) -> f32 {
+        let i = self.leaf.replace(self.leaf.get() + 1);
+        match self.sc.stage {
+            Stage::Done => 1.0,
+            Stage::Skeleton => 0.0,
+            Stage::Resolve(p) => resolve_at(p, i, self.leaves),
+        }
+    }
+
+    /// How far the leaf being rendered has resolved (below 1 only during live generation).
+    pub(crate) fn resolving(&self) -> Option<f32> {
+        let q = self.resolved.get();
+        (q < 1.0).then_some(q)
+    }
+
+    /// The skeleton: content is not drawn (images are not even loaded).
+    pub(crate) fn in_skeleton(&self) -> bool {
+        self.sc.stage == Stage::Skeleton
+    }
+
+    /// A leaf that has resolved `q` (0..1): its content over (or, for charts, behind) its placeholder.
+    fn unresolved(&self, el: &Value, inner: AnyElement, q: f32) -> AnyElement {
+        let pal = *self.pal();
+        let fill = || div().absolute().top_0().left_0().size_full();
+        let shape = Placeholder::of(el);
+        let cover = match shape {
+            Placeholder::Block => fill().rounded(px(4.0)).bg(pal.key).opacity(1.0 - q),
+            Placeholder::Lines => fill().overflow_hidden().flex().flex_col().gap(px(LINE_GAP)).opacity(1.0 - q).children((0..LINE_BARS).map(|i| {
+                div().flex_none().h(px(LINE_BAR)).w(relative(if i % 3 == 2 { 0.6 } else { 1.0 })).rounded(px(3.0)).bg(pal.key)
+            })),
+            // The pen: paper with the placeholder on it covers what is not drawn yet; its left edge
+            // is a hairline of ink.
+            Placeholder::Sweep => div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(relative(1.0 - q))
+                .bg(pal.bg)
+                .child(fill().rounded(px(4.0)).bg(pal.key))
+                .when(q > 0.0, |d| d.child(div().absolute().top_0().bottom_0().left_0().w(px(1.0)).bg(pal.fg))),
+        };
+        let shown = if shape == Placeholder::Sweep { if q > 0.0 { 1.0 } else { 0.0 } } else { q };
+        div().relative().min_w_0().child(div().opacity(shown).child(inner)).child(cover).into_any_element()
     }
 
     /// Renders the children, each with its own body box (`body_of` maps the parent's box).
@@ -136,15 +264,37 @@ impl<H: GenuiHost> Ren<'_, H> {
         out
     }
 
+    /// Children in a column, sharing the body's height (a Form's fields).
+    pub(crate) fn children_of(&self, el: &Value, path: &str, gap: f32, cx: &mut Context<H>) -> Vec<AnyElement> {
+        let n = children(el).len().max(1) as f32;
+        self.kids(el, path, |_, (w, h)| (w, (h - gap * (n - 1.0)) / n), cx)
+    }
+
     /// Children of a Stack share its space: content that scales (dot numerals) sizes to its share.
     fn stack(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let gap = props::gap(el);
         let n = children(el).len().max(1) as f32;
         let horizontal = props::s(el, "direction") == "horizontal";
+        // A Keypad in a column takes about 60% of it (more if its keys need it, at most 75%); the rest share
+        // what is left.
+        let wants: Vec<Option<f32>> = children(el).iter().map(|c| (!horizontal && props::ty(c) == "Keypad").then(|| crate::apps::keypad_want(c))).collect();
         let kids = self.kids(
             el,
             path,
-            |_, (w, h)| if horizontal { ((w - gap * (n - 1.0)) / n, h) } else { (w, (h - gap * (n - 1.0)) / n) },
+            |i, (w, h)| {
+                if horizontal {
+                    return ((w - gap * (n - 1.0)) / n, h);
+                }
+                let room = h - gap * (n - 1.0);
+                let share = |k: f32| (room * 0.62).max(k).min(room * 0.75);
+                let taken: f32 = wants.iter().flatten().map(|k| share(*k)).sum();
+                let others = wants.iter().filter(|k| k.is_none()).count();
+                match wants[i] {
+                    Some(k) => (w, share(k)),
+                    None if taken > 0.0 => (w, (room - taken) / others.max(1) as f32),
+                    None => (w, room / n),
+                }
+            },
             cx,
         );
         let d = div().flex().gap(px(gap));
@@ -185,14 +335,15 @@ impl<H: GenuiHost> Ren<'_, H> {
             .into_any_element()
     }
 
-    /// Teenage Engineering style key. Pressing it either sends its `prompt` to the agent or runs its
-    /// `run` argv directly (see action.rs); a run key stays down while it runs and shows the
-    /// NEEDS-YOU red on its dot when it failed.
+    /// Teenage Engineering style key. Pressing it sends its `prompt` to the agent, runs its `run` argv
+    /// directly (see action.rs) or applies its operations (`do`, ops.rs); a run key stays down while it
+    /// runs, and a key whose run or operations failed shows the NEEDS-YOU red on its dot.
     fn button(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let prompt = props::text(el, "prompt");
         let run = props::get(el, "run").map(crate::action::parse);
+        let todo = props::get(el, "do").map(crate::ops::parse);
         let key = format!("btn-{path}");
-        let state = if run.is_some() { self.host.run_state(&key) } else { RunState::Idle };
+        let state = if run.is_some() || todo.is_some() { self.host.run_state(&key) } else { RunState::Idle };
         let accent = props::red_tone(el) && !props::demoted(el);
         let pal = *self.pal();
         let dot = match &state {
@@ -201,7 +352,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             RunState::Idle if accent => style::red(), // red: KEY-DATUM
             RunState::Idle => pal.muted,
         };
-        if let Some(Err(why)) = &run {
+        if let (Some(Err(why)), _) | (_, Some(Err(why))) = (&run, &todo) {
             self.host.lint(Lint::Action(why.clone()));
         }
         let artifact = self.sc.artifact.to_string();
@@ -227,11 +378,11 @@ impl<H: GenuiHost> Ren<'_, H> {
                 cx.listener(move |this: &mut H, _e, _w, cx| {
                     // The key handles its own press: the tile under it does not open.
                     cx.stop_propagation();
-                    match &run {
-                        Some(Ok(run)) => this.on_run(artifact.clone(), key.clone(), run.clone(), cx),
-                        Some(Err(_)) => {}
-                        None if !prompt.is_empty() => this.on_prompt(artifact.clone(), prompt.clone(), None, cx),
-                        None => {}
+                    match (&run, &todo) {
+                        (Some(Ok(run)), _) => this.on_run(artifact.clone(), key.clone(), run.clone(), cx),
+                        (None, Some(Ok(ops))) => this.on_ops(artifact.clone(), key.clone(), ops.clone(), cx),
+                        (None, None) if !prompt.is_empty() => this.on_prompt(artifact.clone(), prompt.clone(), None, cx),
+                        _ => {}
                     }
                 }),
             )
@@ -272,4 +423,28 @@ fn sized(el: &Value, inner: AnyElement) -> AnyElement {
         d = d.min_w(px(m as f32));
     }
     d.child(inner).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn leaves_resolve_in_reading_order() {
+        for n in [1, 2, 7] {
+            for i in 0..n {
+                assert_eq!(resolve_at(0.0, i, n), 0.0);
+                assert_eq!(resolve_at(1.0, i, n), 1.0);
+            }
+        }
+        assert!(resolve_at(0.3, 0, 5) > resolve_at(0.3, 4, 5));
+        assert_eq!(resolve_at(0.3, 4, 5), 0.0, "the last leaf waits for its turn");
+        let spec = json!({ "type": "Stack", "children": [
+            { "type": "Heading", "props": { "text": "a" } },
+            { "type": "Grid", "children": [{ "type": "Metric" }, { "type": "Chart" }] },
+            { "type": "Card", "children": [] }
+        ]});
+        assert_eq!(leaves(&spec), 3);
+    }
 }

@@ -3897,6 +3897,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-keybinds"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [
@@ -3909,11 +3916,13 @@ dependencies = [
  "log",
  "os-bento",
  "os-genui",
+ "os-keybinds",
  "os-sound",
  "os-ui",
  "os-wsfiles",
  "serde_json",
  "ureq",
+ "zbus 5.19.0",
 ]
 
 [[package]]

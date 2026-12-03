@@ -1,12 +1,13 @@
 //! Appearance: the look tier and reduce motion (settings.json, read by every GPUI surface), and the
-//! theme's sizes and shape through os-theme (applies to Hyprland, GTK/Qt apps, mako, fuzzel …).
+//! theme's sizes, shape and window opacity through os-theme (applies to Hyprland, GTK/Qt apps, fuzzel,
+//! and every GPUI window's glass at its next frame).
 use super::{opts, Body, Ctl, Val};
-use crate::{i18n, prefs, theme, Load, Settings};
+use crate::{i18n, prefs, sys, theme, Load, Settings};
 use gpui::Context;
 use serde_json::json;
 
 /// (theme key, step, unit).
-const SIZES: [(&str, i64, &str); 7] = [
+const SIZES: [(&str, i64, &str); 8] = [
     ("font_size", 1, "PT"),
     ("font_mono_size", 1, "PT"),
     ("cursor_size", 8, "PX"),
@@ -14,6 +15,7 @@ const SIZES: [(&str, i64, &str); 7] = [
     ("gaps_out", 4, "PX"),
     ("radius", 2, "PX"),
     ("border", 1, "PX"),
+    ("window_opacity", 2, "%"),
 ];
 
 impl Settings {
@@ -24,7 +26,7 @@ impl Settings {
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.rows(b, Some(i18n::t("grp_effects")), &["look", "reduce_motion"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
-        self.rows(b, Some(i18n::t("grp_windows")), &["gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
+        self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
     }
 
     pub(super) fn appearance_ctl(&self, id: &str) -> Ctl {
@@ -53,7 +55,12 @@ impl Settings {
         match (id, v) {
             ("look", Val::Pick(l)) => {
                 self.prefs.look = l.clone();
-                self.row_work(id, None, cx, move || prefs::set("look", json!(l)), |_, _| os_ui::look::invalidate());
+                // Hyprland reads the tier for its blur behind windows (hyprland.lua) at a reload.
+                let work = move || {
+                    prefs::set("look", json!(l))?;
+                    sys::run("hyprctl", &["reload", "config-only"]).map(|_| ()).map_err(|e| e.text())
+                };
+                self.row_work(id, None, cx, work, |_, _| os_ui::look::invalidate());
             }
             ("reduce_motion", Val::Bool(b)) => {
                 self.prefs.reduce_motion = b;

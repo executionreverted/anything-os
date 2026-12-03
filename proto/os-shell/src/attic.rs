@@ -59,6 +59,19 @@ pub fn restore(entry: &Path) -> std::io::Result<PathBuf> {
     Ok(original)
 }
 
+/// The newest entry that holds what was at `original` (the activity ledger's undo of a removal).
+pub fn latest_for(original: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir())
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(e.path().join(".attic.json")).ok()?).ok()?;
+            (Path::new(m["original"].as_str()?) == original).then(|| (m["discarded_at"].as_u64().unwrap_or(0), e.path()))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, p)| p)
+}
+
 /// Deletes entries older than `days()`. Returns how many were removed.
 pub fn purge() -> usize {
     let max_age = Duration::from_secs(days() * 86_400);

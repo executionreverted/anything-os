@@ -349,7 +349,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let h = self.visual_h(el, 260.0) - if self.sc.compact && !props::s(el, "caption").is_empty() { 22.0 } else { 0.0 };
         let pal = self.pal();
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).border_1().border_color(pal.rule);
-        let picture = if is_blank(src) {
+        let picture = if is_blank(src) || self.in_skeleton() {
             frame().into_any_element()
         } else {
             match self.host.image_path(self.sc.artifact, src, look) {

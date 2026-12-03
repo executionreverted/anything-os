@@ -249,6 +249,8 @@ pub(crate) enum ChoiceAction {
     Send(String),
     /// A shell command (`/present <id>`, `/desktop-revert <snapshot>`).
     Run(String),
+    /// Lets a tile write the file it asked to (tileapps.rs pending write).
+    AllowWrite(u64),
     /// Only dismisses the offer.
     Dismiss,
 }
@@ -641,6 +643,37 @@ fn trace(b: &mut PathBuilder, c: &[Corner]) {
     b.close();
 }
 
+/// A 1 px stroke along a contour's top edge, from the top-left corner's side through both top arcs to the
+/// top-right corner's side (the corners are walked clockwise from the top-left, as in `trace`).
+fn top_edge(c: &[Corner]) -> PathBuilder {
+    let mut b = PathBuilder::stroke(px(1.0));
+    let n = c.len();
+    if n < 3 {
+        return b;
+    }
+    let toward = |i: usize, k: usize| {
+        let (dx, dy) = (c[k].0 - c[i].0, c[k].1 - c[i].1);
+        let l = (dx * dx + dy * dy).sqrt();
+        if l < 1e-3 { (c[i].0, c[i].1) } else { (c[i].0 + dx / l * c[i].2, c[i].1 + dy / l * c[i].2) }
+    };
+    let at = |p: (f32, f32)| point(px(p.0), px(p.1));
+    let arc = |b: &mut PathBuilder, k: usize, enter: (f32, f32), leave: (f32, f32)| {
+        if c[k].2 > 0.05 {
+            let (vx, vy) = (c[k].0, c[k].1);
+            let c1 = (enter.0 + (vx - enter.0) * KAPPA, enter.1 + (vy - enter.1) * KAPPA);
+            let c2 = (leave.0 + (vx - leave.0) * KAPPA, leave.1 + (vy - leave.1) * KAPPA);
+            b.cubic_bezier_to(at(leave), at(c1), at(c2));
+        }
+    };
+    let (enter0, leave0) = (toward(0, n - 1), toward(0, 1));
+    let (enter1, leave1) = (toward(1, 0), toward(1, 2));
+    b.move_to(at(enter0));
+    arc(&mut b, 0, enter0, leave0);
+    b.line_to(at(enter1));
+    arc(&mut b, 1, enter1, leave1);
+    b
+}
+
 /// The silhouette as one canvas: one fill (and the ice tint, the same path again), one 1 px stroke,
 /// the bevel on the top edge of each run and the Glyph strip on the topmost one.
 pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) -> AnyElement {
@@ -677,8 +710,12 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 if x1 - x0 < 2.0 {
                     continue;
                 }
-                let bevel = Bounds::new(point(px(x0), px(y)), size(px(x1 - x0), px(1.0)));
-                window.paint_quad(fill(bevel, linear_gradient(90.0, linear_color_stop(glass.bevel_l, 0.0), linear_color_stop(glass.bevel_r, 1.0))));
+                // The lit top edge runs through both top corners' arcs down to their sides, so it follows the
+                // border's radius instead of stopping where the corners begin.
+                if let Ok(path) = top_edge(c).build() {
+                    let shade = linear_gradient(90.0, linear_color_stop(glass.bevel_l, 0.0), linear_color_stop(glass.bevel_r, 1.0));
+                    window.paint_path(path, shade);
+                }
                 if i + 1 == contours.len() {
                     paint_strip(window, strip, x0, x1, y);
                 }

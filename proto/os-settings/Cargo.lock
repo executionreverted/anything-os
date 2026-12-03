@@ -3644,6 +3644,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-keybinds"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-settings"
 version = "0.1.0"
 dependencies = [
@@ -3651,6 +3658,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "log",
+ "os-keybinds",
  "os-ui",
  "os-wsfiles",
  "serde_json",

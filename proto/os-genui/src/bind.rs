@@ -12,12 +12,18 @@
 //! its interactive components (Checklist, Toggle, Slider, Segmented, Input), keyed by their `key`, as
 //! `{{state.volume}}`. It is reserved like `clock`.
 //!
+//! `{{= expr }}` computes a value with the tile-app expressions (expr.rs) over `state`, `data` (the
+//! source's JSON) and `now`: `{{= state.n * 2}}`, `{{= len(state.notes) + ' notes'}}`. An element whose
+//! `props.when` expression is false is left out of its parent (`"when": "state.mode == 'edit'"`). A
+//! key's operations (`do`) and a Button's `run` are never bound: they are read when the key is pressed.
+//!
 //! Filters: `round`, `fixed:N` (N decimals), `pct` (0..1 fraction -> 0..100), `abs`, `sign` (+3 / −3),
 //! `take:N`, `tail:N`, `pluck:key`, `last`, `max`, `min`, `sum`, `upper`, `time` (HH:MM), `day`
 //! (MON / PZT), `date` (2 DEC / 2 ARA), `ago` (an ISO timestamp or unix seconds relative to now:
 //! 5 MIN AGO / 5 DK ÖNCE, IN 2 H / 2 SA SONRA), `weather` and `weather_icon` (a WMO code as Overcast /
 //! Kapalı and its icon name). Filters of one value map over an array. An unknown filter passes the value through;
 //! [`unknown_filters`] lists them for lint.
+use crate::expr;
 use crate::text::{months, relative, upper, weekdays, Lang};
 use crate::weather;
 use chrono::NaiveDateTime;
@@ -58,11 +64,48 @@ impl Cx<'_> {
     fn bind(&self, spec: &Value) -> Value {
         match spec {
             Value::String(s) if s.contains("{{") => self.bind_str(s),
-            Value::Array(a) => Value::Array(a.iter().map(|x| self.bind(x)).collect()),
-            // A Button's `run` is fixed when the tile is made: never bound (os-genui::action rejects `{{` in it).
-            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), if k == "run" { x.clone() } else { self.bind(x) })).collect()),
+            Value::Array(a) => Value::Array(a.iter().filter(|x| self.shown(x)).map(|x| self.bind(x)).collect()),
+            // A Button's `run` is fixed when the tile is made (os-genui::action rejects `{{` in it), and
+            // operations are evaluated when their key is pressed: neither is bound. `when` was used.
+            Value::Object(m) => {
+                let mut out: serde_json::Map<String, Value> =
+                    m.iter().map(|(k, x)| (k.clone(), if k == "run" || k == "do" { x.clone() } else { self.bind(x) })).collect();
+                if m.contains_key("type") {
+                    if let Some(p) = out.get_mut("props").and_then(Value::as_object_mut) {
+                        p.remove("when");
+                    }
+                }
+                Value::Object(out)
+            }
             other => other.clone(),
         }
+    }
+
+    /// An element without `props.when`, or whose `when` holds now (an expression that fails hides it).
+    fn shown(&self, el: &Value) -> bool {
+        match el.get("props").and_then(|p| p.get("when")) {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(src)) => {
+                let src = src.trim();
+                let src = src.strip_prefix("{{").and_then(|x| x.strip_suffix("}}")).unwrap_or(src);
+                self.compute(src).is_ok_and(|v| expr::truthy(&v))
+            }
+            Some(_) => true,
+        }
+    }
+
+    /// An expression over the state, the source's data and the clock.
+    fn compute(&self, src: &str) -> Result<Value, String> {
+        let local = |t: NaiveDateTime| t.and_local_timezone(chrono::Local).earliest().map_or(0.0, |t| t.timestamp() as f64);
+        let (empty_state, empty_data) = (Value::Null, Value::Null);
+        let env = expr::Env {
+            state: self.state.unwrap_or(&empty_state),
+            data: self.data.unwrap_or(&empty_data),
+            now: local(self.now),
+            today: local(self.now.date().and_hms_opt(0, 0, 0).unwrap_or(self.now)),
+        };
+        expr::eval_str(src, &env)
     }
 
     fn bind_str(&self, s: &str) -> Value {
@@ -83,6 +126,9 @@ impl Cx<'_> {
 
     /// Resolves "path|filter|filter:arg" against the data (or the clock).
     fn resolve(&self, expr: &str) -> Value {
+        if let Some(src) = expr.trim().strip_prefix('=') {
+            return self.compute(src).unwrap_or(Value::Null);
+        }
         let mut parts = expr.split('|').map(str::trim).peekable();
         let path = parts.next().unwrap_or("");
         let mut v = if path == CLOCK {
@@ -186,7 +232,7 @@ pub fn unknown_filters(spec: &Value) -> Vec<String> {
 fn collect_unknown(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::String(s) => {
-            for expr in placeholders(s).into_iter().filter_map(|(_, e)| e) {
+            for expr in placeholders(s).into_iter().filter_map(|(_, e)| e).filter(|e| !e.trim_start().starts_with('=')) {
                 for f in expr.split('|').skip(1) {
                     let name = f.split(':').next().unwrap_or("").trim();
                     if !FILTERS.contains(&name) && !out.iter().any(|x| x.as_str() == name) {
@@ -412,6 +458,28 @@ mod tests {
         let img = json!({ "type": "Image", "props": { "src": "{{art}}", "tone": "color" } });
         assert_eq!(b(img.clone(), json!({ "art": "https://i.scdn.co/image/ab67" }))["props"]["src"], json!("https://i.scdn.co/image/ab67"));
         assert_eq!(b(img, json!({}))["props"]["src"], json!("…"));
+    }
+
+    #[test]
+    fn expressions_compute_and_when_hides() {
+        let now = at("2026-12-03T09:07:00");
+        let state = json!({ "n": 4, "notes": ["a", "b"], "mode": "edit" });
+        let data = json!({ "t": 21.6 });
+        let spec = json!({ "type": "Stack", "children": [
+            { "type": "Text", "props": { "text": "{{= state.n * 2}} items, {{= len(state.notes)}} notes, {{= round(data.t) || 0}}°" } },
+            { "type": "Metric", "props": { "value": "{{= state.n + 1}}", "when": "state.mode == 'edit'" } },
+            { "type": "Text", "props": { "text": "gone", "when": "{{= state.n > 10}}" } },
+            { "type": "Text", "props": { "text": "broken", "when": "state.n *" } },
+            { "type": "Button", "props": { "label": "x", "do": { "set": { "n": "=state.n + {{v}}" } } } }
+        ]});
+        let out = bind_at(&spec, Some(&data), Some(&state), Lang::En, now);
+        let kids = out["children"].as_array().unwrap();
+        assert_eq!(kids.len(), 3, "{out:#}");
+        assert_eq!(kids[0]["props"]["text"], json!("8 items, 2 notes, 22°"));
+        assert_eq!(kids[1]["props"], json!({ "value": 5 }), "a raw value, and when is used up");
+        assert_eq!(kids[2]["props"]["do"], json!({ "set": { "n": "=state.n + {{v}}" } }), "operations are never bound");
+        assert_eq!(bind_at(&json!("{{= state.missing.x}}"), None, None, Lang::En, now), json!("…"));
+        assert!(unknown_filters(&json!("{{= state.a || state.b}}")).is_empty());
     }
 
     #[test]

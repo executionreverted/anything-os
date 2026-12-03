@@ -117,6 +117,8 @@ struct Turn {
     heard: Instant,
     reply: String,
     tools: usize,
+    /// The tiles its tool calls placed or changed (ids).
+    tiles: std::collections::HashSet<String>,
 }
 
 enum Req {
@@ -182,6 +184,7 @@ impl Shell {
                         heard: now,
                         reply: String::new(),
                         tools: 0,
+                        tiles: Default::default(),
                     });
                     let tx = self.ws.done_tx.clone();
                     let lang = if i18n::lang() == i18n::Lang::Tr { "tr" } else { "en" };
@@ -303,7 +306,7 @@ impl Shell {
         c.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Req::Prompt);
     }
 
-    /// Ends the current turn: bookkeeping in os-ws, the activity history and the closing sentence.
+    /// Ends the current turn: bookkeeping in os-ws, the activity ledger and the closing sentence.
     fn finish_turn(&mut self, stop: &str) {
         let Some(turn) = self.composer.turn.take() else { return };
         self.composer.pending.retain(|_, r| matches!(r, Req::Initialize));
@@ -318,7 +321,8 @@ impl Shell {
             (None, true) => i18n::t("ws_no_change").to_string(),
             (_, false) => i18n::tf("ws_turn_failed", &stop),
         };
-        self.ws.record(&turn.ws, text, turn.tools);
+        let what = if ok && !turn.tiles.is_empty() { i18n::tf("ws_tiles", turn.tiles.len()) } else { text };
+        self.ledger_prepared(&turn.ws, what);
         if let (Some(s), true) = (sentence, ok) {
             self.ws.notify(NoticeKind::Said(s), Some(turn.ws.clone()), Some(4.0));
         }
@@ -351,6 +355,12 @@ impl Shell {
                             "agent_message_chunk" => turn.reply.push_str(u["content"]["text"].as_str().unwrap_or("")),
                             "tool_call" => turn.tools += 1,
                             _ => {}
+                        }
+                        let title = u["title"].as_str().unwrap_or("");
+                        if title.contains("render_ui") || title.contains("create_deck") {
+                            if let Some(id) = u["rawInput"]["id"].as_str() {
+                                turn.tiles.insert(id.to_string());
+                            }
                         }
                     }
                 }

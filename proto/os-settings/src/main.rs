@@ -34,11 +34,12 @@ mod wifi;
 
 use catalog::{Hit, SECTIONS};
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, ScrollHandle, SharedString, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::Upper;
 use os_ui::icons::{icon, tip, Icon};
+use os_ui::input::{self, TextInput, TextInputEvent};
 use os_ui::motion::{Animated, Clock, Preset, RectSpring, Spring};
 use os_ui::{chrome, style};
 use sections::picker::Picker;
@@ -96,8 +97,9 @@ impl std::fmt::Display for sys::CmdErr {
     }
 }
 
-/// Text field that currently receives typing (the home search has its own buffer).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Text field that currently receives typing (the home search has its own input). Each is an os-ui
+/// TextInput; its text is mirrored in the view state (`Settings::text_mut`), which stays the truth.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Field {
     Password,
     HiddenSsid,
@@ -105,7 +107,28 @@ pub enum Field {
     Secret,
     Picker,
     Ws(sections::workspaces::WsText),
+    /// The name and the command or prompt of a new keyboard shortcut.
+    KeyName,
+    KeyText,
 }
+
+const FIELDS: [Field; 12] = {
+    use sections::workspaces::WsText;
+    [
+        Field::Password,
+        Field::HiddenSsid,
+        Field::AgentCmd,
+        Field::Secret,
+        Field::Picker,
+        Field::Ws(WsText::LabelEn),
+        Field::Ws(WsText::LabelTr),
+        Field::Ws(WsText::Brief),
+        Field::Ws(WsText::Hints),
+        Field::Ws(WsText::Urls),
+        Field::KeyName,
+        Field::KeyText,
+    ]
+};
 
 /// Pending display change per monitor.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -147,6 +170,9 @@ pub struct Settings {
     pub scroll: ScrollHandle,
     pub picker_scroll: ScrollHandle,
     pub field: Option<Field>,
+    /// The home search, and an input per field.
+    search: Entity<TextInput>,
+    inputs: HashMap<Field, Entity<TextInput>>,
     /// A destructive key pressed once ("press again"): its id.
     pub armed: Option<String>,
     /// Outcome of the last change, shown under that setting's row.
@@ -205,6 +231,8 @@ pub struct Settings {
     pub grants: Load<Vec<grants::Grant>>,
     // workspaces
     pub ws: sections::workspaces::WsPage,
+    // keyboard shortcuts
+    pub keys: sections::shortcuts::KeysPage,
     // user, updates
     pub user: Load<account::User>,
     /// None until checked.
@@ -219,7 +247,37 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            let mut i = TextInput::new(cx, i18n::t("search_placeholder"));
+            i.set_single_line(cx);
+            i.set_text_style(style::sans(), style::size::LEAD, 20.0, cx);
+            i
+        });
+        cx.subscribe(&search, |this, input, ev: &TextInputEvent, cx| this.search_event(input, ev, cx)).detach();
+        let mut inputs = HashMap::new();
+        for f in FIELDS {
+            let input = cx.new(|cx| {
+                let mut i = TextInput::new(cx, "");
+                i.set_single_line(cx);
+                match f {
+                    Field::Picker => i.set_text_style(style::sans(), 14.0, 16.0, cx),
+                    _ => i.set_text_style(style::mono(), 13.0, 16.0, cx),
+                }
+                i.set_masked(matches!(f, Field::Password | Field::Secret), cx);
+                i
+            });
+            cx.subscribe(&input, move |this, input, ev: &TextInputEvent, cx| this.field_event(f, input, ev, cx)).detach();
+            // A click in the field makes it the one typing goes to.
+            cx.on_focus(&input.focus_handle(cx), window, move |this, _w, cx| {
+                if this.field != Some(f) {
+                    this.field = Some(f);
+                    cx.notify();
+                }
+            })
+            .detach();
+            inputs.insert(f, input);
+        }
         let arg = std::env::args().nth(1).or_else(|| std::env::var("OS_SETTINGS_SECTION").ok()).unwrap_or_default();
         let start = {
             let a = arg.trim().to_lowercase();
@@ -241,6 +299,8 @@ impl Settings {
             scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
             field: None,
+            search,
+            inputs,
             armed: None,
             row_msg: None,
             poll: None,
@@ -284,6 +344,7 @@ impl Settings {
             agent_msg_at: 0,
             grants: Load::Loading,
             ws: Default::default(),
+            keys: Default::default(),
             user: Load::Loading,
             updates: None,
             attic_days: 7,
@@ -306,6 +367,7 @@ impl Settings {
         s.load_agent(cx);
         s.load_grants(cx);
         s.load_workspaces(cx);
+        s.load_shortcuts(cx);
         s.load_user(cx);
         s.load_data(cx);
         s.load_about(cx);
@@ -478,6 +540,10 @@ impl Settings {
     }
 
     fn reset_view(&mut self) {
+        self.stop_recording();
+        self.keys.clash = None;
+        self.keys.note = None;
+        self.keys.focus = None;
         self.cursor = 0;
         self.kbd = false;
         self.field = None;
@@ -504,79 +570,87 @@ impl Settings {
         let m = &ks.modifiers;
         let key = ks.key.as_str();
         let typed = ks.key_char.clone().filter(|c| !m.control && !m.platform && !m.alt && !c.chars().any(char::is_control));
-        if let Some(field) = self.field {
-            self.field_key(field, key, m.control || m.platform, m.alt, typed, cx);
+        // Recording a shortcut takes every key.
+        if self.recording() {
+            self.record_key(ks, cx);
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        if self.home {
-            self.home_key(key, m.control || m.platform, typed, cx);
-        } else {
-            self.section_key(key, typed, cx);
+        // A focused input takes typing (its own keys, Enter and Esc arrive as its events); Tab moves
+        // between the hidden network's two fields, Space on the empty search opens the selected key.
+        if let Some(field) = self.field {
+            if key == "tab" && self.hidden_open {
+                self.field = Some(if field == Field::HiddenSsid { Field::Password } else { Field::HiddenSsid });
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
         }
+        if self.search_focused() {
+            if key == "space" && self.home && self.query.is_empty() {
+                self.open_section(self.sel, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        self.section_key(key, typed, cx);
         cx.notify();
     }
 
-    fn field_key(&mut self, field: Field, key: &str, ctrl: bool, alt: bool, typed: Option<String>, cx: &mut Context<Self>) {
-        if field == Field::Picker {
-            let n = self.picker_items().len();
-            let Some(p) = self.picker.as_mut() else {
-                self.field = None;
-                return;
-            };
-            match key {
-                "up" => p.sel = p.sel.saturating_sub(1),
-                "down" => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
-                "escape" => return self.close_picker(),
-                "enter" => {
-                    if let Some((value, _)) = self.picker_items().into_iter().nth(self.picker.as_ref().map_or(0, |p| p.sel)) {
-                        self.picker_pick(value, cx);
-                    }
-                    return;
-                }
-                "backspace" if ctrl || alt => p.query.clear(),
-                "backspace" => {
-                    p.query.pop();
-                }
-                _ => match typed {
-                    Some(c) => {
-                        p.query.push_str(&c);
-                        p.sel = 0;
-                    }
-                    None => return,
-                },
-            }
-            let sel = p.sel;
-            self.picker_scroll.scroll_to_item(sel);
-            return;
+    /// The home search has the keyboard: home (or on the way back to it) and no field is typing.
+    fn search_focused(&self) -> bool {
+        self.field.is_none() && !self.recording() && (self.home || self.morph.as_ref().is_some_and(|m| m.closing))
+    }
+
+    /// The buffer behind a field (None while its form is closed).
+    pub fn text_mut(&mut self, field: Field) -> Option<&mut String> {
+        match field {
+            Field::Password => Some(&mut self.password),
+            Field::HiddenSsid => Some(&mut self.ssid_edit),
+            Field::AgentCmd => Some(&mut self.cmd_edit),
+            Field::Secret => Some(&mut self.secret_edit),
+            Field::Picker => self.picker.as_mut().map(|p| &mut p.query),
+            Field::Ws(t) => Some(&mut self.ws.texts[t as usize]),
+            Field::KeyName => self.keys.form.as_mut().map(|f| &mut f.name),
+            Field::KeyText => self.keys.form.as_mut().map(|f| &mut f.text),
         }
-        let buf = match field {
-            Field::Password => &mut self.password,
-            Field::HiddenSsid => &mut self.ssid_edit,
-            Field::AgentCmd => &mut self.cmd_edit,
-            Field::Secret => &mut self.secret_edit,
-            Field::Ws(t) => &mut self.ws.texts[t as usize],
-            Field::Picker => return,
-        };
-        match key {
-            "backspace" if ctrl || alt => buf.clear(),
-            "backspace" => {
-                buf.pop();
+    }
+
+    /// The input of a field.
+    pub fn input(&self, field: Field) -> Entity<TextInput> {
+        self.inputs[&field].clone()
+    }
+
+    fn field_event(&mut self, field: Field, input: Entity<TextInput>, ev: &TextInputEvent, cx: &mut Context<Self>) {
+        match ev {
+            TextInputEvent::Changed => {
+                let text = input.read(cx).text().to_string();
+                if let Some(buf) = self.text_mut(field) {
+                    *buf = text;
+                }
+                if let Some(p) = self.picker.as_mut().filter(|_| field == Field::Picker) {
+                    p.sel = 0;
+                    self.picker_scroll.scroll_to_item(0);
+                }
             }
-            "tab" if self.hidden_open => {
-                self.field = Some(if field == Field::HiddenSsid { Field::Password } else { Field::HiddenSsid });
-            }
-            "enter" => match field {
+            TextInputEvent::Submit(_) => match field {
                 Field::Password if self.hidden_open => self.connect_hidden(cx),
                 Field::Password => self.connect_wifi(cx),
                 Field::HiddenSsid => self.field = Some(Field::Password),
                 Field::AgentCmd => self.save_agent_cmd(cx),
                 Field::Secret => self.save_secret(cx),
                 Field::Ws(_) => self.save_ws(cx),
-                Field::Picker => {}
+                Field::KeyName | Field::KeyText => self.add_custom(cx),
+                Field::Picker => {
+                    let sel = self.picker.as_ref().map_or(0, |p| p.sel);
+                    if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
+                        self.picker_pick(value, cx);
+                    }
+                }
             },
-            "escape" => match field {
+            TextInputEvent::Cancel => match field {
                 Field::Password | Field::HiddenSsid => self.close_connect(),
                 Field::AgentCmd => {
                     self.field = None;
@@ -585,50 +659,24 @@ impl Settings {
                     }
                 }
                 Field::Secret => self.close_secret(),
-                Field::Ws(_) | Field::Picker => self.field = None,
+                Field::KeyName | Field::KeyText => self.close_form(),
+                Field::Picker => self.close_picker(),
+                Field::Ws(_) => self.field = None,
             },
-            "v" if ctrl => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    buf.push_str(t.lines().next().unwrap_or("").trim_end());
-                }
-            }
-            _ => {
-                if let Some(c) = typed {
-                    buf.push_str(&c);
-                }
-            }
+            TextInputEvent::Mention(_) => return,
         }
+        cx.notify();
     }
 
-    fn home_key(&mut self, key: &str, ctrl: bool, typed: Option<String>, cx: &mut Context<Self>) {
-        let searching = !self.query.is_empty();
-        match key {
-            "escape" => {
-                self.query.clear();
+    fn search_event(&mut self, input: Entity<TextInput>, ev: &TextInputEvent, cx: &mut Context<Self>) {
+        match ev {
+            TextInputEvent::Changed => {
+                self.query = input.read(cx).text().to_string();
                 self.cursor = 0;
+                self.kbd = false;
             }
-            "backspace" if ctrl => self.query.clear(),
-            "backspace" => {
-                self.query.pop();
-                self.cursor = 0;
-            }
-            "v" if ctrl => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.query.push_str(t.lines().next().unwrap_or("").trim());
-                    self.cursor = 0;
-                }
-            }
-            "up" | "down" if searching => {
-                self.kbd = true;
-                self.move_cursor(if key == "up" { -1 } else { 1 });
-            }
-            "left" | "right" if searching => {
-                self.kbd = true;
-                if let Some(n) = self.nav.get(self.cursor).copied().filter(|n| n.sec.is_none()) {
-                    self.nudge(n.id, if key == "left" { -1 } else { 1 }, cx);
-                }
-            }
-            "enter" if searching => {
+            TextInputEvent::Submit(_) if self.query.is_empty() => self.open_section(self.sel, cx),
+            TextInputEvent::Submit(_) => {
                 if let Some(n) = self.nav.get(self.cursor).copied() {
                     match n.sec {
                         Some(i) => self.open_section(i, cx),
@@ -636,28 +684,93 @@ impl Settings {
                     }
                 }
             }
-            "left" | "right" | "up" | "down" => {
+            TextInputEvent::Cancel => {
+                self.query.clear();
+                self.cursor = 0;
+            }
+            TextInputEvent::Mention(_) => return,
+        }
+        cx.notify();
+    }
+
+    /// An arrow key in an input, before the input moves its caret: the picker's list and the home
+    /// search's grid and results take it. Left/Right step a setting row only once the keyboard moved
+    /// through the results; otherwise they move the caret.
+    fn arrow(&mut self, key: &str, cx: &mut Context<Self>) {
+        let handled = match self.field {
+            Some(Field::Picker) if matches!(key, "up" | "down") => {
+                let n = self.picker_items().len();
+                if let Some(p) = self.picker.as_mut() {
+                    p.sel = if key == "up" { p.sel.saturating_sub(1) } else { (p.sel + 1).min(n.saturating_sub(1)) };
+                    self.picker_scroll.scroll_to_item(p.sel);
+                }
+                true
+            }
+            None if self.search_focused() && self.home => self.home_arrow(key, cx),
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn home_arrow(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if !self.query.is_empty() {
+            if matches!(key, "up" | "down") {
                 self.kbd = true;
-                let (c, n) = (self.cols as i32, SECTIONS.len() as i32);
-                let d = match key {
-                    "left" => -1,
-                    "right" => 1,
-                    "up" => -c,
-                    _ => c,
-                };
-                let to = self.sel as i32 + d;
-                if (0..n).contains(&to) {
-                    self.sel = to as usize;
-                }
+                self.move_cursor(if key == "up" { -1 } else { 1 });
+                return true;
             }
-            "enter" | "space" if !searching => self.open_section(self.sel, cx),
-            _ => {
-                if let Some(c) = typed {
-                    self.query.push_str(&c);
-                    self.cursor = 0;
-                    self.kbd = false;
-                }
+            let row = self.nav.get(self.cursor).copied().filter(|n| self.kbd && n.sec.is_none());
+            if let Some(n) = row {
+                self.nudge(n.id, if key == "left" { -1 } else { 1 }, cx);
             }
+            return row.is_some();
+        }
+        self.kbd = true;
+        let (c, n) = (self.cols as i32, SECTIONS.len() as i32);
+        let d = match key {
+            "left" => -1,
+            "right" => 1,
+            "up" => -c,
+            _ => c,
+        };
+        let to = self.sel as i32 + d;
+        if (0..n).contains(&to) {
+            self.sel = to as usize;
+        }
+        true
+    }
+
+    /// Brings the inputs in line with the view state (text set or cleared by the view) and gives the
+    /// keyboard to the field that types, the home search, or the window.
+    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all: Vec<(Option<Field>, Entity<TextInput>)> = self.inputs.iter().map(|(f, i)| (Some(*f), i.clone())).collect();
+        all.push((None, self.search.clone()));
+        for (field, input) in all {
+            let want = match field {
+                Some(f) => self.text_mut(f).map(|t| t.clone()).unwrap_or_default(),
+                None => self.query.clone(),
+            };
+            if input.read(cx).text() != want {
+                input.update(cx, |i, cx| i.set_text(want, window, cx));
+            }
+        }
+        if let Some(p) = self.picker.as_ref() {
+            let placeholder = i18n::t(match p.kind {
+                sections::picker::PickKind::Zone => "zone_search",
+                sections::picker::PickKind::Layout => "layout_search",
+            });
+            self.inputs[&Field::Picker].update(cx, |i, cx| i.set_placeholder(placeholder, cx));
+        }
+        let handle = match self.field.filter(|_| !self.recording()) {
+            Some(f) => self.inputs[&f].focus_handle(cx),
+            None if self.search_focused() => self.search.focus_handle(cx),
+            None => self.focus.clone(),
+        };
+        if !handle.is_focused(window) {
+            window.focus(&handle, cx);
         }
     }
 
@@ -665,6 +778,7 @@ impl Settings {
         let at = self.nav.get(self.cursor).map(|n| n.id);
         match key {
             "escape" if self.armed.is_some() => self.armed = None,
+            "escape" if self.keys.clash.is_some() => self.keys.clash = None,
             "escape" | "backspace" => self.go_home(cx),
             "up" | "k" => {
                 self.kbd = true;
@@ -751,7 +865,6 @@ impl Settings {
     }
 
     fn search_box(&self) -> impl IntoElement {
-        let empty = self.query.is_empty();
         div()
             .absolute()
             .left(px(PAD))
@@ -763,21 +876,12 @@ impl Settings {
             .items_center()
             .gap(px(12.0))
             .rounded(px(14.0))
-            .bg(style::tile())
+            .bg(style::card())
             .border_1()
             .border_color(style::edge_lit())
+            .cursor_text()
             .child(icon(Icon::Search, 18.0, style::muted()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .font_family(style::sans())
-                    .text_size(px(style::size::LEAD))
-                    .text_color(style::text())
-                    .when(!empty, |d| d.child(self.query.clone()))
-                    .child(sections::caret(20.0)),
-            )
-            .when(empty, |d| d.child(div().font_family(style::mono()).text_size(px(12.0)).text_color(style::faint()).child(i18n::t("search_placeholder").upper())))
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
     }
 
     fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -798,11 +902,11 @@ impl Settings {
                     .flex_col()
                     .justify_between()
                     .rounded(px(style::RADIUS))
-                    .bg(if on { style::tile_hover() } else { style::tile() })
+                    .bg(if on { style::card_hover() } else { style::card() })
                     .border_1()
                     .border_color(if on { style::edge_lit() } else { style::edge() })
                     .cursor_pointer()
-                    .hover(|st| st.bg(style::tile_hover()).border_color(style::edge_lit()))
+                    .hover(|st| st.bg(style::card_hover()).border_color(style::edge_lit()))
                     .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
                     .child(icon(s.icon, 20.0, style::muted()))
                     .child(
@@ -863,6 +967,10 @@ impl Settings {
                     }
                 }
             }
+        }
+        for (owner, label, keys) in self.shortcut_hits(&self.query) {
+            let n = rows.len();
+            rows.push(self.shortcut_hit_row(n, owner, label, keys, cx));
         }
         if self.cursor >= self.nav.len() {
             self.cursor = 0;
@@ -964,6 +1072,7 @@ impl Settings {
             "language" => ctl_text("lang"),
             "apps" => ctl_text("app_browser"),
             "workspaces" => i18n::tf("count_workspaces", self.ws.list.len()),
+            "shortcuts" => self.shortcuts_summary(),
             "agent" => ctl_text("harness"),
             "permissions" => ctl_text("approvals"),
             "user" => ctl_text("user_name"),
@@ -978,6 +1087,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         self.viewport = (vp.width.as_f32(), vp.height.as_f32());
+        self.sync_inputs(window, cx);
         self.cols = (((self.viewport.0 - PAD * 2.0 + GAP) / (TILE_MIN_W + GAP)).floor() as usize).clamp(3, 6);
         self.nav.clear();
 
@@ -1032,9 +1142,14 @@ impl Render for Settings {
             .size_full()
             .flex()
             .flex_col()
-            .bg(style::bg())
+            .bg(os_ui::chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| this.on_key(ev, cx)))
+            // The inputs' arrows pass here first (the home grid and results, the picker's list).
+            .capture_action(cx.listener(|this, _: &input::Up, _w, cx| this.arrow("up", cx)))
+            .capture_action(cx.listener(|this, _: &input::Down, _w, cx| this.arrow("down", cx)))
+            .capture_action(cx.listener(|this, _: &input::Left, _w, cx| this.arrow("left", cx)))
+            .capture_action(cx.listener(|this, _: &input::Right, _w, cx| this.arrow("right", cx)))
             .child(self.header(cx))
             .child(area)
     }
@@ -1043,19 +1158,25 @@ impl Render for Settings {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     gpui_platform::application().run(|cx: &mut App| {
+        input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1040.0), px(720.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
             app_id: Some("os-settings".into()),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let view = cx.new(Settings::new);
+            let view = cx.new(|cx| Settings::new(window, cx));
             window.focus(&view.read(cx).focus.clone(), cx);
             view
         })
         .expect("could not open the settings window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| {
+            sections::shortcuts::window_closed();
+            cx.quit();
+        })
+        .detach();
     });
 }

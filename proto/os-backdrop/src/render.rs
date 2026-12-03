@@ -1,5 +1,5 @@
 //! The wgpu renderer: the field pass into a logical/6 Rgba16Float texture, then the composite
-//! pass onto the layer surface. Present mode is Mailbox, else Immediate, else AutoNoVsync —
+//! pass onto the layer surface (`Gpu`), or onto a texture for `os-backdrop shot` (`Passes`). Present mode is Mailbox, else Immediate, else AutoNoVsync —
 //! never Fifo, which blocks inside Mesa's Wayland WSI once frame callbacks stop (§3.1).
 
 use crate::params::{Uniforms, CELL};
@@ -8,11 +8,17 @@ const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub struct Gpu {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     /// Non-sRGB view of the surface, so the shader's values (already sRGB) land unchanged.
     view_format: wgpu::TextureFormat,
+    passes: Passes,
+    pub adapter_name: String,
+}
+
+/// The two passes, whatever the composite lands on.
+pub struct Passes {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
     uniforms: wgpu::Buffer,
     field_pipe: wgpu::RenderPipeline,
     comp_pipe: wgpu::RenderPipeline,
@@ -21,7 +27,6 @@ pub struct Gpu {
     sampler: wgpu::Sampler,
     /// Field texture view and the composite bind group that reads it (rebuilt on resize).
     field: Option<(wgpu::TextureView, wgpu::BindGroup)>,
-    pub adapter_name: String,
 }
 
 #[derive(Debug)]
@@ -100,12 +105,7 @@ impl Gpu {
         let caps = surface.get_capabilities(&adapter);
         let mode = present_mode(&caps.present_modes)
             .map_err(|_| format!("no non-Fifo present mode in {:?}", caps.present_modes))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("os-backdrop"),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("request_device: {e}"))?;
+        let (device, queue) = Passes::device(&adapter)?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("surface is not supported by the adapter")?;
@@ -121,7 +121,63 @@ impl Gpu {
         };
         config.desired_maximum_frame_latency = 1;
         log::info!("render: {:?} {:?}, view {:?}", mode, format, view_format);
+        Ok(Self {
+            surface,
+            config,
+            view_format,
+            passes: Passes::new(device, queue, view_format),
+            adapter_name: adapter.get_info().name,
+        })
+    }
 
+    /// Physical surface size; the field texture follows the logical size.
+    pub fn resize(&mut self, width: u32, height: u32, logical: (f32, f32)) {
+        self.config.width = width.max(1);
+        self.config.height = height.max(1);
+        self.surface.configure(&self.passes.device, &self.config);
+        self.passes.resize(logical);
+    }
+
+    /// Draws one frame. `before_present` runs just before the present commits the surface.
+    /// Returns false when the frame was skipped (nothing committed; the caller retries later).
+    pub fn draw(&mut self, u: &Uniforms, before_present: impl FnOnce()) -> bool {
+        if self.passes.field.is_none() {
+            return false;
+        }
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.passes.device, &self.config);
+                return false;
+            }
+            other => {
+                log::debug!("render: frame skipped: {other:?}");
+                return false;
+            }
+        };
+        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.view_format),
+            ..Default::default()
+        });
+        self.passes.render(u, &target);
+        before_present();
+        self.passes.queue.present(frame);
+        true
+    }
+}
+
+impl Passes {
+    pub fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("os-backdrop"),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("request_device: {e}"))
+    }
+
+    /// Pipelines whose composite writes `target_format`; the field texture comes with `resize`.
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("field.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("field.wgsl").into()),
@@ -172,13 +228,10 @@ impl Gpu {
             ..Default::default()
         });
         let field_pipe = pipeline(&device, &module, &field_layout, "field_fs", FIELD_FORMAT);
-        let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", view_format);
-        Ok(Self {
-            surface,
+        let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", target_format);
+        Self {
             device,
             queue,
-            config,
-            view_format,
             uniforms,
             field_pipe,
             comp_pipe,
@@ -186,15 +239,11 @@ impl Gpu {
             comp_layout,
             sampler,
             field: None,
-            adapter_name: adapter.get_info().name,
-        })
+        }
     }
 
-    /// Physical surface size; the field texture follows the logical size.
-    pub fn resize(&mut self, width: u32, height: u32, logical: (f32, f32)) {
-        self.config.width = width.max(1);
-        self.config.height = height.max(1);
-        self.surface.configure(&self.device, &self.config);
+    /// The field texture for this logical size.
+    pub fn resize(&mut self, logical: (f32, f32)) {
         let size = wgpu::Extent3d {
             width: (logical.0 / CELL).ceil().max(1.0) as u32,
             height: (logical.1 / CELL).ceil().max(1.0) as u32,
@@ -223,30 +272,15 @@ impl Gpu {
         self.field = Some((view, group));
     }
 
-    /// Draws one frame. `before_present` runs just before the present commits the surface.
-    /// Returns false when the frame was skipped (nothing committed; the caller retries later).
-    pub fn draw(&mut self, u: &Uniforms, before_present: impl FnOnce()) -> bool {
-        let Some((field_view, comp_group)) = &self.field else { return false };
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return false;
-            }
-            other => {
-                log::debug!("render: frame skipped: {other:?}");
-                return false;
-            }
-        };
+    /// Encodes and submits both passes, the composite into `target`; `extra` adds commands after
+    /// them (a readback). Nothing happens before the first `resize`.
+    pub fn render_with(&self, u: &Uniforms, target: &wgpu::TextureView, extra: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        let Some((field_view, comp_group)) = &self.field else { return };
         self.queue.write_buffer(&self.uniforms, 0, &u.bytes());
-        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.view_format),
-            ..Default::default()
-        });
         let mut enc = self.device.create_command_encoder(&Default::default());
         for (view, pipe, group) in [
             (field_view, &self.field_pipe, &self.field_group),
-            (&target, &self.comp_pipe, comp_group),
+            (target, &self.comp_pipe, comp_group),
         ] {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -262,10 +296,12 @@ impl Gpu {
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
+        extra(&mut enc);
         self.queue.submit(Some(enc.finish()));
-        before_present();
-        self.queue.present(frame);
-        true
+    }
+
+    pub fn render(&self, u: &Uniforms, target: &wgpu::TextureView) {
+        self.render_with(u, target, |_| {});
     }
 }
 

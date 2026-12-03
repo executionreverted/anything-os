@@ -8,11 +8,23 @@ const LIMIT: &str = "4";
 /// Words that name OS values, not source data.
 const OS_ROOTS: &[&str] = &["clock", "state"];
 
+/// Whether an MPRIS player is running now (`playerctl -l` names one). Unknown counts as running.
+pub fn player_running() -> bool {
+    match Command::new("playerctl").arg("-l").stdin(Stdio::null()).stderr(Stdio::null()).output() {
+        Ok(o) => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+        Err(_) => true,
+    }
+}
+
 /// The source's current data, as the shell will see it (non-JSON output becomes {"text": ..}).
-/// None when the source is not probed: media, or ${SECRET} values only the shell fills in.
+/// None when the source is not probed: media, the clipboard, the window list, or ${SECRET} values
+/// only the shell fills in.
 pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if src.to_string().contains("${") {
         return None;
+    }
+    if let Some(f) = src["file"].as_str() {
+        return Some(read_file(f));
     }
     let out = if let Some(url) = src["url"].as_str() {
         let mut c = Command::new("curl");
@@ -38,6 +50,22 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
             Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "text": text })))
         }
     })
+}
+
+/// A `file` source as the shell reads it (os-genui ops::file_data).
+fn read_file(f: &str) -> Result<Value, String> {
+    let rel = crate::spec::ops::home_file(f)?;
+    let path = crate::paths::home_dir().join(&rel);
+    // A file not made yet reads as empty (the shell's rule: a notes tile works before its first line).
+    let text = match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{f}: {e}")),
+        Ok(meta) if !meta.is_file() || meta.len() > crate::spec::ops::FILE_MAX => {
+            return Err(format!("{f} is not a text file under {} KB", crate::spec::ops::FILE_MAX / 1024))
+        }
+        Ok(_) => std::fs::read_to_string(&path).map_err(|e| format!("{f}: {e}"))?,
+    };
+    Ok(crate::spec::ops::file_data(&rel, &text))
 }
 
 /// Looks up "a.b[0].c" in a JSON value (the renderer's rule, os-genui bind.rs).
@@ -66,7 +94,8 @@ fn paths(el: &Value, out: &mut Vec<String>) {
             while let Some(start) = rest.find("{{") {
                 let Some(len) = rest[start + 2..].find("}}") else { break };
                 let path = rest[start + 2..start + 2 + len].split('|').next().unwrap_or("").trim().to_string();
-                if !path.is_empty() && !out.contains(&path) {
+                // `{{= expr}}` computes; it is checked as an expression, not looked up.
+                if !path.is_empty() && !path.starts_with('=') && !out.contains(&path) {
                     out.push(path);
                 }
                 rest = &rest[start + 2 + len + 2..];

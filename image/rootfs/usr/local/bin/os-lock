@@ -26,8 +26,8 @@ if has_password "$USER"; then
   exec hyprlock --config "$cfg/hyprlock.conf"
 fi
 hyprlock --config "$cfg/hyprlock-open.conf"
-# Unlocked without a password: offer to set one. Clicking the notification (its default action;
-# mako draws no buttons) opens Settings › User. Waits in the background so os-lock returns at once.
+# Unlocked without a password: offer to set one. Its default action (the toast's key, or a click on
+# it) opens Settings › User. Waits in the background so os-lock returns at once.
 if grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; then
   key="ŞİFRE BELİRLE" title="Ekran kilidinin şifresi yok"
   body="Bu bilgisayarın başındaki herkes Enter ile açabilir. Şifre ya da PIN belirlemek için tıkla."

@@ -109,6 +109,11 @@ impl Actions {
         });
     }
 
+    /// Marks a key failed without a run (a tile app's operations were refused).
+    pub fn fail(&mut self, key: String, why: String) {
+        self.states.insert(key, (RunState::Failed(why), Instant::now()));
+    }
+
     pub fn state(&self, key: &str) -> RunState {
         match self.states.get(key) {
             Some((RunState::Failed(_), at)) if at.elapsed() >= FAILED_FOR => RunState::Idle,

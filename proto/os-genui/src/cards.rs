@@ -65,7 +65,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// A picture in a fixed box (`d` square or `w` × `h`), or an empty frame while it loads or fails.
     fn picture(&self, src: &str, look: Look, w: f32, h: f32, radius: f32) -> AnyElement {
         let frame = || div().flex_none().w(px(w)).h(px(h)).rounded(px(radius)).bg(self.pal().key);
-        if is_blank(src) {
+        if is_blank(src) || self.in_skeleton() {
             return frame().into_any_element();
         }
         match self.host.image_path(self.sc.artifact, src, look) {

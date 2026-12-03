@@ -15,7 +15,8 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "notify",
         describe: || {
-            "Shows the user a short notification in the caption tab (with the notify sound unless level is quiet). \
+            "Shows the user a short notification in the Island, kept under the top bar's bell (with the notify sound \
+             unless level is quiet; held during do not disturb or a fullscreen window unless urgent). \
              For things that finished or need attention while the user is elsewhere; not for chatting. \
              level: quiet (no sound), normal, urgent (stays until seen)."
                 .into()

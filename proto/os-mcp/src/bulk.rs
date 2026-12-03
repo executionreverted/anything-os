@@ -104,10 +104,11 @@ pub const TOOLS: &[Tool] = &[
         name: "render_many",
         describe: || {
             format!(
-                "Validates and writes up to 8 tiles in one call, with the same arguments as render_ui. If any tile is \
-                 invalid nothing is written and every error comes back with its index. {} Use it to build or refresh \
-                 a set of tiles without one render_ui call each, only tiles the user asked for (ideas are \
-                 offered with offer_choices first).",
+                "The whole job for a dashboard or any set of tiles: up to 8 tiles in one call, each with the arguments \
+                 of render_ui (see its description). It validates every tile, probes each source, writes them and \
+                 places them, and answers once: per tile FIXED and LINT lines, then the desktop map. That result is \
+                 the review: no preview or list_ui after it. If any tile is invalid nothing is written and every error \
+                 comes back with its index. {}",
                 BULK_RULE
             )
         },
@@ -117,7 +118,7 @@ pub const TOOLS: &[Tool] = &[
                     "tiles": {
                         "type": "array",
                         "maxItems": MAX_RENDER,
-                        "items": tiles::schema_render_ui()
+                        "items": { "type": "object", "description": "render_ui arguments: id, title, size, recipe+fields or spec, source, actions, ..." }
                     }
                 }),
                 &["tiles"],
@@ -588,10 +589,15 @@ fn render_many(args: &Value) -> Outcome {
     if specs.is_empty() || specs.len() > MAX_RENDER {
         return Err(format!("tiles: give 1 to {} tiles", MAX_RENDER));
     }
+    // Each tile probes its source once; the probes run side by side.
+    let results: Vec<Result<tiles::Prepared, String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = specs.iter().map(|t| s.spawn(move || tiles::prepare(t))).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the tile could not be prepared".into()))).collect()
+    });
     let mut prepared = Vec::new();
     let mut errors = Vec::new();
-    for (i, tile) in specs.iter().enumerate() {
-        match tiles::prepare(tile) {
+    for (i, r) in results.into_iter().enumerate() {
+        match r {
             Ok(p) => prepared.push(p),
             Err(e) => errors.push(format!("tiles[{i}]: {e}")),
         }
@@ -599,15 +605,35 @@ fn render_many(args: &Value) -> Outcome {
     if errors.is_empty() {
         // Indices line up with the call's tiles only when every tile was prepared.
         errors = tiles::batch_duplicates(&prepared);
+        let homes: Vec<(String, Option<String>)> =
+            prepared.iter().map(|p| (p.id.clone(), p.view()["workspace"].as_str().map(String::from))).collect();
+        errors.extend(crate::workspaces::batch_caps(&homes));
     }
     if !errors.is_empty() {
         return Err(format!("Nothing was written; fix these and try again:\n{}", errors.join("\n")));
     }
-    let ids: Vec<String> = prepared.iter().map(|p| p.id.clone()).collect();
-    for p in prepared {
-        tiles::place(p)?;
+    for p in &prepared {
+        tiles::write(p)?;
     }
-    ok(format!("Rendered {} tiles: {}.", ids.len(), ids.join(", ")))
+    // One result is the whole job: what each tile got, the desktop after the change, and that it is done.
+    let mut text = format!("Rendered {} tiles:", prepared.len());
+    for p in &prepared {
+        text.push('\n');
+        text.push_str(&p.summary());
+    }
+    let views: Vec<(&str, &Value)> = prepared.iter().map(|p| (p.id.as_str(), p.view())).collect();
+    if let Some(map) = crate::layout::map_after_many(&views) {
+        text.push('\n');
+        text.push_str(&map);
+    }
+    crate::turnlog::rendered();
+    text.push_str(
+        "\nDone: every tile is written, linted and placed. No preview or list_ui is needed: reply to the user in one \
+         line. Only a LINT that says a tile is broken (UNBOUND, SOURCE FAILED, TRUNCATED) is worth one more render_many \
+         with just those tiles.\n",
+    );
+    text.push_str(&crate::lang::footer());
+    ok(text)
 }
 
 /// The JSON pointer of the first List in the tree, depth first.
@@ -847,6 +873,40 @@ mod tests {
         let reply = render_many(&json!({ "tiles": [good] })).unwrap();
         assert!(reply.text.contains("Rendered 1 tiles"), "{}", reply.text);
         assert!(artifact::view_path("good").exists());
+    }
+
+    #[test]
+    fn render_many_answers_once_with_every_tile_and_a_done_line() {
+        let _sandbox = sandbox("render-many-summary");
+        let note = json!({ "id": "Not Defteri", "title": "Not", "spec": { "type": "Input", "props": { "key": "n", "placeholder": "Yaz" } } });
+        let todo = json!({ "id": "yap", "title": "Yapılacak", "recipe": "todo", "fields": { "items": ["Patch"] } });
+        let text = render_many(&json!({ "tiles": [note, todo] })).unwrap().text;
+        assert!(text.contains("Rendered 2 tiles:\n- not-defteri 2x1\n  FIXED: id \"Not Defteri\" -> not-defteri"), "{text}");
+        assert!(text.contains("- yap ") && text.contains("Done: every tile is written"), "{text}");
+    }
+
+    #[test]
+    fn decoration_is_not_a_tile() {
+        let _sandbox = sandbox("decoration");
+        let title_hero = json!({ "id": "araclar", "title": "Araçlar", "spec": { "type": "Stack", "children": [
+            { "type": "Display", "props": { "value": "ARAÇ" } },
+            { "type": "Checklist", "props": { "key": "c", "items": ["a"] } }] } });
+        let err = tiles::prepare(&title_hero).err().unwrap();
+        assert!(err.contains("spells the title"), "{err}");
+        let ornaments = json!({ "id": "bloklar", "title": "Bloklar", "spec": { "type": "Pattern", "props": { "kind": "rings" } } });
+        assert!(tiles::prepare(&ornaments).err().unwrap().contains("nothing to do"));
+        // Labels over dot blocks are not a tool: "Tools" with nothing to press.
+        let labels = json!({ "id": "tools", "title": "Tools", "size": "2x1", "spec": { "type": "Stack", "children": [
+            { "type": "Heading", "props": { "text": "Utilities" } }, { "type": "Glyph", "props": { "bitmap": ["1111", "1001", "1001", "1111"] } },
+            { "type": "Badge", "props": { "text": "Ready" } }] } });
+        assert!(tiles::prepare(&labels).err().unwrap().contains("nothing to do"));
+        // A keypad is a tool.
+        let keypad = json!({ "id": "counter", "title": "Counter", "size": "1x1", "spec": { "type": "Keypad", "props": { "columns": 2, "keys": [
+            { "label": "+1", "do": { "set": { "n": "=state.n + 1" } } }, { "label": "0", "do": { "clear": "n" } }] } } });
+        assert!(tiles::prepare(&keypad).is_ok(), "{:?}", tiles::prepare(&keypad).err());
+        // A number in a Display is data, and a Display that is not the title stays.
+        let ok = json!({ "id": "puan", "title": "Puan", "spec": { "type": "Display", "props": { "value": "42", "est": true } } });
+        assert!(tiles::prepare(&ok).is_ok());
     }
 
     #[test]

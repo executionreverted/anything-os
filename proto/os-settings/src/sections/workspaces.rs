@@ -13,7 +13,7 @@ const PROMPTS: [u32; 5] = [2, 4, 8, 12, 20];
 
 /// The text fields of the form (the index of their buffer in `WsPage::texts`); hints and URLs are
 /// edited as one line separated by ";".
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum WsText {
     LabelEn,
     LabelTr,
@@ -151,7 +151,7 @@ impl Settings {
     fn ws_text(&self, t: WsText, label: &str, cx: &mut Context<Self>) -> Div {
         let editing = self.field == Some(Field::Ws(t));
         let id = SharedString::from(format!("ws-text-{}", slot(t)));
-        div().flex().flex_col().gap(px(6.0)).child(ui::label(label)).child(text_box(id, self.ws.texts[slot(t)].clone(), editing).on_click(cx.listener(
+        div().flex().flex_col().gap(px(6.0)).child(ui::label(label)).child(text_box(id, self.input(Field::Ws(t)), editing).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
                 this.field = Some(Field::Ws(t));
                 cx.notify();

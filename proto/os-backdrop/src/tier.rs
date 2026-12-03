@@ -46,26 +46,33 @@ pub fn write(runtime: &Path, tier: Tier) {
     }
 }
 
-/// Picks the adapter for `surface`: any real GPU first (discrete, integrated, virtual), else a
-/// CPU rasteriser, Vulkan (lavapipe) before GL (llvmpipe).
+/// Picks the adapter for `surface` by `rank`.
 pub fn pick_adapter(instance: &wgpu::Instance, surface: &wgpu::Surface) -> Option<(wgpu::Adapter, Tier)> {
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL));
-    let rank = |a: &wgpu::Adapter| {
-        let info = a.get_info();
-        let kind = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => 0,
-            wgpu::DeviceType::IntegratedGpu => 1,
-            wgpu::DeviceType::VirtualGpu => 2,
-            wgpu::DeviceType::Other => 3,
-            wgpu::DeviceType::Cpu => 4,
-        };
-        (kind, u8::from(info.backend != wgpu::Backend::Vulkan))
-    };
     for a in &adapters {
         let i = a.get_info();
         log::info!("adapter: {} ({:?}, {:?})", i.name, i.backend, i.device_type);
     }
     let adapter = adapters.into_iter().filter(|a| a.is_surface_supported(surface)).min_by_key(rank)?;
-    let tier = if adapter.get_info().device_type == wgpu::DeviceType::Cpu { Tier::Cpu } else { Tier::Gpu };
+    let tier = of(&adapter);
     Some((adapter, tier))
+}
+
+/// The tier an adapter gives: a CPU rasteriser is Lean.
+pub fn of(adapter: &wgpu::Adapter) -> Tier {
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu { Tier::Cpu } else { Tier::Gpu }
+}
+
+/// Adapter preference, lowest first: any real GPU (discrete, integrated, virtual), then a CPU
+/// rasteriser; Vulkan before GL.
+pub fn rank(a: &wgpu::Adapter) -> (u8, u8) {
+    let info = a.get_info();
+    let kind = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    };
+    (kind, u8::from(info.backend != wgpu::Backend::Vulkan))
 }

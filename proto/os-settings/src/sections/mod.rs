@@ -20,6 +20,7 @@ mod permissions;
 pub mod picker;
 mod power;
 mod remote;
+pub mod shortcuts;
 mod snapshots;
 mod sound;
 mod uisounds;
@@ -30,8 +31,9 @@ pub mod workspaces;
 use crate::catalog::{self, Item, SECTIONS};
 use crate::i18n::{self, Upper};
 use crate::{sys, ui, Settings};
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, SharedString, Stateful};
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, Entity, SharedString, Stateful};
 use os_ui::icons::Icon;
+use os_ui::input::TextInput;
 use os_ui::style;
 
 /// The control of one setting, as currently loaded.
@@ -113,6 +115,7 @@ impl Settings {
             "uisounds" => self.uisounds(&mut b, cx),
             "appearance" => self.appearance(&mut b, cx),
             "input" => self.input_section(&mut b, cx),
+            "shortcuts" => self.shortcuts_section(&mut b, cx),
             "power" => self.power_section(&mut b, cx),
             "notifications" => self.notifications(&mut b, cx),
             "datetime" => self.datetime(&mut b, cx),
@@ -133,6 +136,7 @@ impl Settings {
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
         match self.section_id() {
             "agent" => self.load_agent(cx),
+            "shortcuts" => self.load_shortcuts(cx),
             "data" => self.load_data(cx),
             "display" => self.load_display(cx),
             "permissions" => self.load_grants(cx),
@@ -152,6 +156,7 @@ impl Settings {
             "uisounds" => self.uisounds_ctl(id),
             "appearance" => self.appearance_ctl(id),
             "input" => self.input_ctl(id),
+            "shortcuts" => self.shortcuts_ctl(id),
             "power" => self.power_ctl(id),
             "notifications" => self.notifications_ctl(id),
             "datetime" => self.datetime_ctl(id),
@@ -178,6 +183,7 @@ impl Settings {
             "uisounds" => self.uisounds_set(id, v, cx),
             "appearance" => self.appearance_set(id, v, cx),
             "input" => self.input_set(id, v, cx),
+            "shortcuts" => self.shortcuts_set(id, v, cx),
             "power" => self.power_set(id, v, cx),
             "notifications" => self.notifications_set(id, v, cx),
             "datetime" => self.datetime_set(id, v, cx),
@@ -520,8 +526,8 @@ pub(crate) fn signal_bars(signal: u32) -> Div {
     }))
 }
 
-/// Single-line text box; a solid caret marks where typing goes (no blinking).
-pub(crate) fn text_box(id: impl Into<SharedString>, text: String, editing: bool) -> Stateful<Div> {
+/// Single-line text box around a field's input; its caret marks where typing goes (no blinking).
+pub(crate) fn text_box(id: impl Into<SharedString>, input: Entity<TextInput>, editing: bool) -> Stateful<Div> {
     div()
         .id(id.into())
         .h(px(38.0))
@@ -533,22 +539,8 @@ pub(crate) fn text_box(id: impl Into<SharedString>, text: String, editing: bool)
         .border_1()
         .border_color(if editing { style::edge_lit() } else { style::edge() })
         .cursor_text()
-        .font_family(style::mono())
-        .text_size(px(13.0))
-        .text_color(style::text())
         .hover(|s| s.border_color(style::edge_lit()))
-        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(text))
-        .when(editing, |d| d.child(caret(16.0)))
-}
-
-/// The typing caret: solid ink, never red, never blinking.
-pub(crate) fn caret(h: f32) -> Div {
-    div().ml(px(1.0)).w(px(2.0)).h(px(h)).flex_none().bg(style::text())
-}
-
-/// Masked text for passwords and keys: one bullet per character.
-pub(crate) fn masked(s: &str) -> String {
-    "•".repeat(s.chars().count())
+        .child(div().flex_1().min_w_0().child(input))
 }
 
 /// Seconds as a short duration ("NEVER", "5 MIN", "1 H").

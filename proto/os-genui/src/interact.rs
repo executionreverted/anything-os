@@ -6,6 +6,8 @@
 //! in the tile's state.json (bindable as `{{state.<key>}}`, visible to the agent in list_ui). The
 //! element's own `value` (a Checklist item's `done`) is the default until the user changes it.
 //! `on_change: "agent"` also tells the agent in one sentence ("Tile "x": the user set Units to "°F".").
+//! Inside a Form a field keeps its value in the form's draft (`<form key>.<key>`, see apps.rs), and an
+//! Input's Enter saves the form; outside one, an Input's `do` runs after Enter (ops.rs).
 //!   {"type":"Checklist","props":{"key":"todo","items":["Milk",{"id":"b","text":"Bread","done":true}]}}
 //!   {"type":"Toggle","props":{"key":"lights","label":"Lights","value":true}}
 //!   {"type":"Slider","props":{"key":"vol","label":"Volume","min":0,"max":100,"step":5,"value":40,"unit":"%"}}
@@ -14,6 +16,7 @@
 //!   {"type":"Actions","props":{"items":[{"label":"Summarize","prompt":"Summarize this thread"},
 //!     {"label":"Next","run":["playerctl","next"]},{"label":"Open","url":"https://example.org"}]}}
 use crate::action::{self, Run};
+use crate::ops::{self, Op};
 use crate::check::Lint;
 use crate::props;
 use crate::render::Ren;
@@ -47,6 +50,10 @@ pub struct Field {
     /// What the field is called in the sentence to the agent (its label, or its key).
     pub subject: String,
     pub agent: bool,
+    /// A Form's field: every edit goes to the draft as it is typed (saved with the form).
+    pub live: bool,
+    /// What Enter does after keeping the text: the form's save, or the Input's own `do`.
+    pub ops: Vec<Op>,
 }
 
 impl Field {
@@ -174,12 +181,14 @@ impl Local {
     }
 }
 
-/// What an Actions chip does.
+/// What an Actions chip or a Keypad key does.
 #[derive(Clone)]
 pub(crate) enum Act {
     /// Asks the agent; `confirm` is the question the user answers first.
     Prompt { prompt: String, confirm: Option<String> },
     Run(Run),
+    /// Operations on the tile's state (ops.rs).
+    Ops(Vec<Op>),
     Local(Local),
     /// A `run` the allowlist refused, or no action at all: the chip does nothing.
     Refused,
@@ -187,6 +196,9 @@ pub(crate) enum Act {
 
 impl Act {
     pub(crate) fn of(item: &Value) -> Act {
+        if let Some(todo) = item.get("do").filter(|r| !r.is_null()) {
+            return ops::parse(todo).map_or(Act::Refused, Act::Ops);
+        }
         if let Some(run) = item.get("run").filter(|r| !r.is_null()) {
             return action::parse(run).map_or(Act::Refused, Act::Run);
         }
@@ -199,26 +211,35 @@ impl Act {
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
+    /// Where the element keeps its value: its `key`, inside a Form under the form's draft.
+    fn field_key(&self, el: &Value) -> String {
+        let key = props::text(el, "key");
+        match self.form.borrow().as_ref() {
+            Some(f) if !key.is_empty() => format!("{}.{key}", f.key),
+            _ => key,
+        }
+    }
+
     /// The element's value in the tile's state.
     fn current(&self, el: &Value) -> Option<&Value> {
-        let key = props::s(el, "key");
+        let key = self.field_key(el);
         if key.is_empty() {
             return None;
         }
-        self.host.state(self.sc.artifact)?.get(key)
+        self.state_at(&key)
     }
 
     fn change(&self, el: &Value, value: Value, tell: Option<String>, commit: bool) -> Change {
-        Change { artifact: self.sc.artifact.to_string(), key: props::s(el, "key").to_string(), value, tell, commit }
+        Change { artifact: self.sc.artifact.to_string(), key: self.field_key(el), value, tell, commit }
     }
 
     /// A pill key that sends a prompt or runs an allowed action. A run chip stays down while it runs and
     /// shows the NEEDS-YOU red when it failed.
     pub(crate) fn chip(&self, id: String, label: &str, icon: &str, act: Act, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
         let pal = *self.pal();
-        let state = if matches!(act, Act::Run(_)) { self.host.run_state(&id) } else { RunState::Idle };
+        let state = if matches!(act, Act::Run(_) | Act::Ops(_)) { self.host.run_state(&id) } else { RunState::Idle };
         if let Act::Refused = act {
-            self.host.lint(Lint::Action(format!("{label}: needs prompt, url, file, copy, refresh or an allowed run")));
+            self.host.lint(Lint::Action(format!("{label}: needs prompt, url, file, copy, refresh, do or an allowed run")));
         }
         let mut chip = div()
             .id(SharedString::from(id.clone()))
@@ -246,6 +267,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 match &act {
                     Act::Prompt { prompt, confirm } => this.on_prompt(artifact.clone(), prompt.clone(), confirm.clone(), cx),
                     Act::Run(run) => this.on_run(artifact.clone(), id.clone(), run.clone(), cx),
+                    Act::Ops(ops) => this.on_ops(artifact.clone(), id.clone(), ops.clone(), cx),
                     Act::Local(step) => this.on_local(artifact.clone(), step.clone(), cx),
                     Act::Refused => {}
                 }
@@ -280,7 +302,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             })
             .collect();
         let all: Rc<Map<String, Value>> = Rc::new(items.iter().map(|(id, _, d)| (id.clone(), Value::Bool(*d))).collect());
-        let (agent, artifact, key, subject) = (tells_agent(el), self.sc.artifact.to_string(), props::text(el, "key"), subject(el));
+        let (agent, artifact, key, subject) = (tells_agent(el), self.sc.artifact.to_string(), self.field_key(el), subject(el));
         let compact = self.sc.compact;
         let rows = items.into_iter().enumerate().map(|(i, (id, text, done))| {
             let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
@@ -382,7 +404,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         )
         .absolute()
         .size_full();
-        let (artifact, key, agent, subject) = (self.sc.artifact.to_string(), props::text(el, "key"), tells_agent(el), subject(el));
+        let (artifact, key, agent, subject) = (self.sc.artifact.to_string(), self.field_key(el), tells_agent(el), subject(el));
         let at = move |b: Bounds<Pixels>, x: Pixels| {
             let w = (b.size.width / px(1.0) - 12.0).max(1.0);
             slider_value(range, ((x - b.origin.x) / px(1.0) - 6.0) / w)
@@ -393,7 +415,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         };
         let (down, moved, up, out) = (change.clone(), change.clone(), change.clone(), change);
         let (b1, b2, b3, b4) = (bounds.clone(), bounds.clone(), bounds.clone(), bounds);
-        let (art, k) = (self.sc.artifact.to_string(), props::text(el, "key"));
+        let (art, k) = (self.sc.artifact.to_string(), self.field_key(el));
         let (art2, k2, art3, k3) = (art.clone(), k.clone(), art.clone(), k.clone());
         let input = div()
             .id(SharedString::from(format!("sld-{path}")))
@@ -486,12 +508,23 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// A single-line field; Enter submits. Without a keyboard host it shows the last value read-only.
     pub(crate) fn input(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
+        let form = self.form.borrow().clone();
+        let own = props::get(el, "do").map(ops::parse);
+        if let Some(Err(why)) = &own {
+            self.host.lint(Lint::Action(why.clone()));
+        }
         let field = Field {
             artifact: self.sc.artifact.to_string(),
-            key: props::text(el, "key"),
+            key: self.field_key(el),
             placeholder: props::text(el, "placeholder"),
             subject: subject(el),
             agent: tells_agent(el),
+            live: form.is_some(),
+            ops: match (form, own) {
+                (Some(f), _) => f.submit,
+                (None, Some(Ok(ops))) => ops,
+                _ => Vec::new(),
+            },
         };
         let placeholder = field.placeholder.clone();
         let body = match self.host.text_input(field, cx) {
@@ -562,7 +595,7 @@ mod tests {
     fn options_and_submit() {
         let el = json!({ "type": "Segmented", "props": { "options": ["°C", { "value": "f", "label": "°F" }] } });
         assert_eq!(options(&el), vec![(json!("°C"), "°C".to_string()), (json!("f"), "°F".to_string())]);
-        let f = Field { artifact: "trip".into(), key: "city".into(), placeholder: String::new(), subject: "City".into(), agent: true };
+        let f = Field { artifact: "trip".into(), key: "city".into(), placeholder: String::new(), subject: "City".into(), agent: true, live: false, ops: Vec::new() };
         let c = f.submit("Rome".into());
         assert_eq!(c.tell.as_deref(), Some("Tile \"trip\": the user entered \"Rome\" in City."));
         assert!(c.commit && c.value == json!("Rome"));
@@ -576,6 +609,8 @@ mod tests {
         assert!(matches!(Act::of(&json!({ "label": "x", "run": ["playerctl", "next"] })), Act::Run(_)));
         assert!(matches!(Act::of(&json!({ "label": "x", "run": ["sh", "-c", "x"] })), Act::Refused));
         assert!(matches!(Act::of(&json!({ "label": "x" })), Act::Refused));
+        assert!(matches!(Act::of(&json!({ "label": "+1", "do": { "set": { "n": "=state.n + 1" } } })), Act::Ops(o) if o.len() == 1));
+        assert!(matches!(Act::of(&json!({ "label": "x", "do": { "write": "/etc/x.md", "line": "y" } })), Act::Refused));
     }
 
     #[test]

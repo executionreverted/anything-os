@@ -130,10 +130,19 @@ impl Shell {
             }
             "/edit" => self.toggle_edit(),
             // "/notify <text>": a notification for the user (os-mcp notify).
-            _ if text.starts_with("/notify ") => {
-                log::info!("notify: stub ({})", text["/notify ".len()..].trim());
-                self.fx(Fx::Notify, None);
-            }
+            _ if text.starts_with("/notify ") => self.agent_notice(&text["/notify ".len()..]),
+            // "/notify-dnd on|off|toggle", "/notify-clear", "/notify-digest": the notification center
+            // (os-settings, scripts); the digest sends what was held to the agent.
+            _ if text.starts_with("/notify-dnd") => self.dnd_command(&text["/notify-dnd".len()..]),
+            "/notify-clear" => self.notes_clear(),
+            "/notify-digest" => self.notes_digest(),
+            // "/retry": the last prompt again after the provider refused it; "/agent-models": the bar's
+            // model list (the offline chips, offline.rs).
+            "/retry" => self.retry(),
+            "/agent-models" => self.open_model_list(),
+            // "/bell": opens or closes the notification center; "/ledger": the agent dropdown's TODAY tab.
+            "/bell" => self.open_bar_module(crate::topbar::Module::Bell),
+            "/ledger" => self.bar_agent = Some(crate::topbar::AgentView::Ledger),
             // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices) in the Island.
             _ if text.starts_with("/choices ") => self.offer_choices(text["/choices ".len()..].trim()),
             // "/whisper <text>" or "/whisper <json with text, prompt>": a one-line suggestion in the Island

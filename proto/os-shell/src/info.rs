@@ -7,8 +7,9 @@
 use crate::canvas::Palette;
 use crate::i18n::{self, Upper};
 use crate::{style, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, SharedString};
 use os_ui::icons::{icon, tip, Icon};
+use os_ui::textmenu::CopyMenu;
 use serde_json::Value;
 use std::time::{Duration, SystemTime};
 
@@ -24,6 +25,8 @@ pub struct Info {
     versions: Vec<Version>,
     /// The view.json the versions were read for: a newer one (a restore, the agent's update) reads them again.
     read_for: SystemTime,
+    /// A line's right-click menu.
+    menu: CopyMenu,
 }
 
 struct Version {
@@ -137,8 +140,27 @@ impl Shell {
             self.desk.open_tile(id);
         }
         if let Some(ex) = self.desk.expanded.as_mut() {
-            ex.info = Some(Info { versions: Vec::new(), read_for: SystemTime::UNIX_EPOCH });
+            ex.info = Some(Info { versions: Vec::new(), read_for: SystemTime::UNIX_EPOCH, menu: CopyMenu::new() });
         }
+    }
+
+    /// The open Info view's copy menu.
+    pub(crate) fn info_menu(&mut self) -> Option<&mut CopyMenu> {
+        self.desk.expanded.as_mut()?.info.as_mut().map(|i| &mut i.menu)
+    }
+
+    /// A line of the Info view whose right click opens the copy menu for its text (asking about it refers
+    /// to the tile).
+    fn copyable(el: gpui::Div, text: String, id: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let tile = id.to_string();
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                if let Some(menu) = this.info_menu() {
+                    crate::voice::open_copy_menu(menu, text.clone(), Some(tile.clone()), e, window, cx);
+                }
+            }),
+        )
     }
 
     /// Restores a version (os-mcp keeps the history; the replaced version becomes the newest entry).
@@ -185,7 +207,10 @@ impl Shell {
         let why = Self::why(p, view.workspace.as_deref());
         let made = p["created"]["at"].as_u64().unwrap_or(view.updated);
         h += lines(&why) * LINE + 6.0 + 14.0;
-        sections.push(section(i18n::t("info_why"), div().flex().flex_col().gap(px(6.0)).child(body(why, &pal)).child(sub(i18n::tf("info_made", stamp(made)), &pal)), &pal));
+        let made = i18n::tf("info_made", stamp(made));
+        let why = Self::copyable(body(why.clone(), &pal), why, id, cx);
+        let made = Self::copyable(sub(made.clone(), &pal), made, id, cx);
+        sections.push(section(i18n::t("info_why"), div().flex().flex_col().gap(px(6.0)).child(why).child(made), &pal));
 
         // Sources: pages and files open, a command copies.
         let sources: Vec<Value> = p["sources"].as_array().cloned().unwrap_or_default();
@@ -224,7 +249,18 @@ impl Shell {
                     .hover(move |d| d.bg(pal.key))
                     .tooltip(tip(hint))
                     .child(icon(glyph, 14.0, pal.muted))
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(text))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(text.clone()))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener({
+                            let tile = id.to_string();
+                            move |this, e: &MouseDownEvent, window, cx| {
+                                if let Some(menu) = this.info_menu() {
+                                    crate::voice::open_copy_menu(menu, text.clone(), Some(tile.clone()), e, window, cx);
+                                }
+                            }
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
@@ -241,11 +277,12 @@ impl Shell {
 
         // Updated, and when it refreshes next.
         let updated = p["updated"]["at"].as_u64().unwrap_or(view.updated);
-        let mut upd = div().flex().flex_col().gap(px(6.0)).child(body(ago(updated), &pal));
+        let mut upd = div().flex().flex_col().gap(px(6.0)).child(Self::copyable(body(ago(updated), &pal), ago(updated), id, cx));
         h += GAP + LINE;
         if let Some(words) = p["updated"]["prompt"].as_str().filter(|w| Some(*w) != p["created"]["prompt"].as_str()) {
             h += lines(words) * LINE + 6.0;
-            upd = upd.child(div().font_family(style::sans()).text_size(px(12.0)).line_height(px(LINE)).text_color(pal.muted).child(format!("“{words}”")));
+            let words = format!("“{words}”");
+            upd = upd.child(Self::copyable(div().font_family(style::sans()).text_size(px(12.0)).line_height(px(LINE)).text_color(pal.muted).child(words.clone()), words, id, cx));
         }
         let next = match (&view.source, self.sources.states.get(id).and_then(|s| s.last_ok)) {
             (Some(src), Some(last)) => {
@@ -262,18 +299,19 @@ impl Shell {
         };
         if let Some(next) = next {
             h += 6.0 + 14.0;
-            upd = upd.child(sub(next, &pal));
+            upd = upd.child(Self::copyable(sub(next.clone(), &pal), next, id, cx));
         }
         sections.push(section(i18n::t("info_updated"), upd, &pal));
 
         // The agent and model that own it, and its recipe.
         let owner: Vec<String> = ["agent", "model"].iter().filter_map(|k| p[*k].as_str().map(String::from)).collect();
         let owner = if owner.is_empty() { i18n::t("info_owner_unknown").to_string() } else { owner.join(", ") };
-        let mut own = div().flex().flex_col().gap(px(6.0)).child(body(owner, &pal));
+        let mut own = div().flex().flex_col().gap(px(6.0)).child(Self::copyable(body(owner.clone(), &pal), owner, id, cx));
         h += GAP + LINE;
         if let Some(r) = &view.recipe {
             h += 6.0 + 14.0;
-            own = own.child(sub(i18n::tf("info_recipe", r), &pal));
+            let recipe = i18n::tf("info_recipe", r);
+            own = own.child(Self::copyable(sub(recipe.clone(), &pal), recipe, id, cx));
         }
         sections.push(section(i18n::t("info_agent"), own, &pal));
 
@@ -291,7 +329,7 @@ impl Shell {
             }
         };
         h += GAP + LINE;
-        sections.push(section(i18n::t("info_kept"), body(kept, &pal), &pal));
+        sections.push(section(i18n::t("info_kept"), Self::copyable(body(kept.clone(), &pal), kept, id, cx), &pal));
 
         // History: each earlier version with the words that made it, and restore.
         let versions = self.desk.expanded.as_ref().and_then(|e| e.info.as_ref()).map(|i| i.versions.iter().map(|v| (v.n, v.at, v.what.clone())).collect::<Vec<_>>()).unwrap_or_default();
@@ -305,7 +343,7 @@ impl Shell {
                     .items_center()
                     .gap(px(12.0))
                     .child(div().flex_none().w(px(92.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(stamp(at).upper()))
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(pal.fg).child(what))
+                    .child(Self::copyable(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(pal.fg).child(what.clone()), what, id, cx))
                     .child(
                         div()
                             .id(SharedString::from(format!("info-restore-{n}")))

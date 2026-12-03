@@ -37,9 +37,12 @@ pub fn all() -> Vec<&'static Tool> {
     ];
     let tail: &[&'static [Tool]] = &[crate::attic::TOOLS, crate::workspaces::TOOLS];
     let tools = groups.iter().chain(crate::ostools::GROUPS).chain(tail).copied().flat_map(|g: &'static [Tool]| g.iter());
-    // Workspace compose turns get a small, fixed set (docs/workspaces.md 10.2).
+    // Workspace compose turns get a small, fixed set (docs/workspaces.md 10.2); the composer's own
+    // bookkeeping tools are not offered to the OS agent's turns.
     let composer = crate::workspaces::composer();
-    tools.filter(|t| !composer || crate::workspaces::COMPOSER_TOOLS.contains(&t.name)).collect()
+    tools
+        .filter(|t| if composer { crate::workspaces::COMPOSER_TOOLS.contains(&t.name) } else { !crate::workspaces::COMPOSER_ONLY.contains(&t.name) })
+        .collect()
 }
 
 pub fn list() -> Value {
@@ -50,10 +53,20 @@ pub fn list() -> Value {
     json!(tools)
 }
 
+/// Runs a tool. Past the turn's soft budget every result (an error too) ends with the BUDGET nudge.
 pub fn call(name: &str, args: &Value) -> Outcome {
-    match all().into_iter().find(|t| t.name == name) {
+    let nudge = crate::turnlog::note_call(name);
+    let out = match all().into_iter().find(|t| t.name == name) {
         Some(t) => (t.run)(args),
         None => Err(format!("unknown tool: {name}")),
+    };
+    match (out, nudge) {
+        (Ok(mut r), Some(n)) => {
+            r.text = format!("{}\n{n}", r.text);
+            Ok(r)
+        }
+        (Err(e), Some(n)) => Err(format!("{e}\n{n}")),
+        (out, None) => out,
     }
 }
 

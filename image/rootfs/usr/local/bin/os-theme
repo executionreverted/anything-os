@@ -16,7 +16,7 @@
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
 # Where things go:
-#   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,mako,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hyprlock-open.conf,
+#   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hyprlock-open.conf,
 #                    hypr/hypridle.conf,hypr/hyprsunset.conf (night light)}
 #                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
 #                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
@@ -63,6 +63,7 @@ radius|int|0:32
 border|int|0:4
 gaps_in|int|0:40
 gaps_out|int|0:80
+window_opacity|int|50:100
 gtk_theme|gtk|
 icon_theme|icon|
 cursor_theme|cursor|
@@ -322,41 +323,6 @@ render_cursor() {
 Inherits=$cursor"
   emit "$HOME/.local/share/icons/default/index.theme" <<<"$idx"
   emit "$HOME/.icons/default/index.theme" <<<"$idx"
-}
-
-render_mako() {
-  emit "$CFG/mako/config" <<EOF
-# $MARK from $DEFAULTS
-# One black module, hairline edge, mono uppercase app name. Accent only for critical.
-font=$sans $fs
-background-color='$bg'
-text-color=$text
-border-color=$lit
-border-size=1
-border-radius=$radius
-progress-color=over $lit
-width=360
-padding=14,16
-margin=12
-outer-margin=8
-anchor=top-right
-layer=overlay
-icons=0
-markup=1
-max-visible=4
-default-timeout=6000
-group-by=app-name
-format=<span font_family='$mono' size='$((fms * 870))' foreground='$muted' letter_spacing='1200' text_transform='uppercase'>%a</span>\\n<b>%s</b>\\n%b
-
-[urgency=low]
-text-color=$muted
-border-color=$edge
-
-[urgency=critical]
-border-color=$acc
-default-timeout=0
-format=<span font_family='$mono' size='$((fms * 870))' foreground='$acc' letter_spacing='1200' text_transform='uppercase'>● %a</span>\\n<b>%s</b>\\n%b
-EOF
 }
 
 render_fuzzel() {
@@ -816,7 +782,7 @@ render_gsettings() {
 
 render_user() {
   vars
-  render_gtk; render_qt; render_cursor; render_mako; render_fuzzel; render_viewers; render_sourceview
+  render_gtk; render_qt; render_cursor; render_fuzzel; render_viewers; render_sourceview
   render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
 }
@@ -1046,9 +1012,6 @@ reload_live() {
   if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null && hyprctl version >/dev/null 2>&1; then
     hyprctl reload >/dev/null 2>&1 && done+=(hyprland)
     hyprctl setcursor "${T[cursor_theme]}" "${T[cursor_size]}" >/dev/null 2>&1 && done+=(cursor)
-  fi
-  if pgrep -u "$(id -u)" -x mako >/dev/null && command -v makoctl >/dev/null; then
-    makoctl reload >/dev/null 2>&1 && done+=(mako)
   fi
   if pgrep -u "$(id -u)" -x hypridle >/dev/null && printf '%s\n' "${CHANGED[@]}" | grep -q hypridle.conf; then
     pkill -u "$(id -u)" -x hypridle; (setsid hypridle >/dev/null 2>&1 &) && done+=(hypridle)

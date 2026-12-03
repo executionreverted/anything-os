@@ -1,0 +1,194 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "screen",
+          "label": "{{= state.last ? state.last + ' =' : ''}}",
+          "value": "{{= state.expr || str(state.res) || '0'}}"
+        },
+        "type": "Metric"
+      },
+      {
+        "props": {
+          "columns": 4,
+          "key": "keys",
+          "keys": [
+            {
+              "do": [
+                {
+                  "clear": "expr"
+                },
+                {
+                  "clear": "res"
+                },
+                {
+                  "clear": "last"
+                }
+              ],
+              "label": "C"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=slice(state.expr, 0, -1)"
+                }
+              },
+              "label": "←"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=(state.expr || str(state.res)) + '%'"
+                }
+              },
+              "label": "%"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=(state.expr || str(state.res)) + '/'"
+                }
+              },
+              "label": "÷"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '7'"
+                }
+              },
+              "label": "7"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '8'"
+                }
+              },
+              "label": "8"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '9'"
+                }
+              },
+              "label": "9"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=(state.expr || str(state.res)) + '×'"
+                }
+              },
+              "label": "×"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '4'"
+                }
+              },
+              "label": "4"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '5'"
+                }
+              },
+              "label": "5"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '6'"
+                }
+              },
+              "label": "6"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=(state.expr || str(state.res)) + '-'"
+                }
+              },
+              "label": "−"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '1'"
+                }
+              },
+              "label": "1"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '2'"
+                }
+              },
+              "label": "2"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '3'"
+                }
+              },
+              "label": "3"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=(state.expr || str(state.res)) + '+'"
+                }
+              },
+              "label": "+"
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '0'"
+                }
+              },
+              "label": "0",
+              "span": 2
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": "=state.expr + '.'"
+                }
+              },
+              "label": "."
+            },
+            {
+              "do": {
+                "set": {
+                  "expr": null,
+                  "last": "=state.expr || state.last",
+                  "res": "=state.expr ? eval(state.expr) : state.res"
+                }
+              },
+              "label": "="
+            }
+          ]
+        },
+        "type": "Keypad"
+      }
+    ],
+    "props": {
+      "gap": 12
+    },
+    "type": "Stack"
+  },
+  "state": {
+    "expr": "12×3+4",
+    "res": 7,
+    "last": "3+4"
+  }
+}

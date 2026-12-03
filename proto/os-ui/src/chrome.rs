@@ -1,10 +1,20 @@
-//! Window controls: the three small keycaps at the right end of an app header.
-//! Minimize asks the window manager (via `os-ctl minimize`), fullscreen toggles the window, close
-//! removes it. They are pointer-only: no keyboard path and no animation.
+//! App window chrome: the window body's material and the window controls (the three small keycaps at
+//! the right end of an app header). Minimize asks the window manager (via `os-ctl minimize`),
+//! fullscreen toggles the window, close removes it. They are pointer-only: no keyboard path and no
+//! animation.
 use gpui::{div, prelude::*, px, Rgba, Window};
 
 use crate::icons::{icon, Icon};
-use crate::style;
+use crate::{look, style};
+
+/// The app window body (`style::Level::Window`): a translucent lifted tint over the backdrop. The
+/// window must open with `WindowBackgroundAppearance::Transparent`; Hyprland draws the hairline edge
+/// and, on Full, blurs what is behind. Re-reads the look when the theme or the tier changed, so a
+/// window follows the Settings slider at its next frame.
+pub fn window_fill() -> Rgba {
+    look::refresh();
+    style::surface(style::Level::Window, look::look().tier).fill
+}
 
 /// Minimizes the active window by handing it to the window manager. The child is reaped on its own
 /// thread so the UI thread never waits on it and no zombie is left behind.

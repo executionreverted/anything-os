@@ -212,7 +212,7 @@ pub fn forget_session_approvals() -> Result<(), String> {
 }
 
 /// Appends one command line to the shell's inbox (it must be running to read it).
-fn inbox(line: &str) -> Result<(), String> {
+pub(crate) fn inbox(line: &str) -> Result<(), String> {
     use std::io::Write;
     if !running("os-shell") {
         return Err(crate::i18n::t("restart_none").to_string());

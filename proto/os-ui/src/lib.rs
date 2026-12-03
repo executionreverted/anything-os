@@ -8,4 +8,5 @@ pub mod input;
 pub mod look;
 pub mod motion;
 pub mod style;
+pub mod textmenu;
 pub mod turns;

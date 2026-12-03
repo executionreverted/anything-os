@@ -1,11 +1,13 @@
 //! Desktop: the vertically scrolling bento grid (its crop marks are drawn by os-backdrop underneath, see
-//! backdrop_client.rs), the ghost module of a tile being built,
+//! backdrop_client.rs), the ghost of a tile being built (its skeleton, live.rs) and the edge light on
+//! what the agent works on (presence.rs),
 //! the empty-desktop placeholders, edit-mode dragging and scrolling. Tiles are drawn by tile.rs, the
 //! focus view by expanded.rs, the dock layer by dock.rs; the status strip is its own view (topbar.rs).
 //! Under Hyprland the desktop and the dock live in separate layer-shell surfaces (os-desktop, os-dock);
 //! elsewhere (e.g. Windows during development) everything renders in one window.
 use crate::expanded::Expanded;
 use crate::fx::{Fx, FxEvent};
+use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, ScrollEvent, Window};
 use std::collections::HashMap;
@@ -17,9 +19,7 @@ pub const GAP: f32 = 14.0;
 const TOP: f32 = 76.0;
 const BOTTOM_RESERVE: f32 = 150.0;
 /// Ghost module holding the place of a tile the agent is building.
-const GHOST: &str = "~building";
-/// Placeholder modules on an empty desktop.
-const EMPTY: &str = "~empty-";
+pub(crate) const GHOST: &str = "~building";
 /// Crop marks start below the top bar.
 const MARKS_TOP: f32 = 60.0;
 
@@ -49,6 +49,8 @@ pub struct Desktop {
     pub body: std::cell::Cell<(f32, f32)>,
     pub dot_memory: std::cell::RefCell<HashMap<String, (String, Option<String>, Instant)>>,
     pub flash_live: std::cell::Cell<bool>,
+    /// A running Timer was drawn: the ticker redraws once a second while one is.
+    pub ticking: std::cell::Cell<bool>,
     /// Backspace on an empty input arms the last chip; a second one removes it.
     pub armed_ref: bool,
     /// Keyboard focus to move at the next frame of the input's surface: to the input (true) or back to
@@ -80,6 +82,10 @@ pub struct Desktop {
     /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
     /// layout pass will give it.
     pub building: Option<Building>,
+    /// A tile adopted from its ghost whose skeleton waits for its first data, and since when (live.rs).
+    pub(crate) awaiting: Option<(String, Instant)>,
+    /// What the agent's running tool calls work on (presence.rs).
+    pub agent: crate::presence::Presence,
     /// Tiles that just arrived (print-in).
     pub born: HashMap<String, Instant>,
     pub(crate) dock_closed_w: f32,
@@ -93,9 +99,18 @@ pub struct Desktop {
     pub fx_queue: Vec<FxEvent>,
 }
 
+/// A tile the agent is building (live.rs): what its render_ui call and os-mcp's draft said so far.
 pub struct Building {
     pub since: Instant,
     pub size: (u32, u32),
+    /// The ACP tool call that builds it.
+    pub call: Option<String>,
+    pub id: Option<String>,
+    pub title: Option<String>,
+    /// Its layout, drawn as a skeleton.
+    pub spec: Option<serde_json::Value>,
+    /// When the draft last read was written.
+    pub drafted: Option<std::time::SystemTime>,
 }
 
 pub struct Drag {
@@ -123,6 +138,7 @@ impl Desktop {
             body: std::cell::Cell::new((400.0, 200.0)),
             dot_memory: std::cell::RefCell::new(HashMap::new()),
             flash_live: std::cell::Cell::new(false),
+            ticking: std::cell::Cell::new(false),
             armed_ref: false,
             focus_input: None,
             input_shown: false,
@@ -141,6 +157,8 @@ impl Desktop {
             grid_top: TOP,
             drag_over: None,
             building: None,
+            awaiting: None,
+            agent: Default::default(),
             born: HashMap::new(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
@@ -151,9 +169,10 @@ impl Desktop {
         }
     }
 
-    /// Step of the build scanner (8 per second) while a tile is being built.
-    pub fn scanner_step(&self) -> Option<u64> {
-        self.building.as_ref().map(|b| (b.since.elapsed().as_secs_f32() * 8.0) as u64)
+    /// Step (8 per second) of the build scanner and the edge light while the agent builds or edits a
+    /// tile: the shared ticker redraws on each new step.
+    pub fn agent_step(&self) -> Option<u64> {
+        self.building.as_ref().map(|b| (b.since.elapsed().as_secs_f32() * 8.0) as u64).or_else(|| self.agent.step())
     }
 
     /// Tiles on screen at the last frame: their rect meets the viewport, or they are open in the
@@ -217,8 +236,9 @@ impl Shell {
     }
 
     fn render_grid(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // The active intent workspace decides which tiles show, and may confine them to its tile region
-        // (a column of its layout); stored sizes stay, the display clamps them to the region's columns.
+        // The active intent workspace decides which tiles show, and confines them to its tile region (a
+        // column of its layout) while it has windows; stored sizes stay, the layout pass fits them to the
+        // region's columns (os_bento::fitted).
         let (shown, region) = self.ws_tiles();
         let (left, grid_w, cols, top, bottom) = match region {
             Some(r) => (r.x, r.w, crate::workspaces::region_cols(r.w), r.y.max(TOP), r.y + r.h),
@@ -243,11 +263,8 @@ impl Shell {
             let at = self.desk.layout.place_new(&tiles, &ghost, cols, rows_fit);
             tiles.insert(at, ghost);
         }
-        // No agent tiles yet: three outlined placeholder modules invite the first one.
-        let empty = building.is_none() && self.canvas.views.is_empty();
-        if empty {
-            tiles.extend((0..3).map(|i| os_bento::Tile::new(&format!("{EMPTY}{i}"), (2, 1))));
-        }
+        // Nothing on this desktop (or this workspace's region): one quiet invitation at its center.
+        let empty = tiles.is_empty();
         let placed = self.desk.layout.arrange(&tiles, cols, rows_fit);
         self.publish_layout(&tiles, &placed, cols, rows_fit);
         let rows = os_bento::used_rows(&placed);
@@ -266,6 +283,24 @@ impl Shell {
         self.desk.view_h = vh;
         let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
         let mut on_top: Vec<AnyElement> = Vec::new();
+        // Edit mode outlines the tile column, so it is clear where this workspace's tiles live.
+        let edit = self.desk.motion.edit.get();
+        if region.is_some() && edit > 0.01 {
+            let pad = GAP / 2.0;
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(left - pad))
+                    .top(px(top - pad))
+                    .w(px(grid_w + 2.0 * pad))
+                    .h(px(bottom - top + 2.0 * pad))
+                    .rounded(px(style::RADIUS + pad))
+                    .border_1()
+                    .border_color(style::faint())
+                    .opacity(edit * 0.45)
+                    .into_any_element(),
+            );
+        }
 
         // y in whole px: rows are a whole number of px apart, so each mark lands where rounding it alone
         // would put it, and the scroll's sub-px settling never costs the backdrop a frame.
@@ -294,6 +329,13 @@ impl Shell {
             });
         }
         let origin = (left, top);
+        let ghost_title = self.desk.building.as_ref().and_then(|b| b.title.clone());
+        if let (Some(t), Some(m)) = (ghost_title, self.desk.motion.tiles.get_mut(GHOST)) {
+            // A ghost that is not built leaves with its title (deskmotion.rs).
+            m.title = gpui::SharedString::from(t);
+        }
+        let glowing: Vec<String> = self.desk.agent.tiles().map(String::from).collect();
+        let glow_phase = self.desk.agent.since().map(|s| self.edge_phase(s));
         let held_lift = dragging.as_ref().and_then(|(d, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
         for p in placed.iter() {
             let id = &p.id;
@@ -302,11 +344,10 @@ impl Shell {
             let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
                 ghost_rect = Some((tx, ty - self.desk.scroll, tw, th));
-                out.push(self.render_ghost(d.x, d.y, d.w, d.h));
-                continue;
-            }
-            if id.starts_with(EMPTY) {
-                out.push(self.render_empty_slot(id, d.x, d.y, d.w, d.h, cx));
+                out.push(self.render_ghost(&d, cx));
+                if let Some(b) = self.desk.building.as_ref() {
+                    out.extend(crate::presence::edge_light((d.x, d.y, d.w, d.h), self.edge_phase(b.since), style::text()));
+                }
                 continue;
             }
             self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
@@ -333,6 +374,9 @@ impl Shell {
                 continue;
             }
             out.push(self.render_tile(id, &d, cx));
+            if let Some(phase) = glow_phase.filter(|_| glowing.contains(id)) {
+                out.extend(crate::presence::edge_light((d.x, d.y, d.w, d.h), phase, style::text()));
+            }
             // The composer is preparing this tile's workspace: its edge breathes once a second.
             if composing.is_some() && self.tile_ws(id) == composing {
                 let lit = chrono::Utc::now().timestamp() % 2 == 0;
@@ -351,6 +395,10 @@ impl Shell {
             }
         }
         out.extend(on_top);
+        // Full moves the edge light on vsync; Lean steps it on the shared ticker (agent_step).
+        if !self.desk.motion.mode.lean && (ghost_rect.is_some() || glowing.iter().any(|id| self.desk.rects.iter().any(|r| &r.0 == id))) {
+            self.desk.busy = true;
+        }
         self.send_focus(ghost_rect, (vw, vh));
         // A changed number: Full flashes and rolls on vsync; Lean draws its one dot-off step and
         // then the new value, nothing in between.
@@ -367,90 +415,100 @@ impl Shell {
         }
 
         if empty {
-            // One centered line under the placeholder modules.
-            out.push(
-                div()
-                    .absolute()
-                    .top(px(content_h + 10.0 - self.desk.scroll))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .font_family(style::mono())
-                    .text_size(px(11.0))
-                    .text_color(style::faint())
-                    .child(i18n::t("empty_line"))
-                    .into_any_element(),
-            );
+            out.push(self.render_empty(left, grid_w, (top + bottom) / 2.0, cx));
         }
         out
     }
 
-    /// Ghost module while the agent builds a tile: outline only, the agent's sparkles and BUILDING,
-    /// and an 8-dot scanner whose lit dot steps at 8 fps (driven by the shared ticker, not frames).
-    fn render_ghost(&self, x: f32, y: f32, w: f32, h: f32) -> AnyElement {
-        let step = self.desk.scanner_step().unwrap_or(0) as usize % 14;
+    /// The ghost of a tile the agent is building: the tile's frame and title, its layout as a skeleton
+    /// once the call or os-mcp's draft gives it (live.rs), and BUILDING with an 8-dot scanner whose lit
+    /// dot steps at 8 fps (on the shared ticker, not frames). Same geometry as tile.rs, so the tile
+    /// that replaces it lands on it exactly.
+    fn render_ghost(&self, d: &crate::deskmotion::TileDraw, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::canvas::Palette::for_tile(false);
+        let grow = d.grow.max(-19.0);
+        let b = self.desk.building.as_ref();
+        let step = self.desk.agent_step().unwrap_or(0) as usize % 14;
         let lit = if step < 8 { step } else { 14 - step };
+        let title = b.and_then(|b| b.title.as_deref()).map(|t| t.upper());
+        let body = b.and_then(|b| b.spec.as_ref()).map(|spec| {
+            self.desk.body.set((d.w - 40.0, d.h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0));
+            let spec = crate::datasrc::bind(spec, None, None);
+            let path = b.and_then(|b| b.id.as_deref()).unwrap_or(GHOST);
+            self.render_staged(&spec, path, true, &pal, os_genui::Stage::Skeleton, cx)
+        });
+        let label = |text: String, color: gpui::Rgba| {
+            div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text)
+        };
         div()
             .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
+            .left(px(d.x - grow))
+            .top(px(d.y - grow))
+            .w(px(d.w + 2.0 * grow))
+            .h(px(d.h + 2.0 * grow))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .p(px(20.0))
+            .p(px(20.0 + grow))
             .rounded(px(style::RADIUS))
+            .bg(pal.bg)
             .border_1()
-            .border_color(style::cap())
+            .border_color(style::edge_lit())
+            .overflow_hidden()
+            .when(d.opacity < 1.0, |e| e.opacity(d.opacity.max(0.0)))
+            .child(div().flex_none().h(px(14.0)).flex().items_center().children(title.map(|t| label(t, pal.muted))))
+            .child(div().flex_1().min_h_0().overflow_hidden().children(body))
             .child(
                 div()
                     .flex_none()
+                    .h(px(14.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(os_ui::icons::icon(os_ui::icons::Icon::Sparkles, 14.0, style::muted()))
-                    .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).child(i18n::t("new_building"))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .gap(px(8.0))
-                    .children((0..8).map(|i| div().size(px(6.0)).rounded_full().bg(if i == lit { style::text() } else { style::dot_off() }))),
+                    .child(os_ui::icons::icon(os_ui::icons::Icon::Sparkles, 12.0, style::muted()))
+                    .child(label(i18n::t("new_building").to_string(), pal.faint))
+                    .child(div().flex().gap(px(4.0)).children((0..8).map(|i| div().size(px(4.0)).rounded_full().bg(if i == lit { style::text() } else { style::dot_off() })))),
             )
             .into_any_element()
     }
 
-    /// Outlined placeholder on an empty desktop; clicking it opens the input with a "make a tile" prefill.
-    fn render_empty_slot(&self, id: &str, x: f32, y: f32, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// The empty desktop: a sparkles key and one line centered in the tile area; clicking opens the input
+    /// with a "make a tile" prefill.
+    fn render_empty(&self, left: f32, width: f32, center_y: f32, cx: &mut Context<Self>) -> AnyElement {
+        use os_ui::icons::{icon, Icon};
         div()
-            .id(gpui::SharedString::from(id.to_string()))
             .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(style::RADIUS))
-            .border_1()
-            .border_color(gpui::rgb(0x141414))
+            .left(px(left))
+            .w(px(width))
+            .top(px(center_y - 40.0))
+            .h(px(80.0))
             .flex()
-            .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.border_color(style::cap()))
-            .child(div().font_family(style::mono()).text_size(px(14.0)).text_color(gpui::rgb(0x2a2a2a)).child("+"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    this.open_input();
-                    this.with_input(cx, |input, window, cx| input.set_text(i18n::t("m_new_tile_prefill"), window, cx));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
+            .items_center()
+            .child(
+                div()
+                    .id("desk-empty")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(20.0))
+                    .py(px(12.0))
+                    .rounded(px(style::RADIUS))
+                    .cursor_pointer()
+                    .text_color(style::faint())
+                    .hover(|s| s.text_color(style::muted()))
+                    .child(icon(Icon::Sparkles, 20.0, gpui::Hsla::from(style::faint())))
+                    .child(div().font_family(style::mono()).text_size(px(11.0)).child(i18n::t("empty_line")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.open_input();
+                            this.with_input(cx, |input, window, cx| input.set_text(i18n::t("m_new_tile_prefill"), window, cx));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
             )
             .into_any_element()
     }

@@ -18,7 +18,11 @@ async-channel = "2"
 os-ui = { path = "../os-ui" }
 os-genui = { path = "../os-genui" }
 os-wsfiles = { path = "../os-wsfiles" }
+# Shortcut labels and keycaps for the shortcuts sheet (keysheet.rs).
+os-keybinds = { path = "../os-keybinds" }
 os-bento = { path = "../os-bento" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"
+# The notification daemon (org.freedesktop.Notifications, notifyd.rs).
+zbus = "5"

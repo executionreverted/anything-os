@@ -91,6 +91,8 @@ pub struct Hub {
     pub sheet: Option<sheet::Sheet>,
     /// A permission ask arrived: the keyboard goes back to the hub at the next frame.
     pub perm_wants_focus: bool,
+    /// A message's right-click menu (COPY).
+    pub copy_menu: os_ui::textmenu::CopyMenu,
     /// A session the in-app chat just opened, shown at the next frame.
     pub pending_open: Option<Session>,
     /// Selected live card (Live view).
@@ -120,12 +122,12 @@ pub struct Hub {
     clock: Clock,
 }
 
-/// A chunky module: tile background, 1px edge, 1px lit top bevel.
+/// A chunky module: card background, 1px edge, 1px lit top bevel.
 pub fn module() -> Div {
     div()
         .relative()
         .rounded(px(style::RADIUS))
-        .bg(style::tile())
+        .bg(style::card())
         .border_1()
         .border_color(style::edge())
         .child(div().absolute().top(px(-1.0)).left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
@@ -282,6 +284,7 @@ impl Hub {
             chat_tok: 0,
             sheet: None,
             perm_wants_focus: false,
+            copy_menu: os_ui::textmenu::CopyMenu::new(),
             pending_open: None,
             live_sel: 0,
             card_flash: None,
@@ -680,6 +683,10 @@ impl Render for Hub {
             }
         };
         let sheet = self.render_sheet(window, cx);
+        let copy_menu = self.copy_menu.render(cx.entity().downgrade(), |hub| Some(&mut hub.copy_menu));
+        if self.copy_menu.moving() {
+            window.request_animation_frame();
+        }
         div()
             .id("os-agents")
             .track_focus(&self.focus)
@@ -687,7 +694,7 @@ impl Render for Hub {
             .size_full()
             .flex()
             .flex_col()
-            .bg(style::bg())
+            .bg(os_ui::chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_key(ev, w, cx)))
             .child(header)
@@ -709,6 +716,7 @@ impl Render for Hub {
                     ),
             )
             .children(sheet)
+            .children(copy_menu)
     }
 }
 
@@ -739,6 +747,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("Agents".into()), ..Default::default() }),
             app_id: Some(app_id),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         let mut rx = Some(rx);

@@ -3,18 +3,17 @@
 use super::ui::{button_row, dim, glyph, key, label, line, rule, segments, t, tf, tokens, value};
 use super::{net, power, sound, weather, Status};
 use crate::i18n::Upper;
-use crate::topbar::{short, signal_level, sky_glyph, state_word, Bar, Module, Snap, PAD};
-use crate::wsui::ActivityRow;
-use crate::{dotmatrix, i18n, style};
+use crate::topbar::{agent_word, short, signal_level, sky_glyph, Bar, Module, Snap, PAD};
+use crate::{dotmatrix, style};
 use gpui::{canvas, div, fill, point, prelude::*, px, relative, size, AnyElement, Bounds, Context, MouseButton, MouseDownEvent};
 use os_ui::icons::{icon, Icon};
 use std::time::Duration;
 
-const HEAD: f32 = 32.0;
-const ROW: f32 = 34.0;
-const LABEL_H: f32 = 26.0;
-const SEP: f32 = 9.0;
-const KEYS: f32 = 44.0;
+pub(super) const HEAD: f32 = 32.0;
+pub(super) const ROW: f32 = 34.0;
+pub(super) const LABEL_H: f32 = 26.0;
+pub(super) const SEP: f32 = 9.0;
+pub(super) const KEYS: f32 = 44.0;
 const BIG: f32 = 62.0;
 /// Networks listed at most.
 const MAX_APS: usize = 7;
@@ -23,23 +22,23 @@ const MAX_SINKS: usize = 5;
 const MAX_MODELS: usize = 8;
 const MODEL_ROW: f32 = 28.0;
 
-struct Rows {
+pub(super) struct Rows {
     items: Vec<AnyElement>,
     h: f32,
 }
 
 impl Rows {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Rows { items: Vec::new(), h: 2.0 * PAD }
     }
 
-    fn add(&mut self, h: f32, el: impl IntoElement) {
+    pub(super) fn add(&mut self, h: f32, el: impl IntoElement) {
         self.items.push(div().flex_none().w_full().h(px(h)).child(el).into_any_element());
         self.h += h;
     }
 }
 
-fn nothing() -> AnyElement {
+pub(super) fn nothing() -> AnyElement {
     div().into_any_element()
 }
 
@@ -51,8 +50,9 @@ impl Bar {
             Module::Sound => (self.sound_panel(st.sound.as_ref()?, cx), 320.0),
             Module::Battery => (self.battery_panel(st.power.as_ref()?, cx), 280.0),
             Module::Weather => (weather_panel(st.weather.as_ref()?), 320.0),
+            Module::Agent if self.agent_ledger => (self.ledger_panel(shell, cx), super::ledger::PANEL_W),
             Module::Agent => (self.agent_panel(shell, cx), 320.0),
-            Module::Activity => (activity_panel(&shell.activity), 400.0),
+            Module::Bell => (self.bell_panel(&shell.bell, cx), super::bell::PANEL_W),
             Module::Power => (self.power_panel(cx), 260.0),
         };
         Some((rows.items, w, rows.h))
@@ -325,8 +325,11 @@ impl Bar {
 
     fn agent_panel(&mut self, shell: &Snap, cx: &mut Context<Self>) -> Rows {
         let mut r = Rows::new();
-        let (word, color) = state_word(shell.state);
-        r.add(HEAD, line(label(i18n::t("agent"), style::muted()), label(word, color)));
+        let (word, color) = agent_word(shell);
+        r.add(HEAD, line(self.agent_tabs(cx), label(word, color)));
+        if let Some(off) = &shell.offline {
+            r.add(ROW, self.offline_row(off, cx));
+        }
         r.add(ROW, line(value(t("harness"), style::muted()), value(shell.harness.upper(), style::text())));
         if let Some(effort) = &shell.effort {
             let keys = effort.options.iter().map(|(v, name)| {
@@ -507,27 +510,6 @@ impl Bar {
         self.power_armed = None;
         self.launch(&format!("os-ctl power {action}"), cx);
     }
-}
-
-/// The composer's turns, newest first: time, workspace, what changed (one line) and its tool calls.
-fn activity_panel(rows: &[ActivityRow]) -> Rows {
-    let mut r = Rows::new();
-    r.add(HEAD, line(label(i18n::t("ws_activity"), style::muted()), nothing()));
-    if rows.is_empty() {
-        r.add(ROW, line(value(i18n::t("ws_activity_empty"), style::faint()), nothing()));
-    }
-    for a in rows {
-        let what = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(value(a.at.clone(), style::faint()))
-            .child(value(a.ws.upper(), style::muted()))
-            .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(a.text.clone()));
-        let tools = if a.tools > 0 { value(i18n::tf("ws_tools", a.tools), style::faint()).into_any_element() } else { nothing() };
-        r.add(ROW, line(what, tools));
-    }
-    r
 }
 
 /// "NETWORK SETTINGS →": opens os-settings on that page.

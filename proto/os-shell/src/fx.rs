@@ -60,6 +60,15 @@ impl Shell {
                 // The reply ring leaves from the orb centre (dock, bottom middle).
                 self.backdrop.send(backdrop_client::Msg::Ring { x: 0.5, y: 0.95 });
             }
+            // The edge light flashes white for a reply, deep red for an error.
+            let flash = match ev.fx {
+                Fx::Reply => Some("done"),
+                Fx::Error => Some("error"),
+                _ => None,
+            };
+            if let Some(flash) = flash {
+                self.backdrop.send(backdrop_client::Msg::Edge(flash));
+            }
         }
     }
 

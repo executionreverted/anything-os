@@ -44,10 +44,17 @@ pub enum Module {
     Battery,
     Weather,
     Agent,
-    /// The composer's activity history, out of the active workspace's tab.
-    Activity,
     /// Lock, log out, suspend, restart, shut down (also Super+Escape).
     Power,
+    /// The notification center (bar/bell.rs).
+    Bell,
+}
+
+/// What the agent dropdown opens on when the shell asks for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AgentView {
+    Models,
+    Ledger,
 }
 
 /// What the agent reported about its usage (ACP).
@@ -113,10 +120,14 @@ pub(crate) struct Snap {
     pub(crate) effort: Option<crate::settings::ConfigOption>,
     /// The intent workspaces (tabs after the state word).
     pub(crate) workspaces: Vec<crate::wsui::WsTab>,
-    /// The composer's turns, newest first (the activity dropdown).
-    pub(crate) activity: Vec<crate::wsui::ActivityRow>,
     /// A screen recording is running (os-ctl rec).
     pub(crate) recording: Option<crate::capture::Recording>,
+    /// The notification center (the bell and its dropdown).
+    pub(crate) bell: crate::notices::BellView,
+    /// What the agent did today, newest first (the agent dropdown's TODAY tab).
+    pub(crate) ledger: Vec<crate::ledger::Row>,
+    /// The provider refused the agent (quota, balance, auth).
+    pub(crate) offline: Option<crate::offline::Offline>,
 }
 
 pub struct Bar {
@@ -137,6 +148,8 @@ pub struct Bar {
     pub(crate) focus_password: bool,
     /// The agent dropdown shows the model list.
     pub(crate) model_pick: bool,
+    /// The agent dropdown shows its TODAY tab (the activity ledger).
+    pub(crate) agent_ledger: bool,
     /// The volume track's bounds, and whether it is being dragged.
     pub(crate) track: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) dragging: bool,
@@ -156,7 +169,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), activity: shell.activity_rows(), recording: shell.capture.recording }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone() }
 }
 
 /// The harness's current model, by its display name.
@@ -195,11 +208,15 @@ impl Bar {
         let password = cx.new(|cx| {
             let mut input = TextInput::new(cx, bar::ui::t("password"));
             input.set_max_rows(1, cx);
+            input.set_masked(true, cx);
             input
         });
         let mut subs = vec![
             cx.observe(&shell, |bar, shell, cx| {
-                if let Some(m) = shell.update(cx, |shell, _| shell.bar_request.take()) {
+                let (m, view) = shell.update(cx, |shell, _| (shell.bar_request.take(), shell.bar_agent.take()));
+                if let Some(view) = view {
+                    bar.request_agent(view, cx);
+                } else if let Some(m) = m {
                     bar.request(m, cx);
                 }
                 let next = snap(shell.read(cx));
@@ -245,6 +262,7 @@ impl Bar {
             rects: Rc::new(RefCell::new(HashMap::new())),
             password_for: None,
             model_pick: false,
+            agent_ledger: false,
             password,
             focus_password: false,
             track: Rc::new(Cell::new(None)),
@@ -269,6 +287,10 @@ impl Bar {
             Some(p) if p.closing.is_none() && p.module == m => return self.close(cx),
             // Morph across from wherever the panel is (also from mid-collapse).
             Some(p) => {
+                if p.module == Module::Bell && p.closing.is_none() {
+                    self.bell_seen(cx);
+                }
+                let p = self.panel.as_mut().expect("panel");
                 p.module = m;
                 p.from = p.rect.bounds();
                 p.shown = false;
@@ -301,12 +323,16 @@ impl Bar {
             return;
         }
         p.closing = Some(Instant::now());
+        let bell = p.module == Module::Bell;
         self.model_pick = false;
         self.power_armed = None;
         let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
         p.rect.to_with(home, MODULE_R, Preset::Close);
         self.password_for = None;
         self.dragging = false;
+        if bell {
+            self.bell_seen(cx);
+        }
         cx.notify();
     }
 
@@ -342,6 +368,25 @@ impl Bar {
         cx.notify();
     }
 
+    /// Opens the agent dropdown on its model list (the offline SWITCH MODEL chip) or its TODAY tab; an
+    /// open one switches to it, or closes when it already shows it.
+    pub(crate) fn request_agent(&mut self, view: AgentView, cx: &mut Context<Self>) {
+        let open = self.panel.as_ref().map_or(false, |p| p.module == Module::Agent && p.closing.is_none());
+        let showing = match view {
+            AgentView::Ledger => self.agent_ledger,
+            AgentView::Models => self.model_pick && !self.agent_ledger,
+        };
+        if open && showing {
+            return self.close(cx);
+        }
+        self.agent_ledger = view == AgentView::Ledger;
+        self.model_pick = view == AgentView::Models;
+        if !open {
+            self.request = Some(Module::Agent);
+        }
+        cx.notify();
+    }
+
     /// The volume under the pointer while the track is pressed.
     fn drag_volume(&mut self, x: Pixels) {
         if let Some(b) = self.track.get() {
@@ -359,7 +404,7 @@ impl Bar {
         let months = i18n::months_short();
         let date = format!("{} {:02} {}", days[now.weekday().num_days_from_monday() as usize], now.day(), months[now.month0() as usize]);
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-        let (word, color) = state_word(shell.state);
+        let (word, color) = agent_word(shell);
         let rule = || div().w(px(1.0)).h(px(10.0)).bg(style::edge());
         let tabs = self.render_ws_tabs(&shell.workspaces, window, cx);
         div()
@@ -396,7 +441,7 @@ impl Bar {
     }
 
     /// One module: a glyph and a short value; clicking opens its dropdown.
-    fn module(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn module(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> AnyElement {
         let active = self.panel.as_ref().map_or(false, |p| p.module == m && p.closing.is_none());
         let rects = self.rects.clone();
         div()
@@ -425,7 +470,7 @@ impl Bar {
     }
 
     fn render_right(&self, shell: &Snap, st: &Status, cx: &mut Context<Self>) -> AnyElement {
-        use bar::ui::{bars, dim, glyph, or, t, Rows};
+        use bar::ui::{bars, dim, glyph, or, t, Rows, CHECK, PENCIL};
         let on = style::text();
         let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
         let mut row = div().flex().items_center().gap(px(4.0));
@@ -470,8 +515,12 @@ impl Bar {
             let icon = sky_glyph(w.code, w.day);
             row = row.child(self.module(Module::Weather, g(icon, icon, on), Some((format!("{:.0}°", w.temp), style::muted())), cx));
         }
+        row = row.child(self.bell_module(&shell.bell, cx));
         let (_, agent_color) = state_word(shell.state);
-        let used = (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted()));
+        let used = match &shell.offline {
+            Some(off) => Some((off.cause.word().to_string(), style::red())), // red: NEEDS-YOU (the provider refused)
+            None => (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted())),
+        };
         row = row.child(self.module(Module::Agent, g(bar::ui::AGENT, bar::ui::AGENT, agent_color), used, cx));
         let edit = shell.edit;
         let shell_entity = self.shell.clone();
@@ -490,11 +539,7 @@ impl Bar {
                     .border_color(style::edge())
                     .cursor_pointer()
                     .tooltip(os_ui::icons::tip(if edit { i18n::t("done") } else { i18n::t("edit") }))
-                    .child(os_ui::icons::icon(
-                        if edit { os_ui::icons::Icon::Check } else { os_ui::icons::Icon::Rename },
-                        16.0,
-                        if edit { style::bg() } else { style::text() },
-                    ))
+                    .child(if edit { g(CHECK, CHECK, style::bg()) } else { g(PENCIL, PENCIL, style::text()) })
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         shell_entity.update(cx, |shell, cx| {
@@ -655,6 +700,18 @@ pub(crate) fn state_word(state: AgentState) -> (&'static str, gpui::Rgba) {
         AgentState::Connecting => (i18n::t("state_connecting"), style::muted()),
         AgentState::Permission => (i18n::t("state_alert"), style::text()),
         AgentState::Offline => (i18n::t("state_offline"), style::red()), // red: NEEDS-YOU
+    }
+}
+
+/// The agent's word in the strip and the dropdown: the state word, or OFFLINE: QUOTA when the provider
+/// refused.
+pub(crate) fn agent_word(shell: &Snap) -> (String, gpui::Rgba) {
+    match &shell.offline {
+        Some(off) => (format!("{}: {}", i18n::t("state_offline"), off.cause.word()), style::red()), // red: NEEDS-YOU
+        None => {
+            let (w, c) = state_word(shell.state);
+            (w.to_string(), c)
+        }
     }
 }
 

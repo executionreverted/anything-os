@@ -1,6 +1,6 @@
 //! A searchable list inside a section: time zones and keyboard layouts. Typing filters (same folding
 //! as the main search), arrows move, Enter picks, Esc closes.
-use super::{caret, list_row};
+use super::list_row;
 use crate::catalog::fold;
 use crate::{i18n, keyboard, timedate, ui, Field, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, SharedString};
@@ -73,9 +73,9 @@ impl Settings {
         let p = self.picker.clone()?;
         let items = self.picker_items();
         let sel = p.sel.min(items.len().saturating_sub(1));
-        let (title, placeholder) = match p.kind {
-            PickKind::Zone => (i18n::t("l_timezone"), i18n::t("zone_search")),
-            PickKind::Layout => (i18n::t("add_layout"), i18n::t("layout_search")),
+        let title = match p.kind {
+            PickKind::Zone => i18n::t("l_timezone"),
+            PickKind::Layout => i18n::t("add_layout"),
         };
         let typing = self.field == Some(Field::Picker);
         let field = div()
@@ -93,12 +93,7 @@ impl Settings {
                 this.field = Some(Field::Picker);
                 cx.notify();
             }))
-            .child(if p.query.is_empty() {
-                ui::label(placeholder).text_color(style::faint()).into_any_element()
-            } else {
-                div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(p.query.clone()).into_any_element()
-            })
-            .when(typing, |d| d.child(caret(16.0)));
+            .child(div().flex_1().min_w_0().child(self.input(Field::Picker)));
         let list = div()
             .id("picker-list")
             .max_h(px(300.0))

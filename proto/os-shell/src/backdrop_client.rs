@@ -5,7 +5,12 @@
 //! connect, so a restarted backdrop picks up where the old one was.
 //!
 //! The backdrop also draws the desktop's `+` crop marks (lit by the field, brightest around the
-//! tile the agent works on), so the shell sends it the tile grid's geometry and the focus tile.
+//! tile the agent works on), so the shell sends it the tile grid's geometry and the focus: the tile
+//! or window the agent's running tool call works on (presence.rs), which the field leans toward.
+//!
+//! The field's edge light takes its tone from the state and flashes for a reply or an error (fx.rs);
+//! its parallax follows the pointer over the desktop (`Backdrop::pointer`).
+use crate::presence::Target;
 use crate::{AgentState, Shell};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +53,7 @@ pub struct Grid {
     pub edit: bool,
 }
 
-/// The tile the agent works on: centre and size as fractions of the screen.
+/// What the agent works on (a tile or a window): centre and size as fractions of the screen.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Focus {
     pub x: f32,
@@ -65,6 +70,10 @@ pub enum Msg {
     Light(Value),
     Grid(Grid),
     Focus(Option<Focus>),
+    /// A moment on the edge light: `done` or `error`.
+    Edge(&'static str),
+    /// The pointer over the desktop, in 0..1 screen coordinates.
+    Pointer { x: f32, y: f32 },
 }
 
 impl Msg {
@@ -85,6 +94,8 @@ impl Msg {
             }),
             Msg::Focus(Some(f)) => json!({ "t": "focus", "x": f.x, "y": f.y, "w": f.w, "h": f.h }),
             Msg::Focus(None) => json!({ "t": "focus", "x": null, "y": null }),
+            Msg::Edge(flash) => json!({ "t": "edge", "flash": flash }),
+            Msg::Pointer { x, y } => json!({ "t": "pointer", "x": x, "y": y }),
         };
         v.to_string()
     }
@@ -95,7 +106,7 @@ impl Msg {
             Msg::State(_) => Some(0),
             Msg::Grid(_) => Some(1),
             Msg::Focus(_) => Some(2),
-            Msg::Ring { .. } | Msg::Light(_) => None,
+            Msg::Ring { .. } | Msg::Light(_) | Msg::Edge(_) | Msg::Pointer { .. } => None,
         }
     }
 }
@@ -116,11 +127,15 @@ pub struct Backdrop {
     last: Option<Mode>,
     grid: Option<Grid>,
     focus: Option<Focus>,
-    /// The tile named by the agent's current tool call, if any (cleared when the agent rests).
-    tile: Option<String>,
     /// The shell's `tool_until` when the last tool state was sent: a new value is a new tool call.
     tool_call: Option<Instant>,
+    /// The last pointer position sent (surface px) and when.
+    pointer: Option<(f32, f32, Instant)>,
 }
+
+/// Pointer moves reach the backdrop at most this often, and only past `POINTER_STEP` px.
+const POINTER_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+const POINTER_STEP: f32 = 4.0;
 
 impl Backdrop {
     pub fn new() -> Self {
@@ -131,14 +146,14 @@ impl Backdrop {
         transport::spawn(rx, tx.clone(), connected.clone());
         #[cfg(not(unix))]
         drop(rx);
-        Self { tx, connected, seen_connected: false, last: None, grid: None, focus: None, tile: None, tool_call: None }
+        Self { tx, connected, seen_connected: false, last: None, grid: None, focus: None, tool_call: None, pointer: None }
     }
 
     pub fn send(&mut self, msg: Msg) {
         let sticky = msg.sticky_slot();
         let line = msg.to_line();
         match msg {
-            Msg::Grid(_) => log::debug!("backdrop: {line}"),
+            Msg::Grid(_) | Msg::Pointer { .. } => log::debug!("backdrop: {line}"),
             _ => log::info!("backdrop: {line}"),
         }
         let _ = self.tx.send(Out::Line { line, sticky });
@@ -156,9 +171,23 @@ impl Backdrop {
             self.last = Some(mode);
             self.send(Msg::State(mode));
             if !matches!(mode, Mode::Thinking | Mode::Tool) {
-                self.tile = None;
                 self.focus(None);
             }
+        }
+    }
+
+    /// The pointer moved over the desktop (`screen`: the surface size): the field's parallax follows,
+    /// at most every `POINTER_GAP` and `POINTER_STEP` px, never with reduce motion. The backdrop
+    /// settles back to the centre by itself once the pointer rests.
+    pub fn pointer(&mut self, x: f32, y: f32, screen: (f32, f32)) {
+        if !self.seen_connected || os_ui::look::look().reduce_motion {
+            return;
+        }
+        let due = self.pointer.is_none_or(|(px, py, at)| at.elapsed() >= POINTER_GAP && (x - px).hypot(y - py) >= POINTER_STEP);
+        if due {
+            self.pointer = Some((x, y, Instant::now()));
+            let frac = |v: f32, of: f32| ((v / of.max(1.0)).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+            self.send(Msg::Pointer { x: frac(x, screen.0), y: frac(y, screen.1) });
         }
     }
 
@@ -173,13 +202,6 @@ impl Backdrop {
         if self.focus != focus {
             self.focus = focus;
             self.send(Msg::Focus(focus));
-        }
-    }
-
-    /// Remembers the tile an agent update names (`rawInput.id` of a tool call).
-    pub fn note_tile(&mut self, update: &Value) {
-        if let Some(id) = update.pointer("/rawInput/id").and_then(|v| v.as_str()) {
-            self.tile = Some(id.to_string());
         }
     }
 }
@@ -312,6 +334,10 @@ impl Shell {
             AgentState::Permission => Mode::Alert,
             AgentState::Offline => Mode::Offline,
         };
+        // The agent rests: whatever it was working on stops glowing (presence.rs).
+        if matches!(mode, Mode::Idle | Mode::Offline) && self.presence_rest() {
+            self.desk.busy = true;
+        }
         let new_call = mode == Mode::Tool && self.backdrop.tool_call != self.tool_until;
         if mode == Mode::Tool {
             self.backdrop.tool_call = self.tool_until;
@@ -323,15 +349,16 @@ impl Shell {
         changed
     }
 
-    /// Sends the focus tile while the agent works: the tile it is building (the ghost, `ghost`
-    /// in surface px) or the existing tile its tool call names. `screen` is the surface size.
+    /// Sends the focus while the agent works: the tile it is building (the ghost, `ghost` in surface
+    /// px), else what its running tool call works on, a tile or a window (presence.rs). `screen` is the
+    /// surface size.
     pub(crate) fn send_focus(&mut self, ghost: Option<(f32, f32, f32, f32)>, screen: (f32, f32)) {
         let working = matches!(self.backdrop.last, Some(Mode::Thinking | Mode::Tool));
-        let named = || {
-            let id = self.backdrop.tile.as_ref()?;
-            self.desk.rects.iter().find(|r| &r.0 == id).map(|r| (r.1, r.2, r.3, r.4))
+        let target = || match self.desk.agent.first()? {
+            Target::Tile(id) => self.desk.rects.iter().find(|r| &r.0 == id).map(|r| (r.1, r.2, r.3, r.4)),
+            Target::Window(addr) => self.running.window_rect(addr),
         };
-        let rect = if working { ghost.or_else(named) } else { None };
+        let rect = if working { ghost.or_else(target) } else { None };
         // Fractions to 1/1000 (1-2 px), so sub-px scroll settling never sends a new focus.
         let frac = |v: f32, of: f32| (v / of.max(1.0) * 1000.0).round() / 1000.0;
         let (sw, sh) = screen;
@@ -353,5 +380,9 @@ mod tests {
         assert_eq!(v, json!({"t":"focus","x":null,"y":null}));
         let v: Value = serde_json::from_str(&Msg::State(Mode::Tool).to_line()).unwrap();
         assert_eq!(v, json!({"t":"state","mode":"tool"}));
+        let v: Value = serde_json::from_str(&Msg::Edge("done").to_line()).unwrap();
+        assert_eq!(v, json!({"t":"edge","flash":"done"}));
+        let v: Value = serde_json::from_str(&Msg::Pointer { x: 0.25, y: 0.5 }.to_line()).unwrap();
+        assert_eq!(v, json!({"t":"pointer","x":0.25,"y":0.5}));
     }
 }

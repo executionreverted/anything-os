@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 pub const DESIGN_BRIEF: &str = "\
 DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing). Make it beautiful unless told otherwise.
 1 Use a recipe when one fits (render_ui RECIPES): it is designed for every size. Write a spec only when none fits.
-2 Compose: one hero, large (Display, Metric, Ring); supporting facts in a structured grid (KeyValue rows, a Metric
-  row); a visual when the data allows (Chart, Sparkline, Ring, Calendar, Pattern). Fill the tile, align left edges,
-  one gap size.
+2 Compose: one hero, large (Display, Metric, Ring), from real data; supporting facts in a structured grid (KeyValue
+  rows, a Metric row); a visual when the data allows (Chart, Sparkline, Ring, Calendar). Align left edges, one gap
+  size. A 1x1 or 2x1 tile needs no hero: never add a Pattern, Glyph or a Display of the title to have one.
 3 Numbers are heroes or rows, never inside sentences: \"Humidity 75%\" is a KeyValue row.
 4 NEVER invent numbers: every value comes from a `source`, a file the user named, or est:true.
 5 Ink is grayscale; red at most once per tile/slide, for the key datum or a warning. Icons come from the OS line
@@ -22,23 +22,49 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
 9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
   steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
-10 Write in the language the last result names (LANG). Sound and motion are automatic.
-11 One tile: its render_ui result already carries its lint; call preview only for decks or several tiles at once.";
+10 Write in the language the last result names (LANG). Sound and motion are automatic.";
+
+/// How a set of tiles is built (render_ui and render_many only).
+pub const DASHBOARD: &str = "\
+DASHBOARD (several tiles, \"make me a dashboard\"): ONE render_many call with every tile is the whole job; its result is
+the review (FIXED, LINT, source check, desktop map). Then reply in one line. No list_ui, preview, get_design_guide or
+curl before or after: [OS context] lists the desktop and render probes each source.
+- One tile per interest the user names, with live data or something to do. Software: feed of
+  https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=8 (items hits, key title). Memes: an Image of
+  https://meme-api.com/gimme/ProgrammerHumor ({{url}}, caption {{title}}). A hobby community (eurorack, synths,
+  photography): feed of https://meme-api.com/gimme/<subreddit>/5 (items memes, key title). Music: recipe media only
+  when a player runs, else a feed or links. \"Tools\": small apps the user acts in: todo, a note Input, countdown,
+  quick links (Buttons with run xdg-open https://...). Never one tile that merely lists the interests.
+- Minimal, small, \"az yer\": 1x1 and 2x1 (2x2 for one picture); 3x2 or larger only when asked. 4 to 6 tiles.
+- An empty state is never a hero: no player, no data, no tile.";
 
 pub const TOOLS: &[Tool] = &[Tool {
     name: "get_design_guide",
     describe: || {
         "The full design guide behind the DESIGN BRIEF: topic tile (components, density budgets, materials, red), \
          desktop (how tiles work together) or deck (the two-phase deck flow, moves, layouts, the narrative arc). \
-         The render_ui description is complete for ordinary tiles; use this for decks or a whole-desktop redesign."
+         The render_ui description is complete for tiles and dashboards: topic tile answers with a pointer unless \
+         full:true (a component you cannot place from the catalog). Use this for decks or a whole-desktop redesign."
             .into()
     },
-    schema: || object(json!({ "topic": { "type": "string", "enum": ["tile", "desktop", "deck"] } }), &["topic"]),
+    schema: || {
+        object(
+            json!({
+                "topic": { "type": "string", "enum": ["tile", "desktop", "deck"] },
+                "full": { "type": "boolean", "description": "topic tile: the whole guide (long)" }
+            }),
+            &["topic"],
+        )
+    },
     run: guide,
 }];
 
 fn guide(args: &Value) -> Outcome {
     match arg(args, "topic") {
+        "tile" if args.get("full").and_then(Value::as_bool) != Some(true) => ok(
+            "The render_ui description is the tile guide (brief, recipes, components, sources). A dashboard is one \
+             render_many call; its result is the review. Pass full:true only for a component the catalog does not explain.",
+        ),
         "tile" => ok(tile_guide().replace("{ICONS}", &spec::icon_names().join(", "))),
         "desktop" => ok(DESKTOP_GUIDE),
         "deck" => ok(deck_guide()),

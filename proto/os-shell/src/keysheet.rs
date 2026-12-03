@@ -1,12 +1,13 @@
 //! The keyboard shortcuts sheet (Super+/ or Super+K, `os-ctl keys`): an Island top segment listing the
 //! binds Hyprland really has (`hyprctl binds -j`, read off the UI thread each time it opens), so it never
-//! drifts from hyprland.lua. A bind shows when it has a `description` of the form `group.id`: the group
-//! picks the column block (apps, windows, workspaces, media, capture, system; anything else is "other")
-//! and `bind_<group>_<id>` its label (en/tr; an unknown id is shown as words). Binds that share a
+//! drifts from binds.lua or the user's keybinds.json. A bind shows when it has a `description` of the form
+//! `group.id`: the group picks the column block (apps, windows, workspaces, media, capture, system, the
+//! user's custom shortcuts; anything else is "other") and os-keybinds its label (en/tr; a custom
+//! shortcut shows its name, an unknown id is shown as words). Binds that share a
 //! description merge into one row: digit runs and arrows into one key ("SUPER 1–9", "SUPER ← → ↑ ↓"),
 //! other keys side by side ("SUPER / · SUPER K"). Binds inside submaps are not listed.
 //! Typing filters; Esc closes.
-use crate::i18n::{self, Upper};
+use crate::i18n;
 use crate::island::Target;
 use crate::segments::keycap;
 use crate::{style, Shell};
@@ -20,7 +21,7 @@ const GROUP_H: f32 = 30.0;
 const ROW_H: f32 = 28.0;
 const COL_GAP: f32 = 28.0;
 /// Groups in the order they are shown.
-const GROUPS: [&str; 7] = ["apps", "window", "workspace", "media", "capture", "system", "other"];
+const GROUPS: [&str; 8] = ["apps", "window", "workspace", "media", "capture", "system", "custom", "other"];
 
 /// One row: a label and the key combinations that do it.
 #[derive(Clone, PartialEq, Debug)]
@@ -104,45 +105,17 @@ fn column_h(col: &[(&'static str, Vec<&Row>)]) -> f32 {
     col.iter().map(|(_, rows)| GROUP_H + rows.len() as f32 * ROW_H).sum()
 }
 
+fn tr() -> bool {
+    i18n::lang() == i18n::Lang::Tr
+}
+
 fn group_title(group: &str) -> &'static str {
-    i18n::lookup(&format!("keys_g_{group}")).unwrap_or("")
+    os_keybinds::group_title(group, tr())
 }
 
 /// Modifier names in the order they are pressed (Hyprland's modmask bits).
 fn mods(mask: u64) -> Vec<&'static str> {
     [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")].into_iter().filter(|(bit, _)| mask & bit != 0).map(|(_, name)| name).collect()
-}
-
-/// A key as a keycap reads it.
-fn key_name(key: &str) -> String {
-    let known = match key {
-        "Return" => "ENTER",
-        "space" | "Space" => "SPACE",
-        "comma" => ",",
-        "period" => ".",
-        "slash" => "/",
-        "Escape" => "ESC",
-        "Tab" => "TAB",
-        "left" | "Left" => "←",
-        "right" | "Right" => "→",
-        "up" | "Up" => "↑",
-        "down" | "Down" => "↓",
-        "Print" => "PRINT",
-        "mouse:272" => "LMB",
-        "mouse:273" => "RMB",
-        "XF86AudioRaiseVolume" => "VOL+",
-        "XF86AudioLowerVolume" => "VOL−",
-        "XF86AudioMute" => "MUTE",
-        "XF86AudioMicMute" => "MIC",
-        "XF86MonBrightnessUp" => "BRIGHT+",
-        "XF86MonBrightnessDown" => "BRIGHT−",
-        "XF86AudioPlay" => "PLAY",
-        "XF86AudioPause" => "PAUSE",
-        "XF86AudioNext" => "NEXT",
-        "XF86AudioPrev" => "PREV",
-        other => return other.strip_prefix("XF86").unwrap_or(other).upper(),
-    };
-    known.to_string()
 }
 
 /// The keys one modifier set does an action with: a digit run reads "1–9" and arrows share one cap;
@@ -154,15 +127,6 @@ fn merge_keys(keys: &[String]) -> Vec<String> {
         _ if keys.len() > 1 && keys.iter().all(|k| ["←", "→", "↑", "↓"].contains(&k.as_str())) => vec![keys.join(" ")],
         _ => keys.to_vec(),
     }
-}
-
-/// The label of `group.id`: its i18n key, else the id as words.
-fn label(group: &str, id: &str) -> String {
-    i18n::lookup(&format!("bind_{group}_{id}")).map(str::to_string).unwrap_or_else(|| {
-        let words = id.replace(['_', '-'], " ");
-        let mut chars = words.chars();
-        chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-    })
 }
 
 /// The rows of `hyprctl binds -j`, in config order.
@@ -181,15 +145,15 @@ pub(crate) fn rows(binds: &serde_json::Value) -> Vec<Row> {
         let i = match out.iter().position(|(d, _, _)| d == desc) {
             Some(i) => i,
             None => {
-                let (group, id) = desc.split_once('.').unwrap_or(("other", desc));
+                let group = desc.split_once('.').map_or("other", |(g, _)| g);
                 let group = GROUPS.iter().copied().find(|g| *g == group).unwrap_or("other");
-                let text = if group == "other" && !desc.contains('.') { desc.to_string() } else { label(group, id) };
+                let text = if desc.contains('.') { os_keybinds::label(desc, tr()) } else { desc.to_string() };
                 out.push((desc.to_string(), Row { group, label: text, combos: Vec::new() }, Vec::new()));
                 out.len() - 1
             }
         };
         let masks = &mut out[i].2;
-        let name = key_name(key);
+        let name = os_keybinds::cap(key);
         match masks.iter_mut().find(|(m, _)| *m == mask) {
             Some((_, keys)) if !keys.contains(&name) => keys.push(name),
             Some(_) => {}

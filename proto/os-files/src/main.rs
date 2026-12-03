@@ -1342,6 +1342,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("Files".into()), ..Default::default() }),
             app_id: Some(app_id.clone()),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {

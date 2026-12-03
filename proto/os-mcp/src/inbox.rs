@@ -1,7 +1,7 @@
 //! The shell's inbox (~/.local/state/os-shell/inbox): os-mcp drives the shell by appending slash commands.
 //!
 //! Commands os-mcp writes (the shell's inbox.rs handles them):
-//!   /notify {"title"?, "text", "level": "quiet|normal|urgent"}      a notification in the caption tab
+//!   /notify {"title"?, "text", "level": "quiet|normal|urgent"}      a notification (Island toast, bell history)
 //!   /notify {"kind": "copied", "text": "<first 40 chars>"}         "COPIED · ..." for 4 s (clipboard_write)
 //!   /choices {"id", "title"?, "choices": [Choice]}                 chips in the island tray
 //!   /light {"preset", "intensity", "ttl_s"}                        the light field (set_light)

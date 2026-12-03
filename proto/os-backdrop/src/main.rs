@@ -2,15 +2,18 @@
 //! with all four anchors, no input and no keyboard, drawn by wgpu (`gpu`/`cpu` tiers) or once on
 //! the CPU (`still`). os-shell steers it over `$XDG_RUNTIME_DIR/os/backdrop.sock`.
 //!
-//! Usage: `os-backdrop` runs the field; `os-backdrop ctl <json> | <kind> [args]` sends one message.
+//! Usage: `os-backdrop` runs the field; `os-backdrop ctl <json> | <kind> [args]` sends one message;
+//! `os-backdrop shot OUT.ppm ...` renders a frame offscreen (shot.rs).
 //! Exit code 3 means the compositor has no layer-shell (the restart loop stops then).
 
+mod edge;
 mod hypr_events;
 mod ipc;
 mod pacing;
 mod params;
 mod render;
 mod scale;
+mod shot;
 mod still;
 mod tier;
 
@@ -199,7 +202,7 @@ impl App {
         let now = Instant::now();
         let deadline = self.field.next_deadline(self.now_s(now)).map(Duration::from_secs_f32);
         let frame = (!self.frame_pending)
-            .then(|| self.pacer.due(now, self.field.rings_active()))
+            .then(|| self.pacer.due(now, self.field.lean_fps(self.now_s(now))))
             .flatten()
             .map(|due| due.saturating_duration_since(now));
         let battery = (self.tier == Tier::Gpu).then(|| {
@@ -221,7 +224,7 @@ impl App {
         if self.size.0 == 0 || self.frame_pending {
             return;
         }
-        if self.pacer.due(now, self.field.rings_active()).is_some_and(|due| due <= now) {
+        if self.pacer.due(now, self.field.lean_fps(self.now_s(now))).is_some_and(|due| due <= now) {
             self.draw(qh, now);
         }
     }
@@ -442,7 +445,7 @@ fn run() -> i32 {
         painter,
         layer,
         tier,
-        field: Field::new(tier == Tier::Gpu),
+        field: Field::new(tier),
         pacer: Pacer::new(tier, lean_idle_fps),
         start,
         last_step: start,
@@ -500,8 +503,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("ctl") => ipc::ctl(&ipc::socket_path(&tier::runtime_dir()), &args[1..]),
+        Some("shot") => shot::run(&args[1..]),
         Some(other) => {
-            eprintln!("os-backdrop: unknown argument {other:?} (usage: os-backdrop [ctl <message>])");
+            eprintln!("os-backdrop: unknown argument {other:?} (usage: os-backdrop [ctl <message> | shot OUT.ppm ...])");
             2
         }
         None => run(),

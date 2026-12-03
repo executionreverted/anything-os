@@ -130,8 +130,13 @@ impl Shell {
     pub(crate) fn on_input_event(&mut self, event: &TextInputEvent, cx: &mut Context<Self>) {
         match event {
             TextInputEvent::Submit(text) => self.submit(text, cx),
-            // Closing keeps the draft and the chips; reopening continues where it stopped.
-            TextInputEvent::Cancel => self.close_input(),
+            // Closing keeps the draft and the chips; reopening continues where it stopped. The conversation
+            // above the input leaves with it: once the input is closed the dock may lose the keyboard, so a
+            // second Esc would never reach the panel.
+            TextInputEvent::Cancel => {
+                self.close_input();
+                self.dismiss_voice();
+            }
             TextInputEvent::Mention(mention) => self.on_mention(mention.clone(), cx),
             TextInputEvent::Changed => self.desk.armed_ref = false,
         }

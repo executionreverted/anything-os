@@ -5,8 +5,14 @@ for b in os-term os-files os-settings os-agents os-ws os-backdrop os-proof; do
 done
 # Hyprland reloads its config by itself when the file changes.
 # Copy next to it, then rename (atomic), so Hyprland's file watcher never sees a missing config; then reload.
-if [ -f /tmp/hyprland.lua.new ] && ! cmp -s /tmp/hyprland.lua.new /etc/os/hypr/hyprland.lua; then
-  sudo install -m 644 /tmp/hyprland.lua.new /etc/os/hypr/.hyprland.lua.tmp && sudo mv -f /etc/os/hypr/.hyprland.lua.tmp /etc/os/hypr/hyprland.lua
+# binds.lua (the shortcut table hyprland.lua loads) goes in first.
+changed=
+for f in binds hyprland; do
+  if [ -f /tmp/$f.lua.new ] && ! cmp -s /tmp/$f.lua.new /etc/os/hypr/$f.lua; then
+    sudo install -m 644 /tmp/$f.lua.new /etc/os/hypr/.$f.lua.tmp && sudo mv -f /etc/os/hypr/.$f.lua.tmp /etc/os/hypr/$f.lua && changed=1
+  fi
+done
+if [ -n "$changed" ]; then
   XDG_RUNTIME_DIR=/run/user/1000 HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/1000/hypr | head -1) hyprctl reload >/dev/null && echo "hyprland config reloaded"
 fi
 pkill -x os-shell

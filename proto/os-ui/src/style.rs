@@ -11,6 +11,10 @@ use crate::look::Tier;
 pub fn bg() -> Rgba { rgb(0x000000) }
 pub fn tile() -> Rgba { rgb(0x0f0f0f) }
 pub fn tile_hover() -> Rgba { rgb(0x161616) }
+/// A module inside an app window (cards, the main pane, the search field): a light lift over the
+/// window glass (`Level::Window`), so it reads raised instead of a dark hole.
+pub fn card() -> Rgba { rgba(0xffffff08) }
+pub fn card_hover() -> Rgba { rgba(0xffffff10) }
 pub fn edge() -> Rgba { rgb(0x1a1a1a) }
 /// Hover / focus edge.
 pub fn edge_lit() -> Rgba { rgb(0x333333) }
@@ -64,22 +68,57 @@ pub fn g1() -> Glass {
 }
 
 /// G2: the surfaces the agent speaks through (dock, caption tab, chips, menus, @picker,
-/// permission keys). α 0.74 + compositor blur on Full, α 0.92 on Lean. Ice only while the agent
+/// permission keys, the shell's panels): the `Level::Panel` material. Ice only while the agent
 /// listens, thinks or runs a tool.
 pub fn g2(tier: Tier, agent_active: bool) -> Glass {
-    let (fill, fill_hover) = match tier {
-        Tier::Full => (rgba(0x16171abd), rgba(0x1b1c20c7)),
-        Tier::Lean => (rgba(0x121315eb), rgba(0x17181beb)),
+    Glass { tint: agent_active.then(|| rgba(0xd6e2f00f)), ..surface(Level::Panel, tier) }
+}
+
+/// The surface material scale: how much of the living backdrop (os-backdrop's field and grid) shows
+/// through a surface. One theme value, `window_opacity` (look.rs), sets the window level; panels and
+/// popovers close part of the remaining gap each, so they stay readable over the window under them.
+/// On Full the compositor blurs app windows (Hyprland, switched on by the shell); on Lean there is
+/// no blur budget, so every level is lifted 40% of the way to opaque instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// App windows (os-term, os-files, os-settings, os-agents): the whole window body.
+    Window,
+    /// Shell panels that hold content: the Island (dock, launcher, settings, menus), the voice panel,
+    /// the bar's dropdowns.
+    Panel,
+    /// Small surfaces over a panel or a window: context menus, pickers.
+    Popover,
+}
+
+/// The level's material for the current theme (`look().window_opacity`).
+pub fn surface(level: Level, tier: Tier) -> Glass {
+    scale(level, tier, crate::look::look().window_opacity)
+}
+
+/// The scale itself: `opacity` is the theme's window opacity in percent.
+fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
+    let window = f32::from(opacity.min(100)) / 100.0;
+    let window = match tier {
+        Tier::Full => window,
+        Tier::Lean => window + (1.0 - window) * 0.4,
     };
+    // (share of the remaining gap closed, lifted tint, edge alpha): never black, slightly cool.
+    let (close, tint, edge) = match level {
+        Level::Window => (0.0, 0x1a1b1f, 0x14),
+        Level::Panel => (0.3, 0x1c1d21, 0x1a),
+        Level::Popover => (0.6, 0x202125, 0x1f),
+    };
+    let alpha = window + (1.0 - window) * close;
+    let fill = |rgb: u32, a: f32| rgba(rgb << 8 | (a.clamp(0.0, 1.0) * 255.0).round() as u32);
     Glass {
-        fill,
-        fill_hover,
-        fill_dense: fill,
-        edge: rgba(0xffffff1a),
+        fill: fill(tint, alpha),
+        fill_hover: fill(tint + 0x050505, alpha + (1.0 - alpha) * 0.3),
+        fill_dense: fill(tint, alpha + (1.0 - alpha) * 0.6),
+        edge: rgba(0xffffff00 | edge),
         edge_lit: rgba(0xffffff2e),
         bevel_l: rgba(0xffffff38),
         bevel_r: rgba(0xffffff14),
-        tint: agent_active.then(|| rgba(0xd6e2f00f)),
+        tint: None,
     }
 }
 
@@ -116,14 +155,6 @@ pub fn ceramic() -> Glass {
 }
 
 pub fn ceramic_ink() -> Rgba { rgb(0x111111) }
-
-/// SOLID: prose, code, long tables and lists. Opaque, with the G1 edge and bevel.
-pub fn solid() -> Rgba { rgba(0x0f0f0fff) }
-
-/// SOLID as a material, for drawing code that takes a `Glass`.
-pub fn solid_glass() -> Glass {
-    Glass { fill: solid(), fill_hover: solid(), fill_dense: solid(), ..g1() }
-}
 
 /// The stage plate: solid, its only glass cue the G3 double edge.
 pub fn plate() -> Rgba { rgba(0x0b0b0cff) }
@@ -249,32 +280,36 @@ mod tests {
     }
 
     #[test]
-    fn g2_by_tier_and_agent() {
-        let full = g2(Tier::Full, false);
-        assert_eq!(hex(full.fill), 0x16171abd);
-        assert_eq!(hex(full.fill_hover), 0x1b1c20c7);
-        assert!((full.fill.a - 0.74).abs() < 0.005);
-        let lean = g2(Tier::Lean, false);
-        assert_eq!(hex(lean.fill), 0x121315eb);
-        assert_eq!(hex(lean.fill_hover), 0x17181beb);
-        assert!((lean.fill.a - 0.92).abs() < 0.005);
-        for g in [full, lean] {
-            assert_eq!(hexes(g)[3..], [0xffffff1a, 0xffffff2e, 0xffffff38, 0xffffff14]);
-            assert_eq!(g.tint, None);
+    fn surface_scale_by_level_and_tier() {
+        let a = |level, tier, o| (scale(level, tier, o).fill.a * 100.0).round() as u32;
+        // The shipped 80%: Full 80 / 86 / 92, Lean (lifted 40% to opaque) 88 / 92 / 95.
+        assert_eq!([Level::Window, Level::Panel, Level::Popover].map(|l| a(l, Tier::Full, 80)), [80, 86, 92]);
+        assert_eq!([Level::Window, Level::Panel, Level::Popover].map(|l| a(l, Tier::Lean, 80)), [88, 92, 95]);
+        assert_eq!(a(Level::Window, Tier::Full, 100), 100);
+        for o in [50, 80, 100] {
+            for tier in [Tier::Full, Tier::Lean] {
+                let [w, p, q] = [Level::Window, Level::Panel, Level::Popover].map(|l| scale(l, tier, o));
+                assert!(w.fill.a <= p.fill.a && p.fill.a <= q.fill.a);
+                assert!(w.fill.a <= w.fill_hover.a && w.fill_hover.a <= w.fill_dense.a);
+                // Lifted, never black: the tint alone is at least #1a1a1a.
+                assert!(w.fill.r >= 0x1a as f32 / 255.0 - 0.001);
+            }
+            assert!(scale(Level::Window, Tier::Lean, o).fill.a >= scale(Level::Window, Tier::Full, o).fill.a);
         }
+        let g = scale(Level::Panel, Tier::Lean, 80);
+        assert_eq!(hexes(g)[3..], [0xffffff1a, 0xffffff2e, 0xffffff38, 0xffffff14]);
+        assert_eq!(g.tint, None);
         assert_eq!(g2(Tier::Lean, true).tint.map(hex), Some(0xd6e2f00f));
     }
 
     #[test]
-    fn g3_ceramic_plate_solid() {
+    fn g3_ceramic_plate() {
         assert_eq!(hexes(g3()), [0xffffff08, 0xffffff0d, 0xffffff08, 0xffffff1f, 0xffffff33, 0xffffff40, 0xffffff00]);
         assert_eq!(hex(g3_ring()), 0xffffff0d);
         let c = ceramic();
         assert_eq!((hex(c.fill), hex(c.edge), hex(c.bevel_l), hex(c.bevel_r)), (0xe8e8e6ff, 0xffffffff, 0xffffffcc, 0xffffffcc));
         assert_eq!(hex(ceramic_ink()), 0x111111ff);
         assert_eq!(hex(plate()), 0x0b0b0cff);
-        assert_eq!(hex(solid()), 0x0f0f0fff);
-        assert_eq!(hexes(solid_glass())[3..], hexes(super::g1())[3..]);
         assert_eq!(hex(scrim()), 0x0000008c);
     }
 
@@ -292,12 +327,14 @@ mod tests {
     #[test]
     fn no_hue_outside_red_and_ice() {
         let near_gray = |c: Rgba| (c.r - c.b).abs() <= 0.04 && (c.g - c.b).abs() <= 0.04;
-        for g in [super::g1(), g2(Tier::Full, false), g2(Tier::Lean, false), g3(), ceramic()] {
+        let levels = [Level::Window, Level::Panel, Level::Popover];
+        let surfaces = levels.into_iter().flat_map(|l| [scale(l, Tier::Full, 80), scale(l, Tier::Lean, 80)]);
+        for g in [super::g1(), g3(), ceramic()].into_iter().chain(surfaces) {
             for c in [g.fill, g.fill_hover, g.fill_dense, g.edge, g.edge_lit, g.bevel_l, g.bevel_r] {
                 assert!(near_gray(c), "{c:?}");
             }
         }
-        for c in [text(), flash(), glyph(), dot_off_glass(), dot_off_lens(), dot_off_ceramic(), solid(), plate()] {
+        for c in [text(), flash(), glyph(), dot_off_glass(), dot_off_lens(), dot_off_ceramic(), plate()] {
             assert!(near_gray(c), "{c:?}");
         }
     }

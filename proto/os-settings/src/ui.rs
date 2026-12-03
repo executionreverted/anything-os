@@ -51,7 +51,7 @@ pub fn module() -> Div {
         .gap(px(14.0))
         .p(px(20.0))
         .rounded(px(style::RADIUS))
-        .bg(style::tile())
+        .bg(style::card())
         .border_1()
         .border_color(style::edge())
         .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))

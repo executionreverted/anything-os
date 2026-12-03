@@ -12,7 +12,7 @@ use crate::model::*;
 use crate::{claude, codex, hhmm, keycap, label, opencode, Hub, INNER, PAD, ROW_H};
 use gpui::{
     div, font, list, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FollowMode, Font, FontWeight, ListAlignment, ListState, MouseButton,
-    SharedString, StyledText, TextRun, Window,
+    MouseDownEvent, SharedString, StyledText, TextRun, Window,
 };
 use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::motion::{Animated, Preset, Spring};
@@ -954,6 +954,19 @@ impl Hub {
 
     // ---------- transcript blocks ----------
 
+    /// A message whose right click opens the copy menu for its whole text.
+    fn copyable(&self, el: Div, text: &str, cx: &mut Context<Self>) -> Div {
+        let text = text.to_string();
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.copy_menu.open(text.clone(), e.position, window.viewport_size());
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+    }
+
     fn chip(&self, id: &str, name: &str, arg: &str, error: bool, cx: &mut Context<Self>) -> AnyElement {
         let open = self.reader.expanded.contains(id);
         let idc = id.to_string();
@@ -1071,7 +1084,7 @@ impl Hub {
                 .items_end()
                 .gap(px(4.0))
                 .child(stamp(t("you").to_string(), *ts))
-                .child(
+                .child(self.copyable(
                     div()
                         .max_w(px(width * 0.86))
                         .px(px(12.0))
@@ -1081,14 +1094,16 @@ impl Hub {
                         .border_1()
                         .border_color(style::edge())
                         .child(markdown(text, 13.0, style::text(), &format!("u{ix}"))),
-                )
+                    text,
+                    cx,
+                ))
                 .into_any_element(),
             Item::Assistant { text, ts } => div()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
                 .child(stamp(harness.cap().to_string(), *ts))
-                .child(markdown(text, 13.0, gpui::rgba(0xdcdcdcff), &format!("a{ix}")))
+                .child(self.copyable(markdown(text, 13.0, gpui::rgba(0xdcdcdcff), &format!("a{ix}")), text, cx))
                 .into_any_element(),
             Item::Tool { .. } => self.tool_run(std::slice::from_ref(it), cx).into_any_element(),
             Item::Note { .. } => self.note_el(it, cx),
@@ -1126,7 +1141,7 @@ impl Hub {
                     .items_end()
                     .gap(px(4.0))
                     .child(stamp(t("you").to_string(), Some(turn.at)))
-                    .child(bubble(&turn.user, width, style::text()))
+                    .child(self.copyable(bubble(&turn.user, width, style::text()), &turn.user, cx))
                     .when(!turn.files.is_empty(), |d| {
                         d.child(div().flex().flex_wrap().justify_end().gap(px(4.0)).children(turn.files.iter().map(|f| {
                             let name = f.rsplit('/').next().unwrap_or(f).to_string();
@@ -1167,7 +1182,10 @@ impl Hub {
                 return div().w(px(width)).pb(px(14.0)).child(self.turn_el(turn, t_ix, harness, width, cx)).into_any_element();
             }
             return match &self.composer.pending {
-                Some(p) => div().w(px(width)).pb(px(14.0)).child(pending_el(&p.text, width)).into_any_element(),
+                Some(p) => {
+                    let text = p.text.clone();
+                    div().w(px(width)).pb(px(14.0)).child(self.copyable(pending_el(&text, width), &text, cx)).into_any_element()
+                }
                 None => div().into_any_element(),
             };
         }

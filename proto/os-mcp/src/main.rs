@@ -15,6 +15,7 @@ mod bulk;
 mod deck;
 mod deck_lint;
 mod desktop;
+mod draft;
 mod fsops;
 mod history;
 mod inbox;
@@ -30,6 +31,7 @@ mod registry;
 mod spec;
 mod taste;
 mod tiles;
+mod turnlog;
 mod workspaces;
 
 use serde_json::{json, Value};

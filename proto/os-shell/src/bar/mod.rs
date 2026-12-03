@@ -2,6 +2,8 @@
 //! threads and prefers an event stream to polling (`nmcli monitor`, `pactl subscribe`, the power
 //! file's mtime); when its data changes it writes into the shared `Status` and wakes the bar, and
 //! only the bar redraws. Nothing here runs on the UI thread.
+pub mod bell;
+pub mod ledger;
 pub mod net;
 pub mod panels;
 pub mod power;

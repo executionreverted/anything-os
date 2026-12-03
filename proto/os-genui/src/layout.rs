@@ -2,7 +2,7 @@
 //! compact (in-tile) rendering cuts anything off. Text widths come from a [`Measure`].
 use crate::glyph::{MAX_SIDE, MIN_DOT as GLYPH_MIN_DOT, PITCH as GLYPH_PITCH};
 use crate::props::{self, children, ty};
-use crate::{cards, interact, time, viz};
+use crate::{apps, cards, interact, time, viz};
 use os_ui::{dotmatrix, style};
 use serde_json::Value;
 
@@ -308,6 +308,21 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             Est { h: interact::CHIP_H, cut: compact && w - 6.0 > width }
         }
         "Icon" => Est::fixed(crate::icon::size(el)),
+        "Form" => {
+            let body = stacked(kids.iter().map(|k| estimate(k, width, compact, m)), gap);
+            Est { h: body.h + gap + interact::CHIP_H, cut: body.cut }
+        }
+        // The records come from the state: a tile shows the newest that fit.
+        "Records" => Est::fixed(2.0 * apps::RECORD_ROW + apps::RECORD_GAP),
+        // In a one-row tile the keys sit beside the time (apps.rs TIMER_STACKED).
+        "Timer" if compact => Est::fixed(label_h + 8.0 + 31.0),
+        "Timer" => Est::fixed(label_h + 8.0 + 92.0 + 8.0 + interact::CHIP_H),
+        "Keypad" => {
+            let cols = apps::keypad_columns(el);
+            let spans: Vec<usize> = props::items(el, "keys").iter().map(|k| k.get("span").and_then(Value::as_u64).map_or(1, |s| (s as usize).clamp(1, cols))).collect();
+            let rows = apps::keypad_rows(&spans, cols) as f32;
+            Est::fixed(rows * if compact { apps::KEY_MIN } else { 44.0 } + (rows - 1.0) * apps::KEY_GAP)
+        }
         _ => Est::fixed(16.0),
     }
 }

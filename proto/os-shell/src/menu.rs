@@ -487,7 +487,7 @@ impl Shell {
             self.desk.busy = true;
         }
         let tier = look().tier;
-        let glass = style::g2(tier, false);
+        let glass = style::surface(style::Level::Popover, tier);
         let rows = self.render_menu_rows(cx);
         let el = div()
             .id("context-menu")

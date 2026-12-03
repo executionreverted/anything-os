@@ -91,7 +91,7 @@ pacstrap -K "$MNT" \
   imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip librsvg \
   poppler ffmpeg udisks2 \
   zram-generator \
-  hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
+  hyprlock hypridle libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
   pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
   satty wf-recorder wtype xdg-user-dirs \

@@ -22,14 +22,21 @@ const IMAGE_MAX: (u32, u32) = (1280, 720);
 pub const TOOLS: &[Tool] = &[Tool {
     name: "preview",
     describe: || {
-        "Reviews what you built: target \"tile:<id>\", \"deck:<id>\" or \"desktop\". Returns, per tile or slide, its \
-         element counts, hero, words, the measured layout (fill, largest element, element rects on the 12-column \
-         grid) and every LINT line, then the 3 weakest items with reasons. Fix every LINT line and the weakest \
-         items, then preview again. This is how you check your work: never take screenshots (they wait for the \
-         user's permission)."
+        "Reviews a deck (target \"deck:<id>\"): per slide its counts, the measured layout and every LINT line, then \
+         the 3 weakest slides. Tiles need no preview: render_ui and render_many already lint them. \"tile:<id>\" or \
+         \"desktop\" answers once per turn, only with look:true (the user asked you to check the tiles), and lists \
+         just the tiles with something to fix. Never take screenshots."
             .into()
     },
-    schema: || object(json!({ "target": { "type": "string", "description": "tile:<id>, deck:<id> or desktop" } }), &["target"]),
+    schema: || {
+        object(
+            json!({
+                "target": { "type": "string", "description": "deck:<id>, tile:<id> or desktop" },
+                "look": { "type": "boolean", "description": "true only when the user asked you to check or show the tiles" }
+            }),
+            &["target"],
+        )
+    },
     run: preview,
 }];
 
@@ -89,13 +96,45 @@ struct Review {
     proof: Proof,
 }
 
+/// Tiles are linted when they are rendered, and previewing them only invited rework: a tile preview runs
+/// when the user asked to see the tiles (look), once per turn.
+fn tile_gate(args: &Value) -> Option<String> {
+    let (rendered, previewed) = crate::turnlog::preview_state();
+    if previewed {
+        return Some("Already previewed this turn. The tiles stand as they are: finish with a one-line reply.".into());
+    }
+    if args.get("look").and_then(Value::as_bool) == Some(true) {
+        crate::turnlog::previewed();
+        return None;
+    }
+    Some(if rendered {
+        "Already linted at render: that result's FIXED and LINT lines are the review and the tiles are placed. \
+         preview is for decks; finish with a one-line reply."
+            .into()
+    } else {
+        "Tiles need no preview: a render_ui or render_many result carries each tile's lint and the desktop map. \
+         preview is for decks (look:true only when the user asked to check the tiles)."
+            .into()
+    })
+}
+
 fn preview(args: &Value) -> Outcome {
     let target = arg(args, "target");
-    let review = match target.split_once(':') {
-        Some(("tile", id)) => tile(id.trim())?,
-        Some(("deck", id)) => deck(id.trim())?,
-        _ if target == "desktop" => desktop(),
-        _ => return Err("target is tile:<id>, deck:<id> or desktop".into()),
+    let tile_id = target.strip_prefix("tile:").map(str::trim);
+    let review = if let Some(id) = target.strip_prefix("deck:") {
+        deck(id.trim())?
+    } else if tile_id.is_some() || target == "desktop" {
+        if let Some(text) = tile_gate(args) {
+            return Ok(Reply { text, image: None });
+        }
+        let mut r = match tile_id {
+            Some(id) => tile(id)?,
+            None => desktop(),
+        };
+        terse(&mut r);
+        r
+    } else {
+        return Err("target is tile:<id>, deck:<id> or desktop".into());
     };
     let mut text = review.head.clone() + &render(&review.items, &review.extra);
     let image = match &review.proof {
@@ -194,6 +233,27 @@ fn tile_item(id: &str, v: &Value) -> (Item, Report) {
         if r.hero { "yes" } else { "no" }
     );
     (Item { name: format!("tile {id}"), line, measured: None, lints }, r)
+}
+
+/// A tile review keeps only what is worth acting on. os-proof draws a live tile without its data and does
+/// not measure interactive elements, so their FILL, CHART and NO-HERO findings are not real; a tile smaller
+/// than 3x2 needs no hero. Clean tiles and the measured layout are left out.
+fn terse(r: &mut Review) {
+    const INTERACTIVE: &[&str] = &["Checklist", "Input", "Toggle", "Slider", "Segmented", "Button", "Actions"];
+    for it in &mut r.items {
+        it.measured = None;
+        let Some(v) = it.name.strip_prefix("tile ").and_then(artifact::read_view) else { continue };
+        let live = v.get("source").is_some();
+        let spec = v["spec"].to_string();
+        let interactive = v.get("actions").is_some() || INTERACTIVE.iter().any(|t| spec.contains(&format!("\"type\":\"{t}\"")));
+        let small = os_bento::parse_size(v["size"].as_str().unwrap_or("2x1")).map_or(true, |(w, h)| w * h < 6);
+        it.lints.retain(|l| match code(l) {
+            "FILL" => !live && !interactive,
+            "CHART" | "NO-HERO" => !live && !small,
+            _ => true,
+        });
+    }
+    r.items.retain(|it| !it.lints.is_empty());
 }
 
 fn render(items: &[Item], extra: &[String]) -> String {
@@ -336,9 +396,6 @@ fn desktop() -> Review {
     crowded.sort();
     for (t, c) in crowded {
         lints.push(format!("SAME FORM {c} tiles are mostly {t} (max 3)"));
-    }
-    if !views.iter().any(|(_, v)| v["material"] == "ceramic" || v["salience"] == "notable") {
-        lints.push("NO HERO tile: give the most important fact material ceramic or salience notable".into());
     }
     let ceramic = views.iter().filter(|(_, v)| v["material"] == "ceramic").count();
     if ceramic > (n / 6).max(1) {

@@ -3,6 +3,7 @@ use crate::artifact::{self, all_views, writable_id};
 use crate::paths::{expand_home, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec::{self, Report, TileContext};
+use crate::draft::Draft;
 use crate::{attic, brief, history, lang, layout, probe, provenance, recipes, taste, workspaces};
 use serde_json::{json, Value};
 
@@ -38,7 +39,8 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_ui",
         describe: || {
-            "Lists the tiles and decks on the desktop with their ids, kinds, titles, sizes, materials and age; \
+            "Rarely needed: every prompt's [OS context] lists the desktop and every render result ends with its map; \
+             called again with nothing changed it only says so. Lists the tiles and decks with their ids, kinds, titles, sizes, materials and age; \
              tiles of an intent workspace are tagged [ws: name]; tiles with interactive elements show their state \
              (what the user ticked, toggled, chose or typed, by element key). It ends with the map of the desktop \
              on screen: where each tile is, at what size, the free cells and the screen's fold."
@@ -55,61 +57,46 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 fn describe_render_ui() -> String {
-    let text = describe_render_ui_full();
     if workspaces::composer() {
-        // Composing a workspace: no shell to try URLs with; workspace rules instead.
-        return text.replace(" render_ui tries the source once and answers SOURCE OK (its keys) or UNBOUND paths, so there is no need to curl it first.", "")
+        // Composing a workspace: no render_many, no shell to try URLs with; workspace rules instead.
+        return describe_render_ui_full("")
             + "\nWORKSPACE: always pass workspace (the workspace you are composing) and ids starting with ws-<workspace>-. \
                Sources: url only (https, public hosts, no ${SECRET} headers); command sources are not available.";
     }
-    text
+    describe_render_ui_full(brief::DASHBOARD)
 }
 
-fn describe_render_ui_full() -> String {
+fn describe_render_ui_full(dashboard: &str) -> String {
     format!(
-        "{}\n\nPuts a tile on the OS desktop (a scrolling 6-column bento grid; the OS draws the frame and title). When \
-         the user asks to see, monitor or use something, use this instead of answering with text. Only what was \
-         asked: a question or a request for ideas is answered with offer_choices, never with new tiles. The same id \
-         again updates the tile (the old version goes to its history); a new tile that shows what a tile on that \
-         desktop already shows (same recipe and source) is refused.\n\
-         RECIPES (use one when it fits: the OS designs the tile for its size): recipe + fields (+ source), no spec. A \
-         field is a path into the source's JSON (\"current.temp\") or, with no source, the value itself.\n{}\n\
+        "{}\n{dashboard}\n\nPuts a tile on the OS desktop (a 6-column bento grid; the OS draws the frame and title) when \
+         the user asks to see, monitor or use something. A question or a request for ideas gets offer_choices, not \
+         tiles. The same id again updates the tile; a new tile showing what a tile of that desktop shows is refused.\n\
+         RECIPES (preferred: designed for every size): recipe + fields (+ source), no spec. A field is a path into the \
+         source's JSON (\"current.temp\") or, with no source, the value itself.\n{}\n\
          SPEC (when no recipe fits): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
          key, min, span, grow and menu; no colour props, never a Card at the root.\nComponents (* = required):\n{}tone: {}. \
          Red only from tone accent/warn/bad, a Gauge, Ring or Progress past warn, a Chart highlight, a Timeline now or \
-         a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (data, default), solid \
-         (automatic for prose), ceramic (only today's single most important fact). motion {{appear: print|grow|none, \
-         update: roll|flash|none}}, salience ambient|normal|notable.\n\
-         LAYOUT: the OS keeps the desktop composed by itself: a new tile goes where it fits best (one larger than \
-         every other leads), ambient and older tiles shrink to smaller sizes while the screen is full (never the \
-         largest or notable one) and grow back when there is room, gaps close, and tiles the user moved or resized \
-         stay put. The result ends with a map of the desktop (a letter per tile, . free, the screen's fold); look at \
-         it. Call arrange only when the user asks for another order or size, or the tile they asked for lands below \
-         the fold.\n\
-         LIVE DATA: anything that changes gets a `source` the OS polls; you are not involved again. \
-         {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, every >= 30), {{\"command\": \"shell \
-         command printing JSON\", \"every\": 60}} (every >= 1) or {{\"media\": true, \"player\": \"spotify\"}}. Non-JSON \
-         output becomes {{\"text\": ...}}. render_ui tries the source once and answers SOURCE OK (its keys) or UNBOUND \
-         paths, so there is no need to curl it first. Bind with {{{{path|filter}}}} (dots and [index]); filters: round \
-         fixed:N pct take:N tail:N pluck:key last max min sum abs sign upper time day date ago weather weather_icon \
-         (scalar filters map over arrays). A string that is exactly \"{{{{path}}}}\" takes the raw value (a List's items). \
-         {{{{clock|time}}}} 14:32, {{{{clock|day}}}} THU, {{{{clock|date}}}} 3 DEC are live in every tile; never type \
-         the current time or date (rejected). Secrets: ${{NAME}} from secrets.env. Prefer keyless APIs (weather: \
-         api.open-meteo.com). Numbers from a file the user named: data_file.\n\
-         NEXT STEPS: `actions` is the tile's one row of 1-3 chips at its foot; `menu` adds up to 6 items to its \
-         right-click menu (props.menu on an element: that element's menu). Items: {{\"label\": a short verb (Reply, \
-         Snooze, Summarize), \"icon\"?, one of \"prompt\" (runs through you, the tile referenced), \"url\", \"file\", \
-         \"copy\", \"refresh\": true, \"run\" (chips) or \"ask\" (menu: prefills the input)}}. Destructive: a prompt \
-         with \"danger\": true and \"confirm\": the question the user answers first. The OS adds open, info, pin, \
-         refresh, resize and attic itself.\n\
+         a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (default), ceramic (only \
+         today's single most important fact). salience ambient|normal|notable.\n\
+         LAYOUT: the OS places, shrinks and grows tiles itself; the result ends with the desktop map. arrange only \
+         when the user asks for another order or size.\n\
+         LIVE DATA: anything that changes gets a `source` the OS polls: {{\"url\": \"https://...\", \"every\": 600, \
+         \"headers\": {{...}}}} (JSON, every >= 30), {{\"command\": \"shell command printing JSON\", \"every\": 60}} or \
+         {{\"media\": true, \"player\": \"spotify\"}}. Non-JSON output becomes {{\"text\": ...}}. The render probes the \
+         source once and answers SOURCE OK (its keys) or UNBOUND paths: never curl or bash it first. Bind with \
+         {{{{path|filter}}}} (dots and [index]); filters: round fixed:N pct take:N tail:N pluck:key last max min sum abs \
+         sign upper time day date ago weather weather_icon (scalar filters map over arrays). A string that is exactly \
+         \"{{{{path}}}}\" takes the raw value (a List's items). {{{{clock|time}}}}, {{{{clock|day}}}}, {{{{clock|date}}}} \
+         are live; never type the current time or date. Secrets: ${{NAME}} from secrets.env. Prefer keyless APIs.\n\
+         NEXT STEPS: `actions`: one row of 1-3 chips; `menu`: up to 6 right-click items. Items: {{\"label\": a short \
+         verb, \"icon\"?, one of \"prompt\" (runs through you), \"url\", \"file\", \"copy\", \"refresh\": true, \"run\" \
+         (chips) or \"ask\" (menu)}}; destructive: \"danger\": true with \"confirm\".\n\
          DIRECT ACTIONS: a Button or chip with `run` (an argv array, no shell, no bindings) runs in the OS on \
-         click, then the source refreshes. Allowed: {}.\n\
+         click. Allowed: {}.\n\
          INTERACTIVE: Checklist, Toggle, Slider, Segmented and Input need a key; what the user sets is kept in the \
-         tile state ({{{{state.<key>}}}}, shown by list_ui); on_change:\"agent\" also sends you a line about it.\n\
-         EPHEMERAL: tiles nobody uses or updates go to the attic after a while unless the user pinned them (list_ui \
-         shows [pinned]).\n\
-         The result lists FIXED (what the OS applied for you), LINT (fix these) and ends with LANG: the language to \
-         write in. A refusal says exactly what to change.",
+         tile state ({{{{state.<key>}}}}); on_change:\"agent\" also sends you a line about it.\n\
+         The result lists FIXED (applied for you) and LINT, and ends with LANG: the language to write in. A refusal \
+         says exactly what to change.",
         brief::DESIGN_BRIEF,
         recipes::catalog_text(),
         spec::catalog_text(),
@@ -166,7 +153,7 @@ pub(crate) fn schema_render_ui() -> Value {
             "data_file": { "type": "string", "description": "the file the user named that the tile's numbers come from" },
             "workspace": {
                 "type": "string",
-                "description": "intent workspace the tile belongs to (a name from workspace_list); default \"all\" (every workspace that shows global tiles)"
+                "description": "intent workspace the tile belongs to; default: the global desktop, or the workspace on screen when it hides global tiles"
             },
             "replace_kind": { "type": "boolean", "description": "true to replace a deck with this tile" },
             "state": {
@@ -212,26 +199,48 @@ fn check_enum(args: &Value, key: &str, allowed: &[&str]) -> Result<Option<String
     }
 }
 
-/// Refresh interval in seconds, as the shell applies it: urls 30..86400 (default 600), local sources
-/// (command, media) 1..86400 (defaults 600 and 1).
+/// Refresh interval in seconds, as the shell applies it (os-shell datasrc.rs): urls 30..86400
+/// (default 600), media 1.. (1), a file 5.. (30), the clipboard and the window list 2.. (5), a
+/// command 1.. (600); never above 86400.
 pub fn source_every(src: &Value) -> u64 {
     let (min, default) = if src.get("url").is_some() {
         (30, 600)
     } else if src.get("media").is_some() {
         (1, 1)
+    } else if src.get("file").is_some() {
+        (5, 30)
+    } else if src.get("clipboard").is_some() || src.get("windows").is_some() {
+        (2, 5)
     } else {
         (1, 600)
     };
     src["every"].as_u64().unwrap_or(default).clamp(min, 86_400)
 }
 
-/// A source is exactly one of: url (http/https), command (a shell command printing JSON) or media
-/// (true; optional player). Returns lint lines for values the shell will adjust.
+/// The kinds of source, exactly one per source.
+const SOURCE_KINDS: [&str; 6] = ["url", "command", "media", "file", "clipboard", "windows"];
+
+/// A source is exactly one of: url (http/https), command (a shell command printing JSON), media (true;
+/// optional player), file (a file under ~), clipboard (true) or windows (true). Returns lint lines for
+/// values the shell will adjust.
 fn check_source(src: &Value) -> Result<Vec<String>, String> {
+    let kinds: Vec<&str> = SOURCE_KINDS.into_iter().filter(|k| src.get(*k).is_some_and(|v| !v.is_null())).collect();
+    let one = || format!("source needs exactly one of: {}", SOURCE_KINDS.join(", "));
+    let [kind] = kinds.as_slice() else { return Err(one()) };
     let url = src.get("url").and_then(Value::as_str);
     let cmd = src.get("command").and_then(Value::as_str);
     let media = src.get("media").filter(|v| !v.is_null());
+    match *kind {
+        "file" => {
+            let f = src["file"].as_str().unwrap_or("");
+            spec::ops::home_file(f).map_err(|e| format!("source.file: {e}"))?;
+        }
+        "clipboard" | "windows" if src[*kind] != Value::Bool(true) => return Err(format!("source.{kind}: true")),
+        "clipboard" | "windows" => {}
+        _ => {}
+    }
     match (url, cmd, media) {
+        _ if ["file", "clipboard", "windows"].contains(kind) => {}
         (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
         (None, Some(c), None) if !c.trim().is_empty() => {}
         (None, None, Some(Value::Bool(true))) => {
@@ -244,7 +253,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
                 }
             }
         }
-        _ => return Err("source needs exactly one of: url (http/https), command (a shell command printing JSON) or media: true".into()),
+        _ => return Err(one()),
     }
     let mut lints = Vec::new();
     match src.get("every").filter(|v| !v.is_null()) {
@@ -253,7 +262,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         Some(e) => {
             let (asked, used) = (e.as_u64().unwrap_or(0), source_every(src));
             if asked != used {
-                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, command and media 1-86400)"));
+                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, the clipboard and windows 2-, command and media 1-86400)"));
             }
         }
     }
@@ -295,12 +304,12 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let (id, id_fixed) = normalize_id(arg(args, "id"));
     let id = id.as_str();
     writable_id(id)?;
-    let workspace = workspaces::check_render(id, args)?;
+    let (workspace, ws_note) = workspaces::check_render(id, args)?;
     if artifact::kind(id).as_deref() == Some("deck") && opt(args, "replace_kind").and_then(Value::as_bool) != Some(true) {
         let n = artifact::read_deck(id).map_or(0, |d| d["slides"].as_array().map_or(0, Vec::len));
         return Err(format!("\"{id}\" is a deck with {n} slides. Pick another id, or pass replace_kind:true to replace the deck."));
     }
-    let mut fixed: Vec<String> = id_fixed.into_iter().collect();
+    let mut fixed: Vec<String> = id_fixed.into_iter().chain(ws_note).collect();
     let recipe = match arg(args, "recipe") {
         "" => None,
         name => Some(recipes::find(name)?),
@@ -317,6 +326,11 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         s if SIZES.contains(&s) => s.to_string(),
         _ => "2x1".to_string(),
     };
+    // Nothing playing is not a hero: a media tile stays one row until a player runs.
+    if source.as_ref().is_some_and(|s| s["media"] == true) && size != "2x1" && !probe::player_running() {
+        fixed.push(format!("size {size} -> 2x1: no music player is running, so the tile stays small"));
+        size = "2x1".to_string();
+    }
     let mut spec = match (recipe, opt(args, "spec")) {
         (Some(_), Some(_)) => return Err("pass recipe (with fields) or spec, not both".into()),
         (Some(r), None) => {
@@ -356,6 +370,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let detail_report = detail.as_ref().map(|d| Report::check(d, "detail"));
     let mut errors = report.errors.clone();
     errors.extend(detail_report.iter().flat_map(|r| r.errors.clone()));
+    errors.extend(decoration(&spec, title.as_str().unwrap_or(id), source.is_some() || opt(args, "actions").is_some()));
     if let Some(now) = spec::Clock::now() {
         errors.extend(spec::static_times(&report, now));
         errors.extend(detail_report.iter().flat_map(|r| spec::static_times(r, now)));
@@ -429,6 +444,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         if let Some(refusal) = duplicate(id, &view) {
             return Err(refusal);
         }
+        lints.extend(shown_elsewhere(id, &view));
     }
     provenance::stamp(&mut view, old.as_ref());
     Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
@@ -475,6 +491,49 @@ fn duplicate(id: &str, view: &Value) -> Option<String> {
     ))
 }
 
+/// A new tile that shows what a tile of another desktop (a workspace, or the global one) already shows: a
+/// note, not a refusal, since that desktop may be out of sight here.
+fn shown_elsewhere(id: &str, view: &Value) -> Option<String> {
+    let scope = workspaces::scope(id, view);
+    let (other, v) = all_views().into_iter().find(|(o, v)| o != id && workspaces::scope(o, v) != scope && same_subject(view, v))?;
+    let place = workspaces::scope(&other, &v).map_or("the global desktop".to_string(), |w| format!("workspace {w}"));
+    Some(format!("ALSO SHOWN \"{other}\" shows the same on {place}; fine only if the user wants it on both"))
+}
+
+/// Decoration posing as content: a Display that spells the tile's title ("ARAÇ" on "Araçlar"), or a tile
+/// with no data and nothing to do: only ornaments (Pattern, Glyph, Shape, Icon, Divider) and labels
+/// (Heading, Badge, a Display of a word), no source, no binding and no key, field or Timer.
+fn decoration(spec: &Value, title: &str, has_data: bool) -> Vec<String> {
+    fn walk(el: &Value, at: &str, title: &str, errors: &mut Vec<String>, content: &mut bool) {
+        let ty = el["type"].as_str().unwrap_or("");
+        let word = el["props"]["value"].as_str().filter(|v| ty == "Display" && !v.contains("{{"));
+        if let Some(v) = word {
+            let (word, name) = (normalize_id(v).0, normalize_id(title).0);
+            if word.len() >= 3 && !word.chars().any(|c| c.is_ascii_digit()) && (name.starts_with(&word) || word.starts_with(&name)) {
+                errors.push(format!("{at}: a Display that spells the title (\"{v}\") is decoration; the OS already draws the title. Give the hero real data, or no hero (a small tile needs none)"));
+            }
+        }
+        let label = matches!(ty, "Heading" | "Badge") || word.is_some_and(|v| !v.chars().any(|c| c.is_ascii_digit()));
+        let ornament = label || matches!(ty, "Pattern" | "Glyph" | "Shape" | "Icon" | "Divider" | "Skeleton" | "Stack" | "Grid" | "Card" | "");
+        *content |= !ornament;
+        for (i, c) in el["children"].as_array().into_iter().flatten().enumerate() {
+            walk(c, &format!("{at}.children[{i}]"), title, errors, content);
+        }
+    }
+    let mut errors = Vec::new();
+    let mut content = false;
+    walk(spec, "spec", title, &mut errors, &mut content);
+    if !content && !has_data && !spec.to_string().contains("{{") {
+        errors.push(
+            "spec: no data and nothing to do (only ornaments and labels: Pattern, Glyph, Shape, Icon, Heading, Badge, a Display of a word). \
+             A tile shows data (a source, {{bindings}}, real rows) or is a tool the user acts in: a Form, Keypad, Timer, Checklist, Input, \
+             or keys with do/run (APPS in the render_ui description). Decoration alone is not a tile"
+                .into(),
+        );
+    }
+    errors
+}
+
 /// render_many: two new tiles of one call that show the same thing on the same desktop.
 pub(crate) fn batch_duplicates(tiles: &[Prepared]) -> Vec<String> {
     let mut out = Vec::new();
@@ -506,19 +565,45 @@ fn tile_state(id: &str, spec: &Value, detail: Option<&Value>, given: Option<&Val
     Ok((!state.is_empty()).then_some(Value::Object(state)))
 }
 
-/// Writes a validated tile; the replaced version (a deck's deck.json too) goes to history first.
-pub(crate) fn place(p: Prepared) -> Result<String, String> {
-    let Prepared { id, view, state, fixed, lints } = p;
-    history::push(&id, "replaced by render_ui")?;
-    // State first: the shell reloads both when it sees view.json change.
-    if let Some(st) = &state {
-        crate::fsops::write_json(&artifact::state_path(&id), st)?;
+impl Prepared {
+    /// One line for render_many: the tile, its size, then what was fixed and what to look at.
+    pub(crate) fn summary(&self) -> String {
+        let mut line = format!("- {} {}", self.id, self.view["size"].as_str().unwrap_or("2x1"));
+        if let Some(w) = self.view["workspace"].as_str() {
+            line.push_str(&format!(" [ws: {w}]"));
+        }
+        for f in &self.fixed {
+            line.push_str(&format!("\n  FIXED: {f}"));
+        }
+        for l in &self.lints {
+            line.push_str(&format!("\n  LINT: {l}"));
+        }
+        line
     }
-    if artifact::deck_path(&id).exists() {
-        std::fs::remove_file(artifact::deck_path(&id)).map_err(|e| format!("could not replace the deck: {e}"))?;
-    }
-    artifact::write_view(&id, &view)?;
 
+    pub(crate) fn view(&self) -> &Value {
+        &self.view
+    }
+}
+
+/// Writes a validated tile; the replaced version (a deck's deck.json too) goes to history first.
+pub(crate) fn write(p: &Prepared) -> Result<(), String> {
+    let Prepared { id, view, state, .. } = p;
+    history::push(id, "replaced by render_ui")?;
+    // State first: the shell reloads both when it sees view.json change.
+    if let Some(st) = state {
+        crate::fsops::write_json(&artifact::state_path(id), st)?;
+    }
+    if artifact::deck_path(id).exists() {
+        std::fs::remove_file(artifact::deck_path(id)).map_err(|e| format!("could not replace the deck: {e}"))?;
+    }
+    artifact::write_view(id, view)
+}
+
+/// Writes a validated tile and says what happened.
+pub(crate) fn place(p: Prepared) -> Result<String, String> {
+    write(&p)?;
+    let Prepared { id, view, fixed, lints, .. } = p;
     let size = view["size"].as_str().unwrap_or("2x1");
     let live = if view.get("source").is_some() { " The OS keeps it updated from its source; no need to refresh it yourself." } else { "" };
     let mut text = format!("Tile \"{id}\" placed on the desktop ({size}).{live} Call again with the same id to update it.");
@@ -561,10 +646,18 @@ fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
 }
 
 fn render_ui(args: &Value) -> Outcome {
-    let p = prepare(args)?;
-    let (id, view) = (p.id.clone(), p.view.clone());
-    let text = place(p)?;
-    ok(with_map(text, &id, Some(&view)))
+    // A new tile is drawn as it is written (draft.rs): its sketch now, the tile once it is placed.
+    let draft = Draft::begin(args, &normalize_id(arg(args, "id")).0);
+    let placed = prepare(args).and_then(|p| {
+        let (id, view) = (p.id.clone(), p.view.clone());
+        Ok(with_map(place(p)?, &id, Some(&view)))
+    });
+    if let Some(d) = draft {
+        d.end(&placed);
+    }
+    let text = placed?;
+    crate::turnlog::rendered();
+    ok(text)
 }
 
 fn remove_ui(args: &Value) -> Outcome {
@@ -596,6 +689,9 @@ fn short(s: &str, max: usize) -> String {
 
 fn list_ui(args: &Value) -> Outcome {
     let filter = arg(args, "workspace");
+    if crate::turnlog::seen_unchanged(filter) {
+        return ok("Unchanged since your last render or list_ui this turn: the tiles and the map are as that result showed.");
+    }
     let pinned = artifact::pinned();
     let items: Vec<String> = all_views()
         .into_iter()

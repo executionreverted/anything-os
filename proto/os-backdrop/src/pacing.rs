@@ -9,8 +9,6 @@ use std::time::{Duration, Instant};
 /// Full boosts to this rate for a short while after a state change or ring.
 const BOOST_FPS: f32 = 60.0;
 const BOOST: Duration = Duration::from_secs(2);
-/// Lean steps grille ripples and rings at this rate, only while they are in flight.
-const LEAN_RING_FPS: f32 = 4.0;
 const FULL_COVERED_FPS: f32 = 10.0;
 const FULL_BATTERY_FPS: f32 = 20.0;
 /// After a frame the surface could not take (Outdated, Lost, Timeout), the next try waits this long.
@@ -95,8 +93,9 @@ impl Pacer {
             }
     }
 
-    /// The continuous frame rate wanted now; 0 means only dirty frames.
-    pub fn fps(&self, now: Instant, rings: bool) -> f32 {
+    /// The continuous frame rate wanted now; 0 means only dirty frames. `anim`: the rate Lean steps
+    /// what is in flight at (rings, the edge light, parallax; 0: nothing, `Field::lean_fps`).
+    pub fn fps(&self, now: Instant, anim: f32) -> f32 {
         if self.dark() {
             return 0.0;
         }
@@ -113,21 +112,20 @@ impl Pacer {
                     self.tier.idle_fps(0.0)
                 }
             }
-            Tier::Cpu if rings => LEAN_RING_FPS,
-            Tier::Cpu => self.tier.idle_fps(self.lean_idle_fps),
+            Tier::Cpu => anim.max(self.tier.idle_fps(self.lean_idle_fps)),
             Tier::Still => 0.0,
         }
     }
 
     /// When the next frame should be drawn, or None to sleep until something changes.
-    /// `rings`: a grille ripple or ring is in flight.
-    pub fn due(&self, now: Instant, rings: bool) -> Option<Instant> {
+    /// `anim`: as in `fps`.
+    pub fn due(&self, now: Instant, anim: f32) -> Option<Instant> {
         let due = if self.dark() {
             self.final_frame.then_some(now)
         } else if self.dirty {
             Some(now)
         } else {
-            let fps = self.fps(now, rings);
+            let fps = self.fps(now, anim);
             (fps > 0.0).then(|| self.last.map_or(now, |l| l + Duration::from_secs_f32(1.0 / fps)))
         };
         due.map(|d| self.retry_at.map_or(d, |r| d.max(r)))
@@ -171,10 +169,10 @@ mod tests {
     fn lean_is_still_when_idle() {
         let now = Instant::now();
         let mut p = Pacer::new(Tier::Cpu, 0.0);
-        assert_eq!(p.due(now, false), Some(now), "first frame");
+        assert_eq!(p.due(now, 0.0), Some(now), "first frame");
         p.drawn(now);
-        assert_eq!(p.due(now, false), None);
-        assert_eq!(p.due(now, true), Some(now + Duration::from_millis(250)));
+        assert_eq!(p.due(now, 0.0), None);
+        assert_eq!(p.due(now, 4.0), Some(now + Duration::from_millis(250)));
     }
 
     const WINDOWS: Cover = Cover { windows: true, fullscreen: false };
@@ -185,15 +183,15 @@ mod tests {
         let mut p = Pacer::new(Tier::Cpu, 0.0);
         p.drawn(now);
         assert!(p.set_cover(WINDOWS, false, now));
-        assert_eq!(p.due(now, false), None);
+        assert_eq!(p.due(now, 0.0), None);
         p.changed(now);
-        assert_eq!(p.due(now, false), None, "changes while covered wait");
+        assert_eq!(p.due(now, 0.0), None, "changes while covered wait");
         assert!(!p.set_cover(Cover::default(), false, now));
-        assert_eq!(p.due(now, false), Some(now), "and are drawn on uncover");
+        assert_eq!(p.due(now, 0.0), Some(now), "and are drawn on uncover");
         p.drawn(now);
         p.set_cover(WINDOWS, false, now);
         assert!(!p.set_cover(Cover::default(), false, now));
-        assert_eq!(p.due(now, false), None, "the compositor still holds the last frame");
+        assert_eq!(p.due(now, 0.0), None, "the compositor still holds the last frame");
     }
 
     #[test]
@@ -202,9 +200,9 @@ mod tests {
         let mut p = Pacer::new(Tier::Cpu, 0.0);
         p.drawn(now);
         assert!(p.set_cover(WINDOWS, true, now));
-        assert_eq!(p.due(now, false), Some(now), "the frame that clears the rings");
+        assert_eq!(p.due(now, 0.0), Some(now), "the frame that clears the rings");
         p.drawn(now);
-        assert_eq!(p.due(now, true), None);
+        assert_eq!(p.due(now, 4.0), None);
     }
 
     #[test]
@@ -214,12 +212,12 @@ mod tests {
         p.drawn(now);
         p.changed(now);
         p.skipped(now);
-        assert_eq!(p.due(now, false), Some(now + SKIP_RETRY), "still owed, after a pause");
+        assert_eq!(p.due(now, 0.0), Some(now + SKIP_RETRY), "still owed, after a pause");
         p.drawn(now + SKIP_RETRY);
-        assert_eq!(p.due(now + SKIP_RETRY, false), None);
+        assert_eq!(p.due(now + SKIP_RETRY, 0.0), None);
         p.set_cover(WINDOWS, true, now);
         p.skipped(now);
-        assert_eq!(p.due(now, false), Some(now + SKIP_RETRY), "the final frame is owed too");
+        assert_eq!(p.due(now, 0.0), Some(now + SKIP_RETRY), "the final frame is owed too");
     }
 
     #[test]
@@ -227,17 +225,17 @@ mod tests {
         let now = Instant::now();
         let mut p = Pacer::new(Tier::Gpu, 0.0);
         p.drawn(now);
-        assert_eq!(p.fps(now, false), 30.0);
+        assert_eq!(p.fps(now, 0.0), 30.0);
         p.changed(now);
-        assert_eq!(p.fps(now, false), 60.0);
-        assert_eq!(p.fps(now + BOOST, false), 30.0);
+        assert_eq!(p.fps(now, 0.0), 60.0);
+        assert_eq!(p.fps(now + BOOST, 0.0), 30.0);
         p.set_cover(WINDOWS, false, now);
-        assert_eq!(p.fps(now, false), 10.0);
+        assert_eq!(p.fps(now, 0.0), 10.0);
         p.set_cover(Cover { windows: true, fullscreen: true }, false, now);
-        assert_eq!(p.fps(now, false), 0.0);
+        assert_eq!(p.fps(now, 0.0), 0.0);
         p.set_cover(Cover::default(), false, now);
         p.on_battery = true;
-        assert_eq!(p.fps(now + BOOST, false), 20.0);
+        assert_eq!(p.fps(now + BOOST, 0.0), 20.0);
     }
 
     #[test]
@@ -247,6 +245,6 @@ mod tests {
         p.drawn(now);
         assert!(p.set_locked(true, false, now));
         p.drawn(now);
-        assert_eq!(p.due(now, false), None);
+        assert_eq!(p.due(now, 0.0), None);
     }
 }

@@ -8,11 +8,13 @@ pub mod action;
 pub mod bind;
 pub mod chart;
 pub mod check;
+pub mod expr;
 pub mod glyph;
 pub mod icon;
 pub mod image;
 pub mod interact;
 pub mod layout;
+pub mod ops;
 pub mod palette;
 pub mod pattern;
 pub mod render;
@@ -21,6 +23,7 @@ pub mod text;
 pub mod time;
 pub mod weather;
 
+pub mod apps;
 mod cards;
 mod lists;
 mod numbers;
@@ -34,18 +37,19 @@ pub use image::{ImageCache, ImageState, Look};
 pub use interact::{Change, Field, Local};
 pub use layout::{estimate, Est, FixedMeasure, Measure};
 pub use palette::{material_for, Material, Palette};
-pub use render::{render_spec, Scope};
+pub use render::{render_spec, Scope, Stage};
 pub use text::{upper, Lang};
 
 use gpui::{AnyElement, Context};
 use serde_json::Value;
 
 /// The components of the render_ui catalog (`Markdown` is an alias of `Text`).
-pub const COMPONENTS: [&str; 45] = [
+pub const COMPONENTS: [&str; 49] = [
     "Stack", "Card", "Heading", "Text", "Badge", "Progress", "List", "KeyValue", "Table", "Divider", "Button", "Metric",
     "Markdown", "Grid", "Chart", "Gauge", "Display", "Image", "Quote", "Code", "Timeline", "Steps", "Callout", "Pattern",
     "Glyph", "Shape", "Sparkline", "Ring", "Heatmap", "Delta", "Countdown", "Agenda", "Calendar", "Rating", "Avatar",
     "NowPlaying", "LinkCard", "Checklist", "Toggle", "Slider", "Segmented", "Input", "Actions", "Skeleton", "Icon",
+    "Form", "Records", "Timer", "Keypad",
 ];
 
 /// The components that write the tile's state (state.json) when the user changes them. Each needs a `key`.
@@ -94,6 +98,12 @@ pub trait GenuiHost: Sized + 'static {
     /// artifact's data source. `key` names the button for [`GenuiHost::run_state`]. Hosts that cannot
     /// run anything (os-proof, the contact sheet) ignore it.
     fn on_run(&mut self, _artifact: String, _key: String, _run: action::Run, _cx: &mut Context<Self>) {}
+    /// A key with operations (`do`, ops.rs) was pressed in `artifact`: apply them to the tile's state
+    /// with the tile's data, save it, then carry out the bridges. `key` names the control for
+    /// [`GenuiHost::run_state`] (a failed apply shows on it). Hosts without state ignore it.
+    fn on_ops(&mut self, _artifact: String, _key: String, _ops: Vec<ops::Op>, _cx: &mut Context<Self>) {}
+    /// A Timer that is running is being drawn: the host redraws once a second while one is.
+    fn ticking(&self) {}
     /// The state of the button `key`'s last run.
     fn run_state(&self, _key: &str) -> RunState {
         RunState::Idle

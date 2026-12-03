@@ -240,6 +240,46 @@ pub const RECIPES: &[Recipe] = &[
         source: None,
         build: metric,
     },
+    Recipe {
+        name: "calculator",
+        about: "a working calculator: keys, the running expression and the result (no fields)",
+        fields: &[],
+        sizes: &["2x2", "3x2"],
+        default_size: "2x2",
+        defaults: &[],
+        source: None,
+        build: calculator,
+    },
+    Recipe {
+        name: "quicknote",
+        about: "a field that appends each note as a line to `file` (default ~/Notes/inbox.md) and shows its latest lines",
+        fields: &[f("file", Kind::Words), f("placeholder", Kind::Words)],
+        sizes: &["2x1", "3x1", "2x2", "3x2"],
+        default_size: "2x2",
+        defaults: &[],
+        source: Some(quicknote_source),
+        build: quicknote,
+    },
+    Recipe {
+        name: "tasks",
+        about: "a to-do list the user adds to: a field, saved tasks with ticks, edit (press a row) and delete",
+        fields: &[f("placeholder", Kind::Words)],
+        sizes: &["2x2", "3x2"],
+        default_size: "2x2",
+        defaults: &[],
+        source: None,
+        build: tasks,
+    },
+    Recipe {
+        name: "pomodoro",
+        about: "a focus timer: `minutes` (default 25), `label`; notifies when done and counts today's sessions",
+        fields: &[f("minutes", Kind::Num), f("label", Kind::Words)],
+        sizes: &["2x1", "3x1", "2x2", "3x2"],
+        default_size: "2x1",
+        defaults: &[],
+        source: None,
+        build: pomodoro,
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Recipe, String> {
@@ -367,6 +407,14 @@ impl Cx {
         match self.get(name) {
             Some(Val::Lit(Value::Array(a))) => Value::Array(a.iter().take(n).cloned().collect()),
             _ => self.v(name, &format!("take:{n}"), ""),
+        }
+    }
+
+    /// A literal number field.
+    fn num(&self, name: &str) -> Option<f64> {
+        match self.get(name) {
+            Some(Val::Lit(v)) => v.as_f64(),
+            _ => None,
         }
     }
 
@@ -807,6 +855,108 @@ fn feed(cx: &Cx) -> Value {
     el("List", json!({ "key": "items", "items": items }))
 }
 
+/// The calculator's keys: what each appends to the expression, or does.
+fn calculator(_: &Cx) -> Value {
+    let put = |label: &str, text: &str| json!({ "label": label, "do": { "set": { "expr": format!("=state.expr + '{text}'") } } });
+    // An operator continues from the last result when nothing is typed.
+    let op = |label: &str, text: &str| json!({ "label": label, "do": { "set": { "expr": format!("=(state.expr || str(state.res)) + '{text}'") } } });
+    let mut keys = vec![
+        json!({ "label": "C", "do": [{ "clear": "expr" }, { "clear": "res" }, { "clear": "last" }] }),
+        json!({ "label": "←", "do": { "set": { "expr": "=slice(state.expr, 0, -1)" } } }),
+        op("%", "%"),
+        op("÷", "/"),
+    ];
+    for (row, sign) in [(["7", "8", "9"], ("×", "×")), (["4", "5", "6"], ("−", "-")), (["1", "2", "3"], ("+", "+"))] {
+        keys.extend(row.iter().map(|d| put(d, d)));
+        keys.push(op(sign.0, sign.1));
+    }
+    let mut zero = put("0", "0");
+    zero["span"] = json!(2);
+    keys.extend([
+        zero,
+        put(".", "."),
+        json!({ "label": "=", "do": { "set": {
+            "res": "=state.expr ? eval(state.expr) : state.res",
+            "last": "=state.expr || state.last",
+            "expr": null
+        } } }),
+    ]);
+    let screen = el("Metric", json!({
+        "key": "screen",
+        "label": "{{= state.last ? state.last + ' =' : ''}}",
+        "value": "{{= state.expr || str(state.res) || '0'}}"
+    }));
+    json!({ "type": "Stack", "props": { "gap": 12 }, "children": [screen, el("Keypad", json!({ "key": "keys", "columns": 4, "keys": keys }))] })
+}
+
+const NOTES_FILE: &str = "~/Notes/inbox.md";
+
+fn quicknote_source(fields: &Value) -> Value {
+    json!({ "file": fields.get("file").and_then(Value::as_str).unwrap_or(NOTES_FILE), "every": 30 })
+}
+
+/// A field whose Enter appends a line to the file, over the file's latest lines (read back through the
+/// tile's file source, so edits made elsewhere show too).
+fn quicknote(cx: &Cx) -> Value {
+    let file = match cx.word("file") {
+        f if f.is_empty() => NOTES_FILE.to_string(),
+        f => f,
+    };
+    let placeholder = match cx.word("placeholder") {
+        p if p.is_empty() => cx.t("Add a note", "Not ekle").to_string(),
+        p => p,
+    };
+    let field = el("Input", json!({
+        "key": "line",
+        "placeholder": placeholder,
+        "do": [{ "write": file, "line": "='- ' + state.line" }, { "clear": "line" }]
+    }));
+    let n = if cx.rows == 1 { 1 } else { 6 };
+    let latest = el("List", json!({ "key": "latest", "icon": "file-text", "items": format!("{{{{tail|tail:{n}}}}}") }));
+    col(vec![field, latest])
+}
+
+/// Tasks the user adds: a form of one field, and the saved tasks with ticks, newest first.
+fn tasks(cx: &Cx) -> Value {
+    let placeholder = match cx.word("placeholder") {
+        p if p.is_empty() => cx.t("New task", "Yeni görev").to_string(),
+        p => p,
+    };
+    let form = json!({ "type": "Form", "props": { "key": "new", "to": "tasks", "submit": cx.t("Add", "Ekle") }, "children": [
+        el("Input", json!({ "key": "text", "placeholder": placeholder }))
+    ] });
+    let list = el("Records", json!({ "key": "tasks", "fields": ["text"], "check": "done", "load": "new", "delete": true, "empty": cx.t("Nothing to do", "Yapılacak yok") }));
+    let left = el("Metric", json!({ "key": "left", "label": cx.t("Open", "Açık"), "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}" }));
+    if cx.wide() {
+        row(vec![(5, col(vec![form, left])), (7, list)])
+    } else {
+        col(vec![form, list])
+    }
+}
+
+/// A countdown of `minutes` that notifies when it ends and logs the session; taller tiles count today's.
+fn pomodoro(cx: &Cx) -> Value {
+    let minutes = cx.num("minutes").filter(|m| *m > 0.0 && *m <= 600.0).unwrap_or(25.0);
+    let label = match cx.word("label") {
+        l if l.is_empty() => cx.t("Focus", "Odak").to_string(),
+        l => l,
+    };
+    let done = cx.t("Break", "Mola");
+    let timer = el("Timer", json!({
+        "key": "pomo",
+        "seconds": (minutes * 60.0).round() as i64,
+        "label": label,
+        "done": done,
+        "on_done": [{ "notify": format!("{label}: {}", cx.t("time for a break", "mola zamanı")) }, { "append": "sessions", "value": "=now" }]
+    }));
+    if cx.rows == 1 {
+        return timer;
+    }
+    let today = el("Metric", json!({ "key": "today", "label": cx.t("Sessions today", "Bugün"), "value": "{{= len(today(state.sessions))}}" }));
+    let mins = el("Metric", json!({ "key": "minutes", "label": cx.t("Minutes", "Dakika"), "value": format!("{{{{= len(today(state.sessions)) * {minutes}}}}}") }));
+    col(vec![timer, row(vec![(6, today), (6, mins)])])
+}
+
 fn todo(cx: &Cx) -> Value {
     let n = if cx.rows == 1 { 2 } else { 8 };
     el("Checklist", json!({ "key": "todo", "items": cx.take("items", n) }))
@@ -964,6 +1114,10 @@ mod tests {
                 json!({ "value": "visitors.today", "label": "Visitors", "previous": "visitors.yesterday", "series": "visitors.week" }),
                 Some(json!({ "visitors": { "today": 1204, "yesterday": 1100, "week": [900, 1000, 950, 1100, 1204] } })),
             ),
+            "calculator" => (json!({}), None),
+            "quicknote" => (json!({ "file": "~/Notes/inbox.md" }), Some(json!({ "text": "- milk\n- call Ada", "lines": ["- milk", "- call Ada"], "tail": ["- milk", "- call Ada"], "count": 2 }))),
+            "tasks" => (json!({}), None),
+            "pomodoro" => (json!({ "minutes": 25 }), None),
             other => panic!("no sample for {other}"),
         }
     }

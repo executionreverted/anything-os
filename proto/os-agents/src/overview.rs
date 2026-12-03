@@ -164,7 +164,7 @@ impl Hub {
             .flex_col()
             .gap(px(12.0))
             .rounded(px(style::RADIUS))
-            .bg(style::tile())
+            .bg(style::card())
             .border_1()
             .border_color(style::edge())
             .cursor_pointer()

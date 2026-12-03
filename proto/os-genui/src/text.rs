@@ -97,6 +97,11 @@ pub(crate) enum Word {
     Next,
     Play,
     Pause,
+    Start,
+    Reset,
+    Save,
+    Update,
+    Minutes,
 }
 
 pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
@@ -115,6 +120,16 @@ pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
         (Word::Play, Lang::Tr) => "Çal",
         (Word::Pause, Lang::En) => "Pause",
         (Word::Pause, Lang::Tr) => "Duraklat",
+        (Word::Start, Lang::En) => "Start",
+        (Word::Start, Lang::Tr) => "Başlat",
+        (Word::Reset, Lang::En) => "Reset",
+        (Word::Reset, Lang::Tr) => "Sıfırla",
+        (Word::Save, Lang::En) => "Save",
+        (Word::Save, Lang::Tr) => "Kaydet",
+        (Word::Update, Lang::En) => "Update",
+        (Word::Update, Lang::Tr) => "Güncelle",
+        (Word::Minutes, Lang::En) => "MIN",
+        (Word::Minutes, Lang::Tr) => "DK",
     }
 }
 

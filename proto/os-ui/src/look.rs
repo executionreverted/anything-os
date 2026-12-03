@@ -1,5 +1,5 @@
-//! The look decision: one tier (Full or Lean) that every surface reads, plus reduce-motion and the
-//! backdrop's state.
+//! The look decision: one tier (Full or Lean) that every surface reads, plus reduce-motion, the
+//! backdrop's state and the theme's window opacity.
 //!
 //! Resolution order for the tier:
 //! 1. env `OS_LOOK=full|lean`
@@ -9,8 +9,10 @@
 //! 4. first-boot guess: any `/dev/dri/renderD128..=135` → Full, otherwise Lean
 //!
 //! Reduce motion comes from settings.json `"reduce_motion": true` or env `OS_MOTION=off`.
-//! `look()` is cached; call `refresh()` from an idle tick (it re-reads only when settings.json or
-//! gfx-tier changed) and `invalidate()` when the backdrop says hello.
+//! Window opacity is the theme key `window_opacity` (percent): `/etc/os/theme/theme.toml`, overridden by
+//! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
+//! `look()` is cached; call `refresh()` from an idle tick or a render (it re-reads only when settings.json,
+//! gfx-tier or a theme file changed) and `invalidate()` when the backdrop says hello.
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -36,10 +38,20 @@ pub struct Look {
     pub tier: Tier,
     pub reduce_motion: bool,
     pub backdrop: Backdrop,
+    /// How opaque a window is on Full, in percent (`WINDOW_OPACITY` bounds it); style.rs derives every
+    /// surface level and the Lean lift from it.
+    pub window_opacity: u8,
 }
 
-/// Modification times of the files the look depends on.
-type Stamp = (Option<SystemTime>, Option<SystemTime>);
+/// The theme's `window_opacity` bounds (the os-theme schema) and its shipped default.
+pub const WINDOW_OPACITY: (u8, u8) = (50, 100);
+pub const WINDOW_OPACITY_DEFAULT: u8 = 80;
+
+/// Modification times of the files the look depends on: settings.json, gfx-tier, the shipped theme,
+/// the user's theme.
+type Stamp = [Option<SystemTime>; 4];
+
+const THEME_DEFAULTS: &str = "/etc/os/theme/theme.toml";
 
 static CACHE: Mutex<Option<(Look, Stamp)>> = Mutex::new(None);
 
@@ -82,12 +94,24 @@ fn gfx_tier_path() -> Option<PathBuf> {
         .map(|d| PathBuf::from(d).join("os/gfx-tier"))
 }
 
+fn user_theme_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/os/theme.toml"))
+}
+
 fn mtime(path: Option<PathBuf>) -> Option<SystemTime> {
     std::fs::metadata(path?).and_then(|m| m.modified()).ok()
 }
 
 fn stamp() -> Stamp {
-    (mtime(settings_path()), mtime(gfx_tier_path()))
+    [mtime(settings_path()), mtime(gfx_tier_path()), mtime(Some(THEME_DEFAULTS.into())), mtime(user_theme_path())]
+}
+
+/// An integer `key = N` line of the theme's flat TOML subset.
+fn theme_int(text: &str, key: &str) -> Option<i64> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').parse().ok()).flatten()
+    })
 }
 
 /// Everything the decision reads, gathered up front so `resolve` stays a pure function.
@@ -98,6 +122,8 @@ struct Inputs {
     settings: Option<serde_json::Value>,
     gfx_tier: Option<String>,
     render_node: bool,
+    /// The shipped theme file, then the user's overrides.
+    themes: [Option<String>; 2],
 }
 
 impl Inputs {
@@ -109,6 +135,7 @@ impl Inputs {
             settings: read(settings_path()).and_then(|s| serde_json::from_str(&s).ok()),
             gfx_tier: read(gfx_tier_path()),
             render_node: (128..=135).any(|n| std::path::Path::new(&format!("/dev/dri/renderD{n}")).exists()),
+            themes: [read(Some(THEME_DEFAULTS.into())), read(user_theme_path())],
         }
     }
 }
@@ -142,7 +169,13 @@ fn resolve(i: &Inputs) -> Look {
         .unwrap_or(if i.render_node { Tier::Full } else { Tier::Lean });
     let reduce_motion = setting("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
         || i.env_motion.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("off"));
-    Look { tier, reduce_motion, backdrop }
+    let window_opacity = i
+        .themes
+        .iter()
+        .rev()
+        .find_map(|t| theme_int(t.as_deref()?, "window_opacity"))
+        .map_or(WINDOW_OPACITY_DEFAULT, |v| v.clamp(WINDOW_OPACITY.0 as i64, WINDOW_OPACITY.1 as i64) as u8);
+    Look { tier, reduce_motion, backdrop, window_opacity }
 }
 
 #[cfg(test)]
@@ -179,7 +212,7 @@ mod tests {
             ("still", Tier::Lean, Backdrop::Still),
         ] {
             let i = Inputs { gfx_tier: Some(file.into()), render_node: true, ..Default::default() };
-            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop }, "{file}");
+            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT }, "{file}");
         }
     }
 
@@ -200,7 +233,10 @@ mod tests {
             gfx_tier: Some("vulkan".into()),
             ..Default::default()
         };
-        assert_eq!(resolve(&i), Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent });
+        assert_eq!(
+            resolve(&i),
+            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT }
+        );
     }
 
     #[test]
@@ -210,5 +246,18 @@ mod tests {
         let i = Inputs { env_motion: Some("OFF".into()), ..Default::default() };
         assert!(resolve(&i).reduce_motion);
         assert!(!resolve(&Inputs::default()).reduce_motion);
+    }
+
+    #[test]
+    fn window_opacity_from_the_theme_files() {
+        let shipped = "# shape\nradius = 16\nwindow_opacity = 72\n";
+        let mut i = Inputs { themes: [Some(shipped.into()), None], ..Default::default() };
+        assert_eq!(resolve(&i).window_opacity, 72);
+        i.themes[1] = Some("# overrides\nwindow_opacity = 64\n".into());
+        assert_eq!(resolve(&i).window_opacity, 64);
+        i.themes[1] = Some("window_opacity = 7\n".into());
+        assert_eq!(resolve(&i).window_opacity, WINDOW_OPACITY.0);
+        i.themes = [None, Some("radius = 4".into())];
+        assert_eq!(resolve(&i).window_opacity, WINDOW_OPACITY_DEFAULT);
     }
 }

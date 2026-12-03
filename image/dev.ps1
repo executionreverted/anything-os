@@ -37,6 +37,15 @@ switch ($Action) {
     & $Scp @Opts $tar "cnr@${HostName}:/tmp/rootfs.tar"
     Invoke-RemoteScript 'remote-apply-rootfs.sh'
   }
+  'clip' {   # .\dev.ps1 clip <host> -> Windows clipboard text into the machine's Wayland clipboard (Hyper-V can't)
+    $text = Get-Clipboard -Raw
+    if (-not $text) { throw 'The Windows clipboard has no text.' }
+    $tmp = Join-Path $env:TEMP 'os-clip.txt'
+    [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding $false))
+    & $Scp @Opts $tmp "cnr@${HostName}:/tmp/os-clip.txt"
+    & $Ssh @Opts "cnr@$HostName" 'export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=$(cd /run/user/1000 && ls -t | grep -E "^wayland-[0-9]+$" | head -1); wl-copy < /tmp/os-clip.txt && rm /tmp/os-clip.txt && echo "copied to the machine clipboard"'
+    Remove-Item $tmp
+  }
   'ssh' {
     if ($Cmd) { & $Ssh @Opts "cnr@$HostName" $Cmd } else { & $Ssh @Opts "cnr@$HostName" }
   }
@@ -51,6 +60,7 @@ switch ($Action) {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"
+    & $Scp @Opts "$Here\rootfs\etc\os\hypr\binds.lua" "cnr@${HostName}:/tmp/binds.lua.new"
     Invoke-RemoteScript 'remote-restart.sh'
   }
   default { throw "Unknown action: $Action (status | ssh | deploy)" }

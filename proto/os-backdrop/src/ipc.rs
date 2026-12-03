@@ -37,6 +37,10 @@ pub enum ClientMsg {
     Light { preset: String, intensity: Option<f32>, ttl_s: Option<f32> },
     Stage { on: bool, floor_y: Option<f32> },
     Lock { locked: bool },
+    /// A moment on the edge light: `done` (a reply arrived) or `error` (edge.rs).
+    Edge { flash: String },
+    /// The pointer over the desktop, as fractions of the output (parallax); null is the centre.
+    Pointer { x: Option<f32>, y: Option<f32> },
     Ping { id: Value },
 }
 
@@ -129,6 +133,8 @@ fn positional(kind: &str) -> &'static [&'static str] {
         "light" => &["preset", "intensity", "ttl_s"],
         "stage" => &["on", "floor_y"],
         "lock" => &["locked"],
+        "edge" => &["flash"],
+        "pointer" => &["x", "y"],
         "ping" => &["id"],
         _ => &[],
     }
@@ -257,5 +263,9 @@ mod tests {
         let m: ClientMsg =
             serde_json::from_str(r#"{"t":"light","preset":"top","intensity":0.5,"ttl_s":60}"#).unwrap();
         assert!(matches!(m, ClientMsg::Light { ttl_s: Some(t), .. } if t == 60.0));
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"pointer","x":0.25,"y":0.75}"#).unwrap();
+        assert_eq!(m, ClientMsg::Pointer { x: Some(0.25), y: Some(0.75) });
+        let m: ClientMsg = serde_json::from_str(&ctl_message(&args("edge done")).unwrap().to_string()).unwrap();
+        assert_eq!(m, ClientMsg::Edge { flash: "done".into() });
     }
 }

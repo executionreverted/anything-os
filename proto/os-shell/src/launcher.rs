@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-const ICON_THEME: &str = "/usr/share/icons/OS-Mono";
+pub(crate) const ICON_THEME: &str = "/usr/share/icons/OS-Mono";
 /// App rows shown at most (the "ask the agent" row comes after them).
 const ROWS: usize = 7;
 const ROW_H: f32 = 40.0;
@@ -187,6 +187,12 @@ impl Launcher {
         s.entries.iter().find(|e| e.classes.iter().any(|c| *c == class)).cloned()
     }
 
+    /// The app with this desktop id ("org.gnome.Calculator", with or without ".desktop").
+    pub fn app_by_id(&self, id: &str) -> Option<Arc<Entry>> {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.entries.iter().find(|e| e.id == id || e.id.strip_suffix(".desktop") == Some(id)).cloned()
+    }
+
     /// The clipboard rows for the current query (indices into `clips`).
     fn clip_results(&self) -> Vec<usize> {
         let mut out = clipboard::search(&self.clips, &i18n::lower(self.query.trim()));
@@ -301,7 +307,7 @@ pub(crate) fn subsequence(q: &str, text: &str) -> Option<usize> {
 }
 
 /// Icon name → file in the theme (SVG preferred, otherwise the largest PNG).
-fn icon_index(theme: &Path) -> HashMap<String, PathBuf> {
+pub(crate) fn icon_index(theme: &Path) -> HashMap<String, PathBuf> {
     let mut best: HashMap<String, (u32, PathBuf)> = HashMap::new();
     let mut stack = vec![(theme.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {

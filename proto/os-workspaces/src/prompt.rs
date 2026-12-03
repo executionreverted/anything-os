@@ -139,9 +139,9 @@ pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str, a
             .unwrap_or(0.0);
         let cols = if w < 520.0 { 1 } else { ((w / 280.0).floor() as i64).max(1) };
         if w > 0.0 {
-            format!("in a column of {w:.0}px ({cols} tile column(s)): use full-width tiles stacked vertically")
+            format!("in a column of {w:.0}px ({cols} tile column(s)): use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1")
         } else {
-            "in a narrow column: use full-width tiles stacked vertically".to_string()
+            "in a narrow column: use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1".to_string()
         }
     };
     let t = tiles(paths, &def.name, now);

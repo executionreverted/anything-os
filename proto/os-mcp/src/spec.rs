@@ -9,6 +9,13 @@ use serde_json::{Map, Value};
 #[allow(dead_code)]
 #[path = "../../os-genui/src/action.rs"]
 pub mod action;
+/// The tile-app expressions and operations (os-genui), checked here when a tile is rendered.
+#[allow(dead_code)]
+#[path = "../../os-genui/src/expr.rs"]
+pub mod expr;
+#[allow(dead_code)]
+#[path = "../../os-genui/src/ops.rs"]
+pub mod ops;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -37,6 +44,11 @@ const FILTERS: &[&str] = &[
 const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
 /// Components that write the tile's state under their `key` (os-genui INTERACTIVE).
 pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Segmented", "Input"];
+/// Tile-app components that keep something in the state under their `key` (Form: a draft, Records: a
+/// list it shows, Timer: its start and elapsed time).
+const KEYED: &[&str] = &["Form", "Records", "Timer"];
+/// Keys a Keypad may have.
+const KEYPAD_MAX: usize = 30;
 /// Actions chips per row, agent items per menu and their label lengths; Checklist items that still read
 /// as a list in a tile.
 pub const ACTIONS_MAX: usize = 3;
@@ -123,6 +135,7 @@ fn type_ok(ty: &str, v: &Value) -> bool {
         "object" => v.is_object(),
         "tone" => v.as_str().map_or(false, |t| tones().contains(&t)),
         "icon" => v.is_string(),
+        "ops" => v.is_object() || v.is_array(),
         _ => true,
     }
 }
@@ -155,12 +168,24 @@ pub struct Report {
     pub actions: usize,
     /// `key`s of interactive elements, to catch two writing the same state entry.
     pub state_keys: Vec<String>,
+    /// The Forms around the element being checked (their fields write into their drafts).
+    forms: Vec<String>,
+    /// State keys the tree's operations and Forms write, and the lists its Records show.
+    written: Vec<String>,
+    records: Vec<(String, String)>,
+    /// Interactive elements, Forms, Timers, Keypads and keys that do something: the tile is a tool.
+    pub tools: usize,
 }
 
 impl Report {
     pub fn check(el: &Value, path: &str) -> Report {
         let mut r = Report { root_type: el["type"].as_str().unwrap_or("").to_string(), ..Default::default() };
         r.walk(el, path);
+        for (at, key) in std::mem::take(&mut r.records) {
+            if !r.written.iter().any(|w| *w == key) {
+                r.lints.push(format!("RECORDS {at}: nothing in the tile adds to \"{key}\" (a Form with to:\"{key}\", or an append)"));
+            }
+        }
         r
     }
 
@@ -187,6 +212,10 @@ impl Report {
         self.check_props(ty, def, props, path);
         self.measure(ty, props, path);
         let container = def["children"].as_bool() == Some(true);
+        let form = (ty == "Form").then(|| props.get("key").and_then(Value::as_str).unwrap_or("").to_string());
+        if let Some(f) = &form {
+            self.forms.push(f.clone());
+        }
         match obj.get("children") {
             None | Some(Value::Null) => {}
             Some(_) if !container => self.errors.push(format!("{path}: {ty} is a leaf and cannot have children")),
@@ -196,6 +225,9 @@ impl Report {
                 }
             }
             Some(_) => self.errors.push(format!("{path}.children: must be an array")),
+        }
+        if form.is_some() {
+            self.forms.pop();
         }
     }
 
@@ -259,8 +291,40 @@ impl Report {
         if let Some(m) = props.get("menu") {
             validate_items(m, &format!("{path}.props.menu"), Items::Menu, &mut self.errors);
         }
+        for (k, v) in props.iter().filter(|(k, _)| schema.and_then(|s| s.get(*k)).is_some_and(|p| p["type"] == "ops")) {
+            match ops::parse(v) {
+                Ok(list) => {
+                    self.written.extend(ops::written(&list));
+                    self.tools += 1;
+                }
+                Err(why) => self.errors.push(format!("{path}.props.{k}: {why}")),
+            }
+        }
+        if let Some(w) = props.get("when").and_then(Value::as_str) {
+            let src = w.trim();
+            let src = src.strip_prefix("{{").and_then(|x| x.strip_suffix("}}")).unwrap_or(src);
+            if let Err(why) = expr::parse(src) {
+                self.errors.push(format!("{path}.props.when: {why}"));
+            }
+        }
         match ty {
             "Button" => self.check_button(props, path),
+            "Keypad" => self.check_keypad(props, path),
+            "Form" => {
+                if let Some(to) = props.get("to").and_then(Value::as_str) {
+                    self.written.push(to.to_string());
+                    if let Err(why) = ops::key_path(to) {
+                        self.errors.push(format!("{path}.props.to: {why}"));
+                    }
+                }
+            }
+            "Records" => {
+                let key = props.get("key").and_then(Value::as_str).unwrap_or("");
+                self.records.push((path.to_string(), key.to_string()));
+                if let Some(load) = props.get("load").and_then(Value::as_str) {
+                    self.written.push(load.to_string());
+                }
+            }
             "Table" => self.check_table(props, path),
             "Glyph" => self.check_glyph(props, path),
             "Shape" => self.check_shape(props, path),
@@ -281,13 +345,27 @@ impl Report {
             }
             _ => {}
         }
-        if INTERACTIVE.contains(&ty) {
+        if INTERACTIVE.contains(&ty) || KEYED.contains(&ty) {
+            self.tools += usize::from(ty != "Records");
             match props.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && !k.contains("{{")) {
                 None => self.errors.push(format!("{path}: {ty} needs props.key (the user's value is kept in the tile state under it)")),
-                Some(k) if self.state_keys.iter().any(|x| x == k) => {
-                    self.errors.push(format!("{path}: key \"{k}\" is used by another interactive element; each needs its own"))
+                Some(k) if ops::key_path(k).is_err() => {
+                    self.errors.push(format!("{path}.props.key: \"{k}\" is not a state key (letters, digits, _ and -; dots only to reach into a record)"))
                 }
-                Some(k) => self.state_keys.push(k.to_string()),
+                // A Records list shows what something else writes: it shares its key.
+                Some(_) if ty == "Records" => {}
+                Some(k) => {
+                    let full = match (self.forms.last(), ty) {
+                        (Some(f), _) if INTERACTIVE.contains(&ty) => format!("{f}.{k}"),
+                        _ => k.to_string(),
+                    };
+                    if self.state_keys.iter().any(|x| *x == full) {
+                        self.errors.push(format!("{path}: key \"{k}\" is used by another interactive element; each needs its own"));
+                    } else {
+                        self.written.push(full.clone());
+                        self.state_keys.push(full);
+                    }
+                }
             }
         }
         for v in props.values() {
@@ -295,19 +373,58 @@ impl Report {
         }
     }
 
-    /// A Button has exactly one of `prompt` (asks the agent) or `run` (an allowed argv, see action.rs).
+    /// A Button has exactly one of `prompt` (asks the agent), `run` (an allowed argv, see action.rs) or
+    /// `do` (operations on the tile state, checked with the other ops props).
     fn check_button(&mut self, props: &Map<String, Value>, path: &str) {
-        let has = |k: &str| props.get(k).is_some_and(|v| !v.is_null());
-        match (has("prompt"), props.get("run").filter(|v| !v.is_null())) {
-            (true, Some(_)) => self.errors.push(format!("{path}: a Button has either prompt or run, not both")),
-            (false, None) => self.errors.push(format!("{path}: a Button needs prompt (asks you) or run (runs an allowed command)")),
-            (_, Some(run)) => {
-                if let Err(why) = action::parse(run) {
+        let given: Vec<&str> = ["prompt", "run", "do"].into_iter().filter(|k| props.get(*k).is_some_and(|v| !v.is_null())).collect();
+        match given.as_slice() {
+            ["run"] => {
+                self.tools += 1;
+                if let Err(why) = action::parse(&props["run"]) {
                     self.errors.push(format!("{path}.props.run: {why}"));
                 }
             }
-            (true, None) => {}
+            ["prompt"] => self.tools += 1,
+            ["do"] => {}
+            [] => self.errors.push(format!("{path}: a Button needs prompt (asks you), run (an allowed command) or do (operations on the tile state)")),
+            _ => self.errors.push(format!("{path}: a Button has one of prompt, run or do, not {}", given.join(" and "))),
         }
+    }
+
+    /// Keypad keys: a short label and exactly one of do, run, prompt, url or copy.
+    fn check_keypad(&mut self, props: &Map<String, Value>, path: &str) {
+        let keys = props.get("keys").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        if keys.is_empty() || keys.len() > KEYPAD_MAX {
+            self.errors.push(format!("{path}.props.keys: 1 to {KEYPAD_MAX} keys"));
+        }
+        for (i, k) in keys.iter().enumerate() {
+            let at = format!("{path}.props.keys[{i}]");
+            let label = k.get("label").map(plain).unwrap_or_default();
+            if label.trim().is_empty() || label.chars().count() > 8 {
+                self.errors.push(format!("{at}.label: 1 to 8 characters (a key, not a sentence)"));
+            }
+            let given: Vec<&str> = ["do", "run", "prompt", "url", "copy"].into_iter().filter(|x| k.get(*x).is_some_and(|v| !v.is_null())).collect();
+            match given.as_slice() {
+                ["do"] => match ops::parse(&k["do"]) {
+                    Ok(list) => self.written.extend(ops::written(&list)),
+                    Err(why) => self.errors.push(format!("{at}.do: {why}")),
+                },
+                ["run"] => {
+                    if let Err(why) = action::parse(&k["run"]) {
+                        self.errors.push(format!("{at}.run: {why}"));
+                    }
+                }
+                ["url"] if !k["url"].as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")) => {
+                    self.errors.push(format!("{at}.url: an http(s) address"))
+                }
+                ["prompt" | "url" | "copy"] => {}
+                _ => self.errors.push(format!("{at}: exactly one of do, run, prompt, url or copy")),
+            }
+            if let Some(span) = k.get("span").filter(|s| !s.as_u64().is_some_and(|n| (1..=6).contains(&n))) {
+                self.errors.push(format!("{at}.span: 1 to 6 columns, got {span}"));
+            }
+        }
+        self.tools += 1;
     }
 
     /// Chips: see [`validate_items`].
@@ -394,6 +511,12 @@ impl Report {
         match v {
             Value::String(s) => {
                 for binding in s.split("{{").skip(1).filter_map(|b| b.split("}}").next()) {
+                    if let Some(src) = binding.trim_start().strip_prefix('=') {
+                        if let Err(why) = expr::parse(src) {
+                            self.errors.push(format!("{path}: {{{{={src}}}}}: {why}"));
+                        }
+                        continue;
+                    }
                     for f in binding.split('|').skip(1) {
                         let name = f.split(':').next().unwrap_or("").trim();
                         if !FILTERS.contains(&name) {
@@ -442,12 +565,13 @@ impl Report {
             "Stack" | "Grid" | "Card" | "Divider" | "Skeleton" => 0,
             "List" | "KeyValue" | "Steps" | "Timeline" | "Agenda" | "Checklist" => count("items"),
             "Table" => count("rows") + 1,
-            "Chart" | "Calendar" | "Image" | "Pattern" | "Glyph" | "Shape" | "Heatmap" | "NowPlaying" => 3,
-            "Display" | "Gauge" | "Ring" | "LinkCard" => 2,
+            "Form" => 1,
+            "Chart" | "Calendar" | "Image" | "Pattern" | "Glyph" | "Shape" | "Heatmap" | "NowPlaying" | "Keypad" | "Records" => 3,
+            "Display" | "Gauge" | "Ring" | "LinkCard" | "Timer" => 2,
             _ => 1,
         };
         // Heroes and numbers that need a source.
-        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart" | "Delta" | "Ring" | "Sparkline" | "Heatmap" | "Countdown") {
+        if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart" | "Delta" | "Ring" | "Sparkline" | "Heatmap" | "Countdown" | "Timer") {
             self.hero = true;
         }
         if matches!(ty, "Metric" | "Display" | "Gauge" | "Chart" | "Delta" | "Ring" | "Sparkline" | "Heatmap") {
@@ -485,7 +609,7 @@ impl Report {
         let label_keys: &[&str] = match ty {
             "Badge" => &["text"],
             "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" | "Delta" | "Countdown" | "Ring" | "Sparkline" | "Heatmap"
-            | "Rating" | "Toggle" | "Slider" | "Segmented" | "Input" | "Calendar" | "Icon" => &["label"],
+            | "Rating" | "Toggle" | "Slider" | "Segmented" | "Input" | "Calendar" | "Icon" | "Timer" => &["label"],
             "Card" | "Callout" => &["title"],
             _ => &[],
         };
@@ -787,6 +911,10 @@ pub fn state_defaults(el: &Value, out: &mut Map<String, Value>) {
             out.insert(key.to_string(), v);
         }
     }
+    // A Form's fields start in its draft; the form fills their defaults in when it saves.
+    if ty == "Form" {
+        return;
+    }
     for c in el["children"].as_array().into_iter().flatten() {
         state_defaults(c, out);
     }
@@ -838,8 +966,9 @@ pub fn validate_items(items: &Value, path: &str, kind: Items, errors: &mut Vec<S
             errors.push(format!("{at}.label: \"{label}\" is {} characters (max {label_max}; a verb like Reply)", label.chars().count()));
         }
         let mut keys = vec!["prompt", "url", "file", "copy", "refresh"];
-        keys.push(if kind == Items::Chips { "run" } else { "ask" });
-        let given: Vec<&str> = ["prompt", "url", "file", "copy", "refresh", "run", "ask"].into_iter().filter(|k| it.get(*k).is_some_and(|v| !v.is_null())).collect();
+        keys.extend(if kind == Items::Chips { &["run", "do"][..] } else { &["ask"][..] });
+        let given: Vec<&str> =
+            ["prompt", "url", "file", "copy", "refresh", "run", "do", "ask"].into_iter().filter(|k| it.get(*k).is_some_and(|v| !v.is_null())).collect();
         if given.len() != 1 || !keys.contains(&given[0]) {
             errors.push(format!("{at}: needs exactly one of {}", keys.join(", ")));
             continue;
@@ -850,6 +979,11 @@ pub fn validate_items(items: &Value, path: &str, kind: Items, errors: &mut Vec<S
             "run" => {
                 if let Err(why) = action::parse(value) {
                     errors.push(format!("{at}.run: {why}"));
+                }
+            }
+            "do" => {
+                if let Err(why) = ops::parse(value) {
+                    errors.push(format!("{at}.do: {why}"));
                 }
             }
             "refresh" if value.as_bool() != Some(true) => errors.push(format!("{at}.refresh: true")),
@@ -866,7 +1000,8 @@ pub fn validate_items(items: &Value, path: &str, kind: Items, errors: &mut Vec<S
         let danger = it.get("danger").and_then(Value::as_bool) == Some(true);
         let confirm = it.get("confirm").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
         let words = format!("{label} {}", it.get("prompt").and_then(Value::as_str).unwrap_or(""));
-        if (danger || destructive(&words)) && (given[0] != "prompt" || !danger || confirm.is_none()) {
+        // Operations only touch the tile's own state (and ask before writing a file): not a destructive step.
+        if given[0] != "do" && (danger || destructive(&words)) && (given[0] != "prompt" || !danger || confirm.is_none()) {
             errors.push(format!(
                 "{at}: a destructive step runs through you only: prompt, danger:true and confirm (the question the user answers first, e.g. \"Delete the draft?\")"
             ));
@@ -904,8 +1039,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_has_45_components() {
-        assert_eq!(components().len(), 45);
+    fn catalog_has_49_components() {
+        assert_eq!(components().len(), 49);
     }
 
     #[test]
@@ -992,13 +1127,45 @@ mod tests {
     }
 
     #[test]
+    fn tile_apps_validate() {
+        let errs = |spec: Value| Report::check(&spec, "spec").errors;
+        let form = json!({"type": "Stack", "children": [
+            {"type": "Form", "props": {"key": "entry", "to": "log"}, "children": [
+                {"type": "Input", "props": {"key": "note"}}, {"type": "Segmented", "props": {"key": "habit", "options": ["Run", "Read"]}}]},
+            {"type": "Input", "props": {"key": "note"}},
+            {"type": "Records", "props": {"key": "log", "fields": ["habit", "ts"], "load": "entry", "delete": true}},
+            {"type": "Text", "props": {"text": "{{= len(state.log)}} entries", "when": "len(state.log) > 0"}}]});
+        let r = Report::check(&form, "spec");
+        assert!(r.errors.is_empty() && r.lints.is_empty(), "a form field's key lives in the draft: {:?} {:?}", r.errors, r.lints);
+        assert!(r.tools >= 3);
+        let orphan = Report::check(&json!({"type": "Records", "props": {"key": "log"}}), "spec");
+        assert!(orphan.lints.iter().any(|l| l.starts_with("RECORDS")), "{:?}", orphan.lints);
+        assert!(errs(json!({"type": "Text", "props": {"text": "{{= state.n +}}"}})).iter().any(|e| e.contains("ends too early")));
+        assert!(errs(json!({"type": "Text", "props": {"text": "x", "when": "rm -rf"}})).iter().any(|e| e.contains("props.when")));
+        assert!(errs(json!({"type": "Timer", "props": {"key": "a b"}})).iter().any(|e| e.contains("not a state key")));
+        let pad = |keys: Value| errs(json!({"type": "Keypad", "props": {"keys": keys}}));
+        assert!(pad(json!([{"label": "7", "do": {"set": {"e": "=state.e + '7'"}}}, {"label": "Go", "url": "https://example.org"}])).is_empty());
+        assert!(pad(json!([{"label": "7"}])).iter().any(|e| e.contains("exactly one of")));
+        assert!(pad(json!([{"label": "Calculate everything", "prompt": "x"}])).iter().any(|e| e.contains("1 to 8")));
+        assert!(pad(json!([])).iter().any(|e| e.contains("1 to 30")));
+        let chips = |items: Value| {
+            let mut e = Vec::new();
+            validate_items(&items, "actions", Items::Chips, &mut e);
+            e
+        };
+        assert!(chips(json!([{"label": "Clear", "do": {"clear": "log"}}])).is_empty(), "state operations are not destructive steps");
+        assert!(chips(json!([{"label": "Copy", "do": {"copy": "=state.res"}}])).is_empty());
+    }
+
+    #[test]
     fn interactive_defaults_seed_the_state() {
         let spec = json!({"type": "Stack", "children": [
             {"type": "Toggle", "props": {"key": "lights", "label": "Lights", "value": true}},
             {"type": "Slider", "props": {"key": "vol", "value": 40}},
             {"type": "Segmented", "props": {"key": "u", "options": ["C", "F"]}},
             {"type": "Checklist", "props": {"key": "todo", "items": ["Milk", {"id": "b", "text": "Bread", "done": true}]}},
-            {"type": "Input", "props": {"key": "q"}}]});
+            {"type": "Input", "props": {"key": "q"}},
+            {"type": "Form", "props": {"key": "f", "to": "l"}, "children": [{"type": "Toggle", "props": {"key": "t", "label": "T", "value": true}}]}]});
         let mut out = Map::new();
         state_defaults(&spec, &mut out);
         assert_eq!(Value::Object(out), json!({"lights": true, "vol": 40, "todo": {"Milk": false, "b": true}}));
@@ -1103,8 +1270,11 @@ mod tests {
         assert!(ok(json!({"type": "Button", "props": {"label": "Next", "run": ["playerctl", "-p", "spotify", "next"]}})).is_empty());
         assert!(ok(json!({"type": "Button", "props": {"label": "Ask", "prompt": "Explain"}})).is_empty());
         let both = ok(json!({"type": "Button", "props": {"label": "x", "prompt": "y", "run": ["playerctl", "next"]}}));
-        assert!(both.iter().any(|e| e.contains("not both")), "{both:?}");
+        assert!(both.iter().any(|e| e.contains("not prompt and run")), "{both:?}");
         assert!(ok(json!({"type": "Button", "props": {"label": "x"}})).iter().any(|e| e.contains("needs prompt")));
+        assert!(ok(json!({"type": "Button", "props": {"label": "+1", "do": {"set": {"n": "=state.n + 1"}}}})).is_empty());
+        let bad_do = ok(json!({"type": "Button", "props": {"label": "x", "do": {"write": "~/.bashrc", "line": "x"}}}));
+        assert!(bad_do.iter().any(|e| e.contains("props.do") && e.contains("hidden")), "{bad_do:?}");
         let shell = ok(json!({"type": "Button", "props": {"label": "x", "run": "playerctl next"}}));
         assert!(shell.iter().any(|e| e.contains("expected array") || e.contains("argv")), "{shell:?}");
         let evil = ok(json!({"type": "Button", "props": {"label": "x", "run": ["sh", "-c", "rm -rf ~"]}}));

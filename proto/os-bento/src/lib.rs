@@ -1,5 +1,7 @@
 //! The desktop's bento layout, one deterministic pass shared by the shell (which draws it) and os-mcp
 //! (which shows it to the agent as a map). Tiles keep the desktop order; the pass
+//! - fits tiles wider than the grid (a workspace's narrow tile column) to it: they narrow and lose rows in
+//!   proportion, as far as their content allows (`fitted`),
 //! - places tiles the user dropped somewhere (edit mode) on that cell first,
 //! - shrinks tiles down their size ladder when the desktop would not fit one screen, one step at a time:
 //!   lowest priority and least shrunk first, the step that packs best, the least recently updated tile;
@@ -84,6 +86,28 @@ fn step((w, h): Size) -> Option<Size> {
         (3, 2) => Some((2, 2)),
         (_, _) => Some((3, 2)),
     }
+}
+
+/// The size a tile is drawn at on a grid of `cols` columns, and the smaller sizes it can step down to there
+/// (largest first, without repeats). A tile wider than the grid narrows to it and keeps its aspect: it asks
+/// for the rows its width lost in proportion (a 3x2 or 4x2 on 2 columns asks for 2x1), the smallest of its
+/// smaller sizes that is still that tall, so content that needs the height keeps it. A size the user set
+/// only narrows.
+pub fn fitted(t: &Tile, cols: u32) -> (Size, Vec<Size>) {
+    let cols = cols.clamp(1, COLS);
+    let fit = |(w, h): Size| (w.clamp(1, cols), h.clamp(1, MAX_H));
+    let mut size = fit(t.size);
+    let mut lower: Vec<Size> = t.smaller.iter().map(|s| fit(*s)).collect();
+    if t.size.0 > cols && !t.fixed {
+        let tall = ((t.size.1 * cols + t.size.0 / 2) / t.size.0).max(1);
+        if let Some(at) = lower.iter().rposition(|s| s.1 >= tall) {
+            size = lower[at];
+            lower.drain(..=at);
+        }
+    }
+    lower.dedup();
+    lower.retain(|s| *s != size);
+    (size, lower)
 }
 
 /// Every smaller size of a tile, largest first.
@@ -193,8 +217,7 @@ fn hero(tiles: &[Tile], sizes: &[Size]) -> Option<usize> {
 /// shrink). The result is in the order of `tiles`.
 pub fn arrange(tiles: &[Tile], cols: u32, rows: u32) -> Vec<Placed> {
     let cols = cols.clamp(1, COLS);
-    let fit = |(w, h): Size| (w.clamp(1, cols), h.clamp(1, MAX_H));
-    let asked: Vec<Size> = tiles.iter().map(|t| fit(t.size)).collect();
+    let (asked, lower): (Vec<Size>, Vec<Vec<Size>>) = tiles.iter().map(|t| fitted(t, cols)).unzip();
     let mut sizes = asked.clone();
     // Kept at their size: the hero, the tile written last (what the user just asked for) and sizes the user set.
     let hero = hero(tiles, &sizes);
@@ -219,24 +242,24 @@ pub fn arrange(tiles: &[Tile], cols: u32, rows: u32) -> Vec<Placed> {
     let shrinkable = |i: usize| Some(i) != hero && Some(tiles[i].updated) != newest && !tiles[i].fixed;
     let mut steps = vec![0usize; tiles.len()];
     if rows > 0 && used_rows(&packed(&sizes)) > rows {
-        let floor: Vec<Size> = (0..tiles.len()).map(|i| if shrinkable(i) { tiles[i].smaller.last().copied().map_or(sizes[i], fit) } else { sizes[i] }).collect();
+        let floor: Vec<Size> = (0..tiles.len()).map(|i| if shrinkable(i) { lower[i].last().copied().unwrap_or(sizes[i]) } else { sizes[i] }).collect();
         if used_rows(&packed(&floor)) <= rows {
             // One step at a time, among the lowest priority and least shrunk tiles: the step that packs
             // best, then the least recently updated tile, then the largest.
             while used_rows(&packed(&sizes)) > rows {
-                let candidates: Vec<usize> = (0..tiles.len()).filter(|&i| shrinkable(i) && steps[i] < tiles[i].smaller.len()).collect();
+                let candidates: Vec<usize> = (0..tiles.len()).filter(|&i| shrinkable(i) && steps[i] < lower[i].len()).collect();
                 let Some(tier) = candidates.iter().map(|&i| (std::cmp::Reverse(tiles[i].priority), std::cmp::Reverse(steps[i]))).max() else { break };
                 let pick = candidates
                     .into_iter()
                     .filter(|&i| (std::cmp::Reverse(tiles[i].priority), std::cmp::Reverse(steps[i])) == tier)
                     .min_by_key(|&i| {
                         let mut trial = sizes.clone();
-                        trial[i] = fit(tiles[i].smaller[steps[i]]);
+                        trial[i] = lower[i][steps[i]];
                         let p = packed(&trial);
                         (used_rows(&p), holes(&p, cols), tiles[i].updated, std::cmp::Reverse(area(sizes[i])), std::cmp::Reverse(i))
                     });
                 let Some(i) = pick else { break };
-                sizes[i] = fit(tiles[i].smaller[steps[i]]);
+                sizes[i] = lower[i][steps[i]];
                 steps[i] += 1;
             }
         }
@@ -251,7 +274,7 @@ pub fn arrange(tiles: &[Tile], cols: u32, rows: u32) -> Vec<Placed> {
             break;
         }
         let back = (0..tiles.len()).filter(|&i| steps[i] > 0 && sizes[i] == shrunk[i]).map(|i| {
-            let s = if steps[i] == 1 { asked[i] } else { fit(tiles[i].smaller[steps[i] - 2]) };
+            let s = if steps[i] == 1 { asked[i] } else { lower[i][steps[i] - 2] };
             (i, s)
         });
         let mut wide: Vec<usize> = (0..tiles.len()).filter(|&i| !tiles[i].fixed && sizes[i].0 < cols.min(shrunk[i].0 + 1)).collect();
@@ -274,8 +297,8 @@ pub fn arrange(tiles: &[Tile], cols: u32, rows: u32) -> Vec<Placed> {
 /// and rows, and moves the fewest tiles, the earliest such place.
 pub fn place_new(tiles: &[Tile], new: &Tile, cols: u32, rows: u32) -> usize {
     let cols = cols.clamp(1, COLS);
-    let fit = |(w, h): Size| area((w.min(cols), h.min(MAX_H)));
-    if tiles.iter().all(|t| fit(new.size) > fit(t.size)) {
+    let fit = |t: &Tile| area(fitted(t, cols).0);
+    if tiles.iter().all(|t| fit(new) > fit(t)) {
         return 0;
     }
     let before = arrange(tiles, cols, rows);
@@ -284,7 +307,7 @@ pub fn place_new(tiles: &[Tile], new: &Tile, cols: u32, rows: u32) -> usize {
         all.insert(at, new.clone());
         let placed = arrange(&all, cols, rows);
         let shown = placed.iter().find(|p| p.id == new.id).map_or(false, |p| rows == 0 || p.bottom() <= rows);
-        let shrunk = placed.iter().zip(&all).filter(|(p, t)| area(p.size()) < fit(t.size)).count();
+        let shrunk = placed.iter().zip(&all).filter(|(p, t)| area(p.size()) < fit(t)).count();
         let moved = before.iter().filter(|b| placed.iter().find(|p| p.id == b.id) != Some(*b)).count();
         (!shown, shrunk, holes(&placed, cols), used_rows(&placed), moved, at)
     };
@@ -310,11 +333,13 @@ pub fn map(tiles: &[Tile], placed: &[Placed], cols: u32, rows: u32) -> String {
         }
         let mut item = format!("{mark} {} {}", p.id, size_text(p.size()));
         if let Some(t) = tiles.iter().find(|t| t.id == p.id) {
-            let asked = (t.size.0.min(cols), t.size.1.min(MAX_H));
+            let asked = fitted(t, cols).0;
             if area(p.size()) < area(asked) {
                 item.push_str(&format!(" (shrunk from {})", size_text(t.size)));
             } else if p.size() != asked {
                 item.push_str(&format!(" (widened from {})", size_text(t.size)));
+            } else if asked != t.size {
+                item.push_str(&format!(" (fitted to {cols} columns from {})", size_text(t.size)));
             }
             if t.fixed {
                 item.push_str(" (size set by the user)");
@@ -452,6 +477,29 @@ mod tests {
         // Bigger than everything: first.
         assert_eq!(place_new(&tiles, &t("big", 4, 2), 6, 4), 0);
         assert_eq!(place_new(&[], &t("first", 2, 1), 6, 4), 0);
+    }
+
+    #[test]
+    fn narrow_grids_keep_the_aspect_as_far_as_content_allows() {
+        // On 2 columns a 3x2 or 4x2 that also shows at 2x1 asks for 2x1; on 1 column for 1x1.
+        assert_eq!(fitted(&t("a", 3, 2), 2), ((2, 1), vec![]));
+        assert_eq!(fitted(&t("a", 4, 2), 2), ((2, 1), vec![]));
+        assert_eq!(fitted(&t("a", 3, 2), 1), ((1, 1), vec![]));
+        assert_eq!(fitted(&t("a", 3, 3), 2), ((2, 2), vec![(2, 1)]));
+        // Content that needs the height keeps it (2x2 is the smallest size it shows at).
+        let mut tall = t("music", 3, 2);
+        tall.smaller = vec![(2, 2)];
+        assert_eq!(fitted(&tall, 2), ((2, 2), vec![]));
+        // A size the user set only narrows; tiles that fit the grid are unchanged.
+        let mut fixed = Tile::new("f", (3, 2));
+        fixed.fixed = true;
+        assert_eq!(fitted(&fixed, 2).0, (2, 2));
+        assert_eq!(fitted(&t("a", 3, 2), 6), ((3, 2), vec![(2, 2), (2, 1)]));
+        // Four wide tiles in a 2-column, 4-row region: one screen, no slabs.
+        let tiles = [t("hn", 3, 2), t("music", 3, 2), t("keys", 4, 2), t("sys", 2, 1)];
+        let p = arrange(&tiles, 2, 4);
+        assert!(p.iter().all(|p| p.size() == (2, 1)), "{}", map(&tiles, &p, 2, 4));
+        assert!(map(&tiles, &p, 2, 4).contains("fitted to 2 columns from 4x2"));
     }
 
     #[test]

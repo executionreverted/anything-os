@@ -15,7 +15,7 @@ pub struct Section {
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
-pub const SECTIONS: [Section; 19] = [
+pub const SECTIONS: [Section; 20] = [
     Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
     Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
@@ -23,8 +23,9 @@ pub const SECTIONS: [Section; 19] = [
     Section { id: "uisounds", title: "sec_uisounds", icon: Icon::Music, words: "ui sounds clicks feedback arayüz sesleri tık" },
     Section { id: "appearance", title: "sec_appearance", icon: Icon::Palette, words: "look theme style font görünüm tema yazı tipi" },
     Section { id: "input", title: "sec_input", icon: Icon::Keyboard, words: "keyboard mouse touchpad pointer klavye fare dokunmatik" },
+    Section { id: "shortcuts", title: "sec_shortcuts", icon: Icon::Keyboard, words: "keyboard shortcuts hotkeys keybindings binds keys combination klavye kısayolları kısayol tuşlar tuş ataması" },
     Section { id: "power", title: "sec_power", icon: Icon::Power, words: "battery sleep lock idle güç pil uyku kilit" },
-    Section { id: "notifications", title: "sec_notifications", icon: Icon::Bell, words: "alerts mako dnd bildirim uyarı" },
+    Section { id: "notifications", title: "sec_notifications", icon: Icon::Bell, words: "alerts bell dnd bildirim uyarı zil" },
     Section { id: "datetime", title: "sec_datetime", icon: Icon::Clock, words: "clock time zone date saat tarih saat dilimi" },
     Section { id: "language", title: "sec_language", icon: Icon::Languages, words: "locale language dil türkçe english" },
     Section { id: "apps", title: "sec_apps", icon: Icon::AppWindow, words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
@@ -91,6 +92,7 @@ pub const ITEMS: &[Item] = items![
     "gaps_out", "appearance", "l_gaps_out", "", "window margin pencere kenar";
     "radius", "appearance", "l_radius", "", "corners rounding köşe yuvarlak";
     "border", "appearance", "l_border", "", "window outline pencere çerçeve";
+    "window_opacity", "appearance", "l_window_opacity", "h_window_opacity", "transparency translucent glass see-through saydamlık şeffaf cam";
     "theme_reset", "appearance", "l_theme_reset", "h_theme_reset", "default restore varsayılan geri";
     "kb_layouts", "input", "l_kb_layouts", "", "keyboard language layout klavye düzeni q f";
     "kb_switch", "input", "l_kb_switch", "h_kb_switch", "switch layout shortcut düzen değiştir kısayol";
@@ -101,6 +103,9 @@ pub const ITEMS: &[Item] = items![
     "tp_natural_scroll", "input", "l_tp_natural_scroll", "", "touchpad scroll reverse dokunmatik ters";
     "tap_to_click", "input", "l_tap_to_click", "", "touchpad tap dokunmatik dokun";
     "dwt", "input", "l_dwt", "", "touchpad typing palm dokunmatik yazarken";
+    "shortcut_list", "shortcuts", "l_shortcut_list", "h_shortcut_list", "keyboard shortcuts hotkeys keys bindings record change klavye kısayol tuş atama kaydet değiştir";
+    "shortcut_add", "shortcuts", "l_shortcut_add", "h_shortcut_add", "custom new command agent prompt os-ctl özel yeni komut ajan istem";
+    "shortcuts_reset", "shortcuts", "l_shortcuts_reset", "h_shortcuts_reset", "keyboard shortcuts default restore klavye kısayol varsayılan geri yükle";
     "battery", "power", "l_battery", "", "charge charging şarj";
     "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
     "idle_dim", "power", "l_idle_dim", "", "dim brightness backlight karart parlaklık";

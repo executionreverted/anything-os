@@ -1,5 +1,5 @@
 //! The OS look outside the GPUI apps, through `os-theme` (it validates, backs up to ~/attic, writes
-//! ~/.config/os/theme.toml and reloads Hyprland, GTK, mako, hypridle …). Colours are not offered: the
+//! ~/.config/os/theme.toml and reloads Hyprland, GTK, hypridle …). Colours are not offered: the
 //! palette is mono and the accent carries meaning, so only sizes, shape and idle times are exposed.
 use crate::sys::{run, run_for, CmdErr};
 use std::collections::HashMap;

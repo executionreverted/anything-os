@@ -1,0 +1,48 @@
+{
+  "data": {
+    "count": 2,
+    "lines": [
+      "- milk",
+      "- call Ada"
+    ],
+    "tail": [
+      "- milk",
+      "- call Ada"
+    ],
+    "text": "- milk\n- call Ada"
+  },
+  "size": "3x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "do": [
+            {
+              "line": "='- ' + state.line",
+              "write": "~/Notes/inbox.md"
+            },
+            {
+              "clear": "line"
+            }
+          ],
+          "key": "line",
+          "placeholder": "Add a note"
+        },
+        "type": "Input"
+      },
+      {
+        "props": {
+          "icon": "file-text",
+          "items": "{{tail|tail:1}}",
+          "key": "latest"
+        },
+        "type": "List"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

@@ -37,12 +37,18 @@ mod keys;
 mod keysheet;
 mod launcher;
 mod layout;
+mod ledger;
+mod live;
 mod media;
 mod mention;
 mod menu;
+mod notices;
+mod notifyd;
+mod offline;
 mod orb;
 mod osd;
 mod present;
+mod presence;
 mod segments;
 mod settings;
 mod sfx;
@@ -50,6 +56,7 @@ mod skills;
 mod surfaces;
 mod switcher;
 mod tile;
+mod tileapps;
 mod topbar;
 mod turn;
 mod voice;
@@ -256,6 +263,8 @@ pub struct Shell {
     sources: datasrc::Sources,
     /// Buttons' direct actions (`run`) in flight or recently failed.
     actions: actions::Actions,
+    /// Tile apps' bridges: pending writes, clipboard reads, countdowns (tileapps.rs).
+    tileapps: tileapps::TileApps,
     /// Tiles the user referenced for the next message (right click > refer, or @mention).
     refs: Vec<String>,
     /// Files and folders (@mention, drop, /attach) and skills ($mention) attached to the next message.
@@ -283,6 +292,17 @@ pub struct Shell {
     composer: composer::Composer,
     /// The running turn's record for tile provenance (turn.rs).
     turn: turn::Turn,
+    /// The notification center (notices.rs, the daemon in notifyd.rs).
+    notices: notices::Notices,
+    /// What the agent did today (ledger.rs).
+    ledger: ledger::Ledger,
+    /// The provider refused the agent (offline.rs), the harness log's mark for this turn, and the last
+    /// prompt (RETRY sends it again).
+    offline: Option<offline::Offline>,
+    watch: offline::Watch,
+    last_prompt: Option<(PromptKind, String)>,
+    /// The bar's agent dropdown should open on its model list or its TODAY tab.
+    bar_agent: Option<topbar::AgentView>,
 }
 
 impl Shell {
@@ -340,6 +360,7 @@ impl Shell {
             running: apps::Running::new(),
             sources: datasrc::Sources::new(),
             actions: actions::Actions::new(),
+            tileapps: tileapps::TileApps::new(),
             refs: Vec::new(),
             files: Vec::new(),
             skill_refs: Vec::new(),
@@ -357,6 +378,12 @@ impl Shell {
             ws: workspaces::Ws::new(),
             composer: composer::Composer::new(),
             turn: turn::Turn::default(),
+            notices: notices::Notices::new(),
+            ledger: ledger::Ledger::new(),
+            offline: None,
+            watch: offline::Watch::new(),
+            last_prompt: None,
+            bar_agent: None,
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -379,6 +406,8 @@ impl Shell {
     }
 
     fn connect(&mut self) {
+        // A fresh harness gets a fresh chance: a refusal is only known again when it happens again.
+        self.offline = None;
         self.sys(format!("connecting to agent: {}", self.agent_cmd));
         match acp::Client::spawn(&self.agent_cmd, &[], None) {
             Ok(mut client) => {
@@ -424,6 +453,8 @@ impl Shell {
         self.streaming = None;
         self.current_kind = kind;
         self.begin_turn(kind, text);
+        self.remember_prompt(kind, text);
+        self.watch.start();
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
         let text = format!("{text}\n\n{}", self.desktop_context(kind));
         self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
@@ -446,7 +477,7 @@ impl Shell {
              leave it empty until the user asks for something. The top bar already shows the time and date, so never \
              add a clock or date tile unless the user asks for one. A question or a request for ideas gets a proposal \
              (offer_choices), never tiles nobody asked for. Replies are plain sentences without — or · chains. Greet \
-             the user in one short sentence. Check a tile with preview, never with screenshots. \
+             the user in one short sentence. Render results are already linted: never preview tiles or take screenshots.\
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
              (it is purged automatically after a few days).",
@@ -496,7 +527,16 @@ impl Shell {
             })
             .collect();
         let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
-        let on = self.ws.current().map(|d| format!(" (workspace {})", d.name)).unwrap_or_default();
+        // A workspace that hides global tiles takes the new ones; its tile column is narrow.
+        let on = self
+            .ws
+            .current()
+            .map(|d| {
+                let cols = d.region.map(|r| format!(", {} tile columns wide", workspaces::region_cols(r.w))).unwrap_or_default();
+                let own = if d.show_global { "" } else { ", new tiles go to it" };
+                format!(" (workspace {}{cols}{own})", d.name)
+            })
+            .unwrap_or_default();
         let mut out = format!(
             "[OS context] Local time {}. The top bar shows the time, date and status (network, sound, battery, \
              weather). Desktop{on}: {desktop}.",
@@ -510,8 +550,9 @@ impl Shell {
             out.push_str(
                 " Rules: a question or a request for ideas (\"what could we add?\") is answered, not acted on: \
                  propose 2-4 things that are not on screen or in the top bar with offer_choices and build only \
-                 the one the user picks. A command (\"add a clock\") is done directly. Never add a tile that shows \
-                 what a listed tile shows; update that tile. Replies are plain sentences without — or · chains.",
+                 the one the user picks. A command (\"add a clock\") is done directly; several tiles or a dashboard \
+                 is one render_many call, then a one-line reply. Never add a tile that shows what a listed tile \
+                 shows; update that tile. Replies are plain sentences without — or · chains.",
             );
         }
         out
@@ -535,6 +576,10 @@ impl Shell {
                     self.sys(format!("could not load previous session ({msg}), opening a new one"));
                     self.loading = false;
                     self.new_session();
+                }
+                Pending::Prompt if offline::classify(&msg).is_some() => {
+                    self.sys(format!("agent error: {msg}"));
+                    self.go_offline(offline::classify(&msg).expect("a refusal"));
                 }
                 _ => {
                     self.sys(format!("agent error: {msg}"));
@@ -627,6 +672,9 @@ impl Shell {
                 self.state = AgentState::Idle;
                 self.streaming = None;
                 self.end_building();
+                if reply.is_empty() {
+                    self.check_empty_turn();
+                }
             }
         }
     }
@@ -670,9 +718,11 @@ impl Shell {
         let kind = u.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
         let text = u.pointer("/content/text").and_then(|t| t.as_str()).unwrap_or("");
         if kind.starts_with("tool_call") && !self.loading {
-            // The tile a tool call names is the agent's focus (its crop marks light up under it).
-            self.backdrop.note_tile(u);
+            // What a tool call works on glows (presence.rs); a tile it builds grows in place (live.rs).
+            self.note_presence(u);
+            self.note_build(kind, u);
             self.note_tool(u);
+            self.ledger_note(u);
         }
         if let Some(opts) = u.get("configOptions") {
             let parsed = settings::parse(opts);
@@ -694,15 +744,6 @@ impl Shell {
                 if status == "completed" || status == "failed" {
                     self.tool_until = None;
                 }
-                // The arguments often arrive with the update: rebuilding an existing tile needs no ghost.
-                if let Some(id) = u.pointer("/rawInput/id").and_then(|v| v.as_str()) {
-                    if self.canvas.views.contains_key(id) {
-                        self.end_building();
-                    }
-                }
-                if status == "failed" {
-                    self.end_building();
-                }
             }
             // Outside a replay the shell's own prompts are never echoed: a user message now is one the harness
             // wrote itself (OpenCode's "Continue if you have next steps…" after a compaction).
@@ -719,14 +760,6 @@ impl Shell {
                 let title = u.get("title").and_then(|t| t.as_str()).unwrap_or("tool").to_string();
                 self.sys(format!("⚙ {title}"));
                 self.tool_until = Some(Instant::now() + Duration::from_secs(4));
-                // A tile is being built: a ghost module holds its place until the folder scan finds it.
-                if !self.loading && title.to_lowercase().contains("render_ui") {
-                    let id = u.pointer("/rawInput/id").and_then(|v| v.as_str());
-                    if !id.map_or(false, |id| self.canvas.views.contains_key(id)) {
-                        let size = u.pointer("/rawInput/size").and_then(|v| v.as_str()).map(canvas::parse_size).unwrap_or((2, 1));
-                        self.desk.building = Some(desktop::Building { since: Instant::now(), size });
-                    }
-                }
                 if !self.loading {
                     self.fx(Fx::Tool, None);
                 }
@@ -891,6 +924,9 @@ impl Shell {
 
     /// Sends a message from the user (typed, or a button in a generated tile) to the agent.
     pub(crate) fn user_prompt(&mut self, text: String) {
+        if self.offline.is_some() {
+            self.retry_with_new_message();
+        }
         // The QUEUED notice never covers an alert (a permission ask must stay visible until answered).
         let alert_up = self.caption.as_ref().map_or(false, |c| c.alert && c.visible());
         if (self.state != AgentState::Idle || self.session_id.is_none()) && !alert_up {
@@ -905,6 +941,9 @@ impl Shell {
     /// Returns true when it changed something visible.
     fn tick_background(&mut self) -> bool {
         let mut changed = self.poll_inbox();
+        changed |= self.tick_notices();
+        // A silent turn whose provider refused ends at once (offline.rs).
+        changed |= self.check_silent_turn();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.
         if self.state == AgentState::Thinking && self.last_activity.elapsed() >= PROMPT_TIMEOUT {
             if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
@@ -959,15 +998,19 @@ impl Shell {
         }
         changed |= self.island.osd.tick() | self.island.keysheet.tick();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
+        changed |= self.tick_live();
         let added = self.scan_tiles();
         changed |= self.tick_cleanup();
-        // The first scan reports everything on disk as "added": only later arrivals print in.
+        // The first scan reports everything on disk as "added": only later arrivals print in, or resolve
+        // in place when the agent was seen building them (live.rs).
         let fresh = self.canvas.scans > 1;
         for id in added {
             log::info!("[canvas] new tile: {id}");
             changed = true;
             if fresh {
-                self.desk.born.insert(id, Instant::now());
+                if !self.adopt_build(&id) {
+                    self.desk.born.insert(id, Instant::now());
+                }
                 self.end_building();
                 self.fx(Fx::TilePrint, None);
             }
@@ -978,6 +1021,7 @@ impl Shell {
         self.desk.born.retain(|_, t| t.elapsed().as_secs_f32() < 1.0);
         // Data-bound tiles refresh themselves; the agent is not involved.
         // A finished button action refreshes its tile's source at once (playing -> paused shows now).
+        changed |= self.tick_tileapps();
         let (refresh, keys_changed) = self.actions.tick();
         changed |= keys_changed;
         for id in refresh {

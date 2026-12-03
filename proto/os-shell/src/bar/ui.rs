@@ -119,6 +119,180 @@ pub const RAIN: Rows = [0b0011000, 0b0111110, 0b1111111, 0, 0b1010100, 0b0101010
 pub const SNOW: Rows = [0b0011000, 0b0111110, 0b1111111, 0, 0b0101010, 0, 0b1010101];
 pub const POWER: Rows = [0b0001000, 0b0101010, 0b1001001, 0b1000001, 0b1000001, 0b0100010, 0b0011100];
 pub const STORM: Rows = [0b0011000, 0b0111110, 0b1111111, 0b0001000, 0b0010000, 0b0001000, 0b0010000];
+/// Pencil for the EDIT key: a diagonal pencil, tip at the bottom left.
+///
+/// . . . . . # .
+/// . . . . # # #
+/// . . . # # # .
+/// . . # # # . .
+/// . # # # . . .
+/// . # # . . . .
+/// # . . . . . .
+pub const PENCIL: Rows = [0b0000010, 0b0000111, 0b0001110, 0b0011100, 0b0111000, 0b0110000, 0b1000000];
+/// Check mark for the EDIT key in edit mode (done).
+///
+/// . . . . . . .
+/// . . . . . . .
+/// . . . . . . #
+/// . . . . . # .
+/// # . . . # . .
+/// . # . # . . .
+/// . . # . . . .
+pub const CHECK: Rows = [0b0000000, 0b0000000, 0b0000001, 0b0000010, 0b1000100, 0b0101000, 0b0010000];
+/// Bell for the notification module (a knob on top, a clapper below).
+///
+/// . . . # . . .
+/// . . # . # . .
+/// . # . . . # .
+/// . # . . . # .
+/// . # . . . # .
+/// # # # # # # #
+/// . . . # . . .
+pub const BELL: Rows = [0b0001000, 0b0010100, 0b0100010, 0b0100010, 0b0100010, 0b1111111, 0b0001000];
+/// Lit slash laid over BELL during do not disturb (draw BELL dim behind it).
+///
+/// # . . . . . .
+/// . # . . . . .
+/// . . # . . . .
+/// . . . # . . .
+/// . . . . # . .
+/// . . . . . # .
+/// . . . . . . #
+pub const BELL_SLASH: Rows = [0b1000000, 0b0100000, 0b0010000, 0b0001000, 0b0000100, 0b0000010, 0b0000001];
+/// Briefcase for the 'work' workspace: a handle, a body with a clasp.
+///
+/// . . # # # . .
+/// . . # . # . .
+/// # # # # # # #
+/// # . . . . . #
+/// # . . # . . #
+/// # . . . . . #
+/// # # # # # # #
+pub const BRIEFCASE: Rows = [0b0011100, 0b0010100, 0b1111111, 0b1000001, 0b1001001, 0b1000001, 0b1111111];
+/// Target (crosshair) for the 'focus' workspace: a ring around a centre dot.
+///
+/// . . # # # . .
+/// . # . . . # .
+/// # . . . . . #
+/// # . . # . . #
+/// # . . . . . #
+/// . # . . . # .
+/// . . # # # . .
+pub const TARGET: Rows = [0b0011100, 0b0100010, 0b1000001, 0b1001001, 0b1000001, 0b0100010, 0b0011100];
+/// Four-point sparkle for the 'sparkle' workspace and the digest row.
+///
+/// . . . # . . .
+/// . . . # . . .
+/// . . # . # . .
+/// # # . . . # #
+/// . . # . # . .
+/// . . . # . . .
+/// . . . # . . .
+pub const SPARKLE: Rows = [0b0001000, 0b0001000, 0b0010100, 0b1100011, 0b0010100, 0b0001000, 0b0001000];
+/// Gamepad for the 'fun' workspace: a body with a d-pad hole and a button hole.
+///
+/// . . . . . . .
+/// . # # # # # .
+/// # . # . . . #
+/// # # # . # . #
+/// # . # . . . #
+/// . # # . # # .
+/// . . . . . . .
+pub const GAMEPAD: Rows = [0b0000000, 0b0111110, 0b1010001, 0b1110101, 0b1010001, 0b0110110, 0b0000000];
+/// The digit 1 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . . # . . .
+/// . . # # . . .
+/// . . . # . . .
+/// . . . # . . .
+/// . . . # . . .
+/// . . . # . . .
+/// . . # # # . .
+/// The digit 2 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . # # # . .
+/// . # . . . # .
+/// . . . . . # .
+/// . . . . # . .
+/// . . . # . . .
+/// . . # . . . .
+/// . # # # # # .
+/// The digit 3 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . # # # # # .
+/// . . . . # . .
+/// . . . # . . .
+/// . . . . # . .
+/// . . . . . # .
+/// . # . . . # .
+/// . . # # # . .
+/// The digit 4 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . . . # . .
+/// . . . # # . .
+/// . . # . # . .
+/// . # . . # . .
+/// . # # # # # .
+/// . . . . # . .
+/// . . . . # . .
+/// The digit 5 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . # # # # # .
+/// . # . . . . .
+/// . # # # # . .
+/// . . . . . # .
+/// . . . . . # .
+/// . # . . . # .
+/// . . # # # . .
+/// The digit 6 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . . # # . .
+/// . . # . . . .
+/// . # . . . . .
+/// . # # # # . .
+/// . # . . . # .
+/// . # . . . # .
+/// . . # # # . .
+/// The digit 7 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . # # # # # .
+/// . . . . . # .
+/// . . . . # . .
+/// . . . # . . .
+/// . . # . . . .
+/// . . # . . . .
+/// . . # . . . .
+/// The digit 8 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . # # # . .
+/// . # . . . # .
+/// . # . . . # .
+/// . . # # # . .
+/// . # . . . # .
+/// . # . . . # .
+/// . . # # # . .
+/// The digit 9 in a 5x7 dot font, for a workspace tab without an icon.
+///
+/// . . # # # . .
+/// . # . . . # .
+/// . # . . . # .
+/// . . # # # # .
+/// . . . . . # .
+/// . . . . # . .
+/// . . # # . . .
+/// The digits 1–9 (index 0 is 1), each a 5×7 font centred in the 7×7 grid.
+pub const DIGITS: [Rows; 9] = [
+    [0b0001000, 0b0011000, 0b0001000, 0b0001000, 0b0001000, 0b0001000, 0b0011100], // 1
+    [0b0011100, 0b0100010, 0b0000010, 0b0000100, 0b0001000, 0b0010000, 0b0111110], // 2
+    [0b0111110, 0b0000100, 0b0001000, 0b0000100, 0b0000010, 0b0100010, 0b0011100], // 3
+    [0b0000100, 0b0001100, 0b0010100, 0b0100100, 0b0111110, 0b0000100, 0b0000100], // 4
+    [0b0111110, 0b0100000, 0b0111100, 0b0000010, 0b0000010, 0b0100010, 0b0011100], // 5
+    [0b0001100, 0b0010000, 0b0100000, 0b0111100, 0b0100010, 0b0100010, 0b0011100], // 6
+    [0b0111110, 0b0000010, 0b0000100, 0b0001000, 0b0010000, 0b0010000, 0b0010000], // 7
+    [0b0011100, 0b0100010, 0b0100010, 0b0011100, 0b0100010, 0b0100010, 0b0011100], // 8
+    [0b0011100, 0b0100010, 0b0100010, 0b0011110, 0b0000010, 0b0000100, 0b0011000], // 9
+];
+
 
 /// Signal bars: 4 bars of heights 2, 3, 5 and 7; the first `level` (0–4) are lit.
 pub fn bars(level: usize) -> (Rows, Rows) {
@@ -160,8 +334,9 @@ pub fn or(a: Rows, b: Rows) -> Rows {
     std::array::from_fn(|i| a[i] | b[i])
 }
 
-const DOT: f32 = 1.8;
-const STEP: f32 = 2.5;
+// Whole pixels, so every dot covers the same pixels (a half-pixel pitch rounds dots to 1 or 2 px).
+const DOT: f32 = 2.0;
+const STEP: f32 = 3.0;
 pub const GLYPH: f32 = DOT + 6.0 * STEP;
 
 /// A 7×7 glyph painted in one canvas: `lit` dots in `on`, the rest of `shape` in `dim`.
@@ -169,6 +344,10 @@ pub fn glyph(lit: Rows, shape: Rows, on: Rgba, dim: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b: Bounds<gpui::Pixels>, _, window, _| {
+            // Snap the origin to a device pixel so the grid doesn't straddle pixels.
+            let s = window.scale_factor();
+            let snap = |v: gpui::Pixels| px((f32::from(v) * s).round() / s);
+            let (x0, y0) = (snap(b.origin.x), snap(b.origin.y));
             for r in 0..7 {
                 for c in 0..7 {
                     let bit = 1u8 << (6 - c);
@@ -179,7 +358,7 @@ pub fn glyph(lit: Rows, shape: Rows, on: Rgba, dim: Rgba) -> impl IntoElement {
                     } else {
                         continue;
                     };
-                    let o = point(b.origin.x + px(c as f32 * STEP), b.origin.y + px(r as f32 * STEP));
+                    let o = point(x0 + px(c as f32 * STEP), y0 + px(r as f32 * STEP));
                     window.paint_quad(fill(Bounds::new(o, size(px(DOT), px(DOT))), color).corner_radii(px(DOT / 2.0)));
                 }
             }
@@ -275,6 +454,25 @@ mod tests {
         let (lit, _) = battery(60, false);
         assert_eq!(lit[3], 0b1111010);
         assert_eq!(battery(0, true).0[3], 0b1000011);
+    }
+
+    #[test]
+    fn dot_glyphs_fit_seven_bits_and_are_not_empty() {
+        let named: [(&str, Rows); 8] = [
+            ("PENCIL", PENCIL),
+            ("CHECK", CHECK),
+            ("BELL", BELL),
+            ("BELL_SLASH", BELL_SLASH),
+            ("BRIEFCASE", BRIEFCASE),
+            ("TARGET", TARGET),
+            ("SPARKLE", SPARKLE),
+            ("GAMEPAD", GAMEPAD),
+        ];
+        let digits: Vec<(String, Rows)> = DIGITS.iter().enumerate().map(|(i, d)| (format!("DIGITS[{i}]"), *d)).collect();
+        for (name, rows) in named.iter().map(|(n, r)| (n.to_string(), *r)).chain(digits) {
+            assert!(rows.iter().all(|r| r & 0x80 == 0), "{name} uses bits above the low 7");
+            assert!(rows.iter().any(|r| *r != 0), "{name} is empty");
+        }
     }
 
     #[test]

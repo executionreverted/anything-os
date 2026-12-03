@@ -3,7 +3,9 @@
 //! grid (lit by the field, brightest around the tile the agent works on). Pure maths, no I/O;
 //! `uniforms` packs it for the shader (still.rs evaluates the same field on the CPU).
 
+use crate::edge::{Edge, Tone, LEAN_FPS};
 use crate::ipc::{ClientMsg, Grid, Mode};
+use crate::tier::Tier;
 
 /// Grille pitch in logical px (D13).
 pub const PITCH: f32 = 24.0;
@@ -76,6 +78,22 @@ const HOMES: [Home; 3] = [
     Home { centre: (0.55, 0.45), size: (0.35, 0.30), drift: (0.08, 0.06), periods: (47.0, 59.0), alpha: 0.035 },
 ];
 const P4_ALPHA: f32 = 0.05;
+/// While a tool call works on something (a tile, a window), the field leans toward it: every pool's
+/// centre moves this share of the way there (P4, the agent's lamp, goes all the way).
+const FOCUS_PULL: f32 = 0.08;
+
+/// Parallax (Full only: a Lean frame costs ~33 ms of CPU at 1080p, too much at pointer rate): the light
+/// layer moves up to `SHIFT_MAX` px against the pointer (at the screen's edge), the grille and crop
+/// marks `SHIFT_MARKS` of that, on a soft spring; `SHIFT_REST_S` after the last move it settles back
+/// to the centre.
+const SHIFT_MAX: f32 = 8.0;
+const SHIFT_MARKS: f32 = 0.4;
+const SHIFT: (f32, f32) = (40.0, 12.6);
+const SHIFT_REST_S: f32 = 2.0;
+/// The longest step the parallax spring takes at once.
+const SHIFT_MAX_DT: f32 = 0.05;
+/// Lean steps grille ripples and rings at this rate, only while they are in flight.
+const RING_LEAN_FPS: f32 = 4.0;
 
 /// A light preset (D10): where P1 goes, as fractions of the output.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -223,10 +241,17 @@ pub struct Field {
     full: bool,
     /// No window covers the output (the return-to-idle glint shows only then).
     pub in_front: bool,
+    edge: Edge,
+    /// Parallax offset of the light layer (x, y px), and when the pointer last moved (field clock).
+    shift: [Spring; 2],
+    last_pointer: f32,
+    /// The still tier draws only on changes: no parallax, and the edge light as it holds.
+    still: bool,
 }
 
 impl Field {
-    pub fn new(full: bool) -> Self {
+    pub fn new(tier: Tier) -> Self {
+        let full = tier == Tier::Gpu;
         let mut f = Self {
             w: 1920.0,
             h: 1080.0,
@@ -249,6 +274,10 @@ impl Field {
             last_glint: None,
             full,
             in_front: true,
+            edge: Edge::new(full),
+            shift: [Spring::new(SHIFT, 0.0); 2],
+            last_pointer: f32::NEG_INFINITY,
+            still: tier == Tier::Still,
         };
         f.retarget(0.0);
         f.snap();
@@ -319,6 +348,24 @@ impl Field {
                 } else if self.mode == Mode::Stage {
                     self.mode = Mode::Idle;
                 }
+                self.edge.set(Tone::of(self.mode), now);
+            }
+            ClientMsg::Edge { flash } => {
+                let Some(tone) = Tone::flash(flash) else {
+                    log::warn!("edge: unknown flash {flash:?}");
+                    return Change::default();
+                };
+                self.edge.flash(tone, now);
+            }
+            ClientMsg::Pointer { x, y } => {
+                // The spring carries it from here: Lean draws while it moves (`lean_fps`), Full anyway.
+                if self.full {
+                    let to = |v: Option<f32>| (0.5 - v.unwrap_or(0.5).clamp(0.0, 1.0)) * 2.0 * SHIFT_MAX;
+                    self.shift[0].target = to(*x);
+                    self.shift[1].target = to(*y);
+                    self.last_pointer = now;
+                }
+                return Change::default();
             }
             ClientMsg::Lock { .. } | ClientMsg::Ping { .. } => return Change::default(),
         }
@@ -338,6 +385,7 @@ impl Field {
             return;
         }
         self.mode = mode;
+        self.edge.set(Tone::of(mode), now);
         match mode {
             Mode::Thinking if was != Mode::Tool => {
                 // Three fronts, then steady until a tool call.
@@ -391,6 +439,8 @@ impl Field {
     /// Recomputes every spring target from mode, light and focus.
     fn retarget(&mut self, now: f32) {
         let (w, h) = (self.w, self.h);
+        let toward = self.focus.filter(|_| self.mode == Mode::Tool).map(|f| (f.x * w, f.y * h));
+        let lean = |c: (f32, f32)| toward.map_or(c, |t| (c.0 + (t.0 - c.0) * FOCUS_PULL, c.1 + (t.1 - c.1) * FOCUS_PULL));
         let scale = match self.mode {
             Mode::Thinking | Mode::Tool => 0.7,
             Mode::Alert => 0.6,
@@ -398,7 +448,7 @@ impl Field {
             _ => 1.0,
         };
         for (i, home) in HOMES.iter().enumerate() {
-            let c = (home.centre.0 * w, home.centre.1 * h);
+            let c = lean((home.centre.0 * w, home.centre.1 * h));
             let s = (0.5 * home.size.0 * w, 0.5 * home.size.1 * h);
             self.pools[i].aim(c, s, home.alpha * scale);
         }
@@ -416,7 +466,7 @@ impl Field {
                 light.intensity * 0.18
             };
             let a = if self.mode == Mode::Stage { a } else { a * scale };
-            self.pools[0].aim((c.0 * w, c.1 * h), (0.5 * s.0 * w, 0.5 * s.1 * h), a);
+            self.pools[0].aim(lean((c.0 * w, c.1 * h)), (0.5 * s.0 * w, 0.5 * s.1 * h), a);
         }
         let p4_alpha = match self.mode {
             Mode::Listening => 0.09,
@@ -459,7 +509,21 @@ impl Field {
     pub fn step(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.25);
         self.springs().for_each(|s| s.step(dt));
+        self.step_shift(dt);
         self.phase += dt * self.flow.x.max(0.0);
+    }
+
+    /// Advances the parallax spring; the first step after a pause starts from where it was.
+    fn step_shift(&mut self, dt: f32) {
+        let dt = dt.min(SHIFT_MAX_DT);
+        self.shift.iter_mut().for_each(|s| s.step(dt));
+    }
+
+    /// The rate Lean draws at for what is in flight (rings, the edge light's changes); 0 for none.
+    pub fn lean_fps(&self, now: f32) -> f32 {
+        let rings = if self.rings_active() { RING_LEAN_FPS } else { 0.0 };
+        let edge = if self.edge.animating(now) { LEAN_FPS } else { 0.0 };
+        rings.max(edge)
     }
 
     /// Housekeeping at time `now`: expires rings, the glint and a light's ttl.
@@ -477,6 +541,13 @@ impl Field {
         if self.light.until.is_some_and(|t| now >= t) {
             changed |= self.rest_light(now);
         }
+        if self.edge.settles_at().is_some_and(|t| now >= t) {
+            changed |= self.edge.expire(now);
+        }
+        if now - self.last_pointer >= SHIFT_REST_S {
+            self.last_pointer = f32::NEG_INFINITY;
+            self.shift.iter_mut().for_each(|s| s.target = 0.0);
+        }
         if self.glint_until.is_finite() && now >= self.glint_until {
             self.glint_until = f32::NEG_INFINITY;
             self.retarget(now);
@@ -490,10 +561,12 @@ impl Field {
         self.ripple.is_some() || self.ring.is_some()
     }
 
-    /// Seconds until the glint or a light ttl needs attention, if any.
+    /// Seconds until the glint, a light ttl, the edge light's settling or the parallax's return to
+    /// the centre needs attention, if any.
     pub fn next_deadline(&self, now: f32) -> Option<f32> {
         let glint = self.glint_until.is_finite().then_some(self.glint_until);
-        [glint, self.light.until].into_iter().flatten().map(|t| (t - now).max(0.0)).reduce(f32::min)
+        let rest = self.last_pointer.is_finite().then_some(self.last_pointer + SHIFT_REST_S);
+        [glint, self.light.until, self.edge.settles_at(), rest].into_iter().flatten().map(|t| (t - now).max(0.0)).reduce(f32::min)
     }
 
     /// Pool centre including the Full-tier drift at time `now`.
@@ -520,6 +593,10 @@ impl Field {
         let g = self.grid;
         u.grid = [g.x, g.y, g.dx, g.dy];
         u.marks = [g.cols as f32, g.top, if g.edit { 1.0 } else { 0.0 }, self.glow.x.clamp(0.0, 1.0)];
+        let [r, gr, b] = if self.still { self.edge.held() } else { self.edge.light(now) };
+        u.edge = [r, gr, b, 0.0];
+        let (sx, sy) = (self.shift[0].x, self.shift[1].x);
+        u.shift = [sx, sy, sx * SHIFT_MARKS, sy * SHIFT_MARKS];
         if let Some(f) = self.focus {
             let (cx, cy, hw, hh) = (f.x * self.w, f.y * self.h, 0.5 * f.w * self.w, 0.5 * f.h * self.h);
             u.focus = [cx - hw, cy - hh, cx + hw, cy + hh];
@@ -540,7 +617,7 @@ impl Field {
     }
 }
 
-/// The shader's uniform block: 12 vec4s.
+/// The shader's uniform block: 14 vec4s.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Uniforms {
@@ -561,6 +638,10 @@ pub struct Uniforms {
     pub marks: [f32; 4],
     /// the focus tile's rect: x0, y0, x1, y1 (logical px)
     pub focus: [f32; 4],
+    /// the edge light: colour × strength (premultiplied, 0..1); w unused
+    pub edge: [f32; 4],
+    /// parallax: light layer x, y, then grille and marks x, y (logical px)
+    pub shift: [f32; 4],
 }
 
 impl Uniforms {
@@ -571,6 +652,7 @@ impl Uniforms {
         let floats = self.res.iter().chain(&self.misc).chain(&self.ripple).chain(&self.ring);
         let floats = floats.chain(self.pools.iter().flatten()).chain(&self.alpha);
         let floats = floats.chain(&self.grid).chain(&self.marks).chain(&self.focus);
+        let floats = floats.chain(&self.edge).chain(&self.shift);
         for (chunk, f) in out.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
             *chunk = f.to_ne_bytes();
         }
@@ -583,14 +665,59 @@ mod tests {
     use super::*;
 
     fn idle() -> Field {
-        let mut f = Field::new(false);
+        let mut f = Field::new(Tier::Cpu);
         f.resize(1920.0, 1080.0);
         f
     }
 
     #[test]
-    fn uniform_block_is_twelve_vec4s() {
-        assert_eq!(Uniforms::SIZE, 12 * 16);
+    fn parallax_follows_the_pointer_then_settles_to_the_centre() {
+        let mut f = Field::new(Tier::Gpu);
+        f.resize(1920.0, 1080.0);
+        // Pointer at the right edge, top: the light moves left and down.
+        f.apply(&ClientMsg::Pointer { x: Some(1.0), y: Some(0.0) }, 0.0);
+        assert_eq!((f.shift[0].target, f.shift[1].target), (-SHIFT_MAX, SHIFT_MAX));
+        for _ in 0..60 {
+            f.step(1.0 / 30.0);
+        }
+        let u = f.uniforms(2.0, 1.0);
+        assert!((u.shift[0] + SHIFT_MAX).abs() < 0.1 && (u.shift[2] + SHIFT_MAX * SHIFT_MARKS).abs() < 0.1, "{:?}", u.shift);
+        assert_eq!(f.next_deadline(1.0), Some(SHIFT_REST_S - 1.0));
+        assert!(!f.tick(SHIFT_REST_S));
+        assert_eq!(f.shift[0].target, 0.0, "back to the centre after a still pointer");
+        assert_eq!(f.next_deadline(SHIFT_REST_S), None);
+
+        // Lean and still frames cost too much at pointer rate: no parallax there.
+        for tier in [Tier::Cpu, Tier::Still] {
+            let mut f = Field::new(tier);
+            f.apply(&ClientMsg::Pointer { x: Some(1.0), y: Some(1.0) }, 0.0);
+            assert_eq!((f.shift[0].target, f.lean_fps(0.0)), (0.0, 0.0), "{tier:?}");
+        }
+        let mut still = Field::new(Tier::Still);
+        still.apply(&ClientMsg::State { mode: Mode::Alert }, 0.0);
+        assert!(still.uniforms(0.0, 1.0).edge[0] > 0.1, "the still tier draws the tone as it holds");
+    }
+
+    #[test]
+    fn the_edge_light_follows_the_agent_state() {
+        let mut f = idle();
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 0.0);
+        let u = f.uniforms(1.0, 1.0);
+        assert!(u.edge[0] > u.edge[2] && u.edge[2] > 0.0, "amber {:?}", u.edge);
+        assert_eq!(f.lean_fps(0.3), LEAN_FPS, "the fade-in in keyframes");
+        assert_eq!(f.uniforms(1.0, 1.0).edge, f.uniforms(4.0, 1.0).edge, "Lean holds it without breathing");
+        f.apply(&ClientMsg::State { mode: Mode::Idle }, 10.0);
+        assert!(f.lean_fps(10.2) > 0.0 && f.next_deadline(10.0).is_some());
+        assert!(f.tick(11.0), "the frame that shows it dark");
+        assert_eq!(f.uniforms(11.0, 1.0).edge, [0.0; 4]);
+        f.apply(&ClientMsg::Edge { flash: "done".into() }, 20.0);
+        assert!(f.uniforms(20.1, 1.0).edge[2] > 0.1);
+        assert!(f.tick(22.0) && f.lean_fps(22.0) == 0.0);
+    }
+
+    #[test]
+    fn uniform_block_is_fourteen_vec4s() {
+        assert_eq!(Uniforms::SIZE, 14 * 16);
     }
 
     #[test]
@@ -628,7 +755,9 @@ mod tests {
         f.apply(&ClientMsg::State { mode: Mode::Idle }, 1.0);
         f.snap();
         assert_eq!(f.uniforms(1.0, 1.0).alpha[3], 0.07);
-        assert_eq!(f.next_deadline(1.0), Some(GLINT_S));
+        // The edge light's fade-out may end first; the glint's end is a deadline either way.
+        assert!(f.next_deadline(1.0).is_some_and(|d| d <= GLINT_S));
+        f.tick(1.0 + GLINT_S - 0.01);
         assert!(f.tick(1.0 + GLINT_S), "the glint's end is a frame of its own");
         f.snap();
         assert_eq!(f.uniforms(2.0, 1.0).alpha[3], P4_ALPHA);
@@ -658,6 +787,20 @@ mod tests {
         }
         let u = f.uniforms(2.0, 1.0);
         assert!((u.pools[3][0] - 480.0).abs() < 8.0 && (u.pools[3][1] - 540.0).abs() < 8.0);
+    }
+
+    #[test]
+    fn the_field_leans_toward_the_focus_only_while_a_tool_runs() {
+        let mut f = idle();
+        let home = f.pools[0].cx.target;
+        f.apply(&ClientMsg::Focus { x: Some(0.9), y: Some(0.5), w: Some(0.1), h: Some(0.1) }, 0.0);
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 0.0);
+        assert_eq!(f.pools[0].cx.target, home, "thinking: the field stays where it is");
+        f.apply(&ClientMsg::State { mode: Mode::Tool }, 0.0);
+        let leaned = home + (0.9 * 1920.0 - home) * FOCUS_PULL;
+        assert!((f.pools[0].cx.target - leaned).abs() < 1e-3, "{} vs {leaned}", f.pools[0].cx.target);
+        f.apply(&ClientMsg::Focus { x: None, y: None, w: None, h: None }, 0.0);
+        assert_eq!(f.pools[0].cx.target, home, "the call ended: back home");
     }
 
     #[test]

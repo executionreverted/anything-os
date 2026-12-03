@@ -65,29 +65,48 @@ pub fn map_now() -> Option<String> {
     Some(os_bento::map(&d.tiles, &d.placed, d.cols, d.rows))
 }
 
+/// The workspace the shell shows now (None: the global desktop, or no layout drawn yet).
+pub fn on_screen_workspace() -> Option<String> {
+    read()?.workspace
+}
+
 /// The map once tile `id` is put on the desktop (`Some(view)`) or removed (`None`). None when the shell has
 /// drawn no layout yet or the tile belongs to a workspace that is not on screen.
 pub fn map_after(id: &str, view: Option<&Value>) -> Option<String> {
-    let mut d = read()?;
     match view {
-        None => d.tiles.retain(|t| t.id != id),
-        Some(view) => {
-            if let Some(ws) = view["workspace"].as_str() {
-                if d.workspace.as_deref() != Some(ws) {
-                    return None;
-                }
-            }
-            let tile = tile_of(id, view)?;
-            match d.tiles.iter_mut().find(|t| t.id == id) {
-                // An update keeps the tile's place, and a size the user set.
-                Some(t) if t.fixed => t.priority = tile.priority,
-                Some(t) => *t = Tile { at: t.at, ..tile },
-                None => {
-                    let at = os_bento::place_new(&d.tiles, &tile, d.cols, d.rows);
-                    d.tiles.insert(at, tile);
-                }
+        Some(view) => map_after_many(&[(id, view)]),
+        None => {
+            let mut d = read()?;
+            d.tiles.retain(|t| t.id != id);
+            let placed = os_bento::arrange(&d.tiles, d.cols, d.rows);
+            Some(os_bento::map(&d.tiles, &placed, d.cols, d.rows))
+        }
+    }
+}
+
+/// The map once every tile of `views` is on the desktop the user sees. Tiles of another workspace are left
+/// out; None when none of them is on screen or the shell has drawn no layout yet.
+pub fn map_after_many(views: &[(&str, &Value)]) -> Option<String> {
+    let mut d = read()?;
+    let mut shown = 0;
+    for (id, view) in views {
+        if view["workspace"].as_str().is_some_and(|ws| d.workspace.as_deref() != Some(ws)) {
+            continue;
+        }
+        let Some(tile) = tile_of(id, view) else { continue };
+        shown += 1;
+        match d.tiles.iter_mut().find(|t| t.id == *id) {
+            // An update keeps the tile's place, and a size the user set.
+            Some(t) if t.fixed => t.priority = tile.priority,
+            Some(t) => *t = Tile { at: t.at, ..tile },
+            None => {
+                let at = os_bento::place_new(&d.tiles, &tile, d.cols, d.rows);
+                d.tiles.insert(at, tile);
             }
         }
+    }
+    if shown == 0 {
+        return None;
     }
     let placed = os_bento::arrange(&d.tiles, d.cols, d.rows);
     Some(os_bento::map(&d.tiles, &placed, d.cols, d.rows))

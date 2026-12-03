@@ -626,7 +626,7 @@ fn walk(el: &Value, path: &str, v: &mut Verdict, styles: &mut BTreeSet<String>, 
         "Heading" => {
             styles.insert(format!("heading {}", prop(el, "level").as_u64().unwrap_or(2).min(2)));
         }
-        "Display" | "Gauge" | "Countdown" => heroes.push(t.to_string()),
+        "Display" | "Gauge" | "Countdown" | "Timer" => heroes.push(t.to_string()),
         "Image" => {
             if let Some(why) = icon_picture(el) {
                 v.errors.push(format!(
@@ -761,6 +761,11 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
             let cw = (w - gap * (n - 1.0)) / n;
             k.iter().enumerate().map(|(i, c)| est(c, &format!("{path}.children[{i}]"), cw, h, cuts)).fold(0.0, f32::max)
         }
+        // A Form is its fields in a column and its save key.
+        "Form" => {
+            let share = (h - 34.0 - gap * n) / n;
+            k.iter().enumerate().map(|(i, c)| est(c, &format!("{path}.children[{i}]"), w, share, cuts)).sum::<f32>() + gap * n + 26.0
+        }
         "Stack" | "Card" => {
             let title = if ty(el) == "Card" && !s(el, "title").is_empty() { 22.0 } else { 0.0 };
             let gap = if ty(el) == "Card" { 8.0 } else { gap };
@@ -841,6 +846,17 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         "Segmented" => 50.0,
         "Input" => 54.0,
         "Actions" => 26.0,
+        // Records grow with what the user saves, and a keypad's keys fill their box.
+        "Records" => visual(52.0),
+        "Keypad" => {
+            let cols = prop(el, "columns").as_f64().map_or(4, |c| c as usize).clamp(1, 6);
+            let cells: usize = prop(el, "keys").as_array().into_iter().flatten().map(|k| k["span"].as_u64().map_or(1, |s| s as usize)).sum();
+            let rows = cells.div_ceil(cols).max(1) as f32;
+            visual(rows * 26.0 + (rows - 1.0) * 6.0)
+        }
+        // The time with its keys under it, or beside it in a one-row tile.
+        "Timer" if h < 110.0 => LABEL_LINE + 8.0 + 31.0,
+        "Timer" => metric_h(el, w, h - 34.0, "25:00", false) + 34.0,
         "Skeleton" => 48.0,
         "List" => {
             let r = rows(el, "items");

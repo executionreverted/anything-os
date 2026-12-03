@@ -173,12 +173,20 @@ name = "os-bento"
 version = "0.1.0"
 
 [[package]]
+name = "os-keybinds"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-mcp"
 version = "0.1.0"
 dependencies = [
  "base64",
  "image",
  "os-bento",
+ "os-keybinds",
  "serde_json",
 ]
 

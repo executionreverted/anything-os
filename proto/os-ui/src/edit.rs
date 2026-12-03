@@ -312,6 +312,14 @@ impl EditBuffer {
         self.coalesce = false;
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(snapshot) = self.undo.pop() else {
             return false;
@@ -610,6 +618,8 @@ mod tests {
         assert_eq!(buffer.text(), "");
         assert!(buffer.redo());
         assert_eq!(buffer.text(), "abc");
+        assert!(buffer.can_undo());
+        assert!(!buffer.can_redo());
     }
 
     #[test]

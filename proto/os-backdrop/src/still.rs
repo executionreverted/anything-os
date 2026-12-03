@@ -1,6 +1,7 @@
 //! The still tier (design §3.1): no wgpu. The field is evaluated on the CPU at screen/6,
-//! upscaled bilinearly into a wl_shm XRGB8888 buffer, and the grille dots and crop marks are drawn
-//! on top. It is recomputed only when the state changes; rings are not shown.
+//! upscaled bilinearly into a wl_shm XRGB8888 buffer, and the grille dots, crop marks and the edge
+//! light are drawn on top. It is recomputed only when the state changes; rings, the edge light's
+//! breathing and flashes, and parallax are not shown.
 
 use crate::params::{Uniforms, CELL, PITCH};
 
@@ -12,6 +13,10 @@ const ICE: [f32; 3] = [148.0, 158.0, 168.0];
 const MARK_REST: f32 = 0.098;
 const MARK_EDIT: f32 = 0.19;
 const MARK_ARM: i64 = 3;
+/// The edge light, as in field.wgsl.
+const EDGE_CORE: f32 = 22.0;
+const EDGE_HALO: f32 = 90.0;
+const EDGE_REACH: f32 = 360.0;
 const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
 
 /// The field at logical/6: (L, P4 share) per cell.
@@ -67,6 +72,7 @@ pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
     }
     dots(u, &grid, &mut rgb, w, h);
     marks(u, &grid, &mut rgb, w, h);
+    edge(u, &mut rgb, w, h);
     for (i, (px, out)) in rgb.iter().zip(canvas.as_chunks_mut::<4>().0).enumerate() {
         let d = (BAYER[(i / w % 4) * 4 + i % w % 4] + 0.5) / 16.0 - 0.5;
         let q = |v: f32| (v + d).round().clamp(0.0, 255.0) as u8;
@@ -144,6 +150,31 @@ fn marks(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
     }
 }
 
+/// The edge light over everything: a core and a halo per screen edge, summed (field.wgsl `edge_glow`).
+fn edge(u: &Uniforms, rgb: &mut [[f32; 3]], w: usize, h: usize) {
+    let light = [u.edge[0], u.edge[1], u.edge[2]];
+    if light.iter().all(|c| *c <= 0.0) {
+        return;
+    }
+    let glow = |d: f32| 0.55 * (-d / EDGE_CORE).exp() + 0.45 * (-d / EDGE_HALO).exp();
+    // Per column and per row once; a pixel sums its two.
+    let gx: Vec<f32> = (0..w).map(|x| glow(x as f32 + 0.5) + glow(w as f32 - x as f32 - 0.5)).collect();
+    let gy: Vec<f32> = (0..h).map(|y| glow(y as f32 + 0.5) + glow(h as f32 - y as f32 - 0.5)).collect();
+    let near = |i: usize, n: usize| (i as f32 + 0.5).min(n as f32 - i as f32 - 0.5) <= EDGE_REACH;
+    for y in 0..h {
+        let row_near = near(y, h);
+        for x in 0..w {
+            if !row_near && !near(x, w) {
+                continue;
+            }
+            let g = gx[x] + gy[y];
+            for (v, c) in rgb[y * w + x].iter_mut().zip(light) {
+                *v += 255.0 * c * g;
+            }
+        }
+    }
+}
+
 fn focus_near(u: &Uniforms, x: f32, y: f32) -> f32 {
     let [x0, y0, x1, y1] = u.focus;
     let q = ((x0 - x).max(x - x1).max(0.0), (y0 - y).max(y - y1).max(0.0));
@@ -206,10 +237,11 @@ fn light_at(u: &Uniforms, x: f32, y: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::params::Field;
+    use crate::tier::Tier;
 
     #[test]
     fn idle_peak_light_stays_under_the_cap() {
-        let mut f = Field::new(false);
+        let mut f = Field::new(Tier::Still);
         f.resize(1920.0, 1080.0);
         let u = f.uniforms(0.0, 1.0);
         let mut peak: f32 = 0.0;
@@ -223,7 +255,7 @@ mod tests {
 
     #[test]
     fn still_frame_is_achromatic_at_idle() {
-        let mut f = Field::new(false);
+        let mut f = Field::new(Tier::Still);
         f.resize(480.0, 270.0);
         let u = f.uniforms(0.0, 1.0);
         let mut canvas = vec![0u8; 480 * 270 * 4];
@@ -238,7 +270,7 @@ mod tests {
     #[test]
     fn marks_sit_on_the_shells_pixels() {
         use crate::ipc::{ClientMsg, Grid};
-        let mut f = Field::new(false);
+        let mut f = Field::new(Tier::Still);
         f.resize(480.0, 270.0);
         let grid = Grid { x: 20.6, y: 49.4, dx: 100.0, dy: 90.0, cols: 4, top: 60.0, edit: false };
         f.apply(&ClientMsg::Grid(grid), 0.0);

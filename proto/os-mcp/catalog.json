@@ -7,7 +7,8 @@
     "min": { "type": "number", "desc": "minimum size in px along the parent's axis" },
     "span": { "type": "integer", "min": 1, "max": 12, "desc": "columns taken inside a Grid" },
     "grow": { "type": "number", "min": 0, "desc": "share of free space along the parent's axis" },
-    "menu": { "type": "array", "desc": "right-click items: [{label, prompt|url|copy|ask, danger?}]" }
+    "menu": { "type": "array", "desc": "right-click items: [{label, prompt|url|copy|ask, danger?}]" },
+    "when": { "type": "string", "desc": "an expression; the element shows only while it is true, e.g. \"state.mode == 'edit'\"" }
   },
   "components": {
     "Stack": {
@@ -220,11 +221,12 @@
       "props": {}
     },
     "Button": {
-      "desc": "a key: either sends `prompt` to the agent, or runs `run` (an argv from the allowed programs) directly in the OS with no agent involved, then refreshes the tile's source; exactly one of the two",
+      "desc": "a key: sends `prompt` to the agent, runs `run` (an allowed argv) in the OS, or applies `do` (operations on the tile state); exactly one",
       "props": {
         "label": { "type": "text", "required": true },
         "prompt": { "type": "string" },
         "run": { "type": "array", "desc": "argv, e.g. [\"playerctl\", \"-p\", \"spotify\", \"play-pause\"]: never a shell string, no {{bindings}}" },
+        "do": { "type": "ops", "desc": "an operation or a list of them (APPS in the render_ui description)" },
         "tone": { "type": "tone" },
         "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
       }
@@ -385,7 +387,8 @@
       "props": {
         "label": { "type": "text" },
         "placeholder": { "type": "text" },
-        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" },
+        "do": { "type": "ops", "desc": "operations run after Enter keeps the text (outside a Form)" }
       }
     },
     "Actions": {
@@ -409,6 +412,48 @@
         "label": { "type": "text" },
         "size": { "type": "number", "min": 12, "max": 64 },
         "tone": { "type": "tone" }
+      }
+    },
+    "Form": {
+      "desc": "fields (Input, Segmented, Toggle, Slider) kept in a draft under `key`; its save key appends the draft as a record {...fields, ts} to the state list `to`",
+      "children": true,
+      "props": {
+        "key": { "type": "string", "required": true, "desc": "the draft's state key; fields write <key>.<field key>" },
+        "to": { "type": "string", "required": true, "desc": "the state list the records go to" },
+        "submit": { "type": "text", "desc": "the save key's label (default Save)" },
+        "do": { "type": "ops", "desc": "operations run after a save" },
+        "gap": { "type": "number", "min": 0, "max": 96 }
+      }
+    },
+    "Records": {
+      "desc": "the records of a state list, newest first; a press loads one into a Form (`load`), x deletes, `check` ticks a field",
+      "props": {
+        "key": { "type": "string", "required": true, "desc": "the state list" },
+        "fields": { "type": "strings", "desc": "record fields shown: the first as the row's text, the rest small (ts reads as 5 MIN AGO)" },
+        "load": { "type": "string", "desc": "the Form key a pressed row fills, to edit it" },
+        "delete": { "type": "boolean" },
+        "check": { "type": "string", "desc": "a boolean record field the row's tick flips" },
+        "empty": { "type": "text", "desc": "shown while the list is empty" },
+        "limit": { "type": "integer", "min": 1, "max": 50 }
+      }
+    },
+    "Timer": {
+      "desc": "a countdown (`seconds`) or stopwatch with its own start, pause and reset keys; runs in the OS, no source",
+      "props": {
+        "key": { "type": "string", "required": true },
+        "seconds": { "type": "number", "min": 1, "max": 86400, "desc": "a countdown's length; leave out for a stopwatch" },
+        "mode": { "type": "string", "enum": ["countdown", "stopwatch"] },
+        "label": { "type": "text" },
+        "done": { "type": "text", "desc": "shown when a countdown has ended" },
+        "on_done": { "type": "ops", "desc": "operations when a countdown ends, e.g. {\"notify\": \"Break time\"}" },
+        "tone": { "type": "tone" }
+      }
+    },
+    "Keypad": {
+      "desc": "a grid of keys that fills its box (calculators, dialers, quick actions); each key {label, do | run | prompt | url, span?}",
+      "props": {
+        "keys": { "type": "array", "required": true, "items": { "label": "text" } },
+        "columns": { "type": "integer", "min": 1, "max": 6 }
       }
     }
   }

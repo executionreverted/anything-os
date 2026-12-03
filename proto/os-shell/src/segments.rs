@@ -187,6 +187,7 @@ impl Shell {
                 Some(snap) => self.user_prompt(format!("REVERT: restore the desktop snapshot {} (the arrangement I did not keep).", snap.trim())),
                 None => self.command_or_prompt(cmd),
             },
+            ChoiceAction::AllowWrite(id) => self.allow_write(id),
             ChoiceAction::Dismiss => {}
         }
     }

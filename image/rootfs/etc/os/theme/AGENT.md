@@ -16,7 +16,7 @@ and only when the user asks for a look change in plain language. There is no set
 |---|---|---|
 | `os-theme get [KEY...]` | effective values | 0, 2 unknown key |
 | `os-theme set KEY=VALUE ...` | validate all, back up, write, apply (`--no-apply` to only write) | 0, 2 invalid |
-| `os-theme apply` | re-render everything, reload live (Hyprland, cursor, mako, hypridle, hyprsunset) | 0 |
+| `os-theme apply` | re-render everything, reload live (Hyprland, cursor, hypridle, hyprsunset) | 0 |
 | `os-theme reset` | back up, drop all overrides, apply | 0 |
 | `os-theme diff` | `KEY=VALUE<TAB>default=VALUE` for each override | 0 |
 | `os-theme keys` | schema: `KEY<TAB>TYPE<TAB>RANGE` | 0 |
@@ -43,6 +43,7 @@ when restarted; the bash prompt in new shells.
 | `radius` | int 0-32 | window, notification, lock field corner radius (GPUI apps use 16) |
 | `border` | int 0-4 | window border width |
 | `gaps_in` / `gaps_out` | int 0-40 / 0-80 | tiling gaps |
+| `window_opacity` | int 50-100 | percent; the glass of our app windows (terminal, files, settings, agents) and shell panels; lower lets the desktop light show through (Lean stays a little more opaque, Full blurs behind windows) |
 | `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3-dark`) |
 | `icon_theme` | installed icon theme | default `OS-Mono` (gray folders and key-plate app icons over Adwaita) |
 | `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |

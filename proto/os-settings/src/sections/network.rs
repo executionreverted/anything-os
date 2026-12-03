@@ -1,6 +1,6 @@
 //! Network: connections with their addresses, the Wi-Fi radio, visible networks (connect, hidden
 //! network), details of the connected one, saved networks (forget), and remote login (remote.rs).
-use super::{list_row, loading, masked, signal_bars, text_box, Body, Ctl, Val};
+use super::{list_row, loading, signal_bars, text_box, Body, Ctl, Val};
 use crate::wifi::{self, Net, Wifi};
 use crate::{i18n, ui, Field, Load, Settings};
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
@@ -311,7 +311,7 @@ impl Settings {
                     .flex_col()
                     .gap(px(6.0))
                     .child(ui::label(i18n::t("network_name")))
-                    .child(text_box("hidden-ssid", self.ssid_edit.clone(), self.field == Some(Field::HiddenSsid)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(text_box("hidden-ssid", self.input(Field::HiddenSsid), self.field == Some(Field::HiddenSsid)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.field = Some(Field::HiddenSsid);
                         cx.notify();
                     }))),
@@ -343,7 +343,7 @@ impl Settings {
             .flex_col()
             .gap(px(6.0))
             .child(ui::label(i18n::t("password")))
-            .child(text_box("pw-field", masked(&self.password), self.field == Some(Field::Password)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .child(text_box("pw-field", self.input(Field::Password), self.field == Some(Field::Password)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.field = Some(Field::Password);
                 cx.notify();
             })))

@@ -1,6 +1,6 @@
 //! The OS agent: harness picker, ACP command, approvals, heartbeat, the orb's saved model options,
 //! API keys (SET / NOT SET only) and restart keys.
-use super::{list_row, loading, masked, text_box, Body, Ctl, Val};
+use super::{list_row, loading, text_box, Body, Ctl, Val};
 use crate::agent::{self, AgentCfg, HARNESSES};
 use crate::{i18n, ui, Field, Load, Settings};
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
@@ -158,7 +158,7 @@ impl Settings {
                     cx.notify();
                 })))
             }))
-            .child(text_box("agent-cmd", self.cmd_edit.clone(), editing).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .child(text_box("agent-cmd", self.input(Field::AgentCmd), editing).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.field = Some(Field::AgentCmd);
                 cx.notify();
             })))
@@ -229,7 +229,7 @@ impl Settings {
                         .flex_col()
                         .gap(px(6.0))
                         .ml(px(16.0))
-                        .child(text_box("secret-field", masked(&self.secret_edit), self.field == Some(Field::Secret)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .child(text_box("secret-field", self.input(Field::Secret), self.field == Some(Field::Secret)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.field = Some(Field::Secret);
                             cx.notify();
                         })))

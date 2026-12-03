@@ -1,0 +1,63 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "done": "Break",
+          "key": "pomo",
+          "label": "Focus",
+          "on_done": [
+            {
+              "notify": "Focus: time for a break"
+            },
+            {
+              "append": "sessions",
+              "value": "=now"
+            }
+          ],
+          "seconds": 1500
+        },
+        "type": "Timer"
+      },
+      {
+        "children": [
+          {
+            "props": {
+              "key": "today",
+              "label": "Sessions today",
+              "span": 6,
+              "value": "{{= len(today(state.sessions))}}"
+            },
+            "type": "Metric"
+          },
+          {
+            "props": {
+              "key": "minutes",
+              "label": "Minutes",
+              "span": 6,
+              "value": "{{= len(today(state.sessions)) * 25}}"
+            },
+            "type": "Metric"
+          }
+        ],
+        "props": {
+          "columns": 12,
+          "gap": 16
+        },
+        "type": "Grid"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  },
+  "state": {
+    "pomo": {
+      "acc": 420
+    },
+    "sessions": []
+  }
+}

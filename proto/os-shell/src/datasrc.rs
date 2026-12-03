@@ -2,8 +2,11 @@
 //!   source: {"url": "https://...", "every": 600, "headers": {"X-Key": "${MY_KEY}"}}
 //!        or {"command": "os-health", "every": 60}
 //!        or {"media": true, "player": "spotify"}     (the now-playing state of an MPRIS player)
-//!        or {"file": "~/todo.md", "every": 30}       (a workspace's fixed tile: {text, lines}; only
-//!           ~/todo.md and the files named by `[[tiles.fixed]]` in defs.json, docs/workspaces.md 10.3)
+//!        or {"file": "~/notes/x.md", "every": 30}    (a text file under ~ as {text, lines, tail, count},
+//!           a .json file as itself; no hidden folders but ~/.config/os/, see os_genui::ops::home_file)
+//!        or {"clipboard": true}                      (the clipboard's text: {text, lines})
+//!        or {"windows": true}                        (open windows: {windows: [{class, title, workspace}],
+//!           count, active})
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
@@ -86,31 +89,55 @@ fn fetch(source: &Value) -> Result<Value, String> {
         media::now_playing(source["player"].as_str())
     } else if let Some(f) = source["file"].as_str() {
         read_file(f)
+    } else if source["clipboard"].as_bool() == Some(true) {
+        clipboard()
+    } else if source["windows"].as_bool() == Some(true) {
+        windows()
     } else {
-        Err("source needs a url, a command, media or a file".into())
+        Err("source needs a url, a command, media, a file, the clipboard or the windows".into())
     }
 }
 
-/// Files a `file` source may read: ~/todo.md and the paths of fixed workspace tiles in defs.json.
-fn file_allowed(path: &str) -> bool {
-    if path == "~/todo.md" {
-        return true;
-    }
-    let defs = std::fs::read_to_string(os_wsfiles::defs_json_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
-    defs["workspaces"].as_array().into_iter().flatten().flat_map(|w| w["tiles"]["fixed"].as_array().into_iter().flatten()).any(|f| f["path"].as_str() == Some(path))
+/// Runs a local program (argv) for a source, with a short timeout.
+fn local(argv: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new(argv[0]);
+    crate::childenv::for_app(&mut cmd).args(&argv[1..]);
+    crate::actions::run_with_timeout(cmd, Duration::from_secs(2))
 }
 
-/// A small text file under ~ as {text, lines} (non-empty lines, at most 40).
-fn read_file(path: &str) -> Result<Value, String> {
-    let rest = path.strip_prefix("~/").filter(|r| !r.contains("..") && file_allowed(path)).ok_or("file not allowed")?;
-    let full = crate::home_dir().join(rest);
-    let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > 64 * 1024 {
-        return Err("not a small file".into());
-    }
-    let text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
+/// The clipboard's text as {text, lines} (at most 2000 characters, 40 lines).
+fn clipboard() -> Result<Value, String> {
+    let text: String = String::from_utf8_lossy(&local(&["wl-paste", "-n", "-t", "text"]).unwrap_or_default()).chars().take(2000).collect();
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(40).collect();
     Ok(serde_json::json!({ "text": text.trim(), "lines": lines }))
+}
+
+/// The open windows (Hyprland), and the focused one's class.
+fn windows() -> Result<Value, String> {
+    let clients: Value = serde_json::from_slice(&local(&["hyprctl", "clients", "-j"])?).map_err(|e| e.to_string())?;
+    let active: Value = local(&["hyprctl", "activewindow", "-j"]).ok().and_then(|o| serde_json::from_slice(&o).ok()).unwrap_or(Value::Null);
+    let windows: Vec<Value> = clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["class"].as_str().is_some_and(|s| !s.is_empty()))
+        .map(|c| serde_json::json!({ "class": c["class"], "title": c["title"], "workspace": c["workspace"]["name"] }))
+        .collect();
+    Ok(serde_json::json!({ "count": windows.len(), "windows": windows, "active": active["class"].as_str().unwrap_or("") }))
+}
+
+/// A small file under ~ (os_genui::ops::file_data). A file not made yet reads as empty, so a notes
+/// tile works before its first line.
+fn read_file(path: &str) -> Result<Value, String> {
+    let rest = os_genui::ops::home_file(path)?;
+    let full = crate::home_dir().join(&rest);
+    let text = match std::fs::metadata(&full) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+        Ok(meta) if !meta.is_file() || meta.len() > os_genui::ops::FILE_MAX => return Err("not a small file".into()),
+        Ok(_) => std::fs::read_to_string(&full).map_err(|e| e.to_string())?,
+    };
+    Ok(os_genui::ops::file_data(&rest, &text))
 }
 
 fn is_media(source: &Value) -> bool {
@@ -125,6 +152,8 @@ pub fn every(source: &Value) -> Duration {
         (1, 1)
     } else if source.get("file").is_some() {
         (5, 30)
+    } else if source.get("clipboard").is_some() || source.get("windows").is_some() {
+        (2, 5)
     } else {
         (1, 600)
     };
@@ -251,6 +280,8 @@ mod tests {
         assert_eq!(every(&json!({ "media": true })), Duration::from_secs(1));
         assert_eq!(every(&json!({ "media": true, "every": 5 })), Duration::from_secs(5));
         assert_eq!(every(&json!({ "command": "x", "every": 999_999 })), Duration::from_secs(86_400));
+        assert_eq!(every(&json!({ "clipboard": true, "every": 1 })), Duration::from_secs(2));
+        assert_eq!(every(&json!({ "windows": true })), Duration::from_secs(5));
     }
 
     #[test]

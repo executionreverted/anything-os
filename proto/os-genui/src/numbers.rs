@@ -36,9 +36,16 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
         });
         let body = if dotmatrix::supports(value) {
-            let key = self.memory_key(el, path);
-            let prev = if self.flash { self.host.changed_prev(&key, value) } else { None };
-            let roll = if prev.is_some() { self.host.changed_roll(&key) } else { 1.0 };
+            // Live generation: the number rolls in from blank as its element resolves.
+            let (prev, roll) = match self.resolving() {
+                Some(q) => (Some(String::new()), q),
+                None => {
+                    let key = self.memory_key(el, path);
+                    let prev = if self.flash { self.host.changed_prev(&key, value) } else { None };
+                    let roll = if prev.is_some() { self.host.changed_roll(&key) } else { 1.0 };
+                    (prev, roll)
+                }
+            };
             let hot = match self.host.tier() {
                 Tier::Full => style::flash(),
                 Tier::Lean => pal.off,

@@ -17,11 +17,13 @@
 //! dismiss it until a new message arrives. Leaving, it shreds upwards: no effect ever touches a panel
 //! that is still up.
 use crate::island::Top;
+use crate::i18n::Upper;
 use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
-use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, ScrollEvent};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, ScrollEvent, Window};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
+use os_ui::textmenu::CopyMenu;
 use os_ui::turns;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -137,6 +139,8 @@ pub(crate) struct Voice {
     rect: (f32, f32),
     leaving: Option<Leaving>,
     moving: bool,
+    /// A message's right-click menu.
+    menu: CopyMenu,
 }
 
 impl Voice {
@@ -159,12 +163,13 @@ impl Voice {
             rect: (0.0, 0.0),
             leaving: None,
             moving: false,
+            menu: CopyMenu::new(),
         }
     }
 
-    /// The panel needs frames: it eases, scrolls or is leaving.
+    /// The panel needs frames: it eases, scrolls, is leaving or its menu opens.
     pub fn moving(&self) -> bool {
-        self.moving
+        self.moving || self.menu.moving()
     }
 
     fn wheel(&mut self, dy: f32) {
@@ -249,8 +254,26 @@ fn row(r: &Row, one_line: bool) -> gpui::Div {
         .child(body)
 }
 
-/// The text column inside the panel, scrolled by `scroll`; `measure` reads its layout back.
-fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measure: Option<Rc<Cell<Measure>>>) -> gpui::Div {
+/// Opens the right-click menu of a read-only text at the pointer: COPY, and "ask the agent about this",
+/// which starts a message quoting it (`tile`: the tile it came from goes along as a reference).
+pub(crate) fn open_copy_menu(menu: &mut CopyMenu, text: String, tile: Option<String>, e: &MouseDownEvent, window: &Window, cx: &mut Context<Shell>) {
+    let shell = cx.entity().downgrade();
+    menu.on_ask(i18n::t("m_ask_selection").upper(), move |text, _window, cx| {
+        let _ = shell.update(cx, |shell, cx| {
+            if let Some(id) = &tile {
+                shell.refer(id);
+            }
+            shell.run_action(crate::menu::Action::Ask(format!("\"{}\" ", text.trim())), cx);
+        });
+    });
+    menu.open(text, e.position, window.viewport_size());
+    cx.stop_propagation();
+    cx.notify();
+}
+
+/// The text column inside the panel, scrolled by `scroll`; `measure` reads its layout back. With `cx`
+/// (the live panel, not a leaving one) a right click on a row opens its copy menu.
+fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measure: Option<Rc<Cell<Measure>>>, mut cx: Option<&mut Context<Shell>>) -> gpui::Div {
     let one_line = shape == Shape::Compact;
     let mut col = div()
         .absolute()
@@ -262,6 +285,13 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
         .gap(px(ROW_GAP));
     for r in rows {
         let mut el = row(r, one_line);
+        if let Some(cx) = cx.as_mut() {
+            let text = r.text.clone();
+            el = el.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| open_copy_menu(&mut this.island.voice.menu, text.clone(), None, e, window, cx)),
+            );
+        }
         if let (Some(m), true) = (measure.clone(), Some(r.key) == anchor) {
             el = el.child(
                 canvas(
@@ -305,15 +335,15 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
     col
 }
 
-/// The slab: prose reads on SOLID (design §4.2), fill and edge only (no light effect of its own).
+/// The slab: the panel material (`Level::Panel`), fill and edge only (no light effect of its own).
 fn slab(w: f32, h: f32) -> gpui::Div {
-    let g = style::solid_glass();
+    let g = style::surface(style::Level::Panel, look().tier);
     div().absolute().w(px(w)).h(px(h)).overflow_hidden().rounded(px(style::RADIUS)).bg(g.fill).border_1().border_color(g.edge)
 }
 
 /// An edge fade over the text in the slab's own fill, at the top or the bottom edge.
 fn fade(top: bool) -> gpui::Div {
-    let fill = style::solid_glass().fill;
+    let fill = style::surface(style::Level::Panel, look().tier).fill;
     let clear = gpui::Rgba { a: 0.0, ..fill };
     let (from, to) = if top { (fill, clear) } else { (clear, fill) };
     let d = div().absolute().left_0().right_0().h(px(FADE + PAD_Y)).bg(gpui::linear_gradient(
@@ -414,7 +444,7 @@ impl Shell {
             return None;
         }
         // The pointer on the panel, or on the dock while the panel is up (it never pops up on its own).
-        if v.hover || v.bridge || (self.desk.dock_hover && v.shape.is_some()) {
+        if v.hover || v.bridge || (v.shape.is_some() && (self.desk.dock_hover || v.menu.is_open())) {
             return Some(Shape::Full);
         }
         let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat"));
@@ -551,6 +581,16 @@ impl Shell {
         if let Some(l) = self.island.voice.leaving.as_ref() {
             out.push(render_leaving(l));
         }
+        // The panel's menu: it closes with the panel, and while open it is part of the dock's input region.
+        if shape.is_none() {
+            self.island.voice.menu.close();
+        }
+        if let Some(menu) = self.island.voice.menu.render(cx.entity().downgrade(), |shell| Some(&mut shell.island.voice.menu)) {
+            out.push(menu);
+        }
+        if let Some(b) = self.island.voice.menu.bounds() {
+            self.desk.hit.push((f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
+        }
         out
     }
 
@@ -578,7 +618,7 @@ impl Shell {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(column(rows, shape, v.anchor, scroll, measure))
+            .child(column(rows, shape, v.anchor, scroll, measure, Some(cx)))
             .when(above, |d| d.child(fade(true)))
             .when(below, |d| d.child(fade(false)))
             .child(round_key("voice-close", Icon::Close, "esc_close").top(px(PAD_Y)).right(px(10.0)).on_mouse_down(
@@ -625,7 +665,7 @@ fn render_leaving(l: &Leaving) -> AnyElement {
             .h(px(slice_h))
             .overflow_hidden()
             .opacity(1.0 - p)
-            .child(slab(l.w, l.h).left_0().top(px(-(i as f32) * slice_h)).child(column(&l.rows, l.shape, anchor, scroll, None)))
+            .child(slab(l.w, l.h).left_0().top(px(-(i as f32) * slice_h)).child(column(&l.rows, l.shape, anchor, scroll, None, None)))
     });
     div().absolute().left(px(l.x)).top(px(l.y)).w(px(l.w)).h(px(l.h)).children(strips).into_any_element()
 }

@@ -1,6 +1,6 @@
 //! os-term: the LLM-first OS terminal.
 //! alacritty_terminal does the hard parts (PTY, VT parsing, grid, scrollback, selection); this file is the
-//! GPUI front end in the OS style: black, one red accent (the cursor), a numbered mono header, no chrome.
+//! GPUI front end in the OS style: window glass over the backdrop, one red accent (the cursor), a numbered mono header, no chrome.
 //!
 //! Rendering model: nothing animates. The view redraws only when the PTY reports new content (Wakeup),
 //! on input, or when a one-shot timer (the bell) expires.
@@ -1219,7 +1219,7 @@ impl Render for TermView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(hsla(BG))
+            .bg(chrome::window_fill())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| this.on_key(ev, cx)))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _w, cx| this.on_modifiers(ev, cx)))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| this.on_scroll(ev, cx)))
@@ -1240,6 +1240,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(args.title.clone().unwrap_or_else(|| "Terminal".into()).into()), ..Default::default() }),
             app_id: Some(args.class.clone()),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

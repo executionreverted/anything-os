@@ -1,0 +1,62 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "children": [
+          {
+            "props": {
+              "key": "text",
+              "placeholder": "New task"
+            },
+            "type": "Input"
+          }
+        ],
+        "props": {
+          "key": "new",
+          "submit": "Add",
+          "to": "tasks"
+        },
+        "type": "Form"
+      },
+      {
+        "props": {
+          "check": "done",
+          "delete": true,
+          "empty": "Nothing to do",
+          "fields": [
+            "text"
+          ],
+          "key": "tasks",
+          "load": "new"
+        },
+        "type": "Records"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  },
+  "state": {
+    "tasks": [
+      {
+        "text": "Buy milk",
+        "ts": 1764790000,
+        "done": true
+      },
+      {
+        "text": "Call Ada about the lease",
+        "ts": 1764795000
+      },
+      {
+        "text": "Book dentist",
+        "ts": 1764799000
+      }
+    ],
+    "new": {
+      "text": ""
+    }
+  }
+}

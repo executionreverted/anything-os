@@ -13,6 +13,8 @@ use os_ui::icons::{icon, tip, Icon};
 /// The chips row's share of a tile's body: its height and the gap above it.
 pub const CHIPS_ROW: f32 = os_genui::interact::CHIP_H + 12.0;
 
+/// The tile header's height in and out of edit mode (the body estimates assume it); the 18 px edit keys overhang it.
+const HEADER_H: f32 = 14.0;
 impl Shell {
     /// `d`: where and how the tile is drawn this frame (deskmotion.rs).
     /// The paper grows by `d.grow` on each side while the content box keeps its size, so lift,
@@ -39,7 +41,8 @@ impl Shell {
         let edit = self.desk.motion.edit.get();
         let chrome = edit > 0.01;
         let pinned = self.canvas.keep.is_pinned(id);
-        let mut header = div().flex_none().flex().items_center().justify_between().gap(px(10.0)).child(
+        // A fixed height: the edit keys (taller than the dot) must not push the body down when they appear.
+        let mut header = div().flex_none().h(px(HEADER_H)).flex().items_center().justify_between().gap(px(10.0)).child(
             div()
                 .min_w_0()
                 .flex()
@@ -168,8 +171,10 @@ impl Shell {
         let chips = self.bound_actions(id);
         let chips_h = if chips.is_some() { CHIPS_ROW } else { 0.0 };
         self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
-        let body = self.render_el(&self.bound_tile_spec(id), id, true, &pal, cx);
-        let chips = chips.map(|c| self.render_el(&c, id, true, &pal, cx));
+        // A tile the agent just built in front of the user resolves over its skeleton (live.rs).
+        let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
+        let body = self.render_staged(&self.bound_tile_spec(id), id, true, &pal, stage, cx);
+        let chips = chips.map(|c| self.render_staged(&c, id, true, &pal, stage, cx));
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
         // the content rises the last few px behind it.
         let head_top = grow + 20.0 + 14.0 + 12.0;

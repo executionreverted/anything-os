@@ -1,8 +1,10 @@
 // The light field (design §3.3–3.4). Pass 1 renders the field at logical/6 into an Rgba16Float
-// texture: R = pool light L, G = the agent pool's share of L, B = grille ripple and reply ring.
+// texture: R = pool light L, G = the agent pool's share of L, B = grille ripple and reply ring,
+// A = the edge light's falloff (it is smooth, so the low-res texture carries it for free).
 // Pass 2 composites the base gradient, the achromatic pools (ice only on the agent's share)
-// and the dot grille, then the crop marks on the shell's tile grid, then dithers before the 8-bit
-// store. Keep in step with params.rs and still.rs.
+// and the dot grille, then the crop marks on the shell's tile grid, then the agent's edge light (the
+// field's one coloured element, edge.rs), then dithers before the 8-bit store. Parallax shifts the
+// light layer and, less, the grille and marks. Keep in step with params.rs and still.rs.
 
 struct U {
     res: vec4f,     // logical w, h, physical px per logical px, grille on/off
@@ -14,6 +16,8 @@ struct U {
     grid: vec4f,    // crop marks: first mark x, y, column step, row step
     marks: vec4f,   // columns (0: none), top limit y, edit mode, focus glow
     focus: vec4f,   // focus tile rect x0, y0, x1, y1
+    edge: vec4f,    // edge light colour × strength (premultiplied); w unused
+    shift: vec4f,   // parallax: light layer x, y, grille and marks x, y (logical px)
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -36,6 +40,11 @@ const MARK_REST: f32 = 0.098;
 const MARK_EDIT: f32 = 0.19;
 const MARK_ARM: f32 = 3.0;
 const RIPPLE_PEAK: f32 = 0.04;
+// Edge light: a tight core and a wide halo per screen edge (summed, so corners bloom), nothing
+// beyond EDGE_REACH.
+const EDGE_CORE: f32 = 22.0;
+const EDGE_HALO: f32 = 90.0;
+const EDGE_REACH: f32 = 360.0;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -102,10 +111,22 @@ fn waves(p: vec2f) -> f32 {
     return b;
 }
 
+// Edge light falloff at logical point p: a core and a halo per screen edge, summed, so the corners
+// bloom (0 .. ~1.4 there).
+fn edge_glow(p: vec2f) -> f32 {
+    let d = max(vec4f(p.x, u.res.x - p.x, p.y, u.res.y - p.y), vec4f(0.0));
+    if (min(min(d.x, d.y), min(d.z, d.w)) > EDGE_REACH) {
+        return 0.0;
+    }
+    let core = exp(-d / EDGE_CORE);
+    let halo = exp(-d / EDGE_HALO);
+    return 0.55 * dot(core, vec4f(1.0)) + 0.45 * dot(halo, vec4f(1.0));
+}
+
 @fragment
 fn field_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let p = pos.xy * CELL;
-    return vec4f(light(p), waves(p), 1.0);
+    return vec4f(light(p), waves(p), edge_glow(p));
 }
 
 // Lit share of the focus tile at mark centre c: 1 on its corners and edges, 0 a cell away.
@@ -149,15 +170,18 @@ fn bayer4(c: vec2u) -> f32 {
 @fragment
 fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let p = pos.xy / u.res.z;
+    // Parallax: the light layer is drawn moved by shift.xy, the grille and marks by shift.zw.
+    let pl = p - u.shift.xy;
+    let pg = p - u.shift.zw;
     let span = vec2f(textureDimensions(field_tex)) * CELL;
-    let f = textureSampleLevel(field_tex, field_samp, p / span, 0.0);
+    let f = textureSampleLevel(field_tex, field_samp, pl / span, 0.0);
     let l = min(f.x, L_MAX);
     let dim = u.misc.y;
     var col = mix(TOP, BOTTOM, clamp(p.y / u.res.y, 0.0, 1.0));
     col += dim * (l * POOL + f.y * l * u.misc.z * (ICE - POOL));
 
     // Grille: each dot takes the field at its own centre, so it reads as one discrete element.
-    let c = (floor(p / PITCH) + 0.5) * PITCH;
+    let c = (floor(pg / PITCH) + 0.5) * PITCH;
     let fd = textureSampleLevel(field_tex, field_samp, c / span, 0.0);
     let ld = min(fd.x, L_MAX);
     var show = u.res.w;
@@ -166,10 +190,11 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         show *= select(0.0, 1.0, abs(c.y - floor_row) < 1.0);
     }
     let radius = 0.5 * (1.5 + sqrt(ld));
-    let cover = 1.0 - smoothstep(radius - 0.375, radius + 0.375, distance(p, c));
+    let cover = 1.0 - smoothstep(radius - 0.375, radius + 0.375, distance(pg, c));
     let a = clamp((0.035 + 0.10 * ld + fd.z) * dim * show, 0.0, 1.0) * cover;
     col += (vec3f(1.0) - col) * a;
-    col += (vec3f(1.0) - col) * marks(p, span) * dim;
+    col += (vec3f(1.0) - col) * marks(pg, span) * dim;
+    col += u.edge.xyz * f.w;
 
     // ±0.5 LSB ordered dither, the same offset on every channel so grey stays grey.
     col += ((bayer4(vec2u(pos.xy)) + 0.5) / 16.0 - 0.5) / 255.0;

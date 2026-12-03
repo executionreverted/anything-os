@@ -1,0 +1,42 @@
+{
+  "size": "2x2",
+  "spec": {
+    "children": [
+      {
+        "children": [
+          {
+            "props": {
+              "key": "text",
+              "placeholder": "New task"
+            },
+            "type": "Input"
+          }
+        ],
+        "props": {
+          "key": "new",
+          "submit": "Add",
+          "to": "tasks"
+        },
+        "type": "Form"
+      },
+      {
+        "props": {
+          "check": "done",
+          "delete": true,
+          "empty": "Nothing to do",
+          "fields": [
+            "text"
+          ],
+          "key": "tasks",
+          "load": "new"
+        },
+        "type": "Records"
+      }
+    ],
+    "props": {
+      "direction": "vertical",
+      "gap": 16
+    },
+    "type": "Stack"
+  }
+}

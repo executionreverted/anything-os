@@ -8,5 +8,6 @@ edition = "2021"
 [dependencies]
 serde_json = "1"
 os-bento = { path = "../os-bento" }
+os-keybinds = { path = "../os-keybinds" }
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

@@ -42,6 +42,8 @@ pub struct OpenWindow {
     pub workspace: String,
     /// Hyprland's focus history: 0 is the focused window, higher was focused longer ago.
     pub focus: i64,
+    /// Where it is (x, y, w, h in logical px, as Hyprland lays out its monitors).
+    pub rect: (f32, f32, f32, f32),
 }
 
 impl OpenWindow {
@@ -50,7 +52,15 @@ impl OpenWindow {
             return None;
         }
         let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-        Some(Self { class: s(&c["class"]), title: s(&c["title"]), address: s(&c["address"]), workspace: s(&c["workspace"]["name"]), focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX) })
+        let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+        Some(Self {
+            class: s(&c["class"]),
+            title: s(&c["title"]),
+            address: s(&c["address"]),
+            workspace: s(&c["workspace"]["name"]),
+            focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
+            rect: (f(&c["at"][0]), f(&c["at"][1]), f(&c["size"][0]), f(&c["size"][1])),
+        })
     }
 
     pub fn minimized(&self) -> bool {
@@ -92,6 +102,11 @@ struct Snapshot {
     /// The visible windows of every monitor's active workspace: x from the monitor's left edge, y from
     /// its bottom edge (negative, upwards), width and height, in logical px.
     rects: Vec<(f32, f32, f32, f32)>,
+    /// The focused window is fullscreen (notifications wait, notices.rs).
+    fullscreen: bool,
+    /// Workspaces with a mapped, visible window (a workspace's tiles use the whole desktop until its
+    /// first window opens, desktop.rs).
+    occupied: Vec<i64>,
 }
 
 pub struct Running {
@@ -129,7 +144,7 @@ impl Running {
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
                 let windows = clients.as_array().map(|a| a.iter().filter_map(OpenWindow::from_client).collect()).unwrap_or_default();
-                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients) };
+                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients), fullscreen: focused_fullscreen(&clients), occupied: occupied(&clients) };
                 let mut cur = snap.lock().unwrap_or_else(|e| e.into_inner());
                 if *cur != next {
                     *cur = next;
@@ -176,10 +191,48 @@ impl Running {
         self.last = Instant::now() - std::time::Duration::from_secs(10);
     }
 
+    /// Where the window with this address is, if it is open (outside the hidden minimized workspace).
+    pub fn window_rect(&self, address: &str) -> Option<(f32, f32, f32, f32)> {
+        let snap = self.snap.lock().unwrap_or_else(|e| e.into_inner());
+        snap.windows.iter().find(|w| w.address.eq_ignore_ascii_case(address) && !w.minimized()).map(|w| w.rect)
+    }
+
+    /// The focused window is fullscreen.
+    pub fn fullscreen(&self) -> bool {
+        self.snap.lock().unwrap_or_else(|e| e.into_inner()).fullscreen
+    }
+
+    /// The workspace has a window open on it (minimized ones live elsewhere).
+    pub fn has_windows(&self, ws: i64) -> bool {
+        self.snap.lock().unwrap_or_else(|e| e.into_inner()).occupied.contains(&ws)
+    }
+
     /// Windows cover the whole desktop on every monitor (data tiles there need not refresh fast).
     pub fn desktop_covered(&self) -> bool {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).covered
     }
+}
+
+/// Is the focused window (focus history 0) fullscreen?
+fn focused_fullscreen(clients: &serde_json::Value) -> bool {
+    clients.as_array().map_or(false, |a| {
+        a.iter().any(|c| c["focusHistoryID"].as_i64() == Some(0) && (c["fullscreen"].as_i64().unwrap_or(0) > 0 || c["fullscreen"].as_bool() == Some(true)))
+    })
+}
+
+/// The workspaces that have a mapped, visible window, in ascending order.
+fn occupied(clients: &serde_json::Value) -> Vec<i64> {
+    let mut ids: Vec<i64> = clients
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .filter_map(|c| c["workspace"]["id"].as_i64())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// Is every monitor's active workspace covered? A fullscreen window covers it; otherwise a 9 × 6 grid
@@ -362,7 +415,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, rects, Running, Snapshot};
+    use super::{covered, focused_fullscreen, occupied, rects, Running, Snapshot};
     use serde_json::json;
 
     #[test]
@@ -381,6 +434,18 @@ mod tests {
     }
 
     #[test]
+    fn occupied_workspaces_count_visible_windows() {
+        let clients = json!([
+            { "workspace": { "id": 3 }, "mapped": true },
+            { "workspace": { "id": 1 }, "mapped": true },
+            { "workspace": { "id": 3 }, "mapped": true },
+            { "workspace": { "id": 2 }, "mapped": false },
+            { "workspace": { "id": 4 }, "hidden": true }]);
+        assert_eq!(occupied(&clients), vec![1, 3]);
+        assert!(occupied(&json!([])).is_empty());
+    }
+
+    #[test]
     fn coverage_needs_windows_over_the_whole_monitor() {
         let mon = json!([{ "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "activeWorkspace": { "id": 1 } }]);
         let half = json!([{ "workspace": { "id": 1 }, "at": [0, 0], "size": [960, 1080], "mapped": true }]);
@@ -394,5 +459,11 @@ mod tests {
         let full = json!([{ "workspace": { "id": 1 }, "at": [100, 100], "size": [10, 10], "fullscreen": 1 }]);
         assert!(covered(&mon, &full));
         assert!(!covered(&json!([]), &both));
+    }
+
+    #[test]
+    fn fullscreen_is_the_focused_window() {
+        assert!(focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 0 }, { "focusHistoryID": 0, "fullscreen": 2 }])));
+        assert!(!focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 2 }, { "focusHistoryID": 0, "fullscreen": 0 }])));
     }
 }

@@ -2,12 +2,19 @@
 //!
 //! The component wraps soft lines, grows from one row to `max_rows`, scrolls internally to keep
 //! the caret visible, and reports submit, cancel, change and mention events.
+//!
+//! Editing works the same in every app: Ctrl+C/X/V/A/Z, Ctrl+Shift+Z (and Ctrl+Y), Ctrl+Insert,
+//! Shift+Insert, Shift+Delete; on Linux a selection is offered as the primary selection and a middle
+//! click pastes it. A right click opens the text menu (textmenu.rs). A masked input (passwords) shows
+//! bullets and never gives its text away: no cut, copy or primary selection.
 
+use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    actions, div, fill, font, point, px, relative, rgb, size, App, AvailableSpace, Bounds,
+    actions, div, fill, font, point, px, relative, rgb, size, AnyElement, App, AvailableSpace, Bounds,
     ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -17,6 +24,7 @@ use gpui::{
 
 use crate::edit::EditBuffer;
 use crate::style;
+use crate::textmenu::{Ask, Command, Row, TextMenu};
 
 // Actions that move the caret or edit the buffer under the `OsTextInput` key context.
 actions!(
@@ -51,6 +59,10 @@ actions!(
         Newline,
         Submit,
         Cancel,
+        MenuUp,
+        MenuDown,
+        MenuPick,
+        MenuClose,
     ]
 );
 
@@ -80,14 +92,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-backspace", DeleteWordBackward, context),
         KeyBinding::new("ctrl-delete", DeleteWordForward, context),
         KeyBinding::new("ctrl-c", Copy, context),
+        KeyBinding::new("ctrl-insert", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
+        KeyBinding::new("shift-delete", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
+        KeyBinding::new("shift-insert", Paste, context),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("shift-enter", Newline, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
+    ]);
+    // While the text menu is open (bound later, so these outrank the input's own keys).
+    let menu = Some("OsTextMenu");
+    cx.bind_keys([
+        KeyBinding::new("up", MenuUp, menu),
+        KeyBinding::new("down", MenuDown, menu),
+        KeyBinding::new("enter", MenuPick, menu),
+        KeyBinding::new("escape", MenuClose, menu),
     ]);
 }
 
@@ -110,6 +133,8 @@ const PLACEHOLDER_INDENT: f32 = CARET_WIDTH + 4.0;
 const DOUBLE_CLICK_MS: u128 = 300;
 const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
 const SELECTION: u32 = 0x3a3a3a;
+/// What a masked input shows for each character.
+const BULLET: char = '•';
 
 /// The editable text entity.
 pub struct TextInput {
@@ -125,6 +150,17 @@ pub struct TextInput {
     is_selecting: bool,
     last_click: Option<(Instant, Point<Pixels>)>,
     last_mention: Option<(char, String)>,
+    masked: bool,
+    /// One line only: Shift+Enter adds nothing and pasted text keeps its first line.
+    single_line: bool,
+    family: SharedString,
+    font_size: f32,
+    line_height: f32,
+    menu: Option<TextMenu>,
+    ask: Option<Ask>,
+    /// The text last offered as the primary selection.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    primary: String,
 }
 
 impl TextInput {
@@ -142,6 +178,15 @@ impl TextInput {
             is_selecting: false,
             last_click: None,
             last_mention: None,
+            masked: false,
+            single_line: false,
+            family: SharedString::new_static(style::sans()),
+            font_size: FONT_SIZE,
+            line_height: LINE_HEIGHT,
+            menu: None,
+            ask: None,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            primary: String::new(),
         }
     }
 
@@ -191,12 +236,53 @@ impl TextInput {
         cx.notify();
     }
 
+    /// A password field: bullets instead of the text, and no cut, copy or primary selection.
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        cx.notify();
+    }
+
+    /// A one-line field (forms, search): one row, no line breaks typed or pasted.
+    pub fn set_single_line(&mut self, cx: &mut Context<Self>) {
+        self.single_line = true;
+        self.set_max_rows(1, cx);
+    }
+
+    /// The text's font family, size and row height (the placeholder keeps its own small mono).
+    pub fn set_text_style(&mut self, family: impl Into<SharedString>, size: f32, line_height: f32, cx: &mut Context<Self>) {
+        self.family = family.into();
+        self.font_size = size;
+        self.line_height = line_height;
+        cx.notify();
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let placeholder = placeholder.into();
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+
+    /// Adds "ask the agent about the selection" to the text menu, under `label` (already in the UI's
+    /// language and case); `ask` gets the selected text.
+    pub fn on_ask(&mut self, label: impl Into<SharedString>, ask: impl Fn(String, &mut Window, &mut App) + 'static) {
+        self.ask = Some((label.into(), Rc::new(ask)));
+    }
+
+    /// The open text menu's bounds in window coordinates (a layer surface that limits its input
+    /// region must add them, or the menu can't be clicked).
+    pub fn menu_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.menu.as_ref().map(TextMenu::bounds)
+    }
+
     fn edit(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut EditBuffer),
     ) {
+        self.menu = None;
         let before = self.buffer.text().to_string();
         edit(&mut self.buffer);
         if before != self.buffer.text() {
@@ -211,7 +297,50 @@ impl TextInput {
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_selection_changed(&self.focus_handle);
         self.sync_mention(cx);
+        self.offer_primary(cx);
         cx.notify();
+    }
+
+    /// Offers a finished selection as the primary selection (a middle click pastes it elsewhere).
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn offer_primary(&mut self, cx: &mut Context<Self>) {
+        let text = self.buffer.selected_text();
+        if self.masked || self.is_selecting || text.is_empty() || text == self.primary {
+            return;
+        }
+        self.primary = text.to_string();
+        cx.write_to_primary(ClipboardItem::new_string(self.primary.clone()));
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn offer_primary(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Text coming in (paste, typing, IME): line ends normalized; a one-line field keeps the first line.
+    fn incoming(&self, text: &str) -> String {
+        let text = normalize_newlines(text);
+        match text.split_once('\n') {
+            Some((first, _)) if self.single_line => first.to_string(),
+            _ => text,
+        }
+    }
+
+    /// The text as drawn: the text itself, or a bullet per character when masked.
+    fn display(&self) -> Cow<'_, str> {
+        if self.masked {
+            Cow::Owned(std::iter::repeat_n(BULLET, self.buffer.text().chars().count()).collect())
+        } else {
+            Cow::Borrowed(self.buffer.text())
+        }
+    }
+
+    /// A text offset as an offset into the drawn text.
+    fn to_display(&self, offset: usize) -> usize {
+        if self.masked { masked_offset(self.buffer.text(), offset) } else { offset }
+    }
+
+    /// An offset into the drawn text as a text offset.
+    fn from_display(&self, offset: usize) -> usize {
+        if self.masked { unmasked_offset(self.buffer.text(), offset) } else { offset }
     }
 
     fn sync_mention(&mut self, cx: &mut Context<Self>) {
@@ -355,12 +484,15 @@ impl TextInput {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = normalize_newlines(&text);
+            let text = self.incoming(&text);
             self.edit(window, cx, |buffer| buffer.insert(&text));
         }
     }
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let text = self.buffer.selected_text().to_string();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -368,7 +500,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
+        if self.locked || self.masked {
             return;
         }
         let text = self.buffer.selected_text().to_string();
@@ -399,7 +531,7 @@ impl TextInput {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
+        if self.locked || self.single_line {
             return;
         }
         self.edit(window, cx, |buffer| buffer.newline());
@@ -430,7 +562,10 @@ impl TextInput {
         });
         self.last_click = Some((now, event.position));
 
-        if double_click {
+        self.menu = None;
+        if double_click && self.masked {
+            self.buffer.select_all();
+        } else if double_click {
             self.buffer.select_word_at(index);
         } else {
             self.buffer.move_to(index, event.modifiers.shift);
@@ -439,8 +574,155 @@ impl TextInput {
         self.selection_changed(window, cx);
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_selecting {
+            self.is_selecting = false;
+            self.offer_primary(cx);
+        }
+    }
+
+    /// Right click: the caret moves to the pointer unless it lands inside the selection, then the
+    /// text menu opens there.
+    fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle, cx);
+        let index = self.index_for_mouse_position(event.position);
+        let selection = self.buffer.selection();
+        if selection.is_empty() || index < selection.start || index > selection.end {
+            self.buffer.move_to(index, false);
+            self.selection_changed(window, cx);
+        }
+        let selected = !self.buffer.selection().is_empty();
+        let editable = !self.locked;
+        let clip = cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|t| !t.is_empty());
+        let mut rows: Vec<Row> = vec![
+            Some((Command::Undo, editable && self.buffer.can_undo())),
+            Some((Command::Redo, editable && self.buffer.can_redo())),
+            None,
+        ];
+        if !self.masked {
+            rows.push(Some((Command::Cut, editable && selected)));
+            rows.push(Some((Command::Copy, selected)));
+        }
+        rows.push(Some((Command::Paste, editable && clip)));
+        rows.push(Some((Command::Delete, editable && selected)));
+        rows.push(None);
+        rows.push(Some((Command::SelectAll, !self.buffer.text().is_empty())));
+        let ask = self.ask.as_ref().filter(|_| !self.masked).map(|(label, _)| label.clone());
+        if ask.is_some() {
+            rows.push(None);
+            rows.push(Some((Command::Ask, selected)));
+        }
+        self.menu = Some(TextMenu::new(rows, ask, event.position, window.viewport_size()));
+        cx.notify();
+    }
+
+    /// Middle click pastes the primary selection at the pointer (Linux).
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn on_middle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle, cx);
+        self.menu = None;
+        if self.locked {
+            return;
+        }
+        let index = self.index_for_mouse_position(event.position);
+        self.buffer.move_to(index, false);
+        match cx.read_from_primary().and_then(|item| item.text()) {
+            Some(text) => {
+                let text = self.incoming(&text);
+                self.edit(window, cx, |buffer| buffer.insert(&text));
+            }
+            None => self.selection_changed(window, cx),
+        }
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        match command {
+            Command::Undo => self.undo(&Undo, window, cx),
+            Command::Redo => self.redo(&Redo, window, cx),
+            Command::Cut => self.cut(&Cut, window, cx),
+            Command::Copy => self.copy(&Copy, window, cx),
+            Command::Paste => self.paste(&Paste, window, cx),
+            Command::Delete => {
+                if !self.locked {
+                    let selection = self.buffer.selection();
+                    self.edit(window, cx, |buffer| buffer.replace_range(selection, ""));
+                }
+            }
+            Command::SelectAll => self.select_all(&SelectAll, window, cx),
+            Command::Ask => {
+                let text = self.buffer.selected_text().to_string();
+                if let Some((_, ask)) = self.ask.clone().filter(|_| !text.is_empty() && !self.masked) {
+                    ask(text, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn menu_up(&mut self, _: &MenuUp, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.as_mut() {
+            menu.move_hover(-1);
+            cx.notify();
+        }
+    }
+
+    fn menu_down(&mut self, _: &MenuDown, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.as_mut() {
+            menu.move_hover(1);
+            cx.notify();
+        }
+    }
+
+    fn menu_pick(&mut self, _: &MenuPick, window: &mut Window, cx: &mut Context<Self>) {
+        match self.menu.as_ref().and_then(TextMenu::hovered) {
+            Some(command) => self.run_command(command, window, cx),
+            None => {
+                self.menu = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn menu_close(&mut self, _: &MenuClose, _window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The open menu as an element (and a frame request while it moves). It closes once the input
+    /// loses the keyboard.
+    fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.menu.is_some() && !self.focus_handle.is_focused(window) {
+            self.menu = None;
+        }
+        let menu = self.menu.as_mut()?;
+        let this = cx.entity().downgrade();
+        let hover = this.clone();
+        let pick = this.clone();
+        let element = menu.render(
+            Rc::new(move |position, _window, cx| {
+                let _ = hover.update(cx, |input, cx| {
+                    if input.menu.as_mut().is_some_and(|menu| menu.hover_at(position)) {
+                        cx.notify();
+                    }
+                });
+            }),
+            Rc::new(move |command, window, cx| {
+                let _ = pick.update(cx, |input, cx| input.run_command(command, window, cx));
+            }),
+            Rc::new(move |_window, cx| {
+                let _ = this.update(cx, |input, cx| {
+                    input.menu = None;
+                    cx.notify();
+                });
+            }),
+        );
+        if menu.moving() {
+            window.request_animation_frame();
+        }
+        Some(element)
     }
 
     fn on_mouse_move(
@@ -471,7 +753,8 @@ impl TextInput {
             return self.buffer.text().len();
         }
 
-        let row = (f32::from(position.y - bounds.top()) / LINE_HEIGHT).floor() as usize
+        let lh = self.line_height;
+        let row = (f32::from(position.y - bounds.top()) / lh).floor() as usize
             + self.scroll_row;
         if row >= layout.rows {
             return self.buffer.text().len();
@@ -483,15 +766,15 @@ impl TextInput {
         let local_row = (row - line.row_start).min(line.row_count().saturating_sub(1));
         let local = point(
             (position.x - bounds.left()).max(px(0.0)),
-            px(local_row as f32 * LINE_HEIGHT + LINE_HEIGHT / 2.0),
+            px(local_row as f32 * lh + lh / 2.0),
         );
         let local_index = match line
             .wrapped
-            .closest_index_for_position(local, px(LINE_HEIGHT))
+            .closest_index_for_position(local, px(lh))
         {
             Ok(index) | Err(index) => index,
         };
-        line.start + local_index.min(line.content_len())
+        self.from_display(line.start + local_index.min(line.content_len()))
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -624,7 +907,7 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.utf8_range(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.buffer.selection());
-        let text = normalize_newlines(new_text);
+        let text = self.incoming(new_text);
         self.marked_range = None;
         self.edit(window, cx, |buffer| buffer.replace_range(range, &text));
     }
@@ -645,7 +928,7 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.utf8_range(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.buffer.selection());
-        let text = normalize_newlines(new_text);
+        let text = self.incoming(new_text);
         self.marked_range = if text.is_empty() {
             None
         } else {
@@ -669,16 +952,16 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        if !self.buffer.text().is_empty() && layout.text.as_ref() != self.buffer.text() {
+        if !self.buffer.text().is_empty() && layout.text.as_ref() != self.display() {
             return None;
         }
         let range = self.utf8_range(&range_utf16);
-        let (start_row, start_x) = layout.position_for_index(range.start);
-        let (end_row, end_x) = layout.position_for_index(range.end);
+        let (start_row, start_x) = layout.position_for_index(self.to_display(range.start));
+        let (end_row, end_x) = layout.position_for_index(self.to_display(range.end));
         let top = element_bounds.top()
-            + px((start_row as isize - self.scroll_row as isize) as f32 * LINE_HEIGHT);
+            + px((start_row as isize - self.scroll_row as isize) as f32 * self.line_height);
         let bottom = element_bounds.top()
-            + px((end_row as isize - self.scroll_row as isize + 1) as f32 * LINE_HEIGHT);
+            + px((end_row as isize - self.scroll_row as isize + 1) as f32 * self.line_height);
         Some(Bounds::from_corners(
             point(element_bounds.left() + start_x, top),
             point(element_bounds.left() + end_x, bottom),
@@ -707,7 +990,7 @@ impl EntityInputHandler for TextInput {
             && self
                 .last_layout
                 .as_ref()
-                .is_some_and(|layout| layout.text.as_ref() != self.buffer.text())
+                .is_some_and(|layout| layout.text.as_ref() != self.display())
         {
             return None;
         }
@@ -723,6 +1006,8 @@ struct TextLayout {
     text: SharedString,
     lines: Vec<Line>,
     rows: usize,
+    /// The row height it was shaped for.
+    lh: f32,
 }
 
 struct Line {
@@ -762,9 +1047,9 @@ impl TextLayout {
         let local = index.saturating_sub(line.start).min(line.content_len());
         let position = line
             .wrapped
-            .position_for_index(local, px(LINE_HEIGHT))
-            .unwrap_or_else(|| point(px(0.0), px((line.row_count() - 1) as f32 * LINE_HEIGHT)));
-        let row_in_line = (f32::from(position.y) / LINE_HEIGHT).round() as usize;
+            .position_for_index(local, px(self.lh))
+            .unwrap_or_else(|| point(px(0.0), px((line.row_count() - 1) as f32 * self.lh)));
+        let row_in_line = (f32::from(position.y) / self.lh).round() as usize;
         (line.row_start + row_in_line, position.x)
     }
 }
@@ -799,16 +1084,17 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let (max_rows, text, placeholder) = {
+        let (max_rows, text, placeholder, font) = {
             let input = self.input.read(cx);
             (
                 input.max_rows,
                 SharedString::from(input.buffer.text()),
                 input.placeholder.clone(),
+                (input.family.clone(), input.font_size.to_bits(), input.line_height.to_bits()),
             )
         };
         let measure_input = self.input.clone();
-        let key = (self.input.entity_id(), max_rows, text, placeholder);
+        let key = (self.input.entity_id(), max_rows, text, placeholder, font);
 
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
@@ -828,7 +1114,7 @@ impl Element for TextElement {
                 let input = measure_input.read(cx);
                 let layout = shape(&input, wrap, window);
                 let rows = layout.rows.clamp(1, input.max_rows);
-                size(width, px(rows as f32 * LINE_HEIGHT))
+                size(width, px(rows as f32 * input.line_height))
             },
         );
 
@@ -850,7 +1136,7 @@ impl Element for TextElement {
             let layout = shape(&input, wrap, window);
             let visible = layout.rows.min(input.max_rows).max(1);
             let max_scroll = layout.rows.saturating_sub(visible);
-            let caret_row = layout.position_for_index(input.buffer.caret()).0;
+            let caret_row = layout.position_for_index(input.to_display(input.buffer.caret())).0;
             let mut scroll_row = input.scroll_row.min(max_scroll);
             if caret_row < scroll_row {
                 scroll_row = caret_row;
@@ -902,11 +1188,11 @@ impl Element for TextElement {
                     let row_offset = line.row_start as isize - prepaint.scroll_row as isize;
                     let origin = point(
                         bounds.left() + px(indent),
-                        bounds.top() + px(row_offset as f32 * LINE_HEIGHT),
+                        bounds.top() + px(row_offset as f32 * layout.lh),
                     );
                     let _ = line.wrapped.paint(
                         origin,
-                        px(LINE_HEIGHT),
+                        px(layout.lh),
                         TextAlign::Left,
                         None,
                         window,
@@ -932,11 +1218,12 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.render_menu(window, cx);
+        let input = div()
             .flex()
             .w_full()
-            .key_context("OsTextInput")
+            .key_context(if menu.is_some() { "OsTextInput OsTextMenu" } else { "OsTextInput" })
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -968,11 +1255,20 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::menu_up))
+            .on_action(cx.listener(Self::menu_down))
+            .on_action(cx.listener(Self::menu_pick))
+            .on_action(cx.listener(Self::menu_close))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(TextElement { input: cx.entity() })
+            .children(menu);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let input = input.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
+        input
     }
 }
 
@@ -983,16 +1279,19 @@ fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout
     let display: SharedString = if placeholder {
         input.placeholder.as_ref().to_uppercase().into()
     } else {
-        input.buffer.text().into()
+        input.display().into_owned().into()
     };
-    let family = if placeholder { style::mono() } else { style::sans() };
-    let font_size = px(if placeholder { PLACEHOLDER_SIZE } else { FONT_SIZE });
+    let family = if placeholder { SharedString::new_static(style::mono()) } else { input.family.clone() };
+    let font_size = px(if placeholder { PLACEHOLDER_SIZE } else { input.font_size });
     let color: Hsla = if placeholder {
         style::faint().into()
     } else {
         style::text().into()
     };
-    let marked = (!placeholder).then(|| input.marked_range.clone()).flatten();
+    let marked = (!placeholder)
+        .then(|| input.marked_range.clone())
+        .flatten()
+        .map(|range| input.to_display(range.start)..input.to_display(range.end));
     let runs = text_runs(display.as_ref(), font(family), color, marked);
     let shaped = window
         .text_system()
@@ -1015,6 +1314,7 @@ fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout
         text: display,
         lines,
         rows: rows.max(1),
+        lh: input.line_height,
     }
 }
 
@@ -1102,6 +1402,7 @@ fn selection_quads(
     if selection.is_empty() {
         return Vec::new();
     }
+    let selection = input.to_display(selection.start)..input.to_display(selection.end);
     let color: Hsla = rgb(SELECTION).into();
     let mut quads = Vec::new();
 
@@ -1126,11 +1427,11 @@ fn selection_quads(
                 continue;
             }
             let row_offset = (line.row_start + row) as isize - scroll_row as isize;
-            let y = bounds.top() + px(row_offset as f32 * LINE_HEIGHT);
+            let y = bounds.top() + px(row_offset as f32 * layout.lh);
             quads.push(fill(
                 Bounds::new(
                     point(bounds.left() + x1, y),
-                    size(x2 - x1, px(LINE_HEIGHT)),
+                    size(x2 - x1, px(layout.lh)),
                 ),
                 color,
             ));
@@ -1149,17 +1450,27 @@ fn caret_quad(
     if input.locked || !input.buffer.selection().is_empty() {
         return None;
     }
-    let (row, x) = layout.position_for_index(input.buffer.caret());
+    let (row, x) = layout.position_for_index(input.to_display(input.buffer.caret()));
     let row_offset = row as isize - scroll_row as isize;
-    let y = bounds.top() + px(row_offset as f32 * LINE_HEIGHT);
+    let y = bounds.top() + px(row_offset as f32 * layout.lh);
     let color: Hsla = style::text().into();
     Some(fill(
         Bounds::new(
             point(bounds.left() + x, y),
-            size(px(CARET_WIDTH), px(LINE_HEIGHT)),
+            size(px(CARET_WIDTH), px(layout.lh)),
         ),
         color,
     ))
+}
+
+/// Where `offset` into `text` falls in its bullets.
+fn masked_offset(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].chars().count() * BULLET.len_utf8()
+}
+
+/// The offset into `text` of the character under bullet offset `offset`.
+fn unmasked_offset(text: &str, offset: usize) -> usize {
+    text.char_indices().nth(offset / BULLET.len_utf8()).map_or(text.len(), |(i, _)| i)
 }
 
 fn normalize_newlines(text: &str) -> String {
@@ -1177,4 +1488,23 @@ fn offset_in_utf16(text: &str, offset: usize) -> usize {
         utf8_offset += ch.len_utf8();
     }
     utf8_offset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_offsets_map_characters_to_bullets_and_back() {
+        let text = "şifre1";
+        let bullet = BULLET.len_utf8();
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, "ş".len()), bullet);
+        assert_eq!(masked_offset(text, text.len()), 6 * bullet);
+        assert_eq!(unmasked_offset(text, bullet), "ş".len());
+        assert_eq!(unmasked_offset(text, 6 * bullet), text.len());
+        for (i, _) in text.char_indices() {
+            assert_eq!(unmasked_offset(text, masked_offset(text, i)), i);
+        }
+    }
 }

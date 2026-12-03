@@ -12,10 +12,11 @@
 //! Checks: a fixture without a red source (no R2 prop, no unknown type) has no red pixel, and one
 //! with a red source shows some. A failed check makes the run exit 1 (2 when it cannot run).
 //! No display is needed: GPUI's headless app renders with wgpu (lavapipe works). `GENUI_TIER=lean`
-//! renders the Lean tier.
+//! renders the Lean tier; `GENUI_STAGE=skeleton` or `GENUI_STAGE=0.4` renders live generation (the
+//! skeleton, or the content resolving at that progress).
 use gpui::{div, prelude::*, px, size, AnyWindowHandle, AppContext, Context, HeadlessAppContext, PlatformTextSystem, Window};
 use image::RgbaImage;
-use os_genui::{check, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, Palette, Scope, Tier, COMPONENTS};
+use os_genui::{check, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, Palette, Scope, Stage, Tier, COMPONENTS};
 use os_ui::style;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -101,7 +102,7 @@ impl Render for Tile {
         let (w, h) = self.tile;
         let (bw, bh) = self.body_box();
         self.body.set((bw, bh));
-        let scope = Scope { artifact: &self.name, compact: true, pal, lang: self.lang };
+        let scope = Scope { artifact: &self.name, compact: true, pal, lang: self.lang, stage: stage() };
         let body = os_genui::render_spec(&*self, &self.spec, &self.name, &scope, cx);
         let title = div()
             .h(px(14.0))
@@ -152,6 +153,15 @@ fn text_system() -> (Arc<dyn PlatformTextSystem>, bool) {
         eprintln!("sheet: loading fonts failed: {e}");
     }
     (ts, found)
+}
+
+/// The live-generation stage asked for with GENUI_STAGE (Done without it).
+fn stage() -> Stage {
+    match std::env::var("GENUI_STAGE").as_deref() {
+        Ok("skeleton") => Stage::Skeleton,
+        Ok(p) => p.parse().map_or(Stage::Done, Stage::Resolve),
+        Err(_) => Stage::Done,
+    }
 }
 
 fn parse_size(s: &str) -> (u32, u32) {

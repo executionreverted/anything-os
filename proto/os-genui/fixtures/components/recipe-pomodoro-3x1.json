@@ -1,0 +1,21 @@
+{
+  "size": "3x1",
+  "spec": {
+    "props": {
+      "done": "Break",
+      "key": "pomo",
+      "label": "Focus",
+      "on_done": [
+        {
+          "notify": "Focus: time for a break"
+        },
+        {
+          "append": "sessions",
+          "value": "=now"
+        }
+      ],
+      "seconds": 1500
+    },
+    "type": "Timer"
+  }
+}

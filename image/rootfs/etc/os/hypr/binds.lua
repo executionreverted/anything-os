@@ -1,0 +1,348 @@
+-- LLM-first OS: every system keyboard shortcut, in one table (loaded by hyprland.lua).
+--
+-- The table is the single source: hyprland.lua binds from it, Settings > Keyboard shortcuts and the
+-- agent's shortcut tools read it as data (one action per line, keep it that way), and the shell's
+-- shortcuts sheet (Super+/, Super+K) reads the live binds Hyprland made from it.
+--
+-- An action: `id` "group.name" (the bind's description; the label is os-keybinds' bind_<group>_<name>),
+-- `keys` its default combinations "MODS + KEY", `run(key)` what it does (a dispatcher or a Lua function),
+-- flags `repeating` (the key repeats), `locked` (works on the lock screen), `mouse` (a mouse button).
+-- With `each`, the keys are modifiers only and the action is bound over each key of the set: "digits"
+-- (1-9), "arrows" (left right up down) or one fixed key such as "mouse:272". `switch` is the window
+-- switcher: each combination opens it, with Shift it goes backwards (see below).
+--
+-- The user's changes are ~/.config/os/keybinds.json (written by Settings and the agent; plain data,
+-- nothing in it is executed as Lua): {"binds": {"<id>": ["MODS + KEY", ...] or "none"}, "custom":
+-- [{"name": "...", "keys": "MODS + KEY", "command" | "osctl" | "ask": "..."}]}. An entry in "binds"
+-- replaces that action's keys (user wins); "custom" adds shortcuts that run a command, an os-ctl verb
+-- or ask the agent.
+
+local home = os.getenv("HOME") or ""
+local OSCTL = "/usr/local/bin/os-ctl"
+
+local function exec(cmd)
+    return function()
+        return hl.dsp.exec_cmd(cmd)
+    end
+end
+local function osctl(args)
+    return exec(OSCTL .. " " .. args)
+end
+
+-- Windows open floating: keyboard moves nudge a floating window by STEP px and move a tiled one to the
+-- neighbouring slot; resizes grow or shrink the active window by STEP px.
+local STEP = 40
+local DELTA = { left = { -STEP, 0 }, right = { STEP, 0 }, up = { 0, -STEP }, down = { 0, STEP } }
+local function move(key)
+    local d = DELTA[key]
+    return function()
+        local w = hl.get_active_window()
+        if w and w.floating then
+            hl.dispatch(hl.dsp.window.move({ x = d[1], y = d[2], relative = true }))
+        else
+            hl.dispatch(hl.dsp.window.move({ direction = key }))
+        end
+    end
+end
+local function resize(key)
+    local d = DELTA[key]
+    return hl.dsp.window.resize({ x = d[1], y = d[2], relative = true })
+end
+
+-- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
+-- Always address workspaces by id: focus({ workspace = "name:x" }) creates a second workspace.
+local ACTIONS = {
+    { id = "apps.terminal", keys = { "SUPER + Return" }, run = exec("os-term") },
+    { id = "apps.browser", keys = { "SUPER + B" }, run = exec("firefox") },
+    { id = "window.close", keys = { "SUPER + Q" }, run = function() return hl.dsp.window.close() end },
+    { id = "window.fullscreen", keys = { "SUPER + F" }, run = function() return hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }) end },
+    { id = "window.float", keys = { "SUPER + SHIFT + F" }, run = function() return hl.dsp.window.float({ action = "toggle" }) end },
+    { id = "apps.launcher", keys = { "SUPER + Space" }, run = osctl("launcher") },
+    { id = "capture.ask", keys = { "SUPER + A" }, run = osctl("ask") },
+    { id = "apps.settings", keys = { "SUPER + comma" }, run = osctl("settings") },
+    { id = "system.lock", keys = { "SUPER + L" }, run = exec("/usr/local/bin/os-lock") },
+    { id = "window.focus", keys = { "SUPER" }, each = "arrows", run = function(k) return hl.dsp.focus({ direction = k }) end },
+    { id = "workspace.go", keys = { "SUPER" }, each = "digits", run = function(k) return hl.dsp.focus({ workspace = tonumber(k) }) end },
+    { id = "workspace.send", keys = { "SUPER + SHIFT" }, each = "digits", run = function(k) return hl.dsp.window.move({ workspace = tonumber(k) }) end },
+    { id = "window.drag", keys = { "SUPER" }, each = "mouse:272", mouse = true, run = function() return hl.dsp.window.drag() end },
+    { id = "window.drag_resize", keys = { "SUPER" }, each = "mouse:273", mouse = true, run = function() return hl.dsp.window.resize() end },
+    { id = "window.move", keys = { "SUPER + SHIFT" }, each = "arrows", repeating = true, run = move },
+    { id = "window.resize", keys = { "SUPER + CTRL" }, each = "arrows", repeating = true, run = resize },
+    { id = "window.minimize", keys = { "SUPER + M" }, run = osctl("minimize") },
+    { id = "window.switch", keys = { "ALT + Tab", "SUPER + Tab" }, switch = true },
+    { id = "media.volume_up", keys = { "XF86AudioRaiseVolume" }, locked = true, repeating = true, run = osctl("volume up") },
+    { id = "media.volume_down", keys = { "XF86AudioLowerVolume" }, locked = true, repeating = true, run = osctl("volume down") },
+    { id = "media.mute", keys = { "XF86AudioMute" }, locked = true, run = osctl("volume mute") },
+    { id = "media.mic", keys = { "XF86AudioMicMute" }, locked = true, run = osctl("mic mute") },
+    { id = "media.brightness_up", keys = { "XF86MonBrightnessUp" }, locked = true, repeating = true, run = osctl("brightness up") },
+    { id = "media.brightness_down", keys = { "XF86MonBrightnessDown" }, locked = true, repeating = true, run = osctl("brightness down") },
+    { id = "media.play", keys = { "XF86AudioPlay", "XF86AudioPause" }, locked = true, run = osctl("media play") },
+    { id = "media.next", keys = { "XF86AudioNext" }, locked = true, run = osctl("media next") },
+    { id = "media.prev", keys = { "XF86AudioPrev" }, locked = true, run = osctl("media prev") },
+    { id = "system.power", keys = { "SUPER + Escape" }, run = osctl("power") },
+    { id = "apps.keys", keys = { "SUPER + slash", "SUPER + K" }, run = osctl("keys") },
+    { id = "capture.shot_region", keys = { "Print" }, run = osctl("shot region") },
+    { id = "capture.shot_full", keys = { "SHIFT + Print" }, run = osctl("shot full") },
+    { id = "capture.shot_window", keys = { "SUPER + Print" }, run = osctl("shot window") },
+    { id = "capture.record", keys = { "SUPER + SHIFT + R" }, run = osctl("rec") },
+    { id = "capture.clipboard", keys = { "SUPER + CTRL + V" }, run = osctl("launcher clipboard") },
+    { id = "capture.emoji", keys = { "SUPER + period" }, run = osctl("launcher emoji") },
+}
+
+local SETS = {
+    digits = { "1", "2", "3", "4", "5", "6", "7", "8", "9" },
+    arrows = { "left", "right", "up", "down" },
+}
+
+-- ---- keybinds.json: a small JSON reader (objects, arrays, strings, numbers, true/false/null) ----
+local function decode(text)
+    local pos = 1
+    local function ws()
+        pos = text:find("[^ \t\r\n]", pos) or (#text + 1)
+    end
+    local value
+    local function str()
+        local out = {}
+        pos = pos + 1
+        while true do
+            local c = text:sub(pos, pos)
+            if c == "" then
+                error("unterminated string")
+            elseif c == '"' then
+                pos = pos + 1
+                return table.concat(out)
+            elseif c == "\\" then
+                local e = text:sub(pos + 1, pos + 1)
+                if e == "u" then
+                    local cp = tonumber(text:sub(pos + 2, pos + 5), 16) or 63
+                    out[#out + 1] = utf8.char(cp)
+                    pos = pos + 6
+                else
+                    out[#out + 1] = ({ b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" })[e] or e
+                    pos = pos + 2
+                end
+            else
+                out[#out + 1] = c
+                pos = pos + 1
+            end
+        end
+    end
+    function value()
+        ws()
+        local c = text:sub(pos, pos)
+        if c == "{" then
+            local obj = {}
+            pos = pos + 1
+            ws()
+            if text:sub(pos, pos) == "}" then
+                pos = pos + 1
+                return obj
+            end
+            while true do
+                ws()
+                if text:sub(pos, pos) ~= '"' then
+                    error("expected a key at " .. pos)
+                end
+                local k = str()
+                ws()
+                if text:sub(pos, pos) ~= ":" then
+                    error("expected ':' at " .. pos)
+                end
+                pos = pos + 1
+                obj[k] = value()
+                ws()
+                local sep = text:sub(pos, pos)
+                pos = pos + 1
+                if sep == "}" then
+                    return obj
+                elseif sep ~= "," then
+                    error("expected ',' or '}' at " .. (pos - 1))
+                end
+            end
+        elseif c == "[" then
+            local arr = {}
+            pos = pos + 1
+            ws()
+            if text:sub(pos, pos) == "]" then
+                pos = pos + 1
+                return arr
+            end
+            while true do
+                arr[#arr + 1] = value()
+                ws()
+                local sep = text:sub(pos, pos)
+                pos = pos + 1
+                if sep == "]" then
+                    return arr
+                elseif sep ~= "," then
+                    error("expected ',' or ']' at " .. (pos - 1))
+                end
+            end
+        elseif c == '"' then
+            return str()
+        elseif text:sub(pos, pos + 3) == "true" then
+            pos = pos + 4
+            return true
+        elseif text:sub(pos, pos + 4) == "false" then
+            pos = pos + 5
+            return false
+        elseif text:sub(pos, pos + 3) == "null" then
+            pos = pos + 4
+            return nil
+        end
+        local num = text:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
+        if not num or num == "" then
+            error("unexpected '" .. c .. "' at " .. pos)
+        end
+        pos = pos + #num
+        return tonumber(num)
+    end
+    return value()
+end
+
+local function read_user()
+    local f = io.open(home .. "/.config/os/keybinds.json", "r")
+    if not f then
+        return {}
+    end
+    local text = f:read("a")
+    f:close()
+    local ok, data = pcall(decode, text)
+    if not ok or type(data) ~= "table" then
+        print("os: ~/.config/os/keybinds.json is not valid JSON, using the default shortcuts: " .. tostring(data))
+        return {}
+    end
+    return data
+end
+
+-- ---- binding ----
+local function bind(combo, dispatcher, opts)
+    local ok, err = pcall(hl.bind, combo, dispatcher, opts)
+    if not ok then
+        print("os: shortcut " .. combo .. " was not bound: " .. tostring(err))
+    end
+end
+
+-- "MODS + KEY" split into its modifiers ("" when none) and its key.
+local function split(combo)
+    local mods, key = combo:match("^(.*)%s*%+%s*(.-)$")
+    if not mods then
+        return "", combo
+    end
+    return (mods:gsub("%s*%+?%s*$", "")), key
+end
+local function join(mods, key)
+    if mods == "" then
+        return key
+    end
+    return mods .. " + " .. key
+end
+local function shifted(combo)
+    local mods, key = split(combo)
+    if (" " .. mods:upper() .. " "):find("[ +]SHIFT[ +]") then
+        return nil
+    end
+    return join(mods == "" and "SHIFT" or mods .. " + SHIFT", key)
+end
+
+local user = read_user()
+local overrides = type(user.binds) == "table" and user.binds or {}
+
+-- The window switcher (the shell's Island strip): the first press of a switch combination enters the
+-- os-switch submap, where the same key (Shift: backwards) moves the highlight, releasing the modifier
+-- focuses the window and Esc leaves it as it was.
+local switch_keys = {}
+local function switch(dir)
+    return function()
+        hl.dispatch(hl.dsp.submap("os-switch"))
+        hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " switch " .. dir))
+    end
+end
+local function switch_end(how)
+    return function()
+        hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " switch " .. how))
+        hl.dispatch(hl.dsp.submap("reset"))
+    end
+end
+
+for _, a in ipairs(ACTIONS) do
+    local keys = a.keys
+    local o = overrides[a.id]
+    if o == "none" then
+        keys = {}
+    elseif type(o) == "table" then
+        keys = o
+    elseif type(o) == "string" then
+        keys = { o }
+    end
+    local opts = { description = a.id, repeating = a.repeating or nil, locked = a.locked or nil, mouse = a.mouse or nil }
+    for _, combo in ipairs(type(keys) == "table" and keys or {}) do
+        if type(combo) ~= "string" or combo == "" then
+            print("os: " .. a.id .. ": ignored a combination that is not text")
+        elseif a.switch then
+            bind(combo, switch("next"), { description = a.id })
+            local back = shifted(combo)
+            if back then
+                bind(back, switch("prev"))
+            end
+            switch_keys[#switch_keys + 1] = combo
+        elseif a.each then
+            for _, k in ipairs(SETS[a.each] or { a.each }) do
+                bind(join(combo, k), a.run(k), opts)
+            end
+        else
+            bind(combo, a.run(), opts)
+        end
+    end
+end
+
+hl.define_submap("os-switch", function()
+    local released = {}
+    for _, combo in ipairs(switch_keys) do
+        bind(combo, hl.dsp.exec_cmd(OSCTL .. " switch next"), { repeating = true })
+        local back = shifted(combo)
+        if back then
+            bind(back, hl.dsp.exec_cmd(OSCTL .. " switch prev"), { repeating = true })
+        end
+        local mods = split(combo):upper()
+        for mod, keys in pairs({ ALT = { "ALT_L", "ALT_R" }, SUPER = { "SUPER_L", "SUPER_R" }, CTRL = { "Control_L", "Control_R" } }) do
+            if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not released[mod] then
+                released[mod] = true
+                for _, key in ipairs(keys) do
+                    bind(key, switch_end("commit"), { release = true, ignore_mods = true })
+                end
+            end
+        end
+    end
+    bind("Escape", switch_end("cancel"), { ignore_mods = true })
+end)
+
+-- While Settings records a new combination it enters this submap (and resets it when done), so the
+-- combination reaches Settings instead of running the action that has it now.
+hl.define_submap("os-record", function()
+    bind("CTRL + ALT + SUPER + Escape", hl.dsp.submap("reset"))
+end)
+
+-- The user's own shortcuts: a command, an os-ctl verb or a prompt for the agent.
+local function quote(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+local function custom_cmd(c)
+    if type(c.command) == "string" then
+        return c.command
+    elseif type(c.osctl) == "string" then
+        local words = {}
+        for w in c.osctl:gmatch("%S+") do
+            words[#words + 1] = quote(w)
+        end
+        return OSCTL .. " " .. table.concat(words, " ")
+    elseif type(c.ask) == "string" then
+        return OSCTL .. " say " .. quote(c.ask)
+    end
+end
+for _, c in ipairs(type(user.custom) == "table" and user.custom or {}) do
+    local cmd = type(c) == "table" and type(c.keys) == "string" and c.keys ~= "" and custom_cmd(c)
+    if cmd then
+        bind(c.keys, hl.dsp.exec_cmd(cmd), { description = "custom." .. tostring(c.name or c.keys) })
+    end
+end

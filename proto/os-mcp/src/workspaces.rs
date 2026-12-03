@@ -22,6 +22,10 @@ pub const CAPS: &[&str] = &["workspace_field", "composer_profile", "seed_fixed"]
 /// Tools the composer profile exposes.
 pub const COMPOSER_TOOLS: &[&str] = &["render_ui", "remove_ui", "list_ui", "workspace_state", "workspace_mark_composed"];
 
+/// Workspace bookkeeping the OS agent's turns are not offered: the composer's own tools, and the list,
+/// whose names the other tools' schemas carry.
+pub const COMPOSER_ONLY: &[&str] = &["workspace_list", "workspace_state", "workspace_mark_composed"];
+
 pub fn composer() -> bool {
     std::env::var("OS_MCP_PROFILE").ok().as_deref() == Some("composer")
 }
@@ -126,13 +130,32 @@ pub fn url_ok(url: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------------
 // render_ui / remove_ui / list_ui.
 
-/// Checks render_ui's `workspace` for tile `id`. Returns the workspace to store (None = global).
-pub fn check_render(id: &str, args: &Value) -> Result<Option<String>, String> {
+/// The workspace on screen when it does not show global tiles: a tile without a workspace goes there, or
+/// the user would not see it.
+fn on_screen_private() -> Option<String> {
+    let ws = crate::layout::on_screen_workspace()?;
+    let defs = read_defs(&state_dir().join("defs.json"));
+    let def = defs["workspaces"].as_array()?.iter().find(|w| w["name"].as_str() == Some(ws.as_str()))?;
+    (def["tiles"]["show_global"].as_bool() == Some(false) && def["tiles"]["policy"].as_str() != Some("none")).then_some(ws)
+}
+
+/// Checks render_ui's `workspace` for tile `id`. Returns the workspace to store (None = global) and, when
+/// the tile went to the workspace on screen by default, the FIXED line that says so.
+pub fn check_render(id: &str, args: &Value) -> Result<(Option<String>, Option<String>), String> {
     let names = defined();
     let list = || names.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    let mut note = None;
     let ws = match arg(args, "workspace") {
         "" | "all" if composer() => return Err(format!("workspace is required here; one of: {}", list())),
-        "" | "all" => return Ok(None),
+        "" => match on_screen_private() {
+            // An existing tile keeps where it is.
+            Some(w) if artifact::read_view(id).is_none() => {
+                note = Some(format!("workspace {w}: the user is on it and it does not show global tiles"));
+                w
+            }
+            _ => return Ok((None, None)),
+        },
+        "all" => return Ok((None, None)),
         w => w.to_string(),
     };
     let Some((_, max)) = names.iter().find(|(n, _)| *n == ws) else {
@@ -160,7 +183,29 @@ pub fn check_render(id: &str, args: &Value) -> Result<Option<String>, String> {
     if !existing && own >= *max {
         return Err(format!("workspace \"{ws}\" already has {own} tiles (max {max}); update or remove one instead"));
     }
-    Ok(Some(ws))
+    Ok((Some(ws), note))
+}
+
+/// render_many: the new tiles of one call that would take a workspace past its cap.
+pub fn batch_caps(tiles: &[(String, Option<String>)]) -> Vec<String> {
+    let names = defined();
+    let views = all_views();
+    let mut out = Vec::new();
+    for (name, max) in &names {
+        let new: Vec<&String> = tiles
+            .iter()
+            .filter(|(id, ws)| ws.as_deref() == Some(name.as_str()) && !views.iter().any(|(v, view)| v == id && owner(v, view, &names).as_deref() == Some(name.as_str())))
+            .map(|(id, _)| id)
+            .collect();
+        let own = views.iter().filter(|(v, view)| owner(v, view, &names).as_deref() == Some(name.as_str())).count();
+        if !new.is_empty() && own + new.len() > *max {
+            out.push(format!(
+                "workspace \"{name}\" holds {max} tiles and has {own}: {} new ones do not fit; make fewer, smaller tiles or update existing ones",
+                new.len()
+            ));
+        }
+    }
+    out
 }
 
 /// remove_ui in the composer profile: only tiles of a workspace (`ws-<name>-*`).
@@ -334,7 +379,8 @@ fn workspace_create(args: &Value) -> Outcome {
 }
 
 fn name_schema() -> Value {
-    json!({ "type": "string", "description": "workspace name (see workspace_list)" })
+    let names: Vec<String> = defined().into_iter().map(|(n, _)| n).collect();
+    json!({ "type": "string", "description": format!("workspace name: {}", names.join(", ")) })
 }
 
 pub const TOOLS: &[Tool] = &[

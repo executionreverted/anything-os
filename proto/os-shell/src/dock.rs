@@ -192,6 +192,8 @@ impl Shell {
     pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         self.desk.hit.clear();
+        // The panels' glass follows the theme's window opacity (Settings > Appearance) at the next frame.
+        os_ui::look::refresh();
         let (center, base) = (vw / 2.0, vh - 24.0);
         let (closed_w, full_w) = self.dock_widths(vw);
 
@@ -326,18 +328,22 @@ impl Shell {
     /// The window shelf: a centered row of chips for windows without a dock key and minimized ones
     /// (dimmed). A chip focuses its window, or restores it; past `SHELF_MAX` the rest read "+N".
     /// `rise` is its presence: the row rises out of the Island's top edge (POP) and sinks back into it
-    /// (CLOSE), its chips fading in over the last part. It takes the pointer only while `shown`.
+    /// (CLOSE). The chips grow with it as whole keys (height and radius scale, the border always runs
+    /// round the corners; nothing clips a chip mid-shape), fading in over the last part.
+    /// It takes the pointer only while `shown`.
     fn render_shelf(&mut self, vw: f32, top: f32, rise: f32, shown: bool, cx: &mut Context<Self>) -> AnyElement {
         let windows = self.running.shelf();
         let n = windows.len();
+        let chip_h = SHELF_CHIP * rise;
         let chip = |text: String| {
             div()
                 .flex_none()
-                .h(px(SHELF_CHIP))
+                .h(px(chip_h))
                 .px(px(8.0))
                 .flex()
                 .items_center()
-                .rounded(px(8.0))
+                .overflow_hidden()
+                .rounded(px((chip_h / 2.0).min(8.0)))
                 .bg(style::key())
                 .border_1()
                 .border_color(style::edge())
@@ -394,7 +400,6 @@ impl Shell {
             .top(px(top))
             .w(px(w))
             .h(px(SHELF_H * rise))
-            .overflow_hidden()
             .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
                 this.desk.shelf_hover = *hovered;
                 cx.notify();
@@ -405,8 +410,9 @@ impl Shell {
                     .top_0()
                     .left_0()
                     .w(px(w))
-                    .h(px(SHELF_H))
+                    .h(px(SHELF_H * rise))
                     .flex()
+                    .items_start()
                     .justify_center()
                     .gap(px(6.0))
                     .opacity(os_ui::motion::ramp(rise, 0.4, 1.0))

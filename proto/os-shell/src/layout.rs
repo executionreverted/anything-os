@@ -17,8 +17,8 @@ pub struct Layout {
     pub rows: u32,
     last: Option<(Vec<Tile>, u32, u32, Vec<Placed>)>,
     ghost: Option<(Vec<Tile>, Size, u32, u32, usize)>,
-    /// Smaller sizes per tile, by (view.json version, column width, size).
-    shrink: RefCell<HashMap<String, (SystemTime, u32, Size, Vec<Size>)>>,
+    /// Smaller sizes per tile, by (view.json version, columns, column width, size).
+    shrink: RefCell<HashMap<String, ((SystemTime, u32, u32, Size), Vec<Size>)>>,
     published: Option<Value>,
 }
 
@@ -84,13 +84,14 @@ impl Shell {
     }
 
     /// The smaller sizes a tile still shows well at, largest first: one it has a variant for, or one its
-    /// content fits without clipping (estimated with the data bound in).
+    /// content fits without clipping (estimated with the data bound in), each as the current grid draws it
+    /// (a workspace's narrow tile column narrows sizes wider than it).
     fn smaller_sizes(&self, id: &str, size: Size) -> Vec<Size> {
         let Some(view) = self.canvas.views.get(id) else { return Vec::new() };
-        let col_w = self.desk.col_w;
-        let key = (view.modified, col_w.round() as u32, size);
-        if let Some((m, c, s, sizes)) = self.desk.layout.shrink.borrow().get(id) {
-            if (*m, *c, *s) == key {
+        let (cols, col_w) = (self.desk.cols, self.desk.col_w);
+        let key = (view.modified, cols, col_w.round() as u32, size);
+        if let Some((k, sizes)) = self.desk.layout.shrink.borrow().get(id) {
+            if *k == key {
                 return sizes.clone();
             }
         }
@@ -98,13 +99,14 @@ impl Shell {
         let sizes: Vec<Size> = os_bento::ladder(size)
             .into_iter()
             .take_while(|s| {
-                view.variants.iter().any(|(v, _)| v == s) || {
-                    let (bw, bh) = body_px(*s, col_w);
+                let drawn = (s.0.min(cols), s.1);
+                view.variants.iter().any(|(v, _)| *v == drawn) || {
+                    let (bw, bh) = body_px(drawn, col_w);
                     !crate::canvas::estimate(&spec, bw, true).clipped(bh)
                 }
             })
             .collect();
-        self.desk.layout.shrink.borrow_mut().insert(id.to_string(), (key.0, key.1, key.2, sizes.clone()));
+        self.desk.layout.shrink.borrow_mut().insert(id.to_string(), (key, sizes.clone()));
         sizes
     }
 

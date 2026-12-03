@@ -125,13 +125,17 @@ impl Shell {
         self.capture.toast.as_ref().map_or(false, |t| t.until.map_or(true, |u| Instant::now() < u))
     }
 
-    /// When the toast hides by itself (the dock wakes then).
+    /// When a toast hides by itself (the dock wakes then): the capture's or a notification's.
     pub(crate) fn toast_wake(&self) -> Option<Instant> {
-        self.capture.toast.as_ref().and_then(|t| t.until)
+        [self.capture.toast.as_ref().and_then(|t| t.until), self.note_toast_wake()].into_iter().flatten().min()
     }
 
+    /// The Island's toast segment holds a fresh capture, else a notification (notices.rs).
     pub(crate) fn toast_target(&self) -> Option<Target> {
-        self.toast_visible().then(|| Target::new(self.toast_actions().len() as f32 * (ACTION + 4.0) + THUMB_W + 300.0, TOAST_H, style::RADIUS))
+        if !self.toast_visible() {
+            return self.note_toast_target();
+        }
+        Some(Target::new(self.toast_actions().len() as f32 * (ACTION + 4.0) + THUMB_W + 300.0, TOAST_H, style::RADIUS))
     }
 
     /// The toast's keys: annotate only for images and when an annotator (satty) is installed.
@@ -174,7 +178,7 @@ impl Shell {
 
     /// The toast: thumbnail, what was saved and where, and the action keys.
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(t) = self.capture.toast.as_ref() else { return div().into_any_element() };
+        let Some(t) = self.capture.toast.as_ref().filter(|_| self.toast_visible()) else { return self.render_note_toast(cx) };
         let thumb = thumb_of(&t.path, t.kind);
         let placeholder = move || div().size_full().flex().items_center().justify_center().child(icon(Icon::Video, 18.0, style::faint())).into_any_element();
         let title = i18n::t(if t.kind == Kind::Image { "capture_shot" } else { "capture_recording" });

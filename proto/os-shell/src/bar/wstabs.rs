@@ -1,15 +1,15 @@
 //! The intent workspaces as tabs on the left of the top bar: an icon each (the name as its tooltip),
 //! the active one a filled pill with its name that slides to the next active tab (SLAB) and a small
 //! dot on a workspace the composer is preparing. A click switches to it (Hyprland, which also sends the
-//! event the tabs follow); a click on the active tab opens the composer's activity history, a dropdown
-//! that morphs out of the tab like the bar's other modules.
+//! event the tabs follow); the active tab ignores clicks.
 use crate::hyprws;
 use crate::i18n::Upper;
-use crate::topbar::{Bar, Module};
+use crate::topbar::Bar;
 use crate::wsui::WsTab;
 use crate::{i18n, style};
+use crate::bar::ui::{dim, glyph, Rows, BRIEFCASE, DIGITS, GAMEPAD, SPARKLE, TARGET};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, Window};
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::tip;
 use os_ui::look::look;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
 use std::cell::{Cell, RefCell};
@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 const TAB_H: f32 = 24.0;
-const GLYPH: f32 = 13.0;
 
 /// The filled pill under the active tab, and where each tab was laid out (window x and width).
 pub(crate) struct Pill {
@@ -42,31 +41,30 @@ impl Pill {
     }
 }
 
-/// A workspace's icon: the one its definition names, else one for its name; None: it shows its number.
-fn glyph(t: &WsTab) -> Option<Icon> {
+/// A workspace's dot glyph: the one its definition names, else one for its name; None: it shows its
+/// number (as a dot digit when it is 1 to 9).
+fn mark_rows(t: &WsTab) -> Option<Rows> {
     match t.icon.as_str() {
-        "briefcase" => return Some(Icon::Briefcase),
-        "target" | "crosshair" => return Some(Icon::Crosshair),
-        "sparkle" | "sparkles" => return Some(Icon::Sparkles),
-        "gamepad" | "gamepad-2" => return Some(Icon::Gamepad),
+        "briefcase" => return Some(BRIEFCASE),
+        "target" | "crosshair" => return Some(TARGET),
+        "sparkle" | "sparkles" => return Some(SPARKLE),
+        "gamepad" | "gamepad-2" => return Some(GAMEPAD),
         _ => {}
     }
     match t.name.as_str() {
-        "work" => Some(Icon::Briefcase),
-        "focus" => Some(Icon::Crosshair),
-        "fun" => Some(Icon::Gamepad),
+        "work" => Some(BRIEFCASE),
+        "focus" => Some(TARGET),
+        "fun" => Some(GAMEPAD),
         _ => None,
     }
 }
 
-/// The tab's tooltip: the name (the active tab opens the activity history), and whether it is being
-/// prepared.
+/// The tab's tooltip: the name, and whether it is being prepared.
 fn tooltip(t: &WsTab) -> String {
-    let what = if t.active { i18n::t("ws_activity").to_string() } else { t.label.clone() };
     if t.busy {
-        format!("{what} · {}", i18n::t("workspace_composing"))
+        format!("{} {}", t.label, i18n::t("workspace_composing"))
     } else {
-        what
+        t.label.clone()
     }
 }
 
@@ -104,14 +102,14 @@ impl Bar {
         let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(style::text()));
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
-        let modules = self.rects.clone();
         let items = tabs.iter().map(|t| {
             let ink = if t.active { style::bg() } else { style::muted() };
-            let mark = match glyph(t) {
-                Some(g) => icon(g, GLYPH, ink).into_any_element(),
-                None => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
+            let mark = match (mark_rows(t), usize::try_from(t.index).ok().filter(|i| (1..=9).contains(i))) {
+                (Some(rows), _) => glyph(rows, rows, ink, dim()).into_any_element(),
+                (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], ink, dim()).into_any_element(),
+                (None, None) => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
             };
-            let (index, active, rects, modules) = (t.index, t.active, measured.clone(), modules.clone());
+            let (index, active, rects) = (t.index, t.active, measured.clone());
             div()
                 .id(("ws-tab", t.index as usize))
                 .relative()
@@ -121,8 +119,7 @@ impl Bar {
                 .items_center()
                 .gap(px(6.0))
                 .rounded(px(TAB_H / 2.0))
-                .cursor_pointer()
-                .when(!active, |d| d.hover(|s| s.bg(style::key_hover())))
+                .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
                 .tooltip(tip(tooltip(t)))
                 .child(mark)
                 .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
@@ -131,10 +128,6 @@ impl Bar {
                     canvas(
                         move |b, window, _| {
                             let r = (f32::from(b.origin.x), f32::from(b.size.width));
-                            // The activity dropdown grows out of the active tab.
-                            if active {
-                                modules.borrow_mut().insert(Module::Activity, b);
-                            }
                             if rects.borrow_mut().insert(index, r) != Some(r) {
                                 window.request_animation_frame();
                             }
@@ -148,11 +141,9 @@ impl Bar {
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |bar, _, window, cx| {
+                    cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        if active {
-                            bar.toggle(Module::Activity, window, cx);
-                        } else {
+                        if !active {
                             hyprws::focus(index);
                         }
                     }),

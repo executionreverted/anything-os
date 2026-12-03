@@ -362,6 +362,13 @@ impl Shell {
             .child(div().absolute().top_0().left(px(20.0)).right(px(20.0)).h(px(1.0)).bg(if inverse { gpui::rgb(0xffffff) } else { style::bevel() }))
             .child(inner)
             .into_any_element();
-        vec![backdrop, panel]
+        // The Info view's copy menu; it wants frames while it opens.
+        let menu = self.info_menu().and_then(|m| m.render(cx.entity().downgrade(), |shell| shell.info_menu()));
+        if self.info_menu().is_some_and(|m| m.moving()) {
+            self.desk.busy = true;
+        }
+        let mut out = vec![backdrop, panel];
+        out.extend(menu);
+        out
     }
 }

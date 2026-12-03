@@ -1,6 +1,5 @@
 //! Workspace UI: the workspaces as the top bar's tabs show them (`ws_tabs`, drawn by bar/wstabs.rs),
-//! the composer's activity history as rows for the active tab's dropdown (`activity_rows`, drawn by
-//! bar/panels.rs), and on the dock layer the notices (prepared · Undo · Don't do this, budget, changed
+//! and on the dock layer the notices (prepared · Undo · Don't do this, budget, changed
 //! outside · Review, agent proposal · Review, consent mismatch, failures, the composer's closing
 //! sentence, and the host of a workspace tile's link before it opens). Notice actions run off the UI
 //! thread (workspaces.rs).
@@ -75,21 +74,6 @@ pub(crate) struct WsTab {
     pub active: bool,
     /// The composer is preparing it.
     pub busy: bool,
-}
-
-/// Composer turns the activity dropdown lists.
-const ACTIVITY_ROWS: usize = 12;
-
-/// One composer turn as the activity dropdown shows it.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct ActivityRow {
-    /// Local time, HH:MM.
-    pub at: String,
-    /// The workspace's label.
-    pub ws: String,
-    /// What changed (the composer's closing sentence, or why the turn failed).
-    pub text: String,
-    pub tools: usize,
 }
 
 /// The host of a URL as the user should see it before it opens (userinfo and port dropped).
@@ -202,17 +186,6 @@ impl Shell {
             out.push(self.render_notices(vw, dock_y - 16.0, cx));
         }
         out
-    }
-
-    /// The composer's turns for the activity dropdown, newest first.
-    pub(crate) fn activity_rows(&self) -> Vec<ActivityRow> {
-        self.ws
-            .activity
-            .iter()
-            .rev()
-            .take(ACTIVITY_ROWS)
-            .map(|a| ActivityRow { at: a.at.format("%H:%M").to_string(), ws: self.ws.label_of(&a.ws), text: a.text.clone(), tools: a.tools })
-            .collect()
     }
 
     /// The intent workspaces as the top bar shows them: the active one, and those being composed.

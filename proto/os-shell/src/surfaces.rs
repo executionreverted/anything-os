@@ -53,8 +53,8 @@ impl FrameStats {
 
 /// 20 Hz ticker for shared state. The full-screen desktop is redrawn only when something changed
 /// (agent events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO") and at
-/// 8 fps while the build scanner runs. Captions live on the dock and the clock on the top bar, which
-/// have their own frames.
+/// 8 fps while the build scanner or the edge light runs (desktop.rs `agent_step`). Captions live on
+/// the dock and the clock on the top bar, which have their own frames.
 pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let mut last_sec = 0i64;
@@ -68,8 +68,9 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let changed = shell.tick_workspaces(input_busy) || changed;
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
-                let scan_step = shell.desk.scanner_step().unwrap_or(u64::MAX);
-                let tick = sec / 60 != last_sec / 60;
+                let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);
+                // The minute turned, or a second did under a running Timer.
+                let tick = sec / 60 != last_sec / 60 || (sec != last_sec && shell.desk.ticking.replace(false));
                 last_sec = sec;
                 if changed || tick || scan_step != last_scan_step {
                     last_scan_step = scan_step;
@@ -128,6 +129,7 @@ impl Render for Shell {
         // With layer-shell the dock is a DockView; this view only draws the desktop (or everything in one window).
         let part = if self.dock_window.is_some() { Part::Desktop } else { Part::All };
         let dt = self.stats.tick();
+        self.sync_tile_inputs(window, cx);
         let root = self.render_root(part, window, cx);
         // Redraw every frame only while something moves; otherwise the 20 Hz ticker refreshes it a few times a second.
         if part == Part::All || self.desktop_animating(dt) {
@@ -172,9 +174,10 @@ impl Shell {
         }
         let layers = self.render_part(part, window, cx);
         if part == Part::Dock {
-            // Only the visible dock parts take pointer input; the rest clicks through.
-            let region: Vec<Bounds<gpui::Pixels>> =
+            // Only the visible dock parts (and the composer's text menu) take pointer input; the rest clicks through.
+            let mut region: Vec<Bounds<gpui::Pixels>> =
                 self.desk.hit.iter().map(|(x, y, w, h)| Bounds::new(point(px(*x), px(*y)), size(px(*w), px(*h)))).collect();
+            region.extend(self.input.read(cx).menu_bounds());
             window.set_input_region(Some(&region));
         }
 
@@ -226,7 +229,9 @@ impl Shell {
             root = root
                 .when(!see_through, |r| r.bg(style::bg()))
                 .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| this.on_scroll(ev, cx)))
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                    let size = w.viewport_size();
+                    this.backdrop.pointer(pixels(e.position.x), pixels(e.position.y), (pixels(size.width), pixels(size.height)));
                     let changed = if e.pressed_button == Some(MouseButton::Left) {
                         this.drag_move(pixels(e.position.x), pixels(e.position.y))
                     } else {

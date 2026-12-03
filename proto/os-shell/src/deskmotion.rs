@@ -10,6 +10,8 @@
 //!   in a different slot leaves and comes back too, so nothing slides across the other set. The
 //!   incoming set waits until the outgoing one has faded, then cascades in from the other side. A tile the agent just made prints in instead (tile.rs): the frame appears
 //!   (SNAP), then a print head sweeps down the body (GLIDE) and the content settles up behind it.
+//!   A tile the agent built in front of the user (live.rs) needs neither: the ghost that held its
+//!   place becomes the tile where it stands and its content resolves over the skeleton (GLIDE).
 //! - **Leaving.** A removed tile keeps its rect while its paper shrinks and fades (CLOSE).
 //! - **Edit drag.** The held tile follows the pointer 1:1 and lifts (POP): its paper grows 6 px
 //!   and brightens, the rest dims a little. Released, it is thrown into its slot with the pointer's
@@ -57,6 +59,10 @@ pub(crate) struct TileMotion {
     pub presence: Spring,
     /// Print-in progress, 0 → 1 (None when the tile did not print in).
     pub reveal: Option<Spring>,
+    /// Live generation: the content resolving over the skeleton, 0 → 1.
+    pub resolve: Option<Spring>,
+    /// Live generation: the skeleton stays until the tile's data arrives (`resolve`).
+    held: bool,
     pub lift: Spring,
     /// Press depth in px.
     pub press: Spring,
@@ -75,6 +81,8 @@ impl TileMotion {
             rect: RectSpring::at(Preset::Layout, rect, os_ui::style::RADIUS),
             presence: Spring::ratio(Preset::Settle, presence),
             reveal: None,
+            resolve: None,
+            held: false,
             lift: Spring::ratio(Preset::Pop, 0.0),
             press: Spring::px(Preset::Snap, 0.0),
             thrown: false,
@@ -89,10 +97,12 @@ impl TileMotion {
         let input = m.reduce || m.lean;
         let mut moving = self.rect.step(dt, m.reduce) | self.presence.step(dt, m.reduce && m.lean);
         moving |= self.lift.step(dt, input) | self.press.step(dt, input);
-        if let Some(r) = self.reveal.as_mut() {
-            moving |= r.step(dt, m.reduce);
-            if r.at_rest() {
-                self.reveal = None;
+        for slot in [&mut self.reveal, &mut self.resolve] {
+            if let Some(r) = slot.as_mut() {
+                moving |= r.step(dt, m.reduce);
+                if r.at_rest() {
+                    *slot = None;
+                }
             }
         }
         moving
@@ -104,6 +114,7 @@ impl TileMotion {
         self.lift.settle();
         self.press.settle();
         self.reveal = None;
+        self.resolve = None;
     }
 }
 
@@ -119,6 +130,8 @@ pub(crate) struct TileDraw {
     pub opacity: f32,
     /// Print-in progress while printing.
     pub reveal: Option<f32>,
+    /// Live generation: how far the content has resolved over the skeleton.
+    pub resolve: Option<f32>,
     pub lift: f32,
 }
 
@@ -230,6 +243,30 @@ impl DeskMotion {
         self.begin(Preset::Settle, 3, 0.3);
     }
 
+    /// The ghost that held the place of a tile being built becomes tile `id` where it stands, and the
+    /// tile's content resolves over the skeleton; with `hold` the skeleton stays until `resolve`.
+    /// False when the ghost was never drawn.
+    pub fn adopt(&mut self, ghost: &str, id: &str, hold: bool) -> bool {
+        let Some(m) = self.tiles.remove(ghost) else { return false };
+        self.tiles.insert(id.to_string(), m);
+        if hold {
+            self.tiles.get_mut(id).expect("inserted").held = true;
+        } else {
+            self.resolve(id);
+        }
+        true
+    }
+
+    /// A held skeleton starts resolving.
+    pub fn resolve(&mut self, id: &str) {
+        let Some(m) = self.tiles.get_mut(id) else { return };
+        m.held = false;
+        let mut r = Spring::ratio(Preset::Glide, 0.0);
+        r.to_after(1.0, 0.0);
+        m.resolve = Some(r);
+        self.begin(Preset::Glide, 6, 0.6);
+    }
+
     /// Pointer down on a tile (outside edit mode).
     pub fn press(&mut self, id: &str) {
         if self.mode.lean {
@@ -305,8 +342,8 @@ impl Shell {
         self.desk.moving = moving;
     }
 
-    /// Tiles that are no longer placed start leaving (real tiles only; the ghost and the empty
-    /// placeholders just go). `targets`: this frame's tiles and their grid rects (content
+    /// Tiles that are no longer placed start leaving (real tiles and the ghost of a tile that was not
+    /// built; the empty placeholders just go). `targets`: this frame's tiles and their grid rects (content
     /// coordinates). On a workspace switch a tile that stays but changes its slot leaves as well and
     /// arrives again. Call before the tiles of this frame are placed.
     pub(crate) fn motion_prune(&mut self, targets: &[(&str, (f32, f32, f32, f32))]) {
@@ -324,11 +361,12 @@ impl Shell {
         let mut out = false;
         for id in gone {
             let Some(mut m) = dm.tiles.remove(&id) else { continue };
-            if id.starts_with('~') || m.presence.get() < 0.05 {
+            if (id.starts_with('~') && id != crate::desktop::GHOST) || m.presence.get() < 0.05 {
                 continue;
             }
             m.presence.to_with(0.0, Preset::Close);
             m.reveal = None;
+            m.resolve = None;
             m.lift.snap(0.0);
             if let Some(dir) = scene {
                 let (x, y, w, h) = m.rect.rect();
@@ -442,7 +480,17 @@ impl Shell {
             // The panel took over this tile: it crossfades out as the panel crossfades in.
             opacity *= 1.0 - a;
         }
-        let draw = TileDraw { x, y: y - scroll + rise, w, h, grow, opacity, reveal: m.reveal.map(|r| r.get()), lift: m.lift.get() };
+        let draw = TileDraw {
+            x,
+            y: y - scroll + rise,
+            w,
+            h,
+            grow,
+            opacity,
+            reveal: m.reveal.map(|r| r.get()),
+            resolve: if m.held { Some(0.0) } else { m.resolve.map(|r| r.get()) },
+            lift: m.lift.get(),
+        };
         if retarget {
             dm.reflow_i += 1;
             dm.begin(Preset::Layout, 3, 0.36);
@@ -521,7 +569,7 @@ impl Shell {
             .map(|l| {
                 let (x, y, w, h) = l.rect.rect();
                 let p = l.presence.get();
-                let d = TileDraw { x, y: y - scroll, w, h, grow: -LEAVE_INSET * (1.0 - p), opacity: ramp(p, 0.1, 0.8), reveal: None, lift: 0.0 };
+                let d = TileDraw { x, y: y - scroll, w, h, grow: -LEAVE_INSET * (1.0 - p), opacity: ramp(p, 0.1, 0.8), reveal: None, resolve: None, lift: 0.0 };
                 let live = l
                     .scene_id
                     .clone()

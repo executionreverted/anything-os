@@ -3,10 +3,11 @@
 //! The user's layout (order, sizes and the cells tiles were dropped on) lives in ~/artifacts/.layout.json
 //! and wins over the agent's.
 //! Component rendering itself lives in os-genui; this file supplies what it needs from the shell.
+use crate::i18n::Upper;
 use crate::menu::{Action, Item};
 use crate::Shell;
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Window};
-use os_genui::{action::Run, Change, Field, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Tier};
+use os_genui::{action::Run, Change, Field, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Stage, Tier};
 use os_ui::input::{TextInput, TextInputEvent};
 use std::cell::RefCell;
 use serde_json::{json, Value};
@@ -243,6 +244,16 @@ impl Canvas {
         added
     }
 
+    /// The folder os-mcp writes the drafts of tiles being built into (live.rs).
+    pub fn drafts_dir(&self) -> PathBuf {
+        self.dir.join(".building")
+    }
+
+    /// The next scan runs at once (a tile is about to arrive).
+    pub fn scan_soon(&mut self) {
+        self.last_scan = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or(self.last_scan);
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.retire(id, "removed from the desktop by the user");
     }
@@ -365,6 +376,16 @@ impl GenuiHost for Shell {
         self.actions.state(key)
     }
 
+    fn on_ops(&mut self, artifact: String, key: String, ops: Vec<os_genui::ops::Op>, cx: &mut Context<Self>) {
+        self.canvas.keep.touch(&artifact);
+        self.apply_ops(&artifact, &key, &ops);
+        cx.notify();
+    }
+
+    fn ticking(&self) {
+        self.desk.ticking.set(true);
+    }
+
     fn on_item(&mut self, text: String, cx: &mut Context<Self>) {
         self.user_prompt(tell_more(&text));
         cx.notify();
@@ -385,18 +406,18 @@ impl GenuiHost for Shell {
         if !view.state.is_object() {
             view.state = Value::Object(Default::default());
         }
-        let same = view.state.get(&key) == Some(&value);
-        view.state[key.as_str()] = value;
+        // A form's field writes into its draft ("entry.note"); a key that is no path stays flat.
+        let path = os_genui::ops::key_path(&key).unwrap_or_else(|_| vec![key.clone()]);
+        let same = os_genui::ops::get(&view.state, &path) == Some(&value);
+        if os_genui::ops::put(&mut view.state, &path, value.clone()).is_err() {
+            view.state[key.as_str()] = value;
+        }
         let draft = format!("{artifact}#{key}");
         if !commit {
             self.canvas.drafts.insert(draft);
         } else {
             self.canvas.drafts.remove(&draft);
-            let path = self.canvas.dir.join(&artifact).join("state.json");
-            let tmp = path.with_extension("json.tmp");
-            if let Err(e) = std::fs::write(&tmp, view.state.to_string()).and_then(|()| std::fs::rename(&tmp, &path)) {
-                log::warn!("[state] {artifact}: {e}");
-            }
+            self.canvas.save_state(&artifact);
             if let Some(line) = tell {
                 self.user_prompt(line);
             }
@@ -423,14 +444,34 @@ impl GenuiHost for Shell {
         if inputs.get(&id).map_or(true, |(_, f)| *f != field) {
             let placeholder = field.placeholder.clone();
             let input = cx.new(|cx| TextInput::new(cx, placeholder));
-            input.update(cx, |i, cx| i.set_max_rows(1, cx));
+            let shell = cx.entity().downgrade();
+            let artifact = field.artifact.clone();
+            input.update(cx, |i, cx| {
+                i.set_max_rows(1, cx);
+                // The text menu's agent item: the selection goes to the composer, the tile as a reference.
+                i.on_ask(crate::i18n::t("m_ask_selection").upper(), move |text, _window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.refer(&artifact);
+                        shell.run_action(Action::Ask(format!("\"{}\" ", text.trim())), cx);
+                    });
+                });
+            });
             let f = field.clone();
-            cx.subscribe(&input, move |this: &mut Shell, _input, ev: &TextInputEvent, cx| {
-                if let TextInputEvent::Submit(text) = ev {
-                    if !text.trim().is_empty() {
-                        this.on_change(f.submit(text.trim().to_string()), cx);
+            cx.subscribe(&input, move |this: &mut Shell, input, ev: &TextInputEvent, cx| match ev {
+                // Enter keeps the text, then saves the form or runs the field's `do`.
+                TextInputEvent::Submit(text) if f.live || !text.trim().is_empty() => {
+                    this.on_change(f.submit(text.trim().to_string()), cx);
+                    if !f.ops.is_empty() {
+                        this.on_ops(f.artifact.clone(), format!("{}#{}", f.artifact, f.key), f.ops.clone(), cx);
                     }
                 }
+                // A form's field is in its draft as it is typed.
+                TextInputEvent::Changed if f.live => {
+                    let mut change = f.submit(input.read(cx).text().to_string());
+                    (change.commit, change.tell) = (false, None);
+                    this.on_change(change, cx);
+                }
+                _ => {}
             })
             .detach();
             inputs.insert(id.clone(), (input, field));
@@ -467,6 +508,21 @@ impl GenuiHost for Shell {
 }
 
 impl Canvas {
+    /// Writes a tile's state to its state.json (atomically).
+    pub(crate) fn save_state(&self, artifact: &str) {
+        let Some(view) = self.views.get(artifact) else { return };
+        let path = self.dir.join(artifact).join("state.json");
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, view.state.to_string()).and_then(|()| std::fs::rename(&tmp, &path)) {
+            log::warn!("[state] {artifact}: {e}");
+        }
+    }
+
+    /// The Input fields of these tiles: (field, artifact, key).
+    pub(crate) fn inputs_of(&self, tiles: &HashSet<String>) -> Vec<(Entity<TextInput>, String, String)> {
+        self.inputs.borrow().values().filter(|(_, f)| tiles.contains(&f.artifact)).map(|(i, f)| (i.clone(), f.artifact.clone(), f.key.clone())).collect()
+    }
+
     /// Does a tile's Input field have the keyboard? Then keys are typed into it, not into the composer.
     pub(crate) fn input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.inputs.borrow().values().any(|(input, _)| input.focus_handle(cx).is_focused(window))
@@ -526,8 +582,13 @@ impl Shell {
     /// Renders a tile body (`path` = the tile id) or a focus view (`path` = "x-<id>") through os-genui.
     /// `compact`: inside a tile (text is clamped); `pal`: the module's ink and paper.
     pub(crate) fn render_el(&self, el: &Value, path: &str, compact: bool, pal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.render_staged(el, path, compact, pal, Stage::Done, cx)
+    }
+
+    /// `render_el` for a tile the agent is writing (live.rs): its skeleton, or its content resolving.
+    pub(crate) fn render_staged(&self, el: &Value, path: &str, compact: bool, pal: &Palette, stage: Stage, cx: &mut Context<Self>) -> AnyElement {
         let artifact = path.strip_prefix("x-").unwrap_or(path);
-        let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang() };
+        let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang(), stage };
         os_genui::render_spec(self, el, path, &scope, cx)
     }
 }

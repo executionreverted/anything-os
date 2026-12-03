@@ -29,9 +29,6 @@ pub struct WsDef {
     pub icon: String,
     pub show_global: bool,
     pub pinned: Vec<String>,
-    /// `policy = "none"`: the workspace never has tiles, so its desktop stays empty (or shows only its
-    /// pinned tiles, or the globals with show_global).
-    pub bare: bool,
     /// None: the full desktop.
     pub region: Option<Region>,
 }
@@ -70,7 +67,6 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 icon: w["icon"].as_str().unwrap_or("").to_string(),
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
-                bare: t["policy"].as_str() == Some("none"),
                 region,
             })
         })
@@ -88,8 +84,8 @@ pub fn owner<'a>(id: &str, field: Option<&'a str>, defs: &'a [WsDef]) -> Option<
 }
 
 /// Tiles shown on the active workspace, in desktop order (section 9.4): its own tiles, its pinned ones,
-/// and the global ones when it shows them or has no tile of its own yet (nor pinned ones, nor `bare`). Tiles of
-/// other intent workspaces never show elsewhere. Without workspace information everything shows.
+/// and the global ones only when it shows them (`show_global`): a workspace that hides them stays empty until it
+/// has tiles of its own, even after its last tile goes. Tiles of other intent workspaces never show elsewhere. Without workspace information everything shows.
 pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String>, active: Option<i64>, defs: &[WsDef]) -> Vec<&'a String> {
     let Some(active) = active.filter(|_| !defs.is_empty()) else { return order.iter().collect() };
     let def = defs.iter().find(|d| d.index == active);
@@ -98,9 +94,7 @@ pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String
         // A plain workspace: the global desktop.
         return order.iter().zip(&owners).filter(|(_, o)| o.is_none()).map(|(id, _)| id).collect();
     };
-    let own = owners.iter().any(|o| o.as_deref() == Some(def.name.as_str()));
-    // A workspace with pinned tiles shows just those until it has its own; a bare one (focus) shows none.
-    let globals = def.show_global || (!own && def.pinned.is_empty() && !def.bare);
+    let globals = def.show_global;
     order
         .iter()
         .zip(&owners)
@@ -149,13 +143,6 @@ pub struct Notice {
     pub error: Option<String>,
 }
 
-pub struct Activity {
-    pub ws: String,
-    pub text: String,
-    pub tools: usize,
-    pub at: chrono::DateTime<chrono::Local>,
-}
-
 /// Results of os-ws calls and file writes made off the UI thread.
 pub enum Done {
     /// A notice action finished; on error the notice stays and shows it.
@@ -177,12 +164,9 @@ pub struct Ws {
     pub pending: HashSet<String>,
     pub notices: Vec<Notice>,
     next_notice: u64,
-    pub activity: Vec<Activity>,
     /// The notice cards' motion (wsui.rs).
     pub ui: crate::wsui::WsMotion,
 }
-
-const ACTIVITY_KEPT: usize = 30;
 
 impl Ws {
     pub fn new() -> Self {
@@ -200,7 +184,6 @@ impl Ws {
             pending: HashSet::new(),
             notices: Vec::new(),
             next_notice: 1,
-            activity: Vec::new(),
             ui: crate::wsui::WsMotion::new(),
         };
         ws.reload_defs();
@@ -251,12 +234,6 @@ impl Ws {
     pub fn dismiss(&mut self, id: u64) {
         self.notices.retain(|n| n.id != id);
     }
-
-    pub fn record(&mut self, ws: &str, text: String, tools: usize) {
-        self.activity.push(Activity { ws: ws.to_string(), text, tools, at: chrono::Local::now() });
-        let n = self.activity.len();
-        self.activity.drain(..n.saturating_sub(ACTIVITY_KEPT));
-    }
 }
 
 /// Runs `os-ws ARGS` and returns (exit code, stdout). Blocking: call it off the UI thread.
@@ -290,8 +267,12 @@ impl Shell {
     }
 
     /// Tiles drawn on the desktop now, in order, and the region they are drawn in (None: the full grid).
+    /// A workspace's tile column holds its tiles only while it has windows: until its first window opens
+    /// the windows' columns are empty, so the tiles use the whole desktop, and they gather into the column
+    /// when one opens (the layout springs carry them).
     pub(crate) fn ws_tiles(&self) -> (Vec<String>, Option<Region>) {
-        (self.ws_shown(&self.canvas.order), self.ws.current().and_then(|d| d.region))
+        let windows = self.ws.active.id.map_or(false, |id| self.running.has_windows(id));
+        (self.ws_shown(&self.canvas.order), self.ws.current().and_then(|d| d.region).filter(|_| windows))
     }
 
     /// The tiles of `order` that the active workspace shows.
@@ -324,6 +305,9 @@ impl Shell {
     /// visible changed.
     pub(crate) fn tick_workspaces(&mut self, input_busy: bool) -> bool {
         let before = self.ws.active.id;
+        if self.ws.active.windows_changed() {
+            self.running.refresh_soon();
+        }
         let mut changed = self.ws.active.poll();
         if changed {
             self.desk.motion.scene_change(before, self.ws.active.id);
@@ -438,7 +422,6 @@ mod tests {
         assert_eq!(d[0].region, Some(Region { x: 20.0, y: 20.0, w: 564.0, h: 928.0 }));
         assert_eq!(d[1].region, None, "full is the whole desktop");
         assert_eq!(d[3].region, None, "a region without a box (no Hyprland at sync) is the whole desktop");
-        assert!(d[1].bare && !d[0].bare);
         assert_eq!(d[4].pinned, vec!["notes"]);
     }
 
@@ -481,10 +464,10 @@ mod tests {
     }
 
     #[test]
-    fn first_visit_shows_globals() {
+    fn hidden_globals_stay_hidden_without_own_tiles() {
         let d = defs();
         let order = ids(&["notes", "weather", "ws-fun-news"]);
-        assert_eq!(shown(&order, Some(1), &d), ids(&["notes", "weather"]), "work has no tile of its own yet");
+        assert!(shown(&order, Some(1), &d).is_empty(), "work hides globals, even with no tile of its own");
     }
 
     #[test]
