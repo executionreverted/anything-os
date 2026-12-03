@@ -1,0 +1,22 @@
+name = "fun"
+index = 3
+label = { en = "Fun", tr = "Eğlence" }
+icon = "sparkle"
+brief = ""                     # filled from onboarding Q5 (confirmed); empty = ask the user first
+compose = "on_entry"
+refresh_ttl = "daily"
+background_refresh = true      # no effect until consent background = "on"
+
+[layout]
+mode = "floating"
+
+[tiles]
+policy = "agent"
+max = 6
+region = "full"
+show_global = false
+web = true
+hints = ["new videos, articles or music matching the brief, with links"]
+
+[habits]
+learn = true

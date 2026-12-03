@@ -167,11 +167,29 @@ hl.bind(mod .. " + left", hl.dsp.focus({ direction = "left" }))
 hl.bind(mod .. " + right", hl.dsp.focus({ direction = "right" }))
 hl.bind(mod .. " + up", hl.dsp.focus({ direction = "up" }))
 hl.bind(mod .. " + down", hl.dsp.focus({ direction = "down" }))
-for i = 1, 5 do
+-- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
+for i = 1, 9 do
     hl.bind(mod .. " + " .. i, hl.dsp.focus({ workspace = i }))
     hl.bind(mod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
 end
 hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- Intent workspaces (/etc/os/workspaces): names, per-workspace layouts, tiling hooks, os-ws supervisor.
+-- Loaded with pcall so an error there never costs the binds above or user.lua. It reads its data file
+-- (~/.local/state/os/workspaces/layout.txt) as plain data; nothing under ~ is executed here.
+-- Always address workspaces by id: focus({ workspace = "name:x" }) creates a second workspace.
+local function safe_load(path)
+    local f = io.open(path, "r")
+    if not f then
+        return
+    end
+    f:close()
+    local ok, err = pcall(dofile, path)
+    if not ok then
+        print("os: failed to load " .. path .. ": " .. tostring(err))
+    end
+end
+safe_load("/etc/os/workspaces/os-slots.lua")
 
 load_if_exists(home .. "/.config/hypr/user.lua")

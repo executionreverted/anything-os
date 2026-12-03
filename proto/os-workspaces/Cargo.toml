@@ -1,0 +1,23 @@
+[package]
+name = "os-workspaces"
+version = "0.1.0"
+edition = "2021"
+description = "Intent workspaces for the OS: os-ws daemon (Hyprland events, layer-1 launches, staleness) and CLI"
+
+[[bin]]
+name = "os-ws"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
+sha2 = "0.10"
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true

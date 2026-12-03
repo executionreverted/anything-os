@@ -1,0 +1,6 @@
+# Intent workspace settings (defaults; ~/.config/os/workspaces/settings.toml overrides key by key).
+# Consent (enabled / background / browser / learning) is NOT here: os-shell owns consent.json.
+ws_prompts_per_day = 8          # entry + refresh composes per local day
+background_prompts_per_day = 4
+launch_dwell_ms = 400           # stay this long on a workspace before apps are launched
+compose_dwell_ms = 3000         # stay this long before the agent is asked to compose tiles

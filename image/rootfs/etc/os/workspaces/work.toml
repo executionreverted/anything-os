@@ -1,0 +1,41 @@
+name = "work"
+index = 1
+label = { en = "Work", tr = "İş" }
+icon = "briefcase"
+brief = "Deep project work: my todo list and recent projects beside the windows, a terminal at hand."
+compose = "on_entry"
+refresh_ttl = "daily"          # live tiles cover changes during the day
+background_refresh = false
+
+[layout]
+mode = "tiled"
+columns = ["tiles:0.3", "main:0.45", "side:0.25"]
+default_slot = "main"
+
+[[apps]]
+app = "os-term"
+slot = "side"
+relaunch = "once_per_day"
+
+[browser]
+urls = []                      # the user adds these in Settings (confirmed)
+slot = "main"
+relaunch = "once_per_day"
+
+[tiles]
+policy = "agent"
+max = 4
+region = "tiles"
+show_global = false
+web = false
+local = ["todo", "projects"]
+hints = ["my todo list from ~/todo.md", "recent projects (git folders) with last change", "build or test status only if a project was found"]
+
+[[tiles.fixed]]
+id = "ws-work-todo"
+kind = "file"                  # live tile showing ~/todo.md (needs the os-mcp `file` source, docs 10.3)
+path = "~/todo.md"
+size = "2x2"
+
+[habits]
+learn = true

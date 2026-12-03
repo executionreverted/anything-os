@@ -110,7 +110,7 @@ cat "$MNT/etc/fstab"
 echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
-for app in os-term os-files os-settings os-agents; do
+for app in os-term os-files os-settings os-agents os-ws; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
 done
 

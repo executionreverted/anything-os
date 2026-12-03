@@ -3661,6 +3661,7 @@ name = "os-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-pre",
+ "serde_json",
 ]
 
 [[package]]

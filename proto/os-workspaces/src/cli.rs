@@ -1,0 +1,680 @@
+//! CLI surface (docs/workspaces.md section 8). Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do,
+//! 4 daemon not running.
+
+use serde_json::{json, Value};
+
+use crate::apply;
+use crate::ctl;
+use crate::defs::{self, Def, Loaded, Policy};
+use crate::hypr::Hypr;
+use crate::paths::Paths;
+use crate::prompt;
+use crate::state::{self, Settings};
+use crate::sync;
+use crate::util;
+
+const USAGE: &str = "os-ws: intent workspaces (docs/workspaces.md)
+usage: os-ws [--json] COMMAND
+  daemon [--supervise]            event loop (supervise: restart loop bound to this Hyprland instance)
+  list | show NAME | status       definitions, errors, confirmation, staleness, caps, budget
+  sync [--no-reload]              write layout.txt/defs.json; reload Hyprland only when layout.txt changed
+  enter ID [--force]              what the daemon does after the dwell (launches + compose request)
+  apply NAME [--no-launch]        layer-1 launches for NAME
+  spawn WS APP                    exec an allowlisted app (used inside Hyprland exec_cmd only)
+  undo NAME --entry N             close the windows launched by entry N
+  prompt compose NAME --reason R [--lang en|tr]   print the compose prompt (exit 3 if not needed)
+  mark-composed NAME [--by-shell] [--stop R] [--background]
+  refresh NAME | override NAME [--clear] [--tile ID]
+  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M]
+  settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
+  budget | log [-n N]
+  test-ctl-sink SOCK [...]        test stand-in for the shell control socket
+test overrides: OS_WS_STATE_DIR OS_WS_CONFIG_DIR OS_WS_DEFAULTS_DIR OS_WS_CTL OS_WS_NOW OS_WS_HOME
+  OS_WS_MCP OS_WS_CONSENT OS_WS_CONFIRMED OS_WS_ARTIFACTS OS_WS_NO_RELOAD (or os-ws.env next to the binary)";
+
+fn out(json_mode: bool, v: Value, text: impl FnOnce() -> String) {
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+    } else {
+        println!("{}", text());
+    }
+}
+
+fn opt(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+fn hypr_or_err() -> Result<Hypr, i32> {
+    Hypr::from_env().map_err(|e| {
+        eprintln!("os-ws: {e}");
+        1
+    })
+}
+
+pub fn run(args: &[String], json_mode: bool) -> i32 {
+    let paths = Paths::from_env();
+    let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    match cmd {
+        "daemon" => crate::daemon::run(&paths, flag(rest, "--supervise")),
+        "list" => list(&paths, json_mode),
+        "show" => match rest.first() {
+            Some(n) => show(&paths, n, json_mode),
+            None => usage(),
+        },
+        "status" => status(&paths, json_mode),
+        "sync" => {
+            let h = Hypr::from_env().ok();
+            match sync::sync(&paths, h.as_ref(), !flag(rest, "--no-reload"), None) {
+                Ok((loaded, r)) => {
+                    out(
+                        json_mode,
+                        json!({ "layout_changed": r.layout_changed, "reloaded": r.reloaded, "defs_changed": r.defs_changed,
+                                "workspaces": loaded.defs.len(), "errors": loaded.errors }),
+                        || {
+                            let mut s = format!(
+                                "{} workspace(s); layout.txt {}; defs.json {}",
+                                loaded.defs.len(),
+                                if r.layout_changed { if r.reloaded { "updated, Hyprland reloaded" } else { "updated (no reload)" } } else { "unchanged" },
+                                if r.defs_changed { "updated" } else { "unchanged" }
+                            );
+                            for e in &loaded.errors {
+                                s.push_str(&format!("\nerror: {e}"));
+                            }
+                            s
+                        },
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("os-ws sync: {e}");
+                    1
+                }
+            }
+        }
+        "enter" => enter(&paths, rest, json_mode),
+        "apply" => {
+            let Some(name) = rest.first() else { return usage() };
+            let h = match hypr_or_err() {
+                Ok(h) => h,
+                Err(c) => return c,
+            };
+            let loaded = defs::load_all(&paths);
+            let Some(def) = loaded.by_name(name).cloned() else {
+                eprintln!("os-ws: unknown workspace {name}");
+                return 1;
+            };
+            let consent = cli_consent(&paths);
+            match apply::apply(&paths, &h, &loaded, &def, &consent, !flag(rest, "--no-launch")) {
+                Ok(r) => {
+                    out(json_mode, json!({ "entry": r.entry, "apps": r.apps, "tabs": r.tabs, "override": r.skipped_override }), || {
+                        if r.skipped_override {
+                            format!("entry {}: override active, nothing launched", r.entry)
+                        } else if r.apps.is_empty() && r.tabs == 0 {
+                            format!("entry {}: nothing to launch", r.entry)
+                        } else {
+                            format!("entry {}: launched {} app(s) [{}], {} tab(s)", r.entry, r.apps.len(), r.apps.join(", "), r.tabs)
+                        }
+                    });
+                    if r.apps.is_empty() && r.tabs == 0 {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Err(e) => {
+                    eprintln!("os-ws apply: {e}");
+                    1
+                }
+            }
+        }
+        "spawn" => match rest {
+            [ws, app] => apply::spawn(&paths, ws, app),
+            _ => usage(),
+        },
+        "undo" => {
+            let (Some(name), Some(entry)) = (rest.first(), opt(rest, "--entry").and_then(|e| e.parse::<u64>().ok())) else {
+                return usage();
+            };
+            let h = match hypr_or_err() {
+                Ok(h) => h,
+                Err(c) => return c,
+            };
+            match apply::undo(&paths, &h, name, entry) {
+                Ok(n) => {
+                    out(json_mode, json!({ "closed": n }), || format!("closed {n} window(s)"));
+                    if n == 0 {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Err(e) => {
+                    eprintln!("os-ws undo: {e}");
+                    1
+                }
+            }
+        }
+        "prompt" => {
+            if rest.first().map(|s| s.as_str()) != Some("compose") || rest.len() < 2 {
+                return usage();
+            }
+            prompt_compose(&paths, &rest[1], &opt(rest, "--reason").unwrap_or_else(|| "entry".into()), opt(rest, "--lang"))
+        }
+        "mark-composed" => {
+            let Some(name) = rest.first() else { return usage() };
+            let loaded = defs::load_all(&paths);
+            if loaded.by_name(name).is_none() {
+                eprintln!("os-ws: unknown workspace {name}");
+                return 1;
+            }
+            let stop = opt(rest, "--stop");
+            if let Some(s) = &stop {
+                if !crate::dsp::token_ok(s) {
+                    eprintln!("os-ws: invalid stop reason");
+                    return 2;
+                }
+            }
+            mark_composed(&paths, &loaded, name, stop.as_deref());
+            0
+        }
+        "refresh" => {
+            let Some(name) = rest.first() else { return usage() };
+            if defs::load_all(&paths).by_name(name).is_none() {
+                eprintln!("os-ws: unknown workspace {name}");
+                return 1;
+            }
+            state::update(&paths, name, |st| st.refresh_requested = true);
+            println!("{name} marked stale");
+            0
+        }
+        "override" => {
+            let Some(name) = rest.first() else { return usage() };
+            if defs::load_all(&paths).by_name(name).is_none() {
+                eprintln!("os-ws: unknown workspace {name}");
+                return 1;
+            }
+            let clear = flag(rest, "--clear");
+            // --tile ID: the user removed this ws-<name>-* tile; the composer must not re-add it.
+            let tile = opt(rest, "--tile").filter(|t| t.starts_with(&format!("ws-{name}-")) && crate::dsp::token_ok(t));
+            let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+            let now = util::fmt_time(&util::now());
+            state::update(&paths, name, |st| {
+                st.user_override = if clear {
+                    Default::default()
+                } else {
+                    state::Override { set_at: Some(now), why: Some(if tile.is_some() { "tile_removed" } else { "user" }.into()), instance: sig }
+                };
+                if let Some(t) = tile {
+                    if !st.user_removed_tiles.contains(&t) {
+                        st.user_removed_tiles.push(t);
+                    }
+                    let n = st.user_removed_tiles.len();
+                    if n > 32 {
+                        st.user_removed_tiles.drain(..n - 32);
+                    }
+                }
+            });
+            println!("{name}: override {}", if clear { "cleared" } else { "set" });
+            0
+        }
+        "propose" => propose(&paths, rest),
+        "propose-new" => propose_new(&paths, rest),
+        "settings" => settings(&paths, rest, json_mode),
+        "budget" => {
+            let today = util::day(&util::now());
+            let b = state::load_budget(&paths, &today);
+            let s = Settings::load(&paths);
+            out(json_mode, json!({ "day": b.day, "ws_prompts": b.ws_prompts, "ws_prompts_per_day": s.ws_prompts_per_day,
+                                   "background_prompts": b.background_prompts, "background_prompts_per_day": s.background_prompts_per_day }), || {
+                format!("{}: {}/{} compose prompts, {}/{} background", b.day, b.ws_prompts, s.ws_prompts_per_day, b.background_prompts, s.background_prompts_per_day)
+            });
+            0
+        }
+        "log" => {
+            let n: usize = opt(rest, "-n").and_then(|x| x.parse().ok()).unwrap_or(40);
+            let text = std::fs::read_to_string(paths.log()).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            for l in &lines[lines.len().saturating_sub(n)..] {
+                println!("{l}");
+            }
+            0
+        }
+        "event" | "memory" => {
+            eprintln!("os-ws {cmd}: phase 2, not implemented yet");
+            2
+        }
+        "test-ctl-sink" => ctl::sink(rest),
+        "help" | "-h" | "--help" => {
+            println!("{USAGE}");
+            0
+        }
+        _ => usage(),
+    }
+}
+
+fn usage() -> i32 {
+    eprintln!("{USAGE}");
+    2
+}
+
+/// Consent for CLI calls: the shell's announced consent when it answers hello, else safe values.
+fn cli_consent(paths: &Paths) -> state::Consent {
+    let announced = ctl::hello(paths).filter(|h| h.caps.iter().any(|c| c == "ws_compose")).and_then(|h| h.consent);
+    state::effective_consent(paths, announced.as_ref()).0
+}
+
+fn daemon_running(paths: &Paths) -> Option<bool> {
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let p = paths.daemon_lock(&sig);
+    if !p.exists() {
+        return Some(false);
+    }
+    match util::lock_file(&p, true) {
+        Ok(Some(_l)) => Some(false),
+        Ok(None) => Some(true),
+        Err(_) => None,
+    }
+}
+
+fn def_json(paths: &Paths, d: &Def) -> Value {
+    let now = util::now();
+    let st = state::load(paths, &d.name);
+    json!({
+        "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "mode": d.mode.as_str(),
+        "columns": d.columns.iter().map(|(s, f)| format!("{s}:{f}")).collect::<Vec<_>>(),
+        "default_slot": d.default_slot, "policy": d.policy.as_str(), "refresh_ttl": d.ttl_text,
+        "compose": if d.compose_manual { "manual" } else { "on_entry" },
+        "source": if d.from_user { "user" } else { "default" },
+        "confirmed": d.confirmed, "sensitive_hash": d.sens.hash(),
+        "apps": d.eff_apps().iter().map(|a| json!({ "app": a.app, "slot": a.slot })).collect::<Vec<_>>(),
+        "urls": d.eff.urls.len(), "web": d.eff.web, "local": d.eff.local,
+        "stale": state::stale_reason(d, &st, &now), "pending": st.compose_pending_since,
+        "last_composed": st.last_composed, "override": st.user_override.set_at, "last_error": st.last_error,
+        "failures_today": st.failures_on(&util::day(&now)), "warnings": d.warnings,
+    })
+}
+
+fn list(paths: &Paths, json_mode: bool) -> i32 {
+    let loaded = defs::load_all(paths);
+    let v = json!({
+        "workspaces": loaded.defs.iter().map(|d| def_json(paths, d)).collect::<Vec<_>>(),
+        "hidden": loaded.hidden, "errors": loaded.errors,
+    });
+    out(json_mode, v, || {
+        let mut s = String::new();
+        let mut sorted: Vec<&Def> = loaded.defs.iter().collect();
+        sorted.sort_by_key(|d| d.index);
+        let now = util::now();
+        for d in sorted {
+            let st = state::load(paths, &d.name);
+            s.push_str(&format!(
+                "{} {:<10} {:<8} {:<6} {}{}{}{}\n",
+                d.index,
+                d.name,
+                d.mode.as_str(),
+                d.policy.as_str(),
+                if d.from_user { "user" } else { "default" },
+                if d.confirmed { "" } else { ", UNCONFIRMED (using last confirmed content)" },
+                state::stale_reason(d, &st, &now).map(|r| format!(", stale ({r})")).unwrap_or_default(),
+                if st.override_active() { ", override" } else { "" },
+            ));
+        }
+        for h in &loaded.hidden {
+            s.push_str(&format!("- {h} (disabled)\n"));
+        }
+        for e in &loaded.errors {
+            s.push_str(&format!("error: {e}\n"));
+        }
+        s.trim_end().to_string()
+    });
+    if loaded.errors.is_empty() {
+        0
+    } else {
+        1
+    }
+}
+
+fn show(paths: &Paths, name: &str, json_mode: bool) -> i32 {
+    let loaded = defs::load_all(paths);
+    let Some(d) = loaded.by_name(name) else {
+        let errs: Vec<&String> = loaded.errors.iter().filter(|e| e.starts_with(&format!("{name}:"))).collect();
+        if errs.is_empty() {
+            eprintln!("os-ws: unknown workspace {name}");
+        } else {
+            for e in errs {
+                eprintln!("error: {e}");
+            }
+        }
+        return 1;
+    };
+    let mut v = def_json(paths, d);
+    v["brief"] = json!(d.eff.brief);
+    v["hints"] = json!(d.eff.hints);
+    v["url_list"] = json!(d.eff.urls);
+    out(json_mode, v.clone(), || serde_json::to_string_pretty(&v).unwrap_or_default());
+    0
+}
+
+fn status(paths: &Paths, json_mode: bool) -> i32 {
+    let running = daemon_running(paths);
+    let caps = sync::current_caps(paths);
+    let today = util::day(&util::now());
+    let b = state::load_budget(paths, &today);
+    let loaded = defs::load_all(paths);
+    let v = json!({
+        "daemon": running, "caps": caps, "layer1_flag": paths.layer1_flag().exists(),
+        "budget": { "ws_prompts": b.ws_prompts, "background_prompts": b.background_prompts },
+        "workspaces": loaded.defs.iter().map(|d| def_json(paths, d)).collect::<Vec<_>>(), "errors": loaded.errors.len(),
+    });
+    out(json_mode, v.clone(), || serde_json::to_string_pretty(&v).unwrap_or_default());
+    if running == Some(true) {
+        0
+    } else {
+        4
+    }
+}
+
+fn enter(paths: &Paths, rest: &[String], json_mode: bool) -> i32 {
+    let Some(id) = rest.first().and_then(|x| x.parse::<i64>().ok()).filter(|i| (1..=9).contains(i)) else { return usage() };
+    let h = match hypr_or_err() {
+        Ok(h) => h,
+        Err(c) => return c,
+    };
+    let loaded = defs::load_all(paths);
+    let Some(def) = loaded.by_index(id).cloned() else {
+        eprintln!("os-ws: no intent workspace with index {id}");
+        return 3;
+    };
+    let consent = cli_consent(paths);
+    let r = match apply::apply(paths, &h, &loaded, &def, &consent, true) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("os-ws enter: {e}");
+            return 1;
+        }
+    };
+    let st = state::load(paths, &def.name);
+    let stale = if flag(rest, "--force") { Some("forced") } else { state::stale_reason(&def, &st, &util::now()) };
+    let mut composed = false;
+    if def.policy == Policy::Agent && stale.is_some() && st.compose_pending_since.is_none() && consent.enabled == "on" {
+        composed = ctl::send(paths, json!({ "op": "compose", "ws": def.name, "reason": "user_request" }));
+        if composed {
+            state::update(paths, &def.name, |s| s.compose_pending_since = Some(util::fmt_time(&util::now())));
+        }
+    }
+    out(json_mode, json!({ "entry": r.entry, "apps": r.apps, "tabs": r.tabs, "stale": stale, "compose_sent": composed }), || {
+        format!("entry {}: launched [{}], tabs {}, stale {:?}, compose sent: {composed}", r.entry, r.apps.join(", "), r.tabs, stale)
+    });
+    0
+}
+
+fn prompt_compose(paths: &Paths, name: &str, reason: &str, lang: Option<String>) -> i32 {
+    if !ctl::REASONS.contains(&reason) {
+        eprintln!("os-ws: --reason must be one of {}", ctl::REASONS.join(", "));
+        return 2;
+    }
+    let lang = lang.or_else(|| std::env::var("OS_WS_LANG").ok()).unwrap_or_else(|| "en".into());
+    let lang = if lang == "tr" { "tr" } else { "en" };
+    let loaded = defs::load_all(paths);
+    let Some(def) = loaded.by_name(name) else {
+        eprintln!("os-ws: unknown workspace {name}");
+        return 1;
+    };
+    let now = util::now();
+    let st = state::load(paths, name);
+    if def.policy != Policy::Agent {
+        return 3;
+    }
+    if state::stale_reason(def, &st, &now).is_none() && reason != "user_request" {
+        return 3;
+    }
+    let today = util::day(&now);
+    let settings = Settings::load(paths);
+    let background = reason == "background";
+    {
+        let _lock = util::lock_file(&paths.state_lock(), false).ok().flatten();
+        let mut b = state::load_budget(paths, &today);
+        if b.ws_prompts >= settings.ws_prompts_per_day || (background && b.background_prompts >= settings.background_prompts_per_day) {
+            if b.budget_notice_day.as_deref() != Some(today.as_str()) {
+                b.budget_notice_day = Some(today.clone());
+                state::save_budget(paths, &b);
+                ctl::notice(paths, "budget", None);
+            }
+            return 3;
+        }
+        b.ws_prompts += 1;
+        if background {
+            b.background_prompts += 1;
+        }
+        state::save_budget(paths, &b);
+    }
+    let area = Hypr::from_env().ok().and_then(|h| sync::work_area(&h));
+    print!("{}", prompt::build(paths, def, &st, reason, lang, area.as_ref()));
+    util::log(paths, &format!("prompt built ws={name} reason={reason}"));
+    0
+}
+
+/// Completion bookkeeping (shell at turn end, or inferred by the daemon from view.json).
+pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&str>) {
+    let Some(def) = loaded.by_name(name) else { return };
+    let now = util::now();
+    let today = util::day(&now);
+    let hash = def.compose_hash();
+    let prefix = format!("ws-{name}-");
+    let failed = matches!(stop, Some(s) if s != "end_turn");
+    state::update(paths, name, |st| {
+        st.compose_pending_since = None;
+        if failed {
+            if st.failures_day.as_deref() != Some(today.as_str()) {
+                st.failures_day = Some(today.clone());
+                st.failures_today = 0;
+            }
+            st.failures_today += 1;
+            st.last_error = Some(format!("compose_failed:{}", stop.unwrap_or("")));
+            return;
+        }
+        let since = st.last_composed.as_deref().and_then(util::parse_time).map(|t| t.timestamp()).unwrap_or(0);
+        let changed = std::fs::read_dir(&paths.artifacts)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                    .filter(|e| util::mtime_secs(&e.path().join("view.json")).map(|t| t > since).unwrap_or(false))
+                    .count()
+            })
+            .unwrap_or(0);
+        st.last_composed = Some(util::fmt_time(&now));
+        st.compose_hash = Some(hash.clone());
+        st.refresh_requested = false;
+        st.last_error = None;
+        if st.ttl_factor == 0 {
+            st.ttl_factor = 1;
+        }
+        if changed == 0 {
+            st.no_change_streak += 1;
+            if st.no_change_streak >= 3 {
+                st.ttl_factor = (st.ttl_factor * 2).min(4);
+                st.no_change_streak = 0;
+            }
+        } else {
+            st.no_change_streak = 0;
+            st.ttl_factor = 1;
+        }
+    });
+    util::log(paths, &format!("mark-composed ws={name} stop={}", stop.unwrap_or("inferred")));
+    ctl::send(paths, json!({ "op": "state", "ws": name, "pending": false }));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Proposals: the agent never writes definitions; the shell shows the proposal and only "Accept"
+// writes the user file and its confirmation.
+
+const PROPOSE_KEYS: &[&str] = &[
+    "brief", "label.en", "label.tr", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.max", "tiles.hints",
+    "tiles.region", "browser.urls", "enabled",
+];
+
+fn propose(paths: &Paths, rest: &[String]) -> i32 {
+    let [name, key, value] = rest else { return usage() };
+    if !PROPOSE_KEYS.contains(&key.as_str()) {
+        eprintln!("os-ws propose: key must be one of {} (apps, tiles.web, tiles.local and tiles.fixed are set by the user in Settings)", PROPOSE_KEYS.join(", "));
+        return 2;
+    }
+    if !defs::name_ok(name) {
+        eprintln!("os-ws propose: invalid name");
+        return 2;
+    }
+    let user = paths.config.join(format!("{name}.toml"));
+    let def = paths.defaults.join(format!("{name}.toml"));
+    let base = std::fs::read_to_string(&user).or_else(|_| std::fs::read_to_string(&def)).unwrap_or_default();
+    if base.is_empty() {
+        eprintln!("os-ws propose: unknown workspace {name} (use propose-new)");
+        return 1;
+    }
+    let mut doc: toml_edit::DocumentMut = match base.parse() {
+        Ok(d) => d,
+        Err(_) => {
+            eprintln!("os-ws propose: the current definition is not valid TOML");
+            return 1;
+        }
+    };
+    let item: toml_edit::Item = match key.as_str() {
+        "layout.columns" | "tiles.hints" | "browser.urls" => {
+            let mut a = toml_edit::Array::new();
+            for x in value.split(';').map(str::trim).filter(|x| !x.is_empty()) {
+                a.push(x);
+            }
+            toml_edit::value(a)
+        }
+        "tiles.max" => match value.parse::<i64>() {
+            Ok(i) => toml_edit::value(i),
+            Err(_) => return usage(),
+        },
+        "enabled" => toml_edit::value(value == "true"),
+        _ => toml_edit::value(value.as_str()),
+    };
+    match key.split_once('.') {
+        Some((sec, k)) => {
+            if !doc.contains_key(sec) {
+                doc[sec] = toml_edit::table();
+            }
+            if sec == "label" && doc[sec].is_str() {
+                let en = doc[sec].as_str().unwrap_or("").to_string();
+                let mut t = toml_edit::InlineTable::new();
+                t.insert("en", en.into());
+                doc[sec] = toml_edit::value(t);
+            }
+            doc[sec][k] = item;
+        }
+        None => doc[key.as_str()] = item,
+    }
+    write_proposal(paths, name, &doc.to_string())
+}
+
+fn propose_new(paths: &Paths, rest: &[String]) -> i32 {
+    let Some(name) = rest.first() else { return usage() };
+    let (Some(index), Some(brief)) = (opt(rest, "--index").and_then(|i| i.parse::<i64>().ok()), opt(rest, "--brief")) else {
+        return usage();
+    };
+    let mode = opt(rest, "--mode").unwrap_or_else(|| "floating".into());
+    let mut doc = toml_edit::DocumentMut::new();
+        doc["name"] = toml_edit::value(name.as_str());
+    doc["index"] = toml_edit::value(index);
+    doc["brief"] = toml_edit::value(brief.as_str());
+    doc["layout"] = toml_edit::table();
+    doc["layout"]["mode"] = toml_edit::value(mode.as_str());
+    write_proposal(paths, name, &doc.to_string())
+}
+
+fn write_proposal(paths: &Paths, name: &str, text: &str) -> i32 {
+    let allow = defs::Allowlist::load(paths);
+    match defs::parse_def(name, text, &allow) {
+        Ok(_) => {}
+        Err(errs) => {
+            for e in errs {
+                eprintln!("os-ws propose: {e}");
+            }
+            return 1;
+        }
+    }
+    let p = paths.proposals_dir().join(format!("{name}.toml"));
+    if let Err(e) = util::write_atomic(&p, text.as_bytes()) {
+        eprintln!("os-ws propose: {e}");
+        return 1;
+    }
+    let shown = ctl::notice(paths, "proposal", Some(name));
+    util::log(paths, &format!("proposal written ws={name}"));
+    println!(
+        "proposal for {name} saved; {}",
+        if shown { "the user decides in the shell" } else { "it is shown to the user when the shell supports proposals" }
+    );
+    0
+}
+
+fn settings(paths: &Paths, rest: &[String], json_mode: bool) -> i32 {
+    let s = Settings::load(paths);
+    match rest {
+        [] => {
+            let (c, _) = state::effective_consent(paths, None);
+            let file_consent = util::read_limited(&paths.consent, 64 * 1024).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            out(json_mode, json!({ "settings": s, "consent_file": file_consent, "consent_without_shell": c }), || {
+                format!("{}\nconsent.json: {}", serde_json::to_string_pretty(&s).unwrap_or_default(), file_consent.map(|v| v.to_string()).unwrap_or_else(|| "(none)".into()))
+            });
+            0
+        }
+        [key] => {
+            let v = serde_json::to_value(&s).unwrap_or(Value::Null);
+            match v.get(key.as_str()) {
+                Some(x) => {
+                    println!("{x}");
+                    0
+                }
+                None => {
+                    eprintln!("os-ws settings: unknown key");
+                    2
+                }
+            }
+        }
+        [key, value] => {
+            if state::rank(key, value).is_some() {
+                // Consent: only downwards, and only the shell writes consent.json.
+                let current = util::read_limited(&paths.consent, 64 * 1024)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| v.get(key.as_str()).and_then(|x| x.as_str()).map(String::from));
+                if let Some(cur) = current {
+                    if state::rank(key, value) > state::rank(key, &cur) {
+                        eprintln!("os-ws settings: consent can only be raised in the shell (Settings)");
+                        return 1;
+                    }
+                }
+                if ctl::send(paths, json!({ "op": "consent_lower", "key": key, "value": value })) {
+                    println!("asked the shell to lower {key} to {value}");
+                    0
+                } else {
+                    eprintln!("os-ws settings: the shell is not reachable; consent is written only by the shell");
+                    1
+                }
+            } else if state::SETTING_KEYS.contains(&key.as_str()) {
+                let Ok(n) = value.parse::<i64>() else { return usage() };
+                let p = paths.config.join("settings.toml");
+                let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(&p).unwrap_or_default().parse().unwrap_or_default();
+                doc[key.as_str()] = toml_edit::value(n);
+                if let Err(e) = util::write_atomic(&p, doc.to_string().as_bytes()) {
+                    eprintln!("os-ws settings: {e}");
+                    return 1;
+                }
+                println!("{key} = {n}");
+                0
+            } else {
+                eprintln!("os-ws settings: unknown key");
+                2
+            }
+        }
+        _ => usage(),
+    }
+}

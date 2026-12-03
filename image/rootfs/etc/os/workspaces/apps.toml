@@ -1,0 +1,17 @@
+# Launch allowlist for intent workspaces (root-owned). Definitions refer to these ids in [[apps]].
+# argv is executed directly by `os-ws spawn` (no shell). class = the window class Hyprland reports
+# (`hyprctl clients -j`), used for slot placement and "is it already open" checks.
+# Desktop-entry ids from /usr/share/applications (root-owned) are accepted too.
+
+[apps.os-term]
+argv = ["/usr/local/bin/os-term"]
+class = "os-terminal"
+
+[apps.files]
+argv = ["/usr/local/bin/os-files"]
+class = "os-files"
+
+# Used only by [browser]; the confirmed URLs are appended as separate argv items (one window, tabs).
+[apps.browser]
+argv = ["/usr/bin/firefox", "--new-window"]
+class = "firefox"

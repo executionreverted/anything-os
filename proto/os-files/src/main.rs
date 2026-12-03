@@ -401,7 +401,7 @@ impl Files {
 
     // ---------- input ----------
 
-    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         let key = ks.key.as_str();
@@ -491,14 +491,14 @@ impl Files {
                     self.refilter(keep);
                     self.reveal();
                 } else {
-                    self.hide_panel(window);
+                    self.hide_panel();
                 }
             }
             "space" if self.filter.is_empty() => {
                 if self.panel.open {
-                    self.hide_panel(window);
+                    self.hide_panel();
                 } else {
-                    self.show_panel(window);
+                    self.show_panel();
                 }
             }
             "h" if m.control => {
@@ -526,7 +526,7 @@ impl Files {
     }
 
     /// Mouse down on an item: select; double click opens; right click opens the item menu.
-    fn item_mouse(&mut self, vis: usize, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn item_mouse(&mut self, vis: usize, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.menu = None;
         if self.rename.as_ref().map_or(false, |r| Some(&r.path) != self.entry_at(vis).map(|e| &e.path)) {
             self.commit_rename();
@@ -538,8 +538,8 @@ impl Files {
         } else if ev.click_count >= 2 && self.rename.is_none() {
             self.open_selected();
         } else if self.rename.is_none() {
-            // Single click: the detail panel grows out of this item (or morphs to it if already open).
-            self.show_panel(window);
+            // Single click: the detail panel slides in from the right (or crossfades to this item if open).
+            self.show_panel();
         }
         cx.stop_propagation();
         cx.notify();
@@ -820,8 +820,8 @@ impl Files {
                         .child(div().flex_1().min_w_0().child(self.name_el(&e, 13.0, false)))
                         .child(label(size, style::muted()).flex_none().w(px(76.0)).text_right())
                         .child(label(modified, style::faint()).flex_none().w(px(120.0)).text_right())
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, w, cx| this.item_mouse(vis, ev, w, cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, w, cx| this.item_mouse(vis, ev, w, cx)))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.item_mouse(vis, ev, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.item_mouse(vis, ev, cx)))
                         .into_any_element(),
                 )
             })
@@ -864,8 +864,8 @@ impl Files {
                                     style::dot_off_tile(),
                                 ))
                                 .child(div().w_full().min_w_0().flex().justify_center().child(self.name_el(&e, 12.0, true)))
-                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, w, cx| this.item_mouse(vis, ev, w, cx)))
-                                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, w, cx| this.item_mouse(vis, ev, w, cx)))
+                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.item_mouse(vis, ev, cx)))
+                                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.item_mouse(vis, ev, cx)))
                                 .into_any_element(),
                         )
                     })
@@ -947,12 +947,12 @@ impl Files {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _ev, w, cx| {
+                cx.listener(|this, _ev, _w, cx| {
                     this.menu = None;
                     if this.rename.is_some() {
                         this.commit_rename();
                     } else {
-                        this.hide_panel(w);
+                        this.hide_panel();
                     }
                     cx.notify();
                 }),
@@ -1067,8 +1067,8 @@ impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let p = self.panel_frame(window);
-        let shift = p * (panel::PANEL_W + GAP);
+        self.panel_frame(window);
+        let shift = self.panel_shift();
         // Grid columns follow the main module width (minus padding, borders and the panel's share).
         let main_w = vw - PAD * 2.0 - SIDEBAR_W - GAP - 2.0 - INNER * 2.0 - shift;
         let cols = ((main_w + 6.0) / CELL_W).floor().max(1.0) as usize;
@@ -1098,7 +1098,7 @@ impl Render for Files {
             .flex_col()
             .bg(style::bg())
             .text_color(style::text())
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_key(ev, w, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| this.on_key(ev, cx)))
             .child(header)
             .child(div().relative().flex_1().min_h_0().flex().gap(px(GAP)).p(px(PAD)).child(sidebar).child(main).children(detail))
             .children(hint)

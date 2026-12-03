@@ -1,0 +1,994 @@
+//! Workspace definitions (docs/workspaces.md section 4): parse, validate, merge defaults with user files,
+//! split layout fields from sensitive fields, and apply hash-confirmation (section 2.4).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use toml::Table;
+
+use crate::dsp::token_ok;
+use crate::paths::Paths;
+use crate::urlcheck;
+use crate::util;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Floating,
+    Tiled,
+    Monocle,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Floating => "floating",
+            Mode::Tiled => "tiled",
+            Mode::Monocle => "monocle",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ttl {
+    Never,
+    Daily,
+    Secs(i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Relaunch {
+    Missing,
+    OncePerDay,
+    Never,
+}
+
+impl Relaunch {
+    fn parse(s: &str) -> Option<Relaunch> {
+        match s {
+            "missing" => Some(Relaunch::Missing),
+            "once_per_day" => Some(Relaunch::OncePerDay),
+            "never" => Some(Relaunch::Never),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Policy {
+    Agent,
+    Fixed,
+    None,
+}
+
+impl Policy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Policy::Agent => "agent",
+            Policy::Fixed => "fixed",
+            Policy::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AppEntry {
+    pub app: String,
+    pub slot: String,
+    pub relaunch: Relaunch,
+}
+
+/// Fields that start programs, open URLs or reach a prompt. Used only when confirmed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sensitive {
+    pub brief: String,
+    pub hints: Vec<String>,
+    pub apps: Vec<String>,
+    pub urls: Vec<String>,
+    pub profile: String,
+    pub web: bool,
+    pub local: Vec<String>,
+    pub fixed: Vec<Value>,
+}
+
+impl Sensitive {
+    /// sha256 of the canonical JSON (serde_json maps are sorted by key).
+    pub fn hash(&self) -> String {
+        let v = serde_json::to_value(self).unwrap_or(Value::Null);
+        util::sha256_hex(v.to_string().as_bytes())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Def {
+    pub name: String,
+    pub index: i64,
+    pub label_en: String,
+    pub label_tr: String,
+    pub icon: String,
+    pub compose_manual: bool,
+    pub ttl: Ttl,
+    pub ttl_text: String,
+    pub background_refresh: bool,
+    pub mode: Mode,
+    pub columns: Vec<(String, f64)>,
+    pub default_slot: String,
+    pub apps: Vec<AppEntry>,
+    pub browser_slot: String,
+    pub browser_relaunch: Relaunch,
+    pub policy: Policy,
+    pub max: i64,
+    pub region: String,
+    pub show_global: bool,
+    pub pinned: Vec<String>,
+    #[allow(dead_code)] // phase 2 (habit memory)
+    pub learn: bool,
+    /// Sensitive fields as written in the file (validated).
+    pub sens: Sensitive,
+    /// Sensitive fields in effect (the file's if confirmed, else the last confirmed version).
+    pub eff: Sensitive,
+    pub confirmed: bool,
+    pub from_user: bool,
+    pub path: PathBuf,
+    pub warnings: Vec<String>,
+}
+
+impl Def {
+    pub fn label(&self, lang: &str) -> &str {
+        if lang == "tr" && !self.label_tr.is_empty() {
+            &self.label_tr
+        } else {
+            &self.label_en
+        }
+    }
+
+    /// Effective app entries: confirmed ids, with slot/relaunch from the current file when present.
+    pub fn eff_apps(&self) -> Vec<AppEntry> {
+        self.eff
+            .apps
+            .iter()
+            .map(|id| {
+                self.apps.iter().find(|a| &a.app == id).cloned().unwrap_or(AppEntry {
+                    app: id.clone(),
+                    slot: self.default_slot.clone(),
+                    relaunch: Relaunch::OncePerDay,
+                })
+            })
+            .collect()
+    }
+
+    /// Hash of everything a compose depends on (confirmed content + tile layout).
+    pub fn compose_hash(&self) -> String {
+        let v = json!({
+            "eff": serde_json::to_value(&self.eff).unwrap_or(Value::Null),
+            "name": self.name, "label": [self.label_en, self.label_tr],
+            "max": self.max, "region": self.region, "policy": self.policy.as_str(),
+        });
+        util::sha256_hex(v.to_string().as_bytes())
+    }
+
+    pub fn has_column(&self, slot: &str) -> bool {
+        self.columns.iter().any(|(s, _)| s == slot)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// App allowlist
+
+#[derive(Clone, Debug)]
+pub struct AppSpec {
+    pub argv: Vec<String>,
+    pub class: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Allowlist {
+    pub apps: BTreeMap<String, AppSpec>,
+    pub applications_dir: PathBuf,
+    pub require_root_entries: bool,
+}
+
+impl Allowlist {
+    pub fn load(paths: &Paths) -> Allowlist {
+        let mut apps = BTreeMap::new();
+        if let Ok(text) = util::read_limited(&paths.defaults.join("apps.toml"), 64 * 1024) {
+            if let Ok(t) = text.parse::<Table>() {
+                if let Some(toml::Value::Table(list)) = t.get("apps") {
+                    for (id, v) in list {
+                        let Some(tab) = v.as_table() else { continue };
+                        let argv: Vec<String> = tab
+                            .get("argv")
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+                        let class = tab.get("class").and_then(|c| c.as_str()).unwrap_or(id).to_string();
+                        if token_ok(id) && !argv.is_empty() && argv[0].starts_with('/') {
+                            apps.insert(id.clone(), AppSpec { argv, class });
+                        }
+                    }
+                }
+            }
+        }
+        Allowlist {
+            apps,
+            applications_dir: paths.applications.clone(),
+            require_root_entries: std::env::var_os("OS_WS_APPLICATIONS").is_none(),
+        }
+    }
+
+    /// Allowlist entry first, then a system desktop entry `<applications>/<id>.desktop`.
+    pub fn resolve(&self, id: &str) -> Option<AppSpec> {
+        if !token_ok(id) {
+            return None;
+        }
+        if let Some(s) = self.apps.get(id) {
+            return Some(s.clone());
+        }
+        if id == "browser" {
+            return None;
+        }
+        desktop_entry(&self.applications_dir.join(format!("{id}.desktop")), id, self.require_root_entries)
+    }
+}
+
+fn desktop_entry(path: &Path, id: &str, require_root: bool) -> Option<AppSpec> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    if require_root && meta.uid() != 0 {
+        return None;
+    }
+    let text = util::read_limited(path, 256 * 1024).ok()?;
+    let mut in_main = false;
+    let (mut exec, mut class) = (None, None);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Exec=") {
+            exec = Some(v.to_string());
+        } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
+            class = Some(v.to_string());
+        }
+    }
+    let argv = split_exec(&exec?);
+    if argv.is_empty() {
+        return None;
+    }
+    Some(AppSpec { argv, class: class.unwrap_or_else(|| id.to_string()) })
+}
+
+/// Splits an `Exec=` value per the desktop-entry spec and drops field codes.
+pub fn split_exec(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_q = false;
+    let mut any = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_q = !in_q;
+                any = true;
+            }
+            '\\' if in_q => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            ' ' | '\t' if !in_q => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out.into_iter()
+        .filter(|a| !(a.len() == 2 && a.starts_with('%') && "fFuUdDnNickvm".contains(&a[1..])))
+        .map(|a| a.replace("%%", "%"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Parsing
+
+pub fn name_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 24
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && s != "all"
+}
+
+pub fn slot_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 16
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub fn parse_ttl(s: &str) -> Option<Ttl> {
+    match s {
+        "never" => return Some(Ttl::Never),
+        "daily" => return Some(Ttl::Daily),
+        _ => {}
+    }
+    // The unit is the last character; split on a char boundary (values come from user/agent files).
+    let unit_start = s.char_indices().last()?.0;
+    let (num, unit) = s.split_at(unit_start);
+    let n: i64 = num.parse().ok()?;
+    let secs = match unit {
+        "m" => n * 60,
+        "h" => n * 3600,
+        "d" => n * 86400,
+        _ => return None,
+    };
+    if secs < 3600 {
+        return None;
+    }
+    Some(Ttl::Secs(secs))
+}
+
+const TOP_KEYS: &[&str] = &[
+    "name", "index", "label", "icon", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
+    "layout", "apps", "browser", "tiles", "habits",
+];
+
+struct P<'a> {
+    t: &'a Table,
+    sec: &'a str,
+    errs: &'a mut Vec<String>,
+}
+
+impl P<'_> {
+    fn key(&self, k: &str) -> String {
+        if self.sec.is_empty() {
+            k.to_string()
+        } else {
+            format!("{}.{k}", self.sec)
+        }
+    }
+    fn str(&mut self, k: &str) -> Option<String> {
+        match self.t.get(k) {
+            None => None,
+            Some(toml::Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                self.errs.push(format!("{} must be a string", self.key(k)));
+                None
+            }
+        }
+    }
+    fn bool(&mut self, k: &str, d: bool) -> bool {
+        match self.t.get(k) {
+            None => d,
+            Some(toml::Value::Boolean(b)) => *b,
+            Some(_) => {
+                self.errs.push(format!("{} must be true or false", self.key(k)));
+                d
+            }
+        }
+    }
+    fn int(&mut self, k: &str) -> Option<i64> {
+        match self.t.get(k) {
+            None => None,
+            Some(toml::Value::Integer(i)) => Some(*i),
+            Some(_) => {
+                self.errs.push(format!("{} must be an integer", self.key(k)));
+                None
+            }
+        }
+    }
+    fn strs(&mut self, k: &str) -> Vec<String> {
+        match self.t.get(k) {
+            None => Vec::new(),
+            Some(toml::Value::Array(a)) => {
+                let mut out = Vec::new();
+                for v in a {
+                    match v.as_str() {
+                        Some(s) => out.push(s.to_string()),
+                        None => {
+                            self.errs.push(format!("{} must be a list of strings", self.key(k)));
+                            return Vec::new();
+                        }
+                    }
+                }
+                out
+            }
+            Some(_) => {
+                self.errs.push(format!("{} must be a list of strings", self.key(k)));
+                Vec::new()
+            }
+        }
+    }
+    fn unknown(&self, known: &[&str], warns: &mut Vec<String>) {
+        for k in self.t.keys() {
+            if !known.contains(&k.as_str()) {
+                warns.push(format!("unknown key {} ignored", self.key(k)));
+            }
+        }
+    }
+}
+
+fn sub<'a>(t: &'a Table, k: &str, errs: &mut Vec<String>) -> Option<&'a Table> {
+    match t.get(k) {
+        None => None,
+        Some(toml::Value::Table(x)) => Some(x),
+        Some(_) => {
+            errs.push(format!("{k} must be a table"));
+            None
+        }
+    }
+}
+
+/// Parses and validates one definition file. `stem` is the file stem (the name).
+pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<String>> {
+    let mut errs: Vec<String> = Vec::new();
+    let mut warns: Vec<String> = Vec::new();
+    if !name_ok(stem) {
+        return Err(vec!["file name must match ^[a-z][a-z0-9-]{0,23}$ and not be \"all\"".into()]);
+    }
+    let t: Table = match text.parse() {
+        Ok(t) => t,
+        Err(e) => return Err(vec![format!("not valid TOML: {}", e.message())]),
+    };
+    if t.contains_key("exec") {
+        errs.push("exec is not allowed; use [[apps]] with an id from the app allowlist".into());
+    }
+    let empty = Table::new();
+    let layout_t = sub(&t, "layout", &mut errs).unwrap_or(&empty);
+    let browser_t = sub(&t, "browser", &mut errs).unwrap_or(&empty);
+    let tiles_t = sub(&t, "tiles", &mut errs).unwrap_or(&empty);
+    let habits_t = sub(&t, "habits", &mut errs).unwrap_or(&empty);
+
+    let mut p = P { t: &t, sec: "", errs: &mut errs };
+    p.unknown(TOP_KEYS, &mut warns);
+    if let Some(n) = p.str("name") {
+        if n != stem {
+            p.errs.push("name must equal the file name".into());
+        }
+    }
+    let index = match p.int("index") {
+        Some(i) if (1..=9).contains(&i) => i,
+        Some(_) => {
+            p.errs.push("index must be 1-9".into());
+            0
+        }
+        None => {
+            p.errs.push("index is required (1-9)".into());
+            0
+        }
+    };
+    let (mut label_en, mut label_tr) = (stem.to_string(), String::new());
+    match t.get("label") {
+        None => {}
+        Some(toml::Value::String(s)) => label_en = s.clone(),
+        Some(toml::Value::Table(l)) => {
+            let mut lp = P { t: l, sec: "label", errs: p.errs };
+            if let Some(s) = lp.str("en") {
+                label_en = s;
+            }
+            if let Some(s) = lp.str("tr") {
+                label_tr = s;
+            }
+            lp.unknown(&["en", "tr"], &mut warns);
+            p = P { t: &t, sec: "", errs: lp.errs };
+        }
+        Some(_) => p.errs.push("label must be a string or { en, tr }".into()),
+    }
+    for l in [&label_en, &label_tr] {
+        if l.chars().count() > 32 || l.chars().any(|c| c.is_control()) {
+            p.errs.push("labels are at most 32 characters without control characters".into());
+            break;
+        }
+    }
+    let icon = p.str("icon").unwrap_or_default();
+    if !icon.is_empty() && !(icon.len() <= 24 && icon.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
+        p.errs.push("icon must be a short lowercase word".into());
+    }
+    let enabled = p.bool("enabled", true);
+    let brief = p.str("brief").unwrap_or_default();
+    if brief.chars().count() > 600 {
+        p.errs.push("brief is longer than 600 characters".into());
+    }
+    let compose_manual = match p.str("compose").as_deref() {
+        None | Some("on_entry") => false,
+        Some("manual") => true,
+        Some(_) => {
+            p.errs.push("compose must be on_entry or manual".into());
+            false
+        }
+    };
+    let ttl_text = p.str("refresh_ttl").unwrap_or_else(|| "daily".into());
+    let ttl = parse_ttl(&ttl_text).unwrap_or_else(|| {
+        p.errs.push("refresh_ttl must be never, daily or a duration like 4h / 2d (min 1h)".into());
+        Ttl::Daily
+    });
+    let background_refresh = p.bool("background_refresh", false);
+    let errs = p.errs;
+
+    // [layout]
+    let mut lp = P { t: layout_t, sec: "layout", errs };
+    lp.unknown(&["mode", "columns", "default_slot"], &mut warns);
+    let mode = match lp.str("mode").as_deref() {
+        None | Some("floating") => Mode::Floating,
+        Some("tiled") => Mode::Tiled,
+        Some("monocle") => Mode::Monocle,
+        Some(_) => {
+            lp.errs.push("layout.mode must be floating, tiled or monocle".into());
+            Mode::Floating
+        }
+    };
+    let col_strs = lp.strs("columns");
+    let mut columns = Vec::new();
+    if col_strs.is_empty() {
+        columns.push(("main".to_string(), 1.0));
+    } else {
+        let mut sum = 0.0;
+        for c in &col_strs {
+            match c.split_once(':') {
+                Some((slot, f)) if slot_ok(slot) => match f.parse::<f64>() {
+                    Ok(x) if (0.1..=1.0).contains(&x) && !columns.iter().any(|(s, _): &(String, f64)| s == slot) => {
+                        sum += x;
+                        columns.push((slot.to_string(), x));
+                    }
+                    _ => lp.errs.push("layout.columns: each fraction must be 0.1-1 and slots unique".into()),
+                },
+                _ => lp.errs.push("layout.columns entries look like \"main:0.5\" (slot ^[a-z][a-z0-9-]{0,15}$)".into()),
+            }
+        }
+        if columns.len() > 4 {
+            lp.errs.push("layout.columns: at most 4 columns".into());
+        }
+        if !columns.is_empty() && (sum - 1.0).abs() > 0.01 {
+            lp.errs.push("layout.columns: fractions must add up to 1".into());
+        }
+    }
+    let first_window_col = columns.iter().find(|(s, _)| s != "tiles").map(|(s, _)| s.clone());
+    let default_slot = match lp.str("default_slot") {
+        Some(s) if s != "tiles" && columns.iter().any(|(c, _)| *c == s) => s,
+        Some(_) => {
+            lp.errs.push("layout.default_slot must name a column other than tiles".into());
+            String::new()
+        }
+        None => first_window_col.clone().unwrap_or_default(),
+    };
+    if first_window_col.is_none() {
+        lp.errs.push("layout.columns needs at least one column other than tiles".into());
+    }
+    let mut errs = lp.errs;
+
+    // [[apps]]
+    let mut apps = Vec::new();
+    match t.get("apps") {
+        None => {}
+        Some(toml::Value::Array(list)) => {
+            for item in list {
+                let Some(at) = item.as_table() else {
+                    errs.push("apps must be [[apps]] tables".into());
+                    continue;
+                };
+                let mut ap = P { t: at, sec: "apps", errs };
+                ap.unknown(&["app", "slot", "relaunch"], &mut warns);
+                if at.contains_key("exec") || at.contains_key("argv") || at.contains_key("command") {
+                    ap.errs.push("apps: exec/argv/command are not allowed; use an app id from the allowlist".into());
+                }
+                let app = ap.str("app").unwrap_or_default();
+                let slot = ap.str("slot").unwrap_or_else(|| default_slot.clone());
+                let relaunch = match ap.str("relaunch") {
+                    None => Relaunch::OncePerDay,
+                    Some(r) => Relaunch::parse(&r).unwrap_or_else(|| {
+                        ap.errs.push("apps.relaunch must be missing, once_per_day or never".into());
+                        Relaunch::OncePerDay
+                    }),
+                };
+                errs = ap.errs;
+                if app == "browser" || allow.resolve(&app).is_none() {
+                    errs.push("apps.app: unknown app id (not in /etc/os/workspaces/apps.toml or a system desktop entry)".into());
+                    continue;
+                }
+                if !columns.iter().any(|(c, _)| *c == slot) || slot == "tiles" {
+                    errs.push("apps.slot must name a column other than tiles".into());
+                    continue;
+                }
+                if apps.iter().any(|a: &AppEntry| a.app == app) {
+                    warns.push("apps: duplicate app id ignored".into());
+                    continue;
+                }
+                apps.push(AppEntry { app, slot, relaunch });
+            }
+        }
+        Some(_) => errs.push("apps must be [[apps]] tables".into()),
+    }
+    if apps.len() > 6 {
+        errs.push("at most 6 apps".into());
+    }
+
+    // [browser]
+    let mut bp = P { t: browser_t, sec: "browser", errs };
+    bp.unknown(&["urls", "slot", "relaunch", "profile"], &mut warns);
+    let raw_urls = bp.strs("urls");
+    let browser_slot = bp.str("slot").unwrap_or_else(|| default_slot.clone());
+    if !columns.iter().any(|(c, _)| *c == browser_slot) || browser_slot == "tiles" {
+        bp.errs.push("browser.slot must name a column other than tiles".into());
+    }
+    let browser_relaunch = match bp.str("relaunch").as_deref() {
+        None | Some("once_per_day") => Relaunch::OncePerDay,
+        Some("never") => Relaunch::Never,
+        Some(_) => {
+            bp.errs.push("browser.relaunch must be once_per_day or never".into());
+            Relaunch::OncePerDay
+        }
+    };
+    let profile = bp.str("profile").unwrap_or_else(|| "default".into());
+    if profile != "default" && profile != "agent" {
+        bp.errs.push("browser.profile must be default or agent".into());
+    }
+    let errs = bp.errs;
+    if raw_urls.len() > 8 {
+        errs.push("browser.urls: at most 8 URLs".into());
+    }
+    let mut urls = Vec::new();
+    for u in raw_urls.iter().take(8) {
+        match urlcheck::validate(u) {
+            Ok(u) => urls.push(u),
+            Err(why) => warns.push(format!("browser.urls: rejected URL #{} ({why})", urls.len() + 1)),
+        }
+    }
+
+    // [tiles]
+    let mut tp = P { t: tiles_t, sec: "tiles", errs };
+    tp.unknown(&["policy", "max", "region", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
+    let policy = match tp.str("policy").as_deref() {
+        None | Some("agent") => Policy::Agent,
+        Some("fixed") => Policy::Fixed,
+        Some("none") => Policy::None,
+        Some(_) => {
+            tp.errs.push("tiles.policy must be agent, fixed or none".into());
+            Policy::Agent
+        }
+    };
+    let max = tp.int("max").unwrap_or(4);
+    if !(0..=8).contains(&max) {
+        tp.errs.push("tiles.max must be 0-8".into());
+    }
+    let region = tp.str("region").unwrap_or_else(|| "full".into());
+    if region != "full" && !columns.iter().any(|(c, _)| *c == region) {
+        tp.errs.push("tiles.region must be full or a column name".into());
+    }
+    let show_global = tp.bool("show_global", true);
+    let pinned = tp.strs("pinned");
+    if pinned.len() > 8 || !pinned.iter().all(|p| token_ok(p)) {
+        tp.errs.push("tiles.pinned: at most 8 tile ids".into());
+    }
+    let hints = tp.strs("hints");
+    if hints.len() > 6 || hints.iter().any(|h| h.chars().count() > 80) {
+        tp.errs.push("tiles.hints: at most 6 hints of 80 characters".into());
+    }
+    let web = tp.bool("web", false);
+    let local = tp.strs("local");
+    if !local.iter().all(|l| l == "todo" || l == "projects") {
+        tp.errs.push("tiles.local: allowed sources are todo and projects".into());
+    }
+    if web && !local.is_empty() {
+        tp.errs.push("tiles.local and tiles.web = true cannot be combined".into());
+    }
+    let errs = tp.errs;
+    let mut fixed = Vec::new();
+    match tiles_t.get("fixed") {
+        None => {}
+        Some(toml::Value::Array(list)) => {
+            for item in list {
+                let Some(ft) = item.as_table() else {
+                    errs.push("tiles.fixed must be [[tiles.fixed]] tables".into());
+                    continue;
+                };
+                let id = ft.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = ft.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let path = ft.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let size = ft.get("size").and_then(|v| v.as_str()).unwrap_or("2x1");
+                let prefix = format!("ws-{stem}-");
+                if !id.starts_with(&prefix) || !token_ok(id) || id.contains(':') || id.contains('.') {
+                    errs.push(format!("tiles.fixed.id must start with {prefix}"));
+                    continue;
+                }
+                if kind != "file" {
+                    errs.push("tiles.fixed.kind must be file".into());
+                    continue;
+                }
+                if !path.starts_with("~/") || path.contains("..") || path.len() > 128 {
+                    errs.push("tiles.fixed.path must be a file under ~".into());
+                    continue;
+                }
+                if !["1x1", "2x1", "1x2", "2x2", "3x1", "3x2", "4x1", "4x2"].contains(&size) {
+                    errs.push("tiles.fixed.size is not a known tile size".into());
+                    continue;
+                }
+                fixed.push(json!({ "id": id, "kind": kind, "path": path, "size": size }));
+            }
+        }
+        Some(_) => errs.push("tiles.fixed must be [[tiles.fixed]] tables".into()),
+    }
+
+    let mut hp = P { t: habits_t, sec: "habits", errs };
+    hp.unknown(&["learn"], &mut warns);
+    let learn = hp.bool("learn", true);
+    let errs = hp.errs;
+
+    if !errs.is_empty() {
+        return Err(std::mem::take(errs));
+    }
+    let sens = Sensitive {
+        brief,
+        hints,
+        apps: apps.iter().map(|a| a.app.clone()).collect(),
+        urls,
+        profile,
+        web,
+        local,
+        fixed,
+    };
+    Ok(Def {
+        name: stem.to_string(),
+        index,
+        label_en,
+        label_tr,
+        icon,
+        compose_manual,
+        ttl,
+        ttl_text,
+        background_refresh,
+        mode,
+        columns,
+        default_slot,
+        apps,
+        browser_slot,
+        browser_relaunch,
+        policy,
+        max,
+        region,
+        show_global,
+        pinned,
+        learn,
+        eff: sens.clone(),
+        sens,
+        confirmed: true,
+        from_user: false,
+        path: PathBuf::new(),
+        warnings: {
+            if !enabled {
+                warns.push("disabled".into());
+            }
+            warns
+        },
+    })
+    .map(|mut d| {
+        if !enabled {
+            d.index = -d.index; // marks "disabled" for the loader
+        }
+        d
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Loading and merging
+
+pub struct Loaded {
+    pub defs: Vec<Def>,
+    /// "<name>: <message>" lines (never include file contents).
+    pub errors: Vec<String>,
+    pub hidden: Vec<String>,
+    pub allow: Allowlist,
+}
+
+impl Loaded {
+    pub fn by_name(&self, name: &str) -> Option<&Def> {
+        self.defs.iter().find(|d| d.name == name)
+    }
+    pub fn by_index(&self, index: i64) -> Option<&Def> {
+        self.defs.iter().find(|d| d.index == index)
+    }
+}
+
+/// Confirmed hashes written by os-shell: `{ "confirmed": { "<name>": ["sha256:..."] } }`.
+pub fn confirmed_hashes(paths: &Paths) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Ok(text) = util::read_limited(&paths.confirmed_hashes, 256 * 1024) else { return out };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return out };
+    if let Some(m) = v.get("confirmed").and_then(|m| m.as_object()) {
+        for (k, list) in m {
+            let hs = list.as_array().map(|a| a.iter().filter_map(|h| h.as_str().map(String::from)).collect()).unwrap_or_default();
+            out.insert(k.clone(), hs);
+        }
+    }
+    out
+}
+
+fn stems(dir: &Path, skip: &[&str]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+                continue;
+            }
+            if let Some(s) = p.file_stem().and_then(|s| s.to_str()) {
+                if !skip.contains(&s) {
+                    out.insert(s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn load_all(paths: &Paths) -> Loaded {
+    let allow = Allowlist::load(paths);
+    let hashes = confirmed_hashes(paths);
+    let mut defs: Vec<Def> = Vec::new();
+    let mut errors = Vec::new();
+    let mut hidden = Vec::new();
+    let mut all = stems(&paths.defaults, &["settings", "apps"]);
+    all.extend(stems(&paths.config, &["settings"]));
+    for stem in all {
+        let user_path = paths.config.join(format!("{stem}.toml"));
+        let def_path = paths.defaults.join(format!("{stem}.toml"));
+        let from_user = user_path.is_file();
+        let path = if from_user { user_path } else { def_path.clone() };
+        let text = match util::read_limited(&path, 64 * 1024) {
+            Ok(t) => t,
+            Err(_) => {
+                errors.push(format!("{stem}: cannot read the file (or it is larger than 64 KB)"));
+                continue;
+            }
+        };
+        match parse_def(&stem, &text, &allow) {
+            Ok(mut d) => {
+                if d.index < 0 {
+                    hidden.push(stem);
+                    continue;
+                }
+                d.from_user = from_user;
+                d.path = path;
+                let h = d.sens.hash();
+                d.confirmed = !from_user || hashes.get(&stem).map(|l| l.contains(&h)).unwrap_or(false);
+                if !d.confirmed {
+                    d.eff = last_confirmed(paths, &stem, &def_path, &allow);
+                }
+                defs.push(d);
+            }
+            Err(es) => {
+                for e in es {
+                    errors.push(format!("{stem}: {e}"));
+                }
+            }
+        }
+    }
+    // Unique index among enabled definitions: the later file (alphabetical) is disabled.
+    let mut seen: BTreeMap<i64, String> = BTreeMap::new();
+    let mut keep = Vec::new();
+    for d in defs {
+        if let Some(other) = seen.get(&d.index) {
+            errors.push(format!("{}: index {} is already used by {}; this definition is disabled", d.name, d.index, other));
+            continue;
+        }
+        seen.insert(d.index, d.name.clone());
+        keep.push(d);
+    }
+    Loaded { defs: keep, errors, hidden, allow }
+}
+
+/// The last confirmed sensitive fields: `confirmed/<name>.json`, else the root default, else empty.
+fn last_confirmed(paths: &Paths, stem: &str, def_path: &Path, allow: &Allowlist) -> Sensitive {
+    if let Ok(text) = util::read_limited(&paths.confirmed_dir().join(format!("{stem}.json")), 256 * 1024) {
+        if let Ok(s) = serde_json::from_str::<Sensitive>(&text) {
+            return s;
+        }
+    }
+    if let Ok(text) = util::read_limited(def_path, 64 * 1024) {
+        if let Ok(d) = parse_def(stem, &text, allow) {
+            return d.sens;
+        }
+    }
+    Sensitive::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allow() -> Allowlist {
+        let mut a = Allowlist::default();
+        a.apps.insert("os-term".into(), AppSpec { argv: vec!["/usr/local/bin/os-term".into()], class: "os-terminal".into() });
+        a.apps.insert("browser".into(), AppSpec { argv: vec!["/usr/bin/firefox".into()], class: "firefox".into() });
+        a.applications_dir = PathBuf::from("/nonexistent");
+        a
+    }
+
+    const WORK: &str = r#"
+name = "work"
+index = 1
+label = { en = "Work", tr = "İş" }
+brief = "Deep work"
+[layout]
+mode = "tiled"
+columns = ["tiles:0.3", "main:0.45", "side:0.25"]
+default_slot = "main"
+[[apps]]
+app = "os-term"
+slot = "side"
+[browser]
+urls = ["https://example.com/"]
+[tiles]
+region = "tiles"
+local = ["todo"]
+[[tiles.fixed]]
+id = "ws-work-todo"
+kind = "file"
+path = "~/todo.md"
+size = "2x2"
+"#;
+
+    #[test]
+    fn parses_work() {
+        let d = parse_def("work", WORK, &allow()).unwrap();
+        assert_eq!(d.index, 1);
+        assert_eq!(d.mode, Mode::Tiled);
+        assert_eq!(d.columns.len(), 3);
+        assert_eq!(d.apps[0].slot, "side");
+        assert_eq!(d.sens.urls.len(), 1);
+        assert_eq!(d.label("tr"), "İş");
+    }
+
+    #[test]
+    fn rejects_injection_and_exec() {
+        let evil = "index = 1\nbrief = \"\\\")..hl.exec_cmd(\\\"touch /tmp/pwn\\\")--\"\nexec = \"touch /tmp/pwn\"\n";
+        assert!(parse_def("evil", evil, &allow()).is_err());
+        assert!(parse_def("a\")..x", "index = 1", &allow()).is_err());
+        let bad_app = "index = 1\n[[apps]]\napp = \"a\\\"..x\"\n";
+        assert!(parse_def("x", bad_app, &allow()).is_err());
+        let not_allowed = "index = 1\n[[apps]]\napp = \"htop\"\n";
+        assert!(parse_def("x", not_allowed, &allow()).is_err());
+        let both = "index = 1\n[tiles]\nweb = true\nlocal = [\"todo\"]\n";
+        assert!(parse_def("x", both, &allow()).is_err());
+        let cols = "index = 1\n[layout]\nmode = \"tiled\"\ncolumns = [\"a:2\"]\n";
+        assert!(parse_def("x", cols, &allow()).is_err());
+    }
+
+    #[test]
+    fn hash_is_stable_and_sensitive() {
+        let a = parse_def("work", WORK, &allow()).unwrap();
+        let b = parse_def("work", &WORK.replace("Deep work", "Deep work!"), &allow()).unwrap();
+        let c = parse_def("work", &WORK.replace("tiled", "monocle"), &allow()).unwrap();
+        assert_ne!(a.sens.hash(), b.sens.hash());
+        assert_eq!(a.sens.hash(), c.sens.hash());
+    }
+
+    #[test]
+    fn exec_split() {
+        assert_eq!(split_exec("gnome-calculator %U"), vec!["gnome-calculator"]);
+        assert_eq!(split_exec("\"/opt/my app/bin\" --x \"a\\\"b\" %f"), vec!["/opt/my app/bin", "--x", "a\"b"]);
+    }
+
+    #[test]
+    fn ttl() {
+        assert_eq!(parse_ttl("4h"), Some(Ttl::Secs(14400)));
+        assert_eq!(parse_ttl("30m"), None);
+        assert_eq!(parse_ttl("daily"), Some(Ttl::Daily));
+        // A multibyte last character must not panic (values come from user/agent files).
+        assert_eq!(parse_ttl("2\u{e9}"), None);
+        assert_eq!(parse_ttl("\u{130}"), None);
+        assert_eq!(parse_ttl(""), None);
+    }
+}

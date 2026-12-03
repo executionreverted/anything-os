@@ -1,0 +1,26 @@
+name = "focus"
+index = 2
+label = { en = "Focus", tr = "Odak" }
+icon = "target"
+brief = "One task, no distractions."
+compose = "on_entry"
+refresh_ttl = "never"          # layer 1 only, zero LLM cost
+
+[layout]
+mode = "monocle"
+columns = ["main:1"]
+
+[[apps]]
+app = "os-term"
+slot = "main"
+relaunch = "missing"
+
+[tiles]
+policy = "fixed"
+max = 1
+region = "full"
+show_global = false
+pinned = ["os-clock"]          # native tile id (RESERVED_IDS in os-mcp)
+
+[habits]
+learn = false

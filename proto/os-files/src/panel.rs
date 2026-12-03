@@ -1,9 +1,10 @@
-//! Detail panel: grows out of the selected item and morphs into a right-hand module.
-//! Motion is a critically damped spring (~280 ms settle) on the panel's geometry and the content's
-//! opacity. Frames are requested only while a spring is moving; at rest nothing redraws.
+//! Detail panel: a right-hand column that slides in from the window's right edge while the list
+//! narrows to make room. One critically damped spring (~280 ms settle) drives both the panel's x and
+//! the list's width, so they move as one piece; a second spring fades the content (and crossfades it
+//! when the selection changes). Frames are requested only while a spring is moving.
 use crate::fsops::{self, Entry, Kind};
 use crate::i18n::t;
-use crate::{icons, label, Act, Files, View, CELL_H, CELL_W, COLS_H, GAP, INNER, PAD, ROW_H, SIDEBAR_W};
+use crate::{icons, label, Act, Files, GAP, PAD};
 use gpui::{div, img, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, ObjectFit, SharedString, StyledImage, Window};
 use os_ui::{dotmatrix, style};
 use std::io::Read;
@@ -71,12 +72,10 @@ pub struct Detail {
 
 pub struct Panel {
     pub open: bool,
-    /// Geometry progress: 0 = the item's rect, 1 = the docked panel.
+    /// Slide progress: 0 = off the right edge (list at full width), 1 = docked (list narrowed).
     pub p: Spring,
-    /// Content opacity (reset to 0 when the selection changes, so content morphs in place).
+    /// Content opacity (reset to 0 when the selection changes, so content crossfades in place).
     c: Spring,
-    /// Rect (x, y, w, h) the panel grows out of / retracts into, in body coordinates.
-    origin: (f32, f32, f32, f32),
     last: Option<Instant>,
     pub detail: Option<Detail>,
     pub stale: bool,
@@ -84,7 +83,7 @@ pub struct Panel {
 
 impl Panel {
     pub fn new() -> Self {
-        Self { open: false, p: Spring::new(0.0), c: Spring::new(0.0), origin: (0.0, 0.0, 0.0, 0.0), last: None, detail: None, stale: false }
+        Self { open: false, p: Spring::new(0.0), c: Spring::new(0.0), last: None, detail: None, stale: false }
     }
 }
 
@@ -161,40 +160,13 @@ fn split_size(n: u64) -> (String, String) {
     }
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 impl Files {
-    /// Main module width with the panel fully retracted.
-    fn main_w_closed(&self, vw: f32) -> f32 {
-        vw - PAD * 2.0 - SIDEBAR_W - GAP
-    }
-
-    /// On-screen rect of a visible item, in body coordinates (clamped into the list area).
-    fn item_rect(&self, vis: usize, vw: f32, body_h: f32) -> (f32, f32, f32, f32) {
-        let scroll_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
-        let content_x = PAD + SIDEBAR_W + GAP + 1.0 + INNER;
-        let content_w = self.main_w_closed(vw) - 2.0 - INNER * 2.0;
-        let (x, y, w, h) = match self.view {
-            View::List => (content_x, PAD + 1.0 + INNER + COLS_H + 1.0 + 4.0 + vis as f32 * ROW_H + scroll_y, content_w, ROW_H),
-            View::Grid => {
-                let cols = self.grid_cols.max(1);
-                let (r, c) = (vis / cols, vis % cols);
-                (content_x + c as f32 * CELL_W, PAD + 1.0 + INNER + 4.0 + r as f32 * CELL_H + scroll_y, CELL_W - 6.0, CELL_H - 6.0)
-            }
-        };
-        let y = y.clamp(PAD, (body_h - PAD - h).max(PAD));
-        (x, y, w, h)
-    }
-
-    /// Opens (or re-targets) the panel from the selected item.
-    pub fn show_panel(&mut self, window: &Window) {
-        let Some(sel) = self.sel else { return };
+    /// Opens the panel for the selected item (or keeps it and lets the content crossfade).
+    pub fn show_panel(&mut self) {
+        if self.sel.is_none() {
+            return;
+        }
         if !self.panel.open && self.panel.p.x < 0.02 {
-            let vp = window.viewport_size();
-            let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-            self.panel.origin = self.item_rect(sel, vw, vh - crate::HEADER_H);
             self.panel.c.snap(0.0);
         }
         self.panel.open = true;
@@ -203,15 +175,10 @@ impl Files {
         self.panel.last = None;
     }
 
-    /// Retracts the panel back into the selected item (Esc / click on empty space).
-    pub fn hide_panel(&mut self, window: &Window) {
+    /// Slides the panel out to the right while the list widens back (Esc / click on empty space).
+    pub fn hide_panel(&mut self) {
         if !self.panel.open {
             return;
-        }
-        let vp = window.viewport_size();
-        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        if let Some(sel) = self.sel {
-            self.panel.origin = self.item_rect(sel, vw, vh - crate::HEADER_H);
         }
         self.panel.open = false;
         self.panel.p.target = 0.0;
@@ -228,8 +195,8 @@ impl Files {
         self.panel.last = None;
     }
 
-    /// Advances the springs and keeps the detail in sync with the selection. Returns the geometry progress.
-    pub fn panel_frame(&mut self, window: &mut Window) -> f32 {
+    /// Advances the springs and keeps the detail in sync with the selection.
+    pub fn panel_frame(&mut self, window: &mut Window) {
         // Keep the content in sync with the selection; a new item morphs in (content fades from 0).
         if self.panel.open {
             let sel = self.selected().cloned();
@@ -271,7 +238,11 @@ impl Files {
                 self.panel.detail = None;
             }
         }
-        self.panel.p.x.clamp(0.0, 1.0)
+    }
+
+    /// How far the list's right edge has moved in for the panel (the list's right margin).
+    pub fn panel_shift(&self) -> f32 {
+        self.panel.p.x.clamp(0.0, 1.0) * (PANEL_W + GAP)
     }
 
     pub fn render_panel(&self, vw: f32, body_h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -280,12 +251,12 @@ impl Files {
         if p < 0.003 && !self.panel.open {
             return None;
         }
-        let (ox, oy, ow, oh) = self.panel.origin;
-        let (fx, fy, fw, fh) = (vw - PAD - PANEL_W, PAD, PANEL_W, body_h - PAD * 2.0);
-        let (x, y, w, h) = (lerp(ox, fx, p), lerp(oy, fy, p), lerp(ow, fw, p), lerp(oh, fh, p));
-        let radius = lerp(8.0, style::RADIUS, p);
-        // Content appears late in the open and leaves early in the close.
-        let opacity = (self.panel.c.x * ((p - 0.45) / 0.55).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        // Locked one GAP to the right of the list's right edge, so the pair moves as one piece;
+        // at p = 0 the panel sits past the window's right edge.
+        let x = vw - PAD - self.panel_shift() + GAP;
+        let fh = body_h - PAD * 2.0;
+        // Content fades in over the second half of the slide (and out over the first half of the close).
+        let opacity = (self.panel.c.x * ((p - 0.5) / 0.5).clamp(0.0, 1.0)).clamp(0.0, 1.0);
 
         let preview: AnyElement = match &d.preview {
             Preview::Image(path) => img(path.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
@@ -465,18 +436,18 @@ impl Files {
                 .id("detail-panel")
                 .absolute()
                 .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(radius))
+                .top(px(PAD))
+                .w(px(PANEL_W))
+                .h(px(fh))
+                .rounded(px(style::RADIUS))
                 .bg(style::tile())
                 .border_1()
-                .border_color(if p < 0.98 { style::edge_lit() } else { style::edge() })
+                .border_color(style::edge())
                 .overflow_hidden()
                 // Clicks inside the panel must not reach the list behind it.
                 .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
                 .on_mouse_down(MouseButton::Right, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
-                .child(div().absolute().top_0().left(px(radius)).right(px(radius)).h(px(1.0)).bg(style::bevel()))
+                .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
                 .child(content)
                 .into_any_element(),
         )
