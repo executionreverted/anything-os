@@ -97,6 +97,9 @@ pub struct Desktop {
     pub(crate) shreds: Vec<crate::dock::Shred>,
     pub(crate) dock_closed_w: f32,
     pub(crate) dock_full_w: f32,
+    /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
+    pub(crate) dock_hover: bool,
+    pub(crate) shelf_hover: bool,
     /// The fx bus (fx.rs): events that visuals and sounds read, drained by the shared ticker.
     pub fx_queue: Vec<FxEvent>,
 }
@@ -155,6 +158,8 @@ impl Desktop {
             shreds: Vec::new(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
+            dock_hover: false,
+            shelf_hover: false,
             fx_queue: Vec::new(),
         }
     }

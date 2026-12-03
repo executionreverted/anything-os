@@ -105,6 +105,8 @@ const LINE_HEIGHT: f32 = 22.0;
 const FONT_SIZE: f32 = style::size::BODY + 1.0;
 const PLACEHOLDER_SIZE: f32 = 13.0;
 const CARET_WIDTH: f32 = 2.0;
+/// The placeholder starts this far right, so the caret (at x = 0) stands just before its first letter.
+const PLACEHOLDER_INDENT: f32 = CARET_WIDTH + 4.0;
 const DOUBLE_CLICK_MS: u128 = 300;
 const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
 const SELECTION: u32 = 0x3a3a3a;
@@ -872,9 +874,10 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, locked) = {
+        let (focus_handle, locked, indent) = {
             let input = self.input.read(cx);
-            (input.focus_handle.clone(), input.locked)
+            let indent = if input.buffer.text().is_empty() { PLACEHOLDER_INDENT } else { 0.0 };
+            (input.focus_handle.clone(), input.locked, indent)
         };
 
         window.handle_input(
@@ -892,7 +895,7 @@ impl Element for TextElement {
                 for line in &layout.lines {
                     let row_offset = line.row_start as isize - prepaint.scroll_row as isize;
                     let origin = point(
-                        bounds.left(),
+                        bounds.left() + px(indent),
                         bounds.top() + px(row_offset as f32 * LINE_HEIGHT),
                     );
                     let _ = line.wrapped.paint(
@@ -969,6 +972,8 @@ impl Render for TextInput {
 
 fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout {
     let placeholder = input.buffer.text().is_empty();
+    // The placeholder is drawn indented (PLACEHOLDER_INDENT), so it wraps in what is left.
+    let wrap = if placeholder { wrap.map(|w| (w - px(PLACEHOLDER_INDENT)).max(px(0.0))) } else { wrap };
     let display: SharedString = if placeholder {
         input.placeholder.as_ref().to_uppercase().into()
     } else {

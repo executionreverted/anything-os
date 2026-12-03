@@ -169,6 +169,8 @@ pub struct Snapshot {
     /// Newest first.
     pub sessions: Vec<Session>,
     pub installed: Installed,
+    /// The OS shell's current agent session (the only one the composer talks to).
+    pub os_current: Option<String>,
 }
 
 /// Newest-first sort, then one row per (harness, id): a session resumed from a second folder, a Codex

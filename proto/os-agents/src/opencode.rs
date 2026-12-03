@@ -19,11 +19,28 @@ pub fn db_path() -> PathBuf {
     data_dir().join("opencode.db")
 }
 
+fn shell_state() -> PathBuf {
+    home().join(".local/state/os-shell")
+}
+
+fn plausible_id(s: &str) -> bool {
+    !s.is_empty() && s.len() < 200
+}
+
 /// The OS shell's own agent session id (~/.local/state/os-shell/session).
 pub fn os_session_id() -> Option<String> {
-    let s = std::fs::read_to_string(home().join(".local/state/os-shell/session")).ok()?;
+    let s = std::fs::read_to_string(shell_state().join("session")).ok()?;
     let s = s.trim();
-    (!s.is_empty() && s.len() < 200).then(|| s.to_string())
+    plausible_id(s).then(|| s.to_string())
+}
+
+/// Every agent session the OS shell has opened (~/.local/state/os-shell/sessions, one id per line) and
+/// its current one: all are listed as OS sessions.
+pub fn os_session_ids() -> HashSet<String> {
+    let listed = std::fs::read_to_string(shell_state().join("sessions")).unwrap_or_default();
+    let mut ids: HashSet<String> = listed.lines().map(str::trim).filter(|s| plausible_id(s)).map(str::to_string).collect();
+    ids.extend(os_session_id());
+    ids
 }
 
 /// Change marker for the database: (db mtime, wal mtime, wal size).
@@ -54,8 +71,8 @@ fn columns(conn: &Connection, table: &str) -> HashSet<String> {
     out
 }
 
-/// Top-level, non-archived sessions, newest first. The shell's own session is tagged as the OS harness.
-pub fn sessions(path: &Path, os_id: Option<&str>) -> rusqlite::Result<Vec<Session>> {
+/// Top-level, non-archived sessions, newest first. The shell's own sessions are tagged as the OS harness.
+pub fn sessions(path: &Path, os_ids: &HashSet<String>) -> rusqlite::Result<Vec<Session>> {
     let conn = open(path)?;
     let cols = columns(&conn, "session");
     if !cols.contains("id") {
@@ -100,7 +117,7 @@ pub fn sessions(path: &Path, os_id: Option<&str>) -> rusqlite::Result<Vec<Sessio
         let model = model.and_then(|m| serde_json::from_str::<Value>(&m).ok()).and_then(|v| {
             v.get("id").or_else(|| v.get("modelID")).and_then(|x| x.as_str()).map(str::to_string)
         });
-        let harness = if Some(id.as_str()) == os_id { Harness::Os } else { Harness::OpenCode };
+        let harness = if os_ids.contains(&id) { Harness::Os } else { Harness::OpenCode };
         // OpenCode's placeholder titles ("New session - <time>") say nothing: use the first prompt instead.
         // The OS agent's prompts are OS events, so its row gets the UI's own name (empty title here).
         let title = if !is_default_title(&title) {
@@ -336,7 +353,7 @@ mod tests {
     #[test]
     fn lists_sessions() {
         let db = fixture_db();
-        let list = sessions(&db, Some("ses_shell000000000000000000001")).unwrap();
+        let list = sessions(&db, &HashSet::from(["ses_shell000000000000000000001".to_string()])).unwrap();
         let ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
         // Child, archived and empty sessions are hidden.
         assert_eq!(ids, vec!["ses_shell000000000000000000001", "ses_proj0000000000000000000002", "ses_dflt0000000000000000000005"]);

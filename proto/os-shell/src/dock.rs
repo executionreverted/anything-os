@@ -1,6 +1,7 @@
 //! Dock layer, stacked upwards from the dock: the dock itself (app keys + orb, morphing into the text
-//! input), the message trail (the conversation's last lines, fading out upwards, with no box), the
-//! chip tray, then the @/$ picker or the settings panel. The open input (os_ui's TextInput, 1-3 rows)
+//! input), the window shelf (windows without a key and minimized ones, while the dock is hovered), the
+//! message trail (the conversation's last lines, fading out upwards, with no box), the chip tray, then
+//! the @/$ picker or the settings panel. The open input (os_ui's TextInput, 1-3 rows)
 //! has no panel: it floats on a dark scrim with a soft light spilling from it down to the bottom of the
 //! screen. The dock, open or closed, takes files dropped on it. Also the caption model.
 use crate::fx::Fx;
@@ -26,6 +27,21 @@ const TRAIL_FADE: [f32; 5] = [0.95, 0.62, 0.38, 0.22, 0.1];
 /// A line pushed out of the top of the trail shreds into this many horizontal strips that drift upwards.
 const SHRED_SLICES: usize = 5;
 const SHRED_SECS: f32 = 0.45;
+/// Window shelf: a chip's height, and the strip the chips sit in (with the air down to the dock, so the
+/// pointer moves from the dock onto a chip without leaving the hover area).
+const SHELF_CHIP: f32 = 22.0;
+const SHELF_H: f32 = SHELF_CHIP + 8.0;
+/// Chips on the shelf before the rest collapse into "+N", and characters of a chip's title.
+const SHELF_MAX: usize = 8;
+const SHELF_LABEL: usize = 18;
+/// Advance of a mono 10 px character (sizes the shelf's input region).
+const MONO_10_CH: f32 = 6.2;
+
+/// Key places on the closed dock: the keys split evenly around the orb, so an odd count gets one
+/// invisible spacer key on the right and the orb always sits in the middle.
+fn key_slots() -> usize {
+    apps::APPS.len().div_ceil(2) * 2
+}
 
 /// One trail line. `key` identifies it across frames (the message index; non-message lines use
 /// `NO_KEY` and never shred).
@@ -207,8 +223,8 @@ impl Shell {
 
     /// Updates the dock's morphing width (closed: keys + orb; open: text input). Returns it.
     fn update_dock_width(&mut self, vw: f32, k: f32) -> f32 {
-        let n_apps = apps::APPS.len() as f32;
-        let closed_w = n_apps * apps::KEY + n_apps * 12.0 + ORB + 6.0 + 32.0;
+        let slots = key_slots() as f32;
+        let closed_w = slots * apps::KEY + slots * 12.0 + ORB + 6.0 + 32.0;
         let full_w = (vw - 120.0).min(640.0).max(closed_w + 40.0);
         let target_w = if self.desk.typing { full_w } else { closed_w };
         if self.desk.dock_w < 1.0 {
@@ -224,8 +240,8 @@ impl Shell {
         self.desk.dock_w
     }
 
-    /// Dock layer, stacked upwards from the dock: caption strip, chip tray, then the @mention picker
-    /// or the settings panel. Records pointer-receiving areas in `desk.hit` (the layer-shell input
+    /// Dock layer, stacked upwards from the dock: window shelf, caption strip, chip tray, then the
+    /// @mention picker or the settings panel. Records pointer-receiving areas in `desk.hit` (the layer-shell input
     /// region; transparent parts, and the caption strip, pass clicks through to windows below).
     pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, k: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -236,6 +252,13 @@ impl Shell {
         let dock_h = ORB + 16.0 + (rows - 1) as f32 * INPUT_ROW;
         // Top edge of the stack so far.
         let mut top = vh - 24.0 - dock_h;
+        // The window shelf grows out of the dock's top edge while the pointer is over either.
+        if self.shelf_visible() {
+            top -= SHELF_H;
+            out.push(self.render_shelf(vw, top, cx));
+        } else {
+            self.desk.shelf_hover = false;
+        }
 
         // Open input: a scrim from the trail down to the bottom edge, and light spilling from the input.
         let openness = self.input_openness();
@@ -292,6 +315,89 @@ impl Shell {
         }
         out.push(self.render_dock(vw, vh, dock_h, t, cx));
         out
+    }
+
+    /// The window shelf shows above the closed dock while the pointer is over the dock or the shelf.
+    pub(crate) fn shelf_visible(&self) -> bool {
+        !self.desk.typing && (self.desk.dock_hover || self.desk.shelf_hover) && !self.running.shelf().is_empty()
+    }
+
+    /// The window shelf: a centered row of chips for windows without a dock key and minimized ones
+    /// (dimmed). A chip focuses its window, or restores it; past `SHELF_MAX` the rest read "+N".
+    fn render_shelf(&mut self, vw: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
+        let windows = self.running.shelf();
+        let n = windows.len();
+        let chip = |text: String| {
+            div()
+                .flex_none()
+                .h(px(SHELF_CHIP))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .rounded(px(8.0))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .whitespace_nowrap()
+                .font_family(style::mono())
+                .text_size(px(10.0))
+                .text_color(style::text())
+                .child(text)
+        };
+        // Estimated chip widths (text + padding + border + gap), for the input region.
+        let width = |text: &str| text.chars().count() as f32 * MONO_10_CH + 18.0 + 6.0;
+        let mut row_w = 0.0;
+        let mut chips = Vec::new();
+        for (i, w) in windows.into_iter().take(SHELF_MAX).enumerate() {
+            let name = if w.title.trim().is_empty() { w.class.trim() } else { w.title.trim() };
+            let text = if name.chars().count() > SHELF_LABEL {
+                format!("{}…", name.chars().take(SHELF_LABEL - 1).collect::<String>())
+            } else {
+                name.to_string()
+            }
+            .upper();
+            row_w += width(&text);
+            let minimized = w.minimized();
+            chips.push(
+                chip(text)
+                    .id(("shelf", i))
+                    .cursor_pointer()
+                    .when(minimized, |c| c.opacity(0.5))
+                    .hover(|s| s.border_color(style::edge_lit()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_this, _e, _w, cx| {
+                            w.raise();
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if n > SHELF_MAX {
+            let text = format!("+{}", n - SHELF_MAX);
+            row_w += width(&text);
+            chips.push(chip(text).text_color(style::muted()).into_any_element());
+        }
+        let w = row_w + 10.0;
+        let x = (vw - w) / 2.0;
+        self.desk.hit.push((x, top, w, SHELF_H));
+        div()
+            .id("shelf")
+            .absolute()
+            .left(px(x))
+            .top(px(top))
+            .w(px(w))
+            .h(px(SHELF_H))
+            .flex()
+            .justify_center()
+            .gap(px(6.0))
+            .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
+                this.desk.shelf_hover = *hovered;
+                cx.notify();
+            }))
+            .children(chips)
+            .into_any_element()
     }
 
     /// 0 = closed dock, 1 = fully open input (follows the dock's width morph).
@@ -704,8 +810,12 @@ impl Shell {
 
         let mut dock = div()
             .id("dock")
-            // Hovering the dock reveals the key legends.
+            // Hovering the dock reveals the key legends and the window shelf.
             .group("dock")
+            .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
+                this.desk.dock_hover = *hovered;
+                cx.notify();
+            }))
             .absolute()
             .top(px(y))
             .left(px(x))
@@ -723,10 +833,14 @@ impl Shell {
             .child(div().absolute().top_0().left(px(22.0)).right(px(22.0)).h(px(1.0)).opacity(1.0 - openness).bg(style::bevel()));
 
         if openness < 0.05 {
-            // Closed: a hardware strip, app keys with the orb in the middle.
-            let half = apps::APPS.len() / 2;
+            // Closed: a hardware strip, app keys split evenly around the orb (see `key_slots`: an odd count
+            // gets an invisible spacer key at the right end, so the orb stays centered).
+            let half = key_slots() / 2;
             let left: Vec<AnyElement> = apps::APPS[..half].iter().map(|a| self.render_app_key(a, cx)).collect();
-            let right: Vec<AnyElement> = apps::APPS[half..].iter().map(|a| self.render_app_key(a, cx)).collect();
+            let mut right: Vec<AnyElement> = apps::APPS[half..].iter().map(|a| self.render_app_key(a, cx)).collect();
+            if right.len() < half {
+                right.push(div().flex_none().w(px(apps::KEY)).h(px(apps::KEY + apps::PLINTH)).into_any_element());
+            }
             dock = dock.justify_center().gap(px(12.0)).children(left).child(orb_el).children(right);
         } else {
             dock = dock.gap(px(14.0)).child(orb_el);

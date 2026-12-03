@@ -39,7 +39,7 @@ struct State {
     claude_cache: FileCache<claude::Summ>,
     codex_cache: FileCache<codex::Summ>,
     oc_stamp: (i64, i64, u64),
-    oc_os_id: Option<String>,
+    oc_os_ids: HashSet<String>,
     oc_sessions: Vec<Session>,
     prev_ticks: HashMap<i32, u64>,
     history: HashMap<i32, VecDeque<u32>>,
@@ -110,15 +110,15 @@ impl State {
         };
         let mut all = refresh_files(&mut self.claude_cache, claude::transcripts(&croot), limit, "claude", claude::summarize_inc);
         all.extend(refresh_files(&mut self.codex_cache, codex::transcripts(&xroot), limit, "codex", codex::summarize_inc));
-        let os_id = opencode::os_session_id();
+        let os_ids = opencode::os_session_ids();
         let stamp = opencode::stamp(&oc_db);
-        if stamp != self.oc_stamp || os_id != self.oc_os_id {
-            match catch_unwind(AssertUnwindSafe(|| opencode::sessions(&oc_db, os_id.as_deref()))) {
+        if stamp != self.oc_stamp || os_ids != self.oc_os_ids {
+            match catch_unwind(AssertUnwindSafe(|| opencode::sessions(&oc_db, &os_ids))) {
                 Ok(Ok(list)) => {
                     log::info!("[scan] opencode sessions: {}", list.len());
                     self.oc_sessions = list;
                     self.oc_stamp = stamp;
-                    self.oc_os_id = os_id;
+                    self.oc_os_ids = os_ids;
                 }
                 // Busy or missing: keep the last good list and retry next poll.
                 Ok(Err(e)) if oc_db.exists() => log::warn!("[scan] opencode db: {e}"),
@@ -271,7 +271,7 @@ pub fn run(tx: Sender<Snapshot>) {
         claude_cache: HashMap::new(),
         codex_cache: HashMap::new(),
         oc_stamp: (-1, -1, 0),
-        oc_os_id: None,
+        oc_os_ids: HashSet::new(),
         oc_sessions: Vec::new(),
         prev_ticks: HashMap::new(),
         history: HashMap::new(),
@@ -288,7 +288,7 @@ pub fn run(tx: Sender<Snapshot>) {
         let snap = catch_unwind(AssertUnwindSafe(|| {
             let (sessions, installed) = st.sessions(limit);
             let live = st.live(&sessions);
-            Snapshot { live, sessions, installed }
+            Snapshot { live, sessions, installed, os_current: opencode::os_session_id() }
         }));
         match snap {
             Ok(snap) => {

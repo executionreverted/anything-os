@@ -1,8 +1,8 @@
-//! Dock apps: dot-matrix icons, launching, an open-window indicator, and whether windows cover the
-//! desktop (both read from Hyprland off the UI thread).
-use crate::{i18n, style, Shell};
+//! Dock apps: dot-matrix icons, launching or raising their windows, open-window LEDs, the windows of
+//! the window shelf, and whether windows cover the desktop (all read from Hyprland off the UI thread).
+use crate::{childenv, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
-use std::collections::HashSet;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,13 +13,16 @@ pub struct App {
     pub label_key: &'static str,
     /// i18n key for the short legend printed under the key (shown while the dock is hovered)
     pub key_label: &'static str,
-    /// Hyprland window class (for the "open" indicator)
+    /// Hyprland window class (for the "open" LEDs and raising its windows); empty: never has windows.
     pub class: &'static str,
+    /// sh command line that starts it.
     pub cmd: &'static str,
     pub icon: [u8; 7],
 }
 
 pub const APPS: &[App] = &[
+    // The app catalog (fuzzel); pressing the key again closes it.
+    App { id: "catalog", label_key: "app_catalog", key_label: "key_catalog", class: "", cmd: "pkill -x fuzzel || fuzzel", icon: [0b1001001, 0b0000000, 0b0000000, 0b1001001, 0b0000000, 0b0000000, 0b1001001] },
     App { id: "terminal", label_key: "app_terminal", key_label: "key_terminal", class: "os-terminal", cmd: "os-term", icon: [0b0000000, 0b0100000, 0b0010000, 0b0001000, 0b0010000, 0b0100111, 0b0000000] },
     App { id: "browser", label_key: "app_browser", key_label: "key_browser", class: "firefox", cmd: "firefox", icon: [0b0011100, 0b0101010, 0b1111111, 0b1010101, 0b1111111, 0b0101010, 0b0011100] },
     App { id: "files", label_key: "app_files", key_label: "key_files", class: "os-files", cmd: "os-files", icon: [0b0000000, 0b1110000, 0b1111111, 0b1000001, 0b1000001, 0b1111111, 0b0000000] },
@@ -27,11 +30,61 @@ pub const APPS: &[App] = &[
     App { id: "agents", label_key: "app_agents", key_label: "key_agents", class: "os-agents", cmd: "os-agents", icon: [0b0111110, 0b1000001, 0b1010101, 0b1000001, 0b0111110, 0b0110000, 0b0100000] },
 ];
 
+/// Hyprland's minimized windows live on this hidden special workspace (os-ctl minimize / restore).
+const MINIMIZED: &str = "special:minimized";
+
+/// One open window, as `hyprctl clients -j` reports it.
+#[derive(Clone)]
+pub struct OpenWindow {
+    pub class: String,
+    pub title: String,
+    pub address: String,
+    pub workspace: String,
+}
+
+impl OpenWindow {
+    fn from_client(c: &serde_json::Value) -> Option<Self> {
+        if c["mapped"].as_bool() == Some(false) {
+            return None;
+        }
+        let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        Some(Self { class: s(&c["class"]), title: s(&c["title"]), address: s(&c["address"]), workspace: s(&c["workspace"]["name"]) })
+    }
+
+    pub fn minimized(&self) -> bool {
+        self.workspace == MINIMIZED
+    }
+
+    /// Belongs to a dock app with this class (an empty class never matches).
+    fn of_class(&self, class: &str) -> bool {
+        !class.is_empty() && self.class.to_lowercase().contains(class)
+    }
+
+    /// Restores it if minimized, otherwise focuses it. Runs off the UI thread.
+    pub fn raise(&self) {
+        let mut cmd = if self.minimized() {
+            // Restores the first minimized window of the class onto the current workspace and focuses it.
+            let mut c = Command::new("os-ctl");
+            c.args(["restore", &self.class]);
+            c
+        } else {
+            let mut c = Command::new("hyprctl");
+            c.args(["dispatch", &format!("hl.dsp.focus({{ window = \"address:{}\" }})", self.address)]);
+            c
+        };
+        if let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
 /// What Hyprland reports, read every 1.5 s on a worker thread (never on the UI thread).
 #[derive(Default)]
 struct Snapshot {
-    /// Classes of open windows (for the dock's "open" indicator).
-    classes: HashSet<String>,
+    /// Open windows, in Hyprland's order.
+    windows: Vec<OpenWindow>,
     /// Every monitor's visible workspace is covered by windows: the desktop cannot be seen.
     covered: bool,
 }
@@ -66,19 +119,27 @@ impl Running {
                     .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
-                let classes = clients
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|c| c["class"].as_str().map(|s| s.to_lowercase())).collect())
-                    .unwrap_or_default();
+                let windows = clients.as_array().map(|a| a.iter().filter_map(OpenWindow::from_client).collect()).unwrap_or_default();
                 let covered = covered(&monitors, &clients);
-                *snap.lock().unwrap_or_else(|e| e.into_inner()) = Snapshot { classes, covered };
+                *snap.lock().unwrap_or_else(|e| e.into_inner()) = Snapshot { windows, covered };
             }
             busy.store(false, Ordering::Release);
         });
     }
 
     pub fn is_open(&self, class: &str) -> bool {
-        self.snap.lock().unwrap_or_else(|e| e.into_inner()).classes.iter().any(|c| c.contains(class))
+        self.snap.lock().unwrap_or_else(|e| e.into_inner()).windows.iter().any(|w| w.of_class(class))
+    }
+
+    /// The windows of a dock app.
+    pub fn windows_of(&self, class: &str) -> Vec<OpenWindow> {
+        self.snap.lock().unwrap_or_else(|e| e.into_inner()).windows.iter().filter(|w| w.of_class(class)).cloned().collect()
+    }
+
+    /// The window shelf: windows of apps without a dock key, and every minimized window.
+    pub fn shelf(&self) -> Vec<OpenWindow> {
+        let snap = self.snap.lock().unwrap_or_else(|e| e.into_inner());
+        snap.windows.iter().filter(|w| w.minimized() || !APPS.iter().any(|a| w.of_class(a.class))).cloned().collect()
     }
 
     /// Windows cover the whole desktop on every monitor (data tiles there need not refresh fast).
@@ -119,10 +180,12 @@ fn covered(monitors: &serde_json::Value, clients: &serde_json::Value) -> bool {
     })
 }
 
+/// Starts a sh command line in its own session (setsid -f), so it outlives the shell, with the session's
+/// environment (not the shell's UI-only one). setsid returns at once; it is reaped off the UI thread.
 pub fn spawn(cmd: &str) {
-    // setsid so the app outlives the shell.
-    // The short-lived sh exits at once; reap it off the UI thread so it doesn't linger as a zombie.
-    if let Ok(mut child) = std::process::Command::new("sh").args(["-c", &format!("setsid -f {cmd} >/dev/null 2>&1")]).spawn() {
+    let mut c = Command::new("setsid");
+    childenv::for_app(&mut c).args(["-f", "sh", "-c", cmd]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = c.spawn() {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
@@ -140,13 +203,16 @@ fn icon(bits: [u8; 7], on: gpui::Rgba) -> gpui::Div {
 
 /// Key geometry: a 52px face standing on a 3px plinth (pressing moves the face 2px down).
 pub const KEY: f32 = 52.0;
-const PLINTH: f32 = 3.0;
+pub const PLINTH: f32 = 3.0;
 
 impl Shell {
-    /// A hardware key: face on a dark plinth, a white LED at the top-right while the app has a window,
-    /// and a tiny legend under the key that shows only while the dock is hovered.
+    /// A hardware key: face on a dark plinth, white LEDs at the top-right while the app has windows (two
+    /// for two or more), and a tiny legend under the key that shows only while the dock is hovered.
+    /// The catalog key shows instead how many windows wait on the hidden window shelf.
     pub(crate) fn render_app_key(&self, app: &'static App, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.running.is_open(app.class);
+        let windows = self.running.windows_of(app.class).len();
+        let shelved = if app.id == "catalog" && !self.shelf_visible() { self.running.shelf().len() } else { 0 };
+        let led = |right: f32| div().absolute().top(px(6.0)).right(px(right)).size(px(4.0)).rounded_full().bg(style::text());
         let face = div()
             .relative()
             .size(px(KEY))
@@ -161,7 +227,20 @@ impl Shell {
             // Lit top edge, like the tiles.
             .child(div().absolute().top_0().left(px(12.0)).right(px(12.0)).h(px(1.0)).bg(style::bevel()))
             .child(icon(app.icon, style::text()))
-            .when(open, |d| d.child(div().absolute().top(px(6.0)).right(px(6.0)).size(px(4.0)).rounded_full().bg(style::text())));
+            .when(windows > 0, |d| d.child(led(6.0)))
+            .when(windows > 1, |d| d.child(led(13.0)))
+            .when(shelved > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .right(px(6.0))
+                        .font_family(style::mono())
+                        .text_size(px(9.0))
+                        .text_color(style::muted())
+                        .child(shelved.to_string()),
+                )
+            });
         div()
             .id(app.id)
             .relative()
@@ -191,8 +270,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
-                    spawn(app.cmd);
-                    this.show_caption(i18n::t(app.label_key), i18n::t("opening"), false, 1.5);
+                    this.press_app(app);
                     cx.notify();
                 }),
             )
@@ -205,6 +283,21 @@ impl Shell {
                 }),
             )
             .into_any_element()
+    }
+
+    /// A pressed app key: restores the app when all its windows are minimized, focuses one of its windows
+    /// when it has any, otherwise starts it.
+    fn press_app(&mut self, app: &'static App) {
+        let windows = self.running.windows_of(app.class);
+        if let Some(w) = windows.iter().find(|w| !w.minimized()).or(windows.first()) {
+            w.raise();
+            return;
+        }
+        spawn(app.cmd);
+        // The catalog is a toggle that shows itself; apps get a caption while they start.
+        if app.id != "catalog" {
+            self.show_caption(i18n::t(app.label_key), i18n::t("opening"), false, 1.5);
+        }
     }
 }
 

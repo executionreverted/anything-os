@@ -95,6 +95,7 @@ pub fn t(key: &'static str) -> &'static str {
         "send_failed" => ("COULD NOT SEND", "GÖNDERİLEMEDİ"),
         "queued" => ("QUEUED", "SIRADA"),
         "resume_hint" => ("CONTINUE THIS SESSION IN ITS OWN TERMINAL — RESUME", "BU OTURUMA KENDİ TERMİNALİNDE DEVAM ET — SÜRDÜR"),
+        "os_earlier_hint" => ("AN EARLIER OS AGENT SESSION — READ ONLY", "ÖNCEKİ BİR OS AJANI OTURUMU — SALT OKUNUR"),
         "picker_hint" => ("TAB OPEN · ENTER PICK · ESC CLOSE", "TAB AÇ · ENTER SEÇ · ESC KAPAT"),
         "picker_empty" => ("NOTHING MATCHES", "EŞLEŞEN YOK"),
         // Key feedback (the pressed key itself says what happened)

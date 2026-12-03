@@ -1,5 +1,6 @@
 //! The OS event inbox and the slash commands. Every line written to the inbox file (by os-ctl,
-//! os-mcp or scripts) runs as if typed: a slash command, or else a message for the agent.
+//! os-mcp or scripts) runs: a slash command, or else a message for the agent. Slash commands come only
+//! from here and from menus; the composer sends everything as a message.
 use crate::backdrop_client::Msg;
 use crate::fx::Fx;
 use crate::{i18n, session_file, PromptKind, Shell};

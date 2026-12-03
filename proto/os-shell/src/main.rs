@@ -14,6 +14,7 @@ mod apps;
 mod attic;
 mod backdrop_client;
 mod canvas;
+mod childenv;
 mod datasrc;
 mod desktop;
 mod dock;
@@ -137,6 +138,23 @@ fn session_file() -> PathBuf {
     };
     let _ = std::fs::create_dir_all(&dir);
     dir.join("session")
+}
+
+/// Session ids kept in the list of sessions the shell has opened.
+const SESSIONS_KEPT: usize = 200;
+
+/// Appends a session id to the list of every agent session the shell has opened ("sessions" next to
+/// the session file, oldest first, no duplicates), so os-agents can list them all under OS.
+fn record_session(sid: &str) {
+    if sid.is_empty() {
+        return;
+    }
+    let path = session_file().with_file_name("sessions");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut ids: Vec<&str> = old.lines().map(str::trim).filter(|l| !l.is_empty() && *l != sid).collect();
+    ids.push(sid);
+    let keep = &ids[ids.len().saturating_sub(SESSIONS_KEPT)..];
+    let _ = std::fs::write(&path, keep.join("\n") + "\n");
 }
 
 fn host_name() -> String {
@@ -394,7 +412,9 @@ impl Shell {
         format!(
             "[OS heartbeat] Review the desktop: look at the tiles with list_ui. Update tiles whose data is stale \
              (render_ui with the same id; tiles marked live refresh themselves, leave them alone; if a static tile \
-             shows data that changes over time, convert it to a live tile with a source), remove ones that no longer make sense with remove_ui, and add a new tile if \
+             shows data that changes over time, convert it to a live tile with a source; if a tile shows the current \
+             time, weekday or date as fixed text, re-render it with the live bindings {{{{clock|time}}}}, {{{{clock|day}}}}, \
+             {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui, and add a new tile if \
              something would be useful for the current time of day. If nothing needs to change, do nothing. Finish \
              with one short sentence, in {}, saying what you did.",
             i18n::lang_name()
@@ -453,6 +473,7 @@ impl Shell {
             Pending::NewSession => {
                 let sid = result.get("sessionId").and_then(|s| s.as_str()).unwrap_or_default().to_string();
                 let _ = std::fs::write(session_file(), &sid);
+                record_session(&sid);
                 self.session_id = Some(sid);
                 self.on_config_options(&result["configOptions"]);
                 self.sys("new session opened");
@@ -460,6 +481,7 @@ impl Shell {
                 self.send_prompt(PromptKind::Os, &boot);
             }
             Pending::LoadSession => {
+                record_session(self.session_id.as_deref().unwrap_or_default());
                 self.on_config_options(&result["configOptions"]);
                 self.loading = false;
                 self.replay_user = None;
@@ -692,7 +714,8 @@ impl Shell {
         any
     }
 
-    /// Sends what the composer holds (with its chips) and closes it.
+    /// Sends what the composer holds (with its chips) to the agent and closes it. Everything typed here is
+    /// a message, a leading "/" included: slash commands come only through the inbox (inbox.rs).
     fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         self.with_input(cx, |input, window, cx| input.clear(window, cx));
@@ -703,12 +726,12 @@ impl Shell {
         }
         self.fx(Fx::Submit, None);
         let attached = self.attachments_context();
-        if !attached.is_empty() && !text.starts_with('/') {
+        if attached.is_empty() {
+            self.user_prompt(text);
+        } else {
             self.clear_chips();
             self.user_prompt(format!("{text}\n\n{attached}"));
-            return;
         }
-        self.command_or_prompt(text);
     }
 
     /// The input is locked (no typing, no caret) while a permission ask owns the keyboard.

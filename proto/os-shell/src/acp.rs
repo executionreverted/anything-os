@@ -33,8 +33,9 @@ impl Client {
             c
         } else {
             let mut c = Command::new("sh");
-            // CLIs installed with npm live in ~/.npm-global/bin.
-            c.args(["-c", &format!("export PATH=\"$HOME/.npm-global/bin:$PATH\"; exec {cmd}")]);
+            // The user's API keys as they are now; CLIs installed with npm live in ~/.npm-global/bin.
+            c.args(["-c", &format!("{} export PATH=\"$HOME/.npm-global/bin:$PATH\"; exec {cmd}", crate::childenv::LOAD_SECRETS)]);
+            crate::childenv::for_agent(&mut c);
             c
         };
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());

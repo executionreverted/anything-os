@@ -133,10 +133,14 @@ fn list_dir(folder: &str, needle: &str) -> Vec<Entry> {
 }
 
 impl Hub {
-    /// The composer belongs to the reader while it shows the shell's current OS session (the only session
-    /// tagged `Harness::Os`; earlier OS sessions read as OpenCode).
+    /// The composer belongs to the reader while it shows the shell's current OS session (earlier OS
+    /// sessions are listed under OS too, but read only).
     pub fn composer_on(&self) -> bool {
-        self.reader.open && self.reader.key().map_or(false, |k| k.0 == Harness::Os)
+        self.reader.open && self.reader.key().map_or(false, |k| self.is_current_os(&k))
+    }
+
+    fn is_current_os(&self, key: &(Harness, String)) -> bool {
+        key.0 == Harness::Os && self.snap.os_current.as_deref() == Some(key.1.as_str())
     }
 
     pub fn composer_focused(&self, window: &Window) -> bool {
@@ -217,7 +221,7 @@ impl Hub {
 
     fn send(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(line) = actions::message_line(&text) else { return };
-        let Some(key) = self.reader.key().filter(|k| k.0 == Harness::Os) else { return };
+        let Some(key) = self.reader.key().filter(|k| self.is_current_os(k)) else { return };
         self.composer.picker = None;
         self.composer.input.update(cx, |input, cx| input.clear(window, cx));
         let users_before = self.reader.transcript.as_ref().filter(|_| self.reader_shows(&key)).map(|tr| user_turns(&tr.items));
@@ -349,7 +353,9 @@ impl Hub {
 
     /// The bottom of the reader: the composer on the current OS session, a one-line hint elsewhere.
     pub fn composer_el(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.reader.key().map_or(false, |k| k.0 == Harness::Os) {
+        let key = self.reader.key();
+        if !key.as_ref().map_or(false, |k| self.is_current_os(k)) {
+            let hint = if key.map_or(false, |k| k.0 == Harness::Os) { t("os_earlier_hint") } else { t("resume_hint") };
             return div()
                 .h(px(30.0))
                 .flex_none()
@@ -359,7 +365,7 @@ impl Hub {
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(style::edge())
-                .child(label(t("resume_hint"), style::faint()).truncate())
+                .child(label(hint, style::faint()).truncate())
                 .into_any_element();
         }
         let can_send = !self.composer.input.read(cx).text().trim().is_empty();

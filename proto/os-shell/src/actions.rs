@@ -65,7 +65,7 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
 /// Starts an app detached from the shell (its own session), so it outlives it. Reaped off the UI thread.
 fn launch(argv: &[String]) -> Result<(), String> {
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::childenv::for_app(&mut cmd).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -85,7 +85,7 @@ fn execute(run: &Run) -> Result<(), String> {
         return launch(&run.argv);
     }
     let mut cmd = Command::new(&run.argv[0]);
-    cmd.args(&run.argv[1..]);
+    crate::childenv::for_app(&mut cmd).args(&run.argv[1..]);
     run_with_timeout(cmd, Duration::from_millis(action::TIMEOUT_MS)).map(|_| ())
 }
 
