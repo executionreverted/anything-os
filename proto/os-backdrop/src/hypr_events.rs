@@ -7,7 +7,7 @@ use serde_json::Value;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -70,7 +70,7 @@ pub fn spawn(output: OutputName, events: Sender<Event>) -> bool {
 /// Reads events until the socket closes. Err means the receiver is gone.
 fn listen(
     stream: UnixStream,
-    dir: &PathBuf,
+    dir: &Path,
     output: &OutputName,
     events: &Sender<Event>,
     last: &mut Option<Cover>,
@@ -108,7 +108,7 @@ fn listen(
 }
 
 /// One request on Hyprland's command socket, parsed as JSON.
-fn request(dir: &PathBuf, what: &str) -> Option<Value> {
+fn request(dir: &Path, what: &str) -> Option<Value> {
     let mut s = UnixStream::connect(dir.join(".socket.sock")).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
     s.write_all(format!("j/{what}").as_bytes()).ok()?;
@@ -118,7 +118,7 @@ fn request(dir: &PathBuf, what: &str) -> Option<Value> {
 }
 
 /// The cover on `output` (or on the focused monitor while our output is not yet known).
-fn query(dir: &PathBuf, output: Option<&str>) -> Option<Cover> {
+fn query(dir: &Path, output: Option<&str>) -> Option<Cover> {
     let monitors = request(dir, "monitors")?;
     let monitors = monitors.as_array()?;
     let monitor = monitors

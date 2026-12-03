@@ -347,21 +347,21 @@ The backdrop draws only when **both** hold:
 
 ### 3.7 IPC
 
-- Transport: `$XDG_RUNTIME_DIR/os/backdrop.sock`, unix SOCK_STREAM, NDJSON, `"v":1`, several clients allowed.
+- Transport: `$XDG_RUNTIME_DIR/os/backdrop.sock`, unix SOCK_STREAM, NDJSON, several clients allowed.
 - For each message kind the latest one wins, coalesced per frame.
 - `os-backdrop ctl '<json>'` is available for scripts.
 
 ```jsonc
 // client -> backdrop
-{"v":1,"t":"state","mode":"idle|listening|thinking|tool|reply|alert|offline|stage"}
-{"v":1,"t":"focus","x":0.31,"y":0.22}          // P4 target (ghost tile), or null
-{"v":1,"t":"ring","x":0.5,"y":0.95}            // reply ring origin (orb centre)
-{"v":1,"t":"light","preset":"rest|key_left|top|right|low|center|stage","intensity":0.3-1.0,"ttl_s":0-600}
-{"v":1,"t":"stage","on":true,"floor_y":0.86}
-{"v":1,"t":"lock","locked":true}
-{"v":1,"t":"ping","id":7}                      // the backdrop answers {"t":"pong","id":7}; used in acceptance tests
+{"t":"state","mode":"idle|listening|thinking|tool|reply|alert|offline|stage"}
+{"t":"focus","x":0.31,"y":0.22}          // P4 target (ghost tile), or null
+{"t":"ring","x":0.5,"y":0.95}            // reply ring origin (orb centre)
+{"t":"light","preset":"rest|key_left|top|right|low|center|stage","intensity":0.3-1.0,"ttl_s":0-600}
+{"t":"stage","on":true,"floor_y":0.86}
+{"t":"lock","locked":true}
+{"t":"ping","id":7}                      // the backdrop answers {"t":"pong","id":7}; used in acceptance tests
 // backdrop -> client
-{"v":1,"t":"hello","tier":"gpu|cpu|still","adapter":"…","fps":30}
+{"t":"hello","tier":"gpu|cpu|still","adapter":"…","fps":30}
 ```
 
 The `ptr` and `tap` messages from the draft were removed (D20).

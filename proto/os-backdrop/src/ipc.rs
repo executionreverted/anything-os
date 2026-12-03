@@ -141,7 +141,6 @@ pub fn ctl_message(args: &[String]) -> Result<Value, String> {
         return Err(format!("unknown message kind: {kind}"));
     }
     let mut obj = Map::new();
-    obj.insert("v".into(), json!(1));
     obj.insert("t".into(), json!(kind));
     let mut rest = args[1..].iter();
     let mut next_positional = names.iter();
@@ -212,9 +211,9 @@ mod tests {
     #[test]
     fn ctl_shorthand() {
         let m = ctl_message(&args("light center intensity 1.0")).unwrap();
-        assert_eq!(m, json!({"v":1,"t":"light","preset":"center","intensity":1.0}));
+        assert_eq!(m, json!({"t":"light","preset":"center","intensity":1.0}));
         let m = ctl_message(&args("ring 0.5 0.95")).unwrap();
-        assert_eq!(m, json!({"v":1,"t":"ring","x":0.5,"y":0.95}));
+        assert_eq!(m, json!({"t":"ring","x":0.5,"y":0.95}));
         let m = ctl_message(&args("ping")).unwrap();
         assert_eq!(m["id"], 1);
         assert!(ctl_message(&args("nope 1")).is_err());
@@ -222,12 +221,12 @@ mod tests {
 
     #[test]
     fn messages_parse() {
-        let m: ClientMsg = serde_json::from_str(r#"{"v":1,"t":"state","mode":"thinking"}"#).unwrap();
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"state","mode":"thinking"}"#).unwrap();
         assert_eq!(m, ClientMsg::State { mode: Mode::Thinking });
-        let m: ClientMsg = serde_json::from_str(r#"{"v":1,"t":"focus","x":null}"#).unwrap();
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"focus","x":null}"#).unwrap();
         assert_eq!(m, ClientMsg::Focus { x: None, y: None });
         let m: ClientMsg =
-            serde_json::from_str(r#"{"v":1,"t":"light","preset":"top","intensity":0.5,"ttl_s":60}"#).unwrap();
+            serde_json::from_str(r#"{"t":"light","preset":"top","intensity":0.5,"ttl_s":60}"#).unwrap();
         assert!(matches!(m, ClientMsg::Light { ttl_s: Some(t), .. } if t == 60.0));
     }
 }

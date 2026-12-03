@@ -160,7 +160,7 @@ impl App {
         match event {
             Event::Msg(ClientMsg::Ping { id }, reply) => {
                 if let Some(mut reply) = reply {
-                    reply.send(&json!({ "v": 1, "t": "pong", "id": id }));
+                    reply.send(&json!({ "t": "pong", "id": id }));
                 }
             }
             Event::Msg(ClientMsg::Lock { locked }, _) => {
@@ -214,7 +214,7 @@ impl App {
         if self.field.tick(self.now_s(now)) {
             self.pacer.changed(now);
         }
-        if self.tier == Tier::Gpu && self.battery_checked.map_or(true, |c| now - c >= BATTERY_POLL) {
+        if self.tier == Tier::Gpu && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
             self.battery_checked = Some(now);
             self.pacer.on_battery = pacing::on_battery();
         }
@@ -235,17 +235,26 @@ impl App {
         self.last_step = now;
         let u = self.field.uniforms(self.now_s(now), self.scale);
         let surface = self.layer.wl_surface().clone();
-        surface.frame(qh, FrameCallbackData(surface.clone()));
+        // The frame callback goes only with a commit that carries a buffer: a commit without one
+        // may never be answered, which would hold every later frame.
+        let request_frame = || {
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+        };
         let presented = match &mut self.painter {
-            Painter::Gpu(gpu) => gpu.draw(&u),
+            Painter::Gpu(gpu) => gpu.draw(&u, request_frame),
             Painter::Still { shm, pool } => {
                 let (w, h) = (self.size.0 as i32, self.size.1 as i32);
                 let pool = pool.get_or_insert_with(|| SlotPool::new((w * h * 4) as usize, shm).expect("shm pool"));
                 match pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) {
                     Ok((buffer, canvas)) => {
                         still::paint(&u, canvas, w as usize, h as usize);
-                        surface.damage_buffer(0, 0, w, h);
-                        buffer.attach_to(&surface).is_ok()
+                        let attached = buffer.attach_to(&surface).is_ok();
+                        if attached {
+                            surface.damage_buffer(0, 0, w, h);
+                            request_frame();
+                            surface.commit();
+                        }
+                        attached
                     }
                     Err(e) => {
                         log::warn!("still: buffer: {e}");
@@ -254,13 +263,14 @@ impl App {
                 }
             }
         };
-        if !presented || matches!(self.painter, Painter::Still { .. }) {
-            // Still commits its own buffer here; a skipped GPU frame still commits the frame request.
-            surface.commit();
+        if presented {
+            self.frame_pending = true;
+            self.pacer.drawn(now);
+            log::debug!("frame {:.1} ms", now.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            log::debug!("frame skipped");
+            self.pacer.skipped(now);
         }
-        self.frame_pending = true;
-        self.pacer.drawn(now);
-        log::debug!("frame {:.1} ms", now.elapsed().as_secs_f64() * 1000.0);
     }
 
     fn set_scale(&mut self, scale: f32) {
@@ -341,6 +351,11 @@ impl LayerShellHandler for App {
         if size != self.size {
             self.size = size;
             self.reconfigure();
+            // Answer the configure now instead of after the outstanding frame callback: Hyprland
+            // sends the next configure only when the arranged size differs from the committed
+            // one, so a late commit of this size can leave the surface stuck at it (two output
+            // changes ~60 ms apart did that).
+            self.frame_pending = false;
         }
     }
 }
@@ -465,7 +480,7 @@ fn run() -> i32 {
     if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
         log::info!("not under Hyprland: no cover detection");
     }
-    let hello = json!({ "v": 1, "t": "hello", "tier": tier.as_str(), "adapter": adapter, "fps": tier.idle_fps(lean_idle_fps) });
+    let hello = json!({ "t": "hello", "tier": tier.as_str(), "adapter": adapter, "fps": tier.idle_fps(lean_idle_fps) });
     if let Err(e) = ipc::serve(&ipc::socket_path(&runtime), hello, tx) {
         log::warn!("ipc: {e}");
     }

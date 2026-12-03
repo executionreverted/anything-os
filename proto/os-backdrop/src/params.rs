@@ -17,7 +17,8 @@ const RIPPLE_REACH: f32 = 640.0;
 const RING_S: f32 = 1.4;
 /// Minimum spacing of tool-call rings.
 const TOOL_RING_GAP_S: f32 = 1.0;
-/// The return-to-idle glint (Full only).
+/// The return-to-idle glint (§3.5). Full eases P4 there and back on its alpha spring; Lean snaps,
+/// so the glint is one frame at the raised alpha and one back at rest when it ends.
 const GLINT_S: f32 = 0.6;
 const GLINT_GAP_S: f32 = 60.0;
 /// P4's home: centred, 60 px above the bottom edge.
@@ -316,7 +317,7 @@ impl Field {
                 self.ripple = None;
                 self.ring = None;
             }
-            Mode::Idle if self.full && self.glint_allowed(now) => {
+            Mode::Idle if self.glint_allowed(now) => {
                 self.glint_until = now + GLINT_S;
                 self.last_glint = Some(now);
             }
@@ -330,7 +331,7 @@ impl Field {
     }
 
     fn glint_allowed(&self, now: f32) -> bool {
-        self.in_front && self.last_glint.map_or(true, |t| now - t >= GLINT_GAP_S)
+        self.in_front && self.last_glint.is_none_or(|t| now - t >= GLINT_GAP_S)
     }
 
     /// The light falls back to rest (D10: a window covering the output does this too).
@@ -477,10 +478,12 @@ impl Field {
 
     /// The uniform block for the shader at time `now` (layout mirrors `U` in field.wgsl).
     pub fn uniforms(&self, now: f32, scale: f32) -> Uniforms {
-        let mut u = Uniforms::default();
-        u.res = [self.w, self.h, scale, self.grille];
         let floor = self.floor_y.map_or(-1.0, |f| f * self.h);
-        u.misc = [self.phase, self.dim.x, self.ice.x.clamp(0.0, 1.0), floor];
+        let mut u = Uniforms {
+            res: [self.w, self.h, scale, self.grille],
+            misc: [self.phase, self.dim.x, self.ice.x.clamp(0.0, 1.0), floor],
+            ..Uniforms::default()
+        };
         if let Some(r) = self.ripple {
             u.ripple = [r.origin.0, r.origin.1, now - r.start, r.window];
         }
@@ -521,8 +524,8 @@ impl Uniforms {
         let mut out = [0u8; Self::SIZE];
         let floats = self.res.iter().chain(&self.misc).chain(&self.ripple).chain(&self.ring);
         let floats = floats.chain(self.pools.iter().flatten()).chain(&self.alpha);
-        for (chunk, f) in out.chunks_exact_mut(4).zip(floats) {
-            chunk.copy_from_slice(&f.to_ne_bytes());
+        for (chunk, f) in out.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+            *chunk = f.to_ne_bytes();
         }
         out
     }
@@ -569,6 +572,23 @@ mod tests {
         assert!(!f.tick(5.0));
         assert!(f.tick(9.0), "ripple ends once its fronts have travelled");
         assert!(!f.rings_active());
+    }
+
+    #[test]
+    fn lean_glint_is_one_raised_frame_on_return_to_idle() {
+        let mut f = idle();
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 0.0);
+        f.apply(&ClientMsg::State { mode: Mode::Idle }, 1.0);
+        f.snap();
+        assert_eq!(f.uniforms(1.0, 1.0).alpha[3], 0.07);
+        assert_eq!(f.next_deadline(1.0), Some(GLINT_S));
+        assert!(f.tick(1.0 + GLINT_S), "the glint's end is a frame of its own");
+        f.snap();
+        assert_eq!(f.uniforms(2.0, 1.0).alpha[3], P4_ALPHA);
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 2.0);
+        f.apply(&ClientMsg::State { mode: Mode::Idle }, 3.0);
+        f.snap();
+        assert_eq!(f.uniforms(3.0, 1.0).alpha[3], P4_ALPHA, "at most once per 60 s");
     }
 
     #[test]

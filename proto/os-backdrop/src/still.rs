@@ -62,10 +62,10 @@ pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
         }
     }
     dots(u, &grid, &mut rgb, w, h);
-    for (i, (px, out)) in rgb.iter().zip(canvas.chunks_exact_mut(4)).enumerate() {
+    for (i, (px, out)) in rgb.iter().zip(canvas.as_chunks_mut::<4>().0).enumerate() {
         let d = (BAYER[(i / w % 4) * 4 + i % w % 4] + 0.5) / 16.0 - 0.5;
         let q = |v: f32| (v + d).round().clamp(0.0, 255.0) as u8;
-        out.copy_from_slice(&[q(px[2]), q(px[1]), q(px[0]), 0xff]);
+        *out = [q(px[2]), q(px[1]), q(px[0]), 0xff];
     }
 }
 

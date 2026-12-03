@@ -35,10 +35,8 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 /// Creates `$XDG_RUNTIME_DIR/os` (before `gfx-tier` and the socket are written).
-pub fn os_dir(runtime: &Path) -> std::io::Result<PathBuf> {
-    let dir = runtime.join("os");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+pub fn os_dir(runtime: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(runtime.join("os"))
 }
 
 pub fn write(runtime: &Path, tier: Tier) {

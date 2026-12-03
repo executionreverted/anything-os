@@ -223,8 +223,9 @@ impl Gpu {
         self.field = Some((view, group));
     }
 
-    /// Draws one frame. Returns false when the frame was skipped (the caller retries later).
-    pub fn draw(&mut self, u: &Uniforms) -> bool {
+    /// Draws one frame. `before_present` runs just before the present commits the surface.
+    /// Returns false when the frame was skipped (nothing committed; the caller retries later).
+    pub fn draw(&mut self, u: &Uniforms, before_present: impl FnOnce()) -> bool {
         let Some((field_view, comp_group)) = &self.field else { return false };
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -262,6 +263,7 @@ impl Gpu {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(enc.finish()));
+        before_present();
         self.queue.present(frame);
         true
     }

@@ -13,6 +13,8 @@ const BOOST: Duration = Duration::from_secs(2);
 const LEAN_RING_FPS: f32 = 4.0;
 const FULL_COVERED_FPS: f32 = 10.0;
 const FULL_BATTERY_FPS: f32 = 20.0;
+/// After a frame the surface could not take (Outdated, Lost, Timeout), the next try waits this long.
+const SKIP_RETRY: Duration = Duration::from_millis(50);
 
 pub struct Pacer {
     tier: Tier,
@@ -28,6 +30,8 @@ pub struct Pacer {
     final_frame: bool,
     boost_until: Option<Instant>,
     last: Option<Instant>,
+    /// No frame before this, set when the last one was skipped.
+    retry_at: Option<Instant>,
 }
 
 impl Pacer {
@@ -42,6 +46,7 @@ impl Pacer {
             final_frame: false,
             boost_until: None,
             last: None,
+            retry_at: None,
         }
     }
 
@@ -117,24 +122,28 @@ impl Pacer {
     /// When the next frame should be drawn, or None to sleep until something changes.
     /// `rings`: a grille ripple or ring is in flight.
     pub fn due(&self, now: Instant, rings: bool) -> Option<Instant> {
-        if self.dark() {
-            return self.final_frame.then_some(now);
-        }
-        if self.dirty {
-            return Some(now);
-        }
-        let fps = self.fps(now, rings);
-        if fps <= 0.0 {
-            return None;
-        }
-        let period = Duration::from_secs_f32(1.0 / fps);
-        Some(self.last.map_or(now, |l| l + period))
+        let due = if self.dark() {
+            self.final_frame.then_some(now)
+        } else if self.dirty {
+            Some(now)
+        } else {
+            let fps = self.fps(now, rings);
+            (fps > 0.0).then(|| self.last.map_or(now, |l| l + Duration::from_secs_f32(1.0 / fps)))
+        };
+        due.map(|d| self.retry_at.map_or(d, |r| d.max(r)))
     }
 
+    /// A frame reached the screen: what was pending is shown.
     pub fn drawn(&mut self, now: Instant) {
         self.dirty = false;
         self.final_frame = false;
         self.last = Some(now);
+        self.retry_at = None;
+    }
+
+    /// The frame was skipped: whatever made it due stays pending and is retried shortly.
+    pub fn skipped(&mut self, now: Instant) {
+        self.retry_at = Some(now + SKIP_RETRY);
     }
 }
 
@@ -196,6 +205,21 @@ mod tests {
         assert_eq!(p.due(now, false), Some(now), "the frame that clears the rings");
         p.drawn(now);
         assert_eq!(p.due(now, true), None);
+    }
+
+    #[test]
+    fn a_skipped_frame_keeps_the_change_and_retries() {
+        let now = Instant::now();
+        let mut p = Pacer::new(Tier::Cpu, 0.0);
+        p.drawn(now);
+        p.changed(now);
+        p.skipped(now);
+        assert_eq!(p.due(now, false), Some(now + SKIP_RETRY), "still owed, after a pause");
+        p.drawn(now + SKIP_RETRY);
+        assert_eq!(p.due(now + SKIP_RETRY, false), None);
+        p.set_cover(WINDOWS, true, now);
+        p.skipped(now);
+        assert_eq!(p.due(now, false), Some(now + SKIP_RETRY), "the final frame is owed too");
     }
 
     #[test]
