@@ -404,7 +404,7 @@ fn local_tm(t: SystemTime) -> Option<libc::tm> {
 pub fn format_time(t: SystemTime) -> String {
     match local_tm(t) {
         Some(tm) => format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min),
-        None => "—".into(),
+        None => String::new(),
     }
 }
 

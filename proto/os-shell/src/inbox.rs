@@ -60,6 +60,8 @@ impl Shell {
                 self.reset_approvals();
                 self.show_caption(i18n::t("approvals_reset"), "", false, 2.0);
             }
+            // "/effort": the agent's thinking effort, one step round (Shift+Tab, the orb menu).
+            "/effort" => self.cycle_effort(),
             "/heartbeat" => self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt())),
             "/settings" => {
                 self.settings_open = !self.settings_open;

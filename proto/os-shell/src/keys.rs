@@ -59,6 +59,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Shift+Tab: the agent's effort, one step round (low, medium, high, ...).
+        if key == "tab" && m.shift && !self.island.launcher.open && self.permission.is_none() {
+            self.cycle_effort();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "e" && m.control {
             self.toggle_edit();
             cx.notify();
@@ -173,6 +180,7 @@ impl Shell {
                 } else if self.desk.edit {
                     self.toggle_edit();
                 } else {
+                    self.dismiss_voice();
                     self.caption = None;
                 }
             }

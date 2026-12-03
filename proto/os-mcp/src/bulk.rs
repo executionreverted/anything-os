@@ -19,7 +19,7 @@ pub const TOOLS: &[Tool] = &[
         describe: || {
             format!(
                 "Returns the ids matching a selector, with title, kind, size and age, without changing anything. \
-                 Use it to check a selector before a big change. {} Built-in OS tiles (os-*) are never selected. \
+                 Use it to check a selector before a big change. {} \
                  Selector: {{ids: [...]}} or any of {{all: true, except: [...], older_than_days: N, stale: true, \
                  title_matches: text, kind: tile|deck}}.",
                 BULK_RULE
@@ -34,7 +34,7 @@ pub const TOOLS: &[Tool] = &[
             format!(
                 "Moves every tile matching a selector to the attic as one batch (restorable for 7 days), with a \
                  manifest that remembers their old layout positions and sizes. {} Use restore_batch to undo the \
-                 whole batch. Built-in OS tiles (os-*) are never selected.",
+                 whole batch.",
                 BULK_RULE
             )
         },
@@ -106,7 +106,8 @@ pub const TOOLS: &[Tool] = &[
             format!(
                 "Validates and writes up to 8 tiles in one call, with the same arguments as render_ui. If any tile is \
                  invalid nothing is written and every error comes back with its index. {} Use it to build or refresh \
-                 a set of tiles without one render_ui call each.",
+                 a set of tiles without one render_ui call each, only tiles the user asked for (ideas are \
+                 offered with offer_choices first).",
                 BULK_RULE
             )
         },
@@ -164,11 +165,6 @@ fn selector_schema() -> Value {
     })
 }
 
-/// True for the OS's own tiles, which bulk tools never touch.
-fn is_os(id: &str) -> bool {
-    id.starts_with("os-")
-}
-
 fn string_list(selector: &Value, key: &str) -> Result<Vec<String>, String> {
     match selector.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -219,7 +215,7 @@ fn select_views(selector: &Value) -> Result<Vec<(String, Value)>, String> {
         return Err("selector: give ids, all:true, or at least one filter".into());
     }
 
-    let excluded = |id: &str| is_os(id) || except.iter().any(|e| e.as_str() == id);
+    let excluded = |id: &str| except.iter().any(|e| e.as_str() == id);
     if ids_given {
         let ids = string_list(selector, "ids")?;
         let mut out: Vec<(String, Value)> = Vec::new();
@@ -599,6 +595,10 @@ fn render_many(args: &Value) -> Outcome {
             Err(e) => errors.push(format!("tiles[{i}]: {e}")),
         }
     }
+    if errors.is_empty() {
+        // Indices line up with the call's tiles only when every tile was prepared.
+        errors = tiles::batch_duplicates(&prepared);
+    }
     if !errors.is_empty() {
         return Err(format!("Nothing was written; fix these and try again:\n{}", errors.join("\n")));
     }
@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn selector_matches_filters_and_never_selects_os_tiles() {
+    fn selector_matches_filters() {
         let sandbox = sandbox("selector");
         let now = now_secs();
         put(&view("haberler", "İstanbul Haberleri", now));
@@ -754,12 +754,10 @@ mod tests {
         let mut deck = view("sunum", "Sunum", now);
         deck["kind"] = json!("deck");
         put(&deck);
-        put(&view("os-clock", "Clock", now));
 
         let all = select_views(&json!({ "all": true })).unwrap();
         let selected = ids(&all);
         assert!(selected.contains(&"haberler") && selected.contains(&"eski") && selected.contains(&"canli") && selected.contains(&"sunum"));
-        assert!(!selected.contains(&"os-clock"));
 
         let except = select_views(&json!({ "all": true, "except": ["haberler"] })).unwrap();
         assert_eq!(ids(&except), ["canli", "eski", "sunum"]);
@@ -776,8 +774,6 @@ mod tests {
         let decks = select_views(&json!({ "kind": "deck" })).unwrap();
         assert_eq!(ids(&decks), ["sunum"]);
 
-        let builtin = select_views(&json!({ "ids": ["os-clock"] })).unwrap();
-        assert!(builtin.is_empty());
         assert!(sandbox.root.join("artifacts/haberler/view.json").exists());
     }
 
@@ -789,7 +785,7 @@ mod tests {
             put(&view(id, id, now));
         }
         let layout = json!({
-            "order": ["os-clock", "alpha", "beta", "gamma"],
+            "order": ["delta", "alpha", "beta", "gamma"],
             "sizes": { "alpha": "3x1", "beta": "2x2", "gamma": "1x1" }
         });
         write_json(&layout_path(), &layout).unwrap();
@@ -813,7 +809,7 @@ mod tests {
         assert!(reply.text.contains(manifest["batch"].as_str().unwrap()));
 
         let after = read_json(&layout_path()).unwrap();
-        assert_eq!(after["order"], json!(["os-clock", "gamma"]));
+        assert_eq!(after["order"], json!(["delta", "gamma"]));
         assert!(after["sizes"].get("alpha").is_none());
         assert!(after["sizes"].get("beta").is_none());
 
@@ -822,7 +818,7 @@ mod tests {
         assert!(artifact::view_path("alpha").exists());
         assert!(artifact::view_path("beta").exists());
         let after = read_json(&layout_path()).unwrap();
-        assert_eq!(after["order"], json!(["os-clock", "alpha", "beta", "gamma"]));
+        assert_eq!(after["order"], json!(["delta", "alpha", "beta", "gamma"]));
         assert_eq!(after["sizes"]["alpha"], json!("3x1"));
         assert_eq!(after["sizes"]["beta"], json!("2x2"));
         assert_eq!(after["sizes"]["gamma"], json!("1x1"));
@@ -876,5 +872,32 @@ mod tests {
         let stored = artifact::read_view("gorevler").unwrap();
         assert_eq!(stored["spec"]["children"][1]["props"]["items"], json!(["bir", "iki"]));
         assert!(stored["updated"].as_u64().unwrap() >= now);
+    }
+
+    #[test]
+    fn a_second_tile_of_the_same_thing_is_refused() {
+        let _sandbox = sandbox("duplicates");
+        let clock = json!({ "id": "saat", "title": "Saat", "recipe": "clock", "size": "2x2" });
+        // A clock of another workspace is on another desktop.
+        put(&json!({ "id": "ws-fun-saat", "kind": "tile", "title": "Saat", "size": "2x1", "workspace": "fun", "recipe": "clock", "spec": {} }));
+        assert!(tiles::prepare(&clock).is_ok());
+        // A clock written as a spec before recipes were recorded is recognised.
+        put(&json!({ "id": "eski-saat", "kind": "tile", "title": "Saat", "size": "2x1",
+            "spec": { "type": "Display", "props": { "key": "time", "label": "{{clock|day}}", "value": "{{clock|time}}" } } }));
+        let refused = tiles::prepare(&clock).err().unwrap();
+        assert!(refused.contains("render_ui id \"eski-saat\""), "{refused}");
+
+        let note = |id: &str, text: &str| json!({ "id": id, "title": "Not", "recipe": "note", "fields": { "text": text } });
+        tiles::place(tiles::prepare(&note("banka", "Call the bank before Friday.")).unwrap()).unwrap();
+        assert_eq!(artifact::read_view("banka").unwrap()["recipe"], "note");
+        let again = tiles::prepare(&note("banka-2", "Call the bank before Friday.")).err().unwrap();
+        assert!(again.contains("render_ui id \"banka\""), "{again}");
+        // Updating the tile itself and a note with other content are fine.
+        assert!(tiles::prepare(&note("banka", "Call the bank on Monday.")).is_ok());
+        assert!(tiles::prepare(&note("market", "Buy milk.")).is_ok());
+
+        let batch = render_many(&json!({ "tiles": [note("a", "Buy milk."), note("b", "Buy milk.")] })).err().unwrap();
+        assert!(batch.contains("tiles[1]: shows the same as tiles[0]"), "{batch}");
+        assert!(artifact::read_view("a").is_none());
     }
 }

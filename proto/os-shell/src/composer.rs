@@ -3,13 +3,16 @@
 //! - Started lazily on the first compose, stopped after 15 min idle: `opencode acp` with
 //!   `OPENCODE_CONFIG=/etc/os/workspaces/composer.opencode.json`, `OS_MCP_PROFILE=composer`, cwd
 //!   `~/.local/state/os/workspaces/composer-cwd` (empty).
-//! - One ACP session per compose; the agent `ws-web` or `ws-local` is chosen as the session mode when the
-//!   harness offers it. Turn timeout 3 min (then `session/cancel`, counted as a failure).
+//! - One ACP session per compose, set up through its config options before the prompt: the agent
+//!   (`ws-web` or `ws-local`) as the mode, low effort, and the model the user picked for the OS agent.
+//! - A turn is cancelled (and counted as a failure) after 3 min, after 60 s without any update (a provider
+//!   error such as a spent quota is retried silently by the harness), or past its tool budget.
 //! - Compose requests are queued (one per workspace); dequeue waits 30 s while the dock input is open or
 //!   holds text. At dequeue `os-ws prompt compose` builds the prompt (exit 3: dropped); at turn end
 //!   `os-ws mark-composed --by-shell --stop <stopReason>` runs.
 //! - Permission requests are refused: composer turns are unattended. Replies make no chat bubble; they go
-//!   to the activity history, and the closing sentence (unless NOOP) to a short notice.
+//!   to the activity history, and the closing sentence (unless NOOP) to a short notice. A failed turn is a
+//!   background matter: it is only logged and recorded in the activity history.
 use crate::acp;
 use crate::workspaces::{os_ws, Done, NoticeKind};
 use crate::{i18n, Shell};
@@ -19,6 +22,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Tool calls a compose may make (os-ws's prompt asks for fewer).
+const TOOL_BUDGET: usize = 12;
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const BUSY_RETRY: Duration = Duration::from_secs(30);
 
@@ -65,6 +71,24 @@ pub fn closing_sentence(reply: &str) -> Option<String> {
     Some(if line.chars().count() > 160 { format!("{}…", line.chars().take(159).collect::<String>()) } else { line })
 }
 
+/// The config options a compose session needs (id, value), in the order they are set: the OS agent's
+/// model, then low effort (its values depend on the model), then the agent as the mode. Only values the harness offers and that differ from the
+/// current ones; the agent is logged when it is missing (the default agent then composes).
+fn session_setup(options: &[crate::settings::ConfigOption], web: bool, model: Option<&str>) -> Vec<(String, String)> {
+    let agent = if web { "ws-web" } else { "ws-local" };
+    let mut out = Vec::new();
+    for (id, want) in [("model", model), ("effort", Some("low")), ("mode", Some(agent))] {
+        let Some(want) = want else { continue };
+        match options.iter().find(|o| o.id == id) {
+            Some(o) if o.current == want => {}
+            Some(o) if o.options.iter().any(|(v, _)| v == want) => out.push((id.to_string(), want.to_string())),
+            _ if id == "mode" => log::info!("[composer] agent {agent} is not offered; default agent"),
+            _ => {}
+        }
+    }
+    out
+}
+
 struct Job {
     ws: String,
     reason: String,
@@ -86,7 +110,11 @@ struct Turn {
     prompt: String,
     web: bool,
     session: Option<String>,
+    /// Config options still to set on the session before the prompt (id, value).
+    setup: Vec<(String, String)>,
     since: Instant,
+    /// The last update from the harness while the prompt runs.
+    heard: Instant,
     reply: String,
     tools: usize,
 }
@@ -94,7 +122,7 @@ struct Turn {
 enum Req {
     Initialize,
     NewSession,
-    SetMode,
+    SetConfig,
     Prompt,
 }
 
@@ -143,7 +171,18 @@ impl Shell {
                 if input_busy {
                     job.not_before = now + BUSY_RETRY;
                 } else if let Some(job) = c.queue.pop_front() {
-                    c.turn = Some(Turn { ws: job.ws.clone(), phase: Phase::Preparing, prompt: String::new(), web: false, session: None, since: now, reply: String::new(), tools: 0 });
+                    c.turn = Some(Turn {
+                        ws: job.ws.clone(),
+                        phase: Phase::Preparing,
+                        prompt: String::new(),
+                        web: false,
+                        session: None,
+                        setup: Vec::new(),
+                        since: now,
+                        heard: now,
+                        reply: String::new(),
+                        tools: 0,
+                    });
                     let tx = self.ws.done_tx.clone();
                     let lang = if i18n::lang() == i18n::Lang::Tr { "tr" } else { "en" };
                     std::thread::spawn(move || {
@@ -156,12 +195,19 @@ impl Shell {
                 }
             }
         }
-        let c = &mut self.composer;
-        if c.turn.as_ref().map_or(false, |t| t.phase != Phase::Preparing && t.since.elapsed() > TURN_TIMEOUT) {
+        let over = self.composer.turn.as_ref().and_then(|t| match t.phase {
+            Phase::Preparing => None,
+            _ if t.since.elapsed() > TURN_TIMEOUT => Some("timeout"),
+            Phase::Running if t.heard.elapsed() > STALL_TIMEOUT => Some("stalled"),
+            Phase::Running if t.tools > TOOL_BUDGET => Some("tool_budget"),
+            _ => None,
+        });
+        if let Some(stop) = over {
+            let c = &mut self.composer;
             if let (Some(client), Some(sid)) = (c.client.as_mut(), c.turn.as_ref().and_then(|t| t.session.clone())) {
                 client.notify("session/cancel", json!({ "sessionId": sid }));
             }
-            self.finish_turn("timeout");
+            self.finish_turn(stop);
             changed = true;
         }
         let c = &mut self.composer;
@@ -232,12 +278,26 @@ impl Shell {
         self.composer.request("session/new", params, Req::NewSession);
     }
 
+    /// Sets the next config option of the session, or sends the prompt once all are set.
+    fn composer_next_setup(&mut self) {
+        let c = &mut self.composer;
+        let Some(turn) = c.turn.as_mut() else { return };
+        let Some(sid) = turn.session.clone() else { return };
+        if turn.setup.is_empty() {
+            self.composer_send_prompt();
+        } else {
+            let (id, value) = turn.setup.remove(0);
+            c.request("session/set_config_option", json!({ "sessionId": sid, "configId": id, "value": value }), Req::SetConfig);
+        }
+    }
+
     fn composer_send_prompt(&mut self) {
         let c = &mut self.composer;
         let Some(turn) = c.turn.as_mut() else { return };
         let Some(sid) = turn.session.clone() else { return };
         turn.phase = Phase::Running;
         turn.since = Instant::now();
+        turn.heard = Instant::now();
         let text = std::mem::take(&mut turn.prompt);
         c.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Req::Prompt);
     }
@@ -261,12 +321,9 @@ impl Shell {
         if let (Some(s), true) = (sentence, ok) {
             self.ws.notify(NoticeKind::Said(s), Some(turn.ws.clone()), Some(4.0));
         }
-        let tx = self.ws.done_tx.clone();
         let ws = turn.ws;
         std::thread::spawn(move || {
             os_ws(&["mark-composed", &ws, "--by-shell", "--stop", &stop]);
-            let failures = serde_json::from_str::<Value>(&os_ws(&["--json", "show", &ws]).1).ok().and_then(|v| v["failures_today"].as_u64()).unwrap_or(0);
-            let _ = tx.send(Done::Marked { ws, failures });
         });
     }
 
@@ -288,6 +345,7 @@ impl Shell {
                     }
                     let u = &params["update"];
                     if let Some(turn) = self.composer.turn.as_mut() {
+                        turn.heard = Instant::now();
                         match u["sessionUpdate"].as_str().unwrap_or("") {
                             "agent_message_chunk" => turn.reply.push_str(u["content"]["text"].as_str().unwrap_or("")),
                             "tool_call" => turn.tools += 1,
@@ -325,7 +383,7 @@ impl Shell {
     fn on_composer_response(&mut self, kind: Req, result: Value, error: Option<Value>) {
         if let Some(e) = error {
             log::warn!("[composer] error: {}", e["message"].as_str().unwrap_or("unknown"));
-            if !matches!(kind, Req::SetMode) {
+            if !matches!(kind, Req::SetConfig) {
                 self.finish_turn("error");
                 return;
             }
@@ -340,18 +398,15 @@ impl Shell {
             Req::NewSession => {
                 let Some(turn) = self.composer.turn.as_mut() else { return };
                 turn.session = result["sessionId"].as_str().map(String::from);
-                let mode = if turn.web { "ws-web" } else { "ws-local" };
-                let offered = result["modes"]["availableModes"].as_array().map_or(false, |m| m.iter().any(|x| x["id"].as_str() == Some(mode)));
-                match turn.session.clone() {
-                    Some(sid) if offered => self.composer.request("session/set_mode", json!({ "sessionId": sid, "modeId": mode }), Req::SetMode),
-                    Some(_) => {
-                        log::info!("[composer] agent {mode} is not offered; default composer agent");
-                        self.composer_send_prompt();
-                    }
-                    None => self.finish_turn("error"),
+                if turn.session.is_none() {
+                    self.finish_turn("error");
+                    return;
                 }
+                let model = crate::settings::load_prefs().get("model").and_then(Value::as_str).map(String::from);
+                turn.setup = session_setup(&crate::settings::parse(&result["configOptions"]), turn.web, model.as_deref());
+                self.composer_next_setup();
             }
-            Req::SetMode => self.composer_send_prompt(),
+            Req::SetConfig => self.composer_next_setup(),
             Req::Prompt => {
                 let stop = result["stopReason"].as_str().unwrap_or("unknown").to_string();
                 self.finish_turn(&stop);
@@ -380,6 +435,22 @@ mod tests {
         assert_eq!(closing_sentence(""), None);
         assert_eq!(closing_sentence("Updated the **todo** tile.\n"), Some("Updated the todo tile.".into()));
         assert_eq!(closing_sentence(&"x".repeat(300)).map(|s| s.chars().count()), Some(160));
+    }
+
+    #[test]
+    fn session_setup_picks_agent_effort_and_model() {
+        // What OpenCode offered the composer on the VM: the agents come as a "mode" option, not as modes.
+        let options = crate::settings::parse(&json!([
+            { "id": "model", "type": "select", "currentValue": "opencode/a-free", "options": [{ "value": "opencode/a-free", "name": "A" }, { "value": "opencode/b", "name": "B" }] },
+            { "id": "effort", "type": "select", "currentValue": "max", "options": [{ "value": "low", "name": "Low" }, { "value": "max", "name": "Max" }] },
+            { "id": "mode", "type": "select", "currentValue": "build", "options": [{ "value": "build", "name": "build" }, { "value": "ws-local", "name": "ws-local" }, { "value": "ws-web", "name": "ws-web" }] }
+        ]));
+        let set = |web, model| session_setup(&options, web, model);
+        assert_eq!(set(true, Some("opencode/b")), vec![("model".into(), "opencode/b".into()), ("effort".into(), "low".into()), ("mode".into(), "ws-web".into())]);
+        // The current model, an unknown model and no preference change nothing but effort and agent.
+        assert_eq!(set(false, Some("opencode/a-free")), vec![("effort".into(), "low".into()), ("mode".into(), "ws-local".into())]);
+        assert_eq!(set(false, Some("gone/model")), set(false, None));
+        assert!(session_setup(&[], true, None).is_empty());
     }
 
     #[test]

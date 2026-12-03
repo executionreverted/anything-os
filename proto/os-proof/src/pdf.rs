@@ -179,7 +179,7 @@ pub fn notes(deck: &serde_json::Value) -> String {
     let mut out = format!("# {}\n", deck["title"].as_str().unwrap_or(""));
     for (i, slide) in crate::deck::slides(deck).iter().enumerate() {
         let title = slide["title"].as_str().unwrap_or("");
-        out.push_str(&format!("\n## {:02} · {title}\n", i + 1));
+        out.push_str(&format!("\n## {}. {title}\n", i + 1));
         if let Some(n) = slide["notes"].as_str() {
             out.push_str(&format!("\n{n}\n"));
         }

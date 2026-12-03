@@ -7,7 +7,7 @@
 //! Parsing runs on a worker thread at start and again when the launcher opens and an application or
 //! icon folder changed (mtime); the UI thread only reads the parsed list.
 use crate::fx::Fx;
-use crate::i18n::{self, Upper};
+use crate::i18n;
 use crate::island::{slab_el, Slab, Target};
 use crate::{apps, home_dir, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage};
@@ -438,7 +438,6 @@ impl Shell {
                 let cmd = if e.terminal { format!("os-term -e {}", quote(&e.exec)) } else { e.exec.clone() };
                 apps::spawn(&cmd);
                 self.island.launcher.remember(&e.id);
-                self.show_caption(&e.name.upper(), i18n::t("opening"), false, 1.5);
             }
             None if query.is_empty() => self.open_input(),
             None => self.user_prompt(query),

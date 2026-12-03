@@ -14,7 +14,7 @@ use gpui::{
     div, font, list, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FollowMode, Font, FontWeight, ListAlignment, ListState, MouseButton,
     SharedString, StyledText, TextRun, Window,
 };
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::motion::{Animated, Preset, Spring};
 use os_ui::style;
 use std::collections::{HashMap, HashSet};
@@ -1386,7 +1386,7 @@ impl Hub {
             .cursor_pointer()
             .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::faint()))
-            .tooltip(tip(format!("{}  ESC", t("close"))))
+            .tooltip(tip_keys(t("close"), "ESC"))
             .child(icon(Icon::Close, 14.0, style::muted()))
             .on_mouse_down(
                 MouseButton::Left,

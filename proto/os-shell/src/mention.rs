@@ -298,10 +298,6 @@ impl Shell {
                 let Some(v) = self.canvas.views.get(id) else { continue };
                 let (w, h) = self.canvas.size_of(id);
                 out.push_str(&format!("\n- id \"{id}\", title \"{}\", size {w}x{h}", v.title));
-                if v.native {
-                    out.push_str(" (built-in OS tile)");
-                    continue;
-                }
                 if let Some(src) = &v.source {
                     out.push_str(&format!(", live source {src}"));
                 }
@@ -321,7 +317,7 @@ impl Shell {
         if !self.skill_refs.is_empty() {
             let mut out = String::from("[Skills the user asked to use: read each SKILL.md and follow it]");
             for s in &self.skill_refs {
-                out.push_str(&format!("\n{} — {}", s.name, s.path.display()));
+                out.push_str(&format!("\n{}: {}", s.name, s.path.display()));
             }
             blocks.push(out);
         }

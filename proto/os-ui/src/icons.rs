@@ -16,7 +16,8 @@
 //! - Monochrome only: the SVG is a mask, so `color` is the only ink. Red follows the ledger
 //!   (`docs/design.md` §0.1): a destructive icon is red only while hovered or armed.
 //! - Icon-only controls carry their words as a tooltip: `.id(..).tooltip(tip(t("back")))` on the
-//!   wrapping element (`tip` renders the OS tooltip chip).
+//!   wrapping element (`tip` renders the OS tooltip chip). A shortcut goes beside the words, fainter:
+//!   `tip_keys(t("back"), "ALT ←")`.
 //! - Adding an icon: copy the Lucide SVG into `assets/icons/<name>.svg` unchanged and add one line
 //!   to the `icons!` table below.
 use std::cell::RefCell;
@@ -153,6 +154,13 @@ icons! {
     Volume => "volume-2",
     Battery => "battery",
     Settings => "settings",
+    Keyboard => "keyboard",
+    Bluetooth => "bluetooth",
+    Languages => "languages",
+    Palette => "palette",
+    Power => "power",
+    Shield => "shield",
+    Database => "database",
     // The agent
     Sparkles => "sparkles",
     Wand => "wand-sparkles",
@@ -171,6 +179,10 @@ icons! {
     MemoryStick => "memory-stick",
     TrendingUp => "trending-up",
     Mail => "mail",
+    // Intent workspaces.
+    Briefcase => "briefcase",
+    Crosshair => "crosshair",
+    Gamepad => "gamepad-2",
 }
 
 thread_local! {
@@ -196,12 +208,19 @@ pub fn icon(icon: Icon, size: f32, color: impl Into<Hsla>) -> Svg {
     svg().data(svg_bytes(icon, size)).flex_none().size(px(size)).text_color(color.into())
 }
 
-/// The tooltip chip behind an icon-only control: the control's words, mono, uppercase by the caller.
-pub struct Tip(SharedString);
+/// The tooltip chip behind an icon-only control: the control's words, mono, uppercase by the caller,
+/// and its shortcut keys (if any) beside them in a fainter ink.
+pub struct Tip {
+    text: SharedString,
+    keys: Option<SharedString>,
+}
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(8.0))
@@ -211,14 +230,21 @@ impl Render for Tip {
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
             .text_color(style::text())
-            .child(self.0.clone())
+            .child(self.text.clone())
+            .children(self.keys.clone().map(|k| div().text_color(style::muted()).child(k)))
     }
 }
 
 /// A tooltip builder for `.tooltip(..)`: `div().id("back").tooltip(tip(t("back")))`.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_window, cx| cx.new(|_| Tip(text.clone())).into()
+    move |_window, cx| cx.new(|_| Tip { text: text.clone(), keys: None }).into()
+}
+
+/// `tip` with the control's shortcut keys: `tip_keys(t("search"), "CTRL F")`; empty keys show none.
+pub fn tip_keys(text: impl Into<SharedString>, keys: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let (text, keys) = (text.into(), Some(keys.into()).filter(|k| !k.is_empty()));
+    move |_window, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone() }).into()
 }
 
 #[cfg(test)]

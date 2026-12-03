@@ -40,7 +40,7 @@ impl FrameStats {
             let fps = self.frames as f64 / elapsed.as_secs_f64();
             let avg = self.sum.as_secs_f64() * 1000.0 / self.frames as f64;
             let max = self.max.as_secs_f64() * 1000.0;
-            self.text = format!("{fps:.0} FPS · AVG {avg:.1} MS · MAX {max:.1} MS").into();
+            self.text = format!("{fps:.0} FPS, AVG {avg:.1} MS, MAX {max:.1} MS").into();
             log::info!("fps: {fps:.1} avg_ms: {avg:.2} max_ms: {max:.2}");
             self.window_start = now;
             self.frames = 0;
@@ -51,27 +51,10 @@ impl FrameStats {
     }
 }
 
-/// Frames per second for the dock while nothing moves except the idle orb (OS_IDLE_FPS).
-/// Default 30; 12 when there is no GPU render node (e.g. a Hyper-V VM), where the shell and the
-/// compositor both draw on the CPU and every dock frame also costs a compositor redraw.
-fn idle_fps() -> u64 {
-    static FPS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FPS.get_or_init(|| {
-        if let Some(v) = std::env::var("OS_IDLE_FPS").ok().and_then(|s| s.parse::<u64>().ok()) {
-            return v.clamp(1, 120);
-        }
-        let has_gpu = std::fs::read_dir("/dev/dri")
-            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
-            .unwrap_or(true);
-        if has_gpu { 30 } else { 12 }
-    })
-}
-
 /// 20 Hz ticker for shared state. The full-screen desktop is redrawn only when something changed
-/// (agent events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO"), every
-/// second only while a tile that shows seconds is on screen (the native clock's seconds strip, the
-/// system stats), and at 8 fps while the build scanner runs. Captions live on the dock and the clock
-/// on the top bar, which have their own frames.
+/// (agent events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO") and at
+/// 8 fps while the build scanner runs. Captions live on the dock and the clock on the top bar, which
+/// have their own frames.
 pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let mut last_sec = 0i64;
@@ -86,7 +69,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.scanner_step().unwrap_or(u64::MAX);
-                let tick = sec != last_sec && (sec / 60 != last_sec / 60 || shell.shows_seconds());
+                let tick = sec / 60 != last_sec / 60;
                 last_sec = sec;
                 if changed || tick || scan_step != last_scan_step {
                     last_scan_step = scan_step;
@@ -103,9 +86,12 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
 
 /// The dock surface has its own view, so its animation frames redraw only the dock
 /// and never the full-screen desktop (which matters a lot when rendering on the CPU).
+/// At rest it draws nothing: shared state changes notify it, and a timer wakes it only for the next
+/// thing that changes by itself (`Shell::dock_wake`).
 pub struct DockView {
     shell: Entity<Shell>,
-    tick_pending: bool,
+    /// The wake-up already scheduled.
+    wake: Option<Instant>,
     last_frame: Instant,
 }
 
@@ -114,21 +100,21 @@ impl Render for DockView {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        let (root, busy) = self.shell.update(cx, |shell, cx| {
+        let (root, busy, wake) = self.shell.update(cx, |shell, cx| {
             let root = shell.render_root(Part::Dock, window, cx);
-            (root, shell.dock_animating(dt))
+            (root, shell.dock_animating(dt), shell.dock_wake())
         });
         if busy {
             window.request_animation_frame();
-        } else if !self.tick_pending {
-            // Idle: a steady, lower frame rate is enough for the slowly turning orb.
-            self.tick_pending = true;
-            let ms = self.shell.read(cx).dock_tick_ms();
+        } else if let Some(at) = wake.filter(|at| Some(*at) != self.wake) {
+            self.wake = Some(at);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now()) + Duration::from_millis(5)).await;
                 let _ = this.update(cx, |view, cx| {
-                    view.tick_pending = false;
-                    cx.notify();
+                    if view.wake == Some(at) {
+                        view.wake = None;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -168,11 +154,6 @@ impl Shell {
     fn dock_animating(&mut self, dt: f32) -> bool {
         let menu = self.desk.menu.as_mut().map_or(false, |m| m.animating(dt));
         self.dock_busy() | menu | self.desk.orb.animating(dt) | self.island.animating(dt)
-    }
-
-    /// Dock timer interval when it is not animating: the idle orb rate.
-    fn dock_tick_ms(&self) -> u64 {
-        1000 / idle_fps()
     }
 
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -217,6 +198,17 @@ impl Shell {
         // the bar is part of this view and closes itself).
         if part != Part::All {
             root = root.capture_any_mouse_down(cx.listener(|this, _e: &MouseDownEvent, _w, cx| this.close_bar_panel(cx)));
+        }
+        // A press on the desktop sends the conversation panel away (until the next message). In the
+        // single window the dock layer's areas (`desk.hit`) are not the desktop.
+        if part != Part::Dock {
+            root = root.capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                let (x, y) = (pixels(e.position.x), pixels(e.position.y));
+                let on_dock = part == Part::All && this.desk.hit.iter().any(|(hx, hy, hw, hh)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh);
+                if !on_dock && this.dismiss_voice() {
+                    cx.notify();
+                }
+            }));
         }
         // A left click that nothing else took closes an open context menu.
         root = root.on_mouse_down(
@@ -271,7 +263,10 @@ impl Shell {
                     .font_family(style::mono())
                     .text_size(px(10.0))
                     .text_color(style::faint())
-                    .child(format!("{} · AGENT {}", self.stats.text, self.agent_cmd.to_uppercase())),
+                    .flex()
+                    .gap(px(16.0))
+                    .child(self.stats.text.clone())
+                    .child(format!("AGENT {}", self.agent_cmd.to_uppercase())),
             );
         }
         root.into_any_element()
@@ -358,7 +353,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
             shell.dock_window = Some(handle);
             shell.input_window = Some(handle);
         });
-        cx.new(|_| DockView { shell: s, tick_pending: false, last_frame: Instant::now() })
+        cx.new(|_| DockView { shell: s, wake: None, last_frame: Instant::now() })
     });
 
     // The top bar: its own surface, so its clock and status redraws never repaint the desktop. It reserves

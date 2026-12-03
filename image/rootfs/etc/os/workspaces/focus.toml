@@ -16,11 +16,10 @@ slot = "main"
 relaunch = "missing"
 
 [tiles]
-policy = "fixed"
-max = 1
+policy = "none"                # no tiles: an empty desktop behind the terminal
+max = 0
 region = "full"
 show_global = false
-pinned = ["os-clock"]          # native tile id (RESERVED_IDS in os-mcp)
 
 [habits]
 learn = false

@@ -33,6 +33,8 @@ const OPEN_H: f32 = 700.0;
 const FADE_OUT: f32 = 0.08;
 /// The radius a module's highlight has (the panel starts as this pill).
 const MODULE_R: f32 = 10.0;
+/// A panel target that moved less than this (sum of the edges' travel, px) is not a new target.
+const RETARGET_EPS: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Module {
@@ -41,6 +43,8 @@ pub enum Module {
     Battery,
     Weather,
     Agent,
+    /// The composer's activity history, out of the active workspace's tab.
+    Activity,
 }
 
 /// What the agent reported about its usage (ACP).
@@ -101,6 +105,13 @@ pub(crate) struct Snap {
     pub(crate) model: String,
     /// The harness's program ("opencode").
     pub(crate) harness: String,
+    /// The harness's model and effort choices (ACP config options), when it offers them.
+    pub(crate) models: Option<crate::settings::ConfigOption>,
+    pub(crate) effort: Option<crate::settings::ConfigOption>,
+    /// The intent workspaces (tabs after the state word).
+    pub(crate) workspaces: Vec<crate::wsui::WsTab>,
+    /// The composer's turns, newest first (the activity dropdown).
+    pub(crate) activity: Vec<crate::wsui::ActivityRow>,
 }
 
 pub struct Bar {
@@ -114,21 +125,26 @@ pub struct Bar {
     panel: Option<Panel>,
     clock: Clock,
     /// Where each module was drawn (window coordinates), for the morph's start and end.
-    rects: Rc<RefCell<HashMap<Module, Bounds<Pixels>>>>,
+    pub(crate) rects: Rc<RefCell<HashMap<Module, Bounds<Pixels>>>>,
     /// Wi-Fi password entry: the network it is for, and the input.
     pub(crate) password_for: Option<String>,
     pub(crate) password: Entity<TextInput>,
     pub(crate) focus_password: bool,
+    /// The agent dropdown shows the model list.
+    pub(crate) model_pick: bool,
     /// The volume track's bounds, and whether it is being dragged.
     pub(crate) track: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) dragging: bool,
+    /// The workspace tabs' sliding pill (bar/wstabs.rs).
+    pub(crate) ws_pill: crate::bar::wstabs::Pill,
     snap: Option<Snap>,
     _subs: Vec<Subscription>,
 }
 
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness }
+    let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), activity: shell.activity_rows() }
 }
 
 /// The harness's current model, by its display name.
@@ -213,10 +229,12 @@ impl Bar {
             clock: Clock::new(),
             rects: Rc::new(RefCell::new(HashMap::new())),
             password_for: None,
+            model_pick: false,
             password,
             focus_password: false,
             track: Rc::new(Cell::new(None)),
             dragging: false,
+            ws_pill: crate::bar::wstabs::Pill::new(),
             snap: None,
             _subs: subs,
         }
@@ -227,7 +245,7 @@ impl Bar {
     }
 
     /// Opens a module's dropdown, morphs the open one across to it, or closes it (same module).
-    fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
         match self.panel.as_mut() {
             Some(p) if p.closing.is_none() && p.module == m => return self.close(cx),
             // Morph across from wherever the panel is (also from mid-collapse).
@@ -262,6 +280,7 @@ impl Bar {
             return;
         }
         p.closing = Some(Instant::now());
+        self.model_pick = false;
         let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
         p.rect.to_with(home, MODULE_R, Preset::Close);
         self.password_for = None;
@@ -286,7 +305,7 @@ impl Bar {
 
     // ----- the strip ---------------------------------------------------------------------------
 
-    fn render_left(&self, shell: &Snap) -> AnyElement {
+    fn render_left(&mut self, shell: &Snap, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use chrono::{Datelike, Timelike};
         let now = chrono::Local::now();
         let days = i18n::weekdays_short();
@@ -294,14 +313,38 @@ impl Bar {
         let date = format!("{} {:02} {}", days[now.weekday().num_days_from_monday() as usize], now.day(), months[now.month0() as usize]);
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
         let (word, color) = state_word(shell.state);
+        let rule = || div().w(px(1.0)).h(px(10.0)).bg(style::edge());
+        let tabs = self.render_ws_tabs(&shell.workspaces, window, cx);
         div()
             .flex()
             .items_center()
             .gap(px(18.0))
             .child(div().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(clock))
             .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(date))
-            .child(div().w(px(1.0)).h(px(10.0)).bg(style::edge()))
-            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(color).child(word))
+            // The intent workspaces (bar/wstabs.rs).
+            .when_some(tabs, |d, tabs| d.child(rule()).child(tabs))
+            .child(rule())
+            // The agent's state word opens the agent dropdown (model, effort, usage).
+            .child(
+                div()
+                    .id("bar-state")
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(MODULE_R))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::key_hover()))
+                    .font_family(style::mono())
+                    .text_size(px(11.0))
+                    .text_color(color)
+                    .child(word)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|bar, _, window, cx| {
+                            cx.stop_propagation();
+                            bar.toggle(Module::Agent, window, cx);
+                        }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -386,17 +429,21 @@ impl Bar {
             .child(
                 div()
                     .id("edit-key")
-                    .px(px(12.0))
-                    .py(px(6.0))
+                    .size(px(30.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(10.0))
                     .bg(if edit { style::text() } else { style::key() })
                     .border_1()
                     .border_color(style::edge())
                     .cursor_pointer()
-                    .font_family(style::mono())
-                    .text_size(px(11.0))
-                    .text_color(if edit { style::bg() } else { style::text() })
-                    .child(if edit { i18n::t("done") } else { i18n::t("edit") })
+                    .tooltip(os_ui::icons::tip(if edit { i18n::t("done") } else { i18n::t("edit") }))
+                    .child(os_ui::icons::icon(
+                        if edit { os_ui::icons::Icon::Check } else { os_ui::icons::Icon::Rename },
+                        16.0,
+                        if edit { style::bg() } else { style::text() },
+                    ))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         shell_entity.update(cx, |shell, cx| {
@@ -422,12 +469,21 @@ impl Bar {
             return (None, self.finish_close(window, cx));
         };
         let anchor = self.module_rect(module);
-        let right = f32::from(anchor.origin.x + anchor.size.width);
-        let x = (right - w + 8.0).clamp(8.0, (vw - w - 8.0).max(8.0));
+        // A module on the right half hangs its panel from its right edge, one on the left from its left.
+        let left = f32::from(anchor.origin.x);
+        let right = left + f32::from(anchor.size.width);
+        let x = if right < vw / 2.0 { left - 8.0 } else { right - w + 8.0 };
+        let x = x.clamp(8.0, (vw - w - 8.0).max(8.0));
         let target = Bounds::new(point(px(x), px(BAR_H - 6.0)), size(px(w), px(h)));
         let reduce = os_ui::look::look().reduce_motion;
         let p = self.panel.as_mut().expect("panel");
-        if p.closing.is_none() && p.rect.target_bounds() != target {
+        // The surface grows to OPEN_H first (gpui applies the resize on its next tick): a morph started
+        // in the strip-high surface would be cut off at the strip's edge for its first frames.
+        if self.own_surface && p.closing.is_none() && f32::from(window.viewport_size().height) < OPEN_H - 1.0 {
+            return (None, false);
+        }
+        // Later changes (a scan's networks, a measured module) morph on from where the panel is.
+        if p.closing.is_none() && distance(p.rect.target_bounds(), target) > RETARGET_EPS {
             p.rect.to_with(target, style::RADIUS_PANEL, Preset::Morph);
         }
         let moving = p.rect.step(dt, reduce);
@@ -567,7 +623,7 @@ impl Render for Bar {
         let st = self.hub.read().clone();
         let shell = snap(self.shell.read(cx));
         self.snap = Some(shell.clone());
-        let left = self.render_left(&shell);
+        let left = self.render_left(&shell, window, cx);
         let right = self.render_right(&shell, &st, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, window, cx);
         if moving {

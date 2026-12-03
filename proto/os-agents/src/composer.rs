@@ -12,7 +12,7 @@ use crate::model::*;
 use crate::reader::why_text;
 use crate::{label, Hub};
 use gpui::{actions, div, prelude::*, px, relative, AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton, SharedString, Window};
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
 use os_ui::style;
 use std::path::PathBuf;
@@ -639,7 +639,7 @@ impl Hub {
         let busy = self.chat_busy(&key);
         let has_text = !self.composer.input.read(cx).text().trim().is_empty() || !self.composer.files.is_empty();
         let send_key = if busy {
-            small_key("composer-stop", Icon::Stop, None, true).tooltip(tip(format!("{}  ESC", t("stop")))).on_mouse_down(
+            small_key("composer-stop", Icon::Stop, None, true).tooltip(tip_keys(t("stop"), "ESC")).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
                     if let Some(k) = this.reader.key() {
@@ -650,7 +650,7 @@ impl Hub {
                 }),
             )
         } else {
-            small_key("composer-send", Icon::ArrowUp, None, has_text).tooltip(tip(format!("{}  ENTER", t("send")))).when(has_text, |d| {
+            small_key("composer-send", Icon::ArrowUp, None, has_text).tooltip(tip_keys(t("send"), "ENTER")).when(has_text, |d| {
                 d.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _e, w, cx| {

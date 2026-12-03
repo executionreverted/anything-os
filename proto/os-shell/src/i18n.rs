@@ -37,8 +37,8 @@ pub fn lang_name() -> &'static str {
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         // Desktop / top bar
-        "empty_line" => ("00 TILES — ASK THE ORB", "00 KARO — ORB'A SOR"),
-        "new_building" => ("NEW · BUILDING", "YENİ · YAPILIYOR"),
+        "empty_line" => ("NO TILES YET, ASK THE ORB", "HENÜZ KARO YOK, ORB'A SOR"),
+        "new_building" => ("BUILDING", "YAPILIYOR"),
         "retry" => ("RETRY", "TEKRAR"),
         "state_idle" => ("IDLE", "BOŞTA"),
         "state_thinking" => ("THINKING", "DÜŞÜNÜYOR"),
@@ -51,8 +51,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ask" => ("ASK", "SOR"),
         "refresh" => ("REFRESH", "YENİLE"),
         "close" => ("CLOSE", "KAPAT"),
-        "updated_ago" => ("UPDATED {} AGO", "{} ÖNCE"),
-        "updated_now" => ("UPDATED JUST NOW", "AZ ÖNCE"),
+        "updated_ago" => ("{} AGO", "{} ÖNCE"),
+        "updated_now" => ("JUST NOW", "AZ ÖNCE"),
         "source_error" => ("SOURCE ERROR", "KAYNAK HATASI"),
         "live" => ("LIVE", "CANLI"),
         // The media data source (media.rs): values a now-playing tile binds to.
@@ -62,19 +62,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "media_nothing" => ("Nothing playing", "Çalan yok"),
         "media_play" => ("Play", "Çal"),
         "media_pause" => ("Pause", "Duraklat"),
-        "live_now" => ("LIVE · NOW", "CANLI · ŞİMDİ"),
-        "live_min" => ("LIVE · {} MIN", "CANLI · {} DK"),
-        // Native tiles
-        "tile_clock" => ("CLOCK", "SAAT"),
-        "tile_system" => ("SYSTEM", "SİSTEM"),
-        "cpu" => ("CPU", "İŞLEMCİ"),
-        "memory" => ("MEMORY", "BELLEK"),
-        "disk" => ("DISK", "DİSK"),
         // Dock / prompt
         "prompt_placeholder" => ("WHAT DO YOU NEED?", "NE İSTİYORSUN?"),
         "voice" => ("VOICE", "SES"),
         "voice_missing" => ("Voice input isn't available yet. Press any key to type.", "Ses girişi henüz yok. Yazmak için herhangi bir tuşa bas."),
-        "opening" => ("opening…", "açılıyor…"),
         "key_catalog" => ("CATALOG", "KATALOG"),
         "key_terminal" => ("TERM", "TERM"),
         "key_browser" => ("WEB", "WEB"),
@@ -129,7 +120,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "voice_latest" => ("LATEST", "EN SON"),
         "setting" => ("SETTING", "AYAR"),
         // Settings panel
-        "agent_label" => ("AGENT · {}", "AJAN · {}"),
         "esc_close" => ("ESC CLOSE", "ESC KAPAT"),
         "no_settings" => ("This harness offers no settings, or the session isn't open yet.", "Bu harness ayar sunmuyor ya da oturum henüz açılmadı."),
         "type_to_filter" => ("TYPE TO FILTER", "YAZARAK FİLTRELE"),
@@ -141,13 +131,14 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_refresh_now" => ("Refresh now", "Şimdi yenile"),
         "m_refresh_agent" => ("Ask agent to refresh", "Ajana yeniletmek"),
         "m_make_live" => ("Make it live", "Canlı yap"),
-        "m_resize" => ("Resize · {}", "Boyut · {}"),
+        "m_resize" => ("Resize to {}", "Boyut {}"),
         "m_edit_layout" => ("Edit layout", "Düzeni düzenle"),
         "m_done_edit" => ("Finish editing", "Düzenlemeyi bitir"),
         "m_remove" => ("Move to attic", "Çatıya taşı"),
         "m_new_tile" => ("New tile…", "Yeni karo…"),
         "m_new_tile_prefill" => ("Make a tile: ", "Bir karo yap: "),
         "m_talk" => ("Talk to agent", "Ajanla konuş"),
+        "m_effort" => ("Effort:", "Efor:"),
         "m_heartbeat" => ("Run heartbeat now", "Heartbeat'i şimdi çalıştır"),
         "m_desktop" => ("Desktop", "Masaüstü"),
         "m_new_session" => ("New session", "Yeni oturum"),
@@ -165,7 +156,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "tool_attic" => ("TIDYING UP", "TOPARLANIYOR"),
         "tool_working" => ("WORKING", "ÇALIŞIYOR"),
         "mention_hint" => ("TAB OR ENTER TO ATTACH", "EKLEMEK İÇİN TAB YA DA ENTER"),
-        "mention_hint_dir" => ("TAB OPENS THE FOLDER · ENTER ATTACHES IT", "TAB KLASÖRÜ AÇAR · ENTER EKLER"),
+        "mention_hint_dir" => ("TAB OPENS THE FOLDER, ENTER ATTACHES IT", "TAB KLASÖRÜ AÇAR, ENTER EKLER"),
         "skill_hint" => ("TAB OR ENTER TO USE THE SKILL", "BECERİYİ KULLANMAK İÇİN TAB YA DA ENTER"),
         // Agent moments: caption tab, permission keys, choices, clipboard
         "thinking" => ("THINKING", "DÜŞÜNÜYOR"),
@@ -244,7 +235,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ws_reject" => ("Reject", "Reddet"),
         "ws_open_host" => ("Open {host}?", "{host} açılsın mı?"),
         "ws_activity" => ("Activity", "Etkinlik"),
-        "ws_failed" => ("Could not prepare {name} today", "{name} bugün hazırlanamadı"),
+        "ws_activity_empty" => ("Nothing prepared yet", "Henüz hazırlanan bir şey yok"),
         "ws_consent_mismatch" => (
             "Workspace permissions were changed outside Settings; the lower setting applies",
             "Çalışma alanı izinleri Ayarlar dışında değiştirildi; düşük olan ayar geçerli",
@@ -327,24 +318,10 @@ pub fn tf(key: &'static str, arg: impl std::fmt::Display) -> String {
     t(key).replacen("{}", &arg.to_string(), 1)
 }
 
-pub fn weekdays_long() -> [&'static str; 7] {
-    match lang() {
-        Lang::En => ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"],
-        Lang::Tr => ["PAZARTESİ", "SALI", "ÇARŞAMBA", "PERŞEMBE", "CUMA", "CUMARTESİ", "PAZAR"],
-    }
-}
-
 pub fn weekdays_short() -> [&'static str; 7] {
     match lang() {
         Lang::En => ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
         Lang::Tr => ["PZT", "SAL", "ÇAR", "PER", "CUM", "CMT", "PAZ"],
-    }
-}
-
-pub fn months_long() -> [&'static str; 12] {
-    match lang() {
-        Lang::En => ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"],
-        Lang::Tr => ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"],
     }
 }
 

@@ -149,7 +149,7 @@ impl Acc {
                         if !is_injected(&text) && !is_interrupt(&text) && os_injection(&text).is_none() && !text.trim().is_empty() {
                             self.prompts += 1;
                             if self.first_prompt.is_none() {
-                                self.first_prompt = Some(prompt_title(&text));
+                                self.first_prompt = Some(prompt_title(os_ui::turns::typed(&text)));
                             }
                         }
                     }
@@ -351,7 +351,7 @@ pub fn transcript(path: &Path) -> Transcript {
                     } else if let Some((key, body)) = os_injection(text) {
                         items.push(Item::note(key, "", &clip(body, 3000, 60), false, ts));
                     } else if !is_injected(text) && !text.trim().is_empty() {
-                        items.push(Item::User { text: clip(text.trim(), 6000, 200), ts });
+                        items.push(Item::User { text: clip(os_ui::turns::typed(text).trim(), 6000, 200), ts });
                     }
                 };
                 match content {

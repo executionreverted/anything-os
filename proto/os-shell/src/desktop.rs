@@ -11,7 +11,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, ScrollEvent, W
 use std::collections::HashMap;
 use std::time::Instant;
 
-pub const COLS: u32 = 6;
+pub const COLS: u32 = os_bento::COLS;
 pub const ROW_H: f32 = 168.0;
 pub const GAP: f32 = 14.0;
 const TOP: f32 = 76.0;
@@ -70,12 +70,15 @@ pub struct Desktop {
     pub(crate) rects: Vec<(String, f32, f32, f32, f32)>,
     /// Height of the desktop viewport at the last frame (which tile rects are on screen).
     pub(crate) view_h: f32,
-    col_w: f32,
+    pub(crate) col_w: f32,
+    /// The layout pass's last result and caches (layout.rs).
+    pub(crate) layout: crate::layout::Layout,
     /// Grid columns and the grid's top edge at the last frame (a workspace's tile region narrows them).
     pub(crate) cols: u32,
     grid_top: f32,
     drag_over: Option<String>,
-    /// The agent is building a tile (a render_ui call is running): a ghost module holds index 00.
+    /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
+    /// layout pass will give it.
     pub building: Option<Building>,
     /// Tiles that just arrived (print-in).
     pub born: HashMap<String, Instant>,
@@ -84,6 +87,8 @@ pub struct Desktop {
     /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
     pub(crate) dock_hover: bool,
     pub(crate) shelf_hover: bool,
+    /// The window shelf rising out of the Island and sinking back (dock.rs).
+    pub(crate) shelf: os_ui::motion::Presence,
     /// The fx bus (fx.rs): events that visuals and sounds read, drained by the shared ticker.
     pub fx_queue: Vec<FxEvent>,
 }
@@ -131,6 +136,7 @@ impl Desktop {
             rects: Vec::new(),
             view_h: 0.0,
             col_w: 100.0,
+            layout: crate::layout::Layout::default(),
             cols: COLS,
             grid_top: TOP,
             drag_over: None,
@@ -140,6 +146,7 @@ impl Desktop {
             dock_full_w: 0.0,
             dock_hover: false,
             shelf_hover: false,
+            shelf: os_ui::motion::Presence::new(os_ui::motion::Preset::Pop),
             fx_queue: Vec::new(),
         }
     }
@@ -172,37 +179,6 @@ impl Desktop {
     pub fn animating(&mut self, _dt: f32) -> bool {
         self.busy
     }
-}
-
-/// Dense bento packing into `cols` (at most `COLS`) columns: each tile goes into the first free cell
-/// where it fits.
-fn pack(items: &[(String, (u32, u32))], cols: u32) -> Vec<(String, u32, u32, u32, u32)> {
-    let cols = cols.clamp(1, COLS);
-    let mut occ: Vec<[bool; COLS as usize]> = Vec::new();
-    let mut out = Vec::new();
-    for (id, (w, h)) in items {
-        let (w, h) = ((*w).min(cols), *h);
-        let mut row = 0u32;
-        'search: loop {
-            while occ.len() < (row + h) as usize {
-                occ.push([false; COLS as usize]);
-            }
-            for col in 0..=(cols - w) {
-                let free = (row..row + h).all(|r| (col..col + w).all(|c| !occ[r as usize][c as usize]));
-                if free {
-                    for r in row..row + h {
-                        for c in col..col + w {
-                            occ[r as usize][c as usize] = true;
-                        }
-                    }
-                    out.push((id.clone(), col, row, w, h));
-                    break 'search;
-                }
-            }
-            row += 1;
-        }
-    }
-    out
 }
 
 pub(crate) fn pixels(p: gpui::Pixels) -> f32 {
@@ -254,27 +230,27 @@ impl Shell {
         let col_w = (grid_w - GAP * (cols as f32 - 1.0)) / cols as f32;
         self.desk.cols = cols;
         self.desk.grid_top = top;
+        self.desk.col_w = col_w;
         let composing = self.ws_composing().map(String::from);
 
-        let mut items: Vec<(String, (u32, u32))> = shown
-            .into_iter()
-            .map(|id| {
-                let (w, h) = self.canvas.size_of(&id);
-                (id, (w.min(cols), h))
-            })
-            .collect();
-        // The tile being built takes slot 00 (new tiles land at the top).
+        // The layout pass (layout.rs): rows that fit the screen decide when tiles shrink.
+        let rows_fit = ((bottom - top + GAP) / (ROW_H + GAP)).floor().max(1.0) as u32;
+        let mut tiles = self.bento_tiles(&shown);
+        // The tile being built: a ghost module where the layout will put it.
         let building = self.desk.building.as_ref().map(|b| b.size);
         if let Some(size) = building {
-            items.insert(0, (GHOST.to_string(), size));
+            let ghost = os_bento::Tile::new(GHOST, size);
+            let at = self.desk.layout.place_new(&tiles, &ghost, cols, rows_fit);
+            tiles.insert(at, ghost);
         }
         // No agent tiles yet: three outlined placeholder modules invite the first one.
-        let empty = building.is_none() && !self.canvas.views.values().any(|v| !v.native);
+        let empty = building.is_none() && self.canvas.views.is_empty();
         if empty {
-            items.extend((0..3).map(|i| (format!("{EMPTY}{i}"), (2, 1))));
+            tiles.extend((0..3).map(|i| os_bento::Tile::new(&format!("{EMPTY}{i}"), (2, 1))));
         }
-        let placed = pack(&items, cols);
-        let rows = placed.iter().map(|(_, _, r, _, h)| r + h).max().unwrap_or(0);
+        let placed = self.desk.layout.arrange(&tiles, cols, rows_fit);
+        self.publish_layout(&tiles, &placed, cols, rows_fit);
+        let rows = os_bento::used_rows(&placed);
         let content_h = top + rows as f32 * (ROW_H + GAP);
         let max_scroll = (content_h - bottom).max(0.0);
         self.desk.target_scroll = self.desk.target_scroll.clamp(0.0, max_scroll);
@@ -286,7 +262,6 @@ impl Shell {
         self.desk.scroll = self.desk.motion.scroll.get();
 
         let mut out: Vec<AnyElement> = Vec::new();
-        self.desk.col_w = col_w;
         self.desk.rects.clear();
         self.desk.view_h = vh;
         let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
@@ -303,24 +278,26 @@ impl Shell {
             top: MARKS_TOP,
             edit: self.desk.edit,
         });
-        if self.desk.edit {
-            out.extend(self.render_column_numbers(left, col_w));
-        }
         let mut ghost_rect = None;
 
-        let ghost_shift = usize::from(building.is_some());
         // Tiles that are no longer placed shrink and fade where they were, under the grid.
-        self.motion_prune(&placed);
-        for (d, title, inverse) in self.motion_leaving() {
-            out.push(Self::render_leaving(&d, title, inverse));
+        let slot = |col: u32, row: u32, w: u32, h: u32| {
+            let (col, row, w, h) = (col as f32, row as f32, w as f32, h as f32);
+            (left + col * (col_w + GAP), top + row * (ROW_H + GAP), w * col_w + (w - 1.0) * GAP, h * ROW_H + (h - 1.0) * GAP)
+        };
+        let targets: Vec<(&str, (f32, f32, f32, f32))> = placed.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
+        self.motion_prune(&targets);
+        for (d, title, inverse, live) in self.motion_leaving() {
+            out.push(match live {
+                Some(id) => self.render_tile(&id, &d, cx),
+                None => Self::render_leaving(&d, title, inverse),
+            });
         }
         let origin = (left, top);
         let held_lift = dragging.as_ref().and_then(|(d, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
-        for (idx, (id, col, row, w, h)) in placed.iter().enumerate() {
-            let tx = left + *col as f32 * (col_w + GAP);
-            let ty = top + *row as f32 * (ROW_H + GAP);
-            let tw = *w as f32 * col_w + (*w as f32 - 1.0) * GAP;
-            let th = *h as f32 * ROW_H + (*h as f32 - 1.0) * GAP;
+        for p in placed.iter() {
+            let id = &p.id;
+            let (tx, ty, tw, th) = slot(p.col, p.row, p.w, p.h);
             let held = dragging.as_ref().filter(|(d, _)| d == id).map(|(_, g)| *g);
             let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
@@ -332,7 +309,6 @@ impl Shell {
                 out.push(self.render_empty_slot(id, d.x, d.y, d.w, d.h, cx));
                 continue;
             }
-            let num = idx + 1 - ghost_shift;
             self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
             if held.is_some() {
                 // The slot the held tile will drop into.
@@ -349,14 +325,14 @@ impl Shell {
                         .bg(gpui::rgba(0xffffff06))
                         .into_any_element(),
                 );
-                on_top.push(self.render_tile(num, id, &d, cx));
+                on_top.push(self.render_tile(id, &d, cx));
                 continue;
             }
             self.motion_ambient(id, &mut d, held_lift);
             if d.opacity <= 0.001 || d.y > vh || d.y + d.h < 0.0 {
                 continue;
             }
-            out.push(self.render_tile(num, id, &d, cx));
+            out.push(self.render_tile(id, &d, cx));
             // The composer is preparing this tile's workspace: its edge breathes once a second.
             if composing.is_some() && self.tile_ws(id) == composing {
                 let lit = chrono::Utc::now().timestamp() % 2 == 0;
@@ -410,26 +386,7 @@ impl Shell {
         out
     }
 
-    /// Column numbers 01-06 above the grid in edit mode (the crop marks brighten in os-backdrop).
-    fn render_column_numbers(&self, left: f32, col_w: f32) -> Option<AnyElement> {
-        let y = self.desk.grid_top - GAP / 2.0 - 18.0 - self.desk.scroll;
-        if y <= 40.0 {
-            return None;
-        }
-        let numbers = (0..self.desk.cols).map(|c| {
-            div()
-                .absolute()
-                .left(px(left + c as f32 * (col_w + GAP)))
-                .top(px(y))
-                .font_family(style::mono())
-                .text_size(px(9.0))
-                .text_color(style::faint())
-                .child(format!("{:02}", c + 1))
-        });
-        Some(div().absolute().top_0().left_0().size_full().children(numbers).into_any_element())
-    }
-
-    /// Ghost module at index 00 while the agent builds a tile: outline only, NEW · BUILDING,
+    /// Ghost module while the agent builds a tile: outline only, the agent's sparkles and BUILDING,
     /// and an 8-dot scanner whose lit dot steps at 8 fps (driven by the shared ticker, not frames).
     fn render_ghost(&self, x: f32, y: f32, w: f32, h: f32) -> AnyElement {
         let step = self.desk.scanner_step().unwrap_or(0) as usize % 14;
@@ -453,23 +410,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(14.0))
-                            .min_w(px(20.0))
-                            .px(px(3.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(style::cap())
-                            .font_family(style::mono())
-                            .text_size(px(9.0))
-                            .text_color(style::faint())
-                            .child("00"),
-                    )
+                    .child(os_ui::icons::icon(os_ui::icons::Icon::Sparkles, 14.0, style::muted()))
                     .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).child(i18n::t("new_building"))),
             )
             .child(
@@ -521,6 +462,11 @@ impl Shell {
         self.desk.motion.pointer(x, y);
         if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 5.0 {
             d.moved = true;
+            // A held tile follows the order while it moves; it is pinned again where it is dropped.
+            if !d.resize {
+                let id = d.id.clone();
+                self.canvas.pins.remove(&id);
+            }
             self.desk.selected = None;
             self.fx(Fx::DragLift, Some((x, y)));
         }
@@ -570,6 +516,10 @@ impl Shell {
         if d.moved {
             if !d.resize {
                 self.desk.motion.throw(&d.id);
+                // Moves by hand are sticky: the layout pass keeps the tile on this cell.
+                if let Some(cell) = self.desk.layout.cell(&d.id) {
+                    self.canvas.pins.insert(d.id.clone(), cell);
+                }
             }
             self.canvas.save_layout();
             self.fx(Fx::DragDrop, Some(self.desk.pointer));
@@ -580,6 +530,11 @@ impl Shell {
                     let b = self.canvas.order.iter().position(|x| *x == d.id);
                     if let (Some(a), Some(b)) = (a, b) {
                         self.canvas.order.swap(a, b);
+                        // Both tiles stay where the swap put them.
+                        if let (Some(ca), Some(cb)) = (self.desk.layout.cell(&sel), self.desk.layout.cell(&d.id)) {
+                            self.canvas.pins.insert(sel, cb);
+                            self.canvas.pins.insert(d.id, ca);
+                        }
                         self.canvas.save_layout();
                     }
                 }
@@ -590,9 +545,12 @@ impl Shell {
         true
     }
 
-    /// Enters or leaves edit mode (clearing the tap selection).
+    /// Enters or leaves edit mode (clearing the tap selection). Its chrome fades and slides in (SNAP;
+    /// on Lean in 3 keys) and out the same way.
     pub(crate) fn toggle_edit(&mut self) {
         self.desk.edit = !self.desk.edit;
+        self.desk.motion.edit.to(if self.desk.edit { 1.0 } else { 0.0 });
+        self.desk.motion.begin(os_ui::motion::Preset::Snap, 3, 0.2);
         self.desk.selected = None;
     }
 

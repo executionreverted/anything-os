@@ -6,6 +6,7 @@ use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, D
 pub fn t(key: &str) -> &'static str {
     let (en, tr) = match key {
         "network" => ("NETWORK", "AĞ"),
+        "effort" => ("EFFORT", "EFOR"),
         "no_net" => ("NO NETWORK", "AĞ YOK"),
         "wired" => ("WIRED", "KABLOLU"),
         "not_connected" => ("NOT CONNECTED", "BAĞLI DEĞİL"),
@@ -47,7 +48,7 @@ pub fn t(key: &str) -> &'static str {
         "weather" => ("WEATHER", "HAVA"),
         "updated" => ("UPDATED {}", "GÜNCELLENDİ {}"),
         "next_hours" => ("NEXT 12 HOURS", "SONRAKİ 12 SAAT"),
-        "high_low" => ("HIGH {} · LOW {}", "EN YÜKSEK {} · EN DÜŞÜK {}"),
+        "high_low" => ("HIGH {}, LOW {}", "EN YÜKSEK {}, EN DÜŞÜK {}"),
         "sky_clear" => ("CLEAR", "AÇIK"),
         "sky_partly" => ("PARTLY CLOUDY", "PARÇALI BULUTLU"),
         "sky_cloudy" => ("CLOUDY", "BULUTLU"),

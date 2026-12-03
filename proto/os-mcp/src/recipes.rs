@@ -261,6 +261,16 @@ pub fn catalog_text() -> String {
 }
 
 impl Recipe {
+    /// The recipe takes no fields (the clock): every tile of it shows the same thing.
+    pub fn fieldless(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    /// The recipe has a design of its own for `size` ("2x2").
+    pub fn designed_for(&self, size: &str) -> bool {
+        self.sizes.contains(&size)
+    }
+
     /// The source the recipe brings when the agent gives none.
     pub fn default_source(&self, args: &Value) -> Option<Value> {
         self.source.map(|s| s(args.get("fields").unwrap_or(&Value::Null)))
@@ -687,7 +697,7 @@ fn media(cx: &Cx) -> Value {
 
 /// cpu, memory and disk use in % as JSON, from top, free and df, plus the last 60 cpu readings (kept in
 /// the runtime directory) as `history` for the chart.
-const SYSTEM_COMMAND: &str = "c=$(top -bn1 | awk '/^%Cpu/{print 100-$8; exit}'); h=${XDG_RUNTIME_DIR:-/tmp}/os-cpu-history; \
+pub(crate) const SYSTEM_COMMAND: &str = "c=$(top -bn1 | awk '/^%Cpu/{print 100-$8; exit}'); h=${XDG_RUNTIME_DIR:-/tmp}/os-cpu-history; \
 echo \"$c\" >> \"$h\"; tail -n 60 \"$h\" > \"$h.new\" && mv \"$h.new\" \"$h\"; \
 printf '{\"cpu\":%s,\"memory\":%s,\"disk\":%s,\"history\":[%s]}' \"$c\" \"$(free | awk '/^Mem:/{printf \"%.0f\", $3/$2*100}')\" \
 \"$(df -P / | awk 'NR==2{print $5+0}')\" \"$(paste -sd, \"$h\")\"";

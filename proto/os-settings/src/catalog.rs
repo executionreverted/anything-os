@@ -2,36 +2,39 @@
 //! words in English and Turkish. Search matches both languages whatever the UI language is, folds
 //! Turkish letters (ı/i/İ, ş, ğ, ü, ö, ç) and accents, and ranks label hits above keyword hits.
 use crate::i18n;
+use os_ui::icons::Icon;
 
 pub struct Section {
     pub id: &'static str,
     /// i18n key of the title.
     pub title: &'static str,
+    /// The key's icon on the home grid and in search results.
+    pub icon: Icon,
     /// Extra search words (both languages).
     pub words: &'static str,
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
 pub const SECTIONS: [Section; 19] = [
-    Section { id: "network", title: "sec_network", words: "internet wifi wi-fi wlan ethernet ip dns kablosuz internet" },
-    Section { id: "bluetooth", title: "sec_bluetooth", words: "bt wireless headphones kulaklık eşle" },
-    Section { id: "display", title: "sec_display", words: "monitor screen resolution ekran monitör çözünürlük" },
-    Section { id: "sound", title: "sec_sound", words: "audio volume speaker microphone ses hoparlör mikrofon" },
-    Section { id: "uisounds", title: "sec_uisounds", words: "ui sounds clicks feedback arayüz sesleri tık" },
-    Section { id: "appearance", title: "sec_appearance", words: "look theme style font görünüm tema yazı tipi" },
-    Section { id: "input", title: "sec_input", words: "keyboard mouse touchpad pointer klavye fare dokunmatik" },
-    Section { id: "power", title: "sec_power", words: "battery sleep lock idle güç pil uyku kilit" },
-    Section { id: "notifications", title: "sec_notifications", words: "alerts mako dnd bildirim uyarı" },
-    Section { id: "datetime", title: "sec_datetime", words: "clock time zone date saat tarih saat dilimi" },
-    Section { id: "language", title: "sec_language", words: "locale language dil türkçe english" },
-    Section { id: "apps", title: "sec_apps", words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
-    Section { id: "workspaces", title: "sec_workspaces", words: "intent work focus fun çalışma alanları" },
-    Section { id: "agent", title: "sec_agent", words: "ai assistant model harness llm yapay zeka asistan" },
-    Section { id: "permissions", title: "sec_permissions", words: "approvals grants allow security izin onay güvenlik" },
-    Section { id: "user", title: "sec_user", words: "account password login kullanıcı hesap şifre parola" },
-    Section { id: "data", title: "sec_data", words: "storage attic artifacts disk depolama çatı" },
-    Section { id: "updates", title: "sec_updates", words: "upgrade pacman packages güncelleme paket" },
-    Section { id: "about", title: "sec_about", words: "system info version hardware sistem bilgi donanım" },
+    Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns kablosuz internet" },
+    Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
+    Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution ekran monitör çözünürlük" },
+    Section { id: "sound", title: "sec_sound", icon: Icon::Volume, words: "audio volume speaker microphone ses hoparlör mikrofon" },
+    Section { id: "uisounds", title: "sec_uisounds", icon: Icon::Music, words: "ui sounds clicks feedback arayüz sesleri tık" },
+    Section { id: "appearance", title: "sec_appearance", icon: Icon::Palette, words: "look theme style font görünüm tema yazı tipi" },
+    Section { id: "input", title: "sec_input", icon: Icon::Keyboard, words: "keyboard mouse touchpad pointer klavye fare dokunmatik" },
+    Section { id: "power", title: "sec_power", icon: Icon::Power, words: "battery sleep lock idle güç pil uyku kilit" },
+    Section { id: "notifications", title: "sec_notifications", icon: Icon::Bell, words: "alerts mako dnd bildirim uyarı" },
+    Section { id: "datetime", title: "sec_datetime", icon: Icon::Clock, words: "clock time zone date saat tarih saat dilimi" },
+    Section { id: "language", title: "sec_language", icon: Icon::Languages, words: "locale language dil türkçe english" },
+    Section { id: "apps", title: "sec_apps", icon: Icon::AppWindow, words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
+    Section { id: "workspaces", title: "sec_workspaces", icon: Icon::Grid, words: "intent work focus fun çalışma alanları" },
+    Section { id: "agent", title: "sec_agent", icon: Icon::Sparkles, words: "ai assistant model harness llm yapay zeka asistan" },
+    Section { id: "permissions", title: "sec_permissions", icon: Icon::Shield, words: "approvals grants allow security izin onay güvenlik" },
+    Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
+    Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk depolama çatı" },
+    Section { id: "updates", title: "sec_updates", icon: Icon::Refresh, words: "upgrade pacman packages güncelleme paket" },
+    Section { id: "about", title: "sec_about", icon: Icon::Info, words: "system info version hardware sistem bilgi donanım" },
 ];
 
 pub fn section_index(id: &str) -> Option<usize> {

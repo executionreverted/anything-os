@@ -3,19 +3,26 @@
 //! (15 px on 22 px lines, at most ~70 characters a line), left-aligned, with a speaker icon centered on
 //! the first line. Older turns step down in opacity only; the current turn never changes tone.
 //!
-//! The panel's top stays put and text grows downward like writing: a new turn scrolls the user's
-//! message to the top, the reply writes below it, and only once it overflows does the view follow
-//! its end. The wheel scrolls through the session (SCROLL spring); scrolled up, a small arrow jumps
-//! back to the latest. Soft fades at the edges show only where there is more to scroll.
+//! The panel sits `GAP` above the Island's topmost segment and eases with it (MORPH) as segments open
+//! and close. Text grows downward like writing: a new turn scrolls the user's message to the top, the
+//! reply writes below it, and only once it overflows does the view follow its end. The wheel scrolls
+//! through the session (SCROLL spring); scrolled up, a small arrow jumps back to the latest. Soft fades
+//! at the edges show only where there is more to scroll.
 //!
-//! The panel stays while the agent works, while the reply is read (`reading_secs`, counted from its
-//! end), while the input is open and while the pointer is on it. Only then does it leave, shredding
-//! upwards: no effect ever touches a panel that is still up.
-use crate::{i18n, style, AgentState, Role, Shell};
+//! The panel is up while the input is open, while the pointer is on it, during the user's own turn and
+//! while a reply or notice is read (`reading_secs`, counted from its end). Background turns (the
+//! heartbeat, the OS's own prompts) never hold it: their replies only show for their reading time.
+//! Over an app window it never lingers: only the reading time of a new reply shows, compact (one
+//! line, the latest), and hovering opens it in full. Esc, its close key or a click on the desktop
+//! dismiss it until a new message arrives. Leaving, it shreds upwards: no effect ever touches a panel
+//! that is still up.
+use crate::island::Top;
+use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, ScrollEvent};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
+use os_ui::turns;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -30,10 +37,15 @@ const GUTTER: f32 = 12.0;
 const PAD_X: f32 = 18.0;
 const PAD_Y: f32 = 14.0;
 const ROW_GAP: f32 = 12.0;
+/// The close key in the top-right corner, and the room kept for it right of the text.
+const CLOSE: f32 = 22.0;
+const CLOSE_ROOM: f32 = CLOSE + 4.0;
 /// The visible text area: seven lines.
 const VIEW_H: f32 = 7.0 * LINE;
-/// The panel's height (fixed while it is up, so its top never moves).
+/// The panel's height in full at most (seven lines).
 pub(crate) const PANEL_H: f32 = VIEW_H + 2.0 * PAD_Y;
+/// The compact panel over app windows: one line.
+const COMPACT_H: f32 = LINE + 2.0 * PAD_Y;
 /// Air between the panel and the Island's top segment.
 const GAP: f32 = 12.0;
 /// The scroll affordance: how far the edge fades reach into the text.
@@ -61,6 +73,13 @@ enum Who {
     Wait,
 }
 
+/// How the panel shows: the conversation, or only the latest line (over app windows).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shape {
+    Full,
+    Compact,
+}
+
 #[derive(Clone, PartialEq)]
 struct Row {
     key: usize,
@@ -81,9 +100,11 @@ struct Measure {
 
 struct Leaving {
     rows: Vec<Row>,
+    shape: Shape,
     x: f32,
     y: f32,
     w: f32,
+    h: f32,
     scroll: f32,
     start: Instant,
 }
@@ -98,14 +119,22 @@ pub(crate) struct Voice {
     measure: Rc<Cell<Measure>>,
     /// The scroll range as of the last frame.
     max: f32,
-    /// Where the panel's top sits while it is up (it only ever moves up, never down).
-    top: Option<f32>,
-    shown: bool,
+    /// The panel's bottom edge and height: they ease as the Island under it and the shape change.
+    bottom: Spring,
+    h: Spring,
+    /// How the panel shows this frame (None: it is not up).
+    shape: Option<Shape>,
+    /// Dismissed by the user at this conversation end (`Shell::conversation_end`): it stays away until
+    /// a new message arrives.
+    dismissed: Option<usize>,
     /// Frames to place the scroll without animating (the panel just appeared, layout catching up).
     placing: u8,
     hover: bool,
+    /// The pointer is on the strip between the panel and the Island (it crosses it on the way up).
+    bridge: bool,
     rows: Vec<Row>,
-    rect: (f32, f32, f32),
+    /// The panel's x and width as last drawn.
+    rect: (f32, f32),
     leaving: Option<Leaving>,
     moving: bool,
 }
@@ -119,18 +148,21 @@ impl Voice {
             anchor: None,
             measure: Rc::new(Cell::new(Measure::default())),
             max: 0.0,
-            top: None,
-            shown: false,
+            bottom: Spring::px(Preset::Morph, 0.0),
+            h: Spring::px(Preset::Morph, PANEL_H),
+            shape: None,
+            dismissed: None,
             placing: 0,
             hover: false,
+            bridge: false,
             rows: Vec::new(),
-            rect: (0.0, 0.0, 0.0),
+            rect: (0.0, 0.0),
             leaving: None,
             moving: false,
         }
     }
 
-    /// The panel needs frames: the scroll eases or the panel is leaving.
+    /// The panel needs frames: it eases, scrolls or is leaving.
     pub fn moving(&self) -> bool {
         self.moving
     }
@@ -191,8 +223,9 @@ fn status_icon(label: &str, alert: bool) -> Icon {
     }
 }
 
-/// One row: the speaker's icon centered on the first line, the text wrapping in the column.
-fn row(r: &Row) -> gpui::Div {
+/// One row: the speaker's icon centered on the first line, the text wrapping in the column (or cut to
+/// one line with an ellipsis).
+fn row(r: &Row, one_line: bool) -> gpui::Div {
     let (glyph, ink) = match r.who {
         Who::Agent => (Icon::Sparkles, style::text()),
         Who::You => (Icon::User, style::muted()),
@@ -201,10 +234,11 @@ fn row(r: &Row) -> gpui::Div {
     };
     let body = div().flex_1().min_w_0().line_height(px(LINE)).text_color(ink);
     let body = if r.label {
-        body.font_family(style::mono()).text_size(px(11.0)).child(r.text.clone())
+        body.font_family(style::mono()).text_size(px(11.0))
     } else {
-        body.font_family(style::sans()).text_size(px(TEXT)).child(r.text.clone())
+        body.font_family(style::sans()).text_size(px(TEXT))
     };
+    let body = if one_line { body.truncate().child(r.text.replace('\n', " ")) } else { body.child(r.text.clone()) };
     div()
         .relative()
         .flex()
@@ -216,10 +250,18 @@ fn row(r: &Row) -> gpui::Div {
 }
 
 /// The text column inside the panel, scrolled by `scroll`; `measure` reads its layout back.
-fn column(rows: &[Row], anchor: Option<usize>, scroll: f32, measure: Option<Rc<Cell<Measure>>>) -> gpui::Div {
-    let mut col = div().absolute().left(px(PAD_X)).right(px(PAD_X)).top(px(PAD_Y - scroll.round())).flex().flex_col().gap(px(ROW_GAP));
+fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measure: Option<Rc<Cell<Measure>>>) -> gpui::Div {
+    let one_line = shape == Shape::Compact;
+    let mut col = div()
+        .absolute()
+        .left(px(PAD_X))
+        .right(px(PAD_X + CLOSE_ROOM))
+        .top(px(PAD_Y - scroll.round()))
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP));
     for r in rows {
-        let mut el = row(r);
+        let mut el = row(r, one_line);
         if let (Some(m), true) = (measure.clone(), Some(r.key) == anchor) {
             el = el.child(
                 canvas(
@@ -264,9 +306,9 @@ fn column(rows: &[Row], anchor: Option<usize>, scroll: f32, measure: Option<Rc<C
 }
 
 /// The slab: prose reads on SOLID (design §4.2), fill and edge only (no light effect of its own).
-fn slab(w: f32) -> gpui::Div {
+fn slab(w: f32, h: f32) -> gpui::Div {
     let g = style::solid_glass();
-    div().absolute().w(px(w)).h(px(PANEL_H)).overflow_hidden().rounded(px(style::RADIUS)).bg(g.fill).border_1().border_color(g.edge)
+    div().absolute().w(px(w)).h(px(h)).overflow_hidden().rounded(px(style::RADIUS)).bg(g.fill).border_1().border_color(g.edge)
 }
 
 /// An edge fade over the text in the slab's own fill, at the top or the bottom edge.
@@ -286,6 +328,25 @@ fn fade(top: bool) -> gpui::Div {
     }
 }
 
+/// A small round key on the panel (close, jump to the latest).
+fn round_key(id: &'static str, glyph: Icon, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .size(px(CLOSE))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(style::key())
+        .border_1()
+        .border_color(style::edge())
+        .cursor_pointer()
+        .hover(|s| s.border_color(style::edge_lit()))
+        .tooltip(tip(i18n::t(label).to_string()))
+        .child(icon(glyph, 12.0, style::text()))
+}
+
 impl Shell {
     /// The conversation as rows: the session's messages (the OS's own prompts left out), then the
     /// caption when it is a notice rather than a message.
@@ -294,12 +355,14 @@ impl Shell {
             .messages
             .iter()
             .enumerate()
-            .filter(|(_, (role, text))| !matches!(role, Role::System) && !text.trim().is_empty() && !text.trim_start().starts_with("[OS"))
+            .filter(|(_, (role, text))| !matches!(role, Role::System) && !text.trim().is_empty() && !turns::by_shell(text))
             .map(|(key, (role, text))| {
-                // The user's own turns carry only what they typed (references are appended after a blank line).
-                let text = text.split("\n\n[").next().unwrap_or(text);
-                let who = if matches!(role, Role::User) { Who::You } else { Who::Agent };
-                Row { key, who, text: clean(text), label: false, older: false }
+                // The user's own turns show only what they typed; the agent's replies in the plain style.
+                let (who, text) = match role {
+                    Role::User => (Who::You, turns::typed(text).to_string()),
+                    _ => (Who::Agent, turns::plain(text)),
+                };
+                Row { key, who, text: clean(&text), label: false, older: false }
             })
             .collect();
         let turn = rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
@@ -322,40 +385,108 @@ impl Shell {
         rows
     }
 
-    /// The panel stays while the input is open, the agent works on a turn, the caption (a reply being
-    /// read, a notice) is up, or the pointer is on it.
-    fn voice_wanted(&self) -> bool {
-        let caption = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress);
-        self.desk.typing || self.island.voice.hover || caption || matches!(self.state, AgentState::Thinking | AgentState::Permission)
+    /// One past the session's last message from the user or the agent: a new message moves it.
+    fn conversation_end(&self) -> usize {
+        self.messages.iter().rposition(|(role, text)| !matches!(role, Role::System) && !text.trim().is_empty()).map_or(0, |i| i + 1)
     }
 
-    /// The voice panel, its bottom `GAP` above `top` (the Island's top edge) with room kept for the
-    /// caption tab over `dock_top`, and the strips of a panel leaving. While it is up the panel only
-    /// moves up (a segment growing under it), so its text never jumps down. Records the panel's rect
-    /// in the input region while it is up.
-    pub(crate) fn render_voice(&mut self, vw: f32, top: f32, dock_top: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let rows = if self.voice_wanted() { self.voice_rows() } else { Vec::new() };
-        let w = (MEASURE + ICON + GUTTER + 2.0 * PAD_X).min(self.desk.dock_full_w).round();
+    /// Esc, the close key or a click on the desktop: the panel leaves until a new message arrives.
+    /// Returns true when it was up.
+    pub(crate) fn dismiss_voice(&mut self) -> bool {
+        if self.island.voice.shape.is_none() || self.desk.typing {
+            return false;
+        }
+        self.island.voice.dismissed = Some(self.conversation_end());
+        true
+    }
+
+    /// How the panel shows, if at all. Interaction (the open input, the pointer on it or on the dock
+    /// under it) shows it in full. Otherwise: the user's own turn and a reply or notice being read (a caption with a reading
+    /// time; an open-ended one belongs to a turn still running, the heartbeat's is background work),
+    /// and over an app window only the reading, compact. A dismissal holds until a new message, and the
+    /// launcher, settings and dock menus take the space above the Island.
+    fn voice_shape(&self, over_windows: bool) -> Option<Shape> {
+        let v = &self.island.voice;
+        if self.desk.typing {
+            return Some(Shape::Full);
+        }
+        if matches!(self.island.top(), Some(Top::Launcher | Top::Settings | Top::Menu)) || v.dismissed == Some(self.conversation_end()) {
+            return None;
+        }
+        // The pointer on the panel, or on the dock while the panel is up (it never pops up on its own).
+        if v.hover || v.bridge || (self.desk.dock_hover && v.shape.is_some()) {
+            return Some(Shape::Full);
+        }
+        let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat"));
+        let own_turn = self.current_kind == PromptKind::User && matches!(self.state, AgentState::Thinking | AgentState::Permission);
+        match (over_windows, reading, own_turn) {
+            (true, true, _) => Some(Shape::Compact),
+            (false, true, _) | (false, _, true) => Some(Shape::Full),
+            _ => None,
+        }
+    }
+
+    /// The voice panel, its bottom `GAP` above `top` (the Island's live top edge; `vh` is the dock
+    /// surface's height, for the windows under it), and the strips of a panel leaving. Records the
+    /// panel's rect in the input region while it is up.
+    pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let w = (MEASURE + ICON + GUTTER + 2.0 * PAD_X + CLOSE_ROOM).min(self.desk.dock_full_w).round();
+        let x = ((vw - w) / 2.0).round();
+        let bottom = (top - GAP).round();
+        let over = self.running.window_over((x, bottom - PANEL_H, w, PANEL_H), vh);
+        let mut rows = match self.voice_shape(over) {
+            Some(_) => self.voice_rows(),
+            None => Vec::new(),
+        };
+        let shape = self.voice_shape(over).filter(|_| !rows.is_empty());
+        if shape == Some(Shape::Compact) {
+            rows = rows.pop().map(|r| Row { older: false, ..r }).into_iter().collect();
+        }
         let reduce = look().reduce_motion;
         let v = &mut self.island.voice;
-        let y = (top.min(dock_top - crate::segments::TAB_H) - GAP - PANEL_H).round();
-        let y = v.top.filter(|_| v.shown).map_or(y, |t| t.min(y));
-        let x = ((vw - w) / 2.0).round();
         let dt = v.clock.tick();
-        let up = !rows.is_empty();
-        if !up && v.shown {
-            // Leaving: the last panel shreds away.
-            v.leaving = Some(Leaving { rows: std::mem::take(&mut v.rows), x: v.rect.0, y: v.rect.1, w: v.rect.2, scroll: v.scroll.get(), start: Instant::now() });
-            v.hover = false;
+        // In full the panel fits its text up to seven lines; while it is up it only grows (its top only
+        // moves up), so the text never jumps down. The first frames place it at the measured height.
+        let fit = (v.measure.get().h.clamp(LINE, VIEW_H) + 2.0 * PAD_Y).round();
+        let h = match shape {
+            Some(Shape::Compact) => COMPACT_H,
+            _ if v.shape == Some(Shape::Full) && v.placing == 0 => fit.max(v.h.target()),
+            _ => fit,
+        };
+        match (v.shape, shape) {
+            (Some(was), None) => {
+                // Leaving: the last panel shreds away.
+                let (lx, lw) = v.rect;
+                let lh = v.h.get();
+                v.leaving = Some(Leaving {
+                    rows: std::mem::take(&mut v.rows),
+                    shape: was,
+                    x: lx,
+                    y: v.bottom.get() - lh,
+                    w: lw,
+                    h: lh,
+                    scroll: v.scroll.get(),
+                    start: Instant::now(),
+                });
+                v.hover = false;
+                v.bridge = false;
+            }
+            (None, Some(_)) => {
+                v.leaving = None;
+                v.placing = 3;
+                v.follow = true;
+                v.bottom.snap(bottom);
+                v.h.snap(h);
+            }
+            (Some(_), Some(_)) => {
+                v.bottom.to(bottom);
+                v.h.to(h);
+            }
+            (None, None) => {}
         }
-        if up && !v.shown {
-            v.leaving = None;
-            v.placing = 3;
-            v.follow = true;
-        }
-        v.shown = up;
-        let mut out = Vec::new();
-        if up {
+        v.shape = shape;
+        let mut moving = v.bottom.step(dt, reduce) | v.h.step(dt, reduce);
+        if shape == Some(Shape::Full) {
             // A new turn: back to following, the user's message scrolls to the top.
             let anchor = rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
             let new_turn = anchor != v.anchor;
@@ -376,14 +507,17 @@ impl Shell {
                 v.placing -= 1;
                 let t = v.scroll.target();
                 v.scroll.snap(t);
+                v.h.snap(h);
             }
+        }
+        let (ph, y) = (v.h.get().round(), (v.bottom.get() - v.h.get()).round());
+        if shape.is_some() {
             v.rows = rows.clone();
-            v.rect = (x, y, w);
-            v.top = Some(y);
-            self.desk.hit.push((x, y, w, PANEL_H));
+            v.rect = (x, w);
+            self.desk.hit.push((x, y, w, ph + GAP));
         }
         let v = &mut self.island.voice;
-        let mut moving = v.scroll.step(dt, reduce);
+        moving |= v.scroll.step(dt, reduce);
         if let Some(l) = v.leaving.as_ref() {
             if reduce || l.start.elapsed().as_secs_f32() >= LEAVE_SECS {
                 v.leaving = None;
@@ -395,8 +529,24 @@ impl Shell {
         if !v.moving {
             v.clock.rest();
         }
-        if up {
-            out.push(self.render_panel(&rows, x, y, w, cx));
+        let mut out = Vec::new();
+        if let Some(shape) = shape {
+            out.push(self.render_panel(&rows, shape, x, y, w, ph, cx));
+            // The strip down to the Island: the pointer crossing it keeps the panel open.
+            out.push(
+                div()
+                    .id("voice-bridge")
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y + ph))
+                    .w(px(w))
+                    .h(px(GAP))
+                    .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
+                        this.island.voice.bridge = *hovered;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
         }
         if let Some(l) = self.island.voice.leaving.as_ref() {
             out.push(render_leaving(l));
@@ -404,14 +554,17 @@ impl Shell {
         out
     }
 
-    fn render_panel(&self, rows: &[Row], x: f32, y: f32, w: f32, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_panel(&self, rows: &[Row], shape: Shape, x: f32, y: f32, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let v = &self.island.voice;
-        let scroll = v.scroll.get();
+        let full = shape == Shape::Full;
+        let scroll = if full { v.scroll.get() } else { 0.0 };
         let m = v.measure.get();
-        let above = scroll > 0.5;
+        let above = full && scroll > 0.5;
         // Following the end, nothing waits below: no fade over the newest line.
-        let below = !v.follow && m.h - scroll > VIEW_H + 0.5;
-        let mut panel = slab(w)
+        let below = full && !v.follow && m.h - scroll > VIEW_H + 0.5;
+        let measure = full.then(|| v.measure.clone());
+        let mut panel = slab(w, h)
             .id("voice")
             .left(px(x))
             .top(px(y))
@@ -425,37 +578,26 @@ impl Shell {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(column(rows, v.anchor, scroll, Some(v.measure.clone())))
+            .child(column(rows, shape, v.anchor, scroll, measure))
             .when(above, |d| d.child(fade(true)))
-            .when(below, |d| d.child(fade(false)));
+            .when(below, |d| d.child(fade(false)))
+            .child(round_key("voice-close", Icon::Close, "esc_close").top(px(PAD_Y)).right(px(10.0)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.dismiss_voice();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ));
         if below {
-            panel = panel.child(
-                div()
-                    .id("voice-latest")
-                    .absolute()
-                    .right(px(10.0))
-                    .bottom(px(10.0))
-                    .size(px(26.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(style::key())
-                    .border_1()
-                    .border_color(style::edge())
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(style::edge_lit()))
-                    .tooltip(tip(i18n::t("voice_latest").to_string()))
-                    .child(icon(Icon::ArrowDown, 14.0, style::text()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _e, _w, cx| {
-                            this.island.voice.latest();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
-            );
+            panel = panel.child(round_key("voice-latest", Icon::ArrowDown, "voice_latest").right(px(10.0)).bottom(px(10.0)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.island.voice.latest();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ));
         }
         panel.into_any_element()
     }
@@ -467,12 +609,14 @@ impl Shell {
 fn render_leaving(l: &Leaving) -> AnyElement {
     let p = (l.start.elapsed().as_secs_f32() / LEAVE_SECS).clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - p) * (1.0 - p);
-    let slice_h = PANEL_H / SLICES as f32;
+    let slices = if l.shape == Shape::Compact { 2 } else { SLICES };
+    let slice_h = l.h / slices as f32;
     let anchor = l.rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
-    let strips = (0..SLICES).map(|i| {
+    let scroll = if l.shape == Shape::Full { l.scroll } else { 0.0 };
+    let strips = (0..slices).map(|i| {
         // A stable pseudo-random jitter per strip.
         let seed = ((i as u64).wrapping_mul(2654435761).wrapping_add(40503) % 1000) as f32 / 500.0 - 1.0;
-        let lift = (SLICES - i) as f32 * 6.0 + 10.0 + seed.abs() * 8.0;
+        let lift = (slices - i) as f32 * 6.0 + 10.0 + seed.abs() * 8.0;
         div()
             .absolute()
             .left(px(seed * ease * 14.0))
@@ -481,9 +625,9 @@ fn render_leaving(l: &Leaving) -> AnyElement {
             .h(px(slice_h))
             .overflow_hidden()
             .opacity(1.0 - p)
-            .child(slab(l.w).left_0().top(px(-(i as f32) * slice_h)).child(column(&l.rows, anchor, l.scroll, None)))
+            .child(slab(l.w, l.h).left_0().top(px(-(i as f32) * slice_h)).child(column(&l.rows, l.shape, anchor, scroll, None)))
     });
-    div().absolute().left(px(l.x)).top(px(l.y)).w(px(l.w)).h(px(PANEL_H)).children(strips).into_any_element()
+    div().absolute().left(px(l.x)).top(px(l.y)).w(px(l.w)).h(px(l.h)).children(strips).into_any_element()
 }
 
 #[cfg(test)]

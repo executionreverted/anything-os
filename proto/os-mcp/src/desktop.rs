@@ -2,7 +2,7 @@
 //! with one LAYOUT spring), and snapshots of the whole desktop in ~/artifacts/.history/NNN-label/
 //! (layout.json, views/<id>.json, decks/<id>.json; a ring of 30). arrange is provisional: it snapshots
 //! first and offers KEEP / REVERT; only the user's KEEP settles it (no auto-keep).
-use crate::artifact::{self, all_views, layout_path, slug_ok, RESERVED_IDS};
+use crate::artifact::{self, all_views, layout_path, slug_ok};
 use crate::fsops::{read_json, write_json};
 use crate::paths::artifacts_dir;
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
@@ -18,7 +18,8 @@ pub const TOOLS: &[Tool] = &[
         name: "arrange",
         describe: || {
             "Rearranges the desktop: order (tile ids, top to bottom), sizes ({id: \"2x1\"}) and groups ([{label, ids}]). \
-             Ids you leave out keep their relative order after the ones you list. A snapshot is taken first and the \
+             Ids you leave out keep their relative order after the ones you list. Ordered tiles leave the cells the \
+             user dropped them on; sizes you set stay fixed (the OS no longer shrinks or widens them). A snapshot is taken first and the \
              user gets KEEP / REVERT chips; the change stays provisional until they press KEEP. Use it only when the \
              user asked for a tidier desktop or a new grouping."
                 .into()
@@ -151,7 +152,7 @@ pub fn revert(name: &str) -> Result<String, String> {
 }
 
 fn arrange(args: &Value) -> Outcome {
-    let known: Vec<String> = all_views().into_iter().map(|(id, _)| id).chain(RESERVED_IDS.iter().map(|s| s.to_string())).collect();
+    let known: Vec<String> = all_views().into_iter().map(|(id, _)| id).collect();
     let check = |id: &str| if known.iter().any(|k| k == id) { Ok(()) } else { Err(format!("there is no tile \"{id}\" (list_ui shows the ids)")) };
     let current = read_json(&layout_path()).unwrap_or_else(|| json!({}));
     let mut layout = current.clone();
@@ -173,6 +174,10 @@ fn arrange(args: &Value) -> Outcome {
             }
         }
         layout["order"] = json!(out);
+        // Tiles the user dropped somewhere follow the new order instead.
+        if let Some(at) = layout["at"].as_object_mut() {
+            at.retain(|id, _| !wanted.contains(&id.as_str()));
+        }
     }
     if let Some(sizes) = opt(args, "sizes") {
         let sizes = sizes.as_object().ok_or("sizes is an object {id: \"2x1\"}")?;

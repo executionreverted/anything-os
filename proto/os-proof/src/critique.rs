@@ -97,10 +97,10 @@ fn reasons(r: &Review) -> String {
 pub fn text(kind: &str, reviews: &[Review]) -> String {
     let mut out = String::new();
     for r in reviews {
-        out.push_str(&format!("{kind} {:02} {} · score {}\n", r.number, r.name, r.score));
+        out.push_str(&format!("{kind} {} {}, score {}\n", r.number, r.name, r.score));
         out.push_str(&format!("  rects: {}\n", r.rects.join(" | ")));
         out.push_str(&format!(
-            "  fill {:.0}% · largest {:.0}% · words {} · hero {}\n",
+            "  fill {:.0}%, largest {:.0}%, words {}, hero {}\n",
             r.fill * 100.0,
             r.largest_share * 100.0,
             r.words,
@@ -114,7 +114,7 @@ pub fn text(kind: &str, reviews: &[Review]) -> String {
     if !weak.is_empty() {
         out.push_str("WEAKEST:\n");
         for (i, r) in weak.iter().enumerate() {
-            out.push_str(&format!("  {}. {kind} {:02} {} — {}\n", i + 1, r.number, r.name, reasons(r)));
+            out.push_str(&format!("  {}. {kind} {} {}: {}\n", i + 1, r.number, r.name, reasons(r)));
         }
     }
     out

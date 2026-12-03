@@ -1,6 +1,7 @@
 //! Artifact store and the shell's os-genui host.
 //! ~/artifacts/<id>/view.json: {"id","title","size":"2x1","spec":{...}}
-//! The user's layout (order and sizes) lives in ~/artifacts/.layout.json and wins over the agent's.
+//! The user's layout (order, sizes and the cells tiles were dropped on) lives in ~/artifacts/.layout.json
+//! and wins over the agent's.
 //! Component rendering itself lives in os-genui; this file supplies what it needs from the shell.
 use crate::menu::{Action, Item};
 use crate::Shell;
@@ -24,12 +25,17 @@ pub struct ArtifactView {
     /// Agent-defined context menu items for the tile (see menu.rs).
     pub menu: Option<Value>,
     pub changed_at: Instant,
-    /// Tile drawn by the OS itself (no spec; rendered by native.rs).
-    pub native: bool,
     /// `"tone": "inverse"`: a light module (#f2f2f2, black ink) for the one or two most important tiles.
     pub inverse: bool,
     /// The intent workspace the tile belongs to (`"workspace"` in view.json; none = global).
     pub workspace: Option<String>,
+    /// The os-mcp recipe the tile was made from (`"recipe"` in view.json; none = a hand-written spec).
+    pub recipe: Option<String>,
+    /// The tile designed again for smaller sizes (`"variants": {"2x2": spec}`, from recipes): what it
+    /// shows when the layout shrinks it.
+    pub variants: Vec<((u32, u32), Value)>,
+    /// Layout priority: 1 notable (salience notable, ceramic or inverse), 0 normal, -1 ambient.
+    pub priority: i8,
     /// When view.json last changed (the age of a static tile's data).
     pub modified: SystemTime,
     /// What the user set with the tile's interactive components (state.json, by element key).
@@ -39,10 +45,13 @@ pub struct ArtifactView {
 pub struct Canvas {
     dir: PathBuf,
     pub views: BTreeMap<String, ArtifactView>,
-    /// Display order (newest first). The user can edit it.
+    /// Desktop order: the layout pass packs in it (layout.rs), new tiles go where they fit best. The user
+    /// can edit it.
     pub order: Vec<String>,
     /// Sizes the user set by hand.
     pub user_sizes: HashMap<String, (u32, u32)>,
+    /// Cells the user dropped tiles on in edit mode (`"at"`): the layout keeps them there.
+    pub pins: HashMap<String, (u32, u32)>,
     last_scan: Instant,
     /// .layout.json's mtime as last read or written: a newer one (the agent's `arrange`) is applied.
     layout_stamp: std::cell::Cell<Option<SystemTime>>,
@@ -74,6 +83,7 @@ impl Canvas {
             views: BTreeMap::new(),
             order: Vec::new(),
             user_sizes: HashMap::new(),
+            pins: HashMap::new(),
             last_scan: Instant::now() - std::time::Duration::from_secs(10),
             layout_stamp: std::cell::Cell::new(None),
             scans: 0,
@@ -82,29 +92,6 @@ impl Canvas {
             drafts: HashSet::new(),
         };
         c.load_layout();
-        for (id, title_key, size) in crate::native::NATIVE {
-            c.views.insert(
-                id.to_string(),
-                ArtifactView {
-                    title: crate::i18n::t(title_key).to_string(),
-                    size: *size,
-                    spec: Value::Null,
-                    detail: None,
-                    source: None,
-                    menu: None,
-                    changed_at: Instant::now() - std::time::Duration::from_secs(60),
-                    native: true,
-                    // The clock is the desktop's anchor: an inverse (light) module by default.
-                    inverse: *id == "os-clock",
-                    workspace: None,
-                    modified: SystemTime::UNIX_EPOCH,
-                    state: Value::Null,
-                },
-            );
-            if !c.order.iter().any(|x| x == id) {
-                c.order.push(id.to_string());
-            }
-        }
         c
     }
 
@@ -131,12 +118,19 @@ impl Canvas {
                 self.user_sizes.insert(k.clone(), parse_size(s.as_str().unwrap_or("2x1")));
             }
         }
+        self.pins.clear();
+        for (k, cell) in v["at"].as_object().into_iter().flatten() {
+            if let (Some(c), Some(r)) = (cell[0].as_u64(), cell[1].as_u64()) {
+                self.pins.insert(k.clone(), (c.min(crate::desktop::COLS as u64) as u32, r.min(999) as u32));
+            }
+        }
     }
 
     pub fn save_layout(&self) {
         let sizes: serde_json::Map<String, Value> =
             self.user_sizes.iter().map(|(k, (w, h))| (k.clone(), json!(format!("{w}x{h}")))).collect();
-        let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes }).to_string());
+        let at: serde_json::Map<String, Value> = self.pins.iter().map(|(k, (c, r))| (k.clone(), json!([c, r]))).collect();
+        let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes, "at": at }).to_string());
         self.layout_stamp.set(self.layout_mtime());
     }
 
@@ -170,10 +164,6 @@ impl Canvas {
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
                 let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 let id = e.file_name().to_string_lossy().into_owned();
-                // Native tile ids are reserved: an artifact folder with the same name never replaces them.
-                if self.views.get(&id).map_or(false, |v| v.native) {
-                    continue;
-                }
                 seen.push(id.clone());
                 if self.views.get(&id).map_or(false, |v| v.modified == modified) {
                     continue;
@@ -196,9 +186,21 @@ impl Canvas {
                         source: v.get("source").filter(|x| x.is_object()).cloned(),
                         menu: v.get("menu").filter(|x| x.is_array()).cloned(),
                         changed_at: Instant::now(),
-                        native: false,
                         inverse: v["tone"].as_str() == Some("inverse"),
                         workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
+                        recipe: v["recipe"].as_str().map(String::from),
+                        variants: v["variants"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, spec)| spec.is_object())
+                            .filter_map(|(s, spec)| Some((os_bento::parse_size(s)?, spec.clone())))
+                            .collect(),
+                        priority: match (v["salience"].as_str(), v["material"].as_str(), v["tone"].as_str()) {
+                            (Some("ambient"), _, _) => -1,
+                            (Some("notable"), _, _) | (_, Some("ceramic"), _) | (_, _, Some("inverse")) => 1,
+                            _ => 0,
+                        },
                         modified,
                         // os-mcp writes state.json before view.json, so both are read together.
                         state: std::fs::read_to_string(e.path().join("state.json"))
@@ -209,19 +211,14 @@ impl Canvas {
                 );
             }
         }
-        self.views.retain(|id, v| v.native || seen.contains(id));
-        // Order: new tiles go to the top; removed ones drop out.
+        self.views.retain(|id, _| seen.contains(id));
+        // Removed tiles drop out of the layout. Added ones are placed by the shell (`Shell::scan_tiles`);
+        // on startup every artifact on disk looks "added", and those already in the saved order stay.
         let before = self.order.clone();
         self.order.retain(|id| self.views.contains_key(id));
         for id in self.views.keys() {
             if !self.order.contains(id) && !added.contains(id) {
                 self.order.push(id.clone());
-            }
-        }
-        // On startup every artifact on disk looks "added"; don't duplicate ids already in the saved layout.
-        for id in added.iter().rev() {
-            if !self.order.contains(id) {
-                self.order.insert(0, id.clone());
             }
         }
         if self.order != before {
@@ -231,9 +228,6 @@ impl Canvas {
     }
 
     pub fn remove(&mut self, id: &str) {
-        if self.views.get(id).map_or(false, |v| v.native) {
-            return; // native tiles can't be deleted (they may become hideable later)
-        }
         // Never deleted outright: the tile goes to the attic (purged after a few days).
         if let Err(e) = crate::attic::discard(&self.dir.join(id), "removed from the desktop by the user") {
             log::warn!("[attic] {id}: {e}");
@@ -241,6 +235,8 @@ impl Canvas {
         }
         self.views.remove(id);
         self.order.retain(|x| x != id);
+        self.user_sizes.remove(id);
+        self.pins.remove(id);
         self.save_layout();
     }
 }
@@ -460,7 +456,7 @@ impl Shell {
     }
 
     /// The latest data of a tile's source (None without a source or before the first fetch).
-    fn source_data(&self, id: &str) -> Option<&Value> {
+    pub(crate) fn source_data(&self, id: &str) -> Option<&Value> {
         self.canvas.views.get(id)?.source.as_ref()?;
         self.sources.states.get(id)?.data.as_ref()
     }

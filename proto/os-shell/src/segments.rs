@@ -1,4 +1,4 @@
-//! The Island's smaller segments: the caption tab (the turn's step, state and timer while the agent
+//! The Island's smaller segments: the caption tab (the turn's state and timer while the agent
 //! works), the whisper (one suggested line: Tab accepts, Esc dismisses), the agent's choice chips, the
 //! chip tray of the composer and the permission ask with its keys. Each has a target size for the
 //! Island and its content, laid out at that size.
@@ -8,9 +8,10 @@ use crate::island::{ChoiceAction, Choices, Target, Turn, Whisper};
 use crate::mention::Chip;
 use crate::{dotmatrix, style, AgentState, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
+use os_ui::icons::{icon, tip, Icon};
 use std::time::Instant;
 
-pub(crate) const TAB_H: f32 = 30.0;
+const TAB_H: f32 = 30.0;
 pub(crate) const WHISPER_H: f32 = 36.0;
 pub(crate) const CHOICES_H: f32 = 42.0;
 pub(crate) const TRAY_H: f32 = 40.0;
@@ -46,11 +47,10 @@ fn keycap(label: &str) -> gpui::Div {
 impl Shell {
     /// The agent is working on a turn (or waits for the user's permission inside one).
     fn turn_active(&self) -> bool {
-        matches!(self.state, AgentState::Thinking | AgentState::Permission) || self.ws_composing().is_some()
+        matches!(self.state, AgentState::Thinking | AgentState::Permission)
     }
 
-    /// Follows the turn for the caption tab: it starts with the first thinking frame, and each new
-    /// tool call is one more step.
+    /// Follows the turn for the caption tab: it starts with the first thinking frame.
     pub(crate) fn track_turn(&mut self) {
         if !self.turn_active() {
             self.island.turn = None;
@@ -59,12 +59,7 @@ impl Shell {
         if self.island.turn.is_none() && self.island.choices.as_ref().map_or(false, |c| c.transient) {
             self.island.choices = None;
         }
-        let tool = self.caption.as_ref().filter(|c| c.progress && c.visible()).map(|c| c.since);
-        let turn = self.island.turn.get_or_insert_with(|| Turn { since: Instant::now(), step: 1, tool: None });
-        if tool.is_some() && tool != turn.tool {
-            turn.tool = tool;
-            turn.step += 1;
-        }
+        self.island.turn.get_or_insert_with(|| Turn { since: Instant::now() });
     }
 
     /// The tab's word: the running tool's verb, the permission ask, or thinking.
@@ -80,12 +75,12 @@ impl Shell {
 
     pub(crate) fn caption_tab_target(&self) -> Option<Target> {
         self.island.turn.as_ref()?;
-        let text = 2 + 2 + self.tab_word().chars().count();
-        let w = 14.0 + text as f32 * MONO_10 + 18.0 + dotmatrix::width_for(5, TIMER_DOT) + 14.0;
+        let text = self.tab_word().chars().count();
+        let w = 14.0 + 12.0 + 8.0 + text as f32 * MONO_10 + 18.0 + dotmatrix::width_for(5, TIMER_DOT) + 14.0;
         Some(Target::new(w.max(160.0), TAB_H, style::RADIUS_KEY))
     }
 
-    /// "01 THINKING" and the turn's dot-matrix timer.
+    /// The agent's sparkles, "THINKING" (or the tool's verb) and the turn's dot-matrix timer.
     pub(crate) fn render_caption_tab(&self) -> AnyElement {
         let Some(turn) = self.island.turn.as_ref() else { return div().into_any_element() };
         let secs = turn.since.elapsed().as_secs();
@@ -101,7 +96,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(mono(10.0, style::faint(), format!("{:02}", turn.step.min(99))))
+            .child(icon(Icon::Sparkles, 12.0, style::muted()))
             .child(mono(10.0, style::text(), self.tab_word()))
             .child(div().flex_1())
             .child(timer)
@@ -288,7 +283,8 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(mono(10.0, style::faint(), format!("{n:02}")));
+            .child(icon(Icon::Paperclip, 12.0, style::faint()))
+            .child(mono(10.0, style::faint(), n.to_string()));
         for (i, item) in shown.into_iter().enumerate() {
             let label = match &item {
                 Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).upper()),
@@ -320,15 +316,15 @@ impl Shell {
                 div()
                     .id("chips-clear")
                     .flex_none()
-                    .px(px(8.0))
-                    .py(px(3.0))
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(style::faint())
-                    .child(i18n::t("clear"))
+                    .tooltip(tip(i18n::t("clear")))
+                    .child(icon(Icon::Close, 14.0, style::faint()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _e, _w, cx| {

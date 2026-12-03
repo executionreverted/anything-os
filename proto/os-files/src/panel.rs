@@ -131,7 +131,7 @@ fn build(e: &Entry) -> Detail {
 fn perm_string(mode: u32) -> String {
     let bits = ['r', 'w', 'x'];
     let s: String = (0..9).map(|i| if mode & (1 << (8 - i)) != 0 { bits[i % 3] } else { '-' }).collect();
-    format!("{s} · {:03o}", mode & 0o777)
+    format!("{s}  {:03o}", mode & 0o777)
 }
 
 /// "4.2 MB" -> ("4.2", "MB")
@@ -318,7 +318,7 @@ impl Files {
                         .children(kinds.into_iter().take(5).map(|k| icon(k.icon(), 28.0, style::muted()))),
                 )
                 .child(div().flex().items_end().gap(px(8.0)).child(dotmatrix::dot_text(&n.to_string(), 3.0, style::text(), style::dot_off_tile())).child(label(t("items_word"), style::muted())))
-                .child(label(format!("{num} {unit} · {}", tf("n_folders", folders)), style::muted()))
+                .child(label(format!("{num} {unit}, {}", tf("n_folders", folders)), style::muted()))
                 .child(div().flex_1())
                 .child(if in_trash {
                     div()
@@ -375,7 +375,7 @@ impl Files {
                     .items_center()
                     .gap(px(12.0))
                     .child(icon(Icon::Folder, 48.0, style::text()))
-                    .child(label(format!("{}{plus} · {}{plus}", tf("n_folders", dirs), tf("n_files", files)), style::muted()))
+                    .child(label(format!("{}{plus}, {}{plus}", tf("n_folders", dirs), tf("n_files", files)), style::muted()))
                     .child(label(fsops::human_size(*bytes), style::faint()))
                     .into_any_element()
             }
@@ -395,9 +395,9 @@ impl Files {
         let row = |k: &'static str, v: String| {
             div().flex().justify_between().gap(px(10.0)).child(label(t(k), style::faint()).flex_none()).child(label(v, style::muted()).min_w_0().truncate())
         };
-        let time = |t: Option<SystemTime>| t.map(|t| format!("{} · {}", fsops::format_time(t), ago(t))).unwrap_or_else(|| "—".into());
+        let time = |t: Option<SystemTime>| t.map(|t| format!("{}, {}", fsops::format_time(t), ago(t))).unwrap_or_default();
         let mut meta = div().flex().flex_col().gap(px(6.0)).pt(px(8.0)).border_t_1().border_color(style::edge());
-        meta = meta.child(row("kind", format!("{} · {}", t(d.kind.key()), d.mime)));
+        meta = meta.child(row("kind", t(d.kind.key()).to_string())).child(row("mime", d.mime.clone()));
         if let Some(app) = &d.app {
             meta = meta.child(row("opens_with", app.clone()));
         }

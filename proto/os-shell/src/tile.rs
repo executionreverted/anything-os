@@ -1,5 +1,5 @@
-//! One tile on the grid: index keycap, title, body (agent spec or native), footer (position, data
-//! freshness, LIVE / RETRY), print-in cover and the edit-mode keys (size, delete, resize grip).
+//! One tile on the grid: title, body (the agent's spec), footer (live dot and data freshness,
+//! retry), print-in cover and the edit-mode keys (size, delete, resize grip).
 use crate::canvas::{Palette, SIZE_CYCLE};
 use crate::deskmotion::{TileDraw, PRINT_RISE};
 use crate::desktop::{pixels, Drag};
@@ -7,16 +7,13 @@ use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
+use os_ui::icons::{icon, tip, Icon};
 
 impl Shell {
-    fn key_label(text: &'static str, color: gpui::Rgba) -> gpui::Div {
-        div().px(px(7.0)).py(px(2.0)).rounded(px(6.0)).bg(style::key()).font_family(style::mono()).text_size(px(10.0)).text_color(color).child(text)
-    }
-
-    /// `num`: the tile's 1-based position; `d`: where and how it is drawn this frame (deskmotion.rs).
+    /// `d`: where and how the tile is drawn this frame (deskmotion.rs).
     /// The paper grows by `d.grow` on each side while the content box keeps its size, so lift,
     /// recede and arrival never reflow the content.
-    pub(crate) fn render_tile(&self, num: usize, id: &str, d: &TileDraw, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_tile(&self, id: &str, d: &TileDraw, cx: &mut Context<Self>) -> AnyElement {
         let (x, y, w, h) = (d.x, d.y, d.w, d.h);
         let grow = d.grow.max(-19.0);
         let lean = self.desk.motion.mode.lean;
@@ -34,41 +31,26 @@ impl Shell {
         let id_close = id.to_string();
         let id_retry = id.to_string();
         let group = gpui::SharedString::from(format!("tile-g-{id}"));
-        // While printing in, the index counts up 00 -> NN.
-        let shown_num = d.reveal.map_or(num, |r| (num as f32 * r.clamp(0.0, 1.0)).round() as usize);
-
-        // Index as a tiny keycap; it lights up on hover and stays lit while the tile is referenced in chat.
-        let index = div()
-            .flex_none()
-            .h(px(14.0))
-            .min_w(px(20.0))
-            .px(px(3.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(if referenced { pal.fg } else { pal.cap })
-            .font_family(style::mono())
-            .text_size(px(9.0))
-            .text_color(if referenced { pal.fg } else { pal.faint })
-            .group_hover(group.clone(), move |s| s.text_color(pal.fg))
-            .child(format!("{shown_num:02}"));
+        // Edit mode's chrome is drawn while it fades in or out, a few px of travel with it.
+        let edit = self.desk.motion.edit.get();
+        let chrome = edit > 0.01;
         let mut header = div().flex_none().flex().items_center().justify_between().gap(px(10.0)).child(
             div()
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(index)
                 .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(view.title.upper())),
         );
-        if self.desk.edit {
+        if chrome {
             let (cw, ch) = self.canvas.size_of(id);
             header = header.child(
                 div()
                     .flex()
                     .gap(px(6.0))
+                    .relative()
+                    .left(px((1.0 - edit) * 8.0))
+                    .opacity(edit.min(1.0))
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!("size-{id}")))
@@ -95,11 +77,17 @@ impl Shell {
                             ),
                     )
                     .child(
-                        Self::key_label(i18n::t("delete"), pal.fg)
-                            .bg(pal.key)
+                        div()
                             .id(gpui::SharedString::from(format!("del-{id}")))
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(pal.key)
+                            .text_color(pal.fg)
                             .cursor_pointer()
                             .hover(move |s| s.bg(pal.key_hover).text_color(style::red())) // red: DESTRUCTIVE
+                            .tooltip(tip(i18n::t("delete")))
+                            .child(icon(Icon::Trash, 14.0, gpui::Hsla::from(pal.fg)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
@@ -112,42 +100,48 @@ impl Shell {
                     ),
             );
         } else {
-            header = header.child(div().flex_none().size(px(6.0)).rounded_full().bg(pal.off).group_hover(group.clone(), move |s| s.bg(pal.muted)));
+            // The tile's dot lights on hover and stays lit while the tile is referenced in chat.
+            header = header.child(
+                div().flex_none().size(px(6.0)).rounded_full().bg(if referenced { pal.fg } else { pal.off }).group_hover(group.clone(), move |s| s.bg(pal.muted)),
+            );
         }
 
-        // Footer: position on the desktop, data freshness, LIVE for data-bound tiles.
-        let total = self.canvas.order.len();
+        // Footer: a live dot and the data's age for data-bound tiles; a broken source says why and offers retry.
         let mut footer = div()
             .flex_none()
             .h(px(14.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
-            .text_color(pal.faint)
-            .child(format!("{num:02}/{total:02}"));
+            .text_color(pal.faint);
         if let Some((text, bad)) = self.source_status(id) {
-            footer = footer.child(div().text_color(if bad { style::red() } else { pal.faint }).child(text)); // red: NEEDS-YOU
+            if !bad {
+                footer = footer.child(div().flex_none().size(px(5.0)).rounded_full().bg(pal.muted));
+            }
+            footer = footer.child(
+                div()
+                    .id(gpui::SharedString::from(format!("age-{id}")))
+                    .text_color(if bad { style::red() } else { pal.faint }) // red: NEEDS-YOU
+                    .when(!bad, |d| d.tooltip(tip(i18n::t("live"))))
+                    .child(text),
+            );
         }
         if src_error {
-            // RETRY keycap: refetch now.
             footer = footer.child(div().flex_1()).child(
                 div()
                     .id(gpui::SharedString::from(format!("retry-{id}")))
-                    .h(px(14.0))
-                    .px(px(5.0))
+                    .size(px(18.0))
                     .flex()
                     .items_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(pal.cap)
-                    .text_size(px(9.0))
+                    .justify_center()
+                    .rounded(px(5.0))
                     .text_color(pal.fg)
                     .cursor_pointer()
-                    .hover(move |s| s.border_color(pal.fg))
-                    .active(move |s| s.bg(pal.key_hover))
-                    .child(i18n::t("retry"))
+                    .hover(move |s| s.bg(pal.key_hover))
+                    .tooltip(tip(i18n::t("retry")))
+                    .child(icon(Icon::Refresh, 12.0, gpui::Hsla::from(pal.fg)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
@@ -157,8 +151,6 @@ impl Shell {
                         }),
                     ),
             );
-        } else if view.source.is_some() {
-            footer = footer.child(div().flex_1()).child(div().text_color(pal.muted).child(i18n::t("live")));
         }
 
         let rest = if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
@@ -166,7 +158,7 @@ impl Shell {
         let border = mix_rgba(rest, pal.fg, 0.55 * d.lift.clamp(0.0, 1.0));
         // Body size for content sizing (dot numerals scale to the module).
         self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0));
-        let body = if view.native { self.render_native(id, w - 40.0, &pal) } else { self.render_el(&self.bound_spec(id), id, true, &pal, cx) };
+        let body = self.render_el(&self.bound_tile_spec(id), id, true, &pal, cx);
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
         // the content rises the last few px behind it.
         let head_top = grow + 20.0 + 14.0 + 12.0;
@@ -217,14 +209,15 @@ impl Shell {
                         .child(div().absolute().top_0().left(px(20.0 + grow)).right(px(20.0 + grow)).h(px(1.0)).bg(pal.fg)),
                 )
             })
-            .when(self.desk.edit, |d| {
+            .when(chrome, |d| {
                 // Corner grip: drag to resize in grid cells.
                 d.child(
                     div()
                         .id(gpui::SharedString::from(format!("grip-{id}")))
                         .absolute()
                         .right(px(8.0))
-                        .bottom(px(8.0))
+                        .bottom(px(8.0 - (1.0 - edit) * 6.0))
+                        .opacity(edit.min(1.0))
                         .size(px(22.0))
                         .rounded(px(7.0))
                         .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)

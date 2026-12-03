@@ -18,6 +18,7 @@ mod fsops;
 mod history;
 mod inbox;
 mod lang;
+mod layout;
 mod ostools;
 mod paths;
 mod preview;

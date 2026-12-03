@@ -230,7 +230,7 @@ impl Shell {
         if openness > 0.0 {
             out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
         }
-        let active = matches!(self.state, AgentState::Thinking) || self.ws_composing().is_some() || self.desk.listening_until.map_or(false, |u| Instant::now() < u);
+        let active = matches!(self.state, AgentState::Thinking) || self.desk.listening_until.map_or(false, |u| Instant::now() < u);
         out.push(island::silhouette(&placed, active, self.strip(t)));
         for p in &placed {
             out.push(self.render_segment(p, t, cx));
@@ -239,14 +239,16 @@ impl Shell {
 
         // Above the Island: the window shelf, then the agent's voice.
         let mut top = placed.last().map_or(base, |p| p.y);
-        if self.shelf_visible() {
-            top -= SHELF_H;
-            out.push(self.render_shelf(vw, top, cx));
-        } else {
+        let shelf = self.shelf_visible();
+        let rise = self.desk.shelf.step(shelf, os_ui::look::look().reduce_motion).max(0.0);
+        if self.desk.shelf.visible() && !self.running.shelf().is_empty() {
+            top -= SHELF_H * rise;
+            out.push(self.render_shelf(vw, top, rise, shelf, cx));
+        }
+        if !shelf {
             self.desk.shelf_hover = false;
         }
-        let dock_top = placed.first().map_or(base, |p| p.y);
-        out.extend(self.render_voice(vw, top, dock_top, cx));
+        out.extend(self.render_voice(vw, vh, top, cx));
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
         out
     }
@@ -307,7 +309,9 @@ impl Shell {
 
     /// The window shelf: a centered row of chips for windows without a dock key and minimized ones
     /// (dimmed). A chip focuses its window, or restores it; past `SHELF_MAX` the rest read "+N".
-    fn render_shelf(&mut self, vw: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// `rise` is its presence: the row rises out of the Island's top edge (POP) and sinks back into it
+    /// (CLOSE), its chips fading in over the last part. It takes the pointer only while `shown`.
+    fn render_shelf(&mut self, vw: f32, top: f32, rise: f32, shown: bool, cx: &mut Context<Self>) -> AnyElement {
         let windows = self.running.shelf();
         let n = windows.len();
         let chip = |text: String| {
@@ -364,22 +368,34 @@ impl Shell {
         }
         let w = row_w + 10.0;
         let x = (vw - w) / 2.0;
-        self.desk.hit.push((x, top, w, SHELF_H));
+        if shown {
+            self.desk.hit.push((x, top, w, SHELF_H));
+        }
         div()
             .id("shelf")
             .absolute()
             .left(px(x))
             .top(px(top))
             .w(px(w))
-            .h(px(SHELF_H))
-            .flex()
-            .justify_center()
-            .gap(px(6.0))
+            .h(px(SHELF_H * rise))
+            .overflow_hidden()
             .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
                 this.desk.shelf_hover = *hovered;
                 cx.notify();
             }))
-            .children(chips)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(w))
+                    .h(px(SHELF_H))
+                    .flex()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .opacity(os_ui::motion::ramp(rise, 0.4, 1.0))
+                    .children(chips),
+            )
             .into_any_element()
     }
 
@@ -542,8 +558,6 @@ impl Shell {
                 AgentState::Thinking | AgentState::Connecting => orb::Mode::Thinking,
                 AgentState::Permission => orb::Mode::Alert,
                 AgentState::Offline => orb::Mode::Offline,
-                // The composer works on the active workspace: the orb thinks while the user's agent is idle.
-                AgentState::Idle if self.ws_composing().is_some() => orb::Mode::Thinking,
                 AgentState::Idle => orb::Mode::Idle,
             }
         };
@@ -656,8 +670,20 @@ impl Shell {
 
     /// The dock needs every frame while it listens, the voice scrolls or leaves, or the agent is busy
     /// or asking (the Island reports its own motion).
+    /// The next moment the dock changes by itself while nothing moves: a caption (and the voice panel
+    /// reading it), the listening glow, a tool's strip or a whisper running out.
+    pub(crate) fn dock_wake(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper].into_iter().flatten().filter(|t| *t > now).min()
+    }
+
     pub(crate) fn dock_busy(&self) -> bool {
         let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-        listening || self.island.voice.moving() || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
+        listening
+            || self.island.voice.moving()
+            || self.desk.shelf.moving()
+            || self.ws.ui.moving()
+            || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
     }
 }

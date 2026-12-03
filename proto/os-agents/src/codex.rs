@@ -138,7 +138,7 @@ impl Acc {
                     Some("user") if !is_injected(&text) && !text.trim().is_empty() => {
                         self.count += 1;
                         if self.first_prompt.is_none() {
-                            self.first_prompt = Some(prompt_title(&text));
+                            self.first_prompt = Some(prompt_title(os_ui::turns::typed(&text)));
                         }
                     }
                     Some("assistant") if !text.trim().is_empty() => {
@@ -323,7 +323,7 @@ pub fn transcript(path: &Path) -> Transcript {
                     match str_of(p, "role") {
                         Some("user") => match os_injection(&text) {
                             Some((key, body)) => t.items.push(Item::note(key, "", &clip(body, 3000, 60), false, ts)),
-                            None => t.items.push(Item::User { text: clip(text.trim(), 6000, 200), ts }),
+                            None => t.items.push(Item::User { text: clip(os_ui::turns::typed(&text).trim(), 6000, 200), ts }),
                         },
                         Some("assistant") => t.items.push(Item::Assistant { text: clip(text.trim(), 6000, 200), ts }),
                         _ => {}

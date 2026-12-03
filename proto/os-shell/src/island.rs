@@ -316,13 +316,9 @@ fn choice_label(key: &str) -> String {
     crate::i18n::t(k).to_string()
 }
 
-/// The agent's current turn, for the caption tab: when it started and its step (01 thinking,
-/// then one more per tool call).
+/// The agent's current turn, for the caption tab: when it started.
 pub(crate) struct Turn {
     pub since: Instant,
-    pub step: u32,
-    /// The tool caption last counted (its start time).
-    pub tool: Option<Instant>,
 }
 
 pub struct Island {

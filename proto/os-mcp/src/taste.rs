@@ -589,6 +589,13 @@ pub fn judge(spec: &Value, path: &str, size: &str, fill: bool) -> Verdict {
     v
 }
 
+/// The content fits a tile of `size` without clipping: the layout may shrink the tile to it.
+pub fn fits_tile(spec: &Value, size: &str) -> bool {
+    let (w, h) = body(size);
+    let mut cuts = Vec::new();
+    est(spec, "spec", w, h, &mut cuts) <= h + 2.0 && cuts.is_empty()
+}
+
 /// Smaller sizes to try, smallest first: a tall tile loses its second row; a one-row tile narrows.
 fn smaller(size: &str) -> Vec<&'static str> {
     match size {

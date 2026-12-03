@@ -3,7 +3,7 @@ use crate::artifact::{self, all_views, writable_id};
 use crate::paths::{expand_home, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec::{self, Report, TileContext};
-use crate::{attic, brief, history, lang, probe, recipes, taste, workspaces};
+use crate::{attic, brief, history, lang, layout, probe, recipes, taste, workspaces};
 use serde_json::{json, Value};
 
 /// Bento grid sizes: columns x rows (6-column grid, one row is ~170 px).
@@ -40,7 +40,8 @@ pub const TOOLS: &[Tool] = &[
         describe: || {
             "Lists the tiles and decks on the desktop with their ids, kinds, titles, sizes, materials and age; \
              tiles of an intent workspace are tagged [ws: name]; tiles with interactive elements show their state \
-             (what the user ticked, toggled, chose or typed, by element key)."
+             (what the user ticked, toggled, chose or typed, by element key). It ends with the map of the desktop \
+             on screen: where each tile is, at what size, the free cells and the screen's fold."
                 .into()
         },
         schema: || {
@@ -67,8 +68,10 @@ fn describe_render_ui() -> String {
 fn describe_render_ui_full() -> String {
     format!(
         "{}\n\nPuts a tile on the OS desktop (a scrolling 6-column bento grid; the OS draws the frame and title). When \
-         the user wants to see, monitor or use something, use this instead of answering with text. The same id again \
-         updates the tile (the old version goes to its history).\n\
+         the user asks to see, monitor or use something, use this instead of answering with text. Only what was \
+         asked: a question or a request for ideas is answered with offer_choices, never with new tiles. The same id \
+         again updates the tile (the old version goes to its history); a new tile that shows what a tile on that \
+         desktop already shows (same recipe and source) is refused.\n\
          RECIPES (use one when it fits: the OS designs the tile for its size): recipe + fields (+ source), no spec. A \
          field is a path into the source's JSON (\"current.temp\") or, with no source, the value itself.\n{}\n\
          SPEC (when no recipe fits): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
@@ -77,6 +80,12 @@ fn describe_render_ui_full() -> String {
          a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (data, default), solid \
          (automatic for prose), ceramic (only today's single most important fact). motion {{appear: print|grow|none, \
          update: roll|flash|none}}, salience ambient|normal|notable.\n\
+         LAYOUT: the OS keeps the desktop composed by itself: a new tile goes where it fits best (one larger than \
+         every other leads), ambient and older tiles shrink to smaller sizes while the screen is full (never the \
+         largest or notable one) and grow back when there is room, gaps close, and tiles the user moved or resized \
+         stay put. The result ends with a map of the desktop (a letter per tile, . free, the screen's fold); look at \
+         it. Call arrange only when the user asks for another order or size, or the tile they asked for lands below \
+         the fold.\n\
          LIVE DATA: anything that changes gets a `source` the OS polls; you are not involved again. \
          {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, every >= 30), {{\"command\": \"shell \
          command printing JSON\", \"every\": 60}} (every >= 1) or {{\"media\": true, \"player\": \"spotify\"}}. Non-JSON \
@@ -342,6 +351,8 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     }
     fixed.extend(verdict.fixed);
     let size = verdict.size;
+    // A recipe tile is designed again for its smaller sizes, so the desktop layout can shrink it well.
+    let variants = recipe.map(|r| recipe_variants(r, args, source.is_some(), data, &size)).filter(|v| !v.is_empty());
     let material = check_enum(args, "material", MATERIALS)?;
     let salience = check_enum(args, "salience", SALIENCE)?;
     let motion = opt(args, "motion").cloned();
@@ -380,12 +391,72 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("salience", salience.map(Value::String)),
         ("data_file", data_file.map(Value::String)),
         ("workspace", workspace.map(Value::String)),
+        ("recipe", recipe.map(|r| Value::String(r.name.to_string()))),
+        ("variants", variants.map(Value::Object)),
     ] {
         if let Some(v) = value {
             view[key] = v;
         }
     }
+    if artifact::kind(id).is_none() {
+        if let Some(refusal) = duplicate(id, &view) {
+            return Err(refusal);
+        }
+    }
     Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
+}
+
+/// What a tile shows, so that a second tile of the same thing can be refused: its recipe, or for a tile
+/// written before recipes were recorded, the clock, system and media recipes recognised by their output.
+fn purpose(view: &Value) -> Option<String> {
+    if let Some(r) = view["recipe"].as_str() {
+        return Some(r.to_string());
+    }
+    match view.get("source").filter(|s| s.is_object()) {
+        None if view["spec"].to_string().contains(r#""value":"{{clock|time}}""#) => Some("clock".into()),
+        Some(s) if s["command"].as_str() == Some(recipes::SYSTEM_COMMAND) => Some("system".into()),
+        Some(s) if s["media"].as_bool() == Some(true) => Some("media".into()),
+        _ => None,
+    }
+}
+
+/// Two tiles show the same thing: the same purpose fed by the same source (refresh rate aside); without a
+/// source the content is the spec, except for a recipe without fields (the clock).
+fn same_subject(a: &Value, b: &Value) -> bool {
+    let source = |v: &Value| {
+        let mut s = v.get("source").cloned().unwrap_or(Value::Null);
+        if let Some(o) = s.as_object_mut() {
+            o.remove("every");
+        }
+        s
+    };
+    let Some(what) = purpose(a).filter(|p| purpose(b).as_ref() == Some(p)) else { return false };
+    let fieldless = recipes::find(&what).map_or(false, |r| r.fieldless());
+    source(a) == source(b) && (!source(a).is_null() || fieldless || a["spec"] == b["spec"])
+}
+
+/// The refusal for a new tile that shows what a tile on the same desktop already shows, naming that tile.
+fn duplicate(id: &str, view: &Value) -> Option<String> {
+    let what = purpose(view)?;
+    let scope = workspaces::scope(id, view);
+    let (other, v) = all_views().into_iter().find(|(o, v)| o != id && workspaces::scope(o, v) == scope && same_subject(view, v))?;
+    Some(format!(
+        "\"{other}\" ({}) already shows the {what} on this desktop. Update it with render_ui id \"{other}\" instead of \
+         adding a second tile.",
+        v["title"].as_str().unwrap_or(&other)
+    ))
+}
+
+/// render_many: two new tiles of one call that show the same thing on the same desktop.
+pub(crate) fn batch_duplicates(tiles: &[Prepared]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (j, b) in tiles.iter().enumerate() {
+        let scope = workspaces::scope(&b.id, &b.view);
+        if let Some(i) = tiles[..j].iter().position(|a| same_subject(&a.view, &b.view) && workspaces::scope(&a.id, &a.view) == scope) {
+            out.push(format!("tiles[{j}]: shows the same as tiles[{i}] (\"{}\"); keep one", tiles[i].id));
+        }
+    }
+    out
 }
 
 /// The state a tile keeps: what the user already set wins over the elements' defaults, and an explicit
@@ -434,8 +505,38 @@ pub(crate) fn place(p: Prepared) -> Result<String, String> {
     Ok(text)
 }
 
+/// The recipe's own designs for the sizes below `size` on the layout's ladder: what the tile shows when
+/// the desktop shrinks it.
+fn recipe_variants(r: &recipes::Recipe, args: &Value, has_source: bool, data: Option<&Value>, size: &str) -> serde_json::Map<String, Value> {
+    let Some(size) = os_bento::parse_size(size) else { return Default::default() };
+    os_bento::ladder(size)
+        .into_iter()
+        .map(os_bento::size_text)
+        .filter(|s| r.designed_for(s))
+        .filter_map(|s| {
+            let mut at = args.clone();
+            at["size"] = Value::String(s.clone());
+            let mut spec = recipes::expand(r, &at, has_source, data).ok().filter(|e| e.size == s)?.spec;
+            spec::strip_emoji(&mut spec);
+            taste::repair(&mut spec, "variant", &mut Vec::new());
+            Some((s, spec))
+        })
+        .collect()
+}
+
+/// The result line with the desktop map after the change, when the shell has drawn the desktop.
+fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
+    match layout::map_after(id, view) {
+        Some(map) => format!("{text}\n{map}"),
+        None => text,
+    }
+}
+
 fn render_ui(args: &Value) -> Outcome {
-    ok(place(prepare(args)?)?)
+    let p = prepare(args)?;
+    let (id, view) = (p.id.clone(), p.view.clone());
+    let text = place(p)?;
+    ok(with_map(text, &id, Some(&view)))
 }
 
 fn remove_ui(args: &Value) -> Outcome {
@@ -454,7 +555,7 @@ fn remove_ui(args: &Value) -> Outcome {
         r => r,
     };
     let entry = attic::store(&artifact::dir(id), id, reason, false)?;
-    ok(format!("\"{id}\" moved to the attic as {entry} (restorable for 7 days)."))
+    ok(with_map(format!("\"{id}\" moved to the attic as {entry} (restorable for 7 days)."), id, None))
 }
 
 /// At most `max` characters, with an ellipsis when cut.
@@ -495,5 +596,9 @@ fn list_ui(args: &Value) -> Outcome {
             format!("- {id} : {} ({what}{material}, {age}){tag}{state}", v["title"].as_str().unwrap_or(""))
         })
         .collect();
-    ok(if items.is_empty() { "The desktop has no agent tiles.".into() } else { items.join("\n") })
+    let list = if items.is_empty() { "The desktop has no agent tiles.".to_string() } else { items.join("\n") };
+    ok(match layout::map_now() {
+        Some(map) => format!("{list}\n{map}"),
+        None => list,
+    })
 }

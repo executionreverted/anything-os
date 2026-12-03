@@ -370,18 +370,18 @@ fn write_tile(id: &str, deck: &Value) -> Result<(), String> {
     artifact::write_view(id, &view)
 }
 
-/// The deck tile's lines: "01  HOOK · title", the beat label in the deck's language while it is an outline.
+/// The deck tile's lines: the slide titles, led by the beat label in the deck's language while it is an outline ("HOOK: title").
 fn tile_items(deck: &Value) -> Vec<String> {
     let deck_lang = deck["lang"].as_str().unwrap_or("en");
     let beat = |i: usize| match deck["phase"].as_str() {
         Some("outline") => {
             let (b, _) = deck["arc"][i].as_str()?.split_once(':')?;
-            lang::beat_label(b, deck_lang).map(|label| format!("{label} · "))
+            lang::beat_label(b, deck_lang).map(|label| format!("{label}: "))
         }
         _ => None,
     };
     let slides = deck["slides"].as_array().map(Vec::as_slice).unwrap_or_default();
-    slides.iter().enumerate().map(|(i, s)| format!("{:02}  {}{}", i + 1, beat(i).unwrap_or_default(), s["title"].as_str().unwrap_or(""))).collect()
+    slides.iter().enumerate().map(|(i, s)| format!("{}{}", beat(i).unwrap_or_default(), s["title"].as_str().unwrap_or(""))).collect()
 }
 
 fn push_lints(text: &mut String, lints: &[String]) {
@@ -527,8 +527,8 @@ mod tests {
             "arc": ["hook: a", "tension: b", "evidence: c", "turn: d", "close: e"],
             "slides": [{ "title": "Bir" }, { "title": "İki" }, { "title": "Üç" }, { "title": "Dört" }, { "title": "Beş" }] });
         let items = tile_items(&deck);
-        assert_eq!(items, ["01  KANCA · Bir", "02  GERİLİM · İki", "03  KANIT · Üç", "04  DÖNÜŞ · Dört", "05  KAPANIŞ · Beş"]);
+        assert_eq!(items, ["KANCA: Bir", "GERİLİM: İki", "KANIT: Üç", "DÖNÜŞ: Dört", "KAPANIŞ: Beş"]);
         let en = json!({ "phase": "outline", "lang": "en", "arc": ["hook: a"], "slides": [{ "title": "One" }] });
-        assert_eq!(tile_items(&en), ["01  HOOK · One"]);
+        assert_eq!(tile_items(&en), ["HOOK: One"]);
     }
 }

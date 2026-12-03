@@ -77,11 +77,11 @@ pub fn page(deck: &Value, n: usize, m: &dyn Measure, src: &Source) -> Page {
     page.balanced = true;
     let mut c = Composer::new(m, page, src);
 
-    // System identity: the kicker "03 / 12 · DECK TITLE" and the capsule segments.
-    let section = c.upper(deck["title"].as_str().unwrap_or(""));
-    let number = format!("{:02} / {:02}", n + 1, all.len());
-    let kicker = if section.is_empty() { number } else { format!("{number} · {section}") };
-    c.text(Role::Kicker, Rect::new(MARGIN, 72.0, W - 2.0 * MARGIN, 32.0), &kicker, Style::new(22.0, 400, true, 1), Ink::Muted);
+    // System identity: the kicker (the deck title) and the capsule segments, which also say where the slide is.
+    let kicker = c.upper(deck["title"].as_str().unwrap_or(""));
+    if !kicker.is_empty() {
+        c.text(Role::Kicker, Rect::new(MARGIN, 72.0, W - 2.0 * MARGIN, 32.0), &kicker, Style::new(22.0, 400, true, 1), Ink::Muted);
+    }
     let count = all.len().min(24);
     let seg_w = 28.0 + 8.0;
     let seg_rect = Rect::new((W - seg_w * count as f32 + 8.0) / 2.0, H - 72.0, seg_w * count as f32 - 8.0, 8.0);
@@ -315,7 +315,7 @@ fn quote(c: &mut Composer, s: &Slide) {
     let block = crate::fit::fit(c.m, &text, &style, area.w, 560.0).height() + if by.is_empty() { 0.0 } else { 80.0 };
     let q = c.text(Role::Quote, Rect::new(area.x, base(TOP + (area.h - block) / 2.0), area.w, 560.0), &text, style, Ink::Fg);
     if !by.is_empty() {
-        c.label(cols(1, 10, base(q.bottom() + 40.0), 40.0), &format!("— {by}"), 22.0, Ink::Muted);
+        c.label(cols(1, 10, base(q.bottom() + 40.0), 40.0), &by, 22.0, Ink::Muted);
     }
 }
 
@@ -387,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn kicker_numbers_the_slide_and_names_the_deck() {
+    fn kicker_names_the_deck() {
         let page = &lay(&crate::fixtures::q4())[1];
         let kicker = page.items.iter().find(|i| i.role == Role::Kicker).unwrap();
-        assert_eq!(kicker.plain().unwrap(), "02 / 10 · Q4 PLANS");
+        assert_eq!(kicker.plain().unwrap(), "Q4 PLANS");
     }
 
     #[test]

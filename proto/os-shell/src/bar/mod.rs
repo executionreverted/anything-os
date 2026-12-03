@@ -8,6 +8,7 @@ pub mod power;
 pub mod sound;
 pub mod ui;
 pub mod weather;
+pub mod wstabs;
 
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -120,7 +120,7 @@ pub fn list() -> Vec<Entry> {
             let mut e = fsops::entry_of(&d.path())?;
             if let Some((original, date)) = read_info(&root, &id) {
                 e.name = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(e.name);
-                e.note = Some(format!("{} · {date}", fsops::display_path(original.parent().unwrap_or(Path::new("/")))));
+                e.note = Some(format!("{}, {date}", fsops::display_path(original.parent().unwrap_or(Path::new("/")))));
             }
             e.hidden = false;
             e.trash_id = Some(id);

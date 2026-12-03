@@ -17,11 +17,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
     }
 
-    fn index(&self, i: usize, color: gpui::Rgba) -> gpui::Div {
-        div().flex_none().pt(px(2.0)).font_family(style::mono()).text_size(px(11.0)).text_color(color).child(format!("{:02}", i + 1))
-    }
-
-    /// Numbered rows. Right-click offers the host's item actions; in the focus view each row is a
+    /// Rows, each led by the element's icon or a small dot. Right-click offers the host's item actions; in the focus view each row is a
     /// key that asks the agent about it.
     pub(crate) fn list(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let compact = self.sc.compact;
@@ -40,7 +36,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .gap(px(12.0))
                     .child(match self.named_icon(mark, 14.0, pal.muted) {
                         Some(icon) => div().flex_none().pt(px(3.0)).child(icon),
-                        None => self.index(i, pal.faint),
+                        None => div().flex_none().pt(px(8.0)).child(div().size(px(4.0)).rounded_full().bg(pal.faint)),
                     })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut H, _e, _w, _cx| this.on_menu(MenuExtra::Item(menu_text.clone()))));
                 if compact {
@@ -112,7 +108,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
     }
 
-    /// Numbered steps: done ones are muted with a filled marker, `current` has a ring, later ones are faint.
+    /// Steps in order: done ones are muted with a filled marker, `current` has a ring, later ones are faint.
     pub(crate) fn steps(&self, el: &Value) -> AnyElement {
         let pal = *self.pal();
         let current = props::num(el, "current").map_or(0, |n| n as usize);
@@ -129,7 +125,6 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(self.index(i, if i == current { pal.fg } else { pal.faint }).pt(px(0.0)))
                 .child(marker)
                 .child(self.cell(row_text(r), style::size::BODY).flex_1().text_color(ink))
         });

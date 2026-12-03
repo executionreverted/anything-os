@@ -220,7 +220,7 @@ impl Shell {
         items.push(Item::new(i18n::t("m_refer"), Action::Refer(id.to_string())));
         if view.source.is_some() {
             items.push(Item::new(i18n::t("m_refresh_now"), Action::Refresh(id.to_string())));
-        } else if !view.native {
+        } else {
             items.push(Item::new(i18n::t("m_refresh_agent"), Action::Refresh(id.to_string())));
             items.push(Item::new(i18n::t("m_make_live"), Action::Prompt(format!(
                 "Convert the '{title}' tile (id: {id}) into a live tile: give it a source (url or command) and bind its values, so the OS keeps it updated."
@@ -233,10 +233,8 @@ impl Shell {
         items.push(Item::sep());
         items.push(Item::new(i18n::tf("m_resize", format!("{w}×{h}")), Action::Resize(id.to_string())));
         items.push(Item::new(if self.desk.edit { i18n::t("m_done_edit") } else { i18n::t("m_edit_layout") }, Action::ToggleEdit));
-        if !view.native {
-            items.push(Item::sep());
-            items.push(Item::new(i18n::t("m_remove"), Action::Remove(id.to_string())).danger());
-        }
+        items.push(Item::sep());
+        items.push(Item::new(i18n::t("m_remove"), Action::Remove(id.to_string())).danger());
         self.open_menu(Part::Desktop, x, y, title, items);
     }
 
@@ -255,14 +253,17 @@ impl Shell {
     }
 
     pub(crate) fn orb_menu(&mut self, x: f32, y: f32) {
-        let items = vec![
-            Item::new(i18n::t("m_talk"), Action::Ask(String::new())),
+        let mut items = vec![Item::new(i18n::t("m_talk"), Action::Ask(String::new()))];
+        if let Some(effort) = self.effort_label() {
+            items.push(Item::new(format!("{} {effort}", i18n::t("m_effort")), Action::Slash("/effort")));
+        }
+        items.extend([
             Item::new(i18n::t("m_heartbeat"), Action::Slash("/heartbeat")),
             Item::sep(),
             Item::new(i18n::t("app_settings"), Action::Settings),
             Item::sep(),
             Item::new(i18n::t("m_new_session"), Action::Slash("/new")).danger(),
-        ];
+        ]);
         self.open_menu(Part::Dock, x, y, i18n::t("agent").to_string(), items);
     }
 
@@ -468,7 +469,6 @@ impl Shell {
         let title = m.title.upper();
         let items = m.items.clone();
         let danger_hovered = hover.and_then(|h| items.get(h)).map_or(false, |it| it.danger);
-        let mut n = 0;
         let rows: Vec<AnyElement> = items
             .iter()
             .enumerate()
@@ -476,7 +476,6 @@ impl Shell {
                 let Some(action) = it.action.clone() else {
                     return div().h(px(SEP_H)).flex().items_center().px(px(10.0)).child(div().h(px(1.0)).w_full().bg(style::edge())).into_any_element();
                 };
-                n += 1;
                 let hot = hover == Some(i);
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))
@@ -497,7 +496,6 @@ impl Shell {
                             cx.notify();
                         }
                     }))
-                    .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(format!("{n:02}")))
                     .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()))
                     .on_mouse_down(
                         MouseButton::Left,

@@ -221,7 +221,7 @@ fn deck_guide() -> String {
          chart-hero) per 4 slides; the first and last slides are not lists; at least 20% of slides carry a Display, Chart, \
          dithered Image, Pattern or Glyph; titles at most 8 words, statements at most 12, lists at most 5 items; a \
          deck over 8 slides has a number or image-full slide; the signature's move appears in a slide.\n\
-         Every slide gets the system identity automatically: a mono kicker (03 / 12 · SECTION), capsule segments at the \
+         Every slide gets the system identity automatically: a mono kicker (the deck title), capsule segments at the \
          bottom and at most one dot-matrix hero. The stage opens only when the user presses PRESENT (play_deck offers it).\n\
          EXAMPLE DECKS (the two create_deck calls of each; the numbers come from the user's data_file or carry est:true):\n{}",
         MOVES.join(", "),

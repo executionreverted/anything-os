@@ -6,7 +6,7 @@ export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/1000/hypr | head -1)
 # Close the test terminal so the desktop is visible.
 sleep 2
 grim /tmp/shot-desktop.png && echo "desktop screenshot taken"
-echo "/open ${1:-os-clock}" >> ~/.local/state/os-shell/inbox
+echo "/open ${1:?tile id}" >> ~/.local/state/os-shell/inbox
 sleep 2
 grim /tmp/shot-expanded.png && echo "expanded screenshot taken"
 echo "/open-close" > /dev/null

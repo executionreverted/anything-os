@@ -799,8 +799,15 @@ impl Settings {
                     .cursor_pointer()
                     .hover(|st| st.bg(style::tile_hover()).border_color(style::edge_lit()))
                     .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
-                    .child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(s.title)))
-                    .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).truncate().child(self.summary(s.id).upper()))
+                    .child(icon(s.icon, 20.0, style::muted()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(s.title)))
+                            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).truncate().child(self.summary(s.id).upper())),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.open_section(i, cx);
                         cx.notify();
@@ -834,6 +841,7 @@ impl Settings {
                             .when(on, |d| d.bg(style::tile_hover()))
                             .cursor_pointer()
                             .hover(|s| s.bg(style::tile_hover()))
+                            .child(icon(SECTIONS[i].icon, 16.0, style::muted()))
                             .child(div().flex_1().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(SECTIONS[i].title)))
                             .child(ui::label(self.summary(SECTIONS[i].id)).text_color(style::faint()))
                             .child(icon(Icon::ChevronRight, 16.0, style::muted()))

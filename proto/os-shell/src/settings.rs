@@ -8,7 +8,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ConfigOption {
     pub id: String,
     pub name: String,
@@ -37,6 +37,26 @@ pub fn parse(v: &Value) -> Vec<ConfigOption> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The ACP config option id for thinking effort, and the value used until the user picks one.
+const EFFORT: &str = "effort";
+const DEFAULT_EFFORT: &str = "medium";
+
+/// Effort levels from least to most; a harness's "default" counts as medium.
+fn effort_rank(v: &str) -> Option<usize> {
+    let v = if v == "default" { "medium" } else { v };
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max"].iter().position(|l| *l == v)
+}
+
+/// The offered effort closest to `want` (ties go to the lower level).
+fn nearest_effort(want: &str, options: &[(String, String)]) -> Option<String> {
+    let w = effort_rank(want)?;
+    options
+        .iter()
+        .filter_map(|(v, _)| effort_rank(v).map(|r| (r.abs_diff(w), r, v)))
+        .min_by_key(|(d, r, _)| (*d, *r))
+        .map(|(_, _, v)| v.clone())
 }
 
 fn prefs_path() -> PathBuf {
@@ -84,15 +104,40 @@ impl Shell {
         let prefs = load_prefs();
         let mut to_apply = Vec::new();
         for o in &self.config {
-            if let Some(want) = prefs.get(&o.id).and_then(|x| x.as_str()) {
-                if want != o.current && o.options.iter().any(|(val, _)| val == want) {
-                    to_apply.push((o.id.clone(), want.to_string()));
+            // Effort defaults to medium when the user never chose one.
+            let want = prefs.get(&o.id).and_then(|x| x.as_str()).or((o.id == EFFORT).then_some(DEFAULT_EFFORT));
+            let want = match want {
+                Some(w) if o.options.iter().any(|(val, _)| val == w) => Some(w.to_string()),
+                // An effort this model doesn't offer: its nearest offered level.
+                Some(w) if o.id == EFFORT => nearest_effort(w, &o.options),
+                _ => None,
+            };
+            if let Some(want) = want {
+                if want != o.current {
+                    to_apply.push((o.id.clone(), want));
                 }
             }
         }
         for (id, val) in to_apply {
             self.set_config(&id, &val, false);
         }
+    }
+
+    /// The effort option and its current value's display name, when the harness offers one.
+    pub(crate) fn effort_label(&self) -> Option<String> {
+        let o = self.config.iter().find(|o| o.id == EFFORT)?;
+        Some(o.options.iter().find(|(v, _)| *v == o.current).map_or_else(|| o.current.clone(), |(_, n)| n.clone()))
+    }
+
+    /// Steps the effort to the next offered value (wrapping) and keeps it as the preference.
+    pub(crate) fn cycle_effort(&mut self) {
+        let Some(o) = self.config.iter().find(|o| o.id == EFFORT) else { return };
+        if o.options.is_empty() {
+            return;
+        }
+        let i = o.options.iter().position(|(v, _)| *v == o.current).map_or(0, |i| (i + 1) % o.options.len());
+        let next = o.options[i].0.clone();
+        self.set_config(EFFORT, &next, true);
     }
 
     pub(crate) fn set_config(&mut self, id: &str, value: &str, persist: bool) {
@@ -131,10 +176,16 @@ impl Shell {
                     .justify_between()
                     .child(
                         div()
+                            .id("agent-label")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
                             .font_family(style::mono())
                             .text_size(px(11.0))
                             .text_color(style::muted())
-                            .child(i18n::tf("agent_label", self.agent_cmd.upper())),
+                            .tooltip(os_ui::icons::tip(i18n::t("agent")))
+                            .child(os_ui::icons::icon(os_ui::icons::Icon::Bot, 14.0, style::muted()))
+                            .child(self.agent_cmd.upper()),
                     )
                     .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::faint()).child(i18n::t("esc_close"))),
             );
@@ -216,5 +267,22 @@ impl Shell {
             }
         }
         panel.child(self.render_ws_consent(cx)).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nearest_effort;
+
+    fn opts(v: &[&str]) -> Vec<(String, String)> {
+        v.iter().map(|x| (x.to_string(), x.to_string())).collect()
+    }
+
+    #[test]
+    fn medium_falls_back_to_the_nearest_offered_effort() {
+        assert_eq!(nearest_effort("medium", &opts(&["low", "high", "max", "default"])).as_deref(), Some("default"));
+        assert_eq!(nearest_effort("medium", &opts(&["low", "high", "max"])).as_deref(), Some("low"));
+        assert_eq!(nearest_effort("xhigh", &opts(&["low", "high", "max"])).as_deref(), Some("high"));
+        assert_eq!(nearest_effort("bogus", &opts(&["low"])), None);
     }
 }

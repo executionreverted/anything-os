@@ -289,7 +289,7 @@ impl Files {
             items.push(item(Icon::FolderTree, "m_organize", None, Act::Organize));
         }
         let n = self.targets().len();
-        let title = if n == 0 { t("agent").to_string() } else { format!("{} · {}", t("agent"), tf("n_items", n)) };
+        let title = if n == 0 { t("agent").to_string() } else { format!("{}, {}", t("agent"), tf("n_items", n)) };
         self.menu = Some(Menu::new(x, y, title, items));
     }
 
@@ -326,7 +326,7 @@ impl Files {
         if items.is_empty() {
             items.push(MenuItem { icon: Icon::Info, text: Text::Key("no_apps"), hint: None, act: Some(Act::Open), danger: false, checked: false });
         }
-        let mut m = Menu::new(x, y, format!("{} · {mime}", t("m_open_with")), items);
+        let mut m = Menu::new(x, y, format!("{} {mime}", t("m_open_with")), items);
         m.highlight(0);
         self.menu = Some(m);
     }
@@ -424,9 +424,9 @@ impl Files {
             }
             Act::Launch(app, paths) => {
                 if let Err(e) = apps::launch(&app, &paths) {
-                    self.set_status(format!("{} · {e}", t("error")), true, cx);
+                    self.set_status(format!("{}: {e}", t("error")), true, cx);
                 } else {
-                    self.set_status(format!("{} · {}", t("opening"), app.name), false, cx);
+                    self.set_status(format!("{} {}", t("opening"), app.name), false, cx);
                 }
             }
             Act::Reveal(p) => {
@@ -436,7 +436,7 @@ impl Files {
             }
             Act::Terminal(dir) => {
                 if let Err(e) = fsops::open_terminal(&dir) {
-                    self.set_status(format!("{} · {e}", t("error")), true, cx);
+                    self.set_status(format!("{}: {e}", t("error")), true, cx);
                 }
             }
             Act::CopyPath => {
@@ -680,7 +680,7 @@ impl Files {
             DialogKind::Conflict { names, .. } => {
                 let body = match names.as_slice() {
                     [one] => one.clone(),
-                    many => format!("{} · {}", tf("n_items", many.len()), many.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
+                    many => format!("{}: {}", tf("n_items", many.len()), many.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
                 };
                 let choice = |id: &'static str, ic: Icon, k: &'static str, hint: &'static str, policy: jobs::Conflict, primary: bool| {
                     key(id, ic, t(k).into(), hint, false, primary)

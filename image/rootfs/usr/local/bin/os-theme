@@ -538,7 +538,7 @@ input-field {
 
 label {
     monitor =
-    text = <span letter_spacing="1500">LOCKED · \$USER</span>
+    text = <span letter_spacing="1500">\$USER</span>
     font_family = $mono
     font_size = 9
     color = rgb($(hx "$faint"))
@@ -605,11 +605,11 @@ if [[ \${COLORTERM:-} == truecolor || \${COLORTERM:-} == 24bit ]]; then
 else
   __os_c_user='\e[37m' __os_c_sep='\e[90m' __os_c_dir='\e[97m' __os_c_err='\e[31m'
 fi
-# cnr · ~/dir ›   (the arrow turns accent after a non-zero exit)
+# cnr ~/dir ›   (the arrow turns accent after a non-zero exit)
 __os_prompt() {
   local rc=\$? a=\$__os_c_sep
   (( rc )) && a=\$__os_c_err
-  PS1="\[\${__os_c_user}\]\u\[\${__os_c_sep}\] · \[\${__os_c_dir}\]\w \[\${a}\]›\[\e[0m\] "
+  PS1="\[\${__os_c_user}\]\u \[\${__os_c_dir}\]\w \[\${a}\]›\[\e[0m\] "
 }
 if [[ "\$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
   [[ " \${PROMPT_COMMAND[*]} " == *" __os_prompt "* ]] || PROMPT_COMMAND=(__os_prompt "\${PROMPT_COMMAND[@]}")
@@ -657,7 +657,7 @@ EOF
     "bar": { "color": { "elapsed": "97", "total": "90" } }
   },
   "modules": [
-    { "type": "title", "format": "{user-name} · {host-name}" },
+    { "type": "title", "format": "{user-name} {host-name}" },
     "break",
     { "type": "os", "key": "OS", $k },
     { "type": "kernel", "key": "KERNEL", $k },

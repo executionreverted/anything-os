@@ -684,6 +684,53 @@ impl Clock {
     }
 }
 
+/// Whether a toggled thing (a panel, a card, a row of chips) is there: 0 gone, 1 shown, sprung
+/// between on its own clock. It opens with the preset it is given and closes with CLOSE (lands
+/// without a bounce). Step it in the frame that draws it; at rest it asks for no frames.
+#[derive(Clone, Copy, Debug)]
+pub struct Presence {
+    v: Spring,
+    open: Preset,
+    clock: Clock,
+    moving: bool,
+}
+
+impl Presence {
+    /// Gone, at rest.
+    pub fn new(open: Preset) -> Self {
+        Presence { v: Spring::ratio(open, 0.0), open, clock: Clock::new(), moving: false }
+    }
+
+    /// Heads for shown or gone, steps by the time since its last step and returns the value
+    /// (an overshooting preset passes 1 briefly).
+    pub fn step(&mut self, shown: bool, reduce: bool) -> f32 {
+        let target = if shown { 1.0 } else { 0.0 };
+        if self.v.target() != target {
+            self.v.to_with(target, if shown { self.open } else { Preset::Close });
+        }
+        let dt = self.clock.tick();
+        self.moving = self.v.step(dt, reduce);
+        if !self.moving {
+            self.clock.rest();
+        }
+        self.v.get()
+    }
+
+    pub fn get(&self) -> f32 {
+        self.v.get()
+    }
+
+    /// Still to be drawn: shown, or on its way out.
+    pub fn visible(&self) -> bool {
+        self.v.get() > 0.0 || self.v.target() > 0.0
+    }
+
+    /// It moved in its last step (the surface wants another frame).
+    pub fn moving(&self) -> bool {
+        self.moving
+    }
+}
+
 /// Smoothstep of `t` between `a` and `b` (0 before, 1 after): for opacity derived from a
 /// geometry spring's progress ("content appears at 60% of the travel").
 pub fn ramp(t: f32, a: f32, b: f32) -> f32 {
@@ -988,6 +1035,18 @@ mod tests {
         assert_eq!(c.tick_at(t0 + Duration::from_secs(5)), Clock::MAX_DT);
         c.rest();
         assert_eq!(c.tick_at(t0 + Duration::from_secs(60)), Clock::FIRST_DT);
+    }
+
+    #[test]
+    fn presence_opens_closes_and_rests() {
+        let mut p = Presence::new(Preset::Pop);
+        assert!(!p.visible());
+        let v = p.step(true, false);
+        assert!(v > 0.0 && v < 1.0 && p.moving() && p.visible(), "the first frame moves a little: {v}");
+        assert_eq!(p.step(true, true), 1.0, "reduce motion lands at once");
+        assert!(!p.moving());
+        assert_eq!(p.step(false, true), 0.0);
+        assert!(!p.visible() && !p.moving());
     }
 
     #[test]

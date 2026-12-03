@@ -57,6 +57,9 @@ load_if_exists(home .. "/.config/os/display.lua")
 -- The field and the desktop must not fade in: a restarted one would flash over the other.
 hl.layer_rule({ name = "os-backdrop", match = { namespace = "^os-backdrop$" }, no_anim = true })
 hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_anim = true })
+-- The bar's surface grows while a dropdown is open and shrinks after it; the shell animates the dropdown
+-- itself, so the compositor must not also animate (stretch) the surface's size changes.
+hl.layer_rule({ name = "os-bar", match = { namespace = "^os-bar$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- Idle: lock after idle_lock, screen off after idle_screen_off (~/.config/hypr/hypridle.conf, from os-theme).

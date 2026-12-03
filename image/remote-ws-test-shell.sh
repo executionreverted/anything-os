@@ -57,7 +57,7 @@ R=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render_
 check "composer render_ui without workspace is refused" 'echo "$R" | jq -e ".result.isError" >/dev/null'
 R=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render_ui","arguments":{"id":"probe","workspace":"no-such-ws","title":"x","spec":'"$SPEC"'}}}' X=1)
 check "unknown workspace is refused" 'echo "$R" | jq -e ".result.isError" >/dev/null'
-R=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remove_ui","arguments":{"id":"os-clock"}}}' OS_MCP_PROFILE=composer)
+R=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remove_ui","arguments":{"id":"weather"}}}' OS_MCP_PROFILE=composer)
 check "composer cannot remove a global tile" 'echo "$R" | jq -e ".result.isError" >/dev/null'
 R=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace_list","arguments":{}}}' X=1)
 check "workspace_list answers" 'echo "$R" | jq -e ".result.isError | not" >/dev/null'

@@ -12,13 +12,13 @@ env_logger = "0.11"
 log = "0.4"
 serde_json = "1"
 chrono = "0.4"
-sysinfo = "0.37"
 ureq = "2"
 # Wakes the top bar from its status threads (bar/).
 async-channel = "2"
 os-ui = { path = "../os-ui" }
 os-genui = { path = "../os-genui" }
 os-wsfiles = { path = "../os-wsfiles" }
+os-bento = { path = "../os-bento" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"

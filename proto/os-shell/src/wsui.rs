@@ -1,18 +1,96 @@
-//! Workspace UI on the dock layer (docs/workspaces.md 9.6): workspace chips beside the closed dock
-//! (index + label, the active one lit; a click switches by id), the activity history of composer turns,
-//! and the notices (prepared · Undo · Don't do this, budget, changed outside · Review, agent proposal ·
-//! Review, consent mismatch, failures, the composer's closing sentence, and the host of a workspace
-//! tile's link before it opens). Notice actions run off the UI thread (workspaces.rs).
+//! Workspace UI: the workspaces as the top bar's tabs show them (`ws_tabs`, drawn by bar/wstabs.rs),
+//! the composer's activity history as rows for the active tab's dropdown (`activity_rows`, drawn by
+//! bar/panels.rs), and on the dock layer the notices (prepared · Undo · Don't do this, budget, changed
+//! outside · Review, agent proposal · Review, consent mismatch, failures, the composer's closing
+//! sentence, and the host of a workspace tile's link before it opens). Notice actions run off the UI
+//! thread (workspaces.rs).
 use crate::i18n::Upper;
-use crate::workspaces::{os_ws, NoticeKind};
-use crate::{apps, hyprws, i18n, style, Shell};
+use crate::workspaces::{os_ws, Notice, NoticeKind};
+use crate::{apps, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use os_ui::look::look;
+use os_ui::motion::{ramp, Preset, Presence};
 
-const CHIP_H: f32 = 28.0;
 const NOTICE_W: f32 = 380.0;
-/// Advance of a mono 10 px character (input regions are estimated from it).
-const MONO_10_CH: f32 = 6.2;
 const DIFF_LINES: usize = 16;
+
+/// Space above each notice card in the stack.
+const CARD_GAP: f32 = 8.0;
+
+/// A notice card on screen: the notice as last seen (a card on its way out still draws it) and its
+/// presence.
+struct Card {
+    notice: Notice,
+    presence: Presence,
+    live: bool,
+}
+
+/// How the notice cards come and go: a card rises into the stack (SETTLE) and collapses out of it
+/// (CLOSE), the others moving up or down with it. Stepped in the dock frame that draws them.
+pub(crate) struct WsMotion {
+    cards: Vec<Card>,
+}
+
+impl WsMotion {
+    pub fn new() -> Self {
+        Self { cards: Vec::new() }
+    }
+
+    /// Something moved in the last dock frame.
+    pub fn moving(&self) -> bool {
+        self.cards.iter().any(|c| c.presence.moving())
+    }
+
+    /// Follows the notices: new ones get a card, gone ones' cards leave.
+    fn sync(&mut self, notices: &[Notice], reduce: bool) {
+        for c in self.cards.iter_mut() {
+            match notices.iter().find(|n| n.id == c.notice.id) {
+                Some(n) => {
+                    c.notice = n.clone();
+                    c.live = true;
+                }
+                None => c.live = false,
+            }
+        }
+        for n in notices {
+            if !self.cards.iter().any(|c| c.notice.id == n.id) {
+                self.cards.push(Card { notice: n.clone(), presence: Presence::new(Preset::Settle), live: true });
+            }
+        }
+        for c in self.cards.iter_mut() {
+            c.presence.step(c.live, reduce);
+        }
+        self.cards.retain(|c| c.presence.visible());
+    }
+}
+
+/// One intent workspace in the top bar.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct WsTab {
+    pub index: i64,
+    pub name: String,
+    pub label: String,
+    /// The icon named in its definition.
+    pub icon: String,
+    pub active: bool,
+    /// The composer is preparing it.
+    pub busy: bool,
+}
+
+/// Composer turns the activity dropdown lists.
+const ACTIVITY_ROWS: usize = 12;
+
+/// One composer turn as the activity dropdown shows it.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ActivityRow {
+    /// Local time, HH:MM.
+    pub at: String,
+    /// The workspace's label.
+    pub ws: String,
+    /// What changed (the composer's closing sentence, or why the turn failed).
+    pub text: String,
+    pub tools: usize,
+}
 
 /// The host of a URL as the user should see it before it opens (userinfo and port dropped).
 pub fn host_of(url: &str) -> String {
@@ -114,152 +192,44 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Chips, activity history and notices. `dock_h` is the dock's current height.
+    /// The notices, stacked above the dock's right side. `dock_h` is the dock's current height.
     pub(crate) fn render_ws_layer(&mut self, vw: f32, vh: f32, dock_h: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        let dock_x = (vw - self.desk.dock_w) / 2.0;
         let dock_y = vh - 24.0 - dock_h;
-        if !self.desk.typing && (!self.ws.defs.is_empty() || !self.ws.activity.is_empty()) {
-            let chips_y = dock_y + (dock_h - CHIP_H) / 2.0;
-            out.push(self.render_ws_chips(dock_x, chips_y, cx));
-            if self.ws_composing().is_some() && !self.ws.show_activity {
-                out.push(
-                    div()
-                        .absolute()
-                        .right(px(vw - dock_x + 12.0))
-                        .top(px(chips_y - 20.0))
-                        .font_family(style::mono())
-                        .text_size(px(10.0))
-                        .text_color(style::faint())
-                        .child(i18n::t("workspace_composing").upper())
-                        .into_any_element(),
-                );
-            }
-            if self.ws.show_activity {
-                out.push(self.render_activity(dock_x, dock_y - 12.0));
-            }
-        }
-        if !self.ws.notices.is_empty() {
+        let reduce = look().reduce_motion;
+        self.ws.ui.sync(&self.ws.notices, reduce);
+        if !self.ws.ui.cards.is_empty() {
             out.push(self.render_notices(vw, dock_y - 16.0, cx));
         }
         out
     }
 
-    fn render_ws_chips(&mut self, right: f32, y: f32, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.ws.active.id;
-        let composing = self.ws_composing().map(String::from);
-        let mut chips: Vec<AnyElement> = Vec::new();
-        let mut w = 0.0;
-        for d in &self.ws.defs {
-            let on = active == Some(d.index);
-            let busy = composing.as_deref() == Some(d.name.as_str());
-            let text = format!("{} {}{}", d.index, d.label().upper(), if busy { " …" } else { "" });
-            w += text.chars().count() as f32 * MONO_10_CH + 20.0 + 6.0;
-            let index = d.index;
-            chips.push(
-                div()
-                    .id(SharedString::from(format!("ws-chip-{}", d.name)))
-                    .flex_none()
-                    .h(px(CHIP_H))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .cursor_pointer()
-                    .when(on, |c| c.bg(style::text()).border_color(style::text()).text_color(style::bg()))
-                    .when(!on, |c| c.bg(style::tile()).border_color(style::edge()).text_color(style::muted()).hover(|s| s.border_color(style::edge_lit())))
-                    .child(text)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_this, _e, _w, cx| {
-                            hyprws::focus(index);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if !self.ws.activity.is_empty() {
-            let label = i18n::t("ws_activity").upper();
-            w += label.chars().count() as f32 * MONO_10_CH + 20.0 + 6.0;
-            let open = self.ws.show_activity;
-            chips.push(
-                div()
-                    .id("ws-activity")
-                    .flex_none()
-                    .h(px(CHIP_H))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(if open { style::edge_lit() } else { style::edge() })
-                    .bg(style::tile())
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(if open { style::text() } else { style::faint() })
-                    .cursor_pointer()
-                    .child(label)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _e, _w, cx| {
-                            this.ws.show_activity = !this.ws.show_activity;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let x = right - 12.0 - w;
-        self.desk.hit.push((x, y, w, CHIP_H));
-        div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(CHIP_H)).flex().gap(px(6.0)).children(chips).into_any_element()
-    }
-
-    /// The composer's turns, newest first ("09:13 WORK · 2 tiles updated · 3 tools").
-    fn render_activity(&mut self, right: f32, bottom: f32) -> AnyElement {
-        let rows: Vec<AnyElement> = self
-            .ws
+    /// The composer's turns for the activity dropdown, newest first.
+    pub(crate) fn activity_rows(&self) -> Vec<ActivityRow> {
+        self.ws
             .activity
             .iter()
             .rev()
-            .take(12)
-            .map(|a| {
-                let tools = if a.tools > 0 { format!(" · {}", i18n::tf("ws_tools", a.tools)) } else { String::new() };
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(a.at.format("%H:%M").to_string()))
-                    .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(self.ws.label_of(&a.ws).upper()))
-                    .child(div().min_w_0().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(format!("{}{tools}", a.text)))
-                    .into_any_element()
+            .take(ACTIVITY_ROWS)
+            .map(|a| ActivityRow { at: a.at.format("%H:%M").to_string(), ws: self.ws.label_of(&a.ws), text: a.text.clone(), tools: a.tools })
+            .collect()
+    }
+
+    /// The intent workspaces as the top bar shows them: the active one, and those being composed.
+    pub(crate) fn ws_tabs(&self) -> Vec<WsTab> {
+        let active = self.ws.active.id;
+        self.ws
+            .defs
+            .iter()
+            .map(|d| WsTab {
+                index: d.index,
+                name: d.name.clone(),
+                label: d.label().to_string(),
+                icon: d.icon.clone(),
+                active: active == Some(d.index),
+                busy: self.ws.pending.contains(&d.name) || self.composer.busy_with(&d.name),
             })
-            .collect();
-        let h = 40.0 + rows.len() as f32 * 20.0;
-        let w = NOTICE_W;
-        let x = (right - 12.0 - w).max(12.0);
-        self.desk.hit.push((x, bottom - h, w, h));
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(bottom - h))
-            .w(px(w))
-            .h(px(h))
-            .p(px(14.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .overflow_hidden()
-            .rounded(px(14.0))
-            .bg(style::tile())
-            .border_1()
-            .border_color(style::edge())
-            .child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_activity").upper()))
-            .children(rows)
-            .into_any_element()
+            .collect()
     }
 
     fn notice_text(&self, kind: &NoticeKind, ws: Option<&str>) -> String {
@@ -280,8 +250,7 @@ impl Shell {
             NoticeKind::ChangedOutside => named("ws_changed_outside"),
             NoticeKind::Proposal => named("ws_proposal"),
             NoticeKind::ConsentMismatch => i18n::t("ws_consent_mismatch").to_string(),
-            NoticeKind::Failed => named("ws_failed"),
-            NoticeKind::Said(s) => format!("{name} · {s}"),
+            NoticeKind::Said(s) => format!("{name}: {s}"),
             NoticeKind::OpenUrl(url) => i18n::t("ws_open_host").replace("{host}", &host_of(url)),
         }
     }
@@ -289,9 +258,9 @@ impl Shell {
     fn render_notices(&mut self, vw: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut total = 0.0;
-        let notices: Vec<(u64, NoticeKind, Option<String>, Option<Vec<(char, String)>>, Option<String>, bool)> =
-            self.ws.notices.iter().map(|n| (n.id, n.kind.clone(), n.ws.clone(), n.diff.clone(), n.error.clone(), n.until.is_none())).collect();
-        for (id, kind, ws, diff, error, sticky) in notices {
+        let notices: Vec<(Notice, f32, bool)> = self.ws.ui.cards.iter().map(|c| (c.notice.clone(), c.presence.get(), c.live)).collect();
+        for (Notice { id, kind, ws, diff, error, until }, p, live) in notices {
+            let sticky = until.is_none();
             let text = self.notice_text(&kind, ws.as_deref());
             let mut keys: Vec<AnyElement> = Vec::new();
             let ws_name = ws.clone().unwrap_or_default();
@@ -399,7 +368,7 @@ impl Shell {
                             .into_any_element(),
                     );
                 }
-                NoticeKind::Budget | NoticeKind::Failed | NoticeKind::Said(_) => {}
+                NoticeKind::Budget | NoticeKind::Said(_) => {}
             }
             if sticky {
                 keys.push(
@@ -437,10 +406,16 @@ impl Shell {
                 + diff_rows.len() as f32 * 14.0
                 + if empty_diff { 14.0 } else { 0.0 }
                 + if error.is_some() { 16.0 } else { 0.0 };
-            total += h + 8.0;
-            cards.push(
-                div()
+            // Its share of the stack grows and shrinks with its presence; the card, pinned to the
+            // share's top, rises into it from below and sinks out of it.
+            let slot = (h + CARD_GAP) * p.max(0.0);
+            total += slot;
+            let card = div()
                     .id(SharedString::from(format!("notice-{id}")))
+                    .absolute()
+                    .top(px(CARD_GAP))
+                    .left_0()
+                    .opacity(ramp(p, 0.2, 0.9))
                     .w(px(NOTICE_W))
                     .p(px(14.0))
                     .flex()
@@ -455,7 +430,17 @@ impl Shell {
                     .when(empty_diff, |d| d.child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_no_change").upper())))
                     .when_some(error, |d, e| d.child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(e)))
                     .when(!keys.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.0)).children(keys)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()));
+            cards.push(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(NOTICE_W))
+                    .h(px(slot))
+                    .overflow_hidden()
+                    .child(card)
+                    // A card on its way out is only a picture: its keys must not act again.
+                    .when(!live, |d| d.child(div().id(SharedString::from(format!("notice-gone-{id}"))).absolute().size_full().occlude()))
                     .into_any_element(),
             );
         }
@@ -469,7 +454,6 @@ impl Shell {
             .flex()
             .flex_col()
             .justify_end()
-            .gap(px(8.0))
             .h(px(total))
             .children(cards)
             .into_any_element()

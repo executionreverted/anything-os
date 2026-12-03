@@ -34,7 +34,7 @@ pub const APPS: &[App] = &[
 const MINIMIZED: &str = "special:minimized";
 
 /// One open window, as `hyprctl clients -j` reports it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct OpenWindow {
     pub class: String,
     pub title: String,
@@ -81,35 +81,42 @@ impl OpenWindow {
 }
 
 /// What Hyprland reports, read every 1.5 s on a worker thread (never on the UI thread).
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Snapshot {
     /// Open windows, in Hyprland's order.
     windows: Vec<OpenWindow>,
     /// Every monitor's visible workspace is covered by windows: the desktop cannot be seen.
     covered: bool,
+    /// The visible windows of every monitor's active workspace: x from the monitor's left edge, y from
+    /// its bottom edge (negative, upwards), width and height, in logical px.
+    rects: Vec<(f32, f32, f32, f32)>,
 }
 
 pub struct Running {
     snap: Arc<Mutex<Snapshot>>,
     busy: Arc<AtomicBool>,
+    /// A read found something different from the last one.
+    fresh: Arc<AtomicBool>,
     last: Instant,
 }
 
 impl Running {
     pub fn new() -> Self {
-        Self { snap: Arc::default(), busy: Arc::default(), last: Instant::now() - std::time::Duration::from_secs(10) }
+        Self { snap: Arc::default(), busy: Arc::default(), fresh: Arc::default(), last: Instant::now() - std::time::Duration::from_secs(10) }
     }
 
-    /// Starts a background read of Hyprland's windows every 1.5 s (one at a time).
-    pub fn tick(&mut self) {
+    /// Starts a background read of Hyprland's windows every 1.5 s (one at a time). Returns true when
+    /// a finished read changed what is known (the dock redraws only then).
+    pub fn tick(&mut self) -> bool {
+        let changed = self.fresh.swap(false, Ordering::AcqRel);
         if self.last.elapsed().as_millis() < 1500 || std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_err() {
-            return;
+            return changed;
         }
         if self.busy.swap(true, Ordering::AcqRel) {
-            return;
+            return changed;
         }
         self.last = Instant::now();
-        let (snap, busy) = (self.snap.clone(), self.busy.clone());
+        let (snap, busy, fresh) = (self.snap.clone(), self.busy.clone(), self.fresh.clone());
         std::thread::spawn(move || {
             let read = |what: &str| {
                 std::process::Command::new("hyprctl")
@@ -120,11 +127,24 @@ impl Running {
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
                 let windows = clients.as_array().map(|a| a.iter().filter_map(OpenWindow::from_client).collect()).unwrap_or_default();
-                let covered = covered(&monitors, &clients);
-                *snap.lock().unwrap_or_else(|e| e.into_inner()) = Snapshot { windows, covered };
+                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients) };
+                let mut cur = snap.lock().unwrap_or_else(|e| e.into_inner());
+                if *cur != next {
+                    *cur = next;
+                    fresh.store(true, Ordering::Release);
+                }
             }
             busy.store(false, Ordering::Release);
         });
+        changed
+    }
+
+    /// A visible window overlaps this rect of a bottom-anchored surface `surface_h` tall (x from the
+    /// left edge, y from the surface's top).
+    pub fn window_over(&self, (x, y, w, h): (f32, f32, f32, f32), surface_h: f32) -> bool {
+        let top = y - surface_h;
+        let snap = self.snap.lock().unwrap_or_else(|e| e.into_inner());
+        snap.rects.iter().any(|&(rx, ry, rw, rh)| rx < x + w && x < rx + rw && ry < top + h && top < ry + rh)
     }
 
     pub fn is_open(&self, class: &str) -> bool {
@@ -155,11 +175,7 @@ fn covered(monitors: &serde_json::Value, clients: &serde_json::Value) -> bool {
     let Some(monitors) = monitors.as_array().filter(|m| !m.is_empty()) else { return false };
     let clients = clients.as_array().map(Vec::as_slice).unwrap_or(&[]);
     monitors.iter().all(|m| {
-        let ws = m["activeWorkspace"]["id"].as_i64();
-        let on_ws: Vec<&serde_json::Value> = clients
-            .iter()
-            .filter(|c| c["workspace"]["id"].as_i64() == ws && c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
-            .collect();
+        let on_ws = on_active_workspace(m, clients);
         if on_ws.iter().any(|c| c["fullscreen"].as_i64().unwrap_or(0) > 0 || c["fullscreen"].as_bool() == Some(true)) {
             return true;
         }
@@ -178,6 +194,33 @@ fn covered(monitors: &serde_json::Value, clients: &serde_json::Value) -> bool {
         !on_ws.is_empty()
             && (0..9).all(|i| (0..6).all(|j| inside(mx + mw * (i as f64 + 0.5) / 9.0, my + mh * (j as f64 + 0.5) / 6.0)))
     })
+}
+
+/// The mapped, visible windows on a monitor's active workspace.
+fn on_active_workspace<'a>(monitor: &serde_json::Value, clients: &'a [serde_json::Value]) -> Vec<&'a serde_json::Value> {
+    let ws = monitor["activeWorkspace"]["id"].as_i64();
+    clients
+        .iter()
+        .filter(|c| c["workspace"]["id"].as_i64() == ws && c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .collect()
+}
+
+/// The visible windows of every monitor's active workspace, relative to that monitor's bottom-left
+/// corner (y negative, upwards), so they compare with a bottom-anchored layer surface.
+fn rects(monitors: &serde_json::Value, clients: &serde_json::Value) -> Vec<(f32, f32, f32, f32)> {
+    let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    let clients = clients.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let monitors = monitors.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    monitors
+        .iter()
+        .flat_map(|m| {
+            let bottom = f(&m["y"]) + f(&m["height"]) / f(&m["scale"]).max(0.1);
+            let left = f(&m["x"]);
+            on_active_workspace(m, clients)
+                .into_iter()
+                .map(move |c| (f(&c["at"][0]) - left, f(&c["at"][1]) - bottom, f(&c["size"][0]), f(&c["size"][1])))
+        })
+        .collect()
 }
 
 /// Starts a sh command line in its own session (setsid -f), so it outlives the shell, with the session's
@@ -300,14 +343,28 @@ impl Shell {
             return;
         }
         spawn(app.cmd);
-        self.show_caption(i18n::t(app.label_key), i18n::t("opening"), false, 1.5);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::covered;
+    use super::{covered, rects, Running, Snapshot};
     use serde_json::json;
+
+    #[test]
+    fn windows_over_a_rect_of_the_dock_surface() {
+        let mon = json!([{ "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "activeWorkspace": { "id": 3 } }]);
+        let clients = json!([
+            { "workspace": { "id": 3 }, "at": [586, 78], "size": [840, 868], "mapped": true },
+            { "workspace": { "id": 2 }, "at": [0, 0], "size": [1920, 1080], "mapped": true }]);
+        let running = Running::new();
+        *running.snap.lock().unwrap() = Snapshot { rects: rects(&mon, &clients), ..Default::default() };
+        // The dock surface is 760 px tall at the bottom: its y 400 is the screen's 720.
+        assert!(running.window_over((670.0, 400.0, 580.0, 182.0), 760.0));
+        // Below the window's bottom edge (screen 946) and beside it: nothing over.
+        assert!(!running.window_over((670.0, 630.0, 580.0, 50.0), 760.0));
+        assert!(!running.window_over((1430.0, 400.0, 300.0, 182.0), 760.0));
+    }
 
     #[test]
     fn coverage_needs_windows_over_the_whole_monitor() {

@@ -4,6 +4,7 @@ use super::ui::{button_row, dim, glyph, key, label, line, rule, segments, t, tf,
 use super::{net, power, sound, weather, Status};
 use crate::i18n::Upper;
 use crate::topbar::{short, signal_level, sky_glyph, state_word, Bar, Module, Snap, PAD};
+use crate::wsui::ActivityRow;
 use crate::{dotmatrix, i18n, style};
 use gpui::{canvas, div, fill, point, prelude::*, px, relative, size, AnyElement, Bounds, Context, MouseButton, MouseDownEvent};
 
@@ -16,6 +17,9 @@ const BIG: f32 = 62.0;
 /// Networks listed at most.
 const MAX_APS: usize = 7;
 const MAX_SINKS: usize = 5;
+/// Models shown at once in the agent dropdown (the list scrolls), and their row height.
+const MAX_MODELS: usize = 8;
+const MODEL_ROW: f32 = 28.0;
 
 struct Rows {
     items: Vec<AnyElement>,
@@ -46,6 +50,7 @@ impl Bar {
             Module::Battery => (self.battery_panel(st.power.as_ref()?, cx), 280.0),
             Module::Weather => (weather_panel(st.weather.as_ref()?), 320.0),
             Module::Agent => (self.agent_panel(shell, cx), 320.0),
+            Module::Activity => (activity_panel(&shell.activity), 400.0),
         };
         Some((rows.items, w, rows.h))
     }
@@ -320,8 +325,65 @@ impl Bar {
         let (word, color) = state_word(shell.state);
         r.add(HEAD, line(label(i18n::t("agent"), style::muted()), label(word, color)));
         r.add(ROW, line(value(t("harness"), style::muted()), value(shell.harness.upper(), style::text())));
-        if !shell.model.is_empty() {
-            r.add(ROW, line(value(t("model"), style::muted()), value(short(&shell.model, 30), style::text())));
+        if let Some(effort) = &shell.effort {
+            let keys = effort.options.iter().map(|(v, name)| {
+                let (shell_entity, v) = (self.shell.clone(), v.clone());
+                key(format!("ag-effort-{v}"), name.upper(), *v == effort.current).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        shell_entity.update(cx, |shell, cx| {
+                            shell.set_config("effort", &v, true);
+                            cx.notify();
+                        });
+                    }),
+                )
+            });
+            r.add(LABEL_H, line(label(t("effort"), style::muted()), nothing()));
+            r.add(KEYS - 10.0, div().size_full().px(px(10.0)).flex().items_center().gap(px(6.0)).children(keys));
+        }
+        match &shell.models {
+            // The model row opens the list of the harness's models in place.
+            Some(models) => {
+                let open = self.model_pick;
+                let row = button_row("ag-model")
+                    .child(line(value(t("model"), style::muted()), value(format!("{} {}", short(&shell.model, 28), if open { "▴" } else { "▾" }), style::text())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|bar, _, _, cx| {
+                            cx.stop_propagation();
+                            bar.model_pick = !bar.model_pick;
+                            cx.notify();
+                        }),
+                    );
+                r.add(ROW, row);
+                if open {
+                    let items = models.options.iter().map(|(v, name)| {
+                        let (shell_entity, v2) = (self.shell.clone(), v.clone());
+                        let current = *v == models.current;
+                        button_row(format!("ag-m-{v}"))
+                            .flex_none()
+                            .h(px(MODEL_ROW))
+                            .child(line(value(short(name, 40), if current { style::text() } else { style::muted() }), if current { value("●", style::text()) } else { value("", style::muted()) }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |bar, _, _, cx| {
+                                    cx.stop_propagation();
+                                    bar.model_pick = false;
+                                    shell_entity.update(cx, |shell, cx| {
+                                        shell.set_config("model", &v2, true);
+                                        cx.notify();
+                                    });
+                                    cx.notify();
+                                }),
+                            )
+                    });
+                    let h = (models.options.len().min(MAX_MODELS) as f32) * MODEL_ROW;
+                    r.add(h, div().id("ag-models").size_full().flex().flex_col().overflow_y_scroll().children(items));
+                }
+            }
+            None if !shell.model.is_empty() => r.add(ROW, line(value(t("model"), style::muted()), value(short(&shell.model, 30), style::text()))),
+            None => {}
         }
         let u = &shell.usage;
         if u.size > 0 {
@@ -373,6 +435,27 @@ impl Bar {
 }
 
 /// "NETWORK SETTINGS →": opens os-settings on that page.
+/// The composer's turns, newest first: time, workspace, what changed (one line) and its tool calls.
+fn activity_panel(rows: &[ActivityRow]) -> Rows {
+    let mut r = Rows::new();
+    r.add(HEAD, line(label(i18n::t("ws_activity"), style::muted()), nothing()));
+    if rows.is_empty() {
+        r.add(ROW, line(value(i18n::t("ws_activity_empty"), style::faint()), nothing()));
+    }
+    for a in rows {
+        let what = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(value(a.at.clone(), style::faint()))
+            .child(value(a.ws.upper(), style::muted()))
+            .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(a.text.clone()));
+        let tools = if a.tools > 0 { value(i18n::tf("ws_tools", a.tools), style::faint()).into_any_element() } else { nothing() };
+        r.add(ROW, line(what, tools));
+    }
+    r
+}
+
 fn settings_row(id: &'static str, text: &'static str, cmd: &'static str, cx: &mut Context<Bar>) -> AnyElement {
     button_row(id)
         .child(line(value(text, style::text()), value("→", style::muted())))

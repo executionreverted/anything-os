@@ -7,6 +7,8 @@
 # remote commands are sent as files and run with "bash /tmp/<file>".
 param([Parameter(Mandatory)][string]$Action, [Parameter(Mandatory)][string]$HostName, [string]$Cmd)
 $ErrorActionPreference = 'Stop'
+# UTF-8 both ways, so Turkish text in remote commands and their output is not turned into mojibake.
+$OutputEncoding = [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 $Key = "$env:USERPROFILE\.ssh\os_dev"
 $Ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $Scp = "$env:WINDIR\System32\OpenSSH\scp.exe"

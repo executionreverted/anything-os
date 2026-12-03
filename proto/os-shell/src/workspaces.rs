@@ -25,8 +25,13 @@ pub struct WsDef {
     pub index: i64,
     pub label_en: String,
     pub label_tr: String,
+    /// Its icon's name in the definition ("briefcase", "target", "sparkle").
+    pub icon: String,
     pub show_global: bool,
     pub pinned: Vec<String>,
+    /// `policy = "none"`: the workspace never has tiles, so its desktop stays empty (or shows only its
+    /// pinned tiles, or the globals with show_global).
+    pub bare: bool,
     /// None: the full desktop.
     pub region: Option<Region>,
 }
@@ -62,8 +67,10 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 index,
                 label_en: w["label"]["en"].as_str().unwrap_or("").to_string(),
                 label_tr: w["label"]["tr"].as_str().unwrap_or("").to_string(),
+                icon: w["icon"].as_str().unwrap_or("").to_string(),
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
+                bare: t["policy"].as_str() == Some("none"),
                 region,
             })
         })
@@ -81,7 +88,7 @@ pub fn owner<'a>(id: &str, field: Option<&'a str>, defs: &'a [WsDef]) -> Option<
 }
 
 /// Tiles shown on the active workspace, in desktop order (section 9.4): its own tiles, its pinned ones,
-/// and the global ones when it shows them or has no tile of its own yet (nor pinned ones). Tiles of
+/// and the global ones when it shows them or has no tile of its own yet (nor pinned ones, nor `bare`). Tiles of
 /// other intent workspaces never show elsewhere. Without workspace information everything shows.
 pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String>, active: Option<i64>, defs: &[WsDef]) -> Vec<&'a String> {
     let Some(active) = active.filter(|_| !defs.is_empty()) else { return order.iter().collect() };
@@ -92,8 +99,8 @@ pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String
         return order.iter().zip(&owners).filter(|(_, o)| o.is_none()).map(|(id, _)| id).collect();
     };
     let own = owners.iter().any(|o| o.as_deref() == Some(def.name.as_str()));
-    // A workspace with pinned tiles (e.g. focus: only the clock) shows just those until it has its own.
-    let globals = def.show_global || (!own && def.pinned.is_empty());
+    // A workspace with pinned tiles shows just those until it has its own; a bare one (focus) shows none.
+    let globals = def.show_global || (!own && def.pinned.is_empty() && !def.bare);
     order
         .iter()
         .zip(&owners)
@@ -121,13 +128,13 @@ pub enum NoticeKind {
     ChangedOutside,
     Proposal,
     ConsentMismatch,
-    Failed,
     /// The composer's closing sentence.
     Said(String),
     /// A URL from a workspace tile waits for the user to see its host.
     OpenUrl(String),
 }
 
+#[derive(Clone)]
 pub struct Notice {
     pub id: u64,
     pub kind: NoticeKind,
@@ -153,8 +160,6 @@ pub enum Done {
     Diff { notice: u64, lines: Vec<(char, String)> },
     /// `os-ws prompt compose` (exit code, stdout) and whether the workspace may fetch web pages.
     Prompt { ws: String, code: i32, prompt: String, web: bool },
-    /// After `mark-composed`: failures today.
-    Marked { ws: String, failures: u64 },
 }
 
 pub struct Ws {
@@ -170,7 +175,8 @@ pub struct Ws {
     pub notices: Vec<Notice>,
     next_notice: u64,
     pub activity: Vec<Activity>,
-    pub show_activity: bool,
+    /// The notice cards' motion (wsui.rs).
+    pub ui: crate::wsui::WsMotion,
 }
 
 const ACTIVITY_KEPT: usize = 30;
@@ -192,7 +198,7 @@ impl Ws {
             notices: Vec::new(),
             next_notice: 1,
             activity: Vec::new(),
-            show_activity: false,
+            ui: crate::wsui::WsMotion::new(),
         };
         ws.reload_defs();
         ws
@@ -282,9 +288,13 @@ impl Shell {
 
     /// Tiles drawn on the desktop now, in order, and the region they are drawn in (None: the full grid).
     pub(crate) fn ws_tiles(&self) -> (Vec<String>, Option<Region>) {
-        let order: Vec<String> = self.canvas.order.iter().filter(|id| self.canvas.views.contains_key(*id)).cloned().collect();
-        let ids = visible(&order, |id| self.tile_ws(id), self.ws.active.id, &self.ws.defs).into_iter().cloned().collect();
-        (ids, self.ws.current().and_then(|d| d.region))
+        (self.ws_shown(&self.canvas.order), self.ws.current().and_then(|d| d.region))
+    }
+
+    /// The tiles of `order` that the active workspace shows.
+    pub(crate) fn ws_shown(&self, order: &[String]) -> Vec<String> {
+        let order: Vec<String> = order.iter().filter(|id| self.canvas.views.contains_key(*id)).cloned().collect();
+        visible(&order, |id| self.tile_ws(id), self.ws.active.id, &self.ws.defs).into_iter().cloned().collect()
     }
 
     /// The active workspace is being composed (tiles shimmer, the orb thinks).
@@ -310,7 +320,11 @@ impl Shell {
     /// Workspace events, notices and the composer. Driven by the shared ticker; true when something
     /// visible changed.
     pub(crate) fn tick_workspaces(&mut self, input_busy: bool) -> bool {
+        let before = self.ws.active.id;
         let mut changed = self.ws.active.poll();
+        if changed {
+            self.desk.motion.scene_change(before, self.ws.active.id);
+        }
         changed |= self.ws.reload_defs();
         while let Ok(msg) = self.ws.ctl_rx.try_recv() {
             log::info!("[ctl] {msg:?}");
@@ -372,11 +386,6 @@ impl Shell {
                 }
             }
             Done::Prompt { ws, code, prompt, web } => self.composer_prompt(ws, code, prompt, web),
-            Done::Marked { ws, failures } => {
-                if failures >= 2 {
-                    self.ws.notify(NoticeKind::Failed, Some(ws), Some(8.0));
-                }
-            }
         }
     }
 
@@ -411,9 +420,10 @@ mod tests {
               "tiles": { "policy": "agent", "max": 4, "show_global": false, "pinned": [],
                          "region": { "name": "tiles", "monitor": "Virtual-1", "x": 20, "y": 20, "w": 564, "h": 928 } } },
             { "name": "focus", "index": 2, "label": { "en": "Focus" },
-              "tiles": { "policy": "fixed", "show_global": false, "pinned": ["os-clock"], "region": { "name": "full", "x": 20, "y": 20, "w": 1880, "h": 928 } } },
+              "tiles": { "policy": "none", "show_global": false, "region": { "name": "full", "x": 20, "y": 20, "w": 1880, "h": 928 } } },
             { "name": "fun", "index": 3, "label": { "en": "Fun" }, "tiles": { "show_global": false, "region": { "name": "full" } } },
             { "name": "work-two", "index": 4, "tiles": { "show_global": true, "region": { "name": "tiles" } } },
+            { "name": "read", "index": 7, "tiles": { "show_global": false, "pinned": ["notes"] } },
             { "name": "Bad", "index": 5 }, { "name": "x", "index": 12 }
         ] }))
     }
@@ -421,11 +431,12 @@ mod tests {
     #[test]
     fn defs_parse() {
         let d = defs();
-        assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["work", "focus", "fun", "work-two"]);
+        assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["work", "focus", "fun", "work-two", "read"]);
         assert_eq!(d[0].region, Some(Region { x: 20.0, y: 20.0, w: 564.0, h: 928.0 }));
         assert_eq!(d[1].region, None, "full is the whole desktop");
         assert_eq!(d[3].region, None, "a region without a box (no Hyprland at sync) is the whole desktop");
-        assert_eq!(d[1].pinned, vec!["os-clock"]);
+        assert!(d[1].bare && !d[0].bare);
+        assert_eq!(d[4].pinned, vec!["notes"]);
     }
 
     #[test]
@@ -450,15 +461,17 @@ mod tests {
     #[test]
     fn visibility_rules() {
         let d = defs();
-        let order = ids(&["os-clock", "weather", "ws-work-todo", "ws-fun-news"]);
+        let order = ids(&["notes", "weather", "ws-work-todo", "ws-fun-news"]);
         // Work has its own tile and does not show globals.
         assert_eq!(shown(&order, Some(1), &d), ids(&["ws-work-todo"]));
-        // Focus: only the pinned native tile.
-        assert_eq!(shown(&order, Some(2), &d), ids(&["os-clock"]));
+        // Focus has no tiles: an empty desktop.
+        assert!(shown(&order, Some(2), &d).is_empty());
+        // Read shows only its pinned tile.
+        assert_eq!(shown(&order, Some(7), &d), ids(&["notes"]));
         // Fun shows its tile; work's tile never shows there.
         assert_eq!(shown(&order, Some(3), &d), ids(&["ws-fun-news"]));
         // A plain workspace shows the global desktop.
-        assert_eq!(shown(&order, Some(6), &d), ids(&["os-clock", "weather"]));
+        assert_eq!(shown(&order, Some(6), &d), ids(&["notes", "weather"]));
         // No Hyprland or no definitions: everything.
         assert_eq!(shown(&order, None, &d), order);
         assert_eq!(shown(&order, Some(1), &[]), order);
@@ -467,8 +480,8 @@ mod tests {
     #[test]
     fn first_visit_shows_globals() {
         let d = defs();
-        let order = ids(&["os-clock", "weather", "ws-fun-news"]);
-        assert_eq!(shown(&order, Some(1), &d), ids(&["os-clock", "weather"]), "work has no tile of its own yet");
+        let order = ids(&["notes", "weather", "ws-fun-news"]);
+        assert_eq!(shown(&order, Some(1), &d), ids(&["notes", "weather"]), "work has no tile of its own yet");
     }
 
     #[test]

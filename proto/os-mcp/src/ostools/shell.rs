@@ -36,7 +36,9 @@ pub const TOOLS: &[Tool] = &[
         name: "offer_choices",
         describe: || {
             "Offers the user 2-4 short choices as chips in the tray instead of asking in prose. The chosen label comes \
-             back to you as the user's next message."
+             back to you as the user's next message. Proposals go here: when the user asks a question or for ideas \
+             (\"what could we add?\"), offer options that are not already on the desktop and build nothing until \
+             the pick arrives."
                 .into()
         },
         schema: || {

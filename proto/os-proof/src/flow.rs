@@ -162,7 +162,7 @@ fn place(c: &mut Composer, el: &Value, x: f32, y: &mut f32, width: f32, bottom: 
             if by.is_empty() {
                 q.h
             } else {
-                q.h + 8.0 * k + c.label(at(q.h + 8.0 * k, 16.0 * k), &format!("— {by}"), size::LABEL * k, Ink::Muted).h
+                q.h + 8.0 * k + c.label(at(q.h + 8.0 * k, 16.0 * k), &by, size::LABEL * k, Ink::Muted).h
             }
         }
         "Code" => {

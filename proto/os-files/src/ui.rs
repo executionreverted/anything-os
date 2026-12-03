@@ -11,7 +11,7 @@ use gpui::{
     div, img, prelude::*, px, rgba, AnyElement, ClickEvent, Context, Div, ExternalDragPayload, ExternalPaths, FileDragPaths, FontWeight,
     MouseButton, MouseDownEvent, ObjectFit, Rgba, SharedString, StyledImage, Window,
 };
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::{chrome, style};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -108,7 +108,7 @@ impl Files {
             .rounded(px(9.0))
             .when(on, |d| d.bg(style::key()).border_1().border_color(style::edge_lit()))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-            .tooltip(tip(t(tip_key)))
+            .tooltip(tip_keys(t(tip_key), shortcut(tip_key)))
             .child(icon(ic, 16.0, if !enabled { style::faint() } else if on { style::text() } else { style::muted() }))
     }
 
@@ -368,7 +368,7 @@ impl Files {
             let active = self.search.is_none() && d.mount.as_ref().map_or(false, |m| self.loc == Location::Dir(m.clone()));
             let ic = if d.removable { Icon::Usb } else { Icon::HardDrive };
             let el = row(SharedString::from(format!("drive-{i}")), ic, d.label.clone(), active)
-                .tooltip(tip(format!("{} · {}", d.device, d.size)))
+                .tooltip(tip(d.device.clone()))
                 .child(label(d.size.clone(), style::faint()));
             let (mount, dev) = (d.mount.clone(), d.device.clone());
             let el = match &mount {
@@ -485,10 +485,10 @@ impl Files {
                 let cursor = self.cursor == Some(vis);
                 let size = match (e.is_dir, e.items) {
                     (true, Some(n)) => tf("n_items_short", n),
-                    (true, None) => "—".to_string(),
+                    (true, None) => String::new(),
                     _ => fsops::human_size(e.size),
                 };
-                let modified = e.modified.map(fsops::format_time).unwrap_or_else(|| "—".into());
+                let modified = e.modified.map(fsops::format_time).unwrap_or_default();
                 let row = div()
                     .id(SharedString::from(format!("row-{vis}")))
                     .w_full()
@@ -718,12 +718,12 @@ impl Files {
         let sel = self.selected.len();
         let left = if sel > 1 {
             let bytes: u64 = self.entries.iter().filter(|e| !e.is_dir && self.selected.contains(&e.path)).map(|e| e.size).sum();
-            format!("{} · {}", tf("n_of_m_selected", format!("{sel}/{n}")), fsops::human_size(bytes))
+            format!("{}, {}", tf("n_of_m_selected", format!("{sel}/{n}")), fsops::human_size(bytes))
         } else {
             tf("n_items", n)
         };
         let left = match &self.search {
-            Some(s) if s.truncated => format!("{left} · {}", tf("limit", crate::search::LIMIT)),
+            Some(s) if s.truncated => format!("{left}, {}", tf("limit", crate::search::LIMIT)),
             _ => left,
         };
         let job = self.job.as_ref().map(|j| {
@@ -817,7 +817,7 @@ impl Files {
                         .border_color(g.edge_lit)
                         .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(g.bevel_l))
                         .child(icon(Icon::Sparkles, 16.0, style::text()))
-                        .child(label(format!("{} · {}", t("ask_about"), what).upper(), style::muted()).flex_none().max_w(px(200.0)).truncate())
+                        .child(label(format!("{} {}", t("ask_about"), what).upper(), style::muted()).flex_none().max_w(px(200.0)).truncate())
                         .child(div().flex_1().min_w_0().child(self.inputs.ask.clone()))
                         .child(label("ENTER", style::faint())),
                 ),
@@ -871,5 +871,22 @@ impl Files {
             .children(ask)
             .children(menu)
             .children(dialog)
+    }
+}
+
+/// The shortcut shown beside a toolbar key's words in its tooltip.
+fn shortcut(tip_key: &str) -> &'static str {
+    match tip_key {
+        "back" => "ALT ←",
+        "forward" => "ALT →",
+        "up" => "ALT ↑",
+        "search" => "CTRL F",
+        "view_list" => "CTRL 1",
+        "view_grid" => "CTRL 2",
+        "hidden_files" => "CTRL H",
+        "m_new_folder" => "CTRL ⇧ N",
+        "preview" => t("key_space"),
+        "close_search" => "ESC",
+        _ => "",
     }
 }

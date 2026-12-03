@@ -169,7 +169,7 @@ fn first_prompt(conn: &Connection, id: &str) -> Option<String> {
         }
         let text = text.unwrap_or_default();
         if !text.trim().is_empty() && !is_injected(&text) && os_injection(&text).is_none() {
-            return Some(prompt_title(&text));
+            return Some(prompt_title(os_ui::turns::typed(&text)));
         }
     }
     None
@@ -309,7 +309,8 @@ pub fn transcript(path: &Path, id: &str) -> Transcript {
         let list = parts.get(mid).map(Vec::as_slice).unwrap_or(&[]);
         let ts = Some(*ts);
         if role == "user" {
-            let mut text: Vec<&str> = list.iter().filter(|p| p.ty == "text" && !p.synthetic).map(|p| p.text.as_str()).collect();
+            // The shell's [OS context] block after what the user typed is not shown.
+            let mut text: Vec<&str> = list.iter().filter(|p| p.ty == "text" && !p.synthetic).map(|p| os_ui::turns::typed(&p.text)).collect();
             let files = list.iter().filter(|p| p.ty == "file" && !p.synthetic).count();
             let file_note = format!("[file ×{files}]");
             if files > 0 {
@@ -452,7 +453,7 @@ mod tests {
             INSERT INTO part VALUES ('prt_e0001', 'msg_e0001', 'ses_ev0000000000000000000007', 1796300001000, 1796300001000, '{"type":"text","text":"[OS event] The system restarted. Greet the user."}');
             INSERT INTO message VALUES ('msg_e0002', 'ses_ev0000000000000000000007', 1796300002000, 1796300002000, '{"role":"assistant","modelID":"m","time":{"created":1796300002000,"completed":1796300003000},"error":{"name":"APIError","data":{"message":"Bad gateway\nstack"}}}');
             INSERT INTO message VALUES ('msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"role":"user","time":{"created":1796300004000}}');
-            INSERT INTO part VALUES ('prt_e0003', 'msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"type":"text","text":"look at this"}');
+            INSERT INTO part VALUES ('prt_e0003', 'msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"type":"text","text":"look at this\n\n[OS context] Local time Thu 3 Dec 2026 18:40. Desktop: no agent tiles."}');
             INSERT INTO part VALUES ('prt_e0004', 'msg_e0003', 'ses_ev0000000000000000000007', 1796300004000, 1796300004000, '{"type":"file","mime":"image/png","url":"data:image/png;base64,AAAA"}');
             INSERT INTO message VALUES ('msg_e0005', 'ses_ev0000000000000000000007', 1796300005000, 1796300005000, '{"role":"assistant","modelID":"m","time":{"created":1796300005000,"completed":1796300006000},"error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}');
             "#,

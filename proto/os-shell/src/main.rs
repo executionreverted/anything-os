@@ -1,6 +1,6 @@
 // os-shell: the single interface of the LLM-first OS.
 // Visual language: Nothing (black and white, dot matrix, a single red) + Teenage Engineering (modules, keys).
-// - A vertically scrolling bento-grid desktop; tiles are agent-made artifacts (~/artifacts) plus native tiles
+// - A vertically scrolling bento-grid desktop; tiles are agent-made artifacts (~/artifacts)
 // - A dot-sphere orb in the dock; pressing any key morphs the dock into a text input
 // - Agent replies type out in a slim ticker strip above the dock and fade (no chat list)
 // - Heartbeat: every OS_HEARTBEAT_SECS (default 600) seconds the agent reviews the desktop
@@ -30,10 +30,10 @@ mod inbox;
 mod island;
 mod keys;
 mod launcher;
+mod layout;
 mod media;
 mod mention;
 mod menu;
-mod native;
 mod orb;
 mod present;
 mod segments;
@@ -237,7 +237,6 @@ pub struct Shell {
     heartbeat_every: Duration,
     last_heartbeat: Instant,
     last_heartbeat_done: Option<Instant>,
-    sys: native::SysStats,
     running: apps::Running,
     sources: datasrc::Sources,
     /// Buttons' direct actions (`run`) in flight or recently failed.
@@ -319,7 +318,6 @@ impl Shell {
             heartbeat_every: Duration::from_secs(heartbeat_secs),
             last_heartbeat: Instant::now(),
             last_heartbeat_done: None,
-            sys: native::SysStats::new(),
             running: apps::Running::new(),
             sources: datasrc::Sources::new(),
             actions: actions::Actions::new(),
@@ -405,7 +403,7 @@ impl Shell {
         self.streaming = None;
         self.current_kind = kind;
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
-        let text = format!("{text}\n\n{}", self.desktop_context());
+        let text = format!("{text}\n\n{}", self.desktop_context(kind));
         self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
         self.state = AgentState::Thinking;
         self.last_activity = Instant::now();
@@ -422,9 +420,11 @@ impl Shell {
              the user sees you as a desktop. Your replies appear on screen as a one-line caption, so always keep them \
              short (1-2 sentences) and reply in {lang}. Put longer content, lists and data on the desktop as tiles with \
              render_ui. The system just booted on machine '{host}'. Every message ends with the desktop and the local \
-             time ([OS context]), so you never need list_ui or `date` for them. If the desktop has no agent tiles, \
-             create 3-4 useful tiles for the user (e.g. system status via the health tool, the weather, a summary of \
-             the day). Then greet the user in one short sentence. Check a tile with preview, never with screenshots. \
+             time ([OS context]), so you never need list_ui or `date` for them. An empty desktop is the intended start: \
+             leave it empty until the user asks for something. The top bar already shows the time and date, so never \
+             add a clock or date tile unless the user asks for one. A question or a request for ideas gets a proposal \
+             (offer_choices), never tiles nobody asked for. Replies are plain sentences without — or · chains. Greet \
+             the user in one short sentence. Check a tile with preview, never with screenshots. \
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
              (it is purged automatically after a few days).",
@@ -440,40 +440,64 @@ impl Shell {
              shows data that changes over time, convert it to a live tile with a source; if a tile shows the current \
              time, weekday or date as fixed text, re-render it with the live bindings {{{{clock|time}}}}, {{{{clock|day}}}}, \
              {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui, and add a new tile if \
-             something would be useful for the current time of day. Tiles with ids starting ws- belong to a workspace \
+             something would be useful for the current time of day (never one that repeats a listed tile or the top \
+             bar). Tiles with ids starting ws- belong to a workspace \
              and are managed there; leave them alone. If nothing needs to change, do nothing. Finish \
              with one short sentence, in {}, saying what you did.",
             i18n::lang_name()
         )
     }
 
-    /// What the agent would otherwise ask list_ui and `date` for: the local time and the agent tiles on the
-    /// desktop (id, title, size, live or the age of a static tile). Built-in OS tiles are left out.
-    fn desktop_context(&self) -> String {
-        let tiles: Vec<String> = self
-            .canvas
-            .views
+    /// What the agent would otherwise ask list_ui and `date` for: the local time, what the top bar shows,
+    /// every tile on screen (id, title, size, what it shows: its recipe or its spec's root component, live
+    /// or the age of a static tile) and the ids of other workspaces' tiles. A user's turn also carries the
+    /// intent rules: the model reads them every turn there.
+    fn desktop_context(&self, kind: PromptKind) -> String {
+        let (shown, _) = self.ws_tiles();
+        let tiles: Vec<String> = shown
             .iter()
-            .filter(|(_, v)| !v.native)
+            .filter_map(|id| self.canvas.views.get(id).map(|v| (id, v)))
             .take(40)
             .map(|(id, v)| {
                 let (w, h) = self.canvas.size_of(id);
+                let what = match &v.recipe {
+                    Some(r) => format!("recipe {r}"),
+                    None => format!("spec {}", v.spec["type"].as_str().unwrap_or("?")),
+                };
                 let state = match &v.source {
                     Some(_) => "live".to_string(),
                     None => format!("static, {} min old", v.modified.elapsed().map_or(0, |d| d.as_secs() / 60)),
                 };
                 let ws = v.workspace.as_deref().map(|w| format!(", workspace {w}")).unwrap_or_default();
-                format!("{id} \"{}\" {w}x{h} {state}{ws}", v.title)
+                format!("{id} \"{}\" {w}x{h} {what}, {state}{ws}", v.title)
             })
             .collect();
         let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
-        format!("[OS context] Local time {}. Desktop: {desktop}.", chrono::Local::now().format("%a %-d %b %Y %H:%M"))
+        let on = self.ws.current().map(|d| format!(" (workspace {})", d.name)).unwrap_or_default();
+        let mut out = format!(
+            "[OS context] Local time {}. The top bar shows the time, date and status (network, sound, battery, \
+             weather). Desktop{on}: {desktop}.",
+            chrono::Local::now().format("%a %-d %b %Y %H:%M")
+        );
+        let elsewhere: Vec<&str> = self.canvas.views.keys().filter(|id| !shown.contains(id)).map(String::as_str).take(40).collect();
+        if !elsewhere.is_empty() {
+            out.push_str(&format!(" Other workspaces: {}.", elsewhere.join(", ")));
+        }
+        if kind == PromptKind::User {
+            out.push_str(
+                " Rules: a question or a request for ideas (\"what could we add?\") is answered, not acted on: \
+                 propose 2-4 things that are not on screen or in the top bar with offer_choices and build only \
+                 the one the user picks. A command (\"add a clock\") is done directly. Never add a tile that shows \
+                 what a listed tile shows; update that tile. Replies are plain sentences without — or · chains.",
+            );
+        }
+        out
     }
 
     /// A timed heartbeat only has work when a global agent tile shows static data: live tiles refresh
     /// themselves and workspace tiles are managed by their workspace.
     fn heartbeat_has_work(&self) -> bool {
-        self.canvas.views.values().any(|v| !v.native && v.source.is_none() && v.workspace.is_none())
+        self.canvas.views.values().any(|v| v.source.is_none() && v.workspace.is_none())
     }
 
     fn caption_label(&self) -> &'static str {
@@ -542,6 +566,13 @@ impl Shell {
                 self.loading = false;
                 self.replay_user = None;
                 self.streaming = None;
+                // Every prompt the shell sends carries [OS context]: a replayed user message without it was
+                // written by the harness, and the shell's own prompts ([OS], [OS heartbeat]…) are not the user's.
+                for (role, text) in self.messages.iter_mut().filter(|(r, _)| matches!(r, Role::User)) {
+                    if !text.contains("[OS context]") || os_ui::turns::by_shell(text) {
+                        *role = Role::System;
+                    }
+                }
                 self.sys("session loaded");
                 let text = format!(
                     "[OS event] The system restarted. The data on the desktop tiles may be stale; update what needs it. \
@@ -587,8 +618,11 @@ impl Shell {
         }
         if !self.loading {
             if let Some(i) = self.streaming {
-                let current = self.messages[i].1.replace("**", "");
-                self.show_caption(self.caption_label(), current.trim(), false, 0.0);
+                let current = os_ui::turns::plain(&self.messages[i].1.replace("**", ""));
+                // Inside a turn the reply stays until the turn ends; words that arrive outside one (the
+                // harness continuing on its own) get their reading time and never hold the caption.
+                let secs = if self.state == AgentState::Thinking { 0.0 } else { voice::reading_secs(&current) };
+                self.show_caption(self.caption_label(), current.trim(), false, secs);
             }
         }
     }
@@ -646,6 +680,9 @@ impl Shell {
                     self.end_building();
                 }
             }
+            // Outside a replay the shell's own prompts are never echoed: a user message now is one the harness
+            // wrote itself (OpenCode's "Continue if you have next steps…" after a compaction).
+            "user_message_chunk" if !self.loading => self.sys(format!("harness prompt: {text}")),
             "user_message_chunk" => match self.replay_user {
                 Some(i) if self.streaming.is_none() && i + 1 == self.messages.len() => self.messages[i].1.push_str(text),
                 _ => {
@@ -890,10 +927,9 @@ impl Shell {
     fn tick_state(&mut self) -> bool {
         let mut changed = self.poll_agent();
         changed |= self.tick_background();
-        self.sys.tick();
-        self.running.tick();
+        changed |= self.running.tick();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
-        let added = self.canvas.scan();
+        let added = self.scan_tiles();
         // The first scan reports everything on disk as "added": only later arrivals print in.
         let fresh = self.canvas.scans > 1;
         for id in added {

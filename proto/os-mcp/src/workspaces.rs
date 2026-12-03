@@ -50,6 +50,11 @@ fn defined() -> Vec<(String, usize)> {
         .unwrap_or_default()
 }
 
+/// The workspace a tile is drawn on (None: the global desktop).
+pub fn scope(id: &str, view: &Value) -> Option<String> {
+    owner(id, view, &defined())
+}
+
 /// The workspace a tile belongs to: its field, else the longest `ws-<name>-` prefix of a defined name.
 fn owner(id: &str, view: &Value, names: &[(String, usize)]) -> Option<String> {
     if let Some(w) = view["workspace"].as_str().filter(|w| *w != "all") {
@@ -415,7 +420,7 @@ pub fn fixed_view(ws: &str, label: &str, f: &Value) -> Option<Value> {
     let size = f["size"].as_str().filter(|s| crate::tiles::SIZES.contains(s) || *s == "4x1").unwrap_or("2x1");
     let file = path.rsplit('/').next().unwrap_or(path);
     let stem = file.split('.').next().unwrap_or(file);
-    let title = if label.is_empty() { stem.to_string() } else { format!("{label} · {stem}") };
+    let title = if label.is_empty() { stem.to_string() } else { format!("{label} {stem}") };
     Some(json!({
         "id": id, "kind": "tile", "title": title, "size": size, "workspace": ws,
         "spec": { "type": "List", "props": { "items": "{{lines}}" } },
@@ -490,7 +495,7 @@ mod tests {
         let v = fixed_view("work", "Work", &json!({ "id": "ws-work-todo", "kind": "file", "path": "~/todo.md", "size": "2x2" })).unwrap();
         assert_eq!(v["source"], json!({ "file": "~/todo.md", "every": 30 }));
         assert_eq!(v["workspace"], "work");
-        assert_eq!(v["title"], "Work · todo");
+        assert_eq!(v["title"], "Work todo");
         assert_eq!(v["spec"]["props"]["items"], "{{lines}}");
         assert!(fixed_view("work", "", &json!({ "id": "ws-fun-x", "kind": "file", "path": "~/a" })).is_none(), "id of another workspace");
         assert!(fixed_view("work", "", &json!({ "id": "ws-work-x", "kind": "file", "path": "/etc/passwd" })).is_none());

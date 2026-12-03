@@ -1163,7 +1163,7 @@ impl Render for TermView {
                                 .bg(if bell || focused { style::red() } else { style::faint() }),
                         ),
                     )
-                    .child(mono().text_size(px(11.0)).text_color(if bell { style::red() } else { style::muted() }).child("TERMINAL"))
+                    .child(os_ui::icons::icon(os_ui::icons::Icon::Terminal, 14.0, if bell { style::red() } else { style::muted() }))
                     .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(title)),
             )
             .child(

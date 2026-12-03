@@ -566,7 +566,7 @@ impl Files {
     }
 
     fn fail(&mut self, e: impl std::fmt::Display, cx: &mut Context<Self>) {
-        self.set_status(format!("{} · {e}", t("error")), true, cx);
+        self.set_status(format!("{}: {e}", t("error")), true, cx);
     }
 
     // ---------- text fields ----------
@@ -663,7 +663,7 @@ impl Files {
             let parent = p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
             self.navigate(Location::Dir(parent), Some(p), cx);
         } else {
-            self.set_status(format!("{} · {}", t("no_such"), fsops::display_path(&p)), true, cx);
+            self.set_status(format!("{}: {}", t("no_such"), fsops::display_path(&p)), true, cx);
         }
     }
 
@@ -789,7 +789,7 @@ impl Files {
             self.navigate(Location::Dir(e.path.clone()), None, cx);
         } else {
             match fsops::open_file(&e.path) {
-                Ok(()) => self.set_status(format!("{} · {}", t("opening"), e.name), false, cx),
+                Ok(()) => self.set_status(format!("{} {}", t("opening"), e.name), false, cx),
                 Err(err) => self.fail(err, cx),
             }
         }

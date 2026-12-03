@@ -1,6 +1,6 @@
 //! Focus view: a shared-element morph. The tile's own rect springs into a large centered panel
 //! (OPEN) while the grid recedes under a 0.55 scrim; the tile and the panel crossfade over the first
-//! fifth of the travel, the panel's header (index + title) stays visible throughout, and the rest of
+//! fifth of the travel, the panel's header (the title) stays visible throughout, and the rest of
 //! its content, laid out at its final size, fades in from 60% of the travel. Closing fades the
 //! content out first (SNAP) and lands the panel on the tile's **live** rect (CLOSE, no overshoot),
 //! so a tile that moved while the view was open (reorder, arrange) is met where it is now.
@@ -10,6 +10,7 @@ use crate::desktop::{pixels, Desktop};
 use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
+use os_ui::icons::{icon, tip, Icon};
 use os_ui::motion::{mix, ramp, Animated, Mode, Preset, RectSpring, Spring};
 
 /// Scrim alpha at full presence (design §6.3).
@@ -94,20 +95,17 @@ impl Desktop {
 
 impl Shell {
     /// A tile opens into the focus view only when there is more to see: it has a `detail` spec, or
-    /// its content is clipped in the tile (estimated). Native tiles show everything already, and
-    /// visuals that fit the tile (charts, gauges, displays, images) never count as clipped.
+    /// its content is clipped in the tile (estimated). Visuals that fit the tile (charts, gauges,
+    /// displays, images) never count as clipped.
     pub(crate) fn can_expand(&self, id: &str) -> bool {
         let Some(v) = self.canvas.views.get(id) else { return false };
         if v.detail.is_some() {
             return true;
         }
-        if v.native {
-            return false;
-        }
         let Some(r) = self.desk.rects.iter().find(|r| r.0 == id) else { return false };
         // Body box as in render_tile: padding 20, header 14, footer 14, two 12 px gaps.
         let (bw, bh) = (r.3 - 40.0, r.4 - 40.0 - 14.0 - 14.0 - 24.0);
-        crate::canvas::estimate(&self.bound_spec(id), bw, true).clipped(bh)
+        crate::canvas::estimate(&self.bound_tile_spec(id), bw, true).clipped(bh)
     }
 
     /// Opens a tile's focus view if it has one (see `can_expand`); otherwise does nothing.
@@ -135,7 +133,7 @@ impl Shell {
             return Vec::new();
         };
         // The focus view shows `detail` when the tile has one, else the full (unclamped) spec.
-        let spec = if view.native { None } else { Some(self.bound_detail(&id).unwrap_or_else(|| self.bound_spec(&id))) };
+        let spec = self.bound_detail(&id).unwrap_or_else(|| self.bound_spec(&id));
         let scroll = self.desk.scroll;
         let tile = self.desk.motion.tiles.get(&id).map(|m| (m.rect.rect(), m.rect.target_rect()));
         let ex = self.desk.expanded.as_mut().expect("checked above");
@@ -148,7 +146,7 @@ impl Shell {
             // Sized to its content: width follows the tile (1.8x, clamped), height the estimated content.
             let tile_w = tile.map_or(ex.size.0, |(_, t)| t.2);
             let tw = (tile_w * 1.8).clamp(440.0_f32.min(vw - 80.0), (vw - 160.0).clamp(440.0, 980.0));
-            let content_h = spec.as_ref().map_or(320.0, |s| crate::canvas::estimate(s, tw - PAD * 2.0, false).h);
+            let content_h = crate::canvas::estimate(&spec, tw - PAD * 2.0, false).h;
             // Header row 32, divider 1, two 20 px gaps, padding 2x28, a little slack.
             let max_h = (vh - 56.0 - 150.0).max(240.0);
             let th = (content_h + 32.0 + 1.0 + 40.0 + PAD * 2.0 + 28.0).clamp(200.0, max_h);
@@ -168,13 +166,12 @@ impl Shell {
         let pad = mix(TILE_PAD, PAD, ramp(presence, 0.0, 1.0));
         let lean = self.desk.motion.mode.lean;
         let title = view.title.clone();
-        let index = self.canvas.order.iter().position(|o| *o == id).map(|i| i + 1).unwrap_or(0);
 
-        // `lit`: the key's dot is lit (the primary key), otherwise muted.
-        let key = |label: &'static str, lit: bool| {
+        // An icon key; its words are the tooltip. `lit`: the primary key's icon is full ink, otherwise muted.
+        let key = |id: &'static str, glyph: Icon, label: &'static str, lit: bool| {
             div()
-                .px(px(12.0))
-                .py(px(6.0))
+                .id(id)
+                .size(px(30.0))
                 .rounded(px(10.0))
                 .bg(style::key())
                 .border_1()
@@ -183,9 +180,9 @@ impl Shell {
                 .hover(|s| s.bg(style::key_hover()).border_color(style::faint()))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(div().size(px(6.0)).rounded_full().bg(if lit { style::text() } else { style::muted() }))
-                .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(label))
+                .justify_center()
+                .tooltip(tip(label))
+                .child(icon(glyph, 16.0, if lit { style::text() } else { style::muted() }))
         };
         let (id_ask, title_ask) = (id.clone(), title.clone());
         let (id_ref, title_ref) = (id.clone(), title.clone());
@@ -210,25 +207,22 @@ impl Shell {
         self.desk.body.set((iw, (ih - 84.0).min(320.0)));
         let pal = Palette::for_tile(view.inverse);
         let inverse = view.inverse;
-        let content = match &spec {
-            None => self.render_native(&id, iw, &pal),
-            Some(s) => self.render_el(s, &format!("x-{id}"), false, &pal, cx),
-        };
+        let content = self.render_el(&spec, &format!("x-{id}"), false, &pal, cx);
         let keys = div()
             .flex()
             .gap(px(8.0))
             .opacity(content_alpha)
-            .child(key(i18n::t("ask"), true).id("x-ask").active(|s| s.bg(style::faint())).on_mouse_down(
+            .child(key("x-ask", Icon::Ask, i18n::t("ask"), true).active(|s| s.bg(style::faint())).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
                     this.open_input();
-                    let prefill = format!("[{title_ask} · {id_ask}] ");
+                    let prefill = format!("[{title_ask}, {id_ask}] ");
                     this.with_input(cx, move |input, window, cx| input.set_text(prefill, window, cx));
                     cx.stop_propagation();
                     cx.notify();
                 }),
             ))
-            .child(key(i18n::t("refresh"), false).id("x-refresh").active(|s| s.bg(style::faint())).on_mouse_down(
+            .child(key("x-refresh", Icon::Refresh, i18n::t("refresh"), false).active(|s| s.bg(style::faint())).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
                     // Data-bound tiles refetch on their own; only plain tiles need the agent.
@@ -239,7 +233,7 @@ impl Shell {
                     cx.notify();
                 }),
             ))
-            .child(key(i18n::t("close"), false).id("x-close").active(|s| s.bg(style::faint())).on_mouse_down(
+            .child(key("x-close", Icon::Close, i18n::t("close"), false).active(|s| s.bg(style::faint())).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {
                     this.close_tile();
@@ -262,14 +256,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.faint).child(format!("{index:02}")))
-                            .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.fg).child(title.upper())),
-                    )
+                    .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.fg).child(title.upper()))
                     .child(keys),
             )
             .child(div().h(px(1.0)).w_full().bg(pal.rule).opacity(content_alpha))

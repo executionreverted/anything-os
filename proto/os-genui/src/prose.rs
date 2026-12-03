@@ -54,7 +54,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .child(props::text(el, "text"));
         let mut d = div().flex().flex_col().gap(px(8.0)).child(self.clamp(body, 4));
         if !props::s(el, "by").is_empty() {
-            d = d.child(self.label(&format!("— {}", props::text(el, "by"))));
+            d = d.child(self.label(&props::text(el, "by")));
         }
         d.into_any_element()
     }
