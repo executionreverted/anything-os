@@ -1,9 +1,11 @@
-//! System access: external commands (hyprctl, wpctl/pactl, nmcli, vulkaninfo) and the OS config files.
-//! Everything here blocks; the UI calls it from background tasks only.
+//! System access shared by every section (command runner, JSON config files) plus the small
+//! sections: language, display (hyprctl), data and about. Sound, Wi-Fi, Bluetooth and the agent have
+//! their own modules. Everything here blocks; the UI calls it from background tasks only.
 use serde_json::{json, Map, Value};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
@@ -41,29 +43,102 @@ impl CmdErr {
     }
 }
 
+fn spawn_err(prog: &str, e: std::io::Error) -> CmdErr {
+    if e.kind() == ErrorKind::NotFound {
+        CmdErr::Missing(prog.to_string())
+    } else {
+        CmdErr::Failed(format!("{prog}: {e}"))
+    }
+}
+
+fn finish(prog: &str, ok: bool, code: Option<i32>, stdout: Vec<u8>, stderr: Vec<u8>) -> Result<String, CmdErr> {
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    if ok {
+        return Ok(stdout);
+    }
+    let err = String::from_utf8_lossy(&stderr);
+    let line = err.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    Err(CmdErr::Failed(if line.is_empty() { format!("{prog}: exit {}", code.unwrap_or(-1)) } else { line }))
+}
+
 /// Runs a program, returns stdout on success. Never goes through a shell.
 pub fn run(prog: &str, args: &[&str]) -> Result<String, CmdErr> {
-    let out = Command::new(prog).args(args).stdin(Stdio::null()).output().map_err(|e| {
-        if e.kind() == ErrorKind::NotFound {
-            CmdErr::Missing(prog.to_string())
-        } else {
-            CmdErr::Failed(format!("{prog}: {e}"))
+    let out = Command::new(prog).args(args).stdin(Stdio::null()).output().map_err(|e| spawn_err(prog, e))?;
+    finish(prog, out.status.success(), out.status.code(), out.stdout, out.stderr)
+}
+
+/// Like `run`, but the program is killed after `secs` (tools that wait forever for a missing daemon,
+/// e.g. bluetoothctl without bluetoothd).
+pub fn run_for(prog: &str, args: &[&str], secs: u64) -> Result<String, CmdErr> {
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| spawn_err(prog, e))?;
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Err(CmdErr::Failed(format!("{prog}: {e}"))),
         }
-    })?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        Ok(stdout)
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err
-            .lines()
-            .chain(stdout.lines())
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("")
-            .to_string();
-        Err(CmdErr::Failed(if line.is_empty() { format!("{prog}: exit {}", out.status.code().unwrap_or(-1)) } else { line }))
+    };
+    let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    match status {
+        Some(s) => finish(prog, s.success(), s.code(), stdout, stderr),
+        None => Err(CmdErr::Failed(crate::i18n::tf("timed_out", prog.to_uppercase()))),
     }
+}
+
+/// Finds an executable on PATH (plus ~/.npm-global/bin, where the session installs the agent CLIs).
+pub fn which(prog: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.push(home_dir().join(".npm-global/bin"));
+    dirs.into_iter()
+        .map(|d| d.join(prog))
+        .find(|p| std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+}
+
+/// Is a process with exactly this name running?
+pub fn running(name: &str) -> bool {
+    Command::new("pgrep").args(["-x", name]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Splits one `nmcli -t` line: fields are ':'-separated, literal ':' and '\' are backslash-escaped.
+pub fn split_terse(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.last_mut().unwrap().push(n);
+                }
+            }
+            ':' => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -89,17 +164,57 @@ pub fn merge_json(path: &Path, values: Map<String, Value>) -> Result<(), String>
     write_atomic(path, &(serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default() + "\n"))
 }
 
+/// Removes one key from the JSON object in `path` (same refusal rule as `merge_json`).
+pub fn remove_json_key(path: &Path, key: &str) -> Result<(), String> {
+    let mut obj = match read_json(path)? {
+        Value::Object(o) => o,
+        _ => return Err(format!("{} is not a JSON object", path.display())),
+    };
+    if obj.remove(key).is_none() {
+        return Ok(());
+    }
+    write_atomic(path, &(serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default() + "\n"))
+}
+
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    write_file(path, text, None)
+}
+
+/// Atomic write of a file only its owner can read (mode 600 from the first byte on).
+pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    write_file(path, text, Some(0o600))
+}
+
+fn write_file(path: &Path, text: &str, mode: Option<u32>) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = path.with_extension("tmp-os-settings");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    if let Some(m) = mode {
+        opts.mode(m);
+    }
+    let res = opts.open(&tmp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        if let Some(m) = mode {
+            // The umask can only remove bits; set the exact mode anyway.
+            f.set_permissions(std::fs::Permissions::from_mode(m))?;
+        }
+        f.sync_all()
+    });
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", tmp.display()));
+    }
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------------------------
-// 01 Language
+// Language
 
 pub fn save_lang(code: &str) -> Result<(), String> {
     let mut m = Map::new();
@@ -118,7 +233,7 @@ pub fn restart_shell() -> Result<bool, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 02 Display
+// Display
 
 #[derive(Clone, Debug)]
 pub struct Monitor {
@@ -217,188 +332,7 @@ fn persist_monitor(name: &str, mode: &str, scale: &str, lua: &str) -> Result<(),
 }
 
 // ---------------------------------------------------------------------------------------------
-// 03 Sound (wpctl, pactl as fallback)
-
-#[derive(Clone, Debug)]
-pub struct Sound {
-    /// 0..=100 (can exceed 100 if something else boosted it).
-    pub volume: u32,
-    pub muted: bool,
-    pub backend: &'static str,
-}
-
-pub fn sound() -> Result<Sound, CmdErr> {
-    match run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-        Ok(out) => {
-            // "Volume: 0.40" or "Volume: 0.40 [MUTED]"
-            let vol = out.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()).ok_or_else(|| CmdErr::Failed(out.trim().to_string()))?;
-            Ok(Sound { volume: (vol * 100.0).round() as u32, muted: out.contains("MUTED"), backend: "wpctl" })
-        }
-        Err(CmdErr::Missing(_)) => {
-            let out = run("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]).map_err(|e| match e {
-                CmdErr::Missing(_) => CmdErr::Missing("wpctl".into()),
-                other => other,
-            })?;
-            let vol = out
-                .split_whitespace()
-                .find_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<u32>().ok()))
-                .ok_or_else(|| CmdErr::Failed(out.trim().to_string()))?;
-            let mute = run("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).unwrap_or_default();
-            Ok(Sound { volume: vol, muted: mute.contains("yes"), backend: "pactl" })
-        }
-        Err(e) => Err(e),
-    }
-}
-
-pub fn set_volume(backend: &str, pct: u32) -> Result<(), CmdErr> {
-    let pct = pct.min(100);
-    if backend == "pactl" {
-        run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")]).map(|_| ())
-    } else {
-        run("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", pct as f64 / 100.0)]).map(|_| ())
-    }
-}
-
-pub fn set_mute(backend: &str, mute: bool) -> Result<(), CmdErr> {
-    let v = if mute { "1" } else { "0" };
-    if backend == "pactl" {
-        run("pactl", &["set-sink-mute", "@DEFAULT_SINK@", v]).map(|_| ())
-    } else {
-        run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", v]).map(|_| ())
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// 04 Network (nmcli)
-
-#[derive(Clone, Debug)]
-pub struct Device {
-    pub device: String,
-    pub kind: String,
-    pub state: String,
-    pub connection: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct Wifi {
-    pub in_use: bool,
-    pub ssid: String,
-    pub signal: u32,
-    pub security: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct Net {
-    pub devices: Vec<Device>,
-    pub wifi: Vec<Wifi>,
-    pub has_wifi_device: bool,
-}
-
-/// Splits one `nmcli -t` line: fields are ':'-separated, literal ':' and '\' are backslash-escaped.
-pub fn split_terse(line: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    out.last_mut().unwrap().push(n);
-                }
-            }
-            ':' => out.push(String::new()),
-            c => out.last_mut().unwrap().push(c),
-        }
-    }
-    out
-}
-
-pub fn network(rescan: bool) -> Result<Net, CmdErr> {
-    let out = run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])?;
-    let devices: Vec<Device> = out
-        .lines()
-        .map(split_terse)
-        .filter(|f| f.len() >= 4 && f[1] != "loopback")
-        .map(|f| Device { device: f[0].clone(), kind: f[1].clone(), state: f[2].clone(), connection: f[3].clone() })
-        .collect();
-    let has_wifi_device = devices.iter().any(|d| d.kind == "wifi");
-    let mut wifi = Vec::new();
-    if has_wifi_device {
-        let rescan_arg = if rescan { "yes" } else { "auto" };
-        let out = run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", rescan_arg])?;
-        for f in out.lines().map(split_terse) {
-            if f.len() < 4 || f[1].is_empty() {
-                continue;
-            }
-            let w = Wifi { in_use: f[0].trim() == "*", ssid: f[1].clone(), signal: f[2].parse().unwrap_or(0), security: f[3].clone() };
-            // Same SSID from several access points: keep the one in use or the strongest.
-            match wifi.iter_mut().find(|x: &&mut Wifi| x.ssid == w.ssid) {
-                Some(x) => {
-                    if w.in_use || (!x.in_use && w.signal > x.signal) {
-                        *x = w;
-                    }
-                }
-                None => wifi.push(w),
-            }
-        }
-        wifi.sort_by(|a, b| b.in_use.cmp(&a.in_use).then(b.signal.cmp(&a.signal)));
-    }
-    Ok(Net { devices, wifi, has_wifi_device })
-}
-
-/// Connects to a Wi-Fi network. The password goes straight to nmcli and is never logged or stored here
-/// (NetworkManager keeps it in its own connection profile).
-pub fn wifi_connect(ssid: &str, password: Option<String>) -> Result<(), CmdErr> {
-    let mut args: Vec<&str> = vec!["device", "wifi", "connect", ssid];
-    let pw;
-    if let Some(p) = password.filter(|p| !p.is_empty()) {
-        pw = p;
-        args.push("password");
-        args.push(&pw);
-    }
-    run("nmcli", &args).map(|_| ())
-}
-
-// ---------------------------------------------------------------------------------------------
-// 05 Agent (~/.config/os/agent.json, shared with the shell's orb settings)
-
-pub const DEFAULT_AGENT_CMD: &str = "opencode acp";
-pub const DEFAULT_HEARTBEAT: u64 = 600;
-
-#[derive(Clone, Debug)]
-pub struct AgentCfg {
-    pub cmd: String,
-    pub heartbeat_secs: u64,
-}
-
-pub fn agent_cfg() -> Result<AgentCfg, String> {
-    let v = read_json(&agent_path())?;
-    let cmd = v["agent_cmd"]
-        .as_str()
-        .map(str::to_string)
-        .or_else(|| std::env::var("OS_AGENT_CMD").ok())
-        .unwrap_or_else(|| DEFAULT_AGENT_CMD.to_string());
-    let heartbeat_secs = v["heartbeat_secs"]
-        .as_u64()
-        .or_else(|| v["heartbeat_secs"].as_str().and_then(|s| s.parse().ok()))
-        .or_else(|| std::env::var("OS_HEARTBEAT_SECS").ok().and_then(|s| s.parse().ok()))
-        .unwrap_or(DEFAULT_HEARTBEAT);
-    Ok(AgentCfg { cmd, heartbeat_secs })
-}
-
-pub fn save_agent_cmd(cmd: &str) -> Result<(), String> {
-    let mut m = Map::new();
-    m.insert("agent_cmd".into(), json!(cmd));
-    merge_json(&agent_path(), m)
-}
-
-pub fn save_heartbeat(secs: u64) -> Result<(), String> {
-    let mut m = Map::new();
-    m.insert("heartbeat_secs".into(), json!(secs));
-    merge_json(&agent_path(), m)
-}
-
-// ---------------------------------------------------------------------------------------------
-// 06 Data
+// Data
 
 pub fn attic_dir() -> PathBuf {
     home_dir().join("attic")
@@ -485,7 +419,7 @@ pub fn open_attic() -> Result<(), CmdErr> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 07 About
+// About
 
 #[derive(Clone, Debug, Default)]
 pub struct About {

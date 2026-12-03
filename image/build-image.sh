@@ -90,7 +90,7 @@ pacstrap -K "$MNT" \
   firefox xdg-utils nodejs npm git ripgrep \
   zram-generator \
   hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
-  hyprland grim pipewire pipewire-pulse wireplumber noto-fonts-cjk noto-fonts-emoji \
+  hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils noto-fonts-cjk noto-fonts-emoji \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
@@ -140,7 +140,7 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 # Device-independent hooks (no autodetect, no kms) come from /etc/mkinitcpio.conf.d/os.conf.
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
-systemctl enable NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
+systemctl enable bluetooth NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
   os-grow-root.service os-drop.service os-health.timer >/dev/null 2>&1
 
 sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"/' /etc/default/grub

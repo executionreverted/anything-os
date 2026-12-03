@@ -1,0 +1,264 @@
+//! The OS agent: harness (ACP command), heartbeat and the model preferences the shell's orb saves —
+//! all in ~/.config/os/agent.json, same keys as the shell ("agent_cmd", "heartbeat_secs", and one key
+//! per ACP config option id, e.g. "model", "effort"). API keys live in ~/.config/os/secrets.env
+//! (mode 600, sourced by os-session at login). This module only ever reports whether a key is set;
+//! values are written, never read back, shown or logged.
+use crate::sys::{agent_path, config_dir, home_dir, read_json, remove_json_key, running, which, write_private};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+
+pub const DEFAULT_AGENT_CMD: &str = "opencode acp";
+pub const DEFAULT_HEARTBEAT: u64 = 600;
+/// agent.json keys this app owns; every other key is an orb preference.
+const OWN_KEYS: [&str; 3] = ["agent_cmd", "heartbeat_secs", "approvals"];
+/// Values of "approvals": ask every time, ask once per command per session, allow everything.
+pub const APPROVALS: [&str; 3] = ["ask", "session", "all"];
+
+/// Harnesses the OS knows how to drive over ACP.
+pub struct Harness {
+    pub name: &'static str,
+    /// The CLI (login, models).
+    pub cli: &'static str,
+    /// The program that speaks ACP.
+    pub acp: &'static str,
+    pub cmd: &'static str,
+}
+
+pub const HARNESSES: [Harness; 3] = [
+    Harness { name: "OPENCODE", cli: "opencode", acp: "opencode", cmd: "opencode acp" },
+    Harness { name: "CLAUDE CODE", cli: "claude", acp: "claude-code-acp", cmd: "claude-code-acp" },
+    Harness { name: "CODEX", cli: "codex", acp: "codex-acp", cmd: "codex-acp" },
+];
+
+/// (environment variable, provider label)
+pub const PROVIDERS: [(&str, &str); 9] = [
+    ("OPENCODE_API_KEY", "OPENCODE ZEN"),
+    ("ANTHROPIC_API_KEY", "ANTHROPIC"),
+    ("OPENAI_API_KEY", "OPENAI"),
+    ("OPENROUTER_API_KEY", "OPENROUTER"),
+    ("GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE GEMINI"),
+    ("DEEPSEEK_API_KEY", "DEEPSEEK"),
+    ("GROQ_API_KEY", "GROQ"),
+    ("XAI_API_KEY", "XAI"),
+    ("MISTRAL_API_KEY", "MISTRAL"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub cli: bool,
+    pub acp: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyState {
+    pub name: String,
+    pub provider: &'static str,
+    pub set: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentCfg {
+    pub cmd: String,
+    pub heartbeat_secs: u64,
+    /// Per entry of HARNESSES.
+    pub installed: Vec<Installed>,
+    /// Other agent.json keys: preferences the orb saved (model, effort, mode …).
+    pub prefs: Vec<(String, String)>,
+    pub keys: Vec<KeyState>,
+    /// Permission bits of secrets.env, if it exists.
+    pub secrets_mode: Option<u32>,
+    pub shell_running: bool,
+    /// How permission requests are handled: "ask" | "session" | "all".
+    pub approvals: String,
+}
+
+pub fn secrets_path() -> PathBuf {
+    config_dir().join("secrets.env")
+}
+
+pub fn inbox_path() -> PathBuf {
+    home_dir().join(".local/state/os-shell/inbox")
+}
+
+pub fn load() -> Result<AgentCfg, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let v = read_json(&agent_path())?;
+    let cmd = v["agent_cmd"].as_str().map(str::to_string).or_else(|| std::env::var("OS_AGENT_CMD").ok()).unwrap_or_else(|| DEFAULT_AGENT_CMD.to_string());
+    let heartbeat_secs = v["heartbeat_secs"]
+        .as_u64()
+        .or_else(|| v["heartbeat_secs"].as_str().and_then(|s| s.parse().ok()))
+        .or_else(|| std::env::var("OS_HEARTBEAT_SECS").ok().and_then(|s| s.parse().ok()))
+        .unwrap_or(DEFAULT_HEARTBEAT);
+    let prefs = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !OWN_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+        .collect();
+    let approvals = v["approvals"].as_str().filter(|a| APPROVALS.contains(a)).unwrap_or("ask").to_string();
+    let installed = HARNESSES.iter().map(|h| Installed { cli: which(h.cli).is_some(), acp: which(h.acp).is_some() }).collect();
+    let path = secrets_path();
+    let secrets_mode = std::fs::metadata(&path).ok().map(|m| m.permissions().mode() & 0o777);
+    let names = std::fs::read_to_string(&path).map(|t| key_names(&t)).unwrap_or_default();
+    Ok(AgentCfg { cmd, heartbeat_secs, installed, prefs, keys: key_states(&names), secrets_mode, shell_running: running("os-shell"), approvals })
+}
+
+/// Known providers first, then any other variable in the file.
+fn key_states(names: &[(String, bool)]) -> Vec<KeyState> {
+    let set = |n: &str| names.iter().any(|(k, s)| k == n && *s);
+    let mut out: Vec<KeyState> = PROVIDERS.iter().map(|(n, p)| KeyState { name: n.to_string(), provider: p, set: set(n) }).collect();
+    for (n, s) in names {
+        if !out.iter().any(|k| &k.name == n) {
+            out.push(KeyState { name: n.clone(), provider: "", set: *s });
+        }
+    }
+    out
+}
+
+fn valid_name(n: &str) -> bool {
+    !n.is_empty() && !n.starts_with(|c: char| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The variable a secrets.env line assigns ("NAME=…" or "export NAME=…").
+fn line_name(line: &str) -> Option<&str> {
+    let l = line.trim();
+    let l = l.strip_prefix("export ").map(str::trim_start).unwrap_or(l);
+    let (name, _) = l.split_once('=')?;
+    valid_name(name).then_some(name)
+}
+
+/// (name, has a non-empty value) for every assignment in secrets.env. Values are not kept.
+pub fn key_names(text: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let Some(name) = line_name(line) else { continue };
+        let value = line.split_once('=').map(|(_, v)| v.trim().trim_matches(|c| c == '"' || c == '\'')).unwrap_or("");
+        match out.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => e.1 = !value.is_empty(),
+            None => out.push((name.to_string(), !value.is_empty())),
+        }
+    }
+    out
+}
+
+/// secrets.env text with `name` replaced (Some) or removed (None). The value is single-quoted for sh.
+pub fn with_key(text: &str, name: &str, value: Option<&str>) -> String {
+    let mut lines: Vec<String> = text.lines().filter(|l| line_name(l) != Some(name)).map(str::to_string).collect();
+    if let Some(v) = value {
+        lines.push(format!("{name}='{}'", v.replace('\'', r"'\''")));
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+/// Writes (Some) or removes (None) one key in secrets.env, keeping every other line; mode 600.
+pub fn write_key(name: &str, value: Option<String>) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("{name}: not a variable name"));
+    }
+    let value = value.map(|v| v.trim().to_string());
+    if let Some(v) = &value {
+        if v.is_empty() || v.contains(['\n', '\r', '\0']) {
+            return Err(crate::i18n::t("key_invalid").to_string());
+        }
+    }
+    let path = secrets_path();
+    let old = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    write_private(&path, &with_key(&old, name, value.as_deref()))
+}
+
+pub fn save_cmd(cmd: &str) -> Result<(), String> {
+    let mut m = Map::new();
+    m.insert("agent_cmd".into(), json!(cmd));
+    crate::sys::merge_json(&agent_path(), m)
+}
+
+pub fn save_heartbeat(secs: u64) -> Result<(), String> {
+    let mut m = Map::new();
+    m.insert("heartbeat_secs".into(), Value::from(secs));
+    crate::sys::merge_json(&agent_path(), m)
+}
+
+pub fn save_approvals(mode: &str) -> Result<(), String> {
+    if !APPROVALS.contains(&mode) {
+        return Err(format!("approvals: {mode}"));
+    }
+    let mut m = Map::new();
+    m.insert("approvals".into(), json!(mode));
+    crate::sys::merge_json(&agent_path(), m)
+}
+
+/// Forgets an orb preference; the harness default applies to the next session.
+pub fn reset_pref(key: &str) -> Result<(), String> {
+    remove_json_key(&agent_path(), key)
+}
+
+/// Asks the running shell to reconnect its agent (the inbox's "/connect" command).
+pub fn restart_agent() -> Result<(), String> {
+    inbox("/connect")
+}
+
+/// Makes the shell forget the commands allowed "once per command" in this agent session.
+pub fn forget_session_approvals() -> Result<(), String> {
+    inbox("/approvals-reset")
+}
+
+/// Appends one command line to the shell's inbox (it must be running to read it).
+fn inbox(line: &str) -> Result<(), String> {
+    use std::io::Write;
+    if !running("os-shell") {
+        return Err(crate::i18n::t("restart_none").to_string());
+    }
+    let path = inbox_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_lines() {
+        let text = "# keys\nOPENCODE_API_KEY=abc\nexport OPENAI_API_KEY=\"\"\nFOO_TOKEN='x'\nnot a line\n";
+        assert_eq!(
+            key_names(text),
+            vec![("OPENCODE_API_KEY".to_string(), true), ("OPENAI_API_KEY".to_string(), false), ("FOO_TOKEN".to_string(), true)]
+        );
+        let ks = key_states(&key_names(text));
+        assert_eq!(ks.len(), PROVIDERS.len() + 1);
+        assert!(ks[0].set && !ks[2].set);
+        assert_eq!(ks.last().unwrap().name, "FOO_TOKEN");
+
+        let t2 = with_key(text, "OPENAI_API_KEY", Some("it's"));
+        assert!(!t2.contains("export OPENAI_API_KEY"));
+        assert!(t2.ends_with("OPENAI_API_KEY='it'\\''s'\n"));
+        assert!(t2.starts_with("# keys\nOPENCODE_API_KEY=abc\n"));
+        let t3 = with_key(&t2, "OPENCODE_API_KEY", None);
+        assert!(!t3.contains("OPENCODE_API_KEY"));
+        assert_eq!(with_key("", "A_KEY", Some("v")), "A_KEY='v'\n");
+    }
+
+    #[test]
+    fn write_key_mode_600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("os-settings-secrets-{}", std::process::id()));
+        let p = dir.join("secrets.env");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, "A=1\n").unwrap();
+        write_private(&p, &with_key("A=1\n", "B_KEY", Some("two"))).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "A=1\nB_KEY='two'\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

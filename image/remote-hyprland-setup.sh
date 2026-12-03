@@ -1,4 +1,6 @@
 # Restarts the session with the Hyprland Lua config and shows configuration errors.
+# RESTARTS THE OWNER'S SESSION (getty@tty1). Refuses to run unless called with --restart-session.
+[ "${1:-}" = "--restart-session" ] || { echo "refusing: this restarts the session; pass --restart-session"; exit 2; }
 sudo rm -f /etc/os/hypr/hyprland.conf
 sudo chmod 755 /usr/local/bin/os-ctl /usr/local/bin/os-shell-start /usr/local/bin/os-session
 mkdir -p ~/.config/os

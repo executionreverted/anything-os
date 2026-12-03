@@ -3,7 +3,7 @@ name = "os-settings"
 version = "0.1.0"
 edition = "2021"
 
-# System settings of the LLM-first OS: language, display, sound, network, agent, data, about.
+# System settings of the LLM-first OS: language, display, sound, network, bluetooth, agent, data, about.
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
