@@ -2,9 +2,10 @@
 Type=Application
 Name=Files
 Name[tr]=Dosyalar
-Exec=os-files %U
+Exec=os-files %F
 Icon=os-files
 Categories=System;FileManager;
+MimeType=inode/directory;
 Keywords=files;folder;explorer;dosya;klasör;
 StartupWMClass=os-files
 Terminal=false

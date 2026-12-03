@@ -1,9 +1,9 @@
 # os-theme: reference for the OS agent
 
 The system look (everything outside our GPUI apps: Hyprland borders/gaps/rounding, GTK/Qt apps,
-cursor, icons, notifications, lock screen, idle, bash prompt/ls colours, fastfetch, console,
-GRUB, Firefox) comes from one theme. Only you change it, and only when the user asks for a
-look change in plain language. There is no settings UI for it; do not tell the user to edit files.
+cursor, icons, notifications, image/video/PDF viewers, text editor, lock screen, idle,
+bash prompt/ls colours, fastfetch, console, GRUB, Firefox) comes from one theme. Only you change it,
+and only when the user asks for a look change in plain language. There is no settings UI for it; do not tell the user to edit files.
 
 - Shipped defaults: `/etc/os/theme/theme.toml` (read only)
 - User overrides: `~/.config/os/theme.toml` (written only by `os-theme set`; never edit it by hand)
@@ -22,7 +22,7 @@ look change in plain language. There is no settings UI for it; do not tell the u
 | `os-theme keys` | schema: `KEY<TAB>TYPE<TAB>RANGE` | 0 |
 
 `set`/`apply` print `changed=N`, `system=ok|skipped|failed` (system targets go through passwordless
-sudo; GRUB changes show at next boot) and `reloaded=...`. GTK/Qt/Firefox apps pick changes up
+sudo; GRUB changes show at next boot) and `reloaded=...`. GTK/Qt/Firefox apps and the viewers pick changes up
 when restarted; the bash prompt in new shells.
 
 ## Keys

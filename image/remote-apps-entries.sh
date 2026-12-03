@@ -1,6 +1,7 @@
 # Installs app desktop entries + icons from /tmp/apps.tar, re-renders the icon theme, screenshots the launcher.
 set -u
-sudo tar -xf /tmp/apps.tar -C / && echo "entries + icons installed"
+# Windows tar records entries as 777: let the umask set the modes.
+sudo tar -xf /tmp/apps.tar -C / --no-same-owner --no-same-permissions && echo "entries + icons installed"
 [ -f /tmp/os-theme.new ] && sudo install -m 755 /tmp/os-theme.new /usr/local/bin/os-theme
 sudo -n /usr/local/bin/os-theme apply >/dev/null 2>&1; os-theme apply | tail -2
 sudo gtk-update-icon-cache -f /usr/share/icons/OS-Mono 2>/dev/null

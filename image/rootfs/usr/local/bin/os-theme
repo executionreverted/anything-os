@@ -17,7 +17,9 @@
 #
 # Where things go:
 #   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,mako,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hypridle.conf}
+#                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
 #                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
+#                    ~/.local/share/gtksourceview-4/styles/os-mono.xml (the text editor's colours)
 #                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
 #   system (root):   /etc/fonts/local.conf, /etc/firefox/policies/policies.json,
 #                    /usr/share/icons/OS-Mono, /boot/grub/themes/os, /etc/default/grub.d/os-theme.cfg
@@ -313,7 +315,7 @@ render_mako() {
 # $MARK from $DEFAULTS
 # One black module, hairline edge, mono uppercase app name. Accent only for critical.
 font=$sans $fs
-background-color=$bg
+background-color='$bg'
 text-color=$text
 border-color=$lit
 border-size=1
@@ -379,6 +381,84 @@ border=$(hx "$lit")ff
 [border]
 width=${border:-1}
 radius=$radius
+EOF
+}
+
+# Viewers: black canvas, muted chrome, text-colored highlights; accent only for errors.
+render_viewers() {
+  emit "$CFG/imv/config" <<EOF
+# $MARK from $DEFAULTS
+[options]
+background = $(hx "$bg")
+overlay_font = $mono:$fms
+overlay_text_color = $(hx "$text")
+overlay_background_color = $(hx "$tile")
+overlay_background_alpha = ff
+EOF
+  # mpv: "#" starts a comment, so colours are quoted.
+  emit "$CFG/mpv/mpv.conf" <<EOF
+# $MARK from $DEFAULTS
+background-color='$bg'
+osd-font=$sans
+osd-color='$text'
+osd-border-color='$bg'
+sub-font=$sans
+EOF
+  local hl
+  hl="rgba($(dec "$text" | tr ';' ','),0.25)"
+  emit "$CFG/zathura/zathurarc" <<EOF
+# $MARK from $DEFAULTS
+set font "$mono $fms"
+set default-bg "$bg"
+set default-fg "$text"
+set statusbar-bg "$tile"
+set statusbar-fg "$muted"
+set inputbar-bg "$bg"
+set inputbar-fg "$text"
+set notification-bg "$tile"
+set notification-fg "$text"
+set notification-warning-bg "$tile"
+set notification-warning-fg "$text"
+set notification-error-bg "$tile"
+set notification-error-fg "$acc"
+set completion-bg "$tile"
+set completion-fg "$muted"
+set completion-group-bg "$bg"
+set completion-group-fg "$faint"
+set completion-highlight-bg "$lit"
+set completion-highlight-fg "$text"
+set index-bg "$bg"
+set index-fg "$muted"
+set index-active-bg "$lit"
+set index-active-fg "$text"
+set highlight-color "$hl"
+set highlight-active-color "$hl"
+set recolor-lightcolor "$bg"
+set recolor-darkcolor "$text"
+EOF
+}
+
+# Text editor (mousepad, GtkSourceView 4): grays only; render_gsettings selects it.
+render_sourceview() {
+  emit "${XDG_DATA_HOME:-$HOME/.local/share}/gtksourceview-4/styles/os-mono.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- $MARK from $DEFAULTS -->
+<style-scheme id="os-mono" name="OS Mono" version="1.0">
+  <style name="text" foreground="$text" background="$bg"/>
+  <style name="selection" foreground="$bg" background="$text"/>
+  <style name="cursor" foreground="$text"/>
+  <style name="current-line" background="$tile"/>
+  <style name="line-numbers" foreground="$faint" background="$bg"/>
+  <style name="right-margin" foreground="$edge" background="$bg"/>
+  <style name="bracket-match" foreground="$text" background="$lit" bold="true"/>
+  <style name="search-match" foreground="$bg" background="$muted"/>
+  <style name="def:comment" foreground="$faint" italic="true"/>
+  <style name="def:string" foreground="$muted"/>
+  <style name="def:constant" foreground="$muted"/>
+  <style name="def:keyword" foreground="$text" bold="true"/>
+  <style name="def:type" foreground="$text" bold="true"/>
+  <style name="def:preprocessor" foreground="$muted"/>
+</style-scheme>
 EOF
 }
 
@@ -600,11 +680,15 @@ render_gsettings() {
   gsettings set $s cursor-size "$csize"
   gsettings set $s font-name "$sans $fs"
   gsettings set $s monospace-font-name "$mono $fms"
+  # The text editor (when installed) uses the os-mono style from render_sourceview.
+  gsettings writable org.xfce.mousepad.preferences.view color-scheme >/dev/null 2>&1 \
+    && gsettings set org.xfce.mousepad.preferences.view color-scheme os-mono
 } 2>/dev/null
 
 render_user() {
   vars
-  render_gtk; render_qt; render_cursor; render_mako; render_fuzzel; render_hyprlock; render_hypridle
+  render_gtk; render_qt; render_cursor; render_mako; render_fuzzel; render_viewers; render_sourceview
+  render_hyprlock; render_hypridle
   render_shell; render_fastfetch; render_gsettings
 }
 
@@ -668,7 +752,7 @@ render_firefox() {
       "Locked": false
     },
     "Preferences": {
-      "extensions.activeThemeID": { "Value": "firefox-compact-dark@mozilla.org", "Status": "default" },
+      "extensions.activeThemeID": { "Value": "default-theme@mozilla.org", "Status": "default" },
       "browser.theme.content-theme": { "Value": 0, "Status": "default" },
       "browser.theme.toolbar-theme": { "Value": 0, "Status": "default" },
       "layout.css.prefers-color-scheme.content-override": { "Value": 0, "Status": "default" },

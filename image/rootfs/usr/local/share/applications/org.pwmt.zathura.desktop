@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Documents
+Name[tr]=Belgeler
+Exec=zathura %U
+Icon=org.pwmt.zathura
+Categories=Office;Viewer;
+Keywords=pdf;epub;document;reader;zathura;belge;okuyucu;
+Terminal=false

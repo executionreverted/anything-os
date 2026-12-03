@@ -88,6 +88,7 @@ pacstrap -K "$MNT" \
   nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
   firefox xdg-utils nodejs npm git ripgrep \
+  imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip \
   zram-generator \
   hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \

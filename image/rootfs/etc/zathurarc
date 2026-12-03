@@ -1,0 +1,3 @@
+# OS defaults (colours come from os-theme in ~/.config/zathura/zathurarc).
+# Copy selections to the Wayland clipboard, not only to the primary selection.
+set selection-clipboard clipboard

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[tr]=Metin Düzenleyici
+Exec=mousepad %U
+Icon=org.xfce.mousepad
+Categories=Utility;TextEditor;
+Keywords=text;editor;notes;mousepad;metin;not;düzenleyici;
+MimeType=text/plain;application/x-zerosize;
+StartupWMClass=mousepad
+Terminal=false

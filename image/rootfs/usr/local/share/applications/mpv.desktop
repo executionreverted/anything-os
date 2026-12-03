@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Media Player
+Name[tr]=Medya Oynatıcı
+Exec=mpv --player-operation-mode=pseudo-gui -- %U
+Icon=mpv
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=video;audio;music;movie;mpv;müzik;film;
+MimeType=video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/x-wav;audio/wav;audio/mp4;audio/aac;audio/webm;
+StartupWMClass=mpv
+Terminal=false
