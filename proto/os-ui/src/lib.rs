@@ -2,6 +2,8 @@
 //! uses these colors, materials, springs, fonts and the dot-matrix glyphs so they read as one system.
 pub mod chrome;
 pub mod dotmatrix;
+pub mod edit;
+pub mod input;
 pub mod look;
 pub mod motion;
 pub mod style;
