@@ -44,7 +44,7 @@ when restarted; the bash prompt in new shells.
 | `border` | int 0-4 | window border width |
 | `gaps_in` / `gaps_out` | int 0-40 / 0-80 | tiling gaps |
 | `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3-dark`) |
-| `icon_theme` | installed icon theme | default `OS-Mono` (gray folders over Adwaita) |
+| `icon_theme` | installed icon theme | default `OS-Mono` (gray folders and key-plate app icons over Adwaita) |
 | `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |
 | `idle_lock` / `idle_screen_off` | int seconds, 0 = never | hypridle (lock is skipped while the account has no password) |
 | `ansi_0` ... `ansi_15` | color | 16-colour terminal palette (Linux console, CLI tools). 1 and 9 = accent |
@@ -59,6 +59,8 @@ when restarted; the bash prompt in new shells.
 - No gradients, glow, blur, shadows, transparency or wallpapers. Flat surfaces, 1px edges.
 - Mono uppercase labels, Inter for reading text. One radius everywhere.
 - Prefer small, reversible changes; tell the user what changed in one line.
+- App icons follow the theme on their own: `os-icons` redraws every app's icon (also apps installed later)
+  in grays from `edge_lit` to `text` on a `key` plate whenever the theme or the installed apps change.
 
 ## Examples
 

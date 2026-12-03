@@ -1,0 +1,14 @@
+# Restyles app icons into the OS-Mono theme whenever a package adds, changes or removes an app entry or icon.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/share/applications/*.desktop
+Target = usr/share/icons/*
+Target = usr/share/pixmaps/*
+
+[Action]
+Description = Restyling app icons (OS-Mono)...
+When = PostTransaction
+Exec = /usr/local/bin/os-icons --system

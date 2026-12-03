@@ -1,0 +1,229 @@
+#!/bin/bash
+# os-icons: restyles every visible application icon into the OS-Mono icon theme.
+#
+#   os-icons --system [--colors KEY,EDGE,TEXT]   root: entries in /usr/share, /usr/local/share and system
+#                                                flatpak exports -> /usr/share/icons/OS-Mono
+#   os-icons --user                              entries in ~/.local/share/applications and user flatpak
+#                                                exports -> ~/.local/share/icons/OS-Mono
+#
+# Style: the source icon rendered in grays (luminance through a contrast curve from the theme's edge_lit
+# to its text colour) on a key plate (key background, hairline edge_lit border), like the dock keys and
+# our own app icons. Symbolic icons become text-coloured silhouettes; an entry whose icon cannot be found
+# gets its initial. Our hand-made icons (OS-Mono/scalable) are never replaced.
+#
+# Callers: the pacman hook (/etc/pacman.d/hooks/os-icons.hook), os-theme's system render (theme colours
+# change) and os-theme auto at login (apps installed outside pacman, user entries). Cached by source path,
+# mtime, colours and this script: a run with nothing new costs a few stat calls. Icons whose entry disappeared are removed.
+# A user entry with an absolute Icon path is pointed at its themed copy (Icon=os-app-ID) and keeps the
+# original path in X-OS-Icon-Source.
+
+set -u
+shopt -s nullglob
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+THEMES="hicolor Adwaita AdwaitaLegacy"   # OS-Mono's inheritance chain: what the launcher could show
+SIZES="64 128"
+CURVE="0 0.16 0.45 0.74 0.92"             # gray ramp at luminance 0, .25, .5, .75, 1 (edge_lit -> text)
+
+die() { echo "error: $*" >&2; exit "${2:-1}"; }
+usage() { sed -n '4,7p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+mode="" colors=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --system) mode=system; shift ;;
+    --user) mode=user; shift ;;
+    --colors) colors=${2:-}; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -n "$mode" ] || usage
+command -v rsvg-convert >/dev/null || die "rsvg-convert missing (librsvg)"
+
+if [ $mode = system ]; then
+  [ "$(id -u)" = 0 ] || die "--system needs root"
+  APPS="/usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications"
+  OUT=/usr/share/icons/OS-Mono
+  CACHE=/var/cache/os/icons
+else
+  [ "$(id -u)" != 0 ] || die "--user runs as the user"
+  D=${XDG_DATA_HOME:-$HOME/.local/share}
+  APPS="$D/applications $D/flatpak/exports/share/applications"
+  OUT=$D/icons/OS-Mono
+  CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/os/icons
+  ICON_BASES="$D/icons $HOME/.icons $D/flatpak/exports/share/icons"
+fi
+ICON_BASES="${ICON_BASES:-} /usr/local/share/icons /var/lib/flatpak/exports/share/icons /usr/share/icons"
+SYS_OUT=/usr/share/icons/OS-Mono
+mkdir -p "$CACHE" || die "cannot create $CACHE"
+exec 9>"$CACHE/.lock"; flock 9
+
+# ---------------------------------------------------------------- colours
+hex_ok() { [[ $1 =~ ^#[0-9a-fA-F]{6}$ ]]; }
+if [ -n "$colors" ]; then
+  IFS=, read -r KEY EDGE TEXT <<<"$colors"
+elif [ $mode = system ] && [ -r "$CACHE/colors" ]; then
+  IFS=, read -r KEY EDGE TEXT < "$CACHE/colors"
+else
+  while IFS== read -r k v; do
+    case $k in key) KEY=$v ;; edge_lit) EDGE=$v ;; text) TEXT=$v ;; esac
+  done < <(os-theme get key edge_lit text 2>/dev/null)
+fi
+hex_ok "${KEY:-}" && hex_ok "${EDGE:-}" && hex_ok "${TEXT:-}" || die "bad colours '${KEY:-},${EDGE:-},${TEXT:-}'" 2
+[ $mode = system ] && echo "$KEY,$EDGE,$TEXT" > "$CACHE/colors"
+STYLE=$( { echo "$KEY$EDGE$TEXT"; cat "$SELF"; } | sha256sum | cut -c1-16)
+
+# Per-channel lookup tables: the gray ramp from edge_lit to text, so tinted grays stay tinted.
+table() { # channel offset (0 r, 2 g, 4 b)
+  awk -v a=$((16#${EDGE:$((1 + $1)):2})) -v b=$((16#${TEXT:$((1 + $1)):2})) -v c="$CURVE" \
+    'BEGIN { n = split(c, v, " "); for (i = 1; i <= n; i++) printf "%s%.3f", (i > 1 ? " " : ""), (a + (b - a) * v[i]) / 255 }'
+}
+TR=$(table 0) TG=$(table 2) TB=$(table 4)
+LUM="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0"
+c01() { printf '%.3f' "$(awk -v x=$((16#${TEXT:$((1 + $1)):2})) 'BEGIN { print x / 255 }')"; }
+SIL="0 0 0 0 $(c01 0)  0 0 0 0 $(c01 2)  0 0 0 0 $(c01 4)  0 0 0 1 0"
+
+# ---------------------------------------------------------------- entries
+# Visible entries, one per desktop id (earlier directories win): id<TAB>file<TAB>icon<TAB>name<TAB>source
+entries() {
+  local dir f id
+  declare -A seen
+  for dir in $APPS; do
+    [ -d "$dir" ] || continue
+    while IFS= read -r f; do
+      id=${f#"$dir"/}; id=${id//\//-}
+      [ -n "${seen[$id]+x}" ] && continue
+      seen[$id]=1
+      awk -F= -v id="$id" -v file="$f" '
+        /^\[/ { g = ($0 == "[Desktop Entry]"); next }
+        !g { next }
+        $1 == "Icon" && icon == "" { icon = substr($0, 6) }
+        $1 == "Name" && name == "" { name = substr($0, 6) }
+        $1 == "X-OS-Icon-Source" { src = substr($0, 18) }
+        ($1 == "NoDisplay" || $1 == "Hidden") && $2 == "true" { hidden = 1 }
+        END { if (!hidden && icon != "") printf "%s\t%s\t%s\t%s\t%s\n", id, file, icon, name, src }' "$f"
+    done < <(find "$dir" -name '*.desktop' 2>/dev/null | sort)
+  done
+}
+
+# Best source for an icon name: scalable SVG first, then the largest PNG; app context first.
+resolve() { # name -> path
+  local n=$1 base theme f best="" bs=-1 s
+  for base in $ICON_BASES; do
+    for theme in $THEMES; do
+      [ -d "$base/$theme" ] || continue
+      for f in "$base/$theme"/*/*/"$n".svg "$base/$theme"/*/*/"$n".svgz "$base/$theme"/*/*/"$n".png; do
+        s=${f#"$base/$theme"/}; s=${s%%/*}
+        case $s in
+          scalable) s=10000 ;;
+          symbolic) s=1 ;;
+          [0-9]*x[0-9]*) s=${s%%x*}; [[ $f == */"$s"x"$s"@2/* ]] && s=$((s * 2)) ;;
+          *) s=0 ;;
+        esac
+        [[ $f == */apps/* ]] && s=$((s + 20000))
+        (( s > bs )) && { best=$f; bs=$s; }
+      done
+    done
+    [ -n "$best" ] && { echo "$best"; return 0; }
+  done
+  for f in /usr/share/pixmaps/"$n".svg /usr/share/pixmaps/"$n".png; do
+    [ -f "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- rendering
+plate='<rect x="2" y="2" width="60" height="60" rx="14" fill="'$KEY'" stroke="'$EDGE'" stroke-width="1"/>'
+
+render() { # name source(path or "letter:X")
+  local name=$1 src=$2 tmp body png sz
+  tmp=$(mktemp -d) || return 1
+  if [[ $src == letter:* ]]; then
+    body="<text x=\"32\" y=\"42\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"28\" fill=\"$TEXT\">${src#letter:}</text>"
+  else
+    if [[ $src == *.png ]]; then png=$src
+    else rsvg-convert -w 256 -h 256 -a -o "$tmp/src.png" "$src" 2>/dev/null || { rm -rf "$tmp"; return 1; }; png=$tmp/src.png
+    fi
+    local matrix=$LUM ramp="<feComponentTransfer><feFuncR type=\"table\" tableValues=\"$TR\"/><feFuncG type=\"table\" tableValues=\"$TG\"/><feFuncB type=\"table\" tableValues=\"$TB\"/></feComponentTransfer>"
+    if [[ $name == *-symbolic || $src == */symbolic/* ]]; then matrix=$SIL ramp=""; fi
+    body="<filter id=\"m\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"$matrix\"/>$ramp</filter>
+<image x=\"12\" y=\"12\" width=\"40\" height=\"40\" filter=\"url(#m)\" xlink:href=\"data:image/png;base64,$(base64 -w0 "$png")\"/>"
+  fi
+  printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">%s\n%s</svg>\n' \
+    "$plate" "$body" > "$tmp/icon.svg"
+  for sz in $SIZES; do
+    mkdir -p "$OUT/${sz}x$sz/apps"
+    rsvg-convert -w "$sz" -h "$sz" -o "$tmp/$sz.png" "$tmp/icon.svg" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+    chmod 644 "$tmp/$sz.png"; mv -f "$tmp/$sz.png" "$OUT/${sz}x$sz/apps/$name.png"
+  done
+  rm -rf "$tmp"
+}
+
+handmade() { local f; for f in "$SYS_OUT"/scalable/*/"$1".svg; do return 0; done; return 1; }
+
+# A user entry with an absolute Icon path gets Icon=os-app-ID and remembers the path.
+point_entry() { # file name path
+  local tmp; tmp=$(mktemp "$1.XXXXXX") || return 1
+  awk -v n="$2" -v p="$3" '
+    /^\[/ { if (g && !done) { print "X-OS-Icon-Source=" p; done = 1 } g = ($0 == "[Desktop Entry]") }
+    g && /^Icon=/ { print "Icon=" n; next }
+    g && /^X-OS-Icon-Source=/ { next }
+    { print }
+    END { if (g && !done) print "X-OS-Icon-Source=" p }' "$1" > "$tmp" && chmod --reference="$1" "$tmp" && mv -f "$tmp" "$1"
+}
+
+# ---------------------------------------------------------------- run
+declare -A keep
+made=0 kept=0 failed=0 reindex=0
+while IFS=$'\t' read -r id file icon appname origin; do
+  name=$icon src=""
+  if [ -n "$origin" ]; then
+    src=$origin; name=os-app-${id%.desktop}
+  elif [[ $icon == /* ]]; then
+    [ $mode = user ] || continue        # system entries name their icons (Arch packaging rules)
+    src=$icon; name=os-app-${id%.desktop}
+  else
+    name=${icon%.png}; name=${name%.svg}
+  fi
+  [[ $name =~ ^[A-Za-z0-9._@+-]+$ ]] || continue
+  [ -n "${keep[$name]+x}" ] && continue
+  handmade "$name" && continue
+  [ $mode = user ] && [ -f "$SYS_OUT/64x64/apps/$name.png" ] && [ -z "$src" ] && continue
+  if [ -n "$src" ]; then [ -f "$src" ] || src=""
+  else src=$(resolve "$name") || src=""
+  fi
+  if [ -z "$src" ]; then
+    l=$(grep -o '[[:alnum:]]' <<<"$appname" | head -1)
+    [ -n "$l" ] || continue
+    src="letter:${l^^}" stamp="$src"
+  else
+    stamp="$src|$(stat -Lc %Y "$src")"
+  fi
+  keep[$name]=1
+  stamp="$stamp|$STYLE"
+  if [ "$(cat "$CACHE/$name.key" 2>/dev/null)" = "$stamp" ] && [ -f "$OUT/128x128/apps/$name.png" ]; then
+    kept=$((kept + 1))
+  elif render "$name" "$src"; then
+    echo "$stamp" > "$CACHE/$name.key"; made=$((made + 1))
+  else
+    echo "failed=$name ($src)" >&2; failed=$((failed + 1)); continue
+  fi
+  [[ $icon == /* && $file == "${D:-/nonexistent}/applications/"* ]] && [ ! -L "$file" ] && point_entry "$file" "$name" "$icon"
+done < <(entries)
+
+# Icons whose entry is gone.
+removed=0
+for k in "$CACHE"/*.key; do
+  name=$(basename "$k" .key)
+  [ -n "${keep[$name]+x}" ] && continue
+  for sz in $SIZES; do rm -f "$OUT/${sz}x$sz/apps/$name.png"; done
+  rm -f "$k"; removed=$((removed + 1))
+done
+
+# A user theme directory carries the same index.theme, for lookups that read it per base directory.
+if [ $mode = user ] && [ -d "$OUT" ] && [ -f "$SYS_OUT/index.theme" ] && ! cmp -s "$SYS_OUT/index.theme" "$OUT/index.theme"; then
+  cp -f "$SYS_OUT/index.theme" "$OUT/index.theme"; reindex=1
+fi
+if (( made + removed + reindex > 0 )) && [ -f "$OUT/index.theme" ] && command -v gtk-update-icon-cache >/dev/null; then
+  gtk-update-icon-cache -qf "$OUT" 2>/dev/null
+fi
+echo "made=$made kept=$kept removed=$removed failed=$failed"
