@@ -97,7 +97,8 @@ pub enum TextInputEvent {
     Submit(String),
     Cancel,
     Changed,
-    Mention(Option<String>),
+    /// The mention before the caret changed: its trigger (`@` or `$`) and query, or none.
+    Mention(Option<(char, String)>),
 }
 
 const LINE_HEIGHT: f32 = 22.0;
@@ -121,7 +122,7 @@ pub struct TextInput {
     scroll_row: usize,
     is_selecting: bool,
     last_click: Option<(Instant, Point<Pixels>)>,
-    last_mention: Option<String>,
+    last_mention: Option<(char, String)>,
 }
 
 impl TextInput {
@@ -159,10 +160,16 @@ impl TextInput {
         self.edit(window, cx, |buffer| buffer.insert(text));
     }
 
+    /// Replace the active mention, trigger included, with `text`.
     pub fn replace_mention(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(window, cx, |buffer| {
             buffer.replace_mention(text);
         });
+    }
+
+    /// Rows shown at the last paint (1 to `max_rows`).
+    pub fn rows(&self) -> usize {
+        self.last_layout.as_ref().map_or(1, |layout| layout.rows.clamp(1, self.max_rows))
     }
 
     pub fn set_max_rows(&mut self, rows: usize, cx: &mut Context<Self>) {

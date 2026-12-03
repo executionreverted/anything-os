@@ -97,7 +97,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
             "ENTER İZİN VER · S BU KOMUTA OTURUM BOYU · A HEPSİNE OTURUM BOYU · ESC REDDET",
         ),
         "auto_allowed" => ("AUTO-ALLOWED", "OTOMATİK İZİN"),
-        "input_locked" => ("ANSWER THE REQUEST FIRST", "ÖNCE İSTEĞİ YANITLA"),
         "approvals_reset" => ("SESSION APPROVALS FORGOTTEN", "OTURUM İZİNLERİ UNUTULDU"),
         "allowed" => ("ALLOWED", "İZİN VERİLDİ"),
         "denied" => ("DENIED", "REDDEDİLDİ"),
@@ -139,7 +138,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_tell_more" => ("Tell me more", "Daha fazla anlat"),
         "m_copy" => ("Copy", "Kopyala"),
         "clear" => ("CLEAR", "TEMİZLE"),
-        "click_to_type" => ("CLICK TO TYPE", "YAZMAK İÇİN TIKLA"),
         "tool_building" => ("BUILDING TILE", "KARO YAPILIYOR"),
         "tool_removing" => ("REMOVING TILE", "KARO KALDIRILIYOR"),
         "tool_looking" => ("LOOKING AT THE DESKTOP", "MASAÜSTÜNE BAKILIYOR"),
@@ -148,7 +146,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "tool_running" => ("RUNNING A COMMAND", "KOMUT ÇALIŞIYOR"),
         "tool_attic" => ("TIDYING UP", "TOPARLANIYOR"),
         "tool_working" => ("WORKING", "ÇALIŞIYOR"),
-        "mention_hint" => ("TAB TO ATTACH", "EKLEMEK İÇİN TAB"),
+        "mention_hint" => ("TAB OR ENTER TO ATTACH", "EKLEMEK İÇİN TAB YA DA ENTER"),
+        "mention_hint_dir" => ("TAB OPENS THE FOLDER · ENTER ATTACHES IT", "TAB KLASÖRÜ AÇAR · ENTER EKLER"),
+        "skill_hint" => ("TAB OR ENTER TO USE THE SKILL", "BECERİYİ KULLANMAK İÇİN TAB YA DA ENTER"),
         // Agent moments: caption tab, permission keys, choices, clipboard
         "thinking" => ("THINKING", "DÜŞÜNÜYOR"),
         "open_tile" => ("OPEN", "AÇIK"),
@@ -254,6 +254,19 @@ impl Upper for str {
         } else {
             self.to_uppercase()
         }
+    }
+}
+
+/// Lowercase that respects the UI language (Turkish: I -> ı, İ -> i), for case-insensitive filters.
+pub fn lower(text: &str) -> String {
+    if lang() == Lang::Tr {
+        text.chars().map(|c| match c {
+            'I' => "ı".to_string(),
+            'İ' => "i".to_string(),
+            c => c.to_lowercase().to_string(),
+        }).collect()
+    } else {
+        text.to_lowercase()
     }
 }
 

@@ -24,12 +24,14 @@ mod inbox;
 mod island;
 mod keys;
 mod media;
+mod mention;
 mod menu;
 mod native;
 mod orb;
 mod present;
 mod settings;
 mod sfx;
+mod skills;
 mod surfaces;
 mod tile;
 mod topbar;
@@ -37,7 +39,8 @@ use os_ui::{dotmatrix, style};
 
 use dock::Caption;
 use fx::Fx;
-use gpui::{prelude::*, AnyWindowHandle, App, Context, FocusHandle};
+use gpui::{prelude::*, AnyWindowHandle, App, Context, Entity, FocusHandle};
+use os_ui::input::TextInput;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -173,7 +176,11 @@ pub struct Shell {
     /// Set when the dock runs in its own layer-shell surface.
     dock_window: Option<AnyWindowHandle>,
     start: Instant,
-    input: String,
+    /// The composer, drawn in the open dock, and the window it is drawn in.
+    input: Entity<TextInput>,
+    input_window: Option<AnyWindowHandle>,
+    /// The ask lock last handed to the input (it follows `permission`).
+    input_locked: bool,
     messages: Vec<(Role, String)>,
     state: AgentState,
     stats: surfaces::FrameStats,
@@ -209,6 +216,11 @@ pub struct Shell {
     actions: actions::Actions,
     /// Tiles the user referenced for the next message (right click > refer, or @mention).
     refs: Vec<String>,
+    /// Files and folders (@mention, drop, /attach) and skills ($mention) attached to the next message.
+    files: Vec<mention::FileRef>,
+    skill_refs: Vec<skills::Skill>,
+    skills: skills::Library,
+    picker: mention::Picker,
     last_purge: Instant,
     /// A tool call is running (the orb flattens into its "writing" disc).
     tool_until: Option<Instant>,
@@ -235,12 +247,16 @@ impl Shell {
             .or_else(|| prefs.get("heartbeat_secs").and_then(|v| v.as_u64()))
             .unwrap_or(600)
             .max(60);
+        let input = cx.new(|cx| TextInput::new(cx, i18n::t("prompt_placeholder")));
+        cx.subscribe(&input, |this, _, event, cx| this.on_input_event(event, cx)).detach();
         let mut shell = Self {
             focus: cx.focus_handle(),
             dock_focus: cx.focus_handle(),
             dock_window: None,
             start: Instant::now(),
-            input: String::new(),
+            input,
+            input_window: None,
+            input_locked: false,
             messages: Vec::new(),
             state: AgentState::Connecting,
             stats: surfaces::FrameStats::new(),
@@ -273,6 +289,10 @@ impl Shell {
             sources: datasrc::Sources::new(),
             actions: actions::Actions::new(),
             refs: Vec::new(),
+            files: Vec::new(),
+            skill_refs: Vec::new(),
+            skills: skills::Library::new(),
+            picker: mention::Picker::new(),
             last_purge: Instant::now(),
             tool_until: None,
             config: Vec::new(),
@@ -283,6 +303,7 @@ impl Shell {
         attic::purge();
         shell.fx(Fx::Birth, None);
         shell.connect();
+        shell.scan_skills(cx);
         surfaces::start_ticker(cx);
         shell
     }
@@ -671,21 +692,32 @@ impl Shell {
         any
     }
 
-    fn submit(&mut self) {
-        let text = self.input.trim().to_string();
-        self.input.clear();
+    /// Sends what the composer holds (with its chips) and closes it.
+    fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim().to_string();
+        self.with_input(cx, |input, window, cx| input.clear(window, cx));
         self.desk.typing = false;
+        self.desk.focus_input = Some(false);
         if text.is_empty() {
             return;
         }
         self.fx(Fx::Submit, None);
-        if !self.refs.is_empty() && !text.starts_with('/') {
-            let ctx = self.refs_context();
-            self.refs.clear();
-            self.user_prompt(format!("{text}\n\n{ctx}"));
+        let attached = self.attachments_context();
+        if !attached.is_empty() && !text.starts_with('/') {
+            self.clear_chips();
+            self.user_prompt(format!("{text}\n\n{attached}"));
             return;
         }
         self.command_or_prompt(text);
+    }
+
+    /// The input is locked (no typing, no caret) while a permission ask owns the keyboard.
+    fn sync_input_lock(&mut self, cx: &mut Context<Self>) {
+        let locked = self.permission.is_some();
+        if locked != self.input_locked {
+            self.input_locked = locked;
+            self.input.update(cx, |input, cx| input.set_locked(locked, cx));
+        }
     }
 
     /// Sends a message from the user (typed, or a button in a generated tile) to the agent.
@@ -728,6 +760,7 @@ impl Shell {
         if self.state == AgentState::Idle && self.session_id.is_some() {
             if let Some((kind, next)) = self.queue.pop_front() {
                 if kind == PromptKind::User {
+                    log::info!("[user] {next}");
                     self.messages.push((Role::User, next.clone()));
                     let shown = next.split("\n\n[").next().unwrap_or(&next).to_string();
                     self.show_caption(i18n::t("you"), &shown, false, 0.0);

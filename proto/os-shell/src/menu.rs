@@ -205,7 +205,7 @@ impl Shell {
             Action::Prompt(p) => self.user_prompt(p),
             Action::Ask(prefill) => {
                 self.open_input();
-                self.input = prefill;
+                self.with_input(cx, move |input, window, cx| input.set_text(prefill, window, cx));
             }
             Action::Slash(cmd) => self.command_or_prompt(cmd.to_string()),
             Action::OpenTile(id) => {

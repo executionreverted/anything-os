@@ -75,6 +75,16 @@ impl Shell {
                     self.refer(&id);
                 }
             }
+            // "/attach <absolute path>": attaches a file or folder to the next message and opens the input
+            // (other apps use it, e.g. the Files context menu).
+            _ if text.starts_with("/attach ") => {
+                let path = PathBuf::from(text["/attach ".len()..].trim());
+                if path.is_absolute() {
+                    self.attach(path);
+                } else {
+                    log::warn!("[inbox] /attach needs an absolute path: {}", path.display());
+                }
+            }
             // "/menu <tile-id>" or "/menu desktop": opens a context menu (scripts, tests, accessibility).
             _ if text.starts_with("/menu ") => {
                 let target = text["/menu ".len()..].trim().to_string();

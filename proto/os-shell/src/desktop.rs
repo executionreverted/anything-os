@@ -60,9 +60,11 @@ pub struct Desktop {
     pub flash_live: std::cell::Cell<bool>,
     /// Backspace on an empty input arms the last chip; a second one removes it.
     pub armed_ref: bool,
-    /// A shell surface has keyboard focus (desktop / dock), for the caret.
-    pub desktop_focused: bool,
-    pub dock_focused: bool,
+    /// Keyboard focus to move at the next frame of the input's surface: to the input (true) or back to
+    /// the surface (false, so keys keep arriving once the input is gone).
+    pub focus_input: Option<bool>,
+    /// The input was drawn in the last dock frame (it is hidden while the dock morphs).
+    pub input_shown: bool,
     pub orb: crate::orb::Orb,
     /// Tile opened in the detail view (morphs from its grid rect to the center).
     pub expanded: Option<Expanded>,
@@ -129,8 +131,8 @@ impl Desktop {
             dot_memory: std::cell::RefCell::new(HashMap::new()),
             flash_live: std::cell::Cell::new(false),
             armed_ref: false,
-            desktop_focused: false,
-            dock_focused: false,
+            focus_input: None,
+            input_shown: false,
             orb: crate::orb::Orb::new(),
             expanded: None,
             last_desktop_frame: Instant::now(),
@@ -513,7 +515,7 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {
                     this.open_input();
-                    this.input = i18n::t("m_new_tile_prefill").to_string();
+                    this.with_input(cx, |input, window, cx| input.set_text(i18n::t("m_new_tile_prefill"), window, cx));
                     cx.stop_propagation();
                     cx.notify();
                 }),

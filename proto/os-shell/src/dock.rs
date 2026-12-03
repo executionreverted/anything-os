@@ -1,17 +1,20 @@
 //! Dock layer, stacked upwards from the dock: the dock itself (app keys + orb, morphing into the text
 //! input), the message trail (the conversation's last lines, fading out upwards, with no box), the
-//! @chip tray, then the @mention picker or the settings panel. The open input has no panel: it floats
-//! on a dark scrim with a soft light spilling from it down to the bottom of the screen.
-//! Also the caption model and the input's @mention / reference helpers.
+//! chip tray, then the @/$ picker or the settings panel. The open input (os_ui's TextInput, 1-3 rows)
+//! has no panel: it floats on a dark scrim with a soft light spilling from it down to the bottom of the
+//! screen. The dock, open or closed, takes files dropped on it. Also the caption model.
 use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::desktop::pixels;
-use crate::{apps, i18n, orb, style, AgentState, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
+use crate::mention::{display_path, Chip, Pick};
+use crate::{apps, home_dir, i18n, orb, style, AgentState, Shell};
+use gpui::{div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
 use std::time::{Duration, Instant};
 
 const ORB: f32 = 76.0;
 const TRAY_H: f32 = 40.0;
+/// One row of the text input; the open dock grows by this per extra row.
+const INPUT_ROW: f32 = 22.0;
 /// Caption ticker strip above the dock.
 const STRIP_H: f32 = 36.0;
 /// One line of the message trail.
@@ -106,70 +109,22 @@ impl Shell {
         });
     }
 
-    /// The dock opens into the text input.
+    /// The dock opens into the text input, which takes the keyboard.
     pub(crate) fn open_input(&mut self) {
         if !self.desk.typing {
             self.desk.typing = true;
             self.fx(Fx::DockOpen, None);
         }
+        self.desk.focus_input = Some(true);
     }
 
     /// The text input closes back into the dock.
     pub(crate) fn close_input(&mut self) {
         if self.desk.typing {
             self.desk.typing = false;
+            self.desk.focus_input = Some(false);
             self.fx(Fx::DockClose, None);
         }
-    }
-
-    /// Describes the referenced tiles for the agent (ids, titles, sizes, source and spec).
-    pub(crate) fn refs_context(&self) -> String {
-        let mut out = String::from("[Tiles the user is pointing at; use these ids with render_ui / remove_ui]");
-        for id in &self.refs {
-            let Some(v) = self.canvas.views.get(id) else { continue };
-            let (w, h) = self.canvas.size_of(id);
-            out.push_str(&format!("\n- id \"{id}\", title \"{}\", size {w}x{h}", v.title));
-            if v.native {
-                out.push_str(" (built-in OS tile)");
-                continue;
-            }
-            if let Some(src) = &v.source {
-                out.push_str(&format!(", live source {src}"));
-            }
-            let spec: String = v.spec.to_string().chars().take(1500).collect();
-            out.push_str(&format!(", spec {spec}"));
-        }
-        out
-    }
-
-    /// "@query" being typed at the end of the input, if any.
-    pub(crate) fn mention_query(&self) -> Option<String> {
-        if !self.desk.typing {
-            return None;
-        }
-        let last = self.input.rsplit(' ').next()?;
-        last.strip_prefix('@').map(|q| q.to_lowercase())
-    }
-
-    /// Tiles matching the @query (title or id), best first, at most 6.
-    pub(crate) fn mention_matches(&self) -> Vec<(String, String)> {
-        let Some(q) = self.mention_query() else { return Vec::new() };
-        self.canvas
-            .order
-            .iter()
-            .filter(|id| !self.refs.contains(id))
-            .filter_map(|id| self.canvas.views.get(id).map(|v| (id.clone(), v.title.clone())))
-            .filter(|(id, title)| q.is_empty() || title.to_lowercase().contains(&q) || id.contains(&q))
-            .take(6)
-            .collect()
-    }
-
-    /// Replaces the "@query" with a reference chip.
-    pub(crate) fn pick_mention(&mut self, id: &str) {
-        if let Some(at) = self.input.rfind('@') {
-            self.input.truncate(at);
-        }
-        self.refer(id);
     }
 
     pub(crate) fn refer(&mut self, id: &str) {
@@ -276,14 +231,16 @@ impl Shell {
         let mut out = Vec::new();
         self.desk.hit.clear();
         let dock_w = self.update_dock_width(vw, k);
-        let dock_h = ORB + 16.0;
+        // The open dock grows upwards with the input's rows.
+        let rows = if self.desk.typing { self.input.read(cx).rows() } else { 1 };
+        let dock_h = ORB + 16.0 + (rows - 1) as f32 * INPUT_ROW;
         // Top edge of the stack so far.
         let mut top = vh - 24.0 - dock_h;
 
         // Open input: a scrim from the trail down to the bottom edge, and light spilling from the input.
         let openness = self.input_openness();
         if openness > 0.0 {
-            out.extend(self.render_input_glow(vw, vh, dock_h, openness));
+            out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
         }
         // The trail: the conversation's last lines while typing; the caption (1-2 lines) while closed.
         let lines = self.trail_lines();
@@ -305,12 +262,13 @@ impl Shell {
                 out.push(strip);
             }
         }
-        // Referenced tiles live in a tray above, so the input keeps its full width.
-        if self.desk.typing && !self.refs.is_empty() {
+        // Chips (tiles, files, skills) live in a tray above, so the input keeps its full width.
+        let chips = self.chips();
+        if self.desk.typing && !chips.is_empty() {
             let w = (vw - 120.0).min(640.0);
             top -= 8.0 + TRAY_H;
             self.desk.hit.push(((vw - w) / 2.0, top, w, TRAY_H));
-            out.push(self.render_ref_tray(w, top, cx));
+            out.push(self.render_chip_tray(chips, w, top, cx));
         }
         if self.settings_open {
             let w = (vw - 120.0).min(560.0);
@@ -326,10 +284,13 @@ impl Shell {
                     .child(self.render_settings(vw, cx))
                     .into_any_element(),
             );
-        } else if !self.mention_matches().is_empty() {
-            out.push(self.render_mention_picker(vw, vh, top, cx));
+        } else {
+            let picks = self.picks();
+            if !picks.is_empty() {
+                out.push(self.render_picker(picks, vw, vh, top, cx));
+            }
         }
-        out.push(self.render_dock(vw, vh, t, cx));
+        out.push(self.render_dock(vw, vh, dock_h, t, cx));
         out
     }
 
@@ -445,10 +406,11 @@ impl Shell {
 
     /// The open input's atmosphere: a dark scrim rising from the bottom edge (keeps the trail readable over
     /// tiles and windows) and a soft cold light spilling from the input line down to the screen's edge.
-    fn render_input_glow(&self, vw: f32, vh: f32, dock_h: f32, openness: f32) -> Vec<AnyElement> {
+    /// The line sits under the input's last row and brightens while files are dragged over the shell.
+    fn render_input_glow(&self, vw: f32, vh: f32, dock_h: f32, rows: usize, openness: f32, dragging: bool) -> Vec<AnyElement> {
         let w = self.desk.dock_full_w;
         let x = (vw - w) / 2.0;
-        let line_y = vh - 24.0 - dock_h / 2.0 + 16.0;
+        let line_y = vh - 24.0 - dock_h / 2.0 + rows as f32 * INPUT_ROW / 2.0 + 5.0;
         // The line starts right of the orb (dock padding + the open orb's well + gap) so the light never touches it.
         let line_x = x + 16.0 + 44.0 + 6.0 + 18.0;
         let line_w = (x + w - 24.0 - line_x).max(0.0);
@@ -489,7 +451,7 @@ impl Shell {
             .w(px(line_w))
             .h(px(1.0))
             .opacity(openness)
-            .bg(gpui::rgba(0xe4ecff8c))
+            .bg(gpui::rgba(if dragging { 0xf4f7ffff } else { 0xe4ecff8c }))
             .shadow(vec![
                 // A tight bright spill right under the line, and a wide faint one reaching the screen's edge.
                 gpui::BoxShadow {
@@ -510,19 +472,27 @@ impl Shell {
         vec![scrim.into_any_element(), wash.into_any_element(), light.into_any_element()]
     }
 
-    /// @mention picker on top of the stack.
-    fn render_mention_picker(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
-        let matches = self.mention_matches();
-        let w = 380.0;
-        let h = 44.0 + matches.len() as f32 * 36.0;
+    /// The @ / $ picker on top of the stack: tiles, files and folders, or skills. Up/Down move the
+    /// selection, Tab/Enter pick, Esc hides it.
+    fn render_picker(&mut self, picks: Vec<Pick>, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
+        let skills = matches!(self.picker.mention, Some(('$', _)));
+        let sel = self.picker.sel.min(picks.len() - 1);
+        let hint = match picks.get(sel) {
+            _ if skills => i18n::t("skill_hint"),
+            Some(Pick::Path(f)) if f.dir => i18n::t("mention_hint_dir"),
+            _ => i18n::t("mention_hint"),
+        };
+        let w = if skills { 480.0 } else { 380.0 };
+        let h = 44.0 + picks.len() as f32 * 36.0;
         self.desk.hit.push(((vw - w) / 2.0, top - 8.0 - h, w, h));
-        let rows: Vec<AnyElement> = matches
+        let home = home_dir();
+        let mono = |size: f32, color: gpui::Rgba, text: String| div().font_family(style::mono()).text_size(px(size)).text_color(color).child(text);
+        let rows: Vec<AnyElement> = picks
             .into_iter()
             .enumerate()
-            .map(|(i, (id, title))| {
-                let pick = id.clone();
-                div()
-                    .id(gpui::SharedString::from(format!("mention-{id}")))
+            .map(|(i, pick)| {
+                let row = div()
+                    .id(("pick", i))
                     .h(px(36.0))
                     .px(px(12.0))
                     .rounded(px(10.0))
@@ -531,19 +501,39 @@ impl Shell {
                     .justify_between()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .when(i == 0, |d| d.bg(style::key()))
-                    .hover(|s| s.bg(style::key_hover()))
-                    .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(12.0)).text_color(style::text()).child(format!("@{}", title.upper())))
-                    .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(id))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.pick_mention(&pick);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element()
+                    .when(i == sel, |d| d.bg(style::key()))
+                    .hover(|s| s.bg(style::key_hover()));
+                let row = match pick {
+                    Pick::Tile { id, title } => row
+                        .child(mono(12.0, style::text(), format!("@{}", title.upper())).min_w_0().truncate())
+                        .child(mono(10.0, style::faint(), id).flex_none()),
+                    Pick::Path(f) => {
+                        let parent = f.path.parent().map(|p| display_path(p, &home)).unwrap_or_default();
+                        row.child(mono(12.0, style::text(), f.label()).min_w_0().truncate()).child(mono(10.0, style::faint(), parent).flex_none())
+                    }
+                    Pick::Skill(skill) => row
+                        .child(mono(12.0, style::text(), format!("${}", skill.name)).flex_none().max_w(px(170.0)).truncate())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(style::sans())
+                                .text_size(px(12.0))
+                                .text_color(style::muted())
+                                .child(skill.description.clone()),
+                        )
+                        .child(mono(10.0, style::faint(), skill.source.tag().to_string()).flex_none()),
+                };
+                row.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.pick(i, false, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
             })
             .collect();
         div()
@@ -563,27 +553,19 @@ impl Shell {
                     .bg(style::tile())
                     .border_1()
                     .border_color(gpui::rgb(0x3a3a3a))
-                    .child(
-                        div()
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .flex()
-                            .items_center()
-                            .font_family(style::mono())
-                            .text_size(px(10.0))
-                            .text_color(style::muted())
-                            .child(i18n::t("mention_hint")),
-                    )
+                    .child(div().h(px(30.0)).px(px(12.0)).flex().items_center().child(mono(10.0, style::muted(), hint.to_string())))
                     .children(rows),
             )
             .into_any_element()
     }
 
-    /// A row of @chips for the tiles attached to the next message; overflow collapses into "+N".
-    fn render_ref_tray(&self, w: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// A row of chips for what goes with the next message (tiles "@TITLE", files "name" or "folder/",
+    /// skills "$name"); click removes one; overflow collapses into "+N".
+    fn render_chip_tray(&self, chips: Vec<Chip>, w: f32, top: f32, cx: &mut Context<Self>) -> AnyElement {
         let max_chips = ((w - 120.0) / 150.0).floor().max(1.0) as usize;
-        let n = self.refs.len();
-        let shown: Vec<String> = self.refs.iter().take(if n > max_chips { max_chips - 1 } else { n }).cloned().collect();
+        let n = chips.len();
+        let armed = if self.desk.armed_ref { chips.last().cloned() } else { None };
+        let shown: Vec<Chip> = chips.into_iter().take(if n > max_chips { max_chips - 1 } else { n }).collect();
         let hidden = n - shown.len();
         let chip = |label: String| {
             div()
@@ -614,21 +596,23 @@ impl Shell {
             .border_1()
             .border_color(style::edge())
             .child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(format!("{n:02}")));
-        let armed_id = if self.desk.armed_ref { self.refs.last().cloned() } else { None };
-        for id in shown {
-            let armed = armed_id.as_deref() == Some(id.as_str());
-            let title = self.canvas.views.get(&id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone());
-            let drop = id.clone();
+        for (i, item) in shown.into_iter().enumerate() {
+            let label = match &item {
+                Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).upper()),
+                Chip::File(path) => self.files.iter().find(|f| &f.path == path).map(|f| f.label()).unwrap_or_default(),
+                Chip::Skill(path) => self.skill_refs.iter().find(|s| &s.path == path).map(|s| format!("${}", s.name)).unwrap_or_default(),
+            };
+            let is_armed = armed.as_ref() == Some(&item);
             row = row.child(
-                chip(format!("@{}", title.upper()))
-                    .when(armed, |c| c.border_color(style::red())) // red: DESTRUCTIVE
-                    .id(gpui::SharedString::from(format!("ref-{id}")))
+                chip(label)
+                    .when(is_armed, |c| c.border_color(style::red())) // red: DESTRUCTIVE
+                    .id(("chip", i))
                     .cursor_pointer()
                     .hover(|s| s.border_color(style::edge_lit()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
-                            this.refs.retain(|r| *r != drop);
+                            this.remove_chip(&item);
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -640,7 +624,7 @@ impl Shell {
         }
         row = row.child(div().flex_1()).child(
             div()
-                .id("ref-clear")
+                .id("chips-clear")
                 .flex_none()
                 .px(px(8.0))
                 .py(px(3.0))
@@ -654,7 +638,7 @@ impl Shell {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _e, _w, cx| {
-                        this.refs.clear();
+                        this.clear_chips();
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -663,7 +647,7 @@ impl Shell {
         div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(row).into_any_element()
     }
 
-    fn render_dock(&mut self, vw: f32, vh: f32, t: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_dock(&mut self, vw: f32, vh: f32, dock_h: f32, t: f32, cx: &mut Context<Self>) -> AnyElement {
         let (w, closed_w, full_w) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_full_w);
         // 0 = closed (apps + orb), 1 = fully open text input
         let openness = ((w - closed_w) / (full_w - closed_w)).clamp(0.0, 1.0);
@@ -681,10 +665,6 @@ impl Shell {
                 AgentState::Idle => orb::Mode::Idle,
             }
         };
-        let dock_h = ORB + 16.0;
-        // The input is locked (no caret, muted) while a permission ask owns the keyboard.
-        let locked = self.permission.is_some();
-        let focused = (self.desk.dock_focused || self.desk.desktop_focused) && !locked;
         let orb_size = ORB - (ORB - 44.0) * openness;
         let x = (vw - w) / 2.0;
         let y = vh - 24.0 - dock_h;
@@ -751,56 +731,32 @@ impl Shell {
         } else {
             dock = dock.gap(px(14.0)).child(orb_el);
 
-            // Text only when nearly fully open; never wraps, overflow is clipped.
-            if self.desk.typing && openness > 0.92 {
-                let (text, color) = if self.input.is_empty() {
-                    let hint = if locked {
-                        i18n::t("input_locked")
-                    } else if focused {
-                        i18n::t("prompt_placeholder")
-                    } else {
-                        i18n::t("click_to_type")
-                    };
-                    (hint.to_string(), style::faint())
-                } else {
-                    let chars: Vec<char> = self.input.chars().collect();
-                    let tail: String = chars[chars.len().saturating_sub(60)..].iter().collect();
-                    (tail, if focused { style::text() } else { style::muted() })
-                };
-                // Solid caret, no blink, only while a shell surface really has the keyboard.
-                let caret = div().flex_none().w(px(2.0)).h(px(18.0)).bg(if focused { style::text() } else { gpui::rgba(0x00000000) });
-                let field = div()
-                    .flex_1()
-                    .min_w_0()
-                    .mr(px(12.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(1.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .font_family(style::mono())
-                    .text_size(px(15.0))
-                    .text_color(color);
-                // An empty field shows the caret before the hint, a filled one after the text.
-                dock = dock.child(if self.input.is_empty() {
-                    field.child(caret).child(div().ml(px(8.0)).child(text))
-                } else {
-                    field.child(div().min_w_0().overflow_hidden().child(text)).child(caret)
-                });
-            }
         }
-        // Clicking anywhere on the open dock means "I want to type": take keyboard focus.
-        dock.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _e, window, cx| {
-                if this.desk.typing {
-                    let handle = if this.dock_window.is_some() { this.dock_focus.clone() } else { this.focus.clone() };
-                    window.focus(&handle, cx);
-                    cx.notify();
+        // The input only when nearly fully open.
+        self.desk.input_shown = self.desk.typing && openness > 0.92;
+        if self.desk.input_shown {
+            dock = dock.child(div().flex_1().min_w_0().mr(px(12.0)).child(self.input.clone()));
+        }
+        dock
+            // Files dragged over the dock light its border; dropped, they become chips and the input opens.
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::text()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
+                for path in paths.paths() {
+                    this.attach(path.clone());
                 }
-            }),
-        )
-        .into_any_element()
+                cx.notify();
+            }))
+            // Clicking anywhere on the open dock means "I want to type": the input takes the keyboard.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    if this.desk.typing {
+                        this.desk.focus_input = Some(true);
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
     }
 
     /// The dock needs every frame while it morphs, listens, shreds a line, or the agent is busy or asking.

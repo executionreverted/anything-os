@@ -2,11 +2,13 @@
 //! the root element of each surface, the 20 Hz shared ticker, and when each surface asks for frames
 //! (the OR of its parts' `animating`).
 use crate::desktop::{pixels, Part};
+use crate::keys::InputKey;
 use crate::{style, Shell};
 use gpui::{
-    div, point, prelude::*, px, size, App, Bounds, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ScrollEvent, SharedString, Window, WindowBounds, WindowOptions,
+    div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ScrollEvent, SharedString, Window, WindowBounds, WindowOptions,
 };
+use os_ui::input;
 use std::time::{Duration, Instant};
 
 /// Frame statistics for the debug overlay (Ctrl+Shift+D).
@@ -76,6 +78,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let alive = this.update(cx, |shell, cx| {
                 let changed = shell.tick_state();
+                shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.scanner_step().unwrap_or(u64::MAX);
                 if changed || sec != last_sec || scan_step != last_scan_step {
@@ -143,6 +146,13 @@ impl Render for Shell {
 }
 
 impl Shell {
+    fn input_action(&mut self, key: InputKey, cx: &mut Context<Self>) {
+        if self.on_input_action(key, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     /// The desktop surface needs another frame: OR of its parts (non-short-circuit, every part steps).
     fn desktop_animating(&mut self, dt: f32) -> bool {
         self.desk.animating(dt) | self.present.animating(dt)
@@ -162,9 +172,18 @@ impl Shell {
     }
 
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        match part {
-            Part::Dock => self.desk.dock_focused = self.dock_focus.is_focused(window),
-            _ => self.desk.desktop_focused = self.focus.is_focused(window),
+        let focus = if part == Part::Dock { self.dock_focus.clone() } else { self.focus.clone() };
+        // The surface that draws the input moves the keyboard to it once it is drawn (keys sent to an
+        // element that isn't drawn are lost), and back to the surface when it closes.
+        if part != Part::Desktop {
+            match self.desk.focus_input {
+                Some(true) if self.desk.input_shown => window.focus(&self.input.focus_handle(cx), cx),
+                Some(false) => window.focus(&focus, cx),
+                _ => {}
+            }
+            if self.desk.focus_input != Some(true) || self.desk.input_shown {
+                self.desk.focus_input = None;
+            }
         }
         let layers = self.render_part(part, window, cx);
         if part == Part::Dock {
@@ -174,11 +193,16 @@ impl Shell {
             window.set_input_region(Some(&region));
         }
 
-        let focus = if part == Part::Dock { &self.dock_focus } else { &self.focus };
         let mut root = div()
             .id("os-shell")
-            .track_focus(focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| this.on_key(ev, cx)))
+            .track_focus(&focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
+            // The input's own actions pass here first (picker, permission ask, chip removal).
+            .capture_action(cx.listener(|this, _: &input::Submit, _w, cx| this.input_action(InputKey::Enter, cx)))
+            .capture_action(cx.listener(|this, _: &input::Cancel, _w, cx| this.input_action(InputKey::Escape, cx)))
+            .capture_action(cx.listener(|this, _: &input::Up, _w, cx| this.input_action(InputKey::Up, cx)))
+            .capture_action(cx.listener(|this, _: &input::Down, _w, cx| this.input_action(InputKey::Down, cx)))
+            .capture_action(cx.listener(|this, _: &input::Backspace, _w, cx| this.input_action(InputKey::Backspace, cx)))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -244,6 +268,7 @@ impl Shell {
 
 /// Opens the shell's windows: layer-shell surfaces when available, otherwise one normal window.
 pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
+    input::bind_keys(cx);
     if open_layer_windows(cx, shell.clone()) {
         return;
     }
@@ -251,6 +276,8 @@ pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     let window_bounds = if std::env::var("OS_FULLSCREEN").is_ok() { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) };
     cx.open_window(WindowOptions { window_bounds: Some(window_bounds), ..Default::default() }, move |window, cx| {
         window.focus(&shell.read(cx).focus.clone(), cx);
+        let handle = window.window_handle();
+        shell.update(cx, |shell, _| shell.input_window = Some(handle));
         shell
     })
     .unwrap();
@@ -308,7 +335,10 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
     let s = shell.clone();
     let _ = cx.open_window(dock, move |window, cx| {
         let handle = window.window_handle();
-        s.update(cx, |shell, _| shell.dock_window = Some(handle));
+        s.update(cx, |shell, _| {
+            shell.dock_window = Some(handle);
+            shell.input_window = Some(handle);
+        });
         cx.new(|_| DockView { shell: s, tick_pending: false, last_frame: Instant::now() })
     });
     true

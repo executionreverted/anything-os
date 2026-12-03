@@ -330,20 +330,21 @@ impl EditBuffer {
         true
     }
 
-    /// The active `@query` immediately before the caret, without the `@`.
-    pub fn mention_query(&self) -> Option<String> {
-        self.mention_span().map(|span| self.text[span.start + 1..span.end].to_string())
+    /// The active mention immediately before the caret: its trigger (`@` or `$`) and the query
+    /// after it.
+    pub fn mention_query(&self) -> Option<(char, String)> {
+        self.mention_span().map(|span| {
+            let trigger = self.text[span.clone()].chars().next().unwrap_or('@');
+            (trigger, self.text[span.start + trigger.len_utf8()..span.end].to_string())
+        })
     }
 
-    /// Replace the active mention with `replacement` plus a trailing space.
+    /// Replace the active mention, trigger included, with `replacement`.
     pub fn replace_mention(&mut self, replacement: &str) -> bool {
         let Some(span) = self.mention_span() else {
             return false;
         };
-        let mut text = String::with_capacity(replacement.len() + 1);
-        text.push_str(replacement);
-        text.push(' ');
-        self.replace_range(span, &text);
+        self.replace_range(span, replacement);
         true
     }
 
@@ -369,7 +370,7 @@ impl EditBuffer {
     fn mention_span(&self) -> Option<Range<usize>> {
         let mut position = self.caret;
         while let Some((index, ch)) = self.text[..position].char_indices().next_back() {
-            if ch == '@' {
+            if MENTION_TRIGGERS.contains(&ch) {
                 let starts_word = self.text[..index]
                     .chars()
                     .next_back()
@@ -484,8 +485,12 @@ fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric()
 }
 
+/// Characters that start a mention at the beginning of a word.
+pub const MENTION_TRIGGERS: [char; 2] = ['@', '$'];
+
+/// Word characters plus the ones a path needs (`~/Documents/notes.md`).
 fn is_mention_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '-'
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~')
 }
 
 fn char_offset(text: &str, start: usize, end: usize, count: usize) -> usize {
@@ -643,15 +648,29 @@ mod tests {
     #[test]
     fn mention_queries_follow_the_caret() {
         let mut buffer = buffer("hello @ali");
-        assert_eq!(buffer.mention_query(), Some("ali".to_string()));
+        assert_eq!(buffer.mention_query(), Some(('@', "ali".to_string())));
         buffer.move_to(9, false);
-        assert_eq!(buffer.mention_query(), Some("al".to_string()));
+        assert_eq!(buffer.mention_query(), Some(('@', "al".to_string())));
         buffer.move_to(7, false);
-        assert_eq!(buffer.mention_query(), Some("".to_string()));
+        assert_eq!(buffer.mention_query(), Some(('@', "".to_string())));
         buffer.move_to(5, false);
         assert_eq!(buffer.mention_query(), None);
         buffer.move_to(16, false);
-        assert_eq!(buffer.mention_query(), Some("ali".to_string()));
+        assert_eq!(buffer.mention_query(), Some(('@', "ali".to_string())));
+    }
+
+    #[test]
+    fn skill_mentions_use_the_dollar_trigger() {
+        let mut buffer = buffer("use $rev");
+        assert_eq!(buffer.mention_query(), Some(('$', "rev".to_string())));
+        buffer.set_text("costs 5$");
+        assert_eq!(buffer.mention_query(), None);
+    }
+
+    #[test]
+    fn mention_queries_include_paths() {
+        let buffer = buffer("read @~/Documents/notes.md");
+        assert_eq!(buffer.mention_query(), Some(('@', "~/Documents/notes.md".to_string())));
     }
 
     #[test]
@@ -659,16 +678,26 @@ mod tests {
         let mut buffer = buffer("mail a@b");
         assert_eq!(buffer.mention_query(), None);
         buffer.set_text("hello\n@ış");
-        assert_eq!(buffer.mention_query(), Some("ış".to_string()));
+        assert_eq!(buffer.mention_query(), Some(('@', "ış".to_string())));
     }
 
     #[test]
     fn replace_mention_swaps_the_query_for_a_name() {
         let mut buffer = buffer("say @ali");
-        assert!(buffer.replace_mention("Alice"));
+        assert!(buffer.replace_mention("Alice "));
         assert_eq!(buffer.text(), "say Alice ");
         assert_eq!(buffer.caret(), "say Alice ".len());
         assert!(!buffer.replace_mention("Bob"));
+    }
+
+    #[test]
+    fn replace_mention_can_remove_or_continue_the_mention() {
+        let mut buffer = buffer("open @~/Doc");
+        assert!(buffer.replace_mention("@~/Documents/"));
+        assert_eq!(buffer.mention_query(), Some(('@', "~/Documents/".to_string())));
+        assert!(buffer.replace_mention(""));
+        assert_eq!(buffer.text(), "open ");
+        assert_eq!(buffer.mention_query(), None);
     }
 
     #[test]

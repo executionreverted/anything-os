@@ -189,7 +189,8 @@ impl Shell {
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
                                     this.open_input();
-                                    this.input = format!("[{title_ask} · {id_ask}] ");
+                                    let prefill = format!("[{title_ask} · {id_ask}] ");
+                                    this.with_input(cx, move |input, window, cx| input.set_text(prefill, window, cx));
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),

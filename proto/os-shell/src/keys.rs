@@ -1,14 +1,28 @@
 //! Keyboard: one handler for both shell surfaces. Shortcuts first (quit, stats, settings, edit),
-//! then the settings filter, the permission ask, menus and @mentions, then the text input.
+//! then the settings filter, the permission ask and menus. The text input (os_ui's TextInput) edits
+//! itself; the shell steers its picker (Tab here; Enter, Esc, Up, Down and Backspace are input actions
+//! the shell sees first) and forwards typing into it while it doesn't have the keyboard (the desktop
+//! surface has it, or the dock is still opening).
 use crate::fx::Fx;
 use crate::Shell;
-use gpui::{Context, KeyDownEvent};
+use gpui::{Context, Focusable, KeyDownEvent, Window};
+
+/// Input actions the shell looks at before the input handles them.
+#[derive(Clone, Copy)]
+pub(crate) enum InputKey {
+    Enter,
+    Escape,
+    Up,
+    Down,
+    Backspace,
+}
 
 impl Shell {
-    pub(crate) fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         let key = ks.key.as_str();
+        let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
 
         if key == "q" && m.control && m.shift {
             cx.quit();
@@ -35,15 +49,13 @@ impl Shell {
                     self.settings_filter.pop();
                 }
                 _ => {
-                    if !(m.control || m.platform || m.alt) {
-                        if let Some(ch) = &ks.key_char {
-                            if !ch.chars().all(char::is_control) {
-                                self.settings_filter.push_str(ch);
-                            }
-                        }
+                    if let Some(ch) = &typed {
+                        self.settings_filter.push_str(ch);
                     }
                 }
             }
+            // The filter has the keys; nothing reaches the input.
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -53,20 +65,10 @@ impl Shell {
             return;
         }
         // While a permission ask is pending the keyboard belongs to it: nothing is typed into the input
-        // (the input waits, locked, and continues after the decision). Keys right after the ask appears are
-        // swallowed, so an Enter meant for the prompt can't allow a command. With the input open, Esc only
-        // closes the input; Esc denies once the input is closed.
-        if let Some(ask) = self.permission.as_ref() {
-            if ask.since.elapsed() >= crate::PERMISSION_KEY_GUARD {
-                match key {
-                    "enter" => self.answer_permission(true),
-                    "s" => self.allow_for_session(false),
-                    "a" => self.allow_for_session(true),
-                    "escape" if self.desk.typing => self.close_input(),
-                    "escape" => self.answer_permission(false),
-                    _ => {}
-                }
-            }
+        // (the input waits, locked, and continues after the decision).
+        if self.permission.is_some() {
+            self.permission_key(key);
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -84,32 +86,42 @@ impl Shell {
             cx.notify();
             return;
         }
-        if matches!(key, "tab" | "enter") {
-            if let Some((id, _)) = self.mention_matches().into_iter().next() {
-                self.pick_mention(&id);
-                cx.notify();
-                return;
+        if self.desk.input_shown && self.input.focus_handle(cx).is_focused(window) {
+            // The input has the keyboard and edits itself. Tab belongs to the picker (and never types a tab).
+            if key == "tab" {
+                if !self.picks().is_empty() {
+                    self.pick(self.picker.sel, true, cx);
+                }
+                cx.stop_propagation();
+            } else if typed.is_some() {
+                self.fx(if key == "space" { Fx::KeySpace } else { Fx::Key }, None);
             }
-        }
-        if key == "backspace" && self.desk.typing && self.input.is_empty() && !self.refs.is_empty() {
-            // Two steps, so nothing disappears by accident: arm (red), then remove.
-            if self.desk.armed_ref {
-                self.refs.pop();
-                self.desk.armed_ref = false;
-            } else {
-                self.desk.armed_ref = true;
-            }
-            self.fx(Fx::KeyBack, None);
             cx.notify();
             return;
         }
-        self.desk.armed_ref = false;
+
+        // The input doesn't have the keyboard: typing goes into it from here.
+        let picking = !self.picks().is_empty();
         match key {
+            "tab" | "enter" if picking => self.pick(self.picker.sel, key == "tab", cx),
+            "up" if picking => self.move_pick(-1),
+            "down" if picking => self.move_pick(1),
+            "escape" if picking => self.picker.dismissed = true,
+            "backspace" if self.desk.typing => {
+                if !(self.input.read(cx).text().is_empty() && self.backspace_chip()) {
+                    self.with_input(cx, |input, window, cx| {
+                        let mut text = input.text().to_string();
+                        text.pop();
+                        input.set_text(text, window, cx);
+                    });
+                    self.fx(Fx::KeyBack, None);
+                }
+            }
             "escape" => {
                 if self.desk.expanded.is_some() {
                     self.close_tile();
                 } else if self.desk.typing {
-                    // Closing keeps the draft and references; reopening continues where it stopped.
+                    // Closing keeps the draft and the chips; reopening continues where it stopped.
                     self.close_input();
                 } else if self.desk.edit {
                     self.toggle_edit();
@@ -117,25 +129,65 @@ impl Shell {
                     self.caption = None;
                 }
             }
-            "enter" if self.desk.typing => self.submit(),
-            "backspace" if self.desk.typing => {
-                self.input.pop();
-                self.fx(Fx::KeyBack, None);
+            "enter" if self.desk.typing => {
+                let text = self.input.read(cx).text().to_string();
+                self.submit(&text, cx);
             }
             "up" | "pageup" => self.desk.target_scroll -= 300.0,
             "down" | "pagedown" => self.desk.target_scroll += 300.0,
             _ => {
-                if !(m.control || m.platform || m.alt) {
-                    if let Some(ch) = &ks.key_char {
-                        if !ch.chars().all(char::is_control) {
-                            self.open_input();
-                            self.input.push_str(ch);
-                            self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
-                        }
-                    }
+                if let Some(ch) = typed {
+                    self.open_input();
+                    self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                    self.with_input(cx, move |input, window, cx| input.insert_at_caret(&ch, window, cx));
                 }
             }
         }
         cx.notify();
+    }
+
+    /// An input action, seen before the input handles it: the picker and the permission ask take
+    /// Enter / Esc / Up / Down, and Backspace on an empty input removes chips. Returns true when taken.
+    pub(crate) fn on_input_action(&mut self, key: InputKey, cx: &mut Context<Self>) -> bool {
+        if self.permission.is_some() {
+            match key {
+                InputKey::Enter => self.permission_key("enter"),
+                InputKey::Escape => self.permission_key("escape"),
+                _ => {}
+            }
+            return true;
+        }
+        let picking = !self.picks().is_empty();
+        match key {
+            InputKey::Enter if picking => self.pick(self.picker.sel, false, cx),
+            InputKey::Escape if picking => self.picker.dismissed = true,
+            InputKey::Up if picking => self.move_pick(-1),
+            InputKey::Down if picking => self.move_pick(1),
+            InputKey::Backspace if self.input.read(cx).text().is_empty() => return self.backspace_chip(),
+            InputKey::Backspace => {
+                self.fx(Fx::KeyBack, None);
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Keys for a pending permission ask. Keys right after the ask appears are swallowed, so an Enter
+    /// meant for the prompt can't allow a command. With the input open, Esc only closes the input; Esc
+    /// denies once the input is closed.
+    fn permission_key(&mut self, key: &str) {
+        let Some(ask) = self.permission.as_ref() else { return };
+        if ask.since.elapsed() < crate::PERMISSION_KEY_GUARD {
+            return;
+        }
+        match key {
+            "enter" => self.answer_permission(true),
+            "s" => self.allow_for_session(false),
+            "a" => self.allow_for_session(true),
+            "escape" if self.desk.typing => self.close_input(),
+            "escape" => self.answer_permission(false),
+            _ => {}
+        }
     }
 }
