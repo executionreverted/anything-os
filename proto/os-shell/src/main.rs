@@ -9,6 +9,7 @@
 //   elsewhere a single normal window.
 // This file holds the shell state and the agent (ACP) session.
 mod acp;
+mod actions;
 mod apps;
 mod attic;
 mod backdrop_client;
@@ -22,6 +23,7 @@ mod i18n;
 mod inbox;
 mod island;
 mod keys;
+mod media;
 mod menu;
 mod native;
 mod orb;
@@ -203,6 +205,8 @@ pub struct Shell {
     sys: native::SysStats,
     running: apps::Running,
     sources: datasrc::Sources,
+    /// Buttons' direct actions (`run`) in flight or recently failed.
+    actions: actions::Actions,
     /// Tiles the user referenced for the next message (right click > refer, or @mention).
     refs: Vec<String>,
     last_purge: Instant,
@@ -267,6 +271,7 @@ impl Shell {
             sys: native::SysStats::new(),
             running: apps::Running::new(),
             sources: datasrc::Sources::new(),
+            actions: actions::Actions::new(),
             refs: Vec::new(),
             last_purge: Instant::now(),
             tool_until: None,
@@ -762,9 +767,16 @@ impl Shell {
         }
         self.desk.born.retain(|_, t| t.elapsed().as_secs_f32() < 1.0);
         // Data-bound tiles refresh themselves; the agent is not involved.
+        // A finished button action refreshes its tile's source at once (playing -> paused shows now).
+        let (refresh, keys_changed) = self.actions.tick();
+        changed |= keys_changed;
+        for id in refresh {
+            self.sources.refresh_now(&id);
+        }
         let sources: std::collections::BTreeMap<String, serde_json::Value> =
             self.canvas.views.iter().filter_map(|(id, v)| v.source.clone().map(|s| (id.clone(), s))).collect();
-        for id in self.sources.tick(&sources) {
+        let visible = self.visible_tiles();
+        for id in self.sources.tick(&sources, &visible) {
             if let Some(v) = self.canvas.views.get_mut(&id) {
                 v.changed_at = std::time::Instant::now();
                 changed = true;

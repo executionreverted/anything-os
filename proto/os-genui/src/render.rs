@@ -2,7 +2,7 @@
 //! Leaf components live in prose.rs, numbers.rs, lists.rs and the visual modules.
 use crate::check::{self, Lint};
 use crate::props::{self, children, ty};
-use crate::{layout, GenuiHost, Lang, MenuExtra, Palette};
+use crate::{layout, GenuiHost, Lang, MenuExtra, Palette, RunState};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
 use serde_json::Value;
@@ -166,32 +166,52 @@ impl<H: GenuiHost> Ren<'_, H> {
             .into_any_element()
     }
 
-    /// Teenage Engineering style key; pressing it sends its `prompt`.
+    /// Teenage Engineering style key. Pressing it either sends its `prompt` to the agent or runs its
+    /// `run` argv directly (see action.rs); a run key stays down while it runs and shows the
+    /// NEEDS-YOU red on its dot when it failed.
     fn button(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let prompt = props::text(el, "prompt");
+        let run = props::get(el, "run").map(crate::action::parse);
+        let key = format!("btn-{path}");
+        let state = if run.is_some() { self.host.run_state(&key) } else { RunState::Idle };
         let accent = props::red_tone(el) && !props::demoted(el);
         let pal = *self.pal();
+        let dot = match &state {
+            RunState::Failed(_) => style::red(), // red: NEEDS-YOU
+            RunState::Pending => pal.fg,
+            RunState::Idle if accent => style::red(), // red: KEY-DATUM
+            RunState::Idle => pal.muted,
+        };
+        if let Some(Err(why)) = &run {
+            self.host.lint(Lint::Action(why.clone()));
+        }
+        let artifact = self.sc.artifact.to_string();
         div()
-            .id(SharedString::from(format!("btn-{path}")))
+            .id(SharedString::from(key.clone()))
             .flex()
             .items_center()
             .gap(px(8.0))
             .px(px(12.0))
             .py(px(7.0))
             .rounded(px(10.0))
-            .bg(pal.key)
+            .bg(if state == RunState::Pending { pal.faint } else { pal.key })
             .border_1()
             .border_color(pal.edge)
             .cursor_pointer()
             .hover(move |st| st.bg(pal.key_hover).border_color(pal.faint))
             .active(move |st| st.bg(pal.faint))
-            .child(div().size(px(6.0)).rounded_full().bg(if accent { style::red() } else { pal.muted })) // red: KEY-DATUM
+            .child(div().size(px(6.0)).rounded_full().bg(dot))
             .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&props::text(el, "label"))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this: &mut H, _e, _w, cx| {
-                    if !prompt.is_empty() {
-                        this.on_prompt(prompt.clone(), cx);
+                    // The key handles its own press: the tile under it does not open.
+                    cx.stop_propagation();
+                    match &run {
+                        Some(Ok(run)) => this.on_run(artifact.clone(), key.clone(), run.clone(), cx),
+                        Some(Err(_)) => {}
+                        None if !prompt.is_empty() => this.on_prompt(prompt.clone(), cx),
+                        None => {}
                     }
                 }),
             )

@@ -794,10 +794,14 @@ Each segment has `RectSpring`, `presence` and `attach` (gap 0 → 8 px when deta
 **Numbers:** `est:true` renders a dot-matrix `~` prefix.
 
 **Image:**
-- `img()` + `object_fit(Cover)` + `grayscale(true)`.
-- Dither is Bayer 4×4 with the `image` crate 0.25.10.
-- Local paths are allowed under `~/Pictures`, `~/Documents` and `~/artifacts/<id>/assets`.
+- `img()` + `object_fit(Cover)`. `tone: "mono"` (default) is grayscale with a Bayer 4×4 dither (`dither:false` for plain gray); `tone: "color"` keeps full color — the one deliberate exception to grayscale ink, for photos and cover art.
+- `src` may be a `{{binding}}` (a new URL loads in the background; old pictures stay cached).
+- Local paths are allowed under `~/Pictures`, `~/Documents` and `~/artifacts/<id>/assets`; player art as `file://` under `~/.cache` or `/tmp` (regular file owned by the user, ≤ 8 MB, must decode as an image, symlinks resolved first).
 - https only, ≤ 8 MB, a 15 s timeout, and a cache at `~/.cache/os/img/<sha256>`.
+
+**Button:** `prompt` (asks the agent) or `run` (an argv array the shell runs directly, no shell, never bound; allowlisted programs only — see `os-genui/src/action.rs`: playerctl, wpctl, pactl, brightnessctl, notify-send, xdg-open https, os-ctl, a safe hyprctl subset, our apps). After a run the tile's source refreshes at once; a failure shows a red dot for 3 s (NEEDS-YOU).
+
+**Media source:** `{"media": true, "player": "spotify"}` polls `playerctl metadata` (1 s default; fast sources refresh only while the tile is visible and the desktop isn't covered) and yields `status, playing, title, artist, album, art, position, length, progress, elapsed, total, time, player, state, toggle`.
 
 **Binding filters:** `fixed:N pct take:N tail:N pluck:key last max min sum abs sign day date`. An unknown filter passes the value through and lints a warning.
 

@@ -5,7 +5,7 @@
 use crate::menu::{Action, Item};
 use crate::Shell;
 use gpui::{AnyElement, Context};
-use os_genui::{FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, MenuExtra, Scope, Tier};
+use os_genui::{action::Run, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Tier};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -275,6 +275,15 @@ impl GenuiHost for Shell {
         cx.notify();
     }
 
+    fn on_run(&mut self, artifact: String, key: String, run: Run, cx: &mut Context<Self>) {
+        self.actions.start(artifact, key, run);
+        cx.notify();
+    }
+
+    fn run_state(&self, key: &str) -> RunState {
+        self.actions.state(key)
+    }
+
     fn on_item(&mut self, text: String, cx: &mut Context<Self>) {
         self.user_prompt(tell_more(&text));
         cx.notify();
@@ -295,8 +304,8 @@ impl GenuiHost for Shell {
         self.desk.menu_extra.push(Item::sep());
     }
 
-    fn image_path(&self, artifact: &str, src: &str, dither: bool) -> ImageState {
-        self.canvas.images.get(artifact, &self.canvas.dir.join(artifact), src, dither)
+    fn image_path(&self, artifact: &str, src: &str, look: Look) -> ImageState {
+        self.canvas.images.get_look(artifact, &self.canvas.dir.join(artifact), src, look)
     }
 
     fn lint(&self, lint: Lint) {
@@ -309,6 +318,11 @@ impl GenuiHost for Shell {
 }
 
 impl Shell {
+    /// Tiles whose fast data sources may poll now (see datasrc.rs).
+    pub(crate) fn visible_tiles(&self) -> HashSet<String> {
+        self.desk.on_screen(self.running.desktop_covered())
+    }
+
     /// The tile's spec with live data bound in (unchanged for tiles without a source).
     pub(crate) fn bound_spec(&self, id: &str) -> Value {
         let Some(view) = self.canvas.views.get(id) else { return Value::Null };

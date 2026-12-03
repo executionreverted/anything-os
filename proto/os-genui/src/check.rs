@@ -13,6 +13,8 @@ pub enum Lint {
     /// A dot-matrix value had characters the matrix font lacks; it fell back to Inter 600.
     DotsFallback(String),
     ImageFailed(String),
+    /// A Button's `run` is not an allowed action (it does nothing when pressed).
+    Action(String),
     Glyph(String),
     ChartPoints(usize),
 }
@@ -24,6 +26,7 @@ impl fmt::Display for Lint {
             Lint::Accents(n) => write!(f, "ACCENTS {n} (max 1)"),
             Lint::DotsFallback(v) => write!(f, "DOTS FALLBACK '{v}'"),
             Lint::ImageFailed(why) => write!(f, "IMAGE FAILED {why}"),
+            Lint::Action(why) => write!(f, "ACTION REFUSED {why}"),
             Lint::Glyph(why) => write!(f, "GLYPH {why}"),
             Lint::ChartPoints(n) => write!(f, "CHART POINTS {n} (3..200)"),
         }

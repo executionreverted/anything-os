@@ -14,7 +14,7 @@
 //! renders the Lean tier.
 use gpui::{div, prelude::*, px, size, AnyWindowHandle, AppContext, Context, HeadlessAppContext, PlatformTextSystem, Window};
 use image::RgbaImage;
-use os_genui::{check, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, MenuExtra, Palette, Scope, Tier, COMPONENTS};
+use os_genui::{check, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, Palette, Scope, Tier, COMPONENTS};
 use os_ui::style;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -72,8 +72,8 @@ impl GenuiHost for Tile {
 
     fn on_menu(&mut self, _menu: MenuExtra) {}
 
-    fn image_path(&self, artifact: &str, src: &str, dither: bool) -> ImageState {
-        self.images.get(artifact, &self.artifacts.join(artifact), src, dither)
+    fn image_path(&self, artifact: &str, src: &str, look: Look) -> ImageState {
+        self.images.get_look(artifact, &self.artifacts.join(artifact), src, look)
     }
 
     fn lint(&self, lint: Lint) {
@@ -173,10 +173,9 @@ fn red_pixels(img: &RgbaImage) -> usize {
     img.pixels().filter(|p| p.0[0] as i32 - (p.0[1].max(p.0[2]) as i32) > 48).count()
 }
 
-fn image_srcs(el: &Value, out: &mut Vec<(String, bool)>) {
+fn image_srcs(el: &Value, out: &mut Vec<(String, Look)>) {
     if el.get("type").and_then(Value::as_str) == Some("Image") {
-        let props = &el["props"];
-        out.push((props["src"].as_str().unwrap_or("").to_string(), props["dither"].as_bool().unwrap_or(true)));
+        out.push((el["props"]["src"].as_str().unwrap_or("").to_string(), Look::of(el)));
     }
     for c in el.get("children").and_then(Value::as_array).into_iter().flatten() {
         image_srcs(c, out);
@@ -200,8 +199,8 @@ fn warm_images(cache: &ImageCache, artifacts: &Path, name: &str, spec: &Value) {
     let mut srcs = Vec::new();
     image_srcs(spec, &mut srcs);
     let deadline = Instant::now() + Duration::from_secs(5);
-    for (src, dither) in srcs {
-        while cache.get(name, &artifacts.join(name), &src, dither) == ImageState::Pending && Instant::now() < deadline {
+    for (src, look) in srcs {
+        while cache.get_look(name, &artifacts.join(name), &src, look) == ImageState::Pending && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
     }

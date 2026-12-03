@@ -3,6 +3,12 @@
 //! Lints are warnings returned to the agent as `LINT: CODE detail` lines (design spec §8.3).
 use crate::lang;
 use serde_json::{Map, Value};
+
+/// The direct-action allowlist, shared with the renderer and the shell (one source of truth).
+/// Only the checks are used here; how long a run may take is the shell's concern.
+#[allow(dead_code)]
+#[path = "../../os-genui/src/action.rs"]
+pub mod action;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -220,6 +226,7 @@ impl Report {
             validate_menu(m, &format!("{path}.props.menu"), &mut self.errors);
         }
         match ty {
+            "Button" => self.check_button(props, path),
             "Table" => self.check_table(props, path),
             "Glyph" => self.check_glyph(props, path),
             "Shape" => self.check_shape(props, path),
@@ -227,6 +234,21 @@ impl Report {
         }
         for v in props.values() {
             self.check_filters(v, path);
+        }
+    }
+
+    /// A Button has exactly one of `prompt` (asks the agent) or `run` (an allowed argv, see action.rs).
+    fn check_button(&mut self, props: &Map<String, Value>, path: &str) {
+        let has = |k: &str| props.get(k).is_some_and(|v| !v.is_null());
+        match (has("prompt"), props.get("run").filter(|v| !v.is_null())) {
+            (true, Some(_)) => self.errors.push(format!("{path}: a Button has either prompt or run, not both")),
+            (false, None) => self.errors.push(format!("{path}: a Button needs prompt (asks you) or run (runs an allowed command)")),
+            (_, Some(run)) => {
+                if let Err(why) = action::parse(run) {
+                    self.errors.push(format!("{path}.props.run: {why}"));
+                }
+            }
+            (true, None) => {}
         }
     }
 
@@ -620,6 +642,29 @@ mod tests {
         assert!(far.errors.iter().any(|e| e.contains("props.reach: 3 is out of range")), "{:?}", far.errors);
         let half = Report::check(&json!({"type": "Pattern", "props": {"kind": "hatch", "span": 1.5}}), "spec");
         assert!(half.errors.iter().any(|e| e.contains("props.span: expected integer")), "{:?}", half.errors);
+    }
+
+    #[test]
+    fn buttons_prompt_or_run() {
+        let ok = |spec: Value| Report::check(&spec, "spec").errors;
+        assert!(ok(json!({"type": "Button", "props": {"label": "Next", "run": ["playerctl", "-p", "spotify", "next"]}})).is_empty());
+        assert!(ok(json!({"type": "Button", "props": {"label": "Ask", "prompt": "Explain"}})).is_empty());
+        let both = ok(json!({"type": "Button", "props": {"label": "x", "prompt": "y", "run": ["playerctl", "next"]}}));
+        assert!(both.iter().any(|e| e.contains("not both")), "{both:?}");
+        assert!(ok(json!({"type": "Button", "props": {"label": "x"}})).iter().any(|e| e.contains("needs prompt")));
+        let shell = ok(json!({"type": "Button", "props": {"label": "x", "run": "playerctl next"}}));
+        assert!(shell.iter().any(|e| e.contains("expected array") || e.contains("argv")), "{shell:?}");
+        let evil = ok(json!({"type": "Button", "props": {"label": "x", "run": ["sh", "-c", "rm -rf ~"]}}));
+        assert!(evil.iter().any(|e| e.contains("not an allowed program")), "{evil:?}");
+        let bound = ok(json!({"type": "Button", "props": {"label": "x", "run": ["playerctl", "-p", "{{player}}", "next"]}}));
+        assert!(bound.iter().any(|e| e.contains("bindings")), "{bound:?}");
+    }
+
+    #[test]
+    fn image_tone_and_bound_src() {
+        let ok = |spec: Value| Report::check(&spec, "spec").errors;
+        assert!(ok(json!({"type": "Image", "props": {"src": "{{art}}", "tone": "color"}})).is_empty());
+        assert!(!ok(json!({"type": "Image", "props": {"src": "x.png", "tone": "sepia"}})).is_empty());
     }
 
     #[test]

@@ -58,8 +58,9 @@ fn describe_render_ui() -> String {
          LIVE DATA: for anything that changes over time (weather, prices, server status, feeds), add a `source` \
          instead of hardcoding values. The OS polls it every `every` seconds and re-renders the tile; you are not \
          involved again unless the user asks. source = {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} \
-         (JSON response) or {{\"command\": \"shell command printing JSON\", \"every\": 60}}. Non-JSON output becomes \
-         {{\"text\": ...}}. Bind values in any spec string with {{{{path}}}} using dots and [index], e.g. \
+         (JSON response, every >= 30) or {{\"command\": \"shell command printing JSON\", \"every\": 60}} (every >= 1) or \
+         {{\"media\": true, \"player\": \"spotify\"}} (what a music player is playing, every 1 s by default). Sources \
+         faster than 30 s are polled only while the tile is on screen. Non-JSON output becomes {{\"text\": ...}}. Bind values in any spec string with {{{{path}}}} using dots and [index], e.g. \
          \"{{{{current.temperature_2m|round}}}}\"; filters: round upper time fixed:N pct take:N tail:N pluck:key last max \
          min sum abs sign day date. A string that is exactly \"{{{{path}}}}\" takes the raw value (e.g. a List's items \
          array). Secrets: write ${{NAME}} (filled from the user's secrets.env), never the key itself. Prefer keyless APIs \
@@ -70,6 +71,13 @@ fn describe_render_ui() -> String {
          props.menu. Items: {{\"label\", \"prompt\"}} (asks you), {{\"label\", \"url\"}} (opens in the browser), \
          {{\"label\", \"copy\"}} (copies text), {{\"label\", \"ask\"}} (prefills the input); optional \"danger\": true. \
          Max 8, short labels, {{{{path}}}} bindings work.\n\
+         DIRECT ACTIONS: a Button with `run` (an argv array, never a shell string, no {{{{bindings}}}} in it) is run by \
+         the OS itself on click, with no agent turn; then the tile's source refreshes at once. Use it for controller \
+         tiles (media, volume, brightness). Allowed: {}.\n\
+         MEDIA (\"make a Spotify tile\", \"media player\"): one call. Source {{\"media\": true}} yields status, playing, \
+         title, artist, album, art, position, length, progress (0-100), time, toggle (Play/Pause word) and player; \
+         with no player the title says Nothing playing (the empty state). Image tone:\"color\" shows the cover art. \
+         For Spotify add \"player\": \"spotify\" and -p spotify in run; for any player leave both out. Example:\n{}\n\
          The result lists LINT lines (fix them) and ends with LANG: the language to write in.\n\
          Example (2x1): {{\"type\":\"Stack\",\"props\":{{\"direction\":\"horizontal\",\"gap\":24}},\"children\":[{{\"type\":\
          \"Metric\",\"props\":{{\"label\":\"CPU\",\"value\":\"{{{{cpu|round}}}}\",\"unit\":\"%\"}}}},{{\"type\":\"Metric\",\
@@ -77,7 +85,9 @@ fn describe_render_ui() -> String {
         brief::DESIGN_BRIEF,
         spec::catalog_text(),
         spec::tones().join(", "),
-        SIZES.join(", ")
+        SIZES.join(", "),
+        brief::ACTION_RULES,
+        brief::media_example(&crate::paths::ui_lang())
     )
 }
 
@@ -108,11 +118,13 @@ fn schema_render_ui() -> Value {
             },
             "source": {
                 "type": "object",
-                "description": "optional live data source polled by the OS: {url, every, headers} or {command, every}",
+                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every} or {media: true, player}",
                 "properties": {
                     "url": { "type": "string" },
                     "command": { "type": "string" },
-                    "every": { "type": "integer", "description": "seconds between refreshes (30-86400, default 600)" },
+                    "media": { "type": "boolean", "description": "true: what an MPRIS player is playing (see MEDIA in the description)" },
+                    "player": { "type": "string", "description": "with media: the player to follow, e.g. spotify (default: the first player)" },
+                    "every": { "type": "integer", "description": "seconds between refreshes: url 30-86400 (default 600), command 1-86400 (default 600), media 1-86400 (default 1)" },
                     "headers": { "type": "object" }
                 }
             },
@@ -131,14 +143,52 @@ fn check_enum(args: &Value, key: &str, allowed: &[&str]) -> Result<Option<String
     }
 }
 
-fn check_source(src: &Value) -> Result<(), String> {
+/// Refresh interval in seconds, as the shell applies it: urls 30..86400 (default 600), local sources
+/// (command, media) 1..86400 (defaults 600 and 1).
+pub fn source_every(src: &Value) -> u64 {
+    let (min, default) = if src.get("url").is_some() {
+        (30, 600)
+    } else if src.get("media").is_some() {
+        (1, 1)
+    } else {
+        (1, 600)
+    };
+    src["every"].as_u64().unwrap_or(default).clamp(min, 86_400)
+}
+
+/// A source is exactly one of: url (http/https), command (a shell command printing JSON) or media
+/// (true; optional player). Returns lint lines for values the shell will adjust.
+fn check_source(src: &Value) -> Result<Vec<String>, String> {
     let url = src.get("url").and_then(Value::as_str);
     let cmd = src.get("command").and_then(Value::as_str);
-    match (url, cmd) {
-        (Some(u), None) if u.starts_with("https://") || u.starts_with("http://") => Ok(()),
-        (None, Some(c)) if !c.trim().is_empty() => Ok(()),
-        _ => Err("source needs exactly one of: url (http/https) or command".into()),
+    let media = src.get("media").filter(|v| !v.is_null());
+    match (url, cmd, media) {
+        (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
+        (None, Some(c), None) if !c.trim().is_empty() => {}
+        (None, None, Some(Value::Bool(true))) => {
+            if let Some(p) = src.get("player").filter(|v| !v.is_null()) {
+                let ok = p.as_str().is_some_and(|p| {
+                    !p.is_empty() && p.len() <= 64 && !p.starts_with('-') && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-,%".contains(c))
+                });
+                if !ok {
+                    return Err(format!("source.player: {p} is not a player name (e.g. \"spotify\")"));
+                }
+            }
+        }
+        _ => return Err("source needs exactly one of: url (http/https), command (a shell command printing JSON) or media: true".into()),
     }
+    let mut lints = Vec::new();
+    match src.get("every").filter(|v| !v.is_null()) {
+        None => {}
+        Some(e) if e.as_u64().is_none() => return Err(format!("source.every: whole seconds, got {e}")),
+        Some(e) => {
+            let (asked, used) = (e.as_u64().unwrap_or(0), source_every(src));
+            if asked != used {
+                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, command and media 1-86400)"));
+            }
+        }
+    }
+    Ok(lints)
 }
 
 fn check_motion(m: &Value) -> Result<(), String> {
@@ -188,9 +238,10 @@ fn render_ui(args: &Value) -> Outcome {
         return Err(format!("Invalid tile, fix it and try again:\n{}", errors.join("\n")));
     }
     let source = opt(args, "source").cloned();
-    if let Some(src) = &source {
-        check_source(src)?;
-    }
+    let source_lints = match &source {
+        Some(src) => check_source(src)?,
+        None => Vec::new(),
+    };
     let material = check_enum(args, "material", MATERIALS)?;
     let salience = check_enum(args, "salience", SALIENCE)?;
     let motion = opt(args, "motion").cloned();
@@ -206,9 +257,10 @@ fn render_ui(args: &Value) -> Outcome {
     let size = if SIZES.contains(&size) { size } else { "2x1" };
 
     let title_text = title.as_str().unwrap_or(id).to_string();
-    let source_every = source.as_ref().map(|s| s["every"].as_u64().unwrap_or(600));
+    let source_every = source.as_ref().map(source_every);
     let cx = TileContext { title: &title_text, size, material: material.as_deref(), source_every, data_file: data_file.is_some() };
     let mut lints = spec::lint_tile(&report, &cx);
+    lints.extend(source_lints);
     lints.extend(detail_report.iter().flat_map(|r| r.lints.clone()));
     lints.extend(ceramic_lint(id, material.as_deref()));
     if emoji > 0 {

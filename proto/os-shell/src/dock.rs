@@ -358,7 +358,11 @@ impl Shell {
             if chars.len() > width {
                 // Two lines: the tail of the text, split at a word boundary near the middle.
                 let tail: String = chars[chars.len().saturating_sub(width * 2)..].iter().collect();
-                let cut = tail.char_indices().filter(|(_, ch)| *ch == ' ').map(|(i, _)| i).find(|i| *i >= tail.len() / 2).unwrap_or(tail.len() / 2);
+                // Split at the first space past the middle; without one, at the middle character (always a char
+                // boundary: byte offsets would cut Turkish letters in half).
+                let mid_char = tail.chars().count() / 2;
+                let middle = tail.char_indices().nth(mid_char).map_or(tail.len(), |(i, _)| i);
+                let cut = tail.char_indices().filter(|(_, ch)| *ch == ' ').map(|(i, _)| i).find(|i| *i >= middle).unwrap_or(middle);
                 out.push(TrailLine { key: NO_KEY, label: c.label.clone(), text: tail[..cut].trim().to_string(), emphasis: c.alert });
                 out.push(TrailLine { key: NO_KEY, label: String::new(), text: tail[cut..].trim().to_string(), emphasis: c.alert });
             } else {

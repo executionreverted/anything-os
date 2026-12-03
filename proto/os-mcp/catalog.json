@@ -176,12 +176,13 @@
       }
     },
     "Image": {
-      "desc": "grayscale image (https, ~/Pictures, ~/Documents or ~/artifacts/<id>/assets); dither for the printed look",
+      "desc": "picture: grayscale and dithered by default, tone color for cover art and photos. src: https, ~/Pictures, ~/Documents, ~/artifacts/<id>/assets, or player art (file:// under ~/.cache or /tmp); a {{binding}} works, the picture reloads when it changes; an empty src draws an empty frame",
       "props": {
         "src": { "type": "string", "required": true },
+        "tone": { "type": "string", "enum": ["mono", "color"], "desc": "mono (default: grayscale, dithered unless dither false) or color (full colour: album art, photos)" },
         "caption": { "type": "text" },
         "fit": { "type": "string", "enum": ["cover", "contain"] },
-        "dither": { "type": "boolean", "desc": "Bayer-dithered print look (default true)" },
+        "dither": { "type": "boolean", "desc": "Bayer-dithered print look for tone mono (default true)" },
         "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" }
       }
     },
@@ -216,10 +217,11 @@
       "props": {}
     },
     "Button": {
-      "desc": "sends a prompt to the agent when clicked",
+      "desc": "a key: either sends `prompt` to the agent, or runs `run` (an argv from the allowed programs) directly in the OS with no agent involved, then refreshes the tile's source; exactly one of the two",
       "props": {
         "label": { "type": "text", "required": true },
-        "prompt": { "type": "string", "required": true },
+        "prompt": { "type": "string" },
+        "run": { "type": "array", "desc": "argv, e.g. [\"playerctl\", \"-p\", \"spotify\", \"play-pause\"]: never a shell string, no {{bindings}}" },
         "tone": { "type": "tone" }
       }
     }

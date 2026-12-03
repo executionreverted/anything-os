@@ -17,7 +17,8 @@ pub fn bind(spec: &Value, data: Option<&Value>, lang: Lang) -> Value {
     match spec {
         Value::String(s) if s.contains("{{") => bind_str(s, data, lang),
         Value::Array(a) => Value::Array(a.iter().map(|x| bind(x, data, lang)).collect()),
-        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), bind(x, data, lang))).collect()),
+        // A Button's `run` is fixed when the tile is made: never bound (os-genui::action rejects `{{` in it).
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), if k == "run" { x.clone() } else { bind(x, data, lang) })).collect()),
         other => other.clone(),
     }
 }
@@ -247,6 +248,17 @@ mod tests {
         let spec = json!({ "a": "{{x|wobble|round}}", "b": ["{{y|frob:2}}", "{{z|take:2}}"] });
         assert_eq!(b(json!("{{x|wobble}}"), json!({ "x": 1.5 })), json!(1.5));
         assert_eq!(unknown_filters(&spec), vec!["wobble".to_string(), "frob".to_string()]);
+    }
+
+    #[test]
+    fn image_src_binds_and_run_never_does() {
+        let spec = json!({ "type": "Button", "props": { "label": "{{toggle}}", "run": ["playerctl", "{{cmd}}"] } });
+        let out = b(spec, json!({ "toggle": "Pause", "cmd": "open" }));
+        assert_eq!(out["props"]["label"], json!("Pause"));
+        assert_eq!(out["props"]["run"], json!(["playerctl", "{{cmd}}"]));
+        let img = json!({ "type": "Image", "props": { "src": "{{art}}", "tone": "color" } });
+        assert_eq!(b(img.clone(), json!({ "art": "https://i.scdn.co/image/ab67" }))["props"]["src"], json!("https://i.scdn.co/image/ab67"));
+        assert_eq!(b(img, json!({}))["props"]["src"], json!("…"));
     }
 
     #[test]

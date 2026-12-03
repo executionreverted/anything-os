@@ -1,0 +1,29 @@
+{
+ "size": "3x2",
+ "spec": {
+  "type": "Stack",
+  "props": { "direction": "horizontal", "gap": 16 },
+  "children": [
+   { "type": "Image", "props": { "key": "art", "src": "assets/ramp.png", "tone": "color", "fit": "cover" } },
+   {
+    "type": "Stack",
+    "props": { "gap": 8 },
+    "children": [
+     { "type": "Heading", "props": { "key": "title", "text": "Test tone", "level": 2 } },
+     { "type": "Text", "props": { "key": "artist", "text": "Signal generator", "tone": "muted" } },
+     { "type": "Progress", "props": { "key": "pos", "value": 42, "style": "bar" } },
+     { "type": "Text", "props": { "key": "time", "text": "1:24 / 3:20", "size": "sm", "tone": "muted" } },
+     {
+      "type": "Stack",
+      "props": { "direction": "horizontal", "gap": 8 },
+      "children": [
+       { "type": "Button", "props": { "label": "Prev", "run": ["playerctl", "previous"] } },
+       { "type": "Button", "props": { "label": "Pause", "run": ["playerctl", "play-pause"] } },
+       { "type": "Button", "props": { "label": "Next", "run": ["playerctl", "next"] } }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

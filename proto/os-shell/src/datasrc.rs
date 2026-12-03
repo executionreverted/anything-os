@@ -1,13 +1,24 @@
 //! Data-bound tiles: the agent sets up a tile once with a `source`; the OS keeps it fresh without the agent.
 //!   source: {"url": "https://...", "every": 600, "headers": {"X-Key": "${MY_KEY}"}}
 //!        or {"command": "os-health", "every": 60}
+//!        or {"media": true, "player": "spotify"}     (the now-playing state of an MPRIS player)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
+//!
+//! Refresh intervals (`every`, seconds): urls 30..86400 (default 600); local sources (command, media)
+//! 1..86400 (defaults 600 and 1). A source faster than [`SLOW`] polls only while its tile is on
+//! screen and the desktop is not covered by windows, so a hidden media tile costs nothing. Runs
+//! never overlap, and a command is killed after [`COMMAND_TIMEOUT`] (or its interval, if longer).
+use crate::media;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+/// Sources at least this slow keep polling while hidden (they are cheap and should not go stale).
+pub const SLOW: Duration = Duration::from_secs(30);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct SourceState {
     pub data: Option<Value>,
@@ -65,24 +76,37 @@ fn fetch(source: &Value) -> Result<Value, String> {
         let body = resp.into_string().map_err(|e| e.to_string())?;
         Ok(parse_body(&body))
     } else if let Some(cmd) = source["command"].as_str() {
-        let out = std::process::Command::new("sh").args(["-c", &expand_env(cmd)]).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(parse_body(&String::from_utf8_lossy(&out.stdout)))
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", &expand_env(cmd)]);
+        let out = crate::actions::run_with_timeout(sh, COMMAND_TIMEOUT.max(every(source)))?;
+        Ok(parse_body(&String::from_utf8_lossy(&out)))
+    } else if is_media(source) {
+        media::now_playing(source["player"].as_str())
     } else {
-        Err("source needs a url or a command".into())
+        Err("source needs a url, a command or media".into())
     }
 }
 
-fn every(source: &Value) -> Duration {
-    Duration::from_secs(source["every"].as_u64().unwrap_or(600).clamp(30, 86_400))
+fn is_media(source: &Value) -> bool {
+    source["media"].as_bool() == Some(true)
+}
+
+/// The refresh interval: urls at least 30 s, local sources (command, media) at least 1 s.
+pub fn every(source: &Value) -> Duration {
+    let (min, default) = if source.get("url").is_some() {
+        (30, 600)
+    } else if is_media(source) {
+        (1, 1)
+    } else {
+        (1, 600)
+    };
+    Duration::from_secs(source["every"].as_u64().unwrap_or(default).clamp(min, 86_400))
 }
 
 /// The last good data is older than 3x the source's refresh interval (or it never arrived).
 pub fn is_stale(st: &SourceState, source: &Value) -> bool {
     match st.last_ok {
-        Some(t) => t.elapsed() > every(source) * 3,
+        Some(t) => t.elapsed() > (every(source) * 3).max(SLOW),
         None => st.error.is_some(),
     }
 }
@@ -104,9 +128,9 @@ impl Sources {
         }
     }
 
-    /// Starts due fetches (each on its own thread) and collects finished ones.
-    /// Returns ids whose data changed (so the tile can flash "refreshed").
-    pub fn tick(&mut self, sources: &BTreeMap<String, Value>) -> Vec<String> {
+    /// Starts due fetches (each on its own thread) and collects finished ones. Fast sources start
+    /// only when their tile is in `visible`. Returns ids whose data changed (the tile redraws).
+    pub fn tick(&mut self, sources: &BTreeMap<String, Value>, visible: &HashSet<String>) -> Vec<String> {
         let now = Instant::now();
         self.states.retain(|id, _| sources.contains_key(id));
         for (id, source) in sources {
@@ -124,9 +148,10 @@ impl Sources {
                 st.signature = signature;
                 st.next_at = now;
             }
-            if !st.in_flight && now >= st.next_at {
+            let interval = every(source);
+            if due(st, now, interval, visible.contains(id)) {
                 st.in_flight = true;
-                st.next_at = now + every(source);
+                st.next_at = now + interval;
                 let (tx, id, source) = (self.tx.clone(), id.clone(), source.clone());
                 std::thread::spawn(move || {
                     let _ = tx.send((id, fetch(&source)));
@@ -148,12 +173,20 @@ impl Sources {
                 }
                 Err(e) => {
                     log::warn!("[source] {id}: {e}");
+                    if st.error.is_none() {
+                        changed.push(id.clone());
+                    }
                     st.error = Some(e);
                 }
             }
         }
         changed
     }
+}
+
+/// Should a fetch start now? Never while one runs; fast sources only while their tile is visible.
+fn due(st: &SourceState, now: Instant, interval: Duration, visible: bool) -> bool {
+    !st.in_flight && now >= st.next_at && (visible || interval >= SLOW)
 }
 
 /// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet).
@@ -171,5 +204,48 @@ pub fn ago(since: Instant) -> String {
         format!("{}M", s / 60)
     } else {
         format!("{}H", s / 3600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn urls_stay_slow_local_sources_may_be_fast() {
+        assert_eq!(every(&json!({ "url": "https://x", "every": 1 })), Duration::from_secs(30));
+        assert_eq!(every(&json!({ "url": "https://x" })), Duration::from_secs(600));
+        assert_eq!(every(&json!({ "command": "date", "every": 1 })), Duration::from_secs(1));
+        assert_eq!(every(&json!({ "command": "date", "every": 0 })), Duration::from_secs(1));
+        assert_eq!(every(&json!({ "command": "date" })), Duration::from_secs(600));
+        assert_eq!(every(&json!({ "media": true })), Duration::from_secs(1));
+        assert_eq!(every(&json!({ "media": true, "every": 5 })), Duration::from_secs(5));
+        assert_eq!(every(&json!({ "command": "x", "every": 999_999 })), Duration::from_secs(86_400));
+    }
+
+    #[test]
+    fn fast_sources_poll_only_when_visible_and_never_overlap() {
+        let now = Instant::now();
+        let mut st = SourceState { data: None, last_ok: None, error: None, next_at: now, in_flight: false, signature: String::new() };
+        let fast = Duration::from_secs(1);
+        assert!(due(&st, now, fast, true));
+        assert!(!due(&st, now, fast, false));
+        assert!(due(&st, now, SLOW, false), "slow sources keep polling while hidden");
+        st.in_flight = true;
+        assert!(!due(&st, now, fast, true));
+        st.in_flight = false;
+        st.next_at = now + fast;
+        assert!(!due(&st, now, fast, true));
+    }
+
+    #[test]
+    fn a_hidden_fast_tile_does_not_spawn() {
+        let mut s = Sources::new();
+        let sources = BTreeMap::from([("m".to_string(), json!({ "command": "echo '{\"a\":1}'", "every": 1 }))]);
+        s.tick(&sources, &HashSet::new());
+        assert!(!s.states["m"].in_flight);
+        s.tick(&sources, &HashSet::from(["m".to_string()]));
+        assert!(s.states["m"].in_flight);
     }
 }

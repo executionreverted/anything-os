@@ -1,14 +1,25 @@
-//! Image: a grayscale picture, Bayer-dithered by default.
-//!   {"type":"Image","props":{"src":"assets/photo.jpg","dither":true,"fit":"cover|contain","caption":"…"}}
-//! Sources: https URLs (at most 8 MB, 15 s timeout), or local files under ~/Pictures, ~/Documents or
-//! the artifact's own `assets/` folder (relative paths resolve there). Processed images are cached
-//! as PNG at ~/.cache/os/img/<sha256>.png; loading happens off the render thread.
+//! Image: a picture, grayscale and Bayer-dithered by default, or in full colour for photos and art.
+//!   {"type":"Image","props":{"src":"assets/photo.jpg","tone":"mono|color","dither":true,"fit":"cover|contain","caption":"…"}}
+//! `tone: "mono"` (default) draws grayscale, dithered unless `dither: false`; `tone: "color"` keeps the
+//! colours (cover art, photos the user asked to see as they are). `src` may be a `{{binding}}`: when a
+//! live source changes it, the new picture loads in the background and the old one stays cached.
+//!
+//! Sources ([`resolve`]):
+//! - https URLs (at most 8 MB, 15 s timeout);
+//! - local files (a path, `~/…` or a `file://` URL, percent-decoded) under ~/Pictures, ~/Documents or
+//!   the artifact's own `assets/` folder (relative paths resolve there);
+//! - media-player art (MPRIS `mpris:artUrl`): files under ~/.cache or /tmp, only when they are
+//!   regular files owned by the user, at most 8 MB, with an image extension (or none, as Chromium
+//!   writes them); the bytes must decode as an image.
+//! An empty `src` (or one still waiting for its data, "…") draws a quiet empty frame.
+//! Processed images are cached as PNG at ~/.cache/os/img/<sha256>.png; loading happens off the
+//! render thread.
 use crate::check::Lint;
 use crate::props;
 use crate::render::Ren;
 use crate::GenuiHost;
 use gpui::{div, img, prelude::*, px, AnyElement, ObjectFit, StyledImage};
-use image::{imageops, GrayImage, Luma};
+use image::{imageops, DynamicImage, GrayImage, Luma};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -19,6 +30,8 @@ use std::time::Duration;
 
 pub const MAX_REMOTE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_LOCAL_BYTES: u64 = 64 * 1024 * 1024;
+/// Player art (under ~/.cache or /tmp) is small; anything bigger is not cover art.
+pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Dithering works on a downscaled picture so the dots stay visible, then scales up without smoothing.
 const DITHER_EDGE: u32 = 360;
@@ -28,12 +41,48 @@ const PLAIN_EDGE: u32 = 1600;
 /// The two inks of a dithered image.
 const INK_DARK: u8 = 0x14;
 const INK_LIGHT: u8 = 0xf2;
+/// Extensions a player-art file may have (or none at all).
+const ART_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+/// The directory outside the home folder where players write their art.
+pub const ART_TMP: &str = "/tmp";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageState {
     Ready(PathBuf),
     Pending,
     Failed(String),
+}
+
+/// How a picture is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Look {
+    /// Two-ink Bayer dither (the default printed look).
+    Dither,
+    /// Plain grayscale.
+    Gray,
+    /// Full colour (`tone: "color"`).
+    Color,
+}
+
+impl Look {
+    /// The look an Image element asks for: `tone` first, then `dither` (default true).
+    pub fn of(el: &Value) -> Look {
+        if props::s(el, "tone") == "color" {
+            Look::Color
+        } else if props::flag_or(el, "dither", true) {
+            Look::Dither
+        } else {
+            Look::Gray
+        }
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            Look::Gray => 0,
+            Look::Dither => 1,
+            Look::Color => 2,
+        }
+    }
 }
 
 /// Where an image comes from, after the source policy.
@@ -43,10 +92,36 @@ pub enum Origin {
     Local(PathBuf),
 }
 
-/// Applies the source policy: https only; local files only under the allowed roots.
-pub fn resolve(src: &str, artifact_dir: &Path, home: &Path) -> Result<Origin, String> {
+/// A `src` with nothing to show yet: empty, or a binding still waiting for its data.
+pub fn is_blank(src: &str) -> bool {
+    matches!(src.trim(), "" | "…")
+}
+
+/// Decodes `%XX` escapes of a file:// URL path (invalid escapes stay as written).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Applies the source policy: https only; local files only under the allowed roots. `tmp` is
+/// [`ART_TMP`] outside tests.
+pub fn resolve(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path) -> Result<Origin, String> {
     let src = src.trim();
-    if src.is_empty() {
+    if is_blank(src) {
         return Err("no src".into());
     }
     if src.starts_with("https://") {
@@ -55,22 +130,53 @@ pub fn resolve(src: &str, artifact_dir: &Path, home: &Path) -> Result<Origin, St
     if src.starts_with("http://") {
         return Err("http is not allowed, use https".into());
     }
-    let local = src.strip_prefix("file://").unwrap_or(src);
+    let local = match src.strip_prefix("file://") {
+        // file:///path (an empty host) or file://localhost/path.
+        Some(rest) => percent_decode(rest.strip_prefix("localhost").unwrap_or(rest)),
+        None => src.to_string(),
+    };
     if local.contains("://") {
         return Err("unsupported scheme".into());
     }
     let path = match local.strip_prefix("~/") {
         Some(rest) => home.join(rest),
-        None if Path::new(local).is_absolute() => PathBuf::from(local),
-        None => artifact_dir.join(local),
+        None if Path::new(&local).is_absolute() => PathBuf::from(&local),
+        None => artifact_dir.join(&local),
     };
     let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-    let roots = [home.join("Pictures"), home.join("Documents"), artifact_dir.join("assets")];
-    if roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r)) {
-        Ok(Origin::Local(real))
-    } else {
-        Err(format!("{} is outside ~/Pictures, ~/Documents and the artifact's assets", path.display()))
+    let under = |roots: &[PathBuf]| roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r));
+    if under(&[home.join("Pictures"), home.join("Documents"), artifact_dir.join("assets")]) {
+        return Ok(Origin::Local(real));
     }
+    if under(&[home.join(".cache"), tmp.to_path_buf()]) {
+        return player_art(&real, home).map(|()| Origin::Local(real));
+    }
+    Err(format!("{} is outside ~/Pictures, ~/Documents, the artifact's assets and player art (~/.cache, /tmp)", path.display()))
+}
+
+/// The extra rules for media-player art under ~/.cache or /tmp. "Owned by the user" means owned by
+/// whoever owns the home folder.
+fn player_art(path: &Path, home: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if meta.len() > MAX_ART_BYTES {
+        return Err(format!("{} is larger than {} MB", path.display(), MAX_ART_BYTES / (1024 * 1024)));
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    if ext.as_deref().is_some_and(|e| !ART_EXTENSIONS.contains(&e)) {
+        return Err(format!("{} is not an image file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(home).map(|m| m.uid()).map_err(|e| e.to_string())?;
+        if meta.uid() != owner {
+            return Err(format!("{} belongs to another user", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Ordered 4 × 4 Bayer dither to two inks.
@@ -83,24 +189,27 @@ pub fn dither(src: &GrayImage) -> GrayImage {
     })
 }
 
-fn fit_edge(img: &GrayImage, edge: u32) -> GrayImage {
-    let (w, h) = img.dimensions();
+/// Downscales so the long edge is at most `edge`.
+fn fit_edge(img: DynamicImage, edge: u32) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
     if w.max(h) <= edge {
-        return img.clone();
+        return img;
     }
     let k = edge as f32 / w.max(h) as f32;
-    imageops::resize(img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), imageops::FilterType::Triangle)
+    img.resize_exact(((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), imageops::FilterType::Triangle)
 }
 
-/// Decodes and prepares an image: grayscale, and dithered when asked.
-pub fn process(bytes: &[u8], dithered: bool) -> Result<GrayImage, String> {
-    let gray = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_luma8();
-    Ok(if dithered {
-        let small = dither(&fit_edge(&gray, DITHER_EDGE));
-        let (w, h) = small.dimensions();
-        imageops::resize(&small, w * DITHER_UPSCALE, h * DITHER_UPSCALE, imageops::FilterType::Nearest)
-    } else {
-        fit_edge(&gray, PLAIN_EDGE)
+/// Decodes and prepares an image for its look.
+pub fn process(bytes: &[u8], look: Look) -> Result<DynamicImage, String> {
+    let decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    Ok(match look {
+        Look::Dither => {
+            let small = dither(&fit_edge(decoded, DITHER_EDGE).to_luma8());
+            let (w, h) = small.dimensions();
+            DynamicImage::ImageLuma8(imageops::resize(&small, w * DITHER_UPSCALE, h * DITHER_UPSCALE, imageops::FilterType::Nearest))
+        }
+        Look::Gray => DynamicImage::ImageLuma8(fit_edge(decoded, PLAIN_EDGE).to_luma8()),
+        Look::Color => DynamicImage::ImageRgba8(fit_edge(decoded, PLAIN_EDGE).to_rgba8()),
     })
 }
 
@@ -126,7 +235,7 @@ fn load(origin: &Origin) -> Result<Vec<u8>, String> {
 
 #[derive(Default)]
 struct Inner {
-    /// By request (artifact, src, dither): the state the renderer sees.
+    /// By request (artifact, src, look): the state the renderer sees.
     states: HashMap<String, ImageState>,
     /// Artifacts waiting for each request.
     waiting: HashMap<String, Vec<String>>,
@@ -139,12 +248,13 @@ struct Inner {
 pub struct ImageCache {
     dir: PathBuf,
     home: PathBuf,
+    tmp: PathBuf,
     inner: Arc<Mutex<Inner>>,
 }
 
 impl ImageCache {
     pub fn new(dir: PathBuf, home: PathBuf) -> Self {
-        Self { dir, home, inner: Arc::default() }
+        Self { dir, home, tmp: PathBuf::from(ART_TMP), inner: Arc::default() }
     }
 
     /// The user's cache: ~/.cache/os/img.
@@ -152,22 +262,29 @@ impl ImageCache {
         Self::new(home.join(".cache/os/img"), home)
     }
 
-    /// The state of an image; the first call for a source starts loading it in the background.
+    /// A grayscale image, dithered or plain (os-proof's slide pictures).
     pub fn get(&self, artifact: &str, artifact_dir: &Path, src: &str, dithered: bool) -> ImageState {
-        let request = format!("{artifact}\n{src}\n{dithered}");
+        self.get_look(artifact, artifact_dir, src, if dithered { Look::Dither } else { Look::Gray })
+    }
+
+    /// The state of an image; the first call for a source starts loading it in the background.
+    /// A new `src` (a bound source moved on to the next track) is a new request; earlier ones stay
+    /// cached in memory and on disk.
+    pub fn get_look(&self, artifact: &str, artifact_dir: &Path, src: &str, look: Look) -> ImageState {
+        let request = format!("{artifact}\n{src}\n{}", look.tag());
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = inner.states.get(&request) {
             return st.clone();
         }
-        let state = match resolve(src, artifact_dir, &self.home) {
+        let state = match resolve(src, artifact_dir, &self.home, &self.tmp) {
             Err(why) => ImageState::Failed(why),
             Ok(origin) => {
-                let file = self.dir.join(format!("{}.png", cache_key(&origin, dithered)));
+                let file = self.dir.join(format!("{}.png", cache_key(&origin, look)));
                 if file.exists() {
                     ImageState::Ready(file)
                 } else {
                     inner.waiting.entry(request.clone()).or_default().push(artifact.to_string());
-                    self.spawn(request.clone(), origin, dithered, file);
+                    self.spawn(request.clone(), origin, look, file);
                     ImageState::Pending
                 }
             }
@@ -181,10 +298,10 @@ impl ImageCache {
         std::mem::take(&mut self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready)
     }
 
-    fn spawn(&self, request: String, origin: Origin, dithered: bool, file: PathBuf) {
+    fn spawn(&self, request: String, origin: Origin, look: Look, file: PathBuf) {
         let inner = self.inner.clone();
         std::thread::spawn(move || {
-            let result = load(&origin).and_then(|b| process(&b, dithered)).and_then(|img| {
+            let result = load(&origin).and_then(|b| process(&b, look)).and_then(|img| {
                 let dir = file.parent().ok_or("no cache dir")?;
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 let tmp = file.with_extension("tmp.png");
@@ -206,8 +323,8 @@ impl ImageCache {
     }
 }
 
-/// Content address of a processed image: the source (plus size and mtime for local files) and mode.
-fn cache_key(origin: &Origin, dithered: bool) -> String {
+/// Content address of a processed image: the source (plus size and mtime for local files) and look.
+fn cache_key(origin: &Origin, look: Look) -> String {
     let mut h = Sha256::new();
     match origin {
         Origin::Remote(url) => h.update(url.as_bytes()),
@@ -221,29 +338,41 @@ fn cache_key(origin: &Origin, dithered: bool) -> String {
             }
         }
     }
-    h.update([u8::from(dithered)]);
+    h.update([look.tag()]);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn image(&self, el: &Value) -> AnyElement {
         let src = props::s(el, "src");
-        let dithered = props::flag_or(el, "dither", true);
+        let look = Look::of(el);
         let h = self.visual_h(el, 260.0) - if self.sc.compact && !props::s(el, "caption").is_empty() { 22.0 } else { 0.0 };
         let pal = self.pal();
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).border_1().border_color(pal.rule);
-        let picture = match self.host.image_path(self.sc.artifact, src, dithered) {
-            ImageState::Ready(path) => img(path)
-                .w_full()
-                .h(px(h))
-                .rounded(px(10.0))
-                .object_fit(if props::s(el, "fit") == "contain" { ObjectFit::Contain } else { ObjectFit::Cover })
-                .grayscale(true)
-                .into_any_element(),
-            ImageState::Pending => frame().into_any_element(),
-            ImageState::Failed(why) => {
-                self.host.lint(Lint::ImageFailed(format!("{src}: {why}")));
-                frame().flex().items_center().justify_center().font_family(os_ui::style::mono()).text_size(px(14.0)).text_color(pal.faint).child("×").into_any_element()
+        let picture = if is_blank(src) {
+            frame().into_any_element()
+        } else {
+            match self.host.image_path(self.sc.artifact, src, look) {
+                ImageState::Ready(path) => img(path)
+                    .w_full()
+                    .h(px(h))
+                    .rounded(px(10.0))
+                    .object_fit(if props::s(el, "fit") == "contain" { ObjectFit::Contain } else { ObjectFit::Cover })
+                    .grayscale(look != Look::Color)
+                    .into_any_element(),
+                ImageState::Pending => frame().into_any_element(),
+                ImageState::Failed(why) => {
+                    self.host.lint(Lint::ImageFailed(format!("{src}: {why}")));
+                    frame()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(os_ui::style::mono())
+                        .text_size(px(14.0))
+                        .text_color(pal.faint)
+                        .child("×")
+                        .into_any_element()
+                }
             }
         };
         let caption = props::text(el, "caption");
@@ -257,6 +386,8 @@ impl<H: GenuiHost> Ren<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Rgb, RgbImage};
+    use serde_json::json;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("os-genui-test-{name}-{}", std::process::id()));
@@ -265,22 +396,72 @@ mod tests {
         d
     }
 
+    fn wait_ready(cache: &ImageCache) {
+        for _ in 0..300 {
+            if !cache.take_ready().is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn source_policy() {
         let home = temp("policy");
+        let tmp = home.join("tmp-root");
         let art = home.join("artifacts/demo");
         std::fs::create_dir_all(art.join("assets")).unwrap();
         std::fs::create_dir_all(home.join("Pictures")).unwrap();
         std::fs::write(art.join("assets/a.png"), b"x").unwrap();
         std::fs::write(home.join("Pictures/p.png"), b"x").unwrap();
         std::fs::write(home.join("secret.png"), b"x").unwrap();
-        assert!(matches!(resolve("assets/a.png", &art, &home), Ok(Origin::Local(_))));
-        assert!(matches!(resolve("~/Pictures/p.png", &art, &home), Ok(Origin::Local(_))));
-        assert!(resolve("~/secret.png", &art, &home).is_err());
-        assert!(resolve("assets/../../../secret.png", &art, &home).is_err());
-        assert!(resolve("http://example.com/a.png", &art, &home).is_err());
-        assert_eq!(resolve("https://example.com/a.png", &art, &home), Ok(Origin::Remote("https://example.com/a.png".into())));
-        assert!(resolve("ftp://x/y", &art, &home).is_err());
+        assert!(matches!(resolve("assets/a.png", &art, &home, &tmp), Ok(Origin::Local(_))));
+        assert!(matches!(resolve("~/Pictures/p.png", &art, &home, &tmp), Ok(Origin::Local(_))));
+        assert!(resolve("~/secret.png", &art, &home, &tmp).is_err());
+        assert!(resolve("assets/../../../secret.png", &art, &home, &tmp).is_err());
+        assert!(resolve("http://example.com/a.png", &art, &home, &tmp).is_err());
+        assert_eq!(resolve("https://example.com/a.png", &art, &home, &tmp), Ok(Origin::Remote("https://example.com/a.png".into())));
+        assert!(resolve("ftp://x/y", &art, &home, &tmp).is_err());
+        assert!(resolve("", &art, &home, &tmp).is_err());
+        assert!(resolve("…", &art, &home, &tmp).is_err());
+    }
+
+    #[test]
+    fn player_art_rules() {
+        let home = temp("art");
+        let tmp = PathBuf::from(ART_TMP);
+        let art = home.join("artifacts/demo");
+        let cache = home.join(".cache/spotify/Storage");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("cover.jpg"), b"x").unwrap();
+        std::fs::write(cache.join("ab67616d0000b273"), b"x").unwrap();
+        std::fs::write(cache.join("prefs.txt"), b"x").unwrap();
+        std::fs::write(cache.join("big.png"), vec![0u8; (MAX_ART_BYTES + 1) as usize]).unwrap();
+        let url = format!("file://{}", cache.join("cover.jpg").display());
+        assert!(matches!(resolve(&url, &art, &home, &tmp), Ok(Origin::Local(_))), "{url}");
+        assert!(resolve(&format!("file://{}", cache.join("ab67616d0000b273").display()), &art, &home, &tmp).is_ok());
+        assert!(resolve(&format!("file://{}", cache.join("prefs.txt").display()), &art, &home, &tmp).is_err());
+        assert!(resolve(&format!("file://{}", cache.join("big.png").display()), &art, &home, &tmp).is_err());
+        assert!(resolve(&format!("file://{}", cache.display()), &art, &home, &tmp).is_err());
+        // Percent-encoded names (players escape spaces).
+        std::fs::write(cache.join("my cover.png"), b"x").unwrap();
+        assert!(resolve(&format!("file://{}/my%20cover.png", cache.display()), &art, &home, &tmp).is_ok());
+        #[cfg(unix)]
+        {
+            let file = tmp.join(format!("os-genui-art-{}.jpg", std::process::id()));
+            std::fs::write(&file, b"x").unwrap();
+            assert!(resolve(&format!("file://{}", file.display()), &art, &home, &tmp).is_ok());
+            let _ = std::fs::remove_file(file);
+            assert!(resolve("file:///etc/passwd", &art, &home, &tmp).is_err());
+        }
+    }
+
+    #[test]
+    fn look_follows_tone_then_dither() {
+        assert_eq!(Look::of(&json!({ "props": { "src": "x" } })), Look::Dither);
+        assert_eq!(Look::of(&json!({ "props": { "dither": false } })), Look::Gray);
+        assert_eq!(Look::of(&json!({ "props": { "tone": "color", "dither": true } })), Look::Color);
+        assert_eq!(Look::of(&json!({ "props": { "tone": "mono" } })), Look::Dither);
     }
 
     #[test]
@@ -300,15 +481,32 @@ mod tests {
         GrayImage::from_fn(80, 40, |x, _| Luma([(x * 3) as u8])).save(art.join("assets/ramp.png")).unwrap();
         let cache = ImageCache::new(home.join("cache"), home.clone());
         assert_eq!(cache.get("demo", &art, "assets/ramp.png", true), ImageState::Pending);
-        for _ in 0..200 {
-            if !cache.take_ready().is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_ready(&cache);
         let ImageState::Ready(path) = cache.get("demo", &art, "assets/ramp.png", true) else { panic!("not ready") };
         let out = image::open(path).unwrap().to_luma8();
         assert_eq!(out.dimensions(), (80 * DITHER_UPSCALE, 40 * DITHER_UPSCALE));
         assert!(matches!(cache.get("demo", &art, "~/nope.png", false), ImageState::Failed(_)));
+    }
+
+    #[test]
+    fn color_keeps_colour_and_a_new_src_loads_anew() {
+        let home = temp("color");
+        let art = home.join("artifacts/demo");
+        std::fs::create_dir_all(art.join("assets")).unwrap();
+        RgbImage::from_pixel(32, 32, Rgb([200, 30, 40])).save(art.join("assets/red.png")).unwrap();
+        RgbImage::from_pixel(32, 32, Rgb([20, 30, 200])).save(art.join("assets/blue.png")).unwrap();
+        let cache = ImageCache::new(home.join("cache"), home.clone());
+        assert_eq!(cache.get_look("demo", &art, "assets/red.png", Look::Color), ImageState::Pending);
+        wait_ready(&cache);
+        let ImageState::Ready(red) = cache.get_look("demo", &art, "assets/red.png", Look::Color) else { panic!("not ready") };
+        let px = image::open(&red).unwrap().to_rgba8().get_pixel(5, 5).0;
+        assert_eq!(&px[..3], &[200, 30, 40]);
+        // The bound src moved on: a new load, while the first stays cached.
+        assert_eq!(cache.get_look("demo", &art, "assets/blue.png", Look::Color), ImageState::Pending);
+        wait_ready(&cache);
+        assert!(matches!(cache.get_look("demo", &art, "assets/blue.png", Look::Color), ImageState::Ready(_)));
+        assert_eq!(cache.get_look("demo", &art, "assets/red.png", Look::Color), ImageState::Ready(red));
+        // The mono look of the same file is a different cache entry.
+        assert_eq!(cache.get_look("demo", &art, "assets/red.png", Look::Gray), ImageState::Pending);
     }
 }

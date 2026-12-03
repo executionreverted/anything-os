@@ -79,6 +79,8 @@ pub struct Desktop {
     /// The dock is morphing between its closed and open widths.
     pub(crate) dock_anim: bool,
     pub(crate) rects: Vec<(String, f32, f32, f32, f32)>,
+    /// Height of the desktop viewport at the last frame (which tile rects are on screen).
+    pub(crate) view_h: f32,
     col_w: f32,
     drag_over: Option<String>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds index 00.
@@ -140,6 +142,7 @@ impl Desktop {
             busy: true,
             dock_anim: true,
             rects: Vec::new(),
+            view_h: 0.0,
             col_w: 100.0,
             drag_over: None,
             building: None,
@@ -157,6 +160,18 @@ impl Desktop {
     /// Step of the build scanner (8 per second) while a tile is being built.
     pub fn scanner_step(&self) -> Option<u64> {
         self.building.as_ref().map(|b| (b.since.elapsed().as_secs_f32() * 8.0) as u64)
+    }
+
+    /// Tiles on screen at the last frame: their rect meets the viewport, or they are open in the
+    /// focus view. Nothing is on screen while windows cover the desktop.
+    pub fn on_screen(&self, covered: bool) -> std::collections::HashSet<String> {
+        if covered {
+            return Default::default();
+        }
+        let mut ids: std::collections::HashSet<String> =
+            self.rects.iter().filter(|(_, _, y, _, h)| y + h > 0.0 && *y < self.view_h).map(|r| r.0.clone()).collect();
+        ids.extend(self.expanded.as_ref().map(|e| e.id.clone()));
+        ids
     }
 
     /// Center of a tile's on-screen rect (this frame).
@@ -276,6 +291,7 @@ impl Shell {
         let mut out: Vec<AnyElement> = Vec::new();
         self.desk.col_w = col_w;
         self.desk.rects.clear();
+        self.desk.view_h = vh;
         let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
         let mut on_top: Vec<AnyElement> = Vec::new();
 

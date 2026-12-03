@@ -56,11 +56,70 @@ fn tile_guide() -> String {
          est:true (drawn with a dot-matrix ~).\n\
          Generative material: Pattern (halftone, hatch, dotfield, rings) for illustration, Glyph (your own dot-matrix \
          pictogram, rows of 0/1) for a mark, Shape (hairlines on the 12-column grid) for a diagram, Image with dither \
-         for a printed photo (import_image first).",
+         for a printed photo (import_image first). Image tone:\"color\" only where colour is the content: album art, \
+         a photo the user wants to see as it is.\n\
+         {}",
         spec::catalog_text(),
         budgets.join(", "),
-        spec::WORDS_MAX
+        spec::WORDS_MAX,
+        controller_guide()
     )
+}
+
+/// Controller tiles: direct actions, fast local sources and the media recipe.
+pub fn controller_guide() -> String {
+    format!(
+        "CONTROLLER TILES (the OS runs them; you are not involved after render_ui):\n\
+         - Button run: an argv the OS runs on click, then it refreshes the tile's source at once. Never a shell \
+         string, never {{{{bindings}}}} inside run. Allowed: {}.\n\
+         - Fast sources: command and media sources may refresh every 1 s (urls stay at 30 s or more); the OS polls \
+         them only while the tile is on screen.\n\
+         - MEDIA RECIPE (\"make a Spotify tile\", \"a media player\"): source {{\"media\": true}}; add \"player\": \
+         \"spotify\" and pass -p spotify to playerctl when the user names Spotify, leave both out for any player. It \
+         yields status (playing|paused|stopped|none), playing, title, artist, album, art (cover URL), position and \
+         length (s), progress (0-100), elapsed, total, time (\"1:24 / 3:20\"), player, state and toggle (localized \
+         words). With no player, title is the localized \"Nothing playing\" and art is empty: that is the empty \
+         state, nothing else to do. One call, in English:\n{}\n\
+         The same in Turkish:\n{}",
+        ACTION_RULES,
+        media_example("en"),
+        media_example("tr")
+    )
+}
+
+/// What a Button `run` accepts, in one line (os-genui/src/action.rs is the source of truth).
+pub const ACTION_RULES: &str = "playerctl [-p NAME] play|pause|play-pause|stop|next|previous|position V|volume V|\
+shuffle On|Off|Toggle|loop None|Track|Playlist; wpctl set-volume|set-mute|set-default; pactl set-sink-volume|\
+set-sink-mute|set-source-volume|set-source-mute|set-default-sink|set-default-source; brightnessctl [-d DEV] set V; \
+notify-send [-u U] [-t MS] SUMMARY [BODY]; xdg-open https://URL; os-ctl prompt|settings|new|heartbeat|connect; \
+hyprctl dispatch \"hl.dsp.focus({ workspace = N })\" or \"hl.dsp.focus({ window = \\\"class:NAME\\\" })\"; os-term, \
+os-settings, os-agents (no arguments); os-files [FOLDER]. Anything else is rejected";
+
+/// A complete now-playing tile (render_ui arguments) that follows Spotify, in `lang` ("en" or "tr").
+pub fn media_example(lang: &str) -> Value {
+    let tr = lang == "tr";
+    let ctl = |cmd: &str| json!(["playerctl", "-p", "spotify", cmd]);
+    json!({
+        "id": "now-playing",
+        "title": if tr { "Çalan" } else { "Now playing" },
+        "size": "3x2",
+        "material": "glass",
+        "source": { "media": true, "player": "spotify" },
+        "spec": { "type": "Stack", "props": { "direction": "horizontal", "gap": 16 }, "children": [
+            { "type": "Image", "props": { "key": "art", "src": "{{art}}", "tone": "color", "fit": "cover" } },
+            { "type": "Stack", "props": { "gap": 8 }, "children": [
+                { "type": "Heading", "props": { "key": "title", "text": "{{title}}", "level": 2 } },
+                { "type": "Text", "props": { "key": "artist", "text": "{{artist}}", "tone": "muted" } },
+                { "type": "Progress", "props": { "key": "pos", "value": "{{progress}}", "style": "bar" } },
+                { "type": "Text", "props": { "key": "time", "text": "{{time}}", "size": "sm", "tone": "muted" } },
+                { "type": "Stack", "props": { "direction": "horizontal", "gap": 8 }, "children": [
+                    { "type": "Button", "props": { "key": "prev", "label": if tr { "Önceki" } else { "Prev" }, "run": ctl("previous") } },
+                    { "type": "Button", "props": { "key": "toggle", "label": "{{toggle}}", "run": ctl("play-pause") } },
+                    { "type": "Button", "props": { "key": "next", "label": if tr { "Sonraki" } else { "Next" }, "run": ctl("next") } }
+                ] }
+            ] }
+        ] }
+    })
 }
 
 const DESKTOP_GUIDE: &str = "DESKTOP GUIDE
@@ -175,4 +234,24 @@ pub fn example_decks() -> Vec<Value> {
             ] }
         }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{lint_tile, Report, TileContext};
+
+    /// The media recipe the agent copies must pass validation and the tile lint in both languages.
+    #[test]
+    fn media_example_is_valid() {
+        for lang in ["en", "tr"] {
+            let ex = media_example(lang);
+            let r = Report::check(&ex["spec"], "spec");
+            assert!(r.errors.is_empty(), "{lang}: {:?}", r.errors);
+            let cx = TileContext { title: ex["title"].as_str().unwrap(), size: "3x2", material: Some("glass"), source_every: Some(1), data_file: false };
+            let lints = lint_tile(&r, &cx);
+            assert!(lints.iter().all(|l| l.starts_with("LANG")), "{lang}: {lints:?}");
+        }
+        assert!(controller_guide().contains("\"media\": true"));
+    }
 }
