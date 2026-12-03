@@ -22,3 +22,6 @@ proto/os-sound/assets/*.wav
 
 # DeepSeek task prompts and logs
 .ds/
+
+# Working notes (kept local)
+docs/
