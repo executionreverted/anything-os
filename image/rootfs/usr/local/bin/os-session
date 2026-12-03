@@ -162,6 +162,22 @@ if [ -f "$HOME/.config/os/secrets.env" ]; then
 fi
 export RUST_LOG=${RUST_LOG:-info}
 
+# Secrets (gnome-keyring, socket-activated) and the SSH agent (gcr-ssh-agent.socket).
+# tty1 autologin hands PAM no password, so pam_gnome_keyring could never unlock an encrypted login
+# keyring: every app storing a secret would raise an unlock prompt at each boot. The tradeoff taken
+# here: a default keyring without its own password, created once. Its secrets are protected by the file
+# mode (0600, this user only) and the disk, not by a keyring password; a user who wants that extra layer
+# can set one later (seahorse / secret-tool), and then the keyring asks once per login.
+keyrings=$HOME/.local/share/keyrings
+if ! compgen -G "$keyrings/*.keyring" >/dev/null; then
+  mkdir -p "$keyrings" && chmod 700 "$keyrings"
+  printf '[keyring]\ndisplay-name=Default keyring\nctime=%s\nmtime=0\nlock-on-idle=false\nlock-after=false\n' "$(date +%s)" > "$keyrings/Default_keyring.keyring"
+  chmod 600 "$keyrings/Default_keyring.keyring"
+  echo Default_keyring > "$keyrings/default"
+fi
+systemctl --user start gcr-ssh-agent.socket 2>/dev/null   # enabled globally; idempotent
+export SSH_AUTH_SOCK=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh
+
 detect_gpus
 apply_gpus
 

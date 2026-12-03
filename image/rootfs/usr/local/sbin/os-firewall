@@ -1,0 +1,50 @@
+#!/bin/bash
+# os-firewall: the OS firewall (ufw): nothing comes in except what is listed, everything goes out.
+#   os-firewall setup [--ssh]   defaults (deny incoming, allow outgoing), optionally allow SSH, enable.
+#                               Without a running kernel firewall (image build chroot) it only writes
+#                               ufw's files and enables ufw.service for the first boot.
+#   os-firewall ssh on|off      allow / stop allowing remote login (port 22) (Settings › Network)
+#   os-firewall status          enabled=1 ssh=1
+# Root only (Settings runs it through pkexec, see org.os.firewall.policy). The state is mirrored to
+# /var/lib/os/firewall (world-readable) so the session can show it without root.
+set -euo pipefail
+STATE=/var/lib/os/firewall
+[ "$(id -u)" = 0 ] || { echo "os-firewall: run as root" >&2; exit 1; }
+
+# Runs ufw with its output kept off stdout (status lines are this tool's only output).
+q() { ufw "$@" >/dev/null; }
+
+ssh_allowed() { grep -qE '^### tuple ### allow tcp 22 0\.0\.0\.0/0 any 0\.0\.0\.0/0 in' /etc/ufw/user.rules 2>/dev/null; }
+enabled() { grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; }
+
+publish() {
+  local line
+  line="enabled=$(enabled && echo 1 || echo 0) ssh=$(ssh_allowed && echo 1 || echo 0)"
+  mkdir -p "${STATE%/*}"
+  echo "$line" > "$STATE.tmp" && chmod 644 "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+  echo "$line"
+}
+
+case ${1:-} in
+  setup)
+    q default deny incoming
+    q default allow outgoing
+    # Allow SSH before enabling, so a remote session that runs this is never cut off.
+    [ "${2:-}" = --ssh ] && q allow 22/tcp comment 'remote login'
+    if systemd-detect-virt -q --chroot || ! [ -d /run/systemd/system ]; then
+      sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
+    else
+      q --force enable
+    fi
+    systemctl enable ufw.service >/dev/null 2>&1
+    publish ;;
+  ssh)
+    case ${2:-} in
+      on) q allow 22/tcp comment 'remote login' ;;
+      off) q delete allow 22/tcp ;;
+      *) echo "usage: os-firewall ssh on|off" >&2; exit 2 ;;
+    esac
+    publish ;;
+  status) publish ;;
+  *) echo "usage: os-firewall setup [--ssh] | ssh on|off | status" >&2; exit 2 ;;
+esac

@@ -1,5 +1,6 @@
-//! The Island: the dock, caption tab, whisper, choice chips, chip tray and one top segment (permission,
-//! dock menu, launcher, settings or the @/$ picker) as one stack of touching segments with a single
+//! The Island: the dock, the OSD (volume, brightness, media), caption tab, whisper, choice chips, the
+//! capture toast, chip tray and one top segment (permission, dock menu, launcher, settings, the @/$ picker, the window
+//! switcher or the keyboard shortcuts) as one stack of touching segments with a single
 //! silhouette (design §6.3).
 //!
 //! Every segment has a width and a height spring, a gap below it (0 attached, 8 detached) and a content
@@ -24,14 +25,17 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Slot {
     Dock,
+    Osd,
     Caption,
     Whisper,
     Choices,
+    /// A screenshot or recording that was just saved (capture.rs).
+    Toast,
     Tray,
     Top,
 }
 
-const ORDER: [Slot; 6] = [Slot::Dock, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Tray, Slot::Top];
+const ORDER: [Slot; 8] = [Slot::Dock, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Top];
 
 /// What the top segment holds (one at a time; switching morphs the segment across).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,6 +45,8 @@ pub(crate) enum Top {
     Launcher,
     Settings,
     Picker,
+    Switcher,
+    Keys,
 }
 
 /// A segment's wanted size, corner radius and gap below it.
@@ -323,7 +329,7 @@ pub(crate) struct Turn {
 
 pub struct Island {
     clock: Clock,
-    segs: [Seg; 6],
+    segs: [Seg; 8],
     top: Option<Top>,
     moving: bool,
     /// The app keys' opacity on the dock (they fade with SNAP as the dock opens).
@@ -340,6 +346,9 @@ pub struct Island {
     pub(crate) settings_h: Rc<Cell<f32>>,
     /// The conversation panel above the Island (voice.rs).
     pub(crate) voice: crate::voice::Voice,
+    pub(crate) osd: crate::osd::Osd,
+    pub(crate) switcher: crate::switcher::Switcher,
+    pub(crate) keysheet: crate::keysheet::KeySheet,
 }
 
 impl Island {
@@ -358,6 +367,9 @@ impl Island {
             launcher: crate::launcher::Launcher::new(),
             settings_h: Rc::new(Cell::new(0.0)),
             voice: crate::voice::Voice::new(),
+            osd: crate::osd::Osd::new(),
+            switcher: crate::switcher::Switcher::new(),
+            keysheet: crate::keysheet::KeySheet::new(),
         }
     }
 
@@ -472,6 +484,7 @@ impl Island {
             s.shown |= s.alpha.get() >= 0.999;
         }
         moving |= self.keys.step(dt, reduce) | self.breath.step(dt, reduce) | self.launcher.slab.step(dt, reduce);
+        moving |= self.osd.step(dt, reduce) | self.switcher.step(dt, reduce);
         if !self.segs[Slot::Top as usize].live {
             self.top = None;
         }

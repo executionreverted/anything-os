@@ -88,6 +88,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The shortcuts sheet takes every key while it is open: typing filters it, Esc closes it.
+        if self.island.keysheet.open {
+            self.keysheet_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // The launcher takes every key while it is open (it closes when the input opens).
         if self.island.launcher.open {
             self.launcher_key(key, typed.as_deref());

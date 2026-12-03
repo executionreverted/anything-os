@@ -40,6 +40,8 @@ pub struct OpenWindow {
     pub title: String,
     pub address: String,
     pub workspace: String,
+    /// Hyprland's focus history: 0 is the focused window, higher was focused longer ago.
+    pub focus: i64,
 }
 
 impl OpenWindow {
@@ -48,7 +50,7 @@ impl OpenWindow {
             return None;
         }
         let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-        Some(Self { class: s(&c["class"]), title: s(&c["title"]), address: s(&c["address"]), workspace: s(&c["workspace"]["name"]) })
+        Some(Self { class: s(&c["class"]), title: s(&c["title"]), address: s(&c["address"]), workspace: s(&c["workspace"]["name"]), focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX) })
     }
 
     pub fn minimized(&self) -> bool {
@@ -56,7 +58,7 @@ impl OpenWindow {
     }
 
     /// Belongs to a dock app with this class (an empty class never matches).
-    fn of_class(&self, class: &str) -> bool {
+    pub(crate) fn of_class(&self, class: &str) -> bool {
         !class.is_empty() && self.class.to_lowercase().contains(class)
     }
 
@@ -162,6 +164,18 @@ impl Running {
         snap.windows.iter().filter(|w| w.minimized() || !APPS.iter().any(|a| w.of_class(a.class))).cloned().collect()
     }
 
+    /// Every window for the window switcher: the most recently focused first, minimized ones last.
+    pub fn switch_list(&self) -> Vec<OpenWindow> {
+        let mut windows = self.snap.lock().unwrap_or_else(|e| e.into_inner()).windows.clone();
+        windows.sort_by_key(|w| (w.minimized(), w.focus));
+        windows
+    }
+
+    /// Reads Hyprland again at the next tick (the switcher wants the current focus order).
+    pub fn refresh_soon(&mut self) {
+        self.last = Instant::now() - std::time::Duration::from_secs(10);
+    }
+
     /// Windows cover the whole desktop on every monitor (data tiles there need not refresh fast).
     pub fn desktop_covered(&self) -> bool {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).covered
@@ -235,7 +249,7 @@ pub fn spawn(cmd: &str) {
     }
 }
 
-fn icon(bits: [u8; 7], on: gpui::Rgba) -> gpui::Div {
+pub(crate) fn icon(bits: [u8; 7], on: gpui::Rgba) -> gpui::Div {
     let d = 3.0;
     div().flex().flex_col().gap(px(1.6)).children(bits.into_iter().map(move |row| {
         div().flex().gap(px(1.6)).children((0..7).rev().map(move |b| {
@@ -334,7 +348,7 @@ impl Shell {
     /// when it has any, otherwise starts it.
     fn press_app(&mut self, app: &'static App) {
         if app.id == "catalog" {
-            self.toggle_launcher();
+            self.toggle_launcher(crate::launcher::Mode::Apps);
             return;
         }
         let windows = self.running.windows_of(app.class);

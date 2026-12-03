@@ -33,9 +33,17 @@ icon_theme = "OS-Mono"
 cursor_theme = "Adwaita"
 cursor_size = 24
 
-# idle, seconds (0 = never)
-idle_lock = 600
-idle_screen_off = 900
+# idle, seconds (0 = never): dim, lock, screen off, suspend (on battery only)
+idle_dim = 240
+idle_lock = 300
+idle_screen_off = 600
+idle_suspend = 1800
+
+# night light (hyprsunset): 0 off / 1 on, colour temperature in K, from / to ("sunset", "sunrise" or HH:MM)
+night_light = 0
+night_temp = 4000
+night_start = "sunset"
+night_end = "sunrise"
 
 # 16-colour ANSI palette (Linux console, CLI tools): grays plus the accent
 ansi_0 = "#000000"

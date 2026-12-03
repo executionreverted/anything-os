@@ -252,6 +252,7 @@ impl Shell {
             NoticeKind::ConsentMismatch => i18n::t("ws_consent_mismatch").to_string(),
             NoticeKind::Said(s) => format!("{name}: {s}"),
             NoticeKind::OpenUrl(url) => i18n::t("ws_open_host").replace("{host}", &host_of(url)),
+            NoticeKind::Cleaned { titles, .. } => i18n::tf("cleanup_done", titles),
         }
     }
 
@@ -361,6 +362,21 @@ impl Shell {
                                 cx.listener(move |this, _e, _w, cx| {
                                     apps::spawn(&format!("xdg-open '{}'", url.replace('\'', "%27")));
                                     this.ws.dismiss(id);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                NoticeKind::Cleaned { entries, .. } => {
+                    let entries = entries.clone();
+                    keys.push(
+                        key(format!("n-undo-{id}"), i18n::t("ws_undo"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _e, _w, cx| {
+                                    this.undo_cleanup(id, entries.clone());
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),

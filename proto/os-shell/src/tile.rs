@@ -1,5 +1,6 @@
-//! One tile on the grid: title, body (the agent's spec), footer (live dot and data freshness,
-//! retry), print-in cover and the edit-mode keys (size, delete, resize grip).
+//! One tile on the grid: title (with a pin when the user pinned it), body (the agent's spec), the
+//! tile's next-step chips, footer (live dot and data freshness, retry), print-in cover and the
+//! edit-mode keys (size, delete, resize grip).
 use crate::canvas::{Palette, SIZE_CYCLE};
 use crate::deskmotion::{TileDraw, PRINT_RISE};
 use crate::desktop::{pixels, Drag};
@@ -8,6 +9,9 @@ use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
 use os_ui::icons::{icon, tip, Icon};
+
+/// The chips row's share of a tile's body: its height and the gap above it.
+pub const CHIPS_ROW: f32 = os_genui::interact::CHIP_H + 12.0;
 
 impl Shell {
     /// `d`: where and how the tile is drawn this frame (deskmotion.rs).
@@ -34,13 +38,17 @@ impl Shell {
         // Edit mode's chrome is drawn while it fades in or out, a few px of travel with it.
         let edit = self.desk.motion.edit.get();
         let chrome = edit > 0.01;
+        let pinned = self.canvas.keep.is_pinned(id);
         let mut header = div().flex_none().flex().items_center().justify_between().gap(px(10.0)).child(
             div()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(view.title.upper())),
+                .gap(px(8.0))
+                .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(view.title.upper()))
+                .when(pinned, |d| {
+                    d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
+                }),
         );
         if chrome {
             let (cw, ch) = self.canvas.size_of(id);
@@ -156,9 +164,12 @@ impl Shell {
         let rest = if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
         // Lifted: the edge brightens toward the ink (depth by light, not by shadow).
         let border = mix_rgba(rest, pal.fg, 0.55 * d.lift.clamp(0.0, 1.0));
-        // Body size for content sizing (dot numerals scale to the module).
-        self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0));
+        // Body size for content sizing (dot numerals scale to the module); the chips row takes its share.
+        let chips = self.bound_actions(id);
+        let chips_h = if chips.is_some() { CHIPS_ROW } else { 0.0 };
+        self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
         let body = self.render_el(&self.bound_tile_spec(id), id, true, &pal, cx);
+        let chips = chips.map(|c| self.render_el(&c, id, true, &pal, cx));
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
         // the content rises the last few px behind it.
         let head_top = grow + 20.0 + 14.0 + 12.0;
@@ -196,6 +207,7 @@ impl Shell {
             .child(header)
             // A broken source dims the body; the footer says why and offers RETRY.
             .child(div().flex_1().min_h_0().overflow_hidden().when(src_error, |e| e.opacity(0.4)).when(rise > 0.0, |e| e.relative().top(px(rise))).child(body))
+            .when_some(chips, |d, row| d.child(div().flex_none().when(rise > 0.0, |e| e.relative().top(px(rise))).child(row)))
             .child(footer)
             .when_some(print_cover, |d, top| {
                 d.child(
@@ -260,6 +272,7 @@ impl Shell {
                         this.desk.drag = Some(Drag { id: id_s.clone(), resize: false, start: p, grab: (p.0 - x, p.1 - y), moved: false });
                     }
                     if !this.desk.edit {
+                        this.canvas.keep.touch(&id_open);
                         // Open the focus view (morphing from the tile's rect) only when there is more to see;
                         // otherwise the press travel is all that happens.
                         this.desk.motion.press(&id_open);

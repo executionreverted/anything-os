@@ -1,0 +1,254 @@
+//! The window switcher: Alt+Tab / Super+Tab as an Island strip of every window across workspaces
+//! (the most recently focused first, minimized ones last), app icons and titles, with a highlight that
+//! slides between them. Hyprland holds the keys: the first Tab enters the `os-switch` submap and sends
+//! `/switch next`; Tab / Shift+Tab inside it send next / prev, releasing the modifier sends
+//! `/switch commit` (the highlighted window is focused, or restored from the shelf) and Esc
+//! `/switch cancel`. A click on a window commits it and leaves the submap.
+use crate::i18n::Upper;
+use crate::apps::{self, OpenWindow};
+use crate::island::Target;
+use crate::{style, Shell};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage};
+use os_ui::motion::{Animated, Preset, Spring};
+use std::process::{Command, Stdio};
+
+/// Windows shown at once (the strip scrolls with the highlight past that).
+const VISIBLE: usize = 7;
+const TILE_W: f32 = 104.0;
+const TILE_H: f32 = 84.0;
+const GAP: f32 = 6.0;
+const PAD: f32 = 10.0;
+const HEAD_H: f32 = 34.0;
+const ICON: f32 = 32.0;
+/// Characters of a tile's app name.
+const NAME: usize = 14;
+
+pub(crate) struct Switcher {
+    pub open: bool,
+    windows: Vec<OpenWindow>,
+    sel: usize,
+    /// The highlight's x inside the strip.
+    slab: Spring,
+}
+
+impl Switcher {
+    pub fn new() -> Self {
+        Self { open: false, windows: Vec::new(), sel: 0, slab: Spring::px(Preset::Slab, 0.0) }
+    }
+
+    pub fn step(&mut self, dt: f32, reduce: bool) -> bool {
+        self.slab.step(dt, reduce)
+    }
+
+    /// The first window shown: the strip keeps the highlight inside it.
+    fn first(&self) -> usize {
+        let n = self.windows.len();
+        if n <= VISIBLE { 0 } else { self.sel.saturating_sub(VISIBLE / 2).min(n - VISIBLE) }
+    }
+
+    fn slab_x(&self) -> f32 {
+        (self.sel - self.first()) as f32 * (TILE_W + GAP)
+    }
+
+    /// Moves the highlight by `by` (wrapping). True when it starts sliding.
+    fn shift(&mut self, by: isize) -> bool {
+        let n = self.windows.len() as isize;
+        if n == 0 {
+            return false;
+        }
+        self.sel = (self.sel as isize + by).rem_euclid(n) as usize;
+        let x = self.slab_x();
+        self.slab.to(x);
+        !self.slab.at_rest()
+    }
+
+    /// A fresh read of Hyprland while the strip is up: the list follows it, the highlight stays on its window.
+    fn update(&mut self, windows: Vec<OpenWindow>) {
+        let current = self.windows.get(self.sel).map(|w| w.address.clone());
+        self.sel = current.and_then(|a| windows.iter().position(|w| w.address == a)).unwrap_or(self.sel.min(windows.len().saturating_sub(1)));
+        self.windows = windows;
+        let x = self.slab_x();
+        self.slab.snap(x);
+    }
+}
+
+/// Leaves the `os-switch` submap (after a click; the keys leave it in hyprland.lua).
+fn leave_submap() {
+    let mut c = Command::new("hyprctl");
+    c.args(["dispatch", "hl.dsp.submap(\"reset\")"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = c.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+impl Shell {
+    /// `/switch next | prev | commit | cancel` (hyprland.lua's switcher binds, through os-ctl).
+    pub(crate) fn switch(&mut self, arg: &str) {
+        let by = match arg {
+            "next" => 1,
+            "prev" => -1,
+            "commit" => return self.commit_switch(None),
+            "cancel" => {
+                self.island.switcher.open = false;
+                return;
+            }
+            _ => return log::warn!("[inbox] /switch: unknown {arg:?}"),
+        };
+        if !self.island.switcher.open {
+            let windows = self.running.switch_list();
+            if windows.is_empty() {
+                return;
+            }
+            self.running.refresh_soon();
+            let s = &mut self.island.switcher;
+            s.open = true;
+            s.windows = windows;
+            // Forwards, the first press highlights the window focused before this one; backwards, the oldest.
+            s.sel = 0;
+            let x = s.slab_x();
+            s.slab.snap(x);
+            self.close_launcher();
+            self.desk.menu = None;
+        }
+        if self.island.switcher.shift(by) {
+            self.island.wake();
+        }
+    }
+
+    /// The window list changed while the switcher is up.
+    pub(crate) fn sync_switcher(&mut self) {
+        if self.island.switcher.open {
+            let windows = self.running.switch_list();
+            self.island.switcher.update(windows);
+        }
+    }
+
+    /// Focuses the highlighted window (or window `i`, clicked) and closes the strip.
+    fn commit_switch(&mut self, i: Option<usize>) {
+        let s = &mut self.island.switcher;
+        if !s.open {
+            return;
+        }
+        s.open = false;
+        if let Some(w) = s.windows.get(i.unwrap_or(s.sel)) {
+            w.raise();
+        }
+    }
+
+    pub(crate) fn switcher_target(&self, vw: f32) -> Option<Target> {
+        let s = &self.island.switcher;
+        if !s.open || s.windows.is_empty() {
+            return None;
+        }
+        let n = s.windows.len().min(VISIBLE) as f32;
+        let w = (PAD * 2.0 + n * TILE_W + (n - 1.0) * GAP).max(360.0).min(vw - 120.0);
+        Some(Target::new(w, PAD * 2.0 + HEAD_H + TILE_H, style::RADIUS_PANEL))
+    }
+
+    /// The app's name and icon: its entry in the launcher's list (themed icon), else the window's class
+    /// with the dock's dot-matrix icon, or a dot.
+    fn window_app(&self, w: &OpenWindow, ink: gpui::Rgba) -> (String, AnyElement) {
+        let dot = || div().size(px(6.0)).rounded_full().bg(style::muted()).into_any_element();
+        let app = self.island.launcher.app_for_class(&w.class);
+        let name = app.as_ref().map_or_else(|| w.class.rsplit('.').next().unwrap_or(&w.class).to_string(), |e| e.name.clone());
+        let icon = match (app.and_then(|e| e.icon.clone()), apps::APPS.iter().find(|a| w.of_class(a.class))) {
+            (Some(path), _) => img(path).size(px(ICON)).with_fallback(dot).into_any_element(),
+            (None, Some(key)) => apps::icon(key.icon, ink).into_any_element(),
+            (None, None) => dot(),
+        };
+        (name, icon)
+    }
+
+    /// The highlighted window's title over a row of tiles (icon, app, workspace).
+    pub(crate) fn render_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.island.switcher;
+        let first = s.first();
+        let title = s.windows.get(s.sel).map(|w| if w.title.trim().is_empty() { w.class.clone() } else { w.title.clone() }).unwrap_or_default();
+        let mono = |size: f32, color: gpui::Rgba, text: String| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(size)).text_color(color).child(text);
+        let slab = div().absolute().top_0().left(px(s.slab.get())).w(px(TILE_W)).h(px(TILE_H)).rounded(px(10.0)).bg(style::key_hover()).border_1().border_color(style::edge_lit());
+        let mut row = div().relative().flex().gap(px(GAP)).child(slab);
+        for (i, w) in s.windows.iter().enumerate().skip(first).take(VISIBLE) {
+            let selected = i == s.sel;
+            let ink = if selected { style::text() } else { style::muted() };
+            let (name, app_icon) = self.window_app(w, ink);
+            let name: String = name.chars().take(NAME).collect();
+            let place = if w.minimized() { "—".to_string() } else { w.workspace.upper() };
+            row = row.child(
+                div()
+                    .id(("switch", i))
+                    .relative()
+                    .flex_none()
+                    .w(px(TILE_W))
+                    .h(px(TILE_H))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.0))
+                    .rounded(px(10.0))
+                    .cursor_pointer()
+                    .when(w.minimized(), |d| d.opacity(0.5))
+                    .child(div().size(px(ICON)).flex().items_center().justify_center().child(app_icon))
+                    .child(mono(9.0, ink, name.upper()).max_w(px(TILE_W - 12.0)).truncate())
+                    .child(div().absolute().top(px(6.0)).right(px(8.0)).child(mono(9.0, style::faint(), place)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.commit_switch(Some(i));
+                            leave_submap();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        div()
+            .size_full()
+            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(HEAD_H))
+                    .px(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(title))
+                    .child(mono(10.0, style::faint(), format!("{}/{}", s.sel + 1, s.windows.len()))),
+            )
+            .child(row)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn win(address: &str) -> OpenWindow {
+        OpenWindow { class: "app".into(), title: address.into(), address: address.into(), workspace: "1".into(), focus: 0 }
+    }
+
+    #[test]
+    fn the_highlight_wraps_and_stays_on_its_window() {
+        let mut s = Switcher::new();
+        s.windows = (0..10).map(|i| win(&format!("0x{i}"))).collect();
+        s.shift(1);
+        assert_eq!(s.sel, 1);
+        s.shift(-2);
+        assert_eq!(s.sel, 9);
+        // Past the visible tiles the strip scrolls: the highlight stays inside it.
+        assert_eq!(s.first(), 3);
+        assert!(s.sel - s.first() < VISIBLE);
+        // A fresh read in another order keeps the highlighted window.
+        let mut moved: Vec<OpenWindow> = s.windows.iter().rev().cloned().collect();
+        moved.truncate(10);
+        s.update(moved);
+        assert_eq!(s.windows[s.sel].address, "0x9");
+        s.update(vec![win("0xa")]);
+        assert_eq!(s.sel, 0);
+    }
+}

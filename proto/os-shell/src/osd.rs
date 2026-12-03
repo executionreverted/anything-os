@@ -1,0 +1,277 @@
+//! The OSD: a transient Island segment on the dock for the hardware keys (volume, microphone,
+//! brightness, media). `os-ctl` changes the value (wpctl, brightnessctl, playerctl) and writes
+//! `/osd ...` into the inbox; the segment buds out of the dock, its level glides to each new value while
+//! the key repeats, and it collapses `SHOW` after the last press. Nothing moves while it is hidden.
+//!
+//! `/osd volume <percent> <muted 0|1>`, `/osd mic <muted 0|1>`, `/osd brightness <percent>`,
+//! `/osd media`: the player is read off the UI thread a moment later (the next track lands late).
+use crate::i18n::{self, Upper};
+use crate::island::Target;
+use crate::{style, Shell};
+use gpui::{div, prelude::*, px, relative, AnyElement};
+use os_ui::icons::{icon, Icon};
+use os_ui::motion::{Animated, Preset, Spring};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long the OSD stays after the last key press.
+const SHOW: Duration = Duration::from_millis(1600);
+/// The player is read this long after a media key.
+const MEDIA_DELAY: Duration = Duration::from_millis(250);
+const OSD_H: f32 = 36.0;
+const LEVEL_W: f32 = 300.0;
+/// Advance of a mono 10 px character and a sans 13 px one (estimates the media segment's width).
+const MONO_10: f32 = 6.2;
+const SANS_13: f32 = 7.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Volume,
+    Mic,
+    Brightness,
+    Media,
+}
+
+/// One `/osd` line.
+#[derive(Clone, PartialEq, Debug)]
+enum Event {
+    Volume { pct: u32, muted: bool },
+    Mic { muted: bool },
+    Brightness { pct: u32 },
+    Media,
+}
+
+fn parse(arg: &str) -> Option<Event> {
+    let mut words = arg.split_whitespace();
+    let flag = |w: Option<&str>| w == Some("1");
+    let pct = |w: Option<&str>| w.and_then(|p| p.trim_end_matches('%').parse::<u32>().ok()).map(|p| p.min(150));
+    Some(match words.next()? {
+        "volume" => Event::Volume { pct: pct(words.next())?, muted: flag(words.next()) },
+        "mic" => Event::Mic { muted: flag(words.next()) },
+        "brightness" => Event::Brightness { pct: pct(words.next())? },
+        "media" => Event::Media,
+        _ => return None,
+    })
+}
+
+/// What the player shows.
+#[derive(Clone, PartialEq, Debug)]
+struct Track {
+    title: String,
+    artist: String,
+    playing: bool,
+}
+
+pub(crate) struct Osd {
+    kind: Kind,
+    /// The level, 0..1 (volume past 100% fills the bar).
+    level: Spring,
+    pct: u32,
+    muted: bool,
+    track: Option<Track>,
+    until: Option<Instant>,
+    /// A media read finished on its thread.
+    read: Arc<Mutex<Option<Track>>>,
+}
+
+impl Osd {
+    pub fn new() -> Self {
+        Self {
+            kind: Kind::Volume,
+            level: Spring::ratio(Preset::Data, 0.0),
+            pct: 0,
+            muted: false,
+            track: None,
+            until: None,
+            read: Arc::default(),
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.until.map_or(false, |u| Instant::now() < u)
+    }
+
+    /// When it hides by itself (the dock wakes then).
+    pub fn until(&self) -> Option<Instant> {
+        self.until
+    }
+
+    pub fn step(&mut self, dt: f32, reduce: bool) -> bool {
+        self.level.step(dt, reduce)
+    }
+
+    fn apply(&mut self, e: Event) {
+        let kind = kind_of(&e);
+        let glide = self.visible() && self.kind == kind;
+        let level = |this: &mut Self, pct: u32| {
+            let v = (pct as f32 / 100.0).min(1.0);
+            // A level that appears with its segment starts there; a shown one glides.
+            if glide {
+                this.level.to(v);
+            } else {
+                this.level.snap(v);
+            }
+        };
+        match e {
+            Event::Volume { pct, muted } => {
+                level(self, pct);
+                (self.pct, self.muted) = (pct, muted);
+            }
+            Event::Mic { muted } => self.muted = muted,
+            Event::Brightness { pct } => {
+                level(self, pct);
+                (self.pct, self.muted) = (pct, false);
+            }
+            Event::Media => {}
+        }
+        self.kind = kind;
+        self.until = Some(Instant::now() + SHOW);
+    }
+
+    /// Takes a finished media read. True when the OSD changed.
+    pub fn tick(&mut self) -> bool {
+        let Some(track) = self.read.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        self.track = Some(track);
+        self.kind = Kind::Media;
+        self.until = Some(Instant::now() + SHOW);
+        true
+    }
+
+    /// Reads the player on a worker thread after the key had its effect.
+    fn read_player(&self) {
+        let read = self.read.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(MEDIA_DELAY);
+            let v = crate::media::now_playing(None).unwrap_or_default();
+            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let track = Track { title: s("title"), artist: s("artist"), playing: v["playing"].as_bool() == Some(true) };
+            *read.lock().unwrap_or_else(|e| e.into_inner()) = Some(track);
+        });
+    }
+}
+
+fn kind_of(e: &Event) -> Kind {
+    match e {
+        Event::Volume { .. } => Kind::Volume,
+        Event::Mic { .. } => Kind::Mic,
+        Event::Brightness { .. } => Kind::Brightness,
+        Event::Media => Kind::Media,
+    }
+}
+
+impl Shell {
+    /// `/osd ...` from os-ctl (a hardware key changed something).
+    pub(crate) fn osd(&mut self, arg: &str) {
+        let Some(e) = parse(arg) else {
+            log::warn!("[inbox] /osd: cannot read {arg:?}");
+            return;
+        };
+        if e == Event::Media {
+            // Until the player answers, the last track (if any) stands in.
+            self.island.osd.read_player();
+            if self.island.osd.track.is_none() {
+                return;
+            }
+        }
+        self.island.osd.apply(e);
+    }
+
+    pub(crate) fn osd_target(&self, vw: f32) -> Option<Target> {
+        let o = &self.island.osd;
+        if !o.visible() {
+            return None;
+        }
+        let w = match o.kind {
+            Kind::Volume | Kind::Brightness => LEVEL_W,
+            Kind::Mic => 14.0 * 2.0 + 14.0 + 10.0 + self.mic_word().chars().count() as f32 * MONO_10,
+            Kind::Media => {
+                let t = o.track.as_ref()?;
+                let text = t.title.chars().count() as f32 * SANS_13 + t.artist.chars().count().min(32) as f32 * MONO_10;
+                (14.0 * 2.0 + 14.0 + 12.0 * 2.0 + text).clamp(LEVEL_W, (vw - 120.0).min(520.0))
+            }
+        };
+        Some(Target::new(w, OSD_H, style::RADIUS_KEY))
+    }
+
+    fn mic_word(&self) -> String {
+        i18n::t(if self.island.osd.muted { "osd_mic_off" } else { "osd_mic_on" }).to_string()
+    }
+
+    /// The level bar (volume, brightness), the microphone state or the track.
+    pub(crate) fn render_osd(&self) -> AnyElement {
+        let o = &self.island.osd;
+        let row = div().size_full().px(px(14.0)).flex().items_center().gap(px(12.0));
+        let mono = |color: gpui::Rgba, text: String| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(10.0)).text_color(color).child(text);
+        match o.kind {
+            Kind::Volume | Kind::Brightness => {
+                let glyph = match (o.kind, o.muted, o.pct) {
+                    (Kind::Brightness, _, p) if p < 50 => Icon::SunDim,
+                    (Kind::Brightness, _, _) => Icon::Sun,
+                    (_, true, _) | (_, _, 0) => Icon::VolumeOff,
+                    (_, _, p) if p < 50 => Icon::VolumeLow,
+                    _ => Icon::Volume,
+                };
+                let ink = if o.muted { style::faint() } else { style::text() };
+                let value = if o.muted { i18n::t("osd_muted").to_string() } else { format!("{}", o.pct) };
+                let track = div()
+                    .relative()
+                    .flex_1()
+                    .h(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(style::segment_future())
+                    .child(div().absolute().left_0().top_0().h_full().rounded(px(1.0)).w(relative(o.level.get().clamp(0.0, 1.0))).bg(ink));
+                row.child(icon(glyph, 14.0, ink))
+                    .child(track)
+                    .child(div().w(px(36.0)).flex().justify_end().child(mono(if o.muted { style::muted() } else { style::text() }, value)))
+                    .into_any_element()
+            }
+            Kind::Mic => {
+                let (glyph, ink) = if o.muted { (Icon::MicOff, style::muted()) } else { (Icon::Mic, style::text()) };
+                row.child(icon(glyph, 14.0, ink)).child(mono(ink, self.mic_word())).into_any_element()
+            }
+            Kind::Media => {
+                let Some(t) = o.track.as_ref() else { return div().into_any_element() };
+                row.child(icon(if t.playing { Icon::Play } else { Icon::Pause }, 14.0, style::text()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t.title.clone()))
+                    .when(!t.artist.is_empty(), |r| r.child(mono(style::muted(), t.artist.upper()).max_w(px(32.0 * MONO_10)).truncate()))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osd_lines() {
+        assert_eq!(parse("volume 45 0"), Some(Event::Volume { pct: 45, muted: false }));
+        assert_eq!(parse("volume 120 1"), Some(Event::Volume { pct: 120, muted: true }));
+        assert_eq!(parse("volume 900"), Some(Event::Volume { pct: 150, muted: false }));
+        assert_eq!(parse("mic 1"), Some(Event::Mic { muted: true }));
+        assert_eq!(parse("brightness 60%"), Some(Event::Brightness { pct: 60 }));
+        assert_eq!(parse("media"), Some(Event::Media));
+        assert_eq!(parse("volume x"), None);
+        assert_eq!(parse("disk 3"), None);
+        assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn repeated_presses_glide_and_the_osd_hides_by_itself() {
+        let mut o = Osd::new();
+        assert!(!o.visible());
+        o.apply(Event::Volume { pct: 40, muted: false });
+        assert!(o.visible());
+        assert_eq!(o.level.get(), 0.4);
+        o.apply(Event::Volume { pct: 45, muted: false });
+        // Shown: the level glides toward the new value instead of jumping.
+        assert_eq!(o.level.target(), 0.45);
+        assert!(o.level.get() < 0.45);
+        // Another kind starts at its own value.
+        o.apply(Event::Brightness { pct: 80 });
+        assert_eq!(o.level.get(), 0.8);
+        o.until = Some(Instant::now() - Duration::from_millis(1));
+        assert!(!o.visible());
+    }
+}

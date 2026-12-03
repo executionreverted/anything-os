@@ -1,0 +1,17 @@
+// Administrators (wheel) change system settings from the session without a password prompt,
+// mirroring /etc/sudoers.d/10-wheel (NOPASSWD). Only local, active sessions (the person at the
+// screen), and only these actions. If the image ever drops NOPASSWD from sudo, drop this file too:
+// the polkit agent (hyprpolkitagent) then asks for the password instead.
+polkit.addRule(function (action, subject) {
+    if (!subject.isInGroup("wheel") || !subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var id = action.id;
+    if (id.indexOf("org.freedesktop.timedate1.") === 0 ||
+        id.indexOf("org.freedesktop.locale1.") === 0 ||
+        id.indexOf("org.freedesktop.hostname1.") === 0 ||
+        id === "org.os.firewall") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

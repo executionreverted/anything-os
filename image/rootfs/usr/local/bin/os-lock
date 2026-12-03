@@ -1,15 +1,42 @@
 #!/bin/bash
-# Locks the session with hyprlock (config: ~/.config/hypr/hyprlock.conf, rendered by os-theme).
-# Refuses when the account has no usable password: hyprlock authenticates through PAM, so locking
-# a passwordless (locked "L") account would make the session impossible to unlock.
+# Locks the session with hyprlock. Configs are rendered by os-theme:
+#   ~/.config/hypr/hyprlock.conf        the account has a password (PIN or password): type it to unlock
+#   ~/.config/hypr/hyprlock-open.conf   no password yet: the screen still blanks and Enter opens it,
+#                                       labelled "no password set"; afterwards a notification offers to set one
+# Both authenticate through the PAM service os-lock (/etc/pam.d/os-lock): the account password, or,
+# only while the account has no usable password, an empty Enter (`os-lock no-password`, run by pam_exec).
+#   os-lock                 lock now (no-op while hyprlock already runs)
+#   os-lock no-password     exit 0 if $PAM_USER (else $USER) has no usable password (for pam_exec)
+#   os-lock has-password    exit 0 if the current user has a password
+# The session keeps tty1 autologin either way: the password guards the lock screen, not the boot.
+
+# passwd -S: field 2 is P (usable password), L (locked, e.g. never set) or NP (empty).
+has_password() { [ "$(/usr/bin/passwd -S "$1" 2>/dev/null | awk '{print $2}')" = P ]; }
+
+case ${1:-} in
+  no-password) user=${PAM_USER:-$USER}; [ -n "$user" ] && ! has_password "$user"; exit ;;
+  has-password) has_password "$USER"; exit ;;
+  "") ;;
+  *) echo "usage: os-lock [no-password|has-password]" >&2; exit 2 ;;
+esac
+
 pidof hyprlock >/dev/null && exit 0
-status=$(passwd -S "$USER" 2>/dev/null | awk '{print $2}')
-if [ "$status" != P ]; then
-  flag=${XDG_RUNTIME_DIR:-/tmp}/os-lock-warned
-  if [ ! -e "$flag" ]; then
-    touch "$flag"
-    notify-send -a system "Screen lock off" "This account has no password yet." 2>/dev/null
-  fi
-  exit 1
+cfg=$HOME/.config/hypr
+if has_password "$USER"; then
+  exec hyprlock --config "$cfg/hyprlock.conf"
 fi
-exec hyprlock
+hyprlock --config "$cfg/hyprlock-open.conf"
+# Unlocked without a password: offer to set one. Clicking the notification (its default action;
+# mako draws no buttons) opens Settings › User. Waits in the background so os-lock returns at once.
+if grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; then
+  key="ŞİFRE BELİRLE" title="Ekran kilidinin şifresi yok"
+  body="Bu bilgisayarın başındaki herkes Enter ile açabilir. Şifre ya da PIN belirlemek için tıkla."
+else
+  key="SET PASSWORD" title="Screen lock has no password"
+  body="Anyone at this computer can open it with Enter. Click to set a password or PIN."
+fi
+(
+  action=$(notify-send -a system -t 15000 -A "default=$key" "$title" "$body" 2>/dev/null)
+  [ "$action" = default ] && exec setsid os-settings user >/dev/null 2>&1
+) &
+exit 0

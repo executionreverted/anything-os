@@ -132,6 +132,9 @@ pub enum NoticeKind {
     Said(String),
     /// A URL from a workspace tile waits for the user to see its host.
     OpenUrl(String),
+    /// The desktop cleanup moved unused tiles to the attic (keep.rs): their titles, and (id, attic
+    /// entry) for Undo.
+    Cleaned { titles: String, entries: Vec<(String, std::path::PathBuf)> },
 }
 
 #[derive(Clone)]

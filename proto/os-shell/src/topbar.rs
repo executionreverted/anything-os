@@ -1,5 +1,6 @@
 //! The top bar: clock, date and agent state word on the left; status modules (network, sound,
-//! battery, weather, agent) and the EDIT key on the right.
+//! battery, weather, agent), the EDIT key and the power menu (lock, log out, suspend, restart, shut
+//! down; Super+Escape) on the right.
 //!
 //! It is its own view. Under Hyprland it is its own layer-shell surface (`os-bar`, top layer, the
 //! strip's height reserved), so the minute tick and status changes repaint only this strip, never the
@@ -45,6 +46,8 @@ pub enum Module {
     Agent,
     /// The composer's activity history, out of the active workspace's tab.
     Activity,
+    /// Lock, log out, suspend, restart, shut down (also Super+Escape).
+    Power,
 }
 
 /// What the agent reported about its usage (ACP).
@@ -112,6 +115,8 @@ pub(crate) struct Snap {
     pub(crate) workspaces: Vec<crate::wsui::WsTab>,
     /// The composer's turns, newest first (the activity dropdown).
     pub(crate) activity: Vec<crate::wsui::ActivityRow>,
+    /// A screen recording is running (os-ctl rec).
+    pub(crate) recording: Option<crate::capture::Recording>,
 }
 
 pub struct Bar {
@@ -137,6 +142,13 @@ pub struct Bar {
     pub(crate) dragging: bool,
     /// The workspace tabs' sliding pill (bar/wstabs.rs).
     pub(crate) ws_pill: crate::bar::wstabs::Pill,
+    /// A wake-up is scheduled for the recording's next second.
+    rec_tick: bool,
+    /// A module the shell asked to open (Super+Escape), opened at the next frame.
+    request: Option<Module>,
+    /// The power menu's keyboard row, and a destructive row pressed once (it runs on the second press).
+    pub(crate) power_sel: Option<usize>,
+    pub(crate) power_armed: Option<usize>,
     snap: Option<Snap>,
     _subs: Vec<Subscription>,
 }
@@ -144,7 +156,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), activity: shell.activity_rows() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), activity: shell.activity_rows(), recording: shell.capture.recording }
 }
 
 /// The harness's current model, by its display name.
@@ -187,6 +199,9 @@ impl Bar {
         });
         let mut subs = vec![
             cx.observe(&shell, |bar, shell, cx| {
+                if let Some(m) = shell.update(cx, |shell, _| shell.bar_request.take()) {
+                    bar.request(m, cx);
+                }
                 let next = snap(shell.read(cx));
                 if bar.snap.as_ref() != Some(&next) {
                     bar.snap = Some(next);
@@ -235,6 +250,10 @@ impl Bar {
             track: Rc::new(Cell::new(None)),
             dragging: false,
             ws_pill: crate::bar::wstabs::Pill::new(),
+            rec_tick: false,
+            request: None,
+            power_sel: None,
+            power_armed: None,
             snap: None,
             _subs: subs,
         }
@@ -261,6 +280,8 @@ impl Bar {
             }
         }
         self.password_for = None;
+        self.power_sel = None;
+        self.power_armed = None;
         if m == Module::Net {
             net::scan(&self.hub);
         }
@@ -281,6 +302,7 @@ impl Bar {
         }
         p.closing = Some(Instant::now());
         self.model_pick = false;
+        self.power_armed = None;
         let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
         p.rect.to_with(home, MODULE_R, Preset::Close);
         self.password_for = None;
@@ -289,10 +311,35 @@ impl Bar {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        if ev.keystroke.key == "escape" {
+        let key = ev.keystroke.key.as_str();
+        if key == "escape" {
             self.close(cx);
             cx.stop_propagation();
+            return;
         }
+        // The power menu works from the keyboard: Up/Down pick a row, Enter presses it.
+        if self.panel.as_ref().map_or(false, |p| p.module == Module::Power && p.closing.is_none()) {
+            let n = bar::panels::POWER_ROWS.len();
+            match key {
+                "up" => self.power_sel = Some(self.power_sel.map_or(n - 1, |i| (i + n - 1) % n)),
+                "down" => self.power_sel = Some(self.power_sel.map_or(0, |i| (i + 1) % n)),
+                "enter" => {
+                    if let Some(i) = self.power_sel {
+                        self.press_power(i, cx);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// Opens a module from outside the bar (the shell's inbox): it opens at the next frame, which has
+    /// the window; the same module again closes it.
+    pub(crate) fn request(&mut self, m: Module, cx: &mut Context<Self>) {
+        self.request = Some(m);
+        cx.notify();
     }
 
     /// The volume under the pointer while the track is pressed.
@@ -382,6 +429,9 @@ impl Bar {
         let on = style::text();
         let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
         let mut row = div().flex().items_center().gap(px(4.0));
+        if let Some(rec) = shell.recording {
+            row = row.child(self.render_recording(rec));
+        }
         if let Some(n) = &st.net {
             let (icon, text) = match &n.link {
                 net::Link::Wifi { ssid, signal } => {
@@ -425,6 +475,7 @@ impl Bar {
         row = row.child(self.module(Module::Agent, g(bar::ui::AGENT, bar::ui::AGENT, agent_color), used, cx));
         let edit = shell.edit;
         let shell_entity = self.shell.clone();
+        let power = self.module(Module::Power, g(bar::ui::POWER, bar::ui::POWER, on), None, cx);
         row.child(div().w(px(8.0)))
             .child(
                 div()
@@ -452,6 +503,31 @@ impl Bar {
                         });
                     }),
             )
+            .child(div().w(px(4.0)))
+            .child(power)
+            .into_any_element()
+    }
+
+    /// The running recording: a red dot and its time; a click stops it (os-ctl saves it and shows the
+    /// toast).
+    fn render_recording(&self, rec: crate::capture::Recording) -> AnyElement {
+        div()
+            .id("bar-rec")
+            .h(px(30.0))
+            .px(px(9.0))
+            .rounded(px(MODULE_R))
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(style::key_hover()))
+            .tooltip(os_ui::icons::tip(i18n::t("rec_stop")))
+            .child(div().size(px(8.0)).rounded_full().bg(style::red())) // red: RECORDING
+            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(crate::capture::elapsed(rec)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+                crate::apps::spawn("os-ctl rec stop");
+            })
             .into_any_element()
     }
 
@@ -618,6 +694,13 @@ pub(crate) fn short(text: &str, n: usize) -> String {
 
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(m) = self.request.take() {
+            self.toggle(m, window, cx);
+            // Opened from the keyboard: its first row is picked.
+            if m == Module::Power && self.panel.as_ref().map_or(false, |p| p.closing.is_none()) {
+                self.power_sel = Some(0);
+            }
+        }
         let dt = self.clock.tick();
         let vw = f32::from(window.viewport_size().width);
         let st = self.hub.read().clone();
@@ -630,6 +713,19 @@ impl Render for Bar {
             window.request_animation_frame();
         } else {
             self.clock.rest();
+        }
+        // A recording's time: one redraw when its second turns (nothing in between).
+        if shell.recording.is_some() && !self.rec_tick {
+            self.rec_tick = true;
+            let ms = 1000 - (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64) + 10;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                let _ = this.update(cx, |bar, cx| {
+                    bar.rec_tick = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         if self.focus_password && self.password_for.is_some() {
             self.focus_password = false;
@@ -715,6 +811,12 @@ impl Shell {
     /// The bar drawn inside the single dev window (with layer-shell it has its own surface).
     pub(crate) fn embedded_bar(&self, part: crate::desktop::Part) -> Option<AnyElement> {
         (part == crate::desktop::Part::All).then(|| self.bar.clone().map(|b| b.into_any_element())).flatten()
+    }
+
+    /// Opens (or closes) a bar module's dropdown from the inbox: the bar picks it up when it sees the
+    /// shell change.
+    pub(crate) fn open_bar_module(&mut self, m: Module) {
+        self.bar_request = Some(m);
     }
 
     /// A click on the desktop or the dock surface closes the bar's dropdown.

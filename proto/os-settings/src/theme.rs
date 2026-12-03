@@ -50,6 +50,11 @@ pub fn set(key: &str, value: i64) -> Result<(), CmdErr> {
     run_for("os-theme", &["set", &format!("{key}={value}")], 30).map(|_| ())
 }
 
+/// Sets one non-numeric key (e.g. night_start = "sunset" or "21:00") and applies it.
+pub fn set_value(key: &str, value: &str) -> Result<(), CmdErr> {
+    run_for("os-theme", &["set", &format!("{key}={value}")], 30).map(|_| ())
+}
+
 /// Drops every user override (backed up first) and applies the shipped look.
 pub fn reset() -> Result<(), CmdErr> {
     run_for("os-theme", &["reset"], 30).map(|_| ())

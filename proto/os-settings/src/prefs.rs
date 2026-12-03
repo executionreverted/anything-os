@@ -1,12 +1,17 @@
 //! Interface preferences in ~/.config/os/settings.json, the file the shell, os-ui and the sound engine
 //! read: "look" (auto | full | lean, os-ui's tier), "reduce_motion", "ui_sounds" (quiet | full | off),
-//! "ui_sound_level" (0.0..1.0) and "key_clicks". Writes merge one key and keep every other one.
+//! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
+//! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
+//! "desktop_cleanup_days" for custom. Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
 
 pub const LOOKS: [&str; 3] = ["auto", "full", "lean"];
 pub const UI_SOUNDS: [&str; 3] = ["quiet", "full", "off"];
 pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
+pub const CLEANUPS: [&str; 4] = ["off", "daily", "weekly", "custom"];
+/// Custom cleanup: idle days, its bounds and the default.
+pub const CLEANUP_DAYS: (u64, u64, u64) = (1, 90, 14);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -15,6 +20,9 @@ pub struct Prefs {
     pub ui_sounds: String,
     pub ui_sound_level: f64,
     pub key_clicks: bool,
+    pub clipboard_history: bool,
+    pub desktop_cleanup: String,
+    pub cleanup_days: u64,
 }
 
 pub fn load() -> Prefs {
@@ -29,6 +37,9 @@ pub fn from_value(v: &Value) -> Prefs {
         ui_sounds: pick("ui_sounds", &UI_SOUNDS, "quiet"),
         ui_sound_level: v["ui_sound_level"].as_f64().unwrap_or(DEFAULT_SOUND_LEVEL).clamp(0.0, 1.0),
         key_clicks: v["key_clicks"].as_bool().unwrap_or(false),
+        clipboard_history: v["clipboard_history"].as_bool().unwrap_or(true),
+        desktop_cleanup: pick("desktop_cleanup", &CLEANUPS, "weekly"),
+        cleanup_days: v["desktop_cleanup_days"].as_u64().unwrap_or(CLEANUP_DAYS.2).clamp(CLEANUP_DAYS.0, CLEANUP_DAYS.1),
     }
 }
 
@@ -47,6 +58,12 @@ mod tests {
     fn defaults_and_bounds() {
         let p = from_value(&json!({}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks, p.reduce_motion), ("auto", "quiet", 0.6, false, false));
+        assert!(p.clipboard_history);
+        assert!(!from_value(&json!({"clipboard_history": false})).clipboard_history);
+        assert_eq!((p.desktop_cleanup.as_str(), p.cleanup_days), ("weekly", 14));
+        let p = from_value(&json!({"desktop_cleanup": "custom", "desktop_cleanup_days": 500}));
+        assert_eq!((p.desktop_cleanup.as_str(), p.cleanup_days), ("custom", 90));
+        assert_eq!(from_value(&json!({"desktop_cleanup": "hourly"})).desktop_cleanup, "weekly");
         let p = from_value(&json!({"look": "lean", "ui_sounds": "loud", "ui_sound_level": 3.0, "key_clicks": true}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks), ("lean", "quiet", 1.0, true));
     }

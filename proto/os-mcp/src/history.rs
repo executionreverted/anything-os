@@ -89,8 +89,12 @@ fn list(args: &Value) -> Outcome {
 }
 
 fn revert(args: &Value) -> Outcome {
-    let id = arg(args, "id");
     let n = args.get("version").and_then(Value::as_u64).ok_or("version must be a number from history")?;
+    ok(restore(arg(args, "id"), n)?)
+}
+
+/// Puts version `n` back; the version it replaces becomes the newest entry.
+pub fn restore(id: &str, n: u64) -> Result<String, String> {
     if !slug_ok(id) {
         return Err("invalid id".into());
     }
@@ -103,5 +107,5 @@ fn revert(args: &Value) -> Outcome {
             let _ = std::fs::remove_file(artifact::deck_path(id));
         }
     }
-    ok(format!("\"{id}\" is back at version {n}. The version it replaced is now the newest entry in history."))
+    Ok(format!("\"{id}\" is back at version {n}. The version it replaced is now the newest entry in history."))
 }

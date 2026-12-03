@@ -1,4 +1,4 @@
-//! The machine: system (info, volume, brightness, lock), health, theme and theme_reset (asks).
+//! The machine: system (info, volume, brightness, lock), suspend (asks), health, theme and theme_reset (asks).
 use super::cmd::{run, spawn};
 use crate::registry::{arg, object, ok, Outcome, Tool};
 use serde_json::{json, Value};
@@ -21,6 +21,15 @@ pub const TOOLS: &[Tool] = &[
             )
         },
         run: system,
+    },
+    Tool {
+        name: "suspend",
+        describe: || "Suspends the computer (sleep); the user is asked first. The screen locks on the way down.".into(),
+        schema: || object(json!({}), &[]),
+        run: |_| {
+            spawn("os-ctl", &["power", "suspend"])?;
+            ok("Suspending.")
+        },
     },
     Tool {
         name: "health",
@@ -108,7 +117,7 @@ fn system(args: &Value) -> Outcome {
             ok(format!("Brightness {v}%."))
         }
         "lock" => {
-            spawn("os-lock", &[])?;
+            spawn("os-ctl", &["power", "lock"])?;
             ok("Screen locked.")
         }
         other => Err(format!("action \"{other}\" is not info, volume, mute, brightness or lock")),

@@ -1,0 +1,9 @@
+#%PAM-1.0
+# The lock screen (hyprlock, rendered with auth { pam { module = os-lock } } by os-theme).
+# 1. The account password (or PIN) when one is set.
+# 2. Only while the account has no usable password: any input, even an empty Enter, opens the lock.
+#    os-lock no-password re-checks passwd -S at every attempt, so setting a password takes effect at once.
+auth      sufficient  pam_unix.so
+auth      sufficient  pam_exec.so quiet /usr/local/bin/os-lock no-password
+auth      required    pam_deny.so
+account   required    pam_permit.so

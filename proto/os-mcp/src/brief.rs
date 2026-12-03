@@ -20,8 +20,8 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 7 Banned: separators \"·\" \"—\" \"//\" \"|\", numbering ornaments (\"01\", \"02/04\"), exclamation marks, filler, the
   current time or date typed as text ({{clock|time}}, {{clock|date}} are live).
 8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
-9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input), with at
-  most one Actions row of next steps.
+9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
+  steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
 10 Write in the language the last result names (LANG). Sound and motion are automatic.
 11 One tile: its render_ui result already carries its lint; call preview only for decks or several tiles at once.";
 
@@ -97,8 +97,10 @@ options), Input. The user's value is kept in the tile's state.json, bound as {{s
 list_ui. on_change state (default) keeps it quietly; on_change agent also sends you one line (Tile 'groceries': \
 the user checked 'Milk' in Groceries.): use it only when you must act on the change. Re-rendering keeps the \
 user's values; pass render_ui state to change them.
-- Next steps: one Actions row per tile, at most 4 chips, each {label, icon?, prompt} (asks you) or {label, run} \
-(an allowed command). Offer the obvious next moves (Reply, Summarize, Snooze), not a menu of everything.
+- Next steps: render_ui `actions`, one row of 1-3 chips at the tile's foot, each {label, icon?} and one of prompt \
+(runs through you with the tile referenced), url, file, copy, refresh:true or run (an allowed command). Labels are \
+verbs (Reply, Snooze, Summarize): the obvious next moves, not a menu of everything. More tile-specific steps go in \
+`menu` (at most 6, right click). Destructive steps are prompts with danger:true and confirm (asked first).
 - Icons: Icon, or the icon prop of Badge, Button, Metric, Delta, List and Actions chips. Names: {ICONS}.
 - Skeleton: placeholder shapes (text, metric, chart, list) for a tile you are about to fill.";
 

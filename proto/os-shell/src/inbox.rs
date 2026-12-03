@@ -3,26 +3,28 @@
 //! from here and from menus; the composer sends everything as a message.
 use crate::backdrop_client::Msg;
 use crate::fx::Fx;
+use crate::launcher::Mode;
 use crate::{i18n, session_file, sfx, PromptKind, Shell};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::OnceLock;
 
 /// OS event inbox: every line written here becomes a message (or a slash command) for the shell.
-fn inbox_file() -> PathBuf {
-    session_file().with_file_name("inbox")
+fn inbox_file() -> &'static PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| session_file().with_file_name("inbox"))
 }
 
 impl Shell {
-    /// Reads and empties the inbox (at most every 500 ms) under its lock, so a line appended meanwhile is
-    /// never lost (writers append under the same lock). Returns true when it ran anything.
+    /// Reads and empties the inbox under its lock, so a line appended meanwhile is never lost (writers
+    /// append under the same lock). Called on every tick (20 Hz): hardware keys and the window switcher
+    /// go through here, so an empty inbox costs one stat. Returns true when it ran anything.
     /// Lines starting with `[OS`, `/ws` or `/forget` are ordinary text here: OS prompts never come
     /// through the inbox (docs/workspaces.md 7.1).
     pub(crate) fn poll_inbox(&mut self) -> bool {
         use std::io::Read;
-        if self.last_inbox.elapsed().as_millis() < 500 {
+        if std::fs::metadata(inbox_file()).map_or(true, |m| m.len() == 0) {
             return false;
         }
-        self.last_inbox = Instant::now();
         let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(inbox_file()) else { return false };
         if file.lock().is_err() {
             return false;
@@ -68,8 +70,26 @@ impl Shell {
                 self.settings_filter.clear();
             }
             "/prompt" => self.open_input(),
-            // "/launcher": opens or closes the app launcher (the catalog key, Super+Space via os-ctl).
-            "/launcher" => self.toggle_launcher(),
+            // "/osd <what> [value] [muted]": a hardware key changed something (os-ctl volume, mic,
+            // brightness, media): the OSD shows it on the Island.
+            _ if text.starts_with("/osd ") => self.osd(&text["/osd ".len()..]),
+            // "/switch next|prev|commit|cancel": the window switcher (Alt+Tab, Super+Tab).
+            _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
+            // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).
+            "/keys" => self.toggle_keysheet(),
+            // "/power": opens or closes the top bar's power menu (Super+Escape).
+            "/power" => self.open_bar_module(crate::topbar::Module::Power),
+            // "/launcher [clipboard|emoji]": opens the launcher in a mode or closes it (the catalog key,
+            // Super+Space, Super+Ctrl+V and Super+. via os-ctl).
+            "/launcher" => self.toggle_launcher(Mode::Apps),
+            _ if text.starts_with("/launcher ") => match Mode::parse(text["/launcher ".len()..].trim()) {
+                Some(mode) => self.toggle_launcher(mode),
+                None => log::warn!("[inbox] unknown launcher mode: {text}"),
+            },
+            // "/captured <path>": os-ctl saved a screenshot or a recording (the toast shows it).
+            _ if text.starts_with("/captured ") => self.captured(&text["/captured ".len()..]),
+            // "/rec": os-ctl started or stopped a screen recording (the top bar shows it).
+            "/rec" => self.recording_changed(),
             // "/open <tile-id>": opens a tile in the detail view (for scripts and the agent).
             _ if text.starts_with("/open ") => {
                 let id = text["/open ".len()..].trim().to_string();

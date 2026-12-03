@@ -5,7 +5,7 @@ use crate::fsops::{read_json, write_json};
 use crate::paths::{attic_dir, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::tiles::{self, SIZES};
-use crate::{attic, history};
+use crate::{attic, history, provenance};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -575,6 +575,7 @@ fn edit_many(args: &Value) -> Outcome {
             what.push(format!("tone {tone}"));
         }
         view["updated"] = json!(now_secs());
+        provenance::touch(&mut view);
         history::push(&id, "edited by edit_many")?;
         artifact::write_view(&id, &view)?;
         changed.push(format!("{id} ({})", what.join(", ")));
@@ -676,6 +677,7 @@ fn append_item(args: &Value) -> Outcome {
     };
 
     view["updated"] = json!(now_secs());
+    provenance::touch(&mut view);
     history::push(id, "item appended by append_item")?;
     artifact::write_view(id, &view)?;
     let at = if pointer.is_empty() { "the root spec".to_string() } else { pointer };

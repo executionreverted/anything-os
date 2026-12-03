@@ -1,6 +1,9 @@
 //! Right-click context menus. Everything has one: tiles, elements inside tiles, the desktop, the orb, dock apps.
 //! The OS adds built-in items; the agent can add its own through render_ui (`menu` on the tile, or
-//! `props.menu` on any element): [{"label": "...", "prompt": "..."} | {"label", "url"} | {"label", "copy"} | {"label", "ask"}].
+//! `props.menu` on any element): [{"label", "icon"?, one of "prompt" | "url" | "file" | "copy" |
+//! "refresh": true | "ask", "danger"?, "confirm"?}]. A tile's own items sit under a separator; the ones
+//! that run through the agent carry its sparkles icon and reference the tile; a `confirm` question is
+//! asked first (os-mcp only accepts a destructive item that way).
 //!
 //! A desktop menu is a mini-island: G2 glass that grows from the pointer (POP; on Lean it opens in
 //! two steps), its rows sharing one highlight slab that slides to the hovered row (SLAB). A danger
@@ -10,6 +13,8 @@ use crate::i18n::Upper;
 use crate::island::{slab_el, Slab, Target};
 use crate::{apps, canvas::SIZE_CYCLE, desktop::Part, i18n, style, Shell};
 use gpui::{div, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem, Context, MouseButton};
+use os_genui::Local;
+use os_ui::icons::{icon, Icon};
 use os_ui::look::{look, Tier};
 use os_ui::motion::{Animated, Clock, Preset, RectSpring};
 use serde_json::Value;
@@ -50,6 +55,14 @@ pub enum Action {
     UrlAsk(String),
     /// Open the app launcher.
     Launcher,
+    /// A tile's Info view: where it came from, its sources, its history (info.rs).
+    Info(String),
+    /// Pin or unpin a tile (pinned tiles stay; keep.rs).
+    Pin(String),
+    /// Open a file or folder with its default app.
+    OpenFile(String),
+    /// A prompt about a tile (an agent item of its menu): the tile is referenced, `confirm` asked first.
+    TilePrompt { id: String, prompt: String, confirm: Option<String> },
 }
 
 #[derive(Clone)]
@@ -58,18 +71,24 @@ pub struct Item {
     /// None draws a separator.
     pub action: Option<Action>,
     pub danger: bool,
+    /// A line icon before the label; when any row of a menu has one, every row keeps its slot.
+    pub icon: Option<Icon>,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, action: Action) -> Self {
-        Self { label: label.into(), action: Some(action), danger: false }
+        Self { label: label.into(), action: Some(action), danger: false, icon: None }
     }
     pub fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
     pub fn sep() -> Self {
-        Self { label: String::new(), action: None, danger: false }
+        Self { label: String::new(), action: None, danger: false, icon: None }
     }
 }
 
@@ -129,27 +148,50 @@ impl Menu {
     }
 }
 
-/// Parses agent-defined items (at most 8; unknown shapes are skipped).
-pub fn from_json(v: &Value) -> Vec<Item> {
+/// Agent items at most per menu (os-mcp allows six per tile; an element adds its own).
+const AGENT_ITEMS: usize = 8;
+
+/// The action of a local step (a chip or a menu item that does not need the agent) on tile `id`.
+pub fn local_action(id: &str, step: Local) -> Action {
+    match step {
+        Local::Url(u) => Action::Url(u),
+        Local::File(f) => Action::OpenFile(f),
+        Local::Copy(c) => Action::Copy(c),
+        Local::Refresh => Action::Refresh(id.to_string()),
+    }
+}
+
+/// Parses agent-defined items (unknown shapes are skipped). On a tile (`tile` = its id) a prompt
+/// references the tile and `refresh` refreshes it; an element's menu has no tile of its own.
+pub fn from_json(v: &Value, tile: Option<&str>) -> Vec<Item> {
     let Some(arr) = v.as_array() else { return Vec::new() };
     arr.iter()
         .filter_map(|x| {
             let label = x["label"].as_str()?.to_string();
-            let action = if let Some(p) = x["prompt"].as_str() {
-                Action::Prompt(p.to_string())
-            } else if let Some(u) = x["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-                Action::Url(u.to_string())
-            } else if let Some(c) = x["copy"].as_str() {
-                Action::Copy(c.to_string())
+            let named = x["icon"].as_str().and_then(|n| Icon::ALL.iter().copied().find(|i| i.name() == n));
+            let (action, glyph) = if let Some(p) = x["prompt"].as_str() {
+                let confirm = x["confirm"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+                let action = match tile {
+                    Some(id) => Action::TilePrompt { id: id.to_string(), prompt: p.to_string(), confirm },
+                    None => Action::Prompt(p.to_string()),
+                };
+                (action, Icon::Sparkles)
             } else if let Some(a) = x["ask"].as_str() {
-                Action::Ask(a.to_string())
+                (Action::Ask(a.to_string()), Icon::Ask)
             } else {
-                return None;
+                let step = Local::of(x).filter(|s| tile.is_some() || *s != Local::Refresh)?;
+                let glyph = match &step {
+                    Local::Url(_) => Icon::ExternalLink,
+                    Local::File(_) => Icon::File,
+                    Local::Copy(_) => Icon::Copy,
+                    Local::Refresh => Icon::Refresh,
+                };
+                (local_action(tile.unwrap_or_default(), step), named.unwrap_or(glyph))
             };
-            let item = Item::new(label, action);
+            let item = Item::new(label, action).icon(glyph);
             Some(if x["danger"].as_bool() == Some(true) { item.danger() } else { item })
         })
-        .take(8)
+        .take(AGENT_ITEMS)
         .collect()
 }
 
@@ -196,13 +238,14 @@ impl Shell {
 
     pub(crate) fn tile_menu(&mut self, id: &str, x: f32, y: f32) {
         let extra = std::mem::take(&mut self.desk.menu_extra);
+        self.canvas.keep.touch(id);
         let Some(view) = self.canvas.views.get(id) else { return };
         let mut items = extra;
         items.push(Item::sep());
         if let Some(m) = &view.menu {
             // Agent items can bind live data too.
             let data = self.sources.states.get(id).and_then(|s| s.data.as_ref());
-            items.extend(from_json(&crate::datasrc::bind(m, data, Some(&view.state))));
+            items.extend(from_json(&crate::datasrc::bind(m, data, Some(&view.state)), Some(id)));
             items.push(Item::sep());
         }
         let title = view.title.clone();
@@ -214,27 +257,36 @@ impl Shell {
                 }
             }
         }
-        if self.desk.expanded.as_ref().map_or(true, |e| e.id != id) && self.can_expand(id) {
-            items.push(Item::new(i18n::t("m_open"), Action::OpenTile(id.to_string())));
+        let open_here = self.desk.expanded.as_ref().filter(|e| e.id == id);
+        if open_here.map_or(true, |e| e.info.is_some()) && self.can_expand(id) {
+            items.push(Item::new(i18n::t("m_open"), Action::OpenTile(id.to_string())).icon(Icon::Maximize));
         }
-        items.push(Item::new(i18n::t("m_refer"), Action::Refer(id.to_string())));
+        if open_here.map_or(true, |e| e.info.is_none()) {
+            items.push(Item::new(i18n::t("m_info"), Action::Info(id.to_string())).icon(Icon::Info));
+        }
+        let pinned = self.canvas.keep.is_pinned(id);
+        if ws.is_none() && !view.deck {
+            let (label, glyph) = if pinned { (i18n::t("m_unpin"), Icon::PinOff) } else { (i18n::t("m_pin"), Icon::Pin) };
+            items.push(Item::new(label, Action::Pin(id.to_string())).icon(glyph));
+        }
+        items.push(Item::new(i18n::t("m_refer"), Action::Refer(id.to_string())).icon(Icon::Paperclip));
         if view.source.is_some() {
-            items.push(Item::new(i18n::t("m_refresh_now"), Action::Refresh(id.to_string())));
+            items.push(Item::new(i18n::t("m_refresh_now"), Action::Refresh(id.to_string())).icon(Icon::Refresh));
         } else {
-            items.push(Item::new(i18n::t("m_refresh_agent"), Action::Refresh(id.to_string())));
+            items.push(Item::new(i18n::t("m_refresh_agent"), Action::Refresh(id.to_string())).icon(Icon::Refresh));
             items.push(Item::new(i18n::t("m_make_live"), Action::Prompt(format!(
                 "Convert the '{title}' tile (id: {id}) into a live tile: give it a source (url or command) and bind its values, so the OS keeps it updated."
-            ))));
+            ))).icon(Icon::Sparkles));
         }
         if let Some(ws) = ws {
-            items.push(Item::new(i18n::t("workspace_refresh"), Action::WsRefresh(ws)));
+            items.push(Item::new(i18n::t("workspace_refresh"), Action::WsRefresh(ws)).icon(Icon::Refresh));
         }
         let (w, h) = self.canvas.size_of(id);
         items.push(Item::sep());
-        items.push(Item::new(i18n::tf("m_resize", format!("{w}×{h}")), Action::Resize(id.to_string())));
-        items.push(Item::new(if self.desk.edit { i18n::t("m_done_edit") } else { i18n::t("m_edit_layout") }, Action::ToggleEdit));
+        items.push(Item::new(i18n::tf("m_resize", format!("{w}×{h}")), Action::Resize(id.to_string())).icon(Icon::Maximize));
+        items.push(Item::new(if self.desk.edit { i18n::t("m_done_edit") } else { i18n::t("m_edit_layout") }, Action::ToggleEdit).icon(Icon::Grid));
         items.push(Item::sep());
-        items.push(Item::new(i18n::t("m_remove"), Action::Remove(id.to_string())).danger());
+        items.push(Item::new(i18n::t("m_remove"), Action::Remove(id.to_string())).danger().icon(Icon::Trash));
         self.open_menu(Part::Desktop, x, y, title, items);
     }
 
@@ -330,9 +382,32 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.show_caption(i18n::t("m_copied"), "", false, 1.2);
             }
-            Action::Launcher => self.open_launcher(),
+            Action::Launcher => self.open_launcher(crate::launcher::Mode::Apps),
+            Action::Info(id) => self.open_info(&id),
+            Action::Pin(id) => self.canvas.keep.toggle_pin(&id),
+            Action::OpenFile(path) => crate::info::open_file(&path),
+            Action::TilePrompt { id, prompt, confirm } => self.tile_prompt(&id, prompt, confirm),
         }
         cx.notify();
+    }
+
+    /// A prompt about a tile (a chip, a Button or an agent menu item): the tile counts as used and is
+    /// referenced in the message; a confirm question goes to the Island first, as Yes / Cancel chips.
+    pub(crate) fn tile_prompt(&mut self, id: &str, prompt: String, confirm: Option<String>) {
+        self.canvas.keep.touch(id);
+        let title = self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_default();
+        let text = format!("{prompt}\n\n[About the tile \"{title}\" (id: {id})]");
+        match confirm {
+            Some(question) => {
+                let chip = |label: &str, action, primary| crate::island::Choice { label: label.to_string(), action, primary };
+                self.island.choices = Some(crate::island::Choices {
+                    title: question,
+                    items: vec![chip(i18n::t("confirm_yes"), crate::island::ChoiceAction::Send(text), true), chip(i18n::t("cancel"), crate::island::ChoiceAction::Dismiss, false)],
+                    transient: false,
+                });
+            }
+            None => self.user_prompt(text),
+        }
     }
 
     /// Runs the open menu's hovered item (Enter).
@@ -469,6 +544,7 @@ impl Shell {
         let title = m.title.upper();
         let items = m.items.clone();
         let danger_hovered = hover.and_then(|h| items.get(h)).map_or(false, |it| it.danger);
+        let icons = items.iter().any(|it| it.icon.is_some());
         let rows: Vec<AnyElement> = items
             .iter()
             .enumerate()
@@ -477,6 +553,7 @@ impl Shell {
                     return div().h(px(SEP_H)).flex().items_center().px(px(10.0)).child(div().h(px(1.0)).w_full().bg(style::edge())).into_any_element();
                 };
                 let hot = hover == Some(i);
+                let ink = if it.danger && hot { style::red() } else { style::text() }; // red: DESTRUCTIVE (hovered only)
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))
                     .h(px(ITEM_H))
@@ -485,7 +562,7 @@ impl Shell {
                     .items_center()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .text_color(if it.danger && hot { style::red() } else { style::text() }) // red: DESTRUCTIVE (hovered only)
+                    .text_color(ink)
                     .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
                         if let Some(m) = this.desk.menu.as_mut() {
                             if *hovered {
@@ -496,6 +573,12 @@ impl Shell {
                             cx.notify();
                         }
                     }))
+                    .when(icons, |d| {
+                        d.child(match it.icon {
+                            Some(glyph) => icon(glyph, 14.0, if hot { ink } else { style::muted() }).into_any_element(),
+                            None => div().flex_none().size(px(14.0)).into_any_element(),
+                        })
+                    })
                     .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()))
                     .on_mouse_down(
                         MouseButton::Left,

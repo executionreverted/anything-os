@@ -37,8 +37,13 @@ const FILTERS: &[&str] = &[
 const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
 /// Components that write the tile's state under their `key` (os-genui INTERACTIVE).
 pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Segmented", "Input"];
-/// Actions chips drawn per row, and Checklist items that still read as a list in a tile.
-const ACTIONS_MAX: usize = 4;
+/// Actions chips per row, agent items per menu and their label lengths; Checklist items that still read
+/// as a list in a tile.
+pub const ACTIONS_MAX: usize = 3;
+pub const MENU_MAX: usize = 6;
+const CHIP_LABEL_MAX: usize = 18;
+const MENU_LABEL_MAX: usize = 28;
+const CONFIRM_MAX: usize = 90;
 const CHECKLIST_MAX: usize = 12;
 const RING_SEGMENTS: usize = 4;
 const HEATMAP_CELLS: usize = 400;
@@ -252,7 +257,7 @@ impl Report {
             }
         }
         if let Some(m) = props.get("menu") {
-            validate_menu(m, &format!("{path}.props.menu"), &mut self.errors);
+            validate_items(m, &format!("{path}.props.menu"), Items::Menu, &mut self.errors);
         }
         match ty {
             "Button" => self.check_button(props, path),
@@ -305,31 +310,11 @@ impl Report {
         }
     }
 
-    /// Chips: a label and exactly one of prompt or an allowed run each, at most four, an OS icon if any.
+    /// Chips: see [`validate_items`].
     fn check_actions(&mut self, props: &Map<String, Value>, path: &str) {
         self.actions += 1;
-        let Some(items) = props.get("items").and_then(Value::as_array) else { return };
-        if items.len() > ACTIONS_MAX {
-            self.errors.push(format!("{path}.props.items: at most {ACTIONS_MAX} chips (one clear next step beats many)"));
-        }
-        for (i, it) in items.iter().enumerate() {
-            let at = format!("{path}.props.items[{i}]");
-            let label = it.get("label").and_then(Value::as_str).unwrap_or("");
-            if label.chars().count() > LABEL_MAX {
-                self.lints.push(format!("LABEL LONG {at}: \"{label}\" ({} chars, max {LABEL_MAX})", label.chars().count()));
-            }
-            match (it.get("prompt").and_then(Value::as_str), it.get("run").filter(|r| !r.is_null())) {
-                (Some(_), None) => {}
-                (None, Some(run)) => {
-                    if let Err(why) = action::parse(run) {
-                        self.errors.push(format!("{at}.run: {why}"));
-                    }
-                }
-                _ => self.errors.push(format!("{at}: a chip needs a label and exactly one of prompt or run")),
-            }
-            if let Some(name) = it.get("icon").and_then(Value::as_str).filter(|n| !icon_names().contains(n)) {
-                self.errors.push(format!("{at}.icon: \"{name}\" is not an OS icon. Icons: {}", icon_names().join(", ")));
-            }
+        if let Some(items) = props.get("items") {
+            validate_items(items, &format!("{path}.props.items"), Items::Chips, &mut self.errors);
         }
     }
 
@@ -807,19 +792,86 @@ pub fn state_defaults(el: &Value, out: &mut Map<String, Value>) {
     }
 }
 
-/// Validates agent-defined context menu items.
-pub fn validate_menu(menu: &Value, path: &str, errors: &mut Vec<String>) {
-    let Some(arr) = menu.as_array() else {
-        errors.push(format!("{path}: menu must be an array"));
+/// Where agent-defined items go: the tile's Actions row (chips) or its right-click menu.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Items {
+    Chips,
+    Menu,
+}
+
+/// Verbs that make an item destructive: it needs danger:true and a confirm question. English words
+/// match with their -s/-d/-ed/-ing forms, Turkish stems with any suffix.
+const DESTRUCTIVE_EN: &[&str] = &["delete", "remove", "discard", "erase", "wipe", "clear", "uninstall", "reset", "kill", "drop", "cancel", "unsubscribe"];
+const DESTRUCTIVE_TR: &[&str] = &["sil", "kaldır", "temizle", "boşalt", "iptal", "sıfırla"];
+
+fn destructive(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        DESTRUCTIVE_TR.iter().any(|d| w.starts_with(d))
+            || DESTRUCTIVE_EN.iter().any(|d| w.strip_prefix(d).is_some_and(|rest| ["", "s", "d", "ed", "ing", "ped", "ping"].contains(&rest)))
+    })
+}
+
+/// Next-step items: the tile's `actions` and Actions chips (1 to 3 short verbs) or its `menu` (at most
+/// MENU_MAX). Each has a label, an OS icon if any, and exactly one of: prompt (runs through you with the
+/// tile referenced), url (http/https), file (an absolute or ~/ path), copy (text), refresh (true: the
+/// tile's source, else asks you), run (chips only: an allowed argv) or ask (menu only: prefills the
+/// input). A destructive item says so with danger:true and a confirm question the user answers first.
+pub fn validate_items(items: &Value, path: &str, kind: Items, errors: &mut Vec<String>) {
+    let Some(arr) = items.as_array() else {
+        errors.push(format!("{path}: an array of items"));
         return;
     };
-    if arr.len() > 8 {
-        errors.push(format!("{path}: at most 8 items"));
+    let (max, label_max) = match kind {
+        Items::Chips => (ACTIONS_MAX, CHIP_LABEL_MAX),
+        Items::Menu => (MENU_MAX, MENU_LABEL_MAX),
+    };
+    if arr.is_empty() || arr.len() > max {
+        errors.push(format!("{path}: 1 to {max} items (the obvious next steps, not everything)"));
     }
     for (i, it) in arr.iter().enumerate() {
-        let acts = ["prompt", "url", "copy", "ask"].iter().filter(|k| it.get(**k).and_then(Value::as_str).is_some()).count();
-        if it.get("label").and_then(Value::as_str).is_none() || acts != 1 {
-            errors.push(format!("{path}[{i}]: needs a label and exactly one of prompt, url, copy, ask"));
+        let at = format!("{path}[{i}]");
+        let label = it.get("label").and_then(Value::as_str).unwrap_or("").trim();
+        if label.is_empty() {
+            errors.push(format!("{at}: needs a label (a short verb)"));
+        } else if label.chars().count() > label_max {
+            errors.push(format!("{at}.label: \"{label}\" is {} characters (max {label_max}; a verb like Reply)", label.chars().count()));
+        }
+        let mut keys = vec!["prompt", "url", "file", "copy", "refresh"];
+        keys.push(if kind == Items::Chips { "run" } else { "ask" });
+        let given: Vec<&str> = ["prompt", "url", "file", "copy", "refresh", "run", "ask"].into_iter().filter(|k| it.get(*k).is_some_and(|v| !v.is_null())).collect();
+        if given.len() != 1 || !keys.contains(&given[0]) {
+            errors.push(format!("{at}: needs exactly one of {}", keys.join(", ")));
+            continue;
+        }
+        let value = &it[given[0]];
+        let text_ok = value.as_str().is_some_and(|s| !s.trim().is_empty());
+        match given[0] {
+            "run" => {
+                if let Err(why) = action::parse(value) {
+                    errors.push(format!("{at}.run: {why}"));
+                }
+            }
+            "refresh" if value.as_bool() != Some(true) => errors.push(format!("{at}.refresh: true")),
+            "url" if !value.as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")) => {
+                errors.push(format!("{at}.url: an http(s) address"))
+            }
+            "file" if !value.as_str().is_some_and(|f| f.starts_with('/') || f.starts_with("~/")) => errors.push(format!("{at}.file: an absolute or ~/ path")),
+            "prompt" | "copy" | "ask" if !text_ok => errors.push(format!("{at}.{}: text", given[0])),
+            _ => {}
+        }
+        if let Some(name) = it.get("icon").and_then(Value::as_str).filter(|n| !icon_names().contains(n)) {
+            errors.push(format!("{at}.icon: \"{name}\" is not an OS icon. Icons: {}", icon_names().join(", ")));
+        }
+        let danger = it.get("danger").and_then(Value::as_bool) == Some(true);
+        let confirm = it.get("confirm").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
+        let words = format!("{label} {}", it.get("prompt").and_then(Value::as_str).unwrap_or(""));
+        if (danger || destructive(&words)) && (given[0] != "prompt" || !danger || confirm.is_none()) {
+            errors.push(format!(
+                "{at}: a destructive step runs through you only: prompt, danger:true and confirm (the question the user answers first, e.g. \"Delete the draft?\")"
+            ));
+        } else if confirm.is_some_and(|c| c.chars().count() > CONFIRM_MAX) {
+            errors.push(format!("{at}.confirm: at most {CONFIRM_MAX} characters"));
         }
     }
 }
@@ -880,8 +932,8 @@ mod tests {
     #[test]
     fn actions_are_few_and_checked() {
         let chip = |i: usize| json!({"label": format!("Step {i}"), "prompt": "x"});
-        let five = json!({"type": "Actions", "props": {"items": (0..5).map(chip).collect::<Vec<_>>()}});
-        assert!(Report::check(&five, "spec").errors.iter().any(|e| e.contains("at most 4")));
+        let four = json!({"type": "Actions", "props": {"items": (0..4).map(chip).collect::<Vec<_>>()}});
+        assert!(Report::check(&four, "spec").errors.iter().any(|e| e.contains("1 to 3 items")));
         let bad = json!({"type": "Actions", "props": {"items": [{"label": "x", "run": ["sh", "-c", "y"]}, {"label": "y"}, {"label": "z", "prompt": "p", "icon": "nope"}]}});
         assert_eq!(Report::check(&bad, "spec").errors.len(), 3);
         let two_rows = json!({"type": "Stack", "children": [
@@ -891,6 +943,29 @@ mod tests {
         assert!(lint_tile(&r, &cx).iter().any(|l| l.starts_with("ACTIONS 2")));
         let ok = json!({"type": "Actions", "props": {"items": [{"label": "Summarize", "icon": "sparkles", "prompt": "Summarize"}, {"label": "Next", "run": ["playerctl", "next"]}]}});
         assert!(Report::check(&ok, "spec").errors.is_empty());
+    }
+
+    #[test]
+    fn items_are_short_safe_and_have_one_action() {
+        let errs = |items: Value, kind: Items| {
+            let mut e = Vec::new();
+            validate_items(&items, "actions", kind, &mut e);
+            e
+        };
+        let local = json!([{"label": "Open", "url": "https://example.org"}, {"label": "Notes", "file": "~/notes.md"}, {"label": "Refresh", "refresh": true}]);
+        assert!(errs(local, Items::Chips).is_empty());
+        assert!(errs(json!([{"label": "Reply to everyone in the thread", "prompt": "x"}]), Items::Chips).iter().any(|e| e.contains("characters")));
+        assert!(errs(json!([{"label": "Go", "url": "file:///etc/passwd"}]), Items::Chips).iter().any(|e| e.contains("http(s)")));
+        assert!(errs(json!([{"label": "Go", "file": "notes.md"}]), Items::Menu).iter().any(|e| e.contains("absolute")));
+        assert!(errs(json!([{"label": "Ask", "ask": "x"}]), Items::Chips).iter().any(|e| e.contains("exactly one of")));
+        assert!(errs(json!([{"label": "Next", "run": ["playerctl", "next"]}]), Items::Menu).iter().any(|e| e.contains("exactly one of")));
+        // Destructive: only a prompt, marked danger, with the question asked first.
+        assert!(errs(json!([{"label": "Delete draft", "prompt": "Delete the draft"}]), Items::Menu).iter().any(|e| e.contains("destructive")));
+        assert!(errs(json!([{"label": "Sil", "prompt": "Taslağı sil", "danger": true}]), Items::Menu).iter().any(|e| e.contains("destructive")));
+        assert!(errs(json!([{"label": "Delete draft", "prompt": "Delete the draft", "danger": true, "confirm": "Delete the draft?"}]), Items::Menu).is_empty());
+        assert!(errs(json!([{"label": "Wipe", "copy": "x", "danger": true, "confirm": "Sure?"}]), Items::Menu).iter().any(|e| e.contains("destructive")));
+        assert!(errs(json!([{"label": "Reply", "prompt": "Draft a reply, clearly"}]), Items::Chips).is_empty());
+        assert!(errs(json!([]), Items::Menu).iter().any(|e| e.contains("1 to 6")));
     }
 
     #[test]

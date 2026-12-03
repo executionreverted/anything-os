@@ -3,7 +3,7 @@ use crate::artifact::{self, all_views, writable_id};
 use crate::paths::{expand_home, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec::{self, Report, TileContext};
-use crate::{attic, brief, history, lang, layout, probe, recipes, taste, workspaces};
+use crate::{attic, brief, history, lang, layout, probe, provenance, recipes, taste, workspaces};
 use serde_json::{json, Value};
 
 /// Bento grid sizes: columns x rows (6-column grid, one row is ~170 px).
@@ -96,13 +96,18 @@ fn describe_render_ui_full() -> String {
          {{{{clock|time}}}} 14:32, {{{{clock|day}}}} THU, {{{{clock|date}}}} 3 DEC are live in every tile; never type \
          the current time or date (rejected). Secrets: ${{NAME}} from secrets.env. Prefer keyless APIs (weather: \
          api.open-meteo.com). Numbers from a file the user named: data_file.\n\
-         MENUS: `menu` (tile) or props.menu (element): [{{\"label\", \"prompt\"|\"url\"|\"copy\"|\"ask\", \"danger\"?}}], \
-         max 8; the OS adds open, refresh, resize, attic.\n\
-         DIRECT ACTIONS: a Button or Actions item with `run` (an argv array, no shell, no bindings) runs in the OS on \
+         NEXT STEPS: `actions` is the tile's one row of 1-3 chips at its foot; `menu` adds up to 6 items to its \
+         right-click menu (props.menu on an element: that element's menu). Items: {{\"label\": a short verb (Reply, \
+         Snooze, Summarize), \"icon\"?, one of \"prompt\" (runs through you, the tile referenced), \"url\", \"file\", \
+         \"copy\", \"refresh\": true, \"run\" (chips) or \"ask\" (menu: prefills the input)}}. Destructive: a prompt \
+         with \"danger\": true and \"confirm\": the question the user answers first. The OS adds open, info, pin, \
+         refresh, resize and attic itself.\n\
+         DIRECT ACTIONS: a Button or chip with `run` (an argv array, no shell, no bindings) runs in the OS on \
          click, then the source refreshes. Allowed: {}.\n\
          INTERACTIVE: Checklist, Toggle, Slider, Segmented and Input need a key; what the user sets is kept in the \
-         tile state ({{{{state.<key>}}}}, shown by list_ui); on_change:\"agent\" also sends you a line about it. Actions \
-         is one row of next-step chips (prompt or run, at most 4).\n\
+         tile state ({{{{state.<key>}}}}, shown by list_ui); on_change:\"agent\" also sends you a line about it.\n\
+         EPHEMERAL: tiles nobody uses or updates go to the attic after a while unless the user pinned them (list_ui \
+         shows [pinned]).\n\
          The result lists FIXED (what the OS applied for you), LINT (fix these) and ends with LANG: the language to \
          write in. A refusal says exactly what to change.",
         brief::DESIGN_BRIEF,
@@ -136,9 +141,14 @@ pub(crate) fn schema_render_ui() -> Value {
                 "properties": { "appear": { "type": "string", "enum": APPEAR }, "update": { "type": "string", "enum": UPDATE } }
             },
             "salience": { "type": "string", "enum": SALIENCE },
+            "actions": {
+                "type": "array",
+                "description": "optional row of 1-3 next-step chips at the tile's foot: [{label, icon?, prompt|url|file|copy|refresh|run, danger?, confirm?}]",
+                "items": { "type": "object" }
+            },
             "menu": {
                 "type": "array",
-                "description": "optional right-click menu items for the tile: [{label, prompt|url|copy|ask, danger?}]",
+                "description": "optional right-click items for the tile (at most 6): [{label, icon?, prompt|url|file|copy|refresh|ask, danger?, confirm?}]",
                 "items": { "type": "object" }
             },
             "source": {
@@ -321,17 +331,26 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     };
     let mut detail = opt(args, "detail").cloned();
     let mut menu = opt(args, "menu").cloned();
+    let mut actions = opt(args, "actions").cloned();
     let mut title = Value::String(args.get("title").and_then(Value::as_str).unwrap_or(id).to_string());
     let emoji = spec::strip_emoji(&mut spec)
         + detail.as_mut().map_or(0, spec::strip_emoji)
         + menu.as_mut().map_or(0, spec::strip_emoji)
+        + actions.as_mut().map_or(0, spec::strip_emoji)
         + spec::strip_emoji(&mut title);
 
     taste::repair(&mut spec, "spec", &mut fixed);
     if let Some(d) = detail.as_mut() {
         taste::repair(d, "detail", &mut fixed);
     }
-    let verdict = taste::judge(&spec, "spec", &size, true);
+    // The chips row takes its share of the tile's body, so the tile is judged with it.
+    let verdict = match &actions {
+        Some(items) => {
+            let with_row = json!({ "type": "Stack", "props": { "gap": 16 }, "children": [spec, { "type": "Actions", "props": { "items": items } }] });
+            taste::judge(&with_row, "spec", &size, true)
+        }
+        None => taste::judge(&spec, "spec", &size, true),
+    };
     let detail_verdict = detail.as_ref().map(|d| taste::judge(d, "detail", &size, false));
     let report = Report::check(&spec, "spec");
     let detail_report = detail.as_ref().map(|d| Report::check(d, "detail"));
@@ -342,7 +361,13 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         errors.extend(detail_report.iter().flat_map(|r| spec::static_times(r, now)));
     }
     if let Some(m) = &menu {
-        spec::validate_menu(m, "menu", &mut errors);
+        spec::validate_items(m, "menu", spec::Items::Menu, &mut errors);
+    }
+    if let Some(a) = &actions {
+        spec::validate_items(a, "actions", spec::Items::Chips, &mut errors);
+        if report.actions > 0 {
+            errors.push("actions: the spec has an Actions row too; a tile has one row of next steps, keep it in actions".into());
+        }
     }
     errors.extend(verdict.errors);
     errors.extend(detail_verdict.iter().flat_map(|v| v.errors.clone()));
@@ -385,6 +410,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     for (key, value) in [
         ("detail", detail),
         ("menu", menu),
+        ("actions", actions),
         ("source", source),
         ("motion", motion),
         ("material", material.map(Value::String)),
@@ -398,11 +424,13 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
             view[key] = v;
         }
     }
-    if artifact::kind(id).is_none() {
+    let old = artifact::read_view(id);
+    if old.is_none() {
         if let Some(refusal) = duplicate(id, &view) {
             return Err(refusal);
         }
     }
+    provenance::stamp(&mut view, old.as_ref());
     Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
 }
 
@@ -568,6 +596,7 @@ fn short(s: &str, max: usize) -> String {
 
 fn list_ui(args: &Value) -> Outcome {
     let filter = arg(args, "workspace");
+    let pinned = artifact::pinned();
     let items: Vec<String> = all_views()
         .into_iter()
         .filter_map(|(id, v)| {
@@ -593,7 +622,8 @@ fn list_ui(args: &Value) -> Outcome {
                 format!("updated {} s ago", now_secs().saturating_sub(v["updated"].as_u64().unwrap_or(0)))
             };
             let state = artifact::read_state(&id).map(|st| format!(" state: {}", short(&st.to_string(), 300))).unwrap_or_default();
-            format!("- {id} : {} ({what}{material}, {age}){tag}{state}", v["title"].as_str().unwrap_or(""))
+            let pin = if pinned.contains(&id) { " [pinned]" } else { "" };
+            format!("- {id} : {} ({what}{material}, {age}){tag}{pin}{state}", v["title"].as_str().unwrap_or(""))
         })
         .collect();
     let list = if items.is_empty() { "The desktop has no agent tiles.".to_string() } else { items.join("\n") };

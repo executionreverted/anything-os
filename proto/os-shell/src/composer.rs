@@ -299,6 +299,7 @@ impl Shell {
         turn.since = Instant::now();
         turn.heard = Instant::now();
         let text = std::mem::take(&mut turn.prompt);
+        crate::turn::begin_compose(&command());
         c.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Req::Prompt);
     }
 

@@ -15,34 +15,43 @@ mod attic;
 mod backdrop_client;
 mod bar;
 mod canvas;
+mod capture;
 mod childenv;
+mod clipboard;
 mod composer;
 mod ctl;
 mod datasrc;
 mod deskmotion;
 mod desktop;
 mod dock;
+mod emoji;
 mod expanded;
 mod fx;
 mod hyprws;
 mod i18n;
 mod inbox;
+mod info;
 mod island;
+mod keep;
 mod keys;
+mod keysheet;
 mod launcher;
 mod layout;
 mod media;
 mod mention;
 mod menu;
 mod orb;
+mod osd;
 mod present;
 mod segments;
 mod settings;
 mod sfx;
 mod skills;
 mod surfaces;
+mod switcher;
 mod tile;
 mod topbar;
+mod turn;
 mod voice;
 mod workspaces;
 mod wsui;
@@ -178,14 +187,19 @@ fn artifacts_dir() -> PathBuf {
     std::env::var_os("OS_ARTIFACTS").map(PathBuf::from).unwrap_or_else(|| home_dir().join("artifacts"))
 }
 
-/// MCP servers handed to the agent: the OS's own tools (os-mcp).
-fn mcp_servers() -> Value {
+/// os-mcp: OS_MCP_PATH, else next to the shell, else the installed one.
+fn os_mcp_path() -> PathBuf {
     let exe_name = if cfg!(windows) { "os-mcp.exe" } else { "os-mcp" };
     let path = std::env::var("OS_MCP_PATH").ok().map(PathBuf::from).or_else(|| {
         let sibling = std::env::current_exe().ok()?.parent()?.join(exe_name);
         sibling.exists().then_some(sibling)
     });
-    let path = path.unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-mcp"));
+    path.unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-mcp"))
+}
+
+/// MCP servers handed to the agent: the OS's own tools (os-mcp).
+fn mcp_servers() -> Value {
+    let path = os_mcp_path();
     if !path.exists() {
         log::warn!("os-mcp not found: {}", path.display());
         return json!([]);
@@ -228,10 +242,11 @@ pub struct Shell {
     canvas: canvas::Canvas,
     desk: desktop::Desktop,
     island: island::Island,
+    /// The capture toast and the running screen recording (capture.rs).
+    capture: capture::Capture,
     present: present::Present,
     backdrop: backdrop_client::Backdrop,
     queue: VecDeque<(PromptKind, String)>,
-    last_inbox: Instant,
     current_kind: PromptKind,
     caption: Option<Caption>,
     heartbeat_every: Duration,
@@ -261,9 +276,13 @@ pub struct Shell {
     usage: topbar::Usage,
     /// The top bar's view (its own surface under layer-shell, embedded in the single dev window).
     bar: Option<Entity<topbar::Bar>>,
+    /// A bar dropdown asked for through the inbox (`/power`), handed to the bar when it next looks.
+    bar_request: Option<topbar::Module>,
     /// Intent workspaces (workspaces.rs) and their composer session (composer.rs).
     ws: workspaces::Ws,
     composer: composer::Composer,
+    /// The running turn's record for tile provenance (turn.rs).
+    turn: turn::Turn,
 }
 
 impl Shell {
@@ -309,10 +328,10 @@ impl Shell {
             canvas: canvas::Canvas::new(artifacts_dir()),
             desk: desktop::Desktop::new(),
             island: island::Island::new(),
+            capture: capture::Capture { toast: None, recording: capture::read_recording() },
             present: present::Present,
             backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),
-            last_inbox: Instant::now(),
             current_kind: PromptKind::Os,
             caption: None,
             heartbeat_every: Duration::from_secs(heartbeat_secs),
@@ -334,8 +353,10 @@ impl Shell {
             last_activity: Instant::now(),
             usage: topbar::Usage::default(),
             bar: None,
+            bar_request: None,
             ws: workspaces::Ws::new(),
             composer: composer::Composer::new(),
+            turn: turn::Turn::default(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -402,6 +423,7 @@ impl Shell {
         let Some(sid) = self.session_id.clone() else { return };
         self.streaming = None;
         self.current_kind = kind;
+        self.begin_turn(kind, text);
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
         let text = format!("{text}\n\n{}", self.desktop_context(kind));
         self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
@@ -439,7 +461,7 @@ impl Shell {
              (render_ui with the same id; tiles marked live refresh themselves, leave them alone; if a static tile \
              shows data that changes over time, convert it to a live tile with a source; if a tile shows the current \
              time, weekday or date as fixed text, re-render it with the live bindings {{{{clock|time}}}}, {{{{clock|day}}}}, \
-             {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui, and add a new tile if \
+             {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui (pinned tiles stay), and add a new tile if \
              something would be useful for the current time of day (never one that repeats a listed tile or the top \
              bar). Tiles with ids starting ws- belong to a workspace \
              and are managed there; leave them alone. If nothing needs to change, do nothing. Finish \
@@ -469,7 +491,8 @@ impl Shell {
                     None => format!("static, {} min old", v.modified.elapsed().map_or(0, |d| d.as_secs() / 60)),
                 };
                 let ws = v.workspace.as_deref().map(|w| format!(", workspace {w}")).unwrap_or_default();
-                format!("{id} \"{}\" {w}x{h} {what}, {state}{ws}", v.title)
+                let pin = if self.canvas.keep.is_pinned(id) { ", pinned" } else { "" };
+                format!("{id} \"{}\" {w}x{h} {what}, {state}{ws}{pin}", v.title)
             })
             .collect();
         let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
@@ -649,6 +672,7 @@ impl Shell {
         if kind.starts_with("tool_call") && !self.loading {
             // The tile a tool call names is the agent's focus (its crop marks light up under it).
             self.backdrop.note_tile(u);
+            self.note_tool(u);
         }
         if let Some(opts) = u.get("configOptions") {
             let parsed = settings::parse(opts);
@@ -870,7 +894,9 @@ impl Shell {
         // The QUEUED notice never covers an alert (a permission ask must stay visible until answered).
         let alert_up = self.caption.as_ref().map_or(false, |c| c.alert && c.visible());
         if (self.state != AgentState::Idle || self.session_id.is_none()) && !alert_up {
-            self.show_caption(i18n::t("queued"), &text, false, 3.0);
+            // The words only: the attachment blocks after them are for the agent.
+            let shown = text.split("\n\n[").next().unwrap_or(&text).to_string();
+            self.show_caption(i18n::t("queued"), &shown, false, 3.0);
         }
         self.queue.push_back((PromptKind::User, text));
     }
@@ -927,9 +953,14 @@ impl Shell {
     fn tick_state(&mut self) -> bool {
         let mut changed = self.poll_agent();
         changed |= self.tick_background();
-        changed |= self.running.tick();
+        if self.running.tick() {
+            self.sync_switcher();
+            changed = true;
+        }
+        changed |= self.island.osd.tick() | self.island.keysheet.tick();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         let added = self.scan_tiles();
+        changed |= self.tick_cleanup();
         // The first scan reports everything on disk as "added": only later arrivals print in.
         let fresh = self.canvas.scans > 1;
         for id in added {

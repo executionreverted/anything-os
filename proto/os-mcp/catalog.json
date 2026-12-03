@@ -389,9 +389,9 @@
       }
     },
     "Actions": {
-      "desc": "next-step chips (at most 4, one row per tile): each sends its prompt to you or runs an allowed command, like Button",
+      "desc": "next-step chips (1 to 3, one row per tile; prefer the tile's `actions`): each asks you (prompt) or acts locally (url, file, copy, refresh, run)",
       "props": {
-        "items": { "type": "array", "required": true, "items": { "label": "text" }, "desc": "[{label, icon?, prompt | run}]" }
+        "items": { "type": "array", "required": true, "items": { "label": "text" }, "desc": "[{label, icon?, prompt | url | file | copy | refresh | run}]" }
       }
     },
     "Skeleton": {

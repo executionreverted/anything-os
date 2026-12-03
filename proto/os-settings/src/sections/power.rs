@@ -1,12 +1,14 @@
-//! Power and lock: battery (only with one), power profile, idle lock and screen-off times (theme keys
-//! that os-theme turns into hypridle's config) and locking now.
+//! Power and lock: battery (only with one), power profile, the idle steps (dim, lock, screen off,
+//! suspend on battery: theme keys that os-theme turns into hypridle's config) and locking now.
 use super::{fmt_secs, Body, Ctl, Val};
 use crate::{i18n, power, Load, Settings};
 use gpui::Context;
 
 /// Idle choices in seconds (0 = never).
+const DIM_AFTER: [i64; 6] = [0, 60, 120, 240, 300, 600];
 const LOCK_AFTER: [i64; 7] = [0, 60, 120, 300, 600, 900, 1800];
 const OFF_AFTER: [i64; 7] = [0, 120, 300, 600, 900, 1800, 3600];
+const SUSPEND_AFTER: [i64; 6] = [0, 600, 900, 1800, 3600, 7200];
 
 impl Settings {
     pub(crate) fn load_power(&mut self, cx: &mut Context<Self>) {
@@ -15,7 +17,7 @@ impl Settings {
 
     pub(super) fn power_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.rows(b, None, &["battery", "power_profile"], cx);
-        self.rows(b, Some(i18n::t("grp_idle")), &["idle_lock", "idle_screen_off", "lock_now"], cx);
+        self.rows(b, Some(i18n::t("grp_idle")), &["idle_dim", "idle_lock", "idle_screen_off", "idle_suspend", "lock_now"], cx);
     }
 
     fn idle_choice(&self, key: &str, list: &[i64]) -> Ctl {
@@ -35,7 +37,14 @@ impl Settings {
 
     pub(super) fn power_ctl(&self, id: &str) -> Ctl {
         match id {
+            "idle_dim" => self.idle_choice("idle_dim", &DIM_AFTER),
             "idle_lock" => self.idle_choice("idle_lock", &LOCK_AFTER),
+            // Suspend applies on battery only: without one (desktops, VMs) the row would do nothing.
+            "idle_suspend" => match self.power.ready() {
+                None => Ctl::Loading,
+                Some(p) if p.battery.is_none() => Ctl::Hidden,
+                Some(_) => self.idle_choice("idle_suspend", &SUSPEND_AFTER),
+            },
             "idle_screen_off" => self.idle_choice("idle_screen_off", &OFF_AFTER),
             "lock_now" => Ctl::Action { label: i18n::t("lock").to_string(), value: String::new(), danger: false },
             _ => {
@@ -67,7 +76,7 @@ impl Settings {
 
     pub(super) fn power_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
         match (id, v) {
-            ("idle_lock" | "idle_screen_off", Val::Pick(s)) => {
+            ("idle_dim" | "idle_lock" | "idle_screen_off" | "idle_suspend", Val::Pick(s)) => {
                 let secs: i64 = s.parse().unwrap_or(0);
                 self.set_theme_int(id, id, secs, cx);
             }

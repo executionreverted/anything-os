@@ -1,5 +1,4 @@
-//! Date and time: the time zone (searchable list) and network time. Both go through timedated; when
-//! polkit cannot ask for a password, the row offers the same command with sudo in a terminal.
+//! Date and time: the time zone (searchable list) and network time, both through timedated (polkit).
 use super::picker::PickKind;
 use super::{Body, Ctl, Val};
 use crate::{catalog, i18n, timedate, Load, Settings};
@@ -49,30 +48,12 @@ impl Settings {
                 }
                 self.open_picker(PickKind::Zone, cx);
             }
-            ("ntp", Val::Bool(on)) => self.time_change(id, timedate::ntp_args(on), cx),
+            ("ntp", Val::Bool(on)) => self.row_work(id, None, cx, move || timedate::set_ntp(on).map_err(|e| e.text()), |this, cx| this.load_time(cx)),
             _ => {}
         }
     }
 
     pub(crate) fn set_zone(&mut self, zone: String, cx: &mut Context<Self>) {
-        self.time_change("timezone", timedate::zone_args(&zone), cx);
-    }
-
-    fn time_change(&mut self, id: &'static str, args: Vec<String>, cx: &mut Context<Self>) {
-        self.sudo_fallback = None;
-        self.row_msg = None;
-        self.bg(cx, {
-            let args = args.clone();
-            move || timedate::change(&args).map_err(|e| e.text())
-        }, move |this, r, cx| {
-            if let Err(e) = r {
-                if timedate::needs_auth(&e) {
-                    this.sudo_fallback = Some((id, timedate::sudo_script(&args)));
-                } else {
-                    this.row_msg = Some((id, Err(e)));
-                }
-            }
-            this.load_time(cx);
-        });
+        self.row_work("timezone", None, cx, move || timedate::set_zone(&zone).map_err(|e| e.text()), |this, cx| this.load_time(cx));
     }
 }

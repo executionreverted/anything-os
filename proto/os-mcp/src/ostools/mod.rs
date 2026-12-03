@@ -1,5 +1,5 @@
 //! OS tools (§8.7). Which ones ask the user first is set in /etc/os/opencode.json (the `os_*` permission
-//! keys): see_screen, clipboard_read, save_anywhere, window_close, theme_reset and open_any ask.
+//! keys): see_screen, clipboard_read, save_anywhere, window_close, theme_reset, suspend and open_any ask.
 pub(crate) mod cmd;
 mod files;
 mod reminders;

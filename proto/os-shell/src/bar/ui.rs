@@ -64,6 +64,13 @@ pub fn t(key: &str) -> &'static str {
         "new_session" => ("NEW SESSION", "YENİ OTURUM"),
         "open_agents" => ("AGENTS", "AJANLAR"),
         "no_usage" => ("NO USAGE REPORTED YET", "HENÜZ KULLANIM BİLDİRİLMEDİ"),
+        "power" => ("POWER", "GÜÇ"),
+        "power_lock" => ("LOCK", "KİLİTLE"),
+        "power_suspend" => ("SUSPEND", "ASKIYA AL"),
+        "power_logout" => ("LOG OUT", "OTURUMU KAPAT"),
+        "power_reboot" => ("RESTART", "YENİDEN BAŞLAT"),
+        "power_poweroff" => ("SHUT DOWN", "BİLGİSAYARI KAPAT"),
+        "power_again" => ("PRESS AGAIN", "TEKRAR BAS"),
         _ => ("?", "?"),
     };
     if lang() == Lang::Tr { tr } else { en }
@@ -110,6 +117,7 @@ pub const CLOUD: Rows = [0, 0b0011000, 0b0111110, 0b1111111, 0b1111111, 0, 0];
 pub const FOG: Rows = [0, 0b1111110, 0, 0b0111111, 0, 0b1111110, 0];
 pub const RAIN: Rows = [0b0011000, 0b0111110, 0b1111111, 0, 0b1010100, 0b0101010, 0];
 pub const SNOW: Rows = [0b0011000, 0b0111110, 0b1111111, 0, 0b0101010, 0, 0b1010101];
+pub const POWER: Rows = [0b0001000, 0b0101010, 0b1001001, 0b1000001, 0b1000001, 0b0100010, 0b0011100];
 pub const STORM: Rows = [0b0011000, 0b0111110, 0b1111111, 0b0001000, 0b0010000, 0b0001000, 0b0010000];
 
 /// Signal bars: 4 bars of heights 2, 3, 5 and 7; the first `level` (0–4) are lit.

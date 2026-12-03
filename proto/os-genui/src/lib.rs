@@ -31,7 +31,7 @@ mod viz;
 
 pub use check::Lint;
 pub use image::{ImageCache, ImageState, Look};
-pub use interact::{Change, Field};
+pub use interact::{Change, Field, Local};
 pub use layout::{estimate, Est, FixedMeasure, Measure};
 pub use palette::{material_for, Material, Palette};
 pub use render::{render_spec, Scope};
@@ -85,8 +85,11 @@ pub trait GenuiHost: Sized + 'static {
     fn changed_roll(&self, _key: &str) -> f32 {
         1.0
     }
-    /// A Button with a `prompt` was pressed.
-    fn on_prompt(&mut self, prompt: String, cx: &mut Context<Self>);
+    /// A Button or chip with a `prompt` was pressed in `artifact`; `confirm` is the question to ask
+    /// the user before the prompt goes to the agent (a destructive step).
+    fn on_prompt(&mut self, artifact: String, prompt: String, confirm: Option<String>, cx: &mut Context<Self>);
+    /// A chip with a local step (url, file, copy, refresh) was pressed in `artifact`.
+    fn on_local(&mut self, _artifact: String, _step: Local, _cx: &mut Context<Self>) {}
     /// A Button with a `run` was pressed: run the checked argv off the UI thread, then refresh the
     /// artifact's data source. `key` names the button for [`GenuiHost::run_state`]. Hosts that cannot
     /// run anything (os-proof, the contact sheet) ignore it.

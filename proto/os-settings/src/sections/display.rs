@@ -87,6 +87,9 @@ impl Settings {
     }
 
     pub(super) fn display_ctl(&self, id: &str) -> Ctl {
+        if id.starts_with("night_") {
+            return self.night_ctl(id);
+        }
         let m = match &self.monitors {
             Load::Loading => return Ctl::Loading,
             Load::Failed(e) => return Ctl::Off(e.clone()),
@@ -103,6 +106,11 @@ impl Settings {
     }
 
     pub(super) fn display(&mut self, b: &mut Body, cx: &mut Context<Self>) {
+        self.monitors_section(b, cx);
+        self.night_section(b, cx);
+    }
+
+    fn monitors_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         let list = match &self.monitors {
             Load::Loading => return b.push(loading()),
             Load::Failed(e) => return b.push(failed(i18n::t("monitor"), e)),

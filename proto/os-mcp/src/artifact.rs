@@ -1,5 +1,7 @@
 //! The artifact store: ~/artifacts/<id>/view.json (every tile and deck, with `kind: tile|deck`),
-//! ~/artifacts/<id>/deck.json (decks), assets/ and history/. ~/artifacts/.layout.json is the desktop order.
+//! ~/artifacts/<id>/deck.json (decks), assets/ and history/. ~/artifacts/.layout.json is the desktop order;
+//! ~/artifacts/.keep.json is the shell's: {"pinned": [id], "used": {id: unix secs}} (pinned tiles stay,
+//! the others go to the attic when nobody uses or updates them).
 use crate::fsops::{read_json, write_json};
 use crate::paths::artifacts_dir;
 use serde_json::Value;
@@ -40,6 +42,16 @@ pub fn read_state(id: &str) -> Option<Value> {
 
 pub fn layout_path() -> PathBuf {
     artifacts_dir().join(".layout.json")
+}
+
+/// Tiles the user pinned.
+pub fn pinned() -> Vec<String> {
+    read_json(&artifacts_dir().join(".keep.json"))
+        .and_then(|k| k["pinned"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
 }
 
 pub fn read_view(id: &str) -> Option<Value> {

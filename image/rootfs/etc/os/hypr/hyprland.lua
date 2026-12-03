@@ -62,8 +62,23 @@ hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_
 hl.layer_rule({ name = "os-bar", match = { namespace = "^os-bar$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
-    -- Idle: lock after idle_lock, screen off after idle_screen_off (~/.config/hypr/hypridle.conf, from os-theme).
+    -- ---- Session services (system baseline) ----
+    -- The user manager and D-Bus activation get the session's variables first, so the portals
+    -- (hyprland + gtk, /etc/xdg/xdg-desktop-portal), the polkit agent and gnome-keyring see this display.
+    -- SSH_AUTH_SOCK comes from os-session (gcr-ssh-agent).
+    hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE DISPLAY SSH_AUTH_SOCK"
+        .. " && systemctl --user start hyprpolkitagent.service")
+    -- Idle: dim, lock, screen off, suspend on battery (~/.config/hypr/hypridle.conf, from os-theme).
     hl.exec_cmd("hypridle")
+    -- Night light: os-theme writes hyprsunset.conf only while it is on (its schedule is in the file).
+    if file_exists(home .. "/.config/hypr/hyprsunset.conf") then
+        hl.exec_cmd("hyprsunset")
+    end
+    -- ---- end session services ----
+    -- ---- Capture and clipboard ----
+    -- Clipboard history for the launcher (os-ctl clip store; Settings, Data turns it off).
+    hl.exec_cmd("/usr/local/bin/os-ctl clip watch")
+    -- ---- end capture and clipboard ----
 end)
 
 local cursor_size = tostring(N("cursor_size", 24))
@@ -72,8 +87,7 @@ hl.env("XCURSOR_SIZE", cursor_size)
 hl.env("HYPRCURSOR_THEME", T("cursor_theme", "Adwaita"))
 hl.env("HYPRCURSOR_SIZE", cursor_size)
 hl.env("MOZ_ENABLE_WAYLAND", "1")
--- libadwaita: dark without a settings portal. Qt: qt6ct when installed, else follow GTK.
-hl.env("ADW_DEBUG_COLOR_SCHEME", "prefer-dark")
+-- libadwaita reads prefer-dark from the settings portal (gtk, from gsettings). Qt: qt6ct when installed, else follow GTK.
 if file_exists("/usr/lib/qt6/plugins/platformthemes/libqt6ct.so") then
     hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
 else
@@ -176,28 +190,113 @@ hl.window_rule({
     suppress_event = "maximize",
 })
 
--- Keybindings
+-- Keybindings. A bind's `description` ("group.id") puts it on the shell's shortcuts sheet (Super+/,
+-- Super+K), which reads the live binds: groups apps, window, workspace, media, capture, system; the
+-- label is the shell's i18n key bind_<group>_<id> (an unknown id shows as words).
 local mod = "SUPER"
-hl.bind(mod .. " + Return", hl.dsp.exec_cmd("os-term"))
-hl.bind(mod .. " + B", hl.dsp.exec_cmd("firefox"))
-hl.bind(mod .. " + Q", hl.dsp.window.close())
-hl.bind(mod .. " + F", hl.dsp.window.float({ action = "toggle" }))
+hl.bind(mod .. " + Return", hl.dsp.exec_cmd("os-term"), { description = "apps.terminal" })
+hl.bind(mod .. " + B", hl.dsp.exec_cmd("firefox"), { description = "apps.browser" })
+hl.bind(mod .. " + Q", hl.dsp.window.close(), { description = "window.close" })
+hl.bind(mod .. " + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }), { description = "window.fullscreen" })
+hl.bind(mod .. " + SHIFT + F", hl.dsp.window.float({ action = "toggle" }), { description = "window.float" })
 -- App launcher: the shell's own, grown out of the Island (pressing it again closes it); the agent's input is SUPER + A.
-hl.bind(mod .. " + Space", hl.dsp.exec_cmd("/usr/local/bin/os-ctl launcher"))
-hl.bind(mod .. " + A", hl.dsp.exec_cmd("/usr/local/bin/os-ctl prompt"))
-hl.bind(mod .. " + comma", hl.dsp.exec_cmd("/usr/local/bin/os-ctl settings"))
-hl.bind(mod .. " + L", hl.dsp.exec_cmd("/usr/local/bin/os-lock"))
-hl.bind(mod .. " + left", hl.dsp.focus({ direction = "left" }))
-hl.bind(mod .. " + right", hl.dsp.focus({ direction = "right" }))
-hl.bind(mod .. " + up", hl.dsp.focus({ direction = "up" }))
-hl.bind(mod .. " + down", hl.dsp.focus({ direction = "down" }))
+hl.bind(mod .. " + Space", hl.dsp.exec_cmd("/usr/local/bin/os-ctl launcher"), { description = "apps.launcher" })
+-- Ask about this: the selected text, or a screen region picked now, goes to the agent's input.
+hl.bind(mod .. " + A", hl.dsp.exec_cmd("/usr/local/bin/os-ctl ask"), { description = "capture.ask" })
+hl.bind(mod .. " + comma", hl.dsp.exec_cmd("/usr/local/bin/os-ctl settings"), { description = "apps.settings" })
+hl.bind(mod .. " + L", hl.dsp.exec_cmd("/usr/local/bin/os-lock"), { description = "system.lock" })
+for _, dir in ipairs({ "left", "right", "up", "down" }) do
+    hl.bind(mod .. " + " .. dir, hl.dsp.focus({ direction = dir }), { description = "window.focus" })
+end
 -- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
 for i = 1, 9 do
-    hl.bind(mod .. " + " .. i, hl.dsp.focus({ workspace = i }))
-    hl.bind(mod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
+    hl.bind(mod .. " + " .. i, hl.dsp.focus({ workspace = i }), { description = "workspace.go" })
+    hl.bind(mod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }), { description = "workspace.send" })
 end
-hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
-hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true, description = "window.drag" })
+hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true, description = "window.drag_resize" })
+
+-- ---- Desktop essentials: window keys, the window switcher, hardware keys, power, shortcuts ----
+local function osctl(args)
+    return hl.dsp.exec_cmd("/usr/local/bin/os-ctl " .. args)
+end
+-- Windows open floating: keyboard moves nudge a floating window by STEP px and move a tiled one to the
+-- neighbouring slot; resizes grow or shrink the active window by STEP px (the key repeats).
+local STEP = 40
+for _, d in ipairs({ { "left", -1, 0 }, { "right", 1, 0 }, { "up", 0, -1 }, { "down", 0, 1 } }) do
+    local key, dx, dy = d[1], d[2] * STEP, d[3] * STEP
+    hl.bind(mod .. " + SHIFT + " .. key, function()
+        local w = hl.get_active_window()
+        if w and w.floating then
+            hl.dispatch(hl.dsp.window.move({ x = dx, y = dy, relative = true }))
+        else
+            hl.dispatch(hl.dsp.window.move({ direction = key }))
+        end
+    end, { repeating = true, description = "window.move" })
+    hl.bind(mod .. " + CTRL + " .. key, hl.dsp.window.resize({ x = dx, y = dy, relative = true }), { repeating = true, description = "window.resize" })
+end
+-- Minimize: the window goes to the shelf over the dock (os-ctl restore brings it back).
+hl.bind(mod .. " + M", osctl("minimize"), { description = "window.minimize" })
+-- The window switcher (the shell's Island strip): the first Alt+Tab / Super+Tab enters the os-switch
+-- submap, where Tab / Shift+Tab move the highlight, releasing the modifier focuses the window and Esc
+-- leaves it as it was.
+local function switch(dir)
+    return function()
+        hl.dispatch(hl.dsp.submap("os-switch"))
+        hl.dispatch(osctl("switch " .. dir))
+    end
+end
+local function switch_end(how)
+    return function()
+        hl.dispatch(osctl("switch " .. how))
+        hl.dispatch(hl.dsp.submap("reset"))
+    end
+end
+for _, m in ipairs({ "ALT", mod }) do
+    hl.bind(m .. " + Tab", switch("next"), { description = "window.switch" })
+    hl.bind(m .. " + SHIFT + Tab", switch("prev"))
+end
+hl.define_submap("os-switch", function()
+    for _, m in ipairs({ "ALT", mod }) do
+        hl.bind(m .. " + Tab", osctl("switch next"), { repeating = true })
+        hl.bind(m .. " + SHIFT + Tab", osctl("switch prev"), { repeating = true })
+    end
+    for _, key in ipairs({ "ALT_L", "ALT_R", "SUPER_L", "SUPER_R" }) do
+        hl.bind(key, switch_end("commit"), { release = true, ignore_mods = true })
+    end
+    hl.bind("Escape", switch_end("cancel"), { ignore_mods = true })
+end)
+-- Hardware keys: os-ctl changes the value and the shell's OSD shows it; they also work while locked.
+local hw = {
+    { "XF86AudioRaiseVolume", "volume up", "media.volume_up", true },
+    { "XF86AudioLowerVolume", "volume down", "media.volume_down", true },
+    { "XF86AudioMute", "volume mute", "media.mute", false },
+    { "XF86AudioMicMute", "mic mute", "media.mic", false },
+    { "XF86MonBrightnessUp", "brightness up", "media.brightness_up", true },
+    { "XF86MonBrightnessDown", "brightness down", "media.brightness_down", true },
+    { "XF86AudioPlay", "media play", "media.play", false },
+    { "XF86AudioPause", "media play", "media.play", false },
+    { "XF86AudioNext", "media next", "media.next", false },
+    { "XF86AudioPrev", "media prev", "media.prev", false },
+}
+for _, k in ipairs(hw) do
+    hl.bind(k[1], osctl(k[2]), { locked = true, repeating = k[4], description = k[3] })
+end
+-- Power menu (the top bar's power dropdown) and the shortcuts sheet.
+hl.bind(mod .. " + Escape", osctl("power"), { description = "system.power" })
+hl.bind(mod .. " + slash", osctl("keys"), { description = "apps.keys" })
+hl.bind(mod .. " + K", osctl("keys"), { description = "apps.keys" })
+-- ---- end desktop essentials ----
+
+-- ---- Capture and clipboard: screenshots, screen recording, clipboard history, emoji ----
+-- Screenshots go to ~/Pictures/Screenshots and the clipboard; the shell's toast offers the next step.
+hl.bind("Print", osctl("shot region"), { description = "capture.shot_region" })
+hl.bind("SHIFT + Print", osctl("shot full"), { description = "capture.shot_full" })
+hl.bind(mod .. " + Print", osctl("shot window"), { description = "capture.shot_window" })
+hl.bind(mod .. " + SHIFT + R", osctl("rec"), { description = "capture.record" })
+hl.bind(mod .. " + CTRL + V", osctl("launcher clipboard"), { description = "capture.clipboard" })
+hl.bind(mod .. " + period", osctl("launcher emoji"), { description = "capture.emoji" })
+-- ---- end capture and clipboard ----
 
 -- Intent workspaces (/etc/os/workspaces): names, per-workspace layouts, tiling hooks, os-ws supervisor.
 -- Loaded with pcall so an error there never costs the binds above or user.lua. It reads its data file

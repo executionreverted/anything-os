@@ -17,6 +17,7 @@ mod apps;
 mod audio;
 mod bt;
 mod catalog;
+mod firewall;
 mod grants;
 mod i18n;
 mod keyboard;
@@ -24,6 +25,7 @@ mod notify;
 mod power;
 mod prefs;
 mod sections;
+mod snapshots;
 mod sys;
 mod theme;
 mod timedate;
@@ -149,8 +151,6 @@ pub struct Settings {
     pub armed: Option<String>,
     /// Outcome of the last change, shown under that setting's row.
     pub row_msg: Option<(&'static str, Result<String, String>)>,
-    /// A privileged change polkit refused: the row offers this sudo script in a terminal.
-    pub sudo_fallback: Option<(&'static str, String)>,
     /// Live re-read of the open section; dropping it stops the timer.
     poll: Option<Task<()>>,
     /// Background reads in flight (no overlapping polls).
@@ -179,6 +179,7 @@ pub struct Settings {
     pub password: String,
     pub net_busy: bool,
     pub net_msg: Msg,
+    pub firewall: Load<Option<firewall::Firewall>>,
     // bluetooth
     pub bt: Load<Result<bt::Bt, bt::Missing>>,
     /// What is running: "power", "discoverable", "scan" or a device address.
@@ -212,6 +213,7 @@ pub struct Settings {
     pub attic_days: u64,
     pub data: Load<(sys::DirInfo, sys::DirInfo)>,
     pub data_msg: Msg,
+    pub snapshots: Load<Vec<snapshots::Snapshot>>,
     // about
     pub about: Load<sys::About>,
 }
@@ -241,7 +243,6 @@ impl Settings {
             field: None,
             armed: None,
             row_msg: None,
-            sudo_fallback: None,
             poll: None,
             inflight: HashSet::new(),
             debounces: HashMap::new(),
@@ -263,6 +264,7 @@ impl Settings {
             password: String::new(),
             net_busy: false,
             net_msg: None,
+            firewall: Load::Loading,
             bt: Load::Loading,
             bt_busy: None,
             bt_msg: None,
@@ -287,6 +289,7 @@ impl Settings {
             attic_days: 7,
             data: Load::Loading,
             data_msg: None,
+            snapshots: Load::Loading,
             about: Load::Loading,
         };
         // Everything the grid's keys and the search rows show.
@@ -396,6 +399,8 @@ impl Settings {
         let every = match self.section_id() {
             "sound" | "bluetooth" => 2,
             "network" | "notifications" => 4,
+            // The password is set in a terminal; the row follows when it is done.
+            "user" => 4,
             "power" => 15,
             _ => return,
         };
@@ -414,6 +419,7 @@ impl Settings {
             "network" if !self.net_busy => self.load_network(Some(false), cx),
             "notifications" => self.load_notify(cx),
             "power" => self.load_power(cx),
+            "user" => self.load_user(cx),
             _ => {}
         }
     }
@@ -477,7 +483,6 @@ impl Settings {
         self.field = None;
         self.armed = None;
         self.row_msg = None;
-        self.sudo_fallback = None;
         self.picker = None;
     }
 

@@ -16,7 +16,8 @@
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
 # Where things go:
-#   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,mako,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hypridle.conf}
+#   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,mako,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hyprlock-open.conf,
+#                    hypr/hypridle.conf,hypr/hyprsunset.conf (night light)}
 #                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
 #                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
 #                    ~/.local/share/gtksourceview-4/styles/os-mono.xml (the text editor's colours)
@@ -42,7 +43,8 @@ die() { echo "error: $*" >&2; exit "${2:-1}"; }
 usage() { sed -n '7,16p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 # ---------------------------------------------------------------- schema
-# key|type|constraint   types: color, int (min:max), font, gtk, icon, cursor
+# key|type|constraint   types: color, int (min:max), font, gtk, icon, cursor,
+#                        clock (HH:MM, or the sun event named by the constraint: sunset / sunrise)
 SCHEMA="
 bg|color|
 tile|color|
@@ -65,8 +67,14 @@ gtk_theme|gtk|
 icon_theme|icon|
 cursor_theme|cursor|
 cursor_size|int|16:64
+idle_dim|int|0:86400
 idle_lock|int|0:86400
 idle_screen_off|int|0:86400
+idle_suspend|int|0:86400
+night_light|int|0:1
+night_temp|int|2500:6000
+night_start|clock|sunset
+night_end|clock|sunrise
 "
 for i in $(seq 0 15); do SCHEMA+="ansi_$i|color|"$'\n'; done
 
@@ -157,6 +165,11 @@ validate() { # key value -> normalized value on stdout, or error on stderr + ret
       [[ $val =~ ^[A-Za-z0-9._-]+$ ]] && dirs_with "$val" cursors icons \
         || { echo "error: $key: cursor theme '$val' is not installed" >&2; return 2; }
       echo "$val" ;;
+    clock)
+      if [ "$val" = "$c" ]; then echo "$val"; return 0; fi
+      [[ $val =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] \
+        || { echo "error: $key: expected HH:MM or '$c', got '$val'" >&2; return 2; }
+      printf '%02d:%s\n' "$((10#${BASH_REMATCH[1]}))" "${BASH_REMATCH[2]}" ;;
   esac
 }
 
@@ -467,13 +480,32 @@ render_sourceview() {
 EOF
 }
 
-render_hyprlock() {
+# The lock screen's language follows Settings (~/.config/os/settings.json "lang").
+ui_tr() { grep -qs '"lang" *: *"tr' "$CFG/os/settings.json"; }
+
+# hyprlock config. $1: password (the account has one: type it) or open (no password yet: Enter opens
+# the lock, labelled as such). Both authenticate through the os-lock PAM service (/etc/pam.d/os-lock).
+hyprlock_conf() {
+  local open=0 hint="PASSWORD" note=""
+  [ "$1" = open ] && open=1
+  if [ $open = 1 ]; then
+    if ui_tr; then hint="ENTER'A BAS" note="ŞİFRE BELİRLENMEDİ · AYARLAR › KULLANICI"
+    else hint="PRESS ENTER" note="NO PASSWORD SET · SETTINGS › USER"; fi
+  elif ui_tr; then hint="ŞİFRE"
+  fi
   # hyprlang: '##' is a literal '#'.
-  emit "$CFG/hypr/hyprlock.conf" <<EOF
+  cat <<EOF
 # $MARK from $DEFAULTS
 general {
     hide_cursor = true
-    ignore_empty_input = true
+    ignore_empty_input = $([ $open = 1 ] && echo false || echo true)
+}
+
+auth {
+    pam {
+        enabled = true
+        module = os-lock
+    }
 }
 
 animations {
@@ -529,7 +561,7 @@ input-field {
     dots_spacing = 0.9
     dots_center = true
     fade_on_empty = false
-    placeholder_text = <span font_family="$mono" foreground="##$(hx "$faint")" letter_spacing="1500">PASSWORD</span>
+    placeholder_text = <span font_family="$mono" foreground="##$(hx "$faint")" letter_spacing="1500">$hint</span>
     fail_text = <span font_family="$mono" foreground="##$(hx "$acc")" letter_spacing="1500">\$FAIL</span>
     position = 0, -60
     halign = center
@@ -547,22 +579,114 @@ label {
     valign = bottom
 }
 EOF
+  [ $open = 1 ] && cat <<EOF
+
+# no password: say so under the field
+label {
+    monitor =
+    text = <span letter_spacing="1500">$note</span>
+    font_family = $mono
+    font_size = 10
+    color = rgb($(hx "$muted"))
+    position = 0, -120
+    halign = center
+    valign = center
+}
+EOF
+  return 0
 }
 
+render_hyprlock() {
+  hyprlock_conf password | emit "$CFG/hypr/hyprlock.conf"
+  hyprlock_conf open | emit "$CFG/hypr/hyprlock-open.conf"
+}
+
+# Idle (seconds, 0 = never): dim the backlight, lock, screen off, and suspend on battery only.
+# Locks before any sleep too (lid close on battery, see /etc/systemd/logind.conf.d/10-os.conf).
 render_hypridle() {
-  local lock=${T[idle_lock]} off=${T[idle_screen_off]}
+  local dim=${T[idle_dim]} lock=${T[idle_lock]} off=${T[idle_screen_off]} sus=${T[idle_suspend]}
+  local dpms_off="hyprctl dispatch 'hl.dsp.dpms({action = \"off\"})'" dpms_on="hyprctl dispatch 'hl.dsp.dpms({action = \"on\"})'"
+  listener() { printf '\nlistener {\n    timeout = %s\n    on-timeout = %s\n' "$1" "$2"; [ -n "${3:-}" ] && printf '    on-resume = %s\n' "$3"; echo "}"; }
   {
     cat <<EOF
 # $MARK from $DEFAULTS
 general {
     lock_cmd = /usr/local/bin/os-lock
     before_sleep_cmd = loginctl lock-session
-    after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms({action = "on"})'
+    after_sleep_cmd = $dpms_on
 }
 EOF
-    [ "$lock" -gt 0 ] && printf '\nlistener {\n    timeout = %s\n    on-timeout = loginctl lock-session\n}\n' "$lock"
-    [ "$off" -gt 0 ] && printf '\nlistener {\n    timeout = %s\n    on-timeout = hyprctl dispatch '"'"'hl.dsp.dpms({action = "off"})'"'"'\n    on-resume = hyprctl dispatch '"'"'hl.dsp.dpms({action = "on"})'"'"'\n}\n' "$off"
+    [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -s set 10%" "brightnessctl -r"
+    [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
+    [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"
+    [ "$sus" -gt 0 ] && listener "$sus" "/usr/local/bin/os-power on-battery && systemctl suspend"
+    true
   } | emit "$CFG/hypr/hypridle.conf"
+}
+
+# Sunrise and sunset today for the system time zone, local time: "HH:MM HH:MM". Coordinates come from
+# tzdata's zone.tab / zone1970.tab (the zone's main city); nothing is printed without them (UTC, Etc/*) or during
+# polar day/night. NOAA's sunrise algorithm, zenith 90.833° (accurate to a few minutes).
+sun_times() {
+  local tz coords
+  tz=$(readlink /etc/localtime 2>/dev/null); tz=${tz#*zoneinfo/}
+  coords=$(cat /usr/share/zoneinfo/zone.tab /usr/share/zoneinfo/zone1970.tab 2>/dev/null \
+    | awk -F'\t' -v z="$tz" '!/^#/ && $3 == z { print $2; exit }')
+  [ -n "$coords" ] || return 0
+  awk -v c="$coords" -v off="$(date +%z)" -v n="$((10#$(date +%j)))" '
+    function deg(s, w,   sign, d) { sign = substr(s, 1, 1) == "-" ? -1 : 1; d = substr(s, 2)
+      return sign * (substr(d, 1, w) + substr(d, w + 1, 2) / 60 + (substr(d, w + 3, 2) + 0) / 3600) }
+    function m360(x) { while (x < 0) x += 360; while (x >= 360) x -= 360; return x }
+    function sun(rise,   t, M, L, RA, sinD, cosD, cosH, H, T) {
+      t = n + ((rise ? 6 : 18) - lng / 15) / 24
+      M = 0.9856 * t - 3.289
+      L = m360(M + 1.916 * sin(M * r) + 0.020 * sin(2 * M * r) + 282.634)
+      RA = m360(atan2(0.91764 * sin(L * r), cos(L * r)) / r) / 15
+      sinD = 0.39782 * sin(L * r); cosD = sqrt(1 - sinD * sinD)
+      cosH = (cos(90.833 * r) - sinD * sin(lat * r)) / (cosD * cos(lat * r))
+      if (cosH > 1 || cosH < -1) return -1
+      H = atan2(sqrt(1 - cosH * cosH), cosH) / r
+      if (rise) H = 360 - H
+      T = H / 15 + RA - 0.06571 * t - 6.622 - lng / 15 + tzh
+      while (T < 0) T += 24; while (T >= 24) T -= 24
+      return T
+    }
+    function hm(h,   m) { m = int(h * 60 + 0.5) % 1440; return sprintf("%02d:%02d", int(m / 60), m % 60) }
+    BEGIN {
+      r = atan2(0, -1) / 180
+      match(c, /^[+-][0-9]+/); la = substr(c, 1, RLENGTH); lo = substr(c, RLENGTH + 1)
+      lat = deg(la, 2); lng = deg(lo, 3)
+      tzh = (substr(off, 1, 1) == "-" ? -1 : 1) * (substr(off, 2, 2) + substr(off, 4, 2) / 60)
+      a = sun(1); b = sun(0)
+      if (a >= 0 && b >= 0) print hm(a), hm(b)
+    }'
+}
+
+# Night light (hyprsunset): warm from night_start to night_end ("sunset"/"sunrise" or HH:MM). While it
+# is off there is no file, and hyprland.lua starts hyprsunset only when the file exists. Sun times are
+# today's, recomputed at every login (os-theme auto); they drift a minute or two a day in between.
+render_hyprsunset() {
+  local f=$CFG/hypr/hyprsunset.conf start=${T[night_start]} end=${T[night_end]} sun
+  if [ "${T[night_light]}" != 1 ]; then
+    if [ -f "$ROOT$f" ] && grep -q "$MARK" "$ROOT$f"; then rm -f "$ROOT$f"; CHANGED+=("$f"); fi
+    return 0
+  fi
+  sun=$(sun_times)
+  [ "$start" = sunset ] && start=${sun#* } && start=${start:-20:00}
+  [ "$end" = sunrise ] && end=${sun% *} && end=${end:-07:00}
+  emit "$f" <<EOF
+# $MARK from $DEFAULTS
+# Night light ${T[night_temp]}K from $start to $end (night_start=${T[night_start]} night_end=${T[night_end]}).
+profile {
+    time = $end
+    identity = true
+}
+
+profile {
+    time = $start
+    temperature = ${T[night_temp]}
+}
+EOF
 }
 
 render_shell() {
@@ -693,7 +817,7 @@ render_gsettings() {
 render_user() {
   vars
   render_gtk; render_qt; render_cursor; render_mako; render_fuzzel; render_viewers; render_sourceview
-  render_hyprlock; render_hypridle
+  render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
 }
 
@@ -929,6 +1053,12 @@ reload_live() {
   if pgrep -u "$(id -u)" -x hypridle >/dev/null && printf '%s\n' "${CHANGED[@]}" | grep -q hypridle.conf; then
     pkill -u "$(id -u)" -x hypridle; (setsid hypridle >/dev/null 2>&1 &) && done+=(hypridle)
   fi
+  # Night light: restart with the new schedule, or stop (the gamma returns to normal when it exits).
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && printf '%s\n' "${CHANGED[@]}" | grep -q hyprsunset.conf; then
+    pkill -u "$(id -u)" -x hyprsunset
+    if [ -f "$CFG/hypr/hyprsunset.conf" ]; then (setsid hyprsunset >/dev/null 2>&1 &); fi
+    done+=(hyprsunset)
+  fi
   local IFS=,
   echo "reloaded=${done[*]}"
 }
@@ -1036,7 +1166,9 @@ case $cmd in
       fi
     fi
     # User app entries (web apps, user flatpaks), same cache.
-    command -v os-icons >/dev/null && (os-icons --user >> "$STATE/theme.log" 2>&1 &) ;;
+    command -v os-icons >/dev/null && (os-icons --user >> "$STATE/theme.log" 2>&1 &)
+    # Today's sun times for the night light (cheap; rewrites the file only when they moved).
+    vars; render_hyprsunset ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command '$cmd' (get|set|apply|reset|diff|keys)" 2 ;;
 esac

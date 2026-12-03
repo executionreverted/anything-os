@@ -68,7 +68,7 @@ impl GenuiHost for Tile {
         None
     }
 
-    fn on_prompt(&mut self, _prompt: String, _cx: &mut Context<Self>) {}
+    fn on_prompt(&mut self, _artifact: String, _prompt: String, _confirm: Option<String>, _cx: &mut Context<Self>) {}
 
     fn on_item(&mut self, _text: String, _cx: &mut Context<Self>) {}
 

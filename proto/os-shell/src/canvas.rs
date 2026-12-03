@@ -24,6 +24,14 @@ pub struct ArtifactView {
     pub source: Option<Value>,
     /// Agent-defined context menu items for the tile (see menu.rs).
     pub menu: Option<Value>,
+    /// The tile's row of next-step chips (`"actions"`, an os-genui Actions items array), drawn at its foot.
+    pub actions: Option<Value>,
+    /// Where the tile came from (`"provenance"`, written by os-mcp; the Info view shows it).
+    pub provenance: Value,
+    /// When the agent last wrote the tile (`"updated"`, unix secs).
+    pub updated: u64,
+    /// A deck (`"kind": "deck"`), not a tile.
+    pub deck: bool,
     pub changed_at: Instant,
     /// `"tone": "inverse"`: a light module (#f2f2f2, black ink) for the one or two most important tiles.
     pub inverse: bool,
@@ -59,6 +67,8 @@ pub struct Canvas {
     pub scans: u64,
     /// Images that Image components show (fetched, processed and cached off the render thread).
     pub images: ImageCache,
+    /// Pinned tiles and when each was last used (keep.rs).
+    pub keep: crate::keep::Keep,
     /// Editable fields of Input elements, by "artifact#key" (kept across frames).
     inputs: RefCell<HashMap<String, (Entity<TextInput>, os_genui::Field)>>,
     /// Interactive elements with a drag in progress (not saved yet), by "artifact#key".
@@ -78,6 +88,7 @@ pub const SIZE_CYCLE: &[(u32, u32)] = &[(1, 1), (2, 1), (2, 2), (3, 1), (3, 2), 
 impl Canvas {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&dir);
+        let keep = crate::keep::Keep::load(&dir);
         let mut c = Self {
             dir,
             views: BTreeMap::new(),
@@ -88,6 +99,7 @@ impl Canvas {
             layout_stamp: std::cell::Cell::new(None),
             scans: 0,
             images: ImageCache::for_home(crate::home_dir()),
+            keep,
             inputs: RefCell::new(HashMap::new()),
             drafts: HashSet::new(),
         };
@@ -185,6 +197,10 @@ impl Canvas {
                         detail: v.get("detail").filter(|x| x.is_object()).cloned(),
                         source: v.get("source").filter(|x| x.is_object()).cloned(),
                         menu: v.get("menu").filter(|x| x.is_array()).cloned(),
+                        actions: v.get("actions").filter(|x| x.as_array().is_some_and(|a| !a.is_empty())).cloned(),
+                        provenance: v["provenance"].clone(),
+                        updated: v["updated"].as_u64().unwrap_or(0),
+                        deck: v["kind"].as_str() == Some("deck"),
                         changed_at: Instant::now(),
                         inverse: v["tone"].as_str() == Some("inverse"),
                         workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
@@ -228,16 +244,25 @@ impl Canvas {
     }
 
     pub fn remove(&mut self, id: &str) {
-        // Never deleted outright: the tile goes to the attic (purged after a few days).
-        if let Err(e) = crate::attic::discard(&self.dir.join(id), "removed from the desktop by the user") {
-            log::warn!("[attic] {id}: {e}");
-            let _ = std::fs::remove_file(self.dir.join(id).join("view.json"));
-        }
+        self.retire(id, "removed from the desktop by the user");
+    }
+
+    /// Moves a tile to the attic (never deleted outright; purged after a few days); returns its entry.
+    pub fn retire(&mut self, id: &str, reason: &str) -> Option<PathBuf> {
+        let entry = match crate::attic::discard(&self.dir.join(id), reason) {
+            Ok(entry) => Some(entry),
+            Err(e) => {
+                log::warn!("[attic] {id}: {e}");
+                let _ = std::fs::remove_file(self.dir.join(id).join("view.json"));
+                None
+            }
+        };
         self.views.remove(id);
         self.order.retain(|x| x != id);
         self.user_sizes.remove(id);
         self.pins.remove(id);
         self.save_layout();
+        entry
     }
 }
 
@@ -316,12 +341,22 @@ impl GenuiHost for Shell {
         age.map_or(1.0, |a| os_ui::motion::Preset::Data.response_at(a))
     }
 
-    fn on_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
-        self.user_prompt(prompt);
+    fn on_prompt(&mut self, artifact: String, prompt: String, confirm: Option<String>, cx: &mut Context<Self>) {
+        self.tile_prompt(&artifact, prompt, confirm);
         cx.notify();
     }
 
+    fn on_local(&mut self, artifact: String, step: os_genui::Local, cx: &mut Context<Self>) {
+        self.canvas.keep.touch(&artifact);
+        let action = match crate::menu::local_action(&artifact, step) {
+            Action::Url(u) if self.tile_ws(&artifact).is_some() => Action::UrlAsk(u),
+            other => other,
+        };
+        self.run_action(action, cx);
+    }
+
     fn on_run(&mut self, artifact: String, key: String, run: Run, cx: &mut Context<Self>) {
+        self.canvas.keep.touch(&artifact);
         self.actions.start(artifact, key, run);
         cx.notify();
     }
@@ -343,6 +378,9 @@ impl GenuiHost for Shell {
     /// and, with on_change agent, queues the sentence for the agent.
     fn on_change(&mut self, change: Change, cx: &mut Context<Self>) {
         let Change { artifact, key, value, tell, commit } = change;
+        if commit {
+            self.canvas.keep.touch(&artifact);
+        }
         let Some(view) = self.canvas.views.get_mut(&artifact) else { return };
         if !view.state.is_object() {
             view.state = Value::Object(Default::default());
@@ -402,7 +440,7 @@ impl GenuiHost for Shell {
 
     fn on_menu(&mut self, menu: MenuExtra) {
         let items = match menu {
-            MenuExtra::Spec(v) => crate::menu::from_json(&v),
+            MenuExtra::Spec(v) => crate::menu::from_json(&v, None),
             MenuExtra::Item(text) => vec![
                 Item::new(crate::i18n::t("m_tell_more"), Action::Prompt(tell_more(&text))),
                 Item::new(crate::i18n::t("m_copy"), Action::Copy(text)),
@@ -449,6 +487,13 @@ impl Shell {
     }
 
     /// The tile's focus view (`detail`) with live data and the clock bound in, if it has one.
+    /// The tile's chips as an Actions element, bound to its data like the spec.
+    pub(crate) fn bound_actions(&self, id: &str) -> Option<Value> {
+        let view = self.canvas.views.get(id)?;
+        let items = crate::datasrc::bind(view.actions.as_ref()?, self.source_data(id), Some(&view.state));
+        Some(json!({ "type": "Actions", "props": { "items": items } }))
+    }
+
     pub(crate) fn bound_detail(&self, id: &str) -> Option<Value> {
         let detail = self.canvas.views.get(id)?.detail.as_ref()?;
         let state = &self.canvas.views.get(id)?.state;

@@ -1,6 +1,6 @@
 //! Dock layer: the Island (island.rs) and what floats above it. The Island stacks, bottom to top,
 //! the dock itself (app keys + orb, morphing into the text input), the caption tab, the whisper, the
-//! agent's choice chips, the chip tray and one top segment (permission, a dock menu, the launcher,
+//! agent's choice chips, the capture toast, the chip tray and one top segment (permission, a dock menu, the launcher,
 //! settings or the @/$ picker), drawn as one silhouette. Above it: the window shelf (windows without a
 //! key and minimized ones, while the dock is hovered) and the agent's voice (voice.rs: the conversation
 //! panel). The open input sits on a dark scrim with a soft light spilling from it down to the bottom of
@@ -96,6 +96,7 @@ impl Shell {
         if !self.desk.typing {
             self.desk.typing = true;
             self.island.launcher.open = false;
+            self.island.keysheet.open = false;
             self.fx(Fx::DockOpen, None);
         }
         self.desk.focus_input = Some(true);
@@ -117,6 +118,7 @@ impl Shell {
     }
 
     pub(crate) fn refer(&mut self, id: &str) {
+        self.canvas.keep.touch(id);
         if !self.refs.iter().any(|r| r == id) {
             self.refs.push(id.to_string());
         }
@@ -142,11 +144,17 @@ impl Shell {
         ((w - closed) / (full - closed)).clamp(0.0, 1.0)
     }
 
-    /// The top segment this frame: a pending permission first, then a dock menu, the launcher,
-    /// settings, and the @/$ picker.
+    /// The top segment this frame: a pending permission first, then the window switcher, the
+    /// keyboard shortcuts, a dock menu, the launcher, settings, and the @/$ picker.
     fn top_target(&mut self, vw: f32) -> Option<(Top, Target)> {
         if let Some(t) = self.permission_target(vw) {
             return Some((Top::Permission, t));
+        }
+        if let Some(t) = self.switcher_target(vw) {
+            return Some((Top::Switcher, t));
+        }
+        if let Some(t) = self.keysheet_target(vw) {
+            return Some((Top::Keys, t));
         }
         if let Some(t) = self.dock_menu_target() {
             return Some((Top::Menu, t));
@@ -198,6 +206,8 @@ impl Shell {
         };
         self.island.want(Slot::Dock, Some(dock));
         self.island.keys.to(if open || self.input_openness() > 0.15 { 0.0 } else { 1.0 });
+        let osd = self.osd_target(vw);
+        self.island.want(Slot::Osd, osd);
         self.track_turn();
         let tab = self.caption_tab_target();
         self.island.want(Slot::Caption, tab);
@@ -205,6 +215,8 @@ impl Shell {
         self.island.want(Slot::Whisper, whisper);
         let choices = self.choices_target(vw);
         self.island.want(Slot::Choices, choices);
+        let toast = self.toast_target();
+        self.island.want(Slot::Toast, toast);
         let tray = self.tray_target(vw);
         self.island.want(Slot::Tray, tray);
         let top = self.top_target(vw);
@@ -258,9 +270,11 @@ impl Shell {
     fn render_segment(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
         let content = match p.slot {
             Slot::Dock => return self.render_dock(p, t, cx),
+            Slot::Osd => self.render_osd(),
             Slot::Caption => self.render_caption_tab(),
             Slot::Whisper => self.render_whisper(cx),
             Slot::Choices => self.render_choices(cx),
+            Slot::Toast => self.render_toast(cx),
             Slot::Tray => self.render_chip_tray(p.content_w, cx),
             Slot::Top => match self.island.top() {
                 Some(Top::Permission) => self.render_permission(cx),
@@ -277,6 +291,8 @@ impl Shell {
                         .into_any_element()
                 }
                 Some(Top::Picker) => self.render_picker(cx),
+                Some(Top::Switcher) => self.render_switcher(cx),
+                Some(Top::Keys) => self.render_keysheet(p.content_w + 120.0),
                 None => div().into_any_element(),
             },
         };
@@ -671,11 +687,11 @@ impl Shell {
     /// The dock needs every frame while it listens, the voice scrolls or leaves, or the agent is busy
     /// or asking (the Island reports its own motion).
     /// The next moment the dock changes by itself while nothing moves: a caption (and the voice panel
-    /// reading it), the listening glow, a tool's strip or a whisper running out.
+    /// reading it), the listening glow, a tool's strip, a whisper or the capture toast running out.
     pub(crate) fn dock_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper].into_iter().flatten().filter(|t| *t > now).min()
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until()].into_iter().flatten().filter(|t| *t > now).min()
     }
 
     pub(crate) fn dock_busy(&self) -> bool {

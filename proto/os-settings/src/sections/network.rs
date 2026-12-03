@@ -1,5 +1,5 @@
 //! Network: connections with their addresses, the Wi-Fi radio, visible networks (connect, hidden
-//! network), details of the connected one, and saved networks (forget).
+//! network), details of the connected one, saved networks (forget), and remote login (remote.rs).
 use super::{list_row, loading, masked, signal_bars, text_box, Body, Ctl, Val};
 use crate::wifi::{self, Net, Wifi};
 use crate::{i18n, ui, Field, Load, Settings};
@@ -10,6 +10,7 @@ use os_ui::style;
 impl Settings {
     /// `rescan`: Some(true) = user asked for a fresh scan, Some(false) = quiet poll, None = first load.
     pub(crate) fn load_network(&mut self, rescan: Option<bool>, cx: &mut Context<Self>) {
+        self.load_firewall(cx);
         let quiet = rescan == Some(false);
         if !quiet {
             self.net_scanning = true;
@@ -99,9 +100,13 @@ impl Settings {
             b.push(self.wifi_module(&net, cx));
         }
         b.push(self.saved_module(&net, cx));
+        self.remote_section(b, cx);
     }
 
     pub(super) fn network_ctl(&self, id: &str) -> Ctl {
+        if id == "ssh_access" {
+            return self.remote_ctl();
+        }
         let n = match &self.net {
             Load::Loading => return Ctl::Loading,
             Load::Failed(e) => return Ctl::Off(e.clone()),
@@ -118,6 +123,9 @@ impl Settings {
     }
 
     pub(super) fn network_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
+        if let ("ssh_access", Val::Bool(on)) = (id, &v) {
+            return self.remote_set(*on, cx);
+        }
         if let ("wifi", Val::Bool(on)) = (id, v) {
             self.close_connect();
             let text = i18n::t(if on { "radio_on" } else { "radio_off" }).to_string();

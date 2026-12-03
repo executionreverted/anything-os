@@ -230,7 +230,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     match &run {
                         Some(Ok(run)) => this.on_run(artifact.clone(), key.clone(), run.clone(), cx),
                         Some(Err(_)) => {}
-                        None if !prompt.is_empty() => this.on_prompt(prompt.clone(), cx),
+                        None if !prompt.is_empty() => this.on_prompt(artifact.clone(), prompt.clone(), None, cx),
                         None => {}
                     }
                 }),

@@ -1,5 +1,6 @@
 //! Interactive components: Checklist, Toggle, Slider, Segmented and Input write the tile's state;
-//! Actions is a row of next-step chips.
+//! Actions is a row of next-step chips: each asks the agent (prompt, with an optional confirm question
+//! for a destructive step), runs an allowed argv (run) or acts locally (url, file, copy, refresh).
 //!
 //! State: each interactive element has a `key`; what the user sets is kept by the host under that key
 //! in the tile's state.json (bindable as `{{state.<key>}}`, visible to the agent in list_ui). The
@@ -11,7 +12,7 @@
 //!   {"type":"Segmented","props":{"key":"units","options":["°C","°F"],"value":"°C","on_change":"agent"}}
 //!   {"type":"Input","props":{"key":"q","label":"Ask","placeholder":"a city","on_change":"agent"}}
 //!   {"type":"Actions","props":{"items":[{"label":"Summarize","prompt":"Summarize this thread"},
-//!     {"label":"Next","run":["playerctl","next"]}]}}
+//!     {"label":"Next","run":["playerctl","next"]},{"label":"Open","url":"https://example.org"}]}}
 use crate::action::{self, Run};
 use crate::check::Lint;
 use crate::props;
@@ -64,11 +65,11 @@ pub(crate) const TOGGLE_H: f32 = 24.0;
 pub(crate) const SLIDER_H: f32 = 16.0;
 pub(crate) const SEGMENTED_H: f32 = 28.0;
 pub(crate) const INPUT_H: f32 = 34.0;
-pub(crate) const CHIP_H: f32 = 26.0;
+pub const CHIP_H: f32 = 26.0;
 /// A label line above a Slider, Segmented or Input (with its gap).
 pub(crate) const FIELD_LABEL: f32 = 22.0;
 /// At most this many Actions chips are drawn.
-pub const ACTIONS_MAX: usize = 4;
+pub const ACTIONS_MAX: usize = 3;
 /// Space a chip takes besides its label: padding, border and the gap after it.
 pub(crate) const CHIP_EXTRA: f32 = 26.0;
 /// Chip label size, and its icon with the gap after it.
@@ -144,12 +145,43 @@ pub(crate) fn options(el: &Value) -> Vec<(Value, String)> {
         .collect()
 }
 
+/// A next step that stays on the machine: no agent turn, nothing destructive.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Local {
+    /// An http(s) address, opened the way the host opens agent links.
+    Url(String),
+    /// A file or folder (absolute or ~/), opened with its default app.
+    File(String),
+    Copy(String),
+    /// Refetch the tile's source (a tile without one asks the agent).
+    Refresh,
+}
+
+impl Local {
+    /// The local step an item (an Actions chip or a menu item) names: `url`, `file`, `copy` or
+    /// `refresh: true`.
+    pub fn of(item: &Value) -> Option<Local> {
+        let text = |k: &str| item.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        if let Some(u) = text("url").filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+            Some(Local::Url(u))
+        } else if let Some(f) = text("file").filter(|f| f.starts_with('/') || f.starts_with("~/")) {
+            Some(Local::File(f))
+        } else if let Some(c) = text("copy") {
+            Some(Local::Copy(c))
+        } else {
+            (item.get("refresh").and_then(Value::as_bool) == Some(true)).then_some(Local::Refresh)
+        }
+    }
+}
+
 /// What an Actions chip does.
 #[derive(Clone)]
 pub(crate) enum Act {
-    Prompt(String),
+    /// Asks the agent; `confirm` is the question the user answers first.
+    Prompt { prompt: String, confirm: Option<String> },
     Run(Run),
-    /// A `run` the allowlist refused: the chip does nothing.
+    Local(Local),
+    /// A `run` the allowlist refused, or no action at all: the chip does nothing.
     Refused,
 }
 
@@ -158,7 +190,11 @@ impl Act {
         if let Some(run) = item.get("run").filter(|r| !r.is_null()) {
             return action::parse(run).map_or(Act::Refused, Act::Run);
         }
-        item.get("prompt").and_then(Value::as_str).map_or(Act::Refused, |p| Act::Prompt(p.to_string()))
+        if let Some(p) = item.get("prompt").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
+            let confirm = item.get("confirm").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+            return Act::Prompt { prompt: p.to_string(), confirm };
+        }
+        Local::of(item).map_or(Act::Refused, Act::Local)
     }
 }
 
@@ -182,7 +218,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let state = if matches!(act, Act::Run(_)) { self.host.run_state(&id) } else { RunState::Idle };
         if let Act::Refused = act {
-            self.host.lint(Lint::Action(format!("{label}: needs prompt or an allowed run")));
+            self.host.lint(Lint::Action(format!("{label}: needs prompt, url, file, copy, refresh or an allowed run")));
         }
         let mut chip = div()
             .id(SharedString::from(id.clone()))
@@ -208,15 +244,16 @@ impl<H: GenuiHost> Ren<'_, H> {
             cx.listener(move |this: &mut H, _e, _w, cx| {
                 cx.stop_propagation();
                 match &act {
-                    Act::Prompt(p) => this.on_prompt(p.clone(), cx),
+                    Act::Prompt { prompt, confirm } => this.on_prompt(artifact.clone(), prompt.clone(), confirm.clone(), cx),
                     Act::Run(run) => this.on_run(artifact.clone(), id.clone(), run.clone(), cx),
+                    Act::Local(step) => this.on_local(artifact.clone(), step.clone(), cx),
                     Act::Refused => {}
                 }
             }),
         )
     }
 
-    /// Next steps: up to four chips, each a prompt for the agent or a direct action.
+    /// Next steps: up to three chips, each a prompt for the agent, a direct action or a local step.
     pub(crate) fn actions(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let chips: Vec<AnyElement> = props::items(el, "items")
             .iter()
@@ -534,9 +571,21 @@ mod tests {
 
     #[test]
     fn chip_actions_go_through_the_allowlist() {
-        assert!(matches!(Act::of(&json!({ "label": "x", "prompt": "Summarize" })), Act::Prompt(_)));
+        assert!(matches!(Act::of(&json!({ "label": "x", "prompt": "Summarize" })), Act::Prompt { confirm: None, .. }));
+        assert!(matches!(Act::of(&json!({ "label": "x", "prompt": "Delete it", "confirm": "Delete?" })), Act::Prompt { confirm: Some(_), .. }));
         assert!(matches!(Act::of(&json!({ "label": "x", "run": ["playerctl", "next"] })), Act::Run(_)));
         assert!(matches!(Act::of(&json!({ "label": "x", "run": ["sh", "-c", "x"] })), Act::Refused));
         assert!(matches!(Act::of(&json!({ "label": "x" })), Act::Refused));
+    }
+
+    #[test]
+    fn local_steps() {
+        assert_eq!(Local::of(&json!({ "url": "https://a.example/x" })), Some(Local::Url("https://a.example/x".into())));
+        assert_eq!(Local::of(&json!({ "url": "javascript:alert(1)" })), None);
+        assert_eq!(Local::of(&json!({ "file": "~/notes.md" })), Some(Local::File("~/notes.md".into())));
+        assert_eq!(Local::of(&json!({ "file": "notes.md" })), None);
+        assert_eq!(Local::of(&json!({ "copy": "42" })), Some(Local::Copy("42".into())));
+        assert_eq!(Local::of(&json!({ "refresh": true })), Some(Local::Refresh));
+        assert!(matches!(Act::of(&json!({ "label": "x", "refresh": true })), Act::Local(Local::Refresh)));
     }
 }

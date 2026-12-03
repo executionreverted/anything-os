@@ -94,6 +94,9 @@ pacstrap -K "$MNT" \
   hyprlock hypridle mako libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
   pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
+  satty wf-recorder wtype xdg-user-dirs \
+  xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
+  snapper snap-pac ufw btop ttf-jetbrains-mono-nerd qt6ct \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
@@ -144,7 +147,16 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
 systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
-  os-grow-root.service os-drop.service os-health.timer >/dev/null 2>&1
+  os-grow-root.service os-drop.service os-health.timer snapper-cleanup.timer >/dev/null 2>&1
+# SSH agent for every user (gnome-keyring-daemon.socket is enabled globally by its package).
+systemctl --global enable gcr-ssh-agent.socket >/dev/null 2>&1
+# Snapshots of / before and after every pacman transaction (snap-pac); config: /etc/snapper/configs/root.
+sed -i 's/^SNAPPER_CONFIGS=.*/SNAPPER_CONFIGS="root"/' /etc/conf.d/snapper
+# Firewall: deny incoming, allow outgoing. This is the development image (the dev key is installed and
+# sshd runs), so SSH stays reachable; Settings › Network can close it.
+/usr/local/sbin/os-firewall setup --ssh >/dev/null
+# The rootfs copy made every directory 755; polkit's rules directory belongs to its daemon.
+chown root:polkitd /etc/polkit-1/rules.d && chmod 750 /etc/polkit-1/rules.d
 
 sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"/' /etc/default/grub
 sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty0"/' /etc/default/grub

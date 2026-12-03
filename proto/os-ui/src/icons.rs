@@ -120,6 +120,8 @@ icons! {
     Refresh => "refresh-cw",
     Undo => "undo-2",
     Restore => "rotate-ccw",
+    Pin => "pin",
+    PinOff => "pin-off",
     ExternalLink => "external-link",
     Share => "share-2",
     Link => "link",
@@ -137,6 +139,7 @@ icons! {
     Mic => "mic",
     MicOff => "mic-off",
     VolumeOff => "volume-x",
+    VolumeLow => "volume-1",
     // Controls
     CheckSquare => "square-check",
     ToggleLeft => "toggle-left",
@@ -159,6 +162,10 @@ icons! {
     Languages => "languages",
     Palette => "palette",
     Power => "power",
+    LogOut => "log-out",
+    RotateCw => "rotate-cw",
+    Moon => "moon",
+    SunDim => "sun-dim",
     Shield => "shield",
     Database => "database",
     // The agent

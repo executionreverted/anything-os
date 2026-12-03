@@ -4,6 +4,7 @@
 //! notifications/tools/list_changed, because descriptions and results name the UI language.
 //!
 //! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it);
+//! `os-mcp tile-revert <id> <version>` restores a tile from its history (the shell's Info view runs it);
 //! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
 //! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
 //! workspace compose turns (workspaces.rs).
@@ -23,6 +24,7 @@ mod ostools;
 mod paths;
 mod preview;
 mod probe;
+mod provenance;
 mod recipes;
 mod registry;
 mod spec;
@@ -121,6 +123,13 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        ["tile-revert", id, version] => match history::restore(id, version.parse().unwrap_or(0)) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         ["desktop-revert", name] => match desktop::revert(name) {
             Ok(text) => println!("{text}"),
             Err(e) => {
@@ -129,7 +138,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
             std::process::exit(2);
         }
     }

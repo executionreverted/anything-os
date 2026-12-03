@@ -45,6 +45,20 @@ pub fn discard(path: &Path, reason: &str) -> std::io::Result<PathBuf> {
     Ok(entry)
 }
 
+/// Moves an entry's item back to its original path (the desktop cleanup's Undo); returns that path.
+pub fn restore(entry: &Path) -> std::io::Result<PathBuf> {
+    let manifest: serde_json::Value = std::fs::read_to_string(entry.join(".attic.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let original = PathBuf::from(manifest["original"].as_str().unwrap_or_default());
+    let name = original.file_name().ok_or_else(|| std::io::Error::other("the entry names no original path"))?;
+    if original.exists() {
+        return Err(std::io::Error::other(format!("{} exists again", original.display())));
+    }
+    move_path(&entry.join(name), &original)?;
+    let _ = std::fs::remove_dir_all(entry);
+    log::info!("[attic] {} restored", original.display());
+    Ok(original)
+}
+
 /// Deletes entries older than `days()`. Returns how many were removed.
 pub fn purge() -> usize {
     let max_age = Duration::from_secs(days() * 86_400);

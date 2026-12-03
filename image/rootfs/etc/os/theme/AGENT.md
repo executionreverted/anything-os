@@ -16,7 +16,7 @@ and only when the user asks for a look change in plain language. There is no set
 |---|---|---|
 | `os-theme get [KEY...]` | effective values | 0, 2 unknown key |
 | `os-theme set KEY=VALUE ...` | validate all, back up, write, apply (`--no-apply` to only write) | 0, 2 invalid |
-| `os-theme apply` | re-render everything, reload live (Hyprland, cursor, mako, hypridle) | 0 |
+| `os-theme apply` | re-render everything, reload live (Hyprland, cursor, mako, hypridle, hyprsunset) | 0 |
 | `os-theme reset` | back up, drop all overrides, apply | 0 |
 | `os-theme diff` | `KEY=VALUE<TAB>default=VALUE` for each override | 0 |
 | `os-theme keys` | schema: `KEY<TAB>TYPE<TAB>RANGE` | 0 |
@@ -46,7 +46,9 @@ when restarted; the bash prompt in new shells.
 | `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3-dark`) |
 | `icon_theme` | installed icon theme | default `OS-Mono` (gray folders and key-plate app icons over Adwaita) |
 | `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |
-| `idle_lock` / `idle_screen_off` | int seconds, 0 = never | hypridle (lock is skipped while the account has no password) |
+| `idle_dim` / `idle_lock` / `idle_screen_off` / `idle_suspend` | int seconds, 0 = never | hypridle: dim the backlight, lock (without an account password the lock opens with Enter and says so), screen off, suspend (on battery only) |
+| `night_light` / `night_temp` | int 0-1 / int 2500-6000 K | night light (hyprsunset) on/off and warmth |
+| `night_start` / `night_end` | `sunset` / `sunrise` or HH:MM | night light schedule; sun times come from the system time zone |
 | `ansi_0` ... `ansi_15` | color | 16-colour terminal palette (Linux console, CLI tools). 1 and 9 = accent |
 
 ## Rules of the aesthetic (Teenage Engineering + Nothing OS)

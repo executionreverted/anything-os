@@ -25,7 +25,7 @@ fn mono(size: f32, color: gpui::Rgba, text: impl Into<gpui::SharedString>) -> gp
 }
 
 /// A small keycap legend (22 px keys use radius 6).
-fn keycap(label: &str) -> gpui::Div {
+pub(crate) fn keycap(label: &str) -> gpui::Div {
     div()
         .flex_none()
         .h(px(20.0))

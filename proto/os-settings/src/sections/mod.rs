@@ -14,10 +14,13 @@ pub mod display;
 mod input;
 mod language;
 mod network;
+mod night;
 mod notifications;
 mod permissions;
 pub mod picker;
 mod power;
+mod remote;
+mod snapshots;
 mod sound;
 mod uisounds;
 mod updates;
@@ -170,6 +173,7 @@ impl Settings {
         match item.section {
             "network" => self.network_set(id, v, cx),
             "bluetooth" => self.bluetooth_set(id, v, cx),
+            "display" => self.display_set(id, v, cx),
             "sound" => self.sound_set(id, v, cx),
             "uisounds" => self.uisounds_set(id, v, cx),
             "appearance" => self.appearance_set(id, v, cx),
@@ -272,7 +276,6 @@ impl Settings {
         let section_title = SECTIONS.iter().find(|s| s.id == item.section).map(|s| i18n::t(s.title)).unwrap_or("");
         let control = self.control(id, &ctl, cx);
         let msg = self.row_msg.as_ref().filter(|(r, _)| *r == id).map(|(_, m)| m.clone());
-        let sudo = self.sudo_fallback.as_ref().filter(|(r, _)| *r == id).map(|(_, s)| s.clone());
         let left = div()
             .flex_1()
             .min_w_0()
@@ -302,19 +305,7 @@ impl Settings {
                 cx.notify();
             }))
             .child(div().flex().items_center().gap(px(16.0)).min_h(px(KEY_ROW)).child(left).child(control).child(ask))
-            .when_some(msg.and_then(|m| ui::message(&Some(m))), |d, m| d.child(m))
-            .when_some(sudo, |d, script| {
-                d.child(div().flex().items_center().gap(px(10.0)).child(ui::label(i18n::t("needs_password")).text_color(style::faint())).child(
-                    ui::key(SharedString::from(format!("sudo-{id}")), i18n::t("in_terminal"), false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let script = script.clone();
-                        this.sudo_fallback = None;
-                        this.bg(cx, move || sys::terminal("Settings", &script), move |this, r, _| {
-                            this.row_msg = Some((id, r.map(|_| i18n::t("opened_terminal").to_string()).map_err(|e| e.text())));
-                        });
-                        cx.notify();
-                    })),
-                ))
-            });
+            .when_some(msg.and_then(|m| ui::message(&Some(m))), |d, m| d.child(m));
         Some(row.into_any_element())
     }
 

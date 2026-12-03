@@ -7,6 +7,8 @@ use crate::topbar::{short, signal_level, sky_glyph, state_word, Bar, Module, Sna
 use crate::wsui::ActivityRow;
 use crate::{dotmatrix, i18n, style};
 use gpui::{canvas, div, fill, point, prelude::*, px, relative, size, AnyElement, Bounds, Context, MouseButton, MouseDownEvent};
+use os_ui::icons::{icon, Icon};
+use std::time::Duration;
 
 const HEAD: f32 = 32.0;
 const ROW: f32 = 34.0;
@@ -51,6 +53,7 @@ impl Bar {
             Module::Weather => (weather_panel(st.weather.as_ref()?), 320.0),
             Module::Agent => (self.agent_panel(shell, cx), 320.0),
             Module::Activity => (activity_panel(&shell.activity), 400.0),
+            Module::Power => (self.power_panel(cx), 260.0),
         };
         Some((rows.items, w, rows.h))
     }
@@ -434,7 +437,78 @@ impl Bar {
     }
 }
 
-/// "NETWORK SETTINGS →": opens os-settings on that page.
+/// The power menu's rows: the `os-ctl power` action, its icon, and whether it ends the session (those
+/// run on a second press).
+pub(crate) const POWER_ROWS: [(&str, Icon, bool); 5] = [
+    ("lock", Icon::Lock, false),
+    ("suspend", Icon::Moon, false),
+    ("logout", Icon::LogOut, true),
+    ("reboot", Icon::RotateCw, true),
+    ("poweroff", Icon::Power, true),
+];
+
+/// A destructive row stays armed this long after its first press.
+const ARMED: Duration = Duration::from_secs(4);
+
+impl Bar {
+    /// Lock, suspend, then (after a rule) log out, restart and shut down. A destructive row's first
+    /// press arms it in place (red, PRESS AGAIN); the second runs it.
+    fn power_panel(&mut self, cx: &mut Context<Self>) -> Rows {
+        let mut r = Rows::new();
+        r.add(HEAD, line(label(t("power"), style::muted()), nothing()));
+        for (i, (action, glyph, destructive)) in POWER_ROWS.into_iter().enumerate() {
+            if i == 2 {
+                r.add(SEP, rule());
+            }
+            let armed = self.power_armed == Some(i);
+            let picked = self.power_sel == Some(i);
+            let ink = if armed { style::red() } else { style::text() }; // red: DESTRUCTIVE (the next press ends the session)
+            let hint = if armed {
+                value(t("power_again"), style::red()) // red: DESTRUCTIVE
+            } else if action == "lock" {
+                value("SUPER L", style::faint())
+            } else {
+                value("", style::faint())
+            };
+            let row = button_row(format!("power-{action}"))
+                .relative()
+                .when(picked, |d| d.bg(style::key_hover()))
+                // red: DESTRUCTIVE (the row ends the session)
+                .when(destructive && (picked || armed), |d| d.child(div().absolute().left_0().top(px(8.0)).bottom(px(8.0)).w(px(2.0)).bg(style::red())))
+                .child(line(
+                    div().flex().items_center().gap(px(10.0)).child(icon(glyph, 14.0, ink)).child(value(t(&format!("power_{action}")), ink)),
+                    hint,
+                ))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |bar, _, _, cx| bar.press_power(i, cx)));
+            r.add(ROW, row);
+        }
+        r
+    }
+
+    /// A power row pressed (click or Enter): runs it, or arms a destructive one first.
+    pub(crate) fn press_power(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some((action, _, destructive)) = POWER_ROWS.get(i).copied() else { return };
+        self.power_sel = Some(i);
+        if destructive && self.power_armed != Some(i) {
+            self.power_armed = Some(i);
+            cx.spawn(async move |bar, cx| {
+                cx.background_executor().timer(ARMED).await;
+                let _ = bar.update(cx, |bar, cx| {
+                    if bar.power_armed == Some(i) {
+                        bar.power_armed = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        self.power_armed = None;
+        self.launch(&format!("os-ctl power {action}"), cx);
+    }
+}
+
 /// The composer's turns, newest first: time, workspace, what changed (one line) and its tool calls.
 fn activity_panel(rows: &[ActivityRow]) -> Rows {
     let mut r = Rows::new();
@@ -456,6 +530,7 @@ fn activity_panel(rows: &[ActivityRow]) -> Rows {
     r
 }
 
+/// "NETWORK SETTINGS →": opens os-settings on that page.
 fn settings_row(id: &'static str, text: &'static str, cmd: &'static str, cx: &mut Context<Bar>) -> AnyElement {
     button_row(id)
         .child(line(value(text, style::text()), value("→", style::muted())))

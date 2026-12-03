@@ -2,9 +2,35 @@
 # Sends commands to the OS shell (for Hyprland keybindings and scripts). E.g.: os-ctl prompt | launcher | settings | new | heartbeat | sound preview
 INBOX="$HOME/.local/state/os-shell/inbox"
 mkdir -p "$(dirname "$INBOX")"
+# One line for the shell, under the inbox lock (flock): the shell reads and empties the file under it too.
+send() { { flock 9; echo "$*" >&9; } 9>>"$INBOX"; }
+
+# ---- capture: screenshots, recordings, "ask about this", clipboard history ----
+RUN_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/os
+CLIP_DIR=$HOME/.local/state/os/clipboard
+CLIP_MAX=200
+# slurp in the OS look: dim the screen, a 1 px white edge, a faint fill.
+slurp_() { slurp -b '#00000066' -c '#ffffffff' -s '#ffffff14' -w 1 "$@"; }
+# An XDG user folder (xdg-user-dir answers $HOME when it is not set) with a subfolder.
+user_dir() {
+  local d
+  d=$(xdg-user-dir "$1" 2>/dev/null)
+  [ -n "$d" ] && [ "$d" != "$HOME" ] || d=$HOME/$2
+  mkdir -p "$d/$3" && echo "$d/$3"
+}
+focused_output() { hyprctl monitors -j | jq -r '.[] | select(.focused) | .name'; }
+# The running recording: "<pid> <unix start> <path>" while the recorder lives.
+rec_state() {
+  local pid since file
+  read -r pid since file 2>/dev/null < "$RUN_DIR/recording" && kill -0 "$pid" 2>/dev/null && echo "$pid $since $file"
+}
+
 case "${1:-}" in
   # Under the inbox lock (flock): the shell reads and empties the file under it too.
-  prompt|launcher|settings|new|heartbeat|connect) { flock 9; echo "/$1" >&9; } 9>>"$INBOX" ;;
+  prompt|settings|new|heartbeat|connect) send "/$1" ;;
+  # The launcher's modes: apps (default), clipboard (history), emoji (and symbols).
+  launcher) send "/launcher${2:+ $2}" ;;
   say) shift; { flock 9; echo "$*" >&9; } 9>>"$INBOX" ;;
   # "sound preview" plays a short turn as the current mode does, "sound <cue>" one cue (see os-sound list);
   # both go through the shell, at the level set in Settings.
@@ -21,5 +47,162 @@ case "${1:-}" in
     [ -n "$addr" ] || exit 1
     hyprctl dispatch "hl.dsp.window.move({ workspace = \"$ws\", window = \"address:$addr\" })" >/dev/null
     hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null ;;
-  *) echo "usage: os-ctl prompt|launcher|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>"; exit 1 ;;
+  shot)
+    # region (slurp), full (the focused monitor) or window (the active window): saved to
+    # ~/Pictures/Screenshots, copied to the clipboard, shown by the shell's toast.
+    case "${2:-region}" in
+      region) geo=$(slurp_ -d) || exit 0; args=(-g "$geo") ;;
+      full) args=(-o "$(focused_output)") ;;
+      window)
+        geo=$(hyprctl activewindow -j | jq -r 'select(.at != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')
+        [ -n "$geo" ] || exit 1
+        args=(-g "$geo") ;;
+      *) echo "usage: os-ctl shot region|full|window"; exit 1 ;;
+    esac
+    file="$(user_dir PICTURES Pictures Screenshots)/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png"
+    grim "${args[@]}" "$file" || exit 1
+    wl-copy --type image/png < "$file"
+    send "/captured $file" ;;
+  ask)
+    # "Ask about this": selected text (the primary selection, if it changed since the last ask) or a
+    # screen region goes to the composer as an attachment; Esc in the region picker just opens the input.
+    dir=$CACHE/ask
+    mkdir -p "$dir" "$RUN_DIR"
+    find "$dir" -type f -mtime +7 -delete
+    text=$(timeout 1 wl-paste --primary --no-newline --type text 2>/dev/null | head -c 65536)
+    sum=$(printf '%s' "$text" | sha1sum | cut -c1-40)
+    if [ -n "${text//[[:space:]]/}" ] && [ "$sum" != "$(cat "$RUN_DIR/ask-primary" 2>/dev/null)" ]; then
+      echo "$sum" > "$RUN_DIR/ask-primary"
+      file="$dir/selection-$(date +%Y%m%d-%H%M%S).txt"
+      printf '%s\n' "$text" > "$file"
+      send "/attach $file"
+      exit 0
+    fi
+    geo=$(slurp_ -d) || { send /prompt; exit 0; }
+    file="$dir/region-$(date +%Y%m%d-%H%M%S).png"
+    grim -g "$geo" "$file" && send "/attach $file" ;;
+  rec)
+    # toggle (default), start or stop a screen recording: a region, or a whole monitor (click it) in
+    # slurp; gpu-screen-recorder when installed, else wf-recorder. Saved to ~/Videos/Recordings; the top
+    # bar shows the time while it runs, the toast shows the file after.
+    mkdir -p "$RUN_DIR"
+    state=$(rec_state)
+    if [ -n "$state" ]; then
+      [ "${2:-toggle}" = start ] && exit 0
+      read -r pid _ file <<< "$state"
+      kill -INT "$pid"
+      for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+      rm -f "$RUN_DIR/recording"
+      send /rec
+      mkdir -p "$CACHE/capture"
+      base=${file##*/}
+      ffmpeg -loglevel error -y -i "$file" -frames:v 1 -vf scale=320:-2 "$CACHE/capture/${base%.*}.png" < /dev/null
+      [ -s "$file" ] && send "/captured $file"
+      exit 0
+    fi
+    # Nothing records (or the recorder died): clear a stale state.
+    if [ -f "$RUN_DIR/recording" ]; then rm -f "$RUN_DIR/recording"; send /rec; fi
+    [ "${2:-toggle}" = stop ] && exit 0
+    read -r x y w h <<< "$(slurp_ -o -f '%x %y %w %h')" || exit 0
+    [ -n "$h" ] || exit 0
+    file="$(user_dir VIDEOS Videos Recordings)/Recording_$(date +%Y-%m-%d_%H-%M-%S).mp4"
+    if command -v gpu-screen-recorder > /dev/null; then
+      setsid gpu-screen-recorder -w region -region "${w}x${h}+${x}+${y}" -f 60 -o "$file" > /dev/null 2>&1 < /dev/null &
+    elif command -v wf-recorder > /dev/null; then
+      setsid wf-recorder -g "$x,$y ${w}x$h" -f "$file" > /dev/null 2>&1 < /dev/null &
+    else
+      echo "os-ctl rec: no screen recorder (gpu-screen-recorder or wf-recorder)" >&2; exit 1
+    fi
+    pid=$!
+    sleep 0.3
+    kill -0 "$pid" 2>/dev/null || exit 1
+    echo "$pid $(date +%s) $file" > "$RUN_DIR/recording"
+    send /rec ;;
+  clip)
+    case "${2:-}" in
+      # Runs for the session (Hyprland starts it): every new clipboard entry runs "clip store".
+      watch) exec wl-paste --watch "$0" clip store ;;
+      # Stores the current clipboard (text or a PNG image) as <hash>.txt|png, the newest by mtime, at
+      # most $CLIP_MAX. Nothing while Settings turned history off; never password-manager entries
+      # (wl-clipboard's sensitive state, the x-kde-passwordManagerHint type).
+      store)
+        cat > /dev/null
+        [ "$(jq -r '.clipboard_history' "$HOME/.config/os/settings.json" 2>/dev/null)" = false ] && exit 0
+        [ "${CLIPBOARD_STATE:-data}" = data ] || exit 0
+        types=$(wl-paste --list-types 2>/dev/null) || exit 0
+        grep -qx 'x-kde-passwordManagerHint' <<< "$types" && exit 0
+        mkdir -p -m 700 "$CLIP_DIR"
+        tmp=$(mktemp "$CLIP_DIR/.new.XXXXXX")
+        if grep -qx 'image/png' <<< "$types"; then
+          ext=png; wl-paste --no-newline --type image/png > "$tmp"
+        elif grep -qE '^(text/plain|UTF8_STRING|STRING|TEXT)' <<< "$types"; then
+          ext=txt; wl-paste --no-newline --type text > "$tmp"
+        else
+          rm -f "$tmp"; exit 0
+        fi
+        size=$(stat -c %s "$tmp")
+        if [ "$size" -eq 0 ] || [ "$size" -gt 8388608 ] || { [ $ext = txt ] && ! grep -q '[^[:space:]]' "$tmp"; }; then
+          rm -f "$tmp"; exit 0
+        fi
+        file="$CLIP_DIR/$(sha1sum < "$tmp" | cut -c1-16).$ext"
+        mv -f "$tmp" "$file" && touch "$file"
+        ls -t "$CLIP_DIR" | tail -n +$((CLIP_MAX + 1)) | while read -r old; do rm -f "$CLIP_DIR/$old"; done ;;
+      clear) rm -rf "$CLIP_DIR" ;;
+      *) echo "usage: os-ctl clip watch|store|clear"; exit 1 ;;
+    esac ;;
+  # ---- desktop essentials: hardware keys (the shell's OSD), power, the shortcuts sheet, the window switcher ----
+  volume)
+    # up / down by 5 % (at most 100 %, up also unmutes) or mute (toggle); the OSD shows the result.
+    case "${2:-}" in
+      up) wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+      down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+      mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+      *) echo "usage: os-ctl volume up|down|mute"; exit 1 ;;
+    esac || exit 1
+    # "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+    read -r _ vol muted <<< "$(wpctl get-volume @DEFAULT_AUDIO_SINK@)" || exit 1
+    send "/osd volume $(awk -v v="$vol" 'BEGIN { printf "%d", v * 100 + 0.5 }') $([ -n "$muted" ] && echo 1 || echo 0)" ;;
+  mic)
+    [ "${2:-}" = mute ] || { echo "usage: os-ctl mic mute"; exit 1; }
+    wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle || exit 1
+    wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED && send "/osd mic 1" || send "/osd mic 0" ;;
+  brightness)
+    # up / down by 5 % (never fully dark); brightnessctl -m prints "device,class,now,45%,max".
+    case "${2:-}" in
+      up) brightnessctl -q -e4 -n2 set 5%+ ;;
+      down) brightnessctl -q -e4 -n2 set 5%- ;;
+      *) echo "usage: os-ctl brightness up|down"; exit 1 ;;
+    esac || exit 1
+    pct=$(brightnessctl -m | cut -d, -f4)
+    send "/osd brightness ${pct%\%}" ;;
+  media)
+    # play (play/pause), next, prev on the current MPRIS player; the OSD shows the track.
+    case "${2:-}" in
+      play) playerctl play-pause ;;
+      next) playerctl next ;;
+      prev) playerctl previous ;;
+      *) echo "usage: os-ctl media play|next|prev"; exit 1 ;;
+    esac || exit 1
+    send "/osd media" ;;
+  power)
+    # Without an action: opens or closes the top bar's power menu. log out ends the login session
+    # (autologin starts a fresh one).
+    case "${2:-}" in
+      "") send /power ;;
+      lock) exec /usr/local/bin/os-lock ;;
+      suspend) exec systemctl suspend ;;
+      logout) [ -n "${XDG_SESSION_ID:-}" ] && exec loginctl terminate-session "$XDG_SESSION_ID"
+        exec hyprctl dispatch "hl.dsp.exit()" ;;
+      reboot) exec systemctl reboot ;;
+      poweroff) exec systemctl poweroff ;;
+      *) echo "usage: os-ctl power [lock|suspend|logout|reboot|poweroff]"; exit 1 ;;
+    esac ;;
+  keys) send /keys ;;
+  switch)
+    case "${2:-}" in
+      next|prev|commit|cancel) send "/switch $2" ;;
+      *) echo "usage: os-ctl switch next|prev|commit|cancel"; exit 1 ;;
+    esac ;;
+  # ---- end desktop essentials ----
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|switch next|prev|commit|cancel"; exit 1 ;;
 esac

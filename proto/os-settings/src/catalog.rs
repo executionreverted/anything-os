@@ -16,9 +16,9 @@ pub struct Section {
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
 pub const SECTIONS: [Section; 19] = [
-    Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns kablosuz internet" },
+    Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
-    Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution ekran monitör çözünürlük" },
+    Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
     Section { id: "sound", title: "sec_sound", icon: Icon::Volume, words: "audio volume speaker microphone ses hoparlör mikrofon" },
     Section { id: "uisounds", title: "sec_uisounds", icon: Icon::Music, words: "ui sounds clicks feedback arayüz sesleri tık" },
     Section { id: "appearance", title: "sec_appearance", icon: Icon::Palette, words: "look theme style font görünüm tema yazı tipi" },
@@ -32,7 +32,7 @@ pub const SECTIONS: [Section; 19] = [
     Section { id: "agent", title: "sec_agent", icon: Icon::Sparkles, words: "ai assistant model harness llm yapay zeka asistan" },
     Section { id: "permissions", title: "sec_permissions", icon: Icon::Shield, words: "approvals grants allow security izin onay güvenlik" },
     Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
-    Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk depolama çatı" },
+    Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk clipboard privacy desktop cleanup depolama çatı pano gizlilik masaüstü temizlik" },
     Section { id: "updates", title: "sec_updates", icon: Icon::Refresh, words: "upgrade pacman packages güncelleme paket" },
     Section { id: "about", title: "sec_about", icon: Icon::Info, words: "system info version hardware sistem bilgi donanım" },
 ];
@@ -62,11 +62,16 @@ pub const ITEMS: &[Item] = items![
     "wifi", "network", "l_wifi", "h_wifi", "wifi wireless radio kablosuz radyo";
     "wifi_networks", "network", "l_wifi_networks", "", "wifi ssid password connect hidden network şifre bağlan gizli ağ";
     "saved_networks", "network", "l_saved_networks", "", "forget known unut bilinen";
+    "ssh_access", "network", "l_ssh_access", "h_ssh_access", "ssh remote login firewall ufw port uzaktan giriş güvenlik duvarı";
     "bt_power", "bluetooth", "l_bt_power", "", "on off aç kapat";
     "bt_visible", "bluetooth", "l_bt_visible", "h_bt_visible", "discoverable visible görünür";
     "bt_devices", "bluetooth", "l_bt_devices", "", "pair connect headphones speaker mouse eşle bağlan kulaklık";
     "display_mode", "display", "l_display_mode", "", "resolution refresh rate hz çözünürlük yenileme";
     "display_scale", "display", "l_display_scale", "", "ui scale zoom hidpi size ölçek büyüt boyut";
+    "night_light", "display", "l_night_light", "h_night_light", "night shift blue light warm evening gece mavi ışık sıcak akşam";
+    "night_temp", "display", "l_night_temp", "", "warmth temperature kelvin color sıcaklık renk";
+    "night_start", "display", "l_night_start", "", "schedule sunset evening zamanlama gün batımı akşam";
+    "night_end", "display", "l_night_end", "", "schedule sunrise morning zamanlama gün doğumu sabah";
     "volume", "sound", "l_volume", "", "loudness speaker output ses düzeyi hoparlör çıkış";
     "mute", "sound", "l_mute", "", "silence quiet sessiz";
     "mic", "sound", "l_mic", "", "microphone input level mikrofon giriş";
@@ -98,8 +103,10 @@ pub const ITEMS: &[Item] = items![
     "dwt", "input", "l_dwt", "", "touchpad typing palm dokunmatik yazarken";
     "battery", "power", "l_battery", "", "charge charging şarj";
     "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
+    "idle_dim", "power", "l_idle_dim", "", "dim brightness backlight karart parlaklık";
     "idle_lock", "power", "l_idle_lock", "", "lock screen timeout kilit ekran süre";
     "idle_screen_off", "power", "l_idle_screen_off", "", "display sleep blank ekran uyku kapan";
+    "idle_suspend", "power", "l_idle_suspend", "h_idle_suspend", "sleep suspend battery lid uyku askıya al pil kapak";
     "lock_now", "power", "l_lock_now", "", "lock screen kilitle";
     "dnd", "notifications", "l_dnd", "h_dnd", "do not disturb quiet focus rahatsız etme sessiz odak";
     "notif_dismiss", "notifications", "l_notif_dismiss", "", "clear dismiss history temizle kapat geçmiş";
@@ -128,8 +135,13 @@ pub const ITEMS: &[Item] = items![
     "user_name", "user", "l_user_name", "", "name login ad giriş";
     "password", "user", "l_password", "h_password", "change passwd şifre parola değiştir";
     "attic_days", "data", "l_attic_days", "h_attic_days", "retention trash keep saklama çöp";
+    "desktop_cleanup", "data", "l_desktop_cleanup", "h_desktop_cleanup", "desktop cleanup tiles unused stale pin attic masaüstü temizlik karo kullanılmayan sabitle çatı";
+    "cleanup_days", "data", "l_cleanup_days", "", "desktop cleanup days custom masaüstü temizlik gün özel";
     "open_attic", "data", "l_open_attic", "", "trash discarded çöp atılan";
     "artifacts", "data", "l_artifacts", "", "files outputs dosyalar çıktılar";
+    "clip_history", "data", "l_clip_history", "h_clip_history", "clipboard history copy paste privacy pano geçmiş kopyala yapıştır gizlilik";
+    "clip_clear", "data", "l_clip_clear", "", "clipboard history forget delete pano geçmiş unut sil";
+    "snapshots", "data", "l_snapshots", "", "snapshot snapper backup restore rollback undo yedek geri yükle anlık görüntü";
     "updates_check", "updates", "l_updates_check", "h_updates_check", "check pending kontrol bekleyen";
     "updates_run", "updates", "l_updates_run", "h_updates_run", "upgrade install yükselt kur";
     "hostname", "about", "l_hostname", "", "computer name makine adı";
