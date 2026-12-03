@@ -63,8 +63,11 @@ fn describe_render_ui() -> String {
          {{\"media\": true, \"player\": \"spotify\"}} (what a music player is playing, every 1 s by default). Sources \
          faster than 30 s are polled only while the tile is on screen. Non-JSON output becomes {{\"text\": ...}}. Bind values in any spec string with {{{{path}}}} using dots and [index], e.g. \
          \"{{{{current.temperature_2m|round}}}}\"; filters: round upper time fixed:N pct take:N tail:N pluck:key last max \
-         min sum abs sign day date. A string that is exactly \"{{{{path}}}}\" takes the raw value (e.g. a List's items \
-         array). Secrets: write ${{NAME}} (filled from the user's secrets.env), never the key itself. Prefer keyless APIs \
+         min sum abs sign day date ago. A string that is exactly \"{{{{path}}}}\" takes the raw value (e.g. a List's items \
+         array). CLOCK: {{{{clock}}}} is the local time in every tile, with or without a source, and redraws with the \
+         minute: {{{{clock|time}}}} (14:32), {{{{clock|day}}}} (THU / PER), {{{{clock|date}}}} (3 DEC / 3 ARA); \
+         {{{{ts|ago}}}} turns a source timestamp (ISO or unix seconds) into 5 MIN AGO / 5 DK ÖNCE. Never type the current \
+         time, weekday or date as text: render_ui rejects it. Secrets: write ${{NAME}} (filled from the user's secrets.env), never the key itself. Prefer keyless APIs \
          (weather: api.open-meteo.com). Check the URL with curl first so the paths are right. Numbers from a file the \
          user named: set data_file to its path.\n\
          CONTEXT MENUS: everything on the OS has a right-click menu. The OS adds its own items (open, refer in chat, \
@@ -239,6 +242,10 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let detail_report = detail.as_ref().map(|d| Report::check(d, "detail"));
     let mut errors = report.errors.clone();
     errors.extend(detail_report.iter().flat_map(|r| r.errors.clone()));
+    if let Some(now) = spec::Clock::now() {
+        errors.extend(spec::static_times(&report, now));
+        errors.extend(detail_report.iter().flat_map(|r| spec::static_times(r, now)));
+    }
     if let Some(m) = &menu {
         spec::validate_menu(m, "menu", &mut errors);
     }

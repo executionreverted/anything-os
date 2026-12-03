@@ -323,22 +323,23 @@ impl Shell {
         self.desk.on_screen(self.running.desktop_covered())
     }
 
-    /// The tile's spec with live data bound in (unchanged for tiles without a source).
+    /// The tile's spec with live data and the clock bound in. Every tile binds, so `{{clock|...}}`
+    /// works without a source; the desktop redraws each second, which turns the minute over.
     pub(crate) fn bound_spec(&self, id: &str) -> Value {
         let Some(view) = self.canvas.views.get(id) else { return Value::Null };
-        if view.source.is_none() {
-            return view.spec.clone();
-        }
-        let data = self.sources.states.get(id).and_then(|st| st.data.as_ref());
-        crate::datasrc::bind(&view.spec, data)
+        crate::datasrc::bind(&view.spec, self.source_data(id))
     }
 
-    /// The tile's focus view (`detail`) with live data bound in, if it has one.
+    /// The tile's focus view (`detail`) with live data and the clock bound in, if it has one.
     pub(crate) fn bound_detail(&self, id: &str) -> Option<Value> {
-        let view = self.canvas.views.get(id)?;
-        let detail = view.detail.as_ref()?;
-        let data = self.sources.states.get(id).and_then(|st| st.data.as_ref());
-        Some(if view.source.is_some() { crate::datasrc::bind(detail, data) } else { detail.clone() })
+        let detail = self.canvas.views.get(id)?.detail.as_ref()?;
+        Some(crate::datasrc::bind(detail, self.source_data(id)))
+    }
+
+    /// The latest data of a tile's source (None without a source or before the first fetch).
+    fn source_data(&self, id: &str) -> Option<&Value> {
+        self.canvas.views.get(id)?.source.as_ref()?;
+        self.sources.states.get(id)?.data.as_ref()
     }
 
     /// Health of a data-bound tile: (error, stale). Stale = no good data for 3x its refresh interval.

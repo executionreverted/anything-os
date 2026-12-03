@@ -38,6 +38,30 @@ pub(crate) fn months(lang: Lang) -> [&'static str; 12] {
     }
 }
 
+/// A span of seconds relative to now (positive = past): NOW, 5 MIN AGO, IN 2 H / ŞİMDİ, 5 DK ÖNCE, 2 SA SONRA.
+pub(crate) fn relative(secs: i64, lang: Lang) -> String {
+    let a = secs.unsigned_abs();
+    if a < 60 {
+        return match lang {
+            Lang::En => "NOW",
+            Lang::Tr => "ŞİMDİ",
+        }
+        .to_string();
+    }
+    let (n, unit) = if a < 3600 { (a / 60, 0) } else if a < 86_400 { (a / 3600, 1) } else { (a / 86_400, 2) };
+    let units = match lang {
+        Lang::En => ["MIN", "H", "D"],
+        Lang::Tr => ["DK", "SA", "GÜN"],
+    };
+    let u = units[unit];
+    match (lang, secs >= 0) {
+        (Lang::En, true) => format!("{n} {u} AGO"),
+        (Lang::En, false) => format!("IN {n} {u}"),
+        (Lang::Tr, true) => format!("{n} {u} ÖNCE"),
+        (Lang::Tr, false) => format!("{n} {u} SONRA"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

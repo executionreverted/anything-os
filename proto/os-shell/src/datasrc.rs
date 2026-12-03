@@ -189,7 +189,7 @@ fn due(st: &SourceState, now: Instant, interval: Duration, visible: bool) -> boo
     !st.in_flight && now >= st.next_at && (visible || interval >= SLOW)
 }
 
-/// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet).
+/// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet) and the clock.
 /// The binding syntax and filters are os-genui's (see os_genui::bind).
 pub fn bind(spec: &Value, data: Option<&Value>) -> Value {
     os_genui::bind::bind(spec, data, crate::canvas::genui_lang())

@@ -2,41 +2,137 @@
 //! A string that is exactly one `{{...}}` becomes the raw value (an array for List items, a number
 //! for a Metric); otherwise each placeholder is replaced by text. Missing data renders as "…".
 //!
+//! The root `clock` is the OS's local wall clock, in every tile whether or not it has a source: it is
+//! a reserved name (a source's own top-level `clock` field is shadowed), so `{{clock|time}}` always
+//! means now and never depends on what a command happens to print. It reads as the ISO minute
+//! `2026-12-03T14:32`; bare `{{clock}}` shows the time. The shell redraws the desktop every second
+//! and binds on every frame, so a clock binding turns over with the minute.
+//!
 //! Filters: `round`, `fixed:N` (N decimals), `pct` (0..1 fraction -> 0..100), `abs`, `sign` (+3 / −3),
 //! `take:N`, `tail:N`, `pluck:key`, `last`, `max`, `min`, `sum`, `upper`, `time` (HH:MM), `day`
-//! (MON / PZT), `date` (2 DEC / 2 ARA). An unknown filter passes the value through;
+//! (MON / PZT), `date` (2 DEC / 2 ARA), `ago` (an ISO timestamp or unix seconds relative to now:
+//! 5 MIN AGO / 5 DK ÖNCE, IN 2 H / 2 SA SONRA). An unknown filter passes the value through;
 //! [`unknown_filters`] lists them for lint.
-use crate::text::{months, upper, weekdays, Lang};
+use crate::text::{months, relative, upper, weekdays, Lang};
+use chrono::NaiveDateTime;
 use serde_json::Value;
 
-pub const FILTERS: [&str; 16] =
-    ["round", "fixed", "pct", "abs", "sign", "take", "tail", "pluck", "last", "max", "min", "sum", "upper", "time", "day", "date"];
+pub const FILTERS: [&str; 17] = [
+    "round", "fixed", "pct", "abs", "sign", "take", "tail", "pluck", "last", "max", "min", "sum", "upper", "time", "day", "date", "ago",
+];
 
-/// Returns the spec with `{{...}}` placeholders filled from `data`.
+/// The reserved root name for the local wall clock.
+pub const CLOCK: &str = "clock";
+
+/// Returns the spec with `{{...}}` placeholders filled from `data` and the clock.
 pub fn bind(spec: &Value, data: Option<&Value>, lang: Lang) -> Value {
-    match spec {
-        Value::String(s) if s.contains("{{") => bind_str(s, data, lang),
-        Value::Array(a) => Value::Array(a.iter().map(|x| bind(x, data, lang)).collect()),
-        // A Button's `run` is fixed when the tile is made: never bound (os-genui::action rejects `{{` in it).
-        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), if k == "run" { x.clone() } else { bind(x, data, lang) })).collect()),
-        other => other.clone(),
-    }
+    bind_at(spec, data, lang, chrono::Local::now().naive_local())
 }
 
-fn bind_str(s: &str, data: Option<&Value>, lang: Lang) -> Value {
-    let t = s.trim();
-    if t.starts_with("{{") && t.ends_with("}}") && t.matches("{{").count() == 1 {
-        let v = resolve(&t[2..t.len() - 2], data, lang);
-        return if v.is_null() { Value::from("…") } else { v };
-    }
-    let mut out = String::new();
-    for (literal, expr) in placeholders(s) {
-        out.push_str(literal);
-        if let Some(expr) = expr {
-            out.push_str(&as_text(&resolve(expr, data, lang)));
+/// [`bind`] at a given local time.
+pub fn bind_at(spec: &Value, data: Option<&Value>, lang: Lang, now: NaiveDateTime) -> Value {
+    let cx = Cx { data, lang, now };
+    cx.bind(spec)
+}
+
+struct Cx<'a> {
+    data: Option<&'a Value>,
+    lang: Lang,
+    now: NaiveDateTime,
+}
+
+impl Cx<'_> {
+    fn bind(&self, spec: &Value) -> Value {
+        match spec {
+            Value::String(s) if s.contains("{{") => self.bind_str(s),
+            Value::Array(a) => Value::Array(a.iter().map(|x| self.bind(x)).collect()),
+            // A Button's `run` is fixed when the tile is made: never bound (os-genui::action rejects `{{` in it).
+            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), if k == "run" { x.clone() } else { self.bind(x) })).collect()),
+            other => other.clone(),
         }
     }
-    Value::from(out)
+
+    fn bind_str(&self, s: &str) -> Value {
+        let t = s.trim();
+        if t.starts_with("{{") && t.ends_with("}}") && t.matches("{{").count() == 1 {
+            let v = self.resolve(&t[2..t.len() - 2]);
+            return if v.is_null() { Value::from("…") } else { v };
+        }
+        let mut out = String::new();
+        for (literal, expr) in placeholders(s) {
+            out.push_str(literal);
+            if let Some(expr) = expr {
+                out.push_str(&as_text(&self.resolve(expr)));
+            }
+        }
+        Value::from(out)
+    }
+
+    /// Resolves "path|filter|filter:arg" against the data (or the clock).
+    fn resolve(&self, expr: &str) -> Value {
+        let mut parts = expr.split('|').map(str::trim).peekable();
+        let path = parts.next().unwrap_or("");
+        let mut v = if path == CLOCK {
+            let v = Value::from(self.now.format("%Y-%m-%dT%H:%M").to_string());
+            if parts.peek().is_none() {
+                return self.apply("time", None, &v).unwrap_or(v);
+            }
+            v
+        } else {
+            match self.data.and_then(|d| get_path(d, path)) {
+                Some(v) => v.clone(),
+                None => return Value::Null,
+            }
+        };
+        for f in parts {
+            let (name, arg) = match f.split_once(':') {
+                Some((n, a)) => (n.trim(), Some(a.trim())),
+                None => (f, None),
+            };
+            if let Some(next) = self.apply(name, arg, &v) {
+                v = next;
+            }
+        }
+        v
+    }
+
+    /// None: the filter is unknown or does not apply to this value (the value passes through).
+    fn apply(&self, name: &str, arg: Option<&str>, v: &Value) -> Option<Value> {
+        let lang = self.lang;
+        let n = arg.and_then(|a| a.parse::<usize>().ok());
+        match name {
+            "round" => num(v).map(|x| Value::from(x.round() as i64)),
+            "fixed" => num(v).map(|x| Value::from(format!("{:.*}", n.unwrap_or(0).min(6), x))),
+            "pct" => num(v).map(|x| Value::from((x * 100.0).round() as i64)),
+            "abs" => num(v).map(|x| number(x.abs())),
+            "sign" => num(v).map(|x| {
+                let body = number(x.abs()).to_string();
+                Value::from(if x > 0.0 { format!("+{body}") } else if x < 0.0 { format!("−{body}") } else { body })
+            }),
+            "take" => v.as_array().map(|a| Value::Array(a.iter().take(n.unwrap_or(1)).cloned().collect())),
+            "tail" => v.as_array().map(|a| Value::Array(a[a.len().saturating_sub(n.unwrap_or(1))..].to_vec())),
+            "pluck" => {
+                let key = arg?;
+                v.as_array().map(|a| Value::Array(a.iter().map(|x| get_path(x, key).cloned().unwrap_or(Value::Null)).collect()))
+            }
+            "last" => v.as_array().and_then(|a| a.last().cloned()),
+            "max" => nums(v).into_iter().reduce(f64::max).map(number),
+            "min" => nums(v).into_iter().reduce(f64::min).map(number),
+            "sum" => v.as_array().map(|_| number(nums(v).iter().sum())),
+            "upper" => v.as_str().map(|s| Value::from(upper(s, lang))),
+            "time" => v.as_str().map(|s| Value::from(s.split('T').nth(1).map(|t| t.chars().take(5).collect()).unwrap_or_else(|| s.to_string()))),
+            "day" => v.as_str().and_then(date).map(|d| {
+                use chrono::Datelike;
+                Value::from(weekdays(lang)[d.weekday().num_days_from_monday() as usize])
+            }),
+            "date" => v.as_str().and_then(date).map(|d| {
+                use chrono::Datelike;
+                Value::from(format!("{} {}", d.day(), months(lang)[d.month0() as usize]))
+            }),
+            "ago" => instant(v).map(|t| Value::from(relative((self.now - t).num_seconds(), lang))),
+            _ => None,
+        }
+    }
 }
 
 /// Splits a string into (literal, placeholder expression) pieces. An unclosed `{{` stays literal.
@@ -108,23 +204,6 @@ fn as_text(v: &Value) -> String {
     }
 }
 
-/// Resolves "path|filter|filter:arg" against the data.
-fn resolve(expr: &str, data: Option<&Value>, lang: Lang) -> Value {
-    let mut parts = expr.split('|').map(str::trim);
-    let path = parts.next().unwrap_or("");
-    let Some(mut v) = data.and_then(|d| get_path(d, path)).cloned() else { return Value::Null };
-    for f in parts {
-        let (name, arg) = match f.split_once(':') {
-            Some((n, a)) => (n.trim(), Some(a.trim())),
-            None => (f, None),
-        };
-        if let Some(next) = apply(name, arg, &v, lang) {
-            v = next;
-        }
-    }
-    v
-}
-
 fn num(v: &Value) -> Option<f64> {
     crate::props::as_num(v)
 }
@@ -142,45 +221,32 @@ fn number(x: f64) -> Value {
     }
 }
 
-/// None: the filter is unknown or does not apply to this value (the value passes through).
-fn apply(name: &str, arg: Option<&str>, v: &Value, lang: Lang) -> Option<Value> {
-    let n = arg.and_then(|a| a.parse::<usize>().ok());
-    match name {
-        "round" => num(v).map(|x| Value::from(x.round() as i64)),
-        "fixed" => num(v).map(|x| Value::from(format!("{:.*}", n.unwrap_or(0).min(6), x))),
-        "pct" => num(v).map(|x| Value::from((x * 100.0).round() as i64)),
-        "abs" => num(v).map(|x| number(x.abs())),
-        "sign" => num(v).map(|x| {
-            let body = number(x.abs()).to_string();
-            Value::from(if x > 0.0 { format!("+{body}") } else if x < 0.0 { format!("−{body}") } else { body })
-        }),
-        "take" => v.as_array().map(|a| Value::Array(a.iter().take(n.unwrap_or(1)).cloned().collect())),
-        "tail" => v.as_array().map(|a| Value::Array(a[a.len().saturating_sub(n.unwrap_or(1))..].to_vec())),
-        "pluck" => {
-            let key = arg?;
-            v.as_array().map(|a| Value::Array(a.iter().map(|x| get_path(x, key).cloned().unwrap_or(Value::Null)).collect()))
-        }
-        "last" => v.as_array().and_then(|a| a.last().cloned()),
-        "max" => nums(v).into_iter().reduce(f64::max).map(number),
-        "min" => nums(v).into_iter().reduce(f64::min).map(number),
-        "sum" => v.as_array().map(|_| number(nums(v).iter().sum())),
-        "upper" => v.as_str().map(|s| Value::from(upper(s, lang))),
-        "time" => v.as_str().map(|s| Value::from(s.split('T').nth(1).map(|t| t.chars().take(5).collect()).unwrap_or_else(|| s.to_string()))),
-        "day" => v.as_str().and_then(date).map(|d| {
-            use chrono::Datelike;
-            Value::from(weekdays(lang)[d.weekday().num_days_from_monday() as usize])
-        }),
-        "date" => v.as_str().and_then(date).map(|d| {
-            use chrono::Datelike;
-            Value::from(format!("{} {}", d.day(), months(lang)[d.month0() as usize]))
-        }),
-        _ => None,
-    }
-}
-
 /// The date part of an ISO date or timestamp.
 fn date(s: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// A moment as local time: unix seconds (or milliseconds), RFC 3339 with an offset, or a local ISO
+/// date or date-time.
+fn instant(v: &Value) -> Option<NaiveDateTime> {
+    let from_unix = |x: f64| {
+        let secs = if x.abs() > 1e11 { x / 1000.0 } else { x };
+        chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.with_timezone(&chrono::Local).naive_local())
+    };
+    if let Some(x) = v.as_f64() {
+        return from_unix(x);
+    }
+    let s = v.as_str()?.trim();
+    if let Ok(x) = s.parse::<f64>() {
+        return from_unix(x);
+    }
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(t.with_timezone(&chrono::Local).naive_local());
+    }
+    ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+        .or_else(|| date(s).filter(|_| s.len() == 10).and_then(|d| d.and_hms_opt(0, 0, 0)))
 }
 
 #[cfg(test)]
@@ -190,6 +256,10 @@ mod tests {
 
     fn b(spec: Value, data: Value) -> Value {
         bind(&spec, Some(&data), Lang::En)
+    }
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap()
     }
 
     #[test]
@@ -235,6 +305,44 @@ mod tests {
         assert_eq!(b(json!("{{t|date}}"), data.clone()), json!("2 DEC"));
         assert_eq!(b(json!("{{t|time}}"), data.clone()), json!("14:05"));
         assert_eq!(bind(&json!("{{t|day}} {{t|date}}"), Some(&data), Lang::Tr), json!("ÇAR 2 ARA"));
+    }
+
+    #[test]
+    fn the_clock_needs_no_source() {
+        let now = at("2026-12-03T09:07:42");
+        let spec = json!({ "type": "Display", "props": { "value": "{{clock}}", "label": "{{clock|day}} {{clock|date}}" } });
+        let out = bind_at(&spec, None, Lang::En, now);
+        assert_eq!(out["props"]["value"], json!("09:07"));
+        assert_eq!(out["props"]["label"], json!("THU 3 DEC"));
+        assert_eq!(bind_at(&json!("{{clock|time}}"), None, Lang::Tr, now), json!("09:07"));
+        assert_eq!(bind_at(&json!("{{clock|day}}, {{clock|date}}"), None, Lang::Tr, now), json!("PER, 3 ARA"));
+        // The minute turns over on the next bind: nothing is cached.
+        assert_eq!(bind_at(&json!("{{clock}}"), None, Lang::En, at("2026-12-03T09:08:00")), json!("09:08"));
+    }
+
+    #[test]
+    fn the_clock_is_reserved_and_other_roots_stay_data() {
+        let now = at("2026-12-03T09:07:00");
+        let data = json!({ "clock": "stale", "now": { "t": 4 } });
+        assert_eq!(bind_at(&json!("{{clock}}"), Some(&data), Lang::En, now), json!("09:07"));
+        assert_eq!(bind_at(&json!("{{now.t}}"), Some(&data), Lang::En, now), json!(4));
+    }
+
+    #[test]
+    fn ago_is_relative_to_now() {
+        let now = at("2026-12-03T14:30:00");
+        let data = json!({ "a": "2026-12-03T14:25:00", "b": "2026-12-03 11:10", "c": "2026-12-01", "d": "2026-12-03T14:29:30", "e": "2026-12-03T16:30" });
+        let ago = |p: &str, lang| bind_at(&json!(format!("{{{{{p}|ago}}}}")), Some(&data), lang, now);
+        assert_eq!(ago("a", Lang::En), json!("5 MIN AGO"));
+        assert_eq!(ago("a", Lang::Tr), json!("5 DK ÖNCE"));
+        assert_eq!(ago("b", Lang::En), json!("3 H AGO"));
+        assert_eq!(ago("c", Lang::Tr), json!("2 GÜN ÖNCE"));
+        assert_eq!(ago("d", Lang::En), json!("NOW"));
+        assert_eq!(ago("e", Lang::En), json!("IN 2 H"));
+        assert_eq!(ago("e", Lang::Tr), json!("2 SA SONRA"));
+        let local = chrono::Local::now();
+        let unix = json!({ "t": local.timestamp() - 600 });
+        assert_eq!(bind_at(&json!("{{t|ago}}"), Some(&unix), Lang::En, local.naive_local()), json!("10 MIN AGO"));
     }
 
     #[test]

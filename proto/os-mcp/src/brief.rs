@@ -16,7 +16,8 @@ DESIGN BRIEF - this OS is an instrument in a room with light (Teenage Engineerin
 6 Materials: glass for numbers, solid is automatic for prose, ceramic only for today's most important fact.
 7 Density: 1x1 = 1 number + 1 line; 2x1 <= 3 metrics; 2x2 <= 6 lines or 1 chart + 1 line.
 8 Labels: short nouns. No emoji, no exclamation marks, no filler.
-9 Give elements stable `key`s. Prefer live `source` over hardcoded values.
+9 Give elements stable `key`s. Prefer live `source` over hardcoded values. The time and date are always live:
+  {{clock|time}}, {{clock|day}}, {{clock|date}}, {{ts|ago}}; never type them.
 10 Write in the language the last tool result names (LANG: ..). Sound and motion are automatic.
 11 After building anything non-trivial, call preview and fix every LINT line and the weakest slides it names.";
 
@@ -54,6 +55,12 @@ fn tile_guide() -> String {
          today's single most important fact (at most one per six tiles, never on a fast source).\n\
          Numbers: every Metric, Display, Gauge or Chart value comes from a source, a data_file the user named, or carries \
          est:true (drawn with a dot-matrix ~).\n\
+         Time: the root {{{{clock}}}} is the local wall clock in every tile, source or not, and turns over with the \
+         minute; it is reserved, so a source field named clock is not reachable. {{{{clock|time}}}} 14:32, \
+         {{{{clock|day}}}} THU / PER, {{{{clock|date}}}} 3 DEC / 3 ARA (the UI language), bare {{{{clock}}}} = the time; \
+         {{{{updated|ago}}}} turns a source timestamp (ISO or unix seconds) into 5 MIN AGO / 5 DK ÖNCE. render_ui rejects \
+         a heading, label or value that is only the current time, weekday or date as text; an event's own time stays \
+         text when the words say what it is (\"STANDUP 09:30\"), and List, Table and Timeline items are not checked.\n\
          Generative material: Pattern (halftone, hatch, dotfield, rings) for illustration, Glyph (your own dot-matrix \
          pictogram, rows of 0/1) for a mark, Shape (hairlines on the 12-column grid) for a diagram, Image with dither \
          for a printed photo (import_image first). Image tone:\"color\" only where colour is the content: album art, \

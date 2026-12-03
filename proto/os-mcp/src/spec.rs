@@ -32,7 +32,7 @@ fn is_red_tone(tone: &str) -> bool {
 
 /// Binding filters the renderer knows; anything else passes the value through (and lints).
 const FILTERS: &[&str] = &[
-    "round", "upper", "time", "fixed", "pct", "take", "tail", "pluck", "last", "max", "min", "sum", "abs", "sign", "day", "date",
+    "round", "upper", "time", "fixed", "pct", "take", "tail", "pluck", "last", "max", "min", "sum", "abs", "sign", "day", "date", "ago",
 ];
 const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
 const LABEL_MAX: usize = 18;
@@ -125,6 +125,8 @@ pub struct Report {
     pub headings: Vec<String>,
     /// All visible text, for the language check.
     pub text: String,
+    /// Headline strings made only of times, weekdays and dates: (path, text, what they name). See [`static_times`].
+    pub stamps: Vec<(String, String, Stamp)>,
     pub root_type: String,
 }
 
@@ -401,6 +403,14 @@ impl Report {
             let k = if ty == "Heading" { "text" } else { "title" };
             self.headings.push(plain(p(k)).to_lowercase());
         }
+        // Headline strings that are nothing but a time or date (lists, tables and timelines are schedules: not checked).
+        for k in ["text", "label", "title", "value", "caption", "delta"] {
+            if let Some(s) = p(k).as_str().filter(|s| !s.contains("{{")) {
+                if let Some(st) = Stamp::parse(s) {
+                    self.stamps.push((format!("{path}.props.{k}"), s.to_string(), st));
+                }
+            }
+        }
         // Words and prose.
         for k in ["text", "label", "title", "value", "items", "by", "caption", "delta"] {
             self.add_text(p(k), matches!(ty, "Text" | "Markdown" | "Quote" | "Callout") && k == "text");
@@ -434,6 +444,149 @@ fn strip_bindings(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The local wall clock, for [`static_times`].
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    pub minute: u32,
+    /// 0 = Monday.
+    pub weekday: u32,
+    pub day: u32,
+    pub month: u32,
+}
+
+impl Clock {
+    /// Now, from `date` (local time, as the OS tools read it).
+    pub fn now() -> Option<Clock> {
+        let out = crate::ostools::cmd::run("date", &["+%H %M %u %d %m"]).ok()?;
+        let n: Vec<u32> = out.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        let [h, m, u, day, month] = n[..] else { return None };
+        Some(Clock { minute: h * 60 + m, weekday: u.checked_sub(1)?, day, month })
+    }
+}
+
+/// What a text made only of time and date words names: "14:32", "THURSDAY", "Thu, 3 Dec", "Perşembe 3 Aralık".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stamp {
+    /// Times of day, in minutes after midnight.
+    times: Vec<u32>,
+    weekdays: Vec<u32>,
+    months: Vec<u32>,
+    numbers: Vec<u32>,
+}
+
+/// Weekday names (Monday first) and month names (January first), English and Turkish, folded to ASCII.
+const WEEKDAYS: [&[&str]; 7] = [
+    &["monday", "mon", "pazartesi", "pzt"],
+    &["tuesday", "tue", "tues", "sali", "sal"],
+    &["wednesday", "wed", "carsamba", "car", "crs"],
+    &["thursday", "thu", "thur", "thurs", "persembe", "per", "prs"],
+    &["friday", "fri", "cuma", "cum"],
+    &["saturday", "sat", "cumartesi", "cmt", "cts"],
+    &["sunday", "sun", "pazar", "paz"],
+];
+const MONTHS: [&[&str]; 12] = [
+    &["january", "jan", "ocak", "oca"],
+    &["february", "feb", "subat", "sub"],
+    &["march", "mar", "mart"],
+    &["april", "apr", "nisan", "nis"],
+    &["may", "mayis"],
+    &["june", "jun", "haziran", "haz"],
+    &["july", "jul", "temmuz", "tem"],
+    &["august", "aug", "agustos", "agu"],
+    &["september", "sep", "sept", "eylul", "eyl"],
+    &["october", "oct", "ekim", "eki"],
+    &["november", "nov", "kasim", "kas"],
+    &["december", "dec", "aralik", "ara"],
+];
+/// Words that may stand next to a time or date without making it something else.
+const FILLER: &[&str] = &["am", "pm", "today", "bugun", "now", "simdi", "st", "nd", "rd", "th"];
+
+impl Stamp {
+    /// Some when every word is a time (HH:MM), a weekday, a month, a day or year number, or filler,
+    /// and at least one is a time, weekday or month. Anything else (a score "3:1", "STANDUP 09:30",
+    /// prose) is None.
+    pub fn parse(s: &str) -> Option<Stamp> {
+        let folded = fold(s);
+        let mut st = Stamp::default();
+        let mut pm = false;
+        for w in folded.split(|c: char| !(c.is_ascii_alphanumeric() || c == ':')).filter(|w| !w.is_empty()) {
+            if let Some((h, rest)) = w.split_once(':') {
+                let m = rest.split(':').next().unwrap_or("");
+                let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+                if h > 23 || m > 59 || rest.len() < 2 || !rest.chars().all(|c| c.is_ascii_digit() || c == ':') {
+                    return None;
+                }
+                st.times.push(h * 60 + m);
+            } else if let Some(d) = WEEKDAYS.iter().position(|names| names.contains(&w)) {
+                st.weekdays.push(d as u32);
+            } else if let Some(m) = MONTHS.iter().position(|names| names.contains(&w)) {
+                st.months.push(m as u32 + 1);
+            } else if FILLER.contains(&w) {
+                pm |= w == "pm";
+            } else {
+                let digits = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                let suffix = &w[digits.len()..];
+                let n = digits.parse::<u32>().ok()?;
+                let ordinal = suffix.is_empty() || ["st", "nd", "rd", "th"].contains(&suffix);
+                if !ordinal || !((1..=31).contains(&n) || (1900..=2200).contains(&n)) {
+                    return None;
+                }
+                st.numbers.push(n);
+            }
+        }
+        if pm {
+            st.times.iter_mut().filter(|t| **t < 12 * 60).for_each(|t| *t += 12 * 60);
+        }
+        (!st.times.is_empty() || !st.weekdays.is_empty() || !st.months.is_empty()).then_some(st)
+    }
+
+    /// Names the present moment: a time within half an hour of now, today's weekday, or today's date.
+    pub fn is_now(&self, now: Clock) -> bool {
+        let near = |t: &u32| {
+            let d = t.abs_diff(now.minute);
+            d.min(24 * 60 - d) <= 30
+        };
+        self.times.iter().any(near)
+            || self.weekdays.contains(&now.weekday)
+            || (self.months.contains(&now.month) && self.numbers.contains(&now.day))
+    }
+}
+
+/// Lowercase ASCII fold for matching English and Turkish names (İ/ı -> i, ş -> s, ğ -> g, ...).
+fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            '\u{307}' => None,
+            'ı' => Some('i'),
+            'ç' => Some('c'),
+            'ş' => Some('s'),
+            'ğ' => Some('g'),
+            'ö' => Some('o'),
+            'ü' => Some('u'),
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Errors for headline text that writes the current time, weekday or date as fixed text: it would be
+/// wrong a minute or a day later. Text that says what the time is for ("STANDUP 09:30"), schedules
+/// (List, Table, Timeline items) and other days stay allowed.
+pub fn static_times(r: &Report, now: Clock) -> Vec<String> {
+    r.stamps
+        .iter()
+        .filter(|(_, _, st)| st.is_now(now))
+        .map(|(path, s, _)| {
+            format!(
+                "{path}: \"{s}\" is the current time or date as fixed text, so it goes stale. Use a live binding: \
+                 {{{{clock|time}}}} (14:32), {{{{clock|day}}}} (THU), {{{{clock|date}}}} (3 DEC), or {{{{ts|ago}}}} (5 MIN AGO) \
+                 for a timestamp in your source; they work in any tile, with or without a source. If it is an event's \
+                 own time, say what it is (\"STANDUP 09:30\")."
+            )
+        })
+        .collect()
 }
 
 /// Density budget in lines for a tile size (§8.4 rule 7).
@@ -665,6 +818,62 @@ mod tests {
         let ok = |spec: Value| Report::check(&spec, "spec").errors;
         assert!(ok(json!({"type": "Image", "props": {"src": "{{art}}", "tone": "color"}})).is_empty());
         assert!(!ok(json!({"type": "Image", "props": {"src": "x.png", "tone": "sepia"}})).is_empty());
+    }
+
+    /// Thursday 3 December, 14:35.
+    const NOW: Clock = Clock { minute: 14 * 60 + 35, weekday: 3, day: 3, month: 12 };
+
+    fn stale(spec: Value) -> Vec<String> {
+        static_times(&Report::check(&spec, "spec"), NOW)
+    }
+
+    fn text(t: &str) -> Value {
+        json!({"type": "Text", "props": {"text": t}})
+    }
+
+    #[test]
+    fn static_current_times_and_dates_reject() {
+        let display = json!({"type": "Display", "props": {"value": "14:32", "label": "Thu 3 Dec"}});
+        let errors = stale(display);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|e| e.starts_with("spec.props.value: \"14:32\"") && e.contains("{{clock|time}}")), "{errors:?}");
+        for t in ["THURSDAY", "Perşembe, 3 Aralık", "PERŞEMBE", "3 ARA", "December 3rd", "2:20 PM", "Today · 14:50", "14:35:10"] {
+            assert_eq!(stale(text(t)).len(), 1, "{t}");
+        }
+        let heading = json!({"type": "Stack", "children": [{"type": "Heading", "props": {"text": "Bugün 3 Aralık 2026"}}]});
+        assert!(stale(heading)[0].starts_with("spec.children[0].props.text"));
+        // Midnight wraps.
+        let late = Clock { minute: 10, ..NOW };
+        assert_eq!(static_times(&Report::check(&text("23:50"), "spec"), late).len(), 1);
+    }
+
+    #[test]
+    fn other_times_dates_and_bindings_pass() {
+        for t in [
+            "3:1",
+            "15:30",
+            "Monday",
+            "12 DEC",
+            "December",
+            "Standup 14:30",
+            "Moved to Thursday",
+            "{{clock|time}}",
+            "{{clock|day}} {{clock|date}}",
+            "14:32:7x",
+            "25:00",
+        ] {
+            assert!(stale(text(t)).is_empty(), "{t}");
+        }
+        // Schedules are data, not the clock.
+        let timeline = json!({"type": "Timeline", "props": {"items": [{"at": "14:30", "text": "Review"}]}});
+        let list = json!({"type": "List", "props": {"items": ["14:30", "Thursday"]}});
+        assert!(stale(timeline).is_empty() && stale(list).is_empty());
+    }
+
+    #[test]
+    fn clock_filters_are_known() {
+        let r = Report::check(&text("{{clock|time}} · {{t|ago}}"), "spec");
+        assert!(r.lints.is_empty(), "{:?}", r.lints);
     }
 
     #[test]
