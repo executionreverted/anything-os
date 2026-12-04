@@ -26,8 +26,9 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 6 Type: at most 3 styles per tile (hero, body, muted). Labels are short nouns.
 7 Banned: separators \"·\" \"—\" \"//\" \"|\", numbering ornaments (\"01\", \"02/04\"), exclamation marks, filler, the
   current time or date typed as text ({{clock|time}}, {{clock|date}} are live).
-8 Glass for data, ceramic only for today's most important fact; `plate` gives one or two tiles per scene
-  their own colour. Prefer a live `source`; give elements stable keys.
+8 Every tile shares one panel colour: never ask for a coloured or pastel tile. A cell turns red only by state
+  (its hero has tone bad, its source fails). Ceramic marks today's most important fact (it ranks first, no fill);
+  `plate` tags one or two tiles per scene with a hue chip in the header. Prefer a live `source`; stable keys.
 9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
   steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
 10 Write in the language the last result names (LANG). Motion is opt-in: marquee:true (Text, Heading, List,
@@ -125,10 +126,10 @@ fn tile_guide() -> String {
          Words: at most {} per tile. Labels at most 18 characters, Metric/Display values at most 10.\n\
          Red (one per tile): tone accent|warn|bad, a Gauge or Progress past warn, a Chart highlight, a Timeline now, or \
          one Shape item with accent:true. A second red element is drawn as plain ink.\n\
-         Materials: glass by default for numbers; solid is chosen automatically for prose; ceramic is a light slab for \
-         today's single most important fact (at most one per six tiles, never on a fast source).\n\
+         Materials: glass by default for numbers; solid is chosen automatically for prose; ceramic marks \
+         today's single most important fact (layout rank, not a fill; every tile is one panel colour) (at most one per six tiles, never on a fast source).\n\
          Numbers: every Metric, Display, Gauge or Chart value comes from a source, a data_file the user named, or carries \
-         est:true (drawn with a dot-matrix ~).\n\
+         est:true (drawn with a ~). Hero numbers are big tabular figures; only a Countdown or Timer reads in dot-matrix.\n\
          Time: the root {{{{clock}}}} is the local wall clock in every tile, source or not, and turns over with the \
          minute; it is reserved, so a source field named clock is not reachable. {{{{clock|time}}}} 14:32, \
          {{{{clock|day}}}} THU / PER, {{{{clock|date}}}} 3 DEC / 3 ARA (the UI language), bare {{{{clock}}}} = the time; \
@@ -269,6 +270,8 @@ const DESKTOP_GUIDE: &str = "DESKTOP GUIDE
   tiles freely (holes are theirs to keep). New tiles take the first free hole; give render_ui a cell only when
   the user names a place. arrange proposes a new order, which the user keeps or reverts.
 - One hero tile: the most important fact today, often the only ceramic tile. Everything else is quieter.
+- One panel colour for every tile: never coloured or pastel tiles. A tile's cell goes red only when it fails (its
+  hero has tone bad, or its source breaks); `plate` is only the hue chip in a tile's header.
 - Vary the forms: no more than 3 tiles built from the same main component; mix numbers, a chart, a list, a visual.
 - Spread red: at most one red element per tile, and only a few tiles with red at all.
 - Keep rows balanced: a dense tile next to a light one.

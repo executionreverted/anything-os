@@ -77,9 +77,12 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          SPEC (last): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
          key, min, span, grow and menu; no colour props, never a Card at the root.\nComponents (* = required):\n{}tone: {}. \
          Colour (accent orange, warn/bad red) only from a tone, a Gauge, Ring or Progress past warn, a Chart highlight, a Timeline now or \
-         a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (default), ceramic (only \
-         today's single most important fact). plate: one hue of the ring for the tile itself, at most 2 per \
-         scene. salience ambient|normal|notable.\n\
+         a Shape accent: at most one per tile. Every tile is printed on one panel colour: there are no coloured or \
+         pastel tiles. The cell is tinted only by state: red when its hero (first Metric, Display, Gauge or Badge) has \
+         tone bad or its source fails, orange for warn.\nsize (columns x rows): {}. material: glass (default), ceramic \
+         (only today's single most important fact: it ranks the tile first, it is not a fill). plate: the hue of the \
+         small square chip in the tile's header (a tag, never a fill), at most 2 per scene. salience \
+         ambient|normal|notable.\n\
          LAYOUT: every tile has its own cell on each workspace and the user moves tiles freely (holes stay). A new \
          tile takes the first free hole that fits, or the `cell` you pass; the result ends with the desktop map \
          (each tile's [col, row]). Pass cell only when the user asked for a place; arrange only when they ask for \
@@ -136,7 +139,7 @@ pub(crate) fn schema_render_ui() -> Value {
                 "description": "optional focus view when the user opens the tile (same components and bindings): the full list, more metrics, sources. Omit it when the tile shows everything."
             },
             "material": { "type": "string", "enum": MATERIALS },
-            "plate": { "type": "string", "enum": plate_names(), "description": "the tile's own colour from the plate ring (none clears it); at most 2 plated tiles per desktop or workspace" },
+            "plate": { "type": "string", "enum": plate_names(), "description": "the hue of the square chip in the tile's header (a tag, not a fill: every tile shares one panel colour); none clears it; at most 2 plated tiles per desktop or workspace" },
             "motion": {
                 "type": "object",
                 "properties": { "appear": { "type": "string", "enum": APPEAR }, "update": { "type": "string", "enum": UPDATE } }

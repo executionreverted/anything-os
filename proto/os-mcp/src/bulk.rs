@@ -91,7 +91,7 @@ pub const TOOLS: &[Tool] = &[
                         "properties": {
                             "size": { "type": "string", "enum": SIZES },
                             "title": { "type": "string", "description": "only when exactly one tile is selected" },
-                            "tone": { "type": "string", "enum": ["default", "inverse"] }
+                            "tone": { "type": "string", "enum": ["default", "inverse"], "description": "inverse ranks the tile as notable; every tile keeps the one panel colour" }
                         }
                     }
                 }),
