@@ -1,0 +1,8 @@
+[package]
+name = "os-docs"
+version = "0.1.0"
+edition = "2021"
+description = "Documents the agent writes for the user to read (scrolls): versioned Markdown under ~/artifacts/docs, shared by os-mcp, os-shell and os-scroll"
+
+[dependencies]
+serde_json = "1"
