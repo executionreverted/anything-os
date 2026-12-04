@@ -85,11 +85,18 @@ pub struct Item {
     pub icon: Option<Icon>,
     /// A workspace logo's dot glyph at the row's end (the workspace menu's logo rows).
     pub logo: Option<crate::bar::ui::Rows>,
+    /// Shown but not usable (the workspace menu's Move left on the first cartridge): faint, never
+    /// hovered, selected or run.
+    pub disabled: bool,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, action: Action) -> Self {
-        Self { label: label.into(), action: Some(action), danger: false, icon: None, logo: None }
+        Self { label: label.into(), action: Some(action), danger: false, icon: None, logo: None, disabled: false }
+    }
+    /// Whether the row can be hovered, selected and run.
+    pub fn usable(&self) -> bool {
+        self.action.is_some() && !self.disabled
     }
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -100,7 +107,7 @@ impl Item {
         self
     }
     pub fn sep() -> Self {
-        Self { label: String::new(), action: None, danger: false, icon: None, logo: None }
+        Self { label: String::new(), action: None, danger: false, icon: None, logo: None, disabled: false }
     }
 }
 
@@ -142,7 +149,7 @@ impl Menu {
 
     /// Moves the keyboard selection to the next (or previous) item that has an action.
     pub fn move_hover(&mut self, delta: isize) {
-        let rows: Vec<usize> = self.items.iter().enumerate().filter(|(_, it)| it.action.is_some()).map(|(i, _)| i).collect();
+        let rows: Vec<usize> = self.items.iter().enumerate().filter(|(_, it)| it.usable()).map(|(i, _)| i).collect();
         if rows.is_empty() {
             return;
         }
@@ -157,7 +164,7 @@ impl Menu {
 
     /// The hovered item's action.
     pub fn hovered_action(&self) -> Option<Action> {
-        self.hover.and_then(|h| self.items.get(h)).and_then(|it| it.action.clone())
+        self.hover.and_then(|h| self.items.get(h)).filter(|it| it.usable()).and_then(|it| it.action.clone())
     }
 
     /// Top of each item inside the menu (below the padding and the title).
@@ -635,8 +642,15 @@ impl Shell {
                 let Some(action) = it.action.clone() else {
                     return div().h(px(SEP_H)).flex().items_center().px(px(10.0)).child(div().h(px(1.0)).w_full().bg(style::edge())).into_any_element();
                 };
-                let hot = hover == Some(i);
-                let ink = if it.danger && hot { style::red() } else { style::text() }; // red: DESTRUCTIVE (hovered only)
+                let disabled = it.disabled;
+                let hot = hover == Some(i) && !disabled;
+                let ink = if disabled {
+                    style::faint()
+                } else if it.danger && hot {
+                    style::red() // red: DESTRUCTIVE (hovered only)
+                } else {
+                    style::text()
+                };
                 // The row being renamed: its text with the overview's caret, typed in place.
                 let edit = editing.as_ref().filter(|e| e.row == i);
                 let text = match edit {
@@ -659,11 +673,14 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .cursor_pointer()
+                    .when(!disabled, |d| d.cursor_pointer())
                     .text_color(ink)
                     .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
                         if let Some(m) = this.desk.menu.as_mut() {
-                            if *hovered {
+                            if *hovered && disabled {
+                                // A disabled row takes no slab; the pointer on it leaves the others.
+                                m.hover = None;
+                            } else if *hovered {
                                 m.hover = Some(i);
                             } else if m.hover == Some(i) {
                                 m.hover = None;
@@ -673,7 +690,7 @@ impl Shell {
                     }))
                     .when(icons, |d| {
                         d.child(match it.icon {
-                            Some(glyph) => icon(glyph, 14.0, if hot { ink } else { style::muted() }).into_any_element(),
+                            Some(glyph) => icon(glyph, 14.0, if hot || disabled { ink } else { style::muted() }).into_any_element(),
                             None => div().flex_none().size(px(14.0)).into_any_element(),
                         })
                     })
@@ -683,6 +700,9 @@ impl Shell {
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
                             cx.stop_propagation();
+                            if disabled {
+                                return;
+                            }
                             // Rename edits the row in place; the menu stays.
                             if let Action::Ws(crate::wsmenu::WsAct::Rename(ws)) = &action {
                                 this.menu_rename(i, ws.clone());
@@ -785,4 +805,27 @@ fn spread(a: Bounds<gpui::Pixels>, b: Bounds<gpui::Pixels>) -> f32 {
 fn mix(a: Bounds<gpui::Pixels>, b: Bounds<gpui::Pixels>, t: f32) -> Bounds<gpui::Pixels> {
     let l = |p: gpui::Pixels, q: gpui::Pixels| p + (q - p) * t;
     Bounds::new(point(l(a.origin.x, b.origin.x), l(a.origin.y, b.origin.y)), size(l(a.size.width, b.size.width), l(a.size.height, b.size.height)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(items: Vec<Item>) -> Menu {
+        Menu { part: Part::Desktop, x: 0.0, y: 0.0, title: String::new(), items, hover: None, instances: None, edit: None, rect: None, slab: Slab::new(), clock: Clock::new(), opened: Instant::now(), moving: false }
+    }
+
+    #[test]
+    fn a_disabled_row_is_never_selected_or_run() {
+        let off = Item { disabled: true, ..Item::new("Move left", Action::Slash("/a")) };
+        let on = Item::new("Move right", Action::Slash("/b"));
+        assert!(!off.usable() && on.usable() && !Item::sep().usable());
+        let mut m = menu(vec![off, Item::sep(), on]);
+        m.move_hover(1);
+        assert_eq!(m.hover, Some(2), "the keyboard skips the disabled row");
+        m.move_hover(1);
+        assert_eq!(m.hover, Some(2), "and wraps past it");
+        m.hover = Some(0);
+        assert!(m.hovered_action().is_none(), "Enter on it runs nothing");
+    }
 }

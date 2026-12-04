@@ -43,6 +43,8 @@ pub enum WsAct {
     Reset(String),
     /// The workspace's tile history (tilehist.rs), as the bar's dropdown under its tab.
     History(String),
+    /// `os-ws order NAME...`: the bar's cartridges in this order (Move left/right, a drag in the bar).
+    Order(Vec<String>),
 }
 
 impl WsAct {
@@ -51,6 +53,7 @@ impl WsAct {
         match self {
             WsAct::Set { ws, key, value } => Some(vec!["set".into(), ws.clone(), key.to_string(), value.clone()]),
             WsAct::Reset(ws) => Some(vec!["reset".into(), ws.clone()]),
+            WsAct::Order(names) => Some(std::iter::once("order".to_string()).chain(names.iter().cloned()).collect()),
             _ => None,
         }
     }
@@ -65,14 +68,34 @@ pub struct Row {
     pub danger: bool,
     /// A logo's dot glyph at the row's end.
     pub logo: Option<crate::bar::ui::Rows>,
+    /// Shown faint and not usable (Move left on the first cartridge, Move right on the last).
+    pub disabled: bool,
 }
 
 fn row(label: impl Into<String>, icon: Option<Icon>, act: WsAct) -> Row {
-    Row { label: label.into(), icon, act: Some(act), danger: false, logo: None }
+    Row { label: label.into(), icon, act: Some(act), danger: false, logo: None, disabled: false }
 }
 
 fn sep() -> Row {
-    Row { label: String::new(), icon: None, act: None, danger: false, logo: None }
+    Row { label: String::new(), icon: None, act: None, danger: false, logo: None, disabled: false }
+}
+
+/// The bar's order with `ws` one place left (`left`) or right; None at that end (or not in the bar).
+pub(crate) fn shifted(order: &[String], ws: &str, left: bool) -> Option<Vec<String>> {
+    let at = order.iter().position(|n| n == ws)?;
+    let to = if left { at.checked_sub(1)? } else { Some(at + 1).filter(|t| *t < order.len())? };
+    let mut out = order.to_vec();
+    out.swap(at, to);
+    Some(out)
+}
+
+/// Move left and Move right for `ws` in the bar's `order`; a row that cannot move is disabled.
+fn move_rows(ws: &str, order: &[String]) -> [Row; 2] {
+    let one = |left: bool, key: &'static str, icon: Icon| match shifted(order, ws, left) {
+        Some(o) => row(i18n::t(key), Some(icon), WsAct::Order(o)),
+        None => Row { disabled: true, ..row(i18n::t(key), Some(icon), WsAct::Order(order.to_vec())) },
+    };
+    [one(true, "wsm_move_left", Icon::ArrowLeft), one(false, "wsm_move_right", Icon::ArrowRight)]
 }
 
 fn hue_name(h: &str) -> &'static str {
@@ -157,8 +180,9 @@ fn label_key() -> &'static str {
     }
 }
 
-/// The rows of `page` for workspace `d`. A choice row marks the current value with a check.
-pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
+/// The rows of `page` for workspace `d`; `order` is the bar's order (names), for Move left/right. A
+/// choice row marks the current value with a check.
+pub fn rows(d: &WsDef, page: Page, order: &[String]) -> Vec<Row> {
     let ws = d.name.clone();
     let set = |key: &'static str, value: &str| WsAct::Set { ws: ws.clone(), key, value: value.to_string() };
     let check = |on: bool| on.then_some(Icon::Check);
@@ -194,8 +218,11 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
                 .flatten(),
         )
         .chain([sep()])
-        // Out of the bar onto the shelf (bar/cartridge.rs); Home stays.
-        .chain((d.index != 1).then(|| row(i18n::t("wsm_eject"), Some(Icon::Archive), set("enabled", "false"))))
+        // Its place in the bar (the same `os-ws order` a drag runs, bar/wsorder.rs).
+        .chain(move_rows(&ws, order))
+        .chain([sep()])
+        // Out of the bar onto the shelf (bar/cartridge.rs); Home stays, wherever it sits.
+        .chain((d.name != "work").then(|| row(i18n::t("wsm_eject"), Some(Icon::Archive), set("enabled", "false"))))
         .chain([Row { danger: true, ..row(i18n::t("wsm_reset"), Some(Icon::Refresh), WsAct::Reset(ws.clone())) }])
         .collect(),
         Page::Hue => {
@@ -297,7 +324,8 @@ impl Shell {
 
     fn ws_menu_page(&mut self, ws: &str, page: Page) {
         let Some(d) = self.ws.by_name(ws).cloned() else { return };
-        let items = rows(&d, page)
+        let order = self.ws.bar_order();
+        let items = rows(&d, page, &order)
             .into_iter()
             .map(|r| match r.act {
                 None => Item::sep(),
@@ -305,6 +333,7 @@ impl Shell {
                     let mut it = Item::new(r.label, Action::Ws(act));
                     it.icon = r.icon;
                     it.logo = r.logo;
+                    it.disabled = r.disabled;
                     if r.danger {
                         it = it.danger();
                     }
@@ -327,6 +356,7 @@ impl Shell {
             WsAct::History(ws) => self.open_history(&ws),
             // Rename is edited in its own row of the open menu (`menu_rename`); without the menu, nothing.
             WsAct::Rename(_) => {}
+            WsAct::Order(names) => self.ws_reorder(names),
             act => self.ws_run(act),
         }
         cx.notify();
@@ -365,7 +395,17 @@ impl Shell {
         true
     }
 
-    /// `os-ws set` / `os-ws reset` off the UI thread; a failure shows as a caption.
+    /// The bar's cartridges in a new order: shown at once (`Ws::bar_order`), then `os-ws order` renumbers
+    /// them and defs.json brings the real numbers; a failure puts the old order back.
+    pub(crate) fn ws_reorder(&mut self, names: Vec<String>) {
+        if names == self.ws.bar_order() {
+            return;
+        }
+        self.ws.order_pending = Some((names.clone(), std::time::Instant::now()));
+        self.ws_run(WsAct::Order(names));
+    }
+
+    /// `os-ws set` / `os-ws reset` / `os-ws order` off the UI thread; a failure shows as a caption.
     pub(crate) fn ws_run(&mut self, act: WsAct) {
         let Some(argv) = act.argv() else { return };
         let tx = self.ws.done_tx.clone();
@@ -392,8 +432,9 @@ mod tests {
         .remove(0)
     }
 
+    /// What the usable rows do (a disabled row does nothing).
     fn acts(rows: &[Row]) -> Vec<WsAct> {
-        rows.iter().filter_map(|r| r.act.clone()).collect()
+        rows.iter().filter(|r| !r.disabled).filter_map(|r| r.act.clone()).collect()
     }
 
     fn sets(rows: &[Row]) -> Vec<Vec<String>> {
@@ -407,7 +448,7 @@ mod tests {
     #[test]
     fn the_main_page_opens_the_pages_and_toggles_globals() {
         let d = def();
-        let main = rows(&d, Page::Main);
+        let main = rows(&d, Page::Main, &[]);
         let a = acts(&main);
         assert_eq!(a[0], WsAct::Rename("work".into()));
         for p in [Page::Hue, Page::Logo, Page::Type, Page::Layout, Page::Tiles, Page::Hint] {
@@ -415,18 +456,58 @@ mod tests {
         }
         assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])], "Home is never ejected");
         let mut fun = d.clone();
-        fun.index = 3;
-        assert_eq!(sets(&rows(&fun, Page::Main))[1], v(&["set", "work", "enabled", "false"]), "eject: onto the shelf, before reset");
+        fun.name = "fun".into();
+        assert_eq!(sets(&rows(&fun, Page::Main, &[]))[1], v(&["set", "fun", "enabled", "false"]), "eject: onto the shelf, before reset");
+        // Home moved off number 1 still never ejects; another workspace at 1 does.
+        let mut home = d.clone();
+        home.index = 3;
+        assert!(!sets(&rows(&home, Page::Main, &[])).iter().any(|a| a.get(2).map(String::as_str) == Some("enabled")));
+        fun.index = 1;
+        assert!(sets(&rows(&fun, Page::Main, &[])).contains(&v(&["set", "fun", "enabled", "false"])));
         assert!(main.last().unwrap().danger, "reset is the danger row, last");
         // Showing them already: the row hides them.
         let mut shown = d.clone();
         shown.show_global = true;
-        assert_eq!(sets(&rows(&shown, Page::Main))[0], v(&["set", "work", "tiles.show_global", "false"]));
+        assert_eq!(sets(&rows(&shown, Page::Main, &[]))[0], v(&["set", "work", "tiles.show_global", "false"]));
+    }
+
+    #[test]
+    fn move_left_and_right_are_disabled_at_the_ends() {
+        let order = v(&["work", "focus", "fun"]);
+        let moves = |name: &str| -> Vec<(String, bool, Option<WsAct>)> {
+            let mut d = def();
+            d.name = name.into();
+            rows(&d, Page::Main, &order)
+                .into_iter()
+                .filter(|r| matches!(r.act, Some(WsAct::Order(_))))
+                .map(|r| (r.label, r.disabled, r.act))
+                .collect()
+        };
+        let first = moves("work");
+        assert_eq!(first.len(), 2);
+        assert_eq!((first[0].0.as_str(), first[0].1), (i18n::t("wsm_move_left"), true), "the first cannot go left");
+        assert_eq!((first[1].0.as_str(), first[1].1), (i18n::t("wsm_move_right"), false));
+        assert_eq!(first[1].2, Some(WsAct::Order(v(&["focus", "work", "fun"]))));
+        let mid = moves("focus");
+        assert!(!mid[0].1 && !mid[1].1, "the middle one goes both ways");
+        assert_eq!(mid[0].2, Some(WsAct::Order(v(&["focus", "work", "fun"]))));
+        assert_eq!(mid[1].2, Some(WsAct::Order(v(&["work", "fun", "focus"]))));
+        let last = moves("fun");
+        assert!(!last[0].1 && last[1].1, "the last cannot go right");
+        // Not in the order (or the only one): both disabled.
+        assert!(moves("other").iter().all(|m| m.1));
+        // The command they run: the same `os-ws order` a drag does.
+        assert_eq!(WsAct::Order(v(&["focus", "work"])).argv(), Some(v(&["order", "focus", "work"])));
+        // The icons come from the OS set.
+        let d = def();
+        let r = rows(&d, Page::Main, &order);
+        let icons: Vec<Option<Icon>> = r.iter().filter(|r| matches!(r.act, Some(WsAct::Order(_)))).map(|r| r.icon).collect();
+        assert_eq!(icons, vec![Some(Icon::ArrowLeft), Some(Icon::ArrowRight)]);
     }
 
     #[test]
     fn the_history_row_opens_the_workspaces_history() {
-        let main = rows(&def(), Page::Main);
+        let main = rows(&def(), Page::Main, &[]);
         let h = main.iter().find(|r| r.act == Some(WsAct::History("work".into()))).expect("a History row");
         assert_eq!(h.label, i18n::t("wsm_history"));
         assert_eq!(h.icon, Some(Icon::Clock));
@@ -441,23 +522,23 @@ mod tests {
     #[test]
     fn every_choice_maps_to_an_os_ws_key_os_ws_accepts() {
         let d = def();
-        let hue = sets(&rows(&d, Page::Hue));
+        let hue = sets(&rows(&d, Page::Hue, &[]));
         assert_eq!(hue[0], v(&["set", "work", "hue", ""]), "none: neutral");
         assert_eq!(hue.len(), 1 + os_wsfiles::HUES.len());
         assert!(hue.contains(&v(&["set", "work", "hue", "mint"])));
-        assert_eq!(sets(&rows(&d, Page::Layout)), vec![v(&["set", "work", "layout.mode", "tiled"]), v(&["set", "work", "layout.mode", "monocle"]), v(&["set", "work", "layout.mode", "floating"])]);
-        assert_eq!(sets(&rows(&d, Page::Tiles)), vec![v(&["set", "work", "tiles.policy", "agent"]), v(&["set", "work", "tiles.policy", "fixed"]), v(&["set", "work", "tiles.policy", "none"])]);
-        let hints = sets(&rows(&d, Page::Hint));
+        assert_eq!(sets(&rows(&d, Page::Layout, &[])), vec![v(&["set", "work", "layout.mode", "tiled"]), v(&["set", "work", "layout.mode", "monocle"]), v(&["set", "work", "layout.mode", "floating"])]);
+        assert_eq!(sets(&rows(&d, Page::Tiles, &[])), vec![v(&["set", "work", "tiles.policy", "agent"]), v(&["set", "work", "tiles.policy", "fixed"]), v(&["set", "work", "tiles.policy", "none"])]);
+        let hints = sets(&rows(&d, Page::Hint, &[]));
         assert_eq!(hints.len(), HINTS.len());
         assert_eq!(hints[2], v(&["set", "work", "tiles.compose_hint", "4"]));
-        let logos = sets(&rows(&d, Page::Logo));
+        let logos = sets(&rows(&d, Page::Logo, &[]));
         assert_eq!(logos.len(), os_wsfiles::logo::LOGOS.len(), "the dot and the curated icons");
         assert_eq!(logos[0], v(&["set", "work", "icon", "dot"]));
         assert!(logos.contains(&v(&["set", "work", "icon", "gamepad-2"])));
         // Only keys `os-ws set` takes (os-workspaces userset.rs SET_KEYS).
         let keys = ["label.en", "label.tr", "hue", "icon", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
         for p in [Page::Main, Page::Hue, Page::Logo, Page::Type, Page::Layout, Page::Tiles, Page::Hint] {
-            for a in acts(&rows(&d, p)) {
+            for a in acts(&rows(&d, p, &[])) {
                 if let WsAct::Set { key, .. } = a {
                     assert!(keys.contains(&key), "{key}");
                 }
@@ -469,7 +550,7 @@ mod tests {
     fn the_current_value_is_checked_and_pages_lead_back() {
         let d = def();
         for (page, current) in [(Page::Hue, "hue_sky"), (Page::Type, "wst_tiles"), (Page::Layout, "mode_tiled"), (Page::Tiles, "pol_agent")] {
-            let r = rows(&d, page);
+            let r = rows(&d, page, &[]);
             assert_eq!(r[0].act, Some(WsAct::Open("work".into(), Page::Main)), "{page:?}: back first");
             let checked: Vec<&Row> = r.iter().filter(|r| r.icon == Some(Icon::Check)).collect();
             assert_eq!(checked.len(), 1, "{page:?}");
@@ -480,21 +561,21 @@ mod tests {
     #[test]
     fn the_type_row_switches_between_tiles_and_apps() {
         let d = def();
-        let main = rows(&d, Page::Main);
+        let main = rows(&d, Page::Main, &[]);
         let ty = main.iter().find(|r| r.act == Some(WsAct::Open("work".into(), Page::Type))).expect("a Type row");
         assert_eq!(ty.label, i18n::tf("wsm_type", i18n::t("wst_tiles")));
         assert_eq!(ty.icon, Some(Icon::Grid));
-        let page = rows(&d, Page::Type);
+        let page = rows(&d, Page::Type, &[]);
         assert_eq!(sets(&page), vec![v(&["set", "work", "type", "tiles"]), v(&["set", "work", "type", "apps"])]);
         assert_eq!(page[2].icon, Some(Icon::Check), "the current type is checked");
         assert_eq!(page[3].icon, Some(Icon::AppWindow), "the other keeps its icon");
         // An app workspace: the type row says so, the check moves, and the tile rows go (their values stay).
         let mut apps = d.clone();
         apps.kind = WsType::Apps;
-        let main = rows(&apps, Page::Main);
+        let main = rows(&apps, Page::Main, &[]);
         let ty = main.iter().find(|r| r.act == Some(WsAct::Open("work".into(), Page::Type))).unwrap();
         assert_eq!(ty.icon, Some(Icon::AppWindow));
-        let page = rows(&apps, Page::Type);
+        let page = rows(&apps, Page::Type, &[]);
         assert_eq!((page[2].icon, page[3].icon), (Some(Icon::Grid), Some(Icon::Check)));
         let a = acts(&main);
         assert!(!a.contains(&WsAct::Open("work".into(), Page::Tiles)) && !a.contains(&WsAct::Open("work".into(), Page::Hint)));
@@ -506,19 +587,19 @@ mod tests {
     fn the_logo_page_checks_the_current_logo() {
         let mut d = def();
         d.icon = "target".into();
-        let r = rows(&d, Page::Logo);
+        let r = rows(&d, Page::Logo, &[]);
         let checked: Vec<&Row> = r.iter().filter(|r| r.icon == Some(Icon::Check)).collect();
         assert_eq!(checked.len(), 1);
         assert_eq!(checked[0].act, Some(WsAct::Set { ws: "work".into(), key: "icon", value: "crosshair".into() }), "an older name is its icon");
         // An agent's drawing: its own row, checked, on top.
         d.icon = "custom".into();
-        let r = rows(&d, Page::Logo);
+        let r = rows(&d, Page::Logo, &[]);
         assert_eq!(r[2].icon, Some(Icon::Check));
         assert_eq!(r[2].label, logo_name("custom"));
         assert_eq!(r.len(), 3 + os_wsfiles::logo::LOGOS.len());
         // Home's dot.
         d.icon = "dot".into();
-        assert_eq!(rows(&d, Page::Logo)[2].icon, Some(Icon::Check));
+        assert_eq!(rows(&d, Page::Logo, &[])[2].icon, Some(Icon::Check));
     }
 
     #[test]

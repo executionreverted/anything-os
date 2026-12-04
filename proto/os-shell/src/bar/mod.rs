@@ -19,6 +19,7 @@ pub mod sound;
 pub mod ui;
 pub mod weather;
 pub mod wsdrop;
+pub mod wsorder;
 pub mod wstabs;
 pub mod wsthumbs;
 

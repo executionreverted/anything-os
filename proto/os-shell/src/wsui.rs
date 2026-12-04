@@ -193,9 +193,11 @@ impl Shell {
     /// The intent workspaces as the top bar shows them: the active one, and those being composed.
     pub(crate) fn ws_tabs(&self) -> Vec<WsTab> {
         let active = self.ws.active.id;
-        self.ws
-            .defs
+        // In the bar's order: a reorder just made shows before os-ws has renumbered (workspaces.rs).
+        let order = self.ws.bar_order();
+        order
             .iter()
+            .filter_map(|n| self.ws.by_name(n))
             .map(|d| WsTab {
                 index: d.index,
                 name: d.name.clone(),

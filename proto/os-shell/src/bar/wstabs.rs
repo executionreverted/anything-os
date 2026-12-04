@@ -4,7 +4,8 @@
 //! a tooltip. The active one has the pressed-key fill and its logo in its plate hue (the action colour
 //! without one). A small dot marks a workspace the composer is preparing (its tooltip says so). A click
 //! switches to it (Hyprland, which also sends the event the cartridges follow); a click on the active
-//! one opens the overview; a right click opens the workspace's settings menu under it (wsmenu.rs). The
+//! one opens the overview; dragged sideways, the cartridges reorder (bar/wsorder.rs, `os-ws order`); a
+//! right click opens the workspace's settings menu under it (wsmenu.rs). The
 //! `+` key after them opens the shelf of saved and suggested cartridges (bar/cartridge.rs).
 //!
 //! Each cartridge carries one dot per window on its workspace (at most five, then a plus) along its
@@ -35,7 +36,7 @@ use crate::i18n::Upper;
 use crate::topbar::{key_frame, key_text, short, Bar, Module, Snap, KEY_GAP, KEY_H, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
-use gpui::{canvas, div, fill, img, point, prelude::*, px, size, svg, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
+use gpui::{canvas, deferred, div, fill, img, point, prelude::*, px, size, svg, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::style::Plate;
 use std::cell::RefCell;
@@ -77,10 +78,14 @@ pub(crate) struct Tabs {
     /// The bar follows Hyprland's window view (started at the first frame).
     watching: bool,
     /// The inactive tab under the pointer, and whether the pointer is over the open peek.
-    hover: Option<i64>,
+    pub(super) hover: Option<i64>,
     over_peek: bool,
     /// Bumped on every hover change: a pending open or close acts only if nothing changed since.
-    hover_gen: u64,
+    pub(super) hover_gen: u64,
+    /// The cartridges as last drawn, in order: (name, workspace number).
+    pub(super) shown: Vec<(String, i64)>,
+    /// A press on a cartridge and the drag that reorders them (bar/wsorder.rs).
+    pub(crate) reorder: super::wsorder::Reorder,
     /// The peek's window under the pointer (its address).
     peek_window: Option<String>,
     /// The windows' pictures (bar/wsthumbs.rs).
@@ -106,6 +111,8 @@ impl Tabs {
             hover: None,
             over_peek: false,
             hover_gen: 0,
+            shown: Vec::new(),
+            reorder: Default::default(),
             peek_window: None,
             thumbs: super::wsthumbs::Thumbs::new(),
             rules: Arc::default(),
@@ -444,12 +451,16 @@ impl Bar {
         .detach();
     }
 
-    fn peeking(&self) -> bool {
+    pub(super) fn peeking(&self) -> bool {
         matches!(self.open_module(), Some(Module::Peek(_)))
     }
 
     /// The pointer entered or left a tab.
     fn hover_tab(&mut self, ws: i64, entered: bool, active: bool, cx: &mut Context<Self>) {
+        // A press held on a cartridge (a click or a drag to reorder): no card.
+        if self.ws_tabs.reorder.press.is_some() {
+            return;
+        }
         let t = &mut self.ws_tabs;
         if entered {
             t.hover = (!active).then_some(ws);
@@ -470,7 +481,7 @@ impl Bar {
             // A context menu is open (the workspace's right-click menu or any other): no card over it.
             Some(_) if self.shell.read(cx).desk.menu.is_some() => {}
             Some(ws) => self.after_hover(HOVER_DELAY, cx, move |bar, cx| {
-                if bar.open_module().is_none() && bar.shell.read(cx).desk.menu.is_none() {
+                if bar.open_module().is_none() && bar.shell.read(cx).desk.menu.is_none() && bar.ws_tabs.reorder.press.is_none() {
                     bar.peek(ws, cx);
                 }
             }),
@@ -511,6 +522,16 @@ impl Bar {
             Some(Module::Peek(ws)) => Some(ws),
             _ => None,
         };
+        // The bar's order as the shell has it this moment: a reorder just dropped shows at once.
+        let order = self.shell.read(cx).ws.bar_order();
+        let mut tabs: Vec<&WsTab> = tabs.iter().collect();
+        tabs.sort_by_key(|t| order.iter().position(|n| *n == t.name).unwrap_or(usize::MAX));
+        self.ws_tabs.shown = tabs.iter().map(|t| (t.name.clone(), t.index)).collect();
+        let (offsets, easing) = self.ws_tabs.reorder.offsets();
+        if easing {
+            window.request_animation_frame();
+        }
+        let dragged = self.ws_tabs.reorder.press.as_ref().filter(|p| p.dragging()).map(|p| p.name().to_string());
         let p = &self.ws_tabs;
         let (drop, hover) = (p.drag.target, p.hover);
         let measured = p.tabs.clone();
@@ -521,13 +542,19 @@ impl Bar {
             .map(|t| {
                 let (index, active, rects, modules) = (t.index, t.active, measured.clone(), modules.clone());
                 let name = t.name.clone();
-                let lit = active || hover == Some(index) || peeked == Some(index) || drop == Some(index);
+                let held = dragged.as_deref() == Some(t.name.as_str());
+                let lit = active || held || hover == Some(index) || peeked == Some(index) || drop == Some(index);
                 let ink = if lit { style::text() } else { style::muted() };
                 // The logo carries the hue on the active one (the action colour without a hue).
                 let logo_ink = if active { t.hue.map_or(style::accent(), |p| p.fill()) } else { ink };
                 let label = cart::sticker(&t.label, compact && !active);
-                key_frame(("ws-tab", t.index as usize).into(), active)
+                let shift = offsets.get(&t.name).copied().unwrap_or(0.0);
+                let tab = key_frame(("ws-tab", t.index as usize).into(), active)
                     .when(active, |d| d.cursor_default())
+                    // Reordering (bar/wsorder.rs): drawn aside from its seat; the dragged one has the
+                    // hover fill (the active one keeps its pressed fill).
+                    .when(shift != 0.0, |d| d.left(px(shift)))
+                    .when(held && !active, |d| d.bg(style::key_hover()))
                     // A window dragged over it lands here when let go (bar/wsdrop.rs).
                     .when(drop == Some(index), |d| d.bg(style::key_hover()))
                     .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
@@ -542,7 +569,8 @@ impl Bar {
                                 // The card grows out of the cartridge it belongs to.
                                 modules.borrow_mut().insert(Module::Peek(index), b);
                                 modules.borrow_mut().insert(Module::History(index), b);
-                                let r = (f32::from(b.origin.x), f32::from(b.size.width));
+                                // Its seat: where the row lays it out, without a reorder's offset.
+                                let r = (f32::from(b.origin.x) - shift, f32::from(b.size.width));
                                 if rects.borrow_mut().insert(index, r) != Some(r) {
                                     window.request_animation_frame();
                                 }
@@ -555,20 +583,22 @@ impl Bar {
                         .size_full(),
                     )
                     .on_hover(cx.listener(move |bar, entered: &bool, _, cx| bar.hover_tab(index, *entered, active, cx)))
+                    // A press: a click when let go where it began (switch, or the overview on the
+                    // active one), a drag to reorder once it moves (bar/wsorder.rs).
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |bar, _, _, cx| {
-                            cx.stop_propagation();
-                            if bar.peeking() {
-                                bar.close(cx);
-                            }
-                            if !active {
-                                hyprws::focus(index);
-                            } else {
-                                // The active cartridge opens the workspace overview (overview.rs).
-                                bar.shell.update(cx, |shell, cx| shell.toggle_overview(cx));
+                        cx.listener({
+                            let name = name.clone();
+                            move |bar, e: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                bar.order_press(&name, index, active, f32::from(e.position.x), window, cx);
                             }
                         }),
+                    )
+                    // A quick click can end before the window-level listeners are in place.
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|bar, e: &gpui::MouseUpEvent, _, cx| bar.order_release(f32::from(e.position.x), f32::from(e.position.y), cx)),
                     )
                     // Right click: the workspace's settings menu, under the cartridge (wsmenu.rs).
                     .on_mouse_down(
@@ -584,13 +614,19 @@ impl Bar {
                                 cx.notify();
                             });
                         }),
-                    )
-                    .into_any_element()
+                    );
+                // The dragged one is drawn over its neighbours.
+                if held {
+                    deferred(tab).with_priority(1).into_any_element()
+                } else {
+                    tab.into_any_element()
+                }
             })
             .collect();
         let slot = self.shelf_slot(cx);
+        let listeners = self.order_listeners(cx);
         // One row of bar keys, spaced as the right-side modules.
-        Some(div().flex_none().h(px(KEY_H)).flex().items_center().gap(px(KEY_GAP)).children(items).child(slot).into_any_element())
+        Some(div().flex_none().h(px(KEY_H)).flex().items_center().gap(px(KEY_GAP)).children(items).child(slot).children(listeners).into_any_element())
     }
 
     /// Edit on a card: the right-click menu, under the workspace's cartridge.

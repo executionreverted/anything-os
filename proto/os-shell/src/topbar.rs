@@ -351,6 +351,11 @@ impl Bar {
         window.focus(&self.focus, cx);
     }
 
+    /// The bar takes the keys (a cartridge drag listens for Esc).
+    pub(crate) fn focus_bar(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
+    }
+
     /// A dropdown is on screen (also while it tucks away).
     pub(crate) fn dropdown_shown(&self) -> bool {
         self.panel.is_some()
@@ -419,6 +424,11 @@ impl Bar {
 
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        // Esc during a cartridge drag cancels it (bar/wsorder.rs); the dropdown stays as it is.
+        if key == "escape" && self.order_cancel(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             self.close(cx);
             cx.stop_propagation();

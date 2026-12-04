@@ -224,6 +224,29 @@ pub struct Ws {
     pub ui: crate::wsui::WsMotion,
     /// Where the tab menu opened (window x; wsmenu.rs), so its pages open there too.
     pub menu_x: f32,
+    /// A new order of the cartridges sent to `os-ws order` and not yet in defs.json: the names, and when
+    /// it was sent. The bar shows it meanwhile (`bar_order`).
+    pub order_pending: Option<(Vec<String>, Instant)>,
+}
+
+/// How long a sent order is shown without defs.json confirming it.
+const ORDER_WAIT: Duration = Duration::from_secs(5);
+
+/// The bar's order (names): `pending` while it is a reordering of the same workspaces, else the
+/// definitions' (by number).
+pub fn shown_order(defs: &[WsDef], pending: Option<&[String]>) -> Vec<String> {
+    let real: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
+    match pending {
+        Some(p) if p.len() == real.len() && real.iter().all(|n| p.contains(n)) => p.to_vec(),
+        _ => real,
+    }
+}
+
+/// A pending order is done with once defs.json shows it, or once it no longer fits the definitions (a
+/// workspace came or went).
+pub fn order_settled(defs: &[WsDef], pending: &[String]) -> bool {
+    let real: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
+    real == pending || shown_order(defs, Some(pending)) == real
 }
 
 impl Ws {
@@ -253,6 +276,7 @@ impl Ws {
             next_notice: 1,
             ui: crate::wsui::WsMotion::new(),
             menu_x: 0.0,
+            order_pending: None,
         };
         ws.reload_defs();
         ws
@@ -281,7 +305,16 @@ impl Ws {
         let changed = defs != self.defs || saved != self.saved;
         self.defs = defs;
         self.saved = saved;
+        if self.order_pending.as_ref().is_some_and(|(p, _)| order_settled(&self.defs, p)) {
+            self.order_pending = None;
+        }
         changed
+    }
+
+    /// The cartridges' order (names) as the bar shows it: a reorder just sent, else by number.
+    pub fn bar_order(&self) -> Vec<String> {
+        let pending = self.order_pending.as_ref().filter(|(_, at)| at.elapsed() < ORDER_WAIT).map(|(p, _)| p.as_slice());
+        shown_order(&self.defs, pending)
     }
 
     /// When the next notice runs out (a deadline of the state loop).
@@ -498,7 +531,11 @@ impl Shell {
                 }
             }
             Done::Prompt { ws, code, prompt, web } => self.composer_prompt(ws, code, prompt, web),
-            Done::Failed => self.show_caption(i18n::t("wsm_failed"), "", false, 3.0),
+            Done::Failed => {
+                // A reorder that failed: the bar goes back to the numbers' order.
+                self.ws.order_pending = None;
+                self.show_caption(i18n::t("wsm_failed"), "", false, 3.0)
+            }
         }
     }
 
@@ -526,6 +563,35 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_reorder_shows_at_once_until_defs_json_has_it() {
+        let d = defs();
+        let real = names(&["work", "focus", "fun", "work-two", "read"]);
+        assert_eq!(shown_order(&d, None), real, "by number");
+        // Just dropped: the new order, before os-ws has renumbered anything.
+        let want = names(&["fun", "work", "focus", "work-two", "read"]);
+        assert_eq!(shown_order(&d, Some(&want)), want);
+        assert!(!order_settled(&d, &want), "defs.json still has the old numbers");
+        // defs.json with the new numbers: the same order, and the pending one is done with.
+        let mut renumbered = d.clone();
+        for (i, n) in want.iter().enumerate() {
+            renumbered.iter_mut().find(|x| &x.name == n).unwrap().index = i as i64 + 1;
+        }
+        renumbered.sort_by_key(|x| x.index);
+        assert_eq!(shown_order(&renumbered, None), want);
+        assert!(order_settled(&renumbered, &want));
+        // A workspace came or went meanwhile: the pending order no longer fits and is dropped.
+        let fewer = names(&["fun", "work", "focus", "work-two"]);
+        assert_eq!(shown_order(&d, Some(&fewer)), real);
+        assert!(order_settled(&d, &fewer));
+        let other = names(&["fun", "work", "focus", "work-two", "nope"]);
+        assert_eq!(shown_order(&d, Some(&other)), real);
+    }
 
     fn defs() -> Vec<WsDef> {
         parse_defs(&json!({ "caps": {}, "workspaces": [

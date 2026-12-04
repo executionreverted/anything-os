@@ -811,6 +811,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "shelf_slot_taken" => ("SLOT {} TAKEN", "{} DOLU"),
         "shelf_open" => ("Saved and suggested workspaces", "Kayıtlı ve önerilen çalışma alanları"),
         "wsm_eject" => ("Eject to the shelf", "Rafa çıkar"),
+        // Reordering the cartridges (wsmenu.rs, bar/wsorder.rs)
+        "wsm_move_left" => ("Move left", "Sola taşı"),
+        "wsm_move_right" => ("Move right", "Sağa taşı"),
         // Contextual bar modules (bar/context.rs)
         "ctx_mic" => ("Microphone in use", "Mikrofon kullanımda"),
         "ctx_camera" => ("Camera in use", "Kamera kullanımda"),
