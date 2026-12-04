@@ -272,6 +272,25 @@ impl Store {
         Ok(meta)
     }
 
+    /// The document at a fixed `id` (a job's scroll): created with `title` the first time, a new
+    /// version after that. Returns the meta and whether anything changed.
+    pub fn put(&self, id: &str, title: &str, body: &str, summary: &str, now: u64) -> Result<(Meta, bool), String> {
+        if self.dir(id)?.join("meta.json").exists() {
+            return self.update(id, body, now);
+        }
+        let title = one_line(title, TITLE_MAX);
+        if title.is_empty() {
+            return Err("give the document a title".into());
+        }
+        body_ok(body)?;
+        let dir = self.dir(id)?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let meta = Meta { id: id.to_string(), title, kind: "markdown".into(), created: now, updated: now, pinned: false, versions: 1, summary: one_line(summary, SUMMARY_MAX) };
+        write_new(&self.version_path(id, 1)?, body)?;
+        self.write_meta(&meta)?;
+        Ok((meta, true))
+    }
+
     /// A new version of `id` with `body`. Returns the meta and whether anything changed (the same text
     /// again makes no version).
     pub fn update(&self, id: &str, body: &str, now: u64) -> Result<(Meta, bool), String> {
@@ -367,6 +386,18 @@ mod tests {
         assert!(root.join("docs/trip-plan-izmir/v1.md").is_file() && root.join("docs/trip-plan-izmir/v2.md").is_file());
         // A second document with the same title gets its own id.
         assert_eq!(s.create("Trip plan: İzmir", "x", "", 150).unwrap().id, "trip-plan-izmir-2");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fixed_id_is_made_once_then_versioned() {
+        let root = temp("put");
+        let s = Store::new(root.join("docs"));
+        let (m, made) = s.put("job-morning-brief", "Morning brief", "day one", "", 10).unwrap();
+        assert!(made && m.versions == 1 && m.title == "Morning brief");
+        let (m, changed) = s.put("job-morning-brief", "ignored", "day two", "", 20).unwrap();
+        assert!(changed && m.versions == 2 && m.title == "Morning brief");
+        assert!(s.put("../x", "T", "b", "", 1).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -42,7 +42,7 @@ pub enum Sched {
 
 const SCHEDS: [(Sched, &str); 5] = [(Sched::Once, "job_once"), (Sched::Daily, "job_daily"), (Sched::Weekdays, "job_weekdays"), (Sched::Every, "job_every"), (Sched::Advanced, "job_advanced")];
 const TASK_KEYS: [(&str, &str); 3] = [("automation", "job_task_automation"), ("background", "job_task_background"), ("chat", "job_task_chat")];
-const DELIVER_KEYS: [(&str, &str); 5] = [("island", "job_d_island"), ("notify", "job_d_notify"), ("note", "job_d_note"), ("tile", "job_d_tile"), ("collection", "job_d_collection")];
+const DELIVER_KEYS: [(&str, &str); 6] = [("island", "job_d_island"), ("notify", "job_d_notify"), ("scroll", "job_d_scroll"), ("note", "job_d_note"), ("tile", "job_d_tile"), ("collection", "job_d_collection")];
 const WITH_KEYS: [(&str, &str); 4] = [("calendar", "job_w_calendar"), ("reminders", "job_w_reminders"), ("notifications", "job_w_notifications"), ("weather", "job_w_weather")];
 /// An interval job runs at most this often, and steps by this much (minutes).
 const EVERY_STEP: u32 = 60;

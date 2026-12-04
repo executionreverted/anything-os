@@ -42,7 +42,7 @@ at most every 30 min; saved off until the user turns it on). Texts may use {file
 {time} {date}; in an agent prompt the outside values ({file} {filename} {app} {workspace}) arrive as quoted data. \
 job (a scheduled job: timed trigger + agent action): {task?: automation (default, free models)|background|chat (the \
 user's model), deliver?: island (default)|notify|note {target: \"~/Notes/x.md\"; the OS appends your reply}|tile (you keep \
-tile job-<id>)|collection {target: name}, quiet?: {from:\"22:00\", to:\"07:00\"} (runs then are skipped), with?: \
+tile job-<id>)|collection {target: name}|scroll (a document the user reads, a new version each run), quiet?: {from:\"22:00\", to:\"07:00\"} (runs then are skipped), with?: \
 [calendar, reminders, notifications, weather] (attached as data)}. Missed runs catch up once (same day, within 6 h); \
 agent runs share a daily cap the user sets. The morning brief is the job morning-brief.";
 

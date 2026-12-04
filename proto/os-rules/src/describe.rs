@@ -72,6 +72,7 @@ fn t(key: &str, lang: Lang) -> &'static str {
         "d_note" => ("Result saved to {}", "Sonuç {} dosyasına"),
         "d_tile" => ("Result in its tile", "Sonuç kendi kutusunda"),
         "d_collection" => ("Result added to the {} collection", "Sonuç {} koleksiyonuna"),
+        "d_scroll" => ("Result as a scroll to read", "Sonuç okunacak bir parşömen olarak"),
         "j_quiet" => ("quiet {} to {}", "sessiz {} ile {} arası"),
         _ => ("", ""),
     };
@@ -311,6 +312,7 @@ pub fn job(j: &Job, lang: Lang) -> String {
         Deliver::Note(p) => fill(t("d_note", lang), &[p]),
         Deliver::Tile => t("d_tile", lang).to_string(),
         Deliver::Collection(c) => fill(t("d_collection", lang), &[c]),
+        Deliver::Scroll => t("d_scroll", lang).to_string(),
     };
     if let Some((a, b)) = j.quiet {
         s.push_str(", ");

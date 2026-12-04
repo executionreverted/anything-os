@@ -582,6 +582,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "job_d_note" => ("Note file", "Not dosyası"),
         "job_d_tile" => ("Tile", "Kutu"),
         "job_d_collection" => ("Collection", "Koleksiyon"),
+        "job_d_scroll" => ("Scroll", "Parşömen"),
         "job_target_note" => ("Note file in your home folder", "Ana klasöründe not dosyası"),
         "job_target_collection" => ("Collection name", "Koleksiyon adı"),
         "job_tile_id" => ("The agent keeps the tile {} up to date", "Ajan {} kutusunu güncel tutar"),

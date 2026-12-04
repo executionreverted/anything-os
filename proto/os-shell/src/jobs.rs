@@ -64,6 +64,10 @@ fn deliver_line(id: &str, d: &Deliver, lang: &str) -> String {
             "Add the result as one new item to the collection \"{c}\" (collection_upsert; collection_create first if it does not \
              exist). Then reply in one short sentence in {lang}."
         ),
+        Deliver::Scroll => format!(
+            "Your final reply is shown to the user as a scroll, a document they read at leisure: write the full result in {lang} \
+             in Markdown (short headings, lists, checklists and tables are fine), no greeting. Do not call artifact_create yourself."
+        ),
     }
 }
 
@@ -180,6 +184,7 @@ impl Shell {
     /// True when the job showed the result itself (the caption is not needed).
     pub(crate) fn job_finished(&mut self, reply: &str) -> bool {
         let Some(turn) = self.jobs.current.take() else { return false };
+        let markdown = reply;
         let reply = reply.replace("**", "");
         // Every finished job is a DONE ticket in the Queue (queue.rs).
         let first = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
@@ -207,6 +212,22 @@ impl Shell {
                 }
                 true
             }
+            // A new version of the job's own scroll, opened at once (Settings > Automations picks where results go).
+            Deliver::Scroll if !reply.trim().is_empty() => {
+                let id = job::scroll_id(&turn.id);
+                let when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                match os_docs::Store::open_default().put(&id, &turn.name, markdown.trim(), &when, os_docs::now_secs()) {
+                    Ok(_) => {
+                        self.reload_artifacts();
+                        self.show_scroll(&id);
+                    }
+                    Err(e) => {
+                        log::warn!("[jobs] {}: scroll: {e}", turn.id);
+                        self.show_caption(&turn.name.to_uppercase(), reply.trim(), false, 8.0);
+                    }
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -222,6 +243,8 @@ mod tests {
         assert!(t.starts_with("[OS scheduled job \"Brief\"]") && t.contains("Its instructions: Brief me\n<job-context>"), "{t}");
         assert!(t.contains("becomes a notification"), "{t}");
         assert!(prompt_text("x", "y", "", "", "news", &Deliver::Tile, "English").contains("tile with id job-news"));
+        let scroll = prompt_text("Brief", "Brief me", "", "", "morning-brief", &Deliver::Scroll, "Turkish");
+        assert!(scroll.contains("shown to the user as a scroll") && scroll.contains("in Turkish in Markdown"), "{scroll}");
         assert!(prompt_text("x", "y", "", "", "news", &Deliver::Collection("reads".into()), "English").contains("collection \"reads\""));
         assert!(prompt_text("x", "y", "", "", "news", &Deliver::Note("~/Notes/n.md".into()), "Turkish").contains("saved to the note ~/Notes/n.md"));
         assert_eq!(task_of(&Job { task: "background".into(), ..Job::default() }), Task::Background);

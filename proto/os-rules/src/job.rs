@@ -9,7 +9,8 @@
 //!   default), background or chat;
 //! - deliver: island (the reply in the Island, the default), notify (a notification), note (the reply
 //!   appended to a Markdown file in the home folder, `target`), tile (the agent keeps the tile
-//!   `job-<id>` up to date), collection (the agent adds an item to the collection `target`);
+//!   `job-<id>` up to date), collection (the agent adds an item to the collection `target`), scroll (the
+//!   reply becomes a new version of the scroll `job-<id>`, os-docs, opened for the user to read);
 //! - quiet: a run due inside these hours is skipped (from..to, across midnight when to < from);
 //! - with: what the shell attaches to the prompt as fenced data (`context_block`): today's calendar
 //!   and day notes, today's reminders, the held or unread notifications, the weather.
@@ -23,7 +24,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub const TASKS: [&str; 3] = ["automation", "background", "chat"];
-pub const DELIVER: [&str; 5] = ["island", "notify", "note", "tile", "collection"];
+pub const DELIVER: [&str; 6] = ["island", "notify", "note", "tile", "collection", "scroll"];
 pub const WITH: [&str; 4] = ["calendar", "reminders", "notifications", "weather"];
 /// The morning brief's rule id (onboarding makes it; Settings edits it like any job).
 pub const BRIEF_ID: &str = "morning-brief";
@@ -43,6 +44,8 @@ pub enum Deliver {
     Tile,
     /// A collection name.
     Collection(String),
+    /// A scroll the user reads at leisure (os-docs): each run is a new version of the job's document.
+    Scroll,
 }
 
 impl Deliver {
@@ -53,6 +56,7 @@ impl Deliver {
             Deliver::Note(_) => "note",
             Deliver::Tile => "tile",
             Deliver::Collection(_) => "collection",
+            Deliver::Scroll => "scroll",
         }
     }
 
@@ -102,6 +106,7 @@ impl Job {
             "island" => Deliver::Island,
             "notify" => Deliver::Notify,
             "tile" => Deliver::Tile,
+            "scroll" => Deliver::Scroll,
             "note" => match target {
                 Some(t) if t.ends_with(".md") || t.ends_with(".txt") => Deliver::Note(t.to_string()),
                 _ => {
@@ -235,8 +240,9 @@ pub fn context_block(parts: &[(&str, Vec<String>)]) -> String {
     )
 }
 
-/// The morning brief: weekdays at `at`, a notification with today's calendar, reminders, held
-/// notifications and the weather. The user made it (onboarding), so it is on.
+/// The morning brief: weekdays at `at`, a scroll with today's calendar, reminders, held notifications
+/// and the weather (Settings > Automations can make it a notification again). The user made it
+/// (onboarding), so it is on.
 pub fn morning_brief(at: Clock) -> Value {
     json!({
         "id": BRIEF_ID,
@@ -244,7 +250,7 @@ pub fn morning_brief(at: Clock) -> Value {
         "created_by": "user",
         "trigger": { "type": "time", "at": at.text(), "days": "weekdays" },
         "actions": [ { "type": "agent", "prompt": BRIEF_PROMPT } ],
-        "job": { "task": "automation", "deliver": "notify", "with": WITH },
+        "job": { "task": "automation", "deliver": "scroll", "with": WITH },
     })
 }
 
@@ -252,6 +258,11 @@ pub fn morning_brief(at: Clock) -> Value {
 pub const BRIEF_PROMPT: &str = "Give me my morning brief: what today holds from the calendar and day notes, reminders due today, \
 notifications that came in while I was away, and the weather if it is known. Lead with what needs me; leave out what is empty. \
 At most five short lines, no greeting.";
+
+/// The scroll (os-docs id) a job with deliver scroll writes its runs to, as versions.
+pub fn scroll_id(rule_id: &str) -> String {
+    format!("job-{rule_id}")
+}
 
 /// The tile a job with deliver tile keeps.
 pub fn tile_id(rule_id: &str) -> String {
