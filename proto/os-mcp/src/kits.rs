@@ -91,7 +91,7 @@ pub const KITS: &[Kit] = &[
         id: "expenses",
         about: "amount form, sums, ledger",
         params: &[p("categories", P::List), p("currency", P::Text), p("budget", P::Num), p("collection", P::Text)],
-        sizes: &["2x2", "3x2"],
+        sizes: &["2x2", "3x2", "2x1", "1x1"],
         build: expenses,
     },
     Kit { id: "habits", about: "mark done, today, log", params: &[req("habits", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: habits },
@@ -532,18 +532,25 @@ fn expenses(cx: &Cx) -> Result<Value, String> {
     ] });
     let today = el("Metric", json!({ "key": "today", "label": cx.t("Today", "Bugün"), "unit": unit, "value": format!("{{{{= sum(today({rows}), 'amount')}}}}") }));
     let total = el("Metric", json!({ "key": "total", "label": cx.t("Total", "Toplam"), "unit": unit, "value": format!("{{{{= sum({rows}, 'amount')}}}}") }));
-    let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
     let budget = cx.num("budget").filter(|b| *b > 0.0).map(|b| {
         el("Progress", json!({ "key": "budget", "label": format!("{} {}", cx.t("Budget", "Bütçe"), num_text(b)), "style": "bar", "warn": 90,
             "value": format!("{{{{= min(100, round(sum({rows}, 'amount') * 100 / {}))}}}}", num_text(b)) }))
     });
-    let spec = if cx.wide() {
+    let spec = if cx.size == "1x1" {
+        // One cell holds today's sum, large: what was spent is entered at a larger size (or in focus).
+        el("Display", json!({ "key": "today", "label": cx.t("Today", "Bugün"), "value": format!("{{{{= sum(today({rows}), 'amount')}}}}") }))
+    } else if cx.rows() == 1 {
+        // One row: today's sum beside the budget's use (or the total), no form to squeeze in.
+        row(vec![(5, today), (7, budget.unwrap_or(total))])
+    } else if cx.wide() {
+        let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
         let mut left = vec![form, row(vec![(6, today), (6, total)])];
         left.extend(budget);
         row(vec![(5, col(left)), (7, ledger)])
     } else {
-        // A 2x2 has room for one line beside today's sum: the budget when there is one, else the total.
-        col(vec![form, row(vec![(6, today), (6, budget.unwrap_or(total))]), ledger])
+        // A 2x2 holds the form and one line beside today's sum: the budget when there is one, else the
+        // total. The ledger needs the 3x2's room.
+        col(vec![form, row(vec![(6, today), (6, budget.unwrap_or(total))])])
     };
     let fields = json!([{ "name": "amount", "type": "number", "required": true }, { "name": "category", "type": "text" }]);
     Ok(d.finish(json!({ "title": cx.t("Expenses", "Harcamalar"), "spec": spec }), fields))
@@ -834,7 +841,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
             args[k] = v.clone();
         }
     }
-    for k in ["workspace", "material", "salience", "actions", "menu", "plate", "cell"] {
+    for k in ["workspace", "material", "salience", "actions", "menu", "plate", "cell", "views"] {
         if let Some(v) = opt(call, k) {
             args[k] = v.clone();
         }

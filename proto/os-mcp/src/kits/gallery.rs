@@ -720,9 +720,11 @@ fn devtime(cx: &Cx) -> Result<Value, String> {
     let spec = if cx.size == "1x1" {
         el("Display", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))
     } else {
+        // The ten-digit Unix time is a row of text beside the dot-matrix clock: as a second numeral it
+        // ran into the clock in a one-row tile.
         row(vec![
-            (5, el("Metric", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))),
-            (7, el("Metric", json!({ "key": "unix", "label": cx.t("Unix time", "Unix zamanı"), "value": "{{unix}}" }))),
+            (6, el("Metric", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))),
+            (6, el("KeyValue", json!({ "key": "unix", "items": [{ "key": cx.t("Unix time", "Unix zamanı"), "value": "{{unix}}" }] }))),
         ])
     };
     Ok(json!({ "title": cx.t("Dev time", "Geliştirici saati"), "spec": spec, "source": { "command": DEVTIME_CMD, "every": 15 } }))

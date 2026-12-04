@@ -374,7 +374,7 @@ pub const ENTRIES: &[Entry] = &[
         name: ("Expenses", "Harcamalar"),
         about: ("Log what you spend and see the sums", "Harcadığını kaydet, toplamları gör"),
         category: "money",
-        sizes: &["3x2"],
+        sizes: &["3x2", "2x2", "2x1", "1x1"],
         params: no_params,
         preview: none,
         plate: None,
@@ -1433,6 +1433,14 @@ pub fn entry_call(call: &Value) -> Result<(Value, Vec<String>), String> {
     if arg(call, "id").is_empty() {
         c["id"] = json!(kits::free_id(e.id));
     }
+    // The entry's other sizes go along as views: resized to one of them, the tile shows the design
+    // made for it instead of its own squeezed or stretched.
+    if opt(call, "views").is_none() {
+        let (args, _, _) = spec_args(e, &c["params"], arg(&c, "size"), tr(), true)?;
+        if let Some(v) = args.get("views") {
+            c["views"] = v.clone();
+        }
+    }
     Ok((c, notes))
 }
 
@@ -1572,6 +1580,13 @@ mod tests {
         if !cuts.is_empty() {
             return Err(format!("cut off: {cuts:?}"));
         }
+        // Measured again with the preview data in: a real value can be longer than a binding's guess.
+        if !v["data"].is_null() {
+            let (_, cuts) = crate::taste::fill_share(&bound(spec, &v["data"]), size);
+            if !cuts.is_empty() {
+                return Err(format!("cut off with its preview data: {cuts:?}"));
+            }
+        }
         if !(FILL_MIN..=1.0).contains(&share) {
             return Err(format!("the content fills {:.0}% of the body", share * 100.0));
         }
@@ -1601,6 +1616,34 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// `spec` with each string that is exactly one plain binding (`{{a.b}}`, no filter or expression)
+    /// replaced by that value of `data`, as the tile will show it.
+    fn bound(spec: &Value, data: &Value) -> Value {
+        match spec {
+            Value::String(s) => {
+                let path = s.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")).map(str::trim).filter(|p| p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+                let found = path.and_then(|p| p.split('.').try_fold(data, |d, k| d.get(k).filter(|v| !v.is_null())));
+                match found {
+                    Some(Value::String(x)) => json!(x),
+                    Some(Value::Number(n)) => json!(n.to_string()),
+                    _ => spec.clone(),
+                }
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|x| bound(x, data)).collect()),
+            Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), bound(x, data))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn preview_data_binds_plain_bindings_only() {
+        let data = json!({ "unix": "1796391120", "n": 4, "a": { "b": "x" } });
+        assert_eq!(
+            bound(&json!({ "a": "{{unix}}", "b": ["{{n}}", "{{n|round}}", "x {{n}}", "{{a.b}}", "{{gone}}"] }), &data),
+            json!({ "a": "1796391120", "b": ["4", "{{n|round}}", "x {{n}}", "x", "{{gone}}"] })
+        );
     }
 
     #[test]
@@ -1699,6 +1742,29 @@ mod tests {
         let (_, tag, notes) = kits::to_args(&json!({ "entry": "world-clock" })).unwrap();
         assert_eq!(tag["id"], "worldclock");
         assert!(notes.contains(&"entry world-clock->world-clocks".to_string()), "{notes:?}");
+    }
+
+    /// A widget added from the catalog carries a view for each of its other sizes, so a tile the user
+    /// resizes shows the design made for that size (the shell refuses sizes a kit tile has no view for).
+    #[test]
+    fn an_added_entry_carries_a_view_for_each_of_its_sizes() {
+        let mut faults = Vec::new();
+        for e in ENTRIES {
+            for size in e.sizes {
+                let (args, _, _) = kits::to_args(&json!({ "entry": e.id, "size": size })).unwrap();
+                let mut have: Vec<String> = args["views"].as_object().map(|v| v.keys().cloned().collect()).unwrap_or_default();
+                have.push(args["size"].as_str().unwrap_or("").to_string());
+                have.sort();
+                let mut want: Vec<String> = e.sizes.iter().map(|s| s.to_string()).collect();
+                want.sort();
+                if have != want {
+                    faults.push(format!("{} {size}: drawn at {have:?}, designed for {want:?}", e.id));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "
+{}", faults.join("
+"));
     }
 
     #[test]
