@@ -1,0 +1,9 @@
+# Disks behind USB (sticks, card readers, UAS enclosures): BFQ and a larger read-ahead.
+# - BFQ rather than mq-deadline or none: a USB stick is one slow queue, and while it writes (a
+#   download, a pacman upgrade) BFQ keeps the reads of the interactive session responsive and
+#   honours idle I/O priority (os-preload, snapper cleanup); its CPU cost does not matter at USB
+#   speeds. Internal SATA/NVMe disks are not matched and keep the kernel's default.
+# - read_ahead_kb 1024 (often 128 on sticks): fewer, larger reads when programs and libraries are
+#   loaded; btrfs compresses in 128 KiB chunks, so small read-ahead wastes the stick's latency.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", SUBSYSTEMS=="usb", \
+  ATTR{queue/scheduler}="bfq", ATTR{queue/read_ahead_kb}="1024"
