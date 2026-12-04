@@ -594,6 +594,7 @@ impl Shell {
             tags: vec!["name".into()],
             due: None,
             source: os_memory::Source::User,
+            origin: None,
         };
         let saved = store.save(draft, now).and_then(|s| {
             let id = match s {

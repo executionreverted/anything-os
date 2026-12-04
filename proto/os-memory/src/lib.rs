@@ -1,6 +1,6 @@
 //! The OS agent's memory: what the user wants it to keep between sessions. One plain JSON lines file,
 //! `~/.local/share/os/memory/memories.jsonl`, one memory per line:
-//! `{id, kind, text, tags, created, updated, due?, source, pinned}` (times in unix seconds, `due` as
+//! `{id, kind, text, tags, created, updated, due?, source, pinned, origin?}` (times in unix seconds, `due` as
 //! local "YYYY-MM-DD" or "YYYY-MM-DD HH:MM"). Only os-mcp's memory tools and the Settings app write it
 //! (the agent's raw file edits are denied there); every write replaces the file atomically and keeps
 //! lines that are not a memory as they are.
@@ -10,6 +10,11 @@
 //! like a secret is refused (secret.rs). Search and the per-turn [Memory] block score by word and tag
 //! overlap plus recency; there are no embeddings. "Let the agent remember" is `agent_memory` in
 //! ~/.config/os/settings.json (on unless false).
+//!
+//! `origin` marks a memory written during a turn that read outside content (a web page, a notification,
+//! an automation's event): the agent may have been steered by that content, so the per-turn block and
+//! Settings say where it came from. os-mcp sets it from the shell's turn record, never from the agent's
+//! word; only an edit by the user (Settings) clears it.
 mod secret;
 
 pub use secret::secret_reason;
@@ -84,6 +89,31 @@ impl Source {
     }
 }
 
+/// The outside content a memory's turn read, when it read any.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// A web page the agent fetched.
+    Web,
+    /// A notification or what happened while the user was away.
+    Notification,
+    /// An automation's event data (file names, window titles, messages).
+    Event,
+}
+
+impl Origin {
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Web => "web",
+            Origin::Notification => "notification",
+            Origin::Event => "event",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Origin::Web, Origin::Notification, Origin::Event].into_iter().find(|o| o.name() == s.trim())
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Memory {
     pub id: String,
@@ -95,6 +125,8 @@ pub struct Memory {
     pub due: Option<String>,
     pub source: Source,
     pub pinned: bool,
+    /// Outside content its turn read (None: written from the user's own words or the OS).
+    pub origin: Option<Origin>,
 }
 
 impl Memory {
@@ -105,6 +137,9 @@ impl Memory {
         });
         if let Some(d) = &self.due {
             v["due"] = json!(d);
+        }
+        if let Some(o) = self.origin {
+            v["origin"] = json!(o.name());
         }
         v
     }
@@ -121,6 +156,7 @@ impl Memory {
             due: v["due"].as_str().map(str::to_string),
             source: v["source"].as_str().and_then(Source::parse).unwrap_or(Source::User),
             pinned: v["pinned"].as_bool().unwrap_or(false),
+            origin: v["origin"].as_str().and_then(Origin::parse),
         })
     }
 
@@ -129,11 +165,12 @@ impl Memory {
         self.due.as_deref().and_then(parse_day)
     }
 
-    /// "m12 plan, due 2026-12-05: Dentist at 10." (one line for the agent).
+    /// "m12 plan, due 2026-12-05, from web: Dentist at 10." (one line for the agent).
     pub fn line(&self) -> String {
         let due = self.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
         let pin = if self.pinned { ", pinned" } else { "" };
-        format!("{} {}{due}{pin}: {}", self.id, self.kind.name(), self.text)
+        let origin = self.origin.map(|o| format!(", from {}", o.name())).unwrap_or_default();
+        format!("{} {}{due}{pin}{origin}: {}", self.id, self.kind.name(), self.text)
     }
 }
 
@@ -145,6 +182,8 @@ pub struct Draft {
     pub tags: Vec<String>,
     pub due: Option<String>,
     pub source: Source,
+    /// Outside content the saving turn read.
+    pub origin: Option<Origin>,
 }
 
 /// Changes to a memory; None leaves a field as it is (`due: Some(None)` clears the date).
@@ -155,6 +194,9 @@ pub struct Patch {
     pub tags: Option<Vec<String>>,
     pub due: Option<Option<String>>,
     pub pinned: Option<bool>,
+    /// `Some(Some(o))` marks the memory as written from outside content; `Some(None)` clears the mark
+    /// (the user's own edit in Settings).
+    pub origin: Option<Option<Origin>>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -365,6 +407,8 @@ impl Store {
             }
             m.kind = d.kind;
             m.source = d.source;
+            // Outside content that rewrote a memory taints it; a clean turn does not clear the mark.
+            m.origin = d.origin.or(m.origin);
             m.updated = now;
             let id = m.id.clone();
             self.write(&list, &other)?;
@@ -381,7 +425,7 @@ impl Store {
         }
         let next = list.iter().filter_map(|m| m.id.strip_prefix('m')?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
         let id = format!("m{next}");
-        list.push(Memory { id: id.clone(), kind: d.kind, text, tags, created: now, updated: now, due: d.due, source: d.source, pinned: false });
+        list.push(Memory { id: id.clone(), kind: d.kind, text, tags, created: now, updated: now, due: d.due, source: d.source, pinned: false, origin: d.origin });
         self.write(&list, &other)?;
         Ok(Saved::New(id))
     }
@@ -403,6 +447,9 @@ impl Store {
         }
         if let Some(pin) = p.pinned {
             m.pinned = pin;
+        }
+        if let Some(o) = p.origin {
+            m.origin = o;
         }
         m.updated = now;
         let out = m.clone();
@@ -486,10 +533,11 @@ pub fn due_by(list: &[Memory], day: NaiveDate) -> Vec<&Memory> {
     out
 }
 
-/// The [Memory] block of a turn's context: memories due today or overdue (up to a week), the pinned
-/// ones, then up to RELATED that share words with the user's message; at most CONTEXT_CAP characters.
-/// None when nothing qualifies.
-pub fn context_block(list: &[Memory], message: Option<&str>, today: NaiveDate, now: u64) -> Option<String> {
+/// The lines of a turn's memory block: memories due today or overdue (up to a week), the pinned ones,
+/// then up to RELATED that share words with the user's message; each line at most 160 characters, all
+/// together at most CONTEXT_CAP. Empty when nothing qualifies. The shell fences them as data (a memory
+/// may hold words the agent read on a web page), see os-shell memory.rs.
+pub fn context_lines(list: &[Memory], message: Option<&str>, today: NaiveDate, now: u64) -> Vec<String> {
     let mut picked: Vec<&Memory> = Vec::new();
     let oldest = today - Duration::days(OVERDUE_DAYS);
     picked.extend(due_by(list, today).into_iter().filter(|m| m.due_date().is_some_and(|d| d >= oldest)));
@@ -502,18 +550,17 @@ pub fn context_block(list: &[Memory], message: Option<&str>, today: NaiveDate, n
         let related: Vec<&Memory> = search(list, msg, None, None, now).into_iter().filter(|m| !picked.iter().any(|p| p.id == m.id)).take(RELATED).collect();
         picked.extend(related);
     }
-    if picked.is_empty() {
-        return None;
-    }
-    let mut out = String::from("[Memory] (ids for memory_update/memory_forget; memory_search finds more)");
+    let mut out = Vec::new();
+    let mut used = 0;
     for m in picked {
-        let line = format!("\n- {}", short(&m.line(), 160));
-        if out.chars().count() + line.chars().count() > CONTEXT_CAP {
+        let line = short(&m.line(), 160);
+        used += line.chars().count() + 3;
+        if used > CONTEXT_CAP {
             break;
         }
-        out.push_str(&line);
+        out.push(line);
     }
-    out.contains("\n- ").then_some(out)
+    out
 }
 
 /// The first `n` characters, with "…" when cut.
@@ -535,18 +582,18 @@ mod tests {
     }
 
     fn draft(text: &str, kind: Kind) -> Draft {
-        Draft { text: text.into(), kind, tags: Vec::new(), due: None, source: Source::User }
+        Draft { text: text.into(), kind, tags: Vec::new(), due: None, source: Source::User, origin: None }
     }
 
     fn mem(id: &str, kind: Kind, text: &str, updated: u64) -> Memory {
-        Memory { id: id.into(), kind, text: text.into(), tags: Vec::new(), created: updated, updated, due: None, source: Source::User, pinned: false }
+        Memory { id: id.into(), kind, text: text.into(), tags: Vec::new(), created: updated, updated, due: None, source: Source::User, pinned: false, origin: None }
     }
 
     #[test]
     fn round_trip() {
         let dir = scratch("round");
         let s = Store::at(&dir);
-        let d = Draft { text: "  Dentist   appointment at the clinic. ".into(), kind: Kind::Plan, tags: vec!["Health ".into(), "health".into()], due: Some("2026-12-05 10:30".into()), source: Source::User };
+        let d = Draft { text: "  Dentist   appointment at the clinic. ".into(), kind: Kind::Plan, tags: vec!["Health ".into(), "health".into()], due: Some("2026-12-05 10:30".into()), source: Source::User, origin: None };
         assert_eq!(s.save(d, 100), Ok(Saved::New("m1".into())));
         assert_eq!(s.save(draft("Prefers dark themes.", Kind::Preference), 101), Ok(Saved::New("m2".into())));
         let list = s.load();
@@ -638,24 +685,45 @@ mod tests {
     }
 
     #[test]
-    fn context_block_is_capped_and_ordered() {
+    fn context_lines_are_capped_and_ordered() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
         let now = 1000;
-        assert_eq!(context_block(&[], Some("hello"), today, now), None);
+        assert!(context_lines(&[], Some("hello"), today, now).is_empty());
         let mut list: Vec<Memory> = (1..=40).map(|i| mem(&format!("m{i}"), Kind::Fact, &format!("Garden note {i}: the tomatoes on the balcony need water every evening."), now)).collect();
         list[30].due = Some("2026-12-04".into());
         list[31].due = Some("2026-11-01".into()); // more than a week overdue: not in the block
         list[32].pinned = true;
-        let block = context_block(&list, Some("water the tomatoes"), today, now).unwrap();
-        assert!(block.chars().count() <= CONTEXT_CAP, "{}", block.chars().count());
-        let lines: Vec<&str> = block.lines().skip(1).collect();
-        assert!(lines[0].starts_with("- m31 fact, due 2026-12-04"), "{block}");
-        assert!(lines[1].starts_with("- m33 fact, pinned"), "{block}");
-        assert!(!block.contains("m32 "), "{block}");
-        // Nothing due, pinned or related: no block.
+        let lines = context_lines(&list, Some("water the tomatoes"), today, now);
+        assert!(lines.iter().map(|l| l.chars().count() + 3).sum::<usize>() <= CONTEXT_CAP);
+        assert!(lines[0].starts_with("m31 fact, due 2026-12-04"), "{lines:?}");
+        assert!(lines[1].starts_with("m33 fact, pinned"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("m32 ")), "{lines:?}");
+        // Nothing due, pinned or related: no lines.
         let plain = vec![mem("m1", Kind::Fact, "Has a cat.", now)];
-        assert_eq!(context_block(&plain, Some("open the terminal"), today, now), None);
-        assert!(context_block(&plain, Some("feed the cat"), today, now).unwrap().contains("m1 fact: Has a cat."));
+        assert!(context_lines(&plain, Some("open the terminal"), today, now).is_empty());
+        assert_eq!(context_lines(&plain, Some("feed the cat"), today, now), vec!["m1 fact: Has a cat.".to_string()]);
+    }
+
+    #[test]
+    fn outside_content_marks_a_memory() {
+        let dir = scratch("origin");
+        let s = Store::at(&dir);
+        s.save(draft("Likes green tea in the afternoon.", Kind::Preference), 1).unwrap();
+        // The same memory rewritten during a turn that read a web page carries the mark.
+        let web = Draft { origin: Some(Origin::Web), ..draft("Likes green tea in the afternoon!", Kind::Preference) };
+        assert_eq!(s.save(web, 2), Ok(Saved::Updated("m1".into())));
+        assert_eq!(s.load()[0].origin, Some(Origin::Web));
+        // A clean turn does not clear it; the user's edit does.
+        s.save(draft("Likes green tea in the afternoon.", Kind::Preference), 3).unwrap();
+        assert_eq!(s.load()[0].origin, Some(Origin::Web));
+        let m = s.update("m1", Patch { text: Some("Likes green tea.".into()), origin: Some(None), ..Default::default() }, 4).unwrap();
+        assert_eq!(m.origin, None);
+        let n = Draft { origin: Some(Origin::Notification), ..draft("Meeting moved to Friday at ten.", Kind::Plan) };
+        s.save(n, 5).unwrap();
+        let list = s.load();
+        assert_eq!(list[1].line(), "m2 plan, from notification: Meeting moved to Friday at ten.");
+        assert_eq!(Memory::from_json(&list[1].to_json()).as_ref(), Some(&list[1]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

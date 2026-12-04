@@ -1,9 +1,12 @@
 //! Memory tools: what the agent keeps between sessions (os-memory: ~/.local/share/os/memory). The shell
-//! lists the pinned, due and related memories in each turn's [Memory] block; these tools save, find,
+//! lists the pinned, due and related memories in each turn's <memory> block; these tools save, find,
 //! change and forget them. While the user has memory off (Settings > Memory) every tool refuses.
+//! A memory saved or changed during a turn that read outside content (a fetched page, a notification
+//! digest, an automation's event data: the shell's turn.json, provenance.rs) is marked with that origin;
+//! the agent cannot choose or clear the mark.
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec;
-use os_memory::{Draft, Kind, Patch, Saved, Source, Store, KINDS};
+use os_memory::{Draft, Kind, Origin, Patch, Saved, Source, Store, KINDS};
 use serde_json::{json, Value};
 
 pub const TOOLS: &[Tool] = &[
@@ -56,7 +59,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "memory_update",
         describe: || {
-            "Changes a memory by id (from [Memory] or memory_search) when a plan moves, a preference changes or a \
+            "Changes a memory by id (from <memory> or memory_search) when a plan moves, a preference changes or a \
              fact is corrected. due \"\" clears the date; pinned keeps it in every turn's [Memory] block."
                 .into()
         },
@@ -113,6 +116,27 @@ fn text_arg(args: &Value) -> String {
     text.as_str().unwrap_or("").to_string()
 }
 
+/// The outside content the running turn read, from the shell's turn record: a fetched page first, then
+/// a fenced block of notifications or event data in its prompt (or a turn kind that only carries such).
+pub(crate) fn turn_origin(turn: Option<&Value>) -> Option<Origin> {
+    let turn = turn?;
+    if turn["fetched"].as_array().is_some_and(|f| !f.is_empty()) {
+        return Some(Origin::Web);
+    }
+    let tags: Vec<&str> = turn["outside"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if tags.iter().any(|t| ["notifications", "away-events"].contains(t)) || turn["kind"] == "away" {
+        return Some(Origin::Notification);
+    }
+    if tags.iter().any(|t| ["event-data", "job-context"].contains(t)) || turn["kind"] == "rule" {
+        return Some(Origin::Event);
+    }
+    None
+}
+
+fn origin_now() -> Option<Origin> {
+    turn_origin(crate::provenance::turn().as_ref())
+}
+
 fn save(args: &Value) -> Outcome {
     on()?;
     let kind = kind_arg(args)?.ok_or("kind is required")?;
@@ -120,7 +144,7 @@ fn save(args: &Value) -> Outcome {
         "" => Source::User,
         s => Source::parse(s).ok_or("source is user, agent or tile")?,
     };
-    let draft = Draft { text: text_arg(args), kind, tags: tags_arg(args).unwrap_or_default(), due: os_memory::parse_due(arg(args, "due"))?, source };
+    let draft = Draft { text: text_arg(args), kind, tags: tags_arg(args).unwrap_or_default(), due: os_memory::parse_due(arg(args, "due"))?, source, origin: origin_now() };
     match Store::open().save(draft, os_memory::now_secs())? {
         Saved::New(id) => ok(format!("Remembered as {id}.")),
         Saved::Updated(id) => ok(format!("{id} said nearly the same; updated it instead of adding another.")),
@@ -165,6 +189,8 @@ fn update(args: &Value) -> Outcome {
             None => None,
         },
         pinned: opt(args, "pinned").and_then(Value::as_bool),
+        // Only a mark, never a clearing: a clean turn leaves the old origin as it is.
+        origin: origin_now().map(Some),
     };
     let m = Store::open().update(id, patch, os_memory::now_secs())?;
     ok(format!("Updated: {}", m.line()))
@@ -174,4 +200,20 @@ fn forget(args: &Value) -> Outcome {
     on()?;
     let m = Store::open().forget(arg(args, "id"))?;
     ok(format!("Forgot {}: {}", m.id, os_memory::short(&m.text, 80)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_turn_names_the_origin() {
+        assert_eq!(turn_origin(None), None);
+        assert_eq!(turn_origin(Some(&json!({ "kind": "user", "fetched": [], "outside": [] }))), None);
+        assert_eq!(turn_origin(Some(&json!({ "kind": "user", "fetched": ["https://x.example/a"], "outside": ["notifications"] }))), Some(Origin::Web));
+        assert_eq!(turn_origin(Some(&json!({ "kind": "user", "fetched": [], "outside": ["notifications"] }))), Some(Origin::Notification));
+        assert_eq!(turn_origin(Some(&json!({ "kind": "away" }))), Some(Origin::Notification));
+        assert_eq!(turn_origin(Some(&json!({ "kind": "rule", "outside": [] }))), Some(Origin::Event));
+        assert_eq!(turn_origin(Some(&json!({ "kind": "heartbeat", "outside": ["event-data"] }))), Some(Origin::Event));
+    }
 }

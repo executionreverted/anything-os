@@ -336,7 +336,7 @@ mod tests {
         let d = scratch("memory");
         assert_eq!(memory(&d, false, 0)["on"], false);
         let store = os_memory::Store::at(&d);
-        let draft = |t: &str| os_memory::Draft { text: t.into(), kind: os_memory::Kind::Fact, tags: vec![], due: None, source: os_memory::Source::User };
+        let draft = |t: &str| os_memory::Draft { text: t.into(), kind: os_memory::Kind::Fact, tags: vec![], due: None, source: os_memory::Source::User, origin: None };
         store.save(draft("Prefers dark graphite"), 1_000).unwrap();
         store.save(draft("Works from Istanbul"), 2_000).unwrap();
         let v = memory(&d, true, 3_000);

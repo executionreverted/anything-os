@@ -2,7 +2,9 @@
 //! (os-mcp provenance.rs) and keeps the prompt, the agent, the model and what the turn read with the tile.
 //! Written next to the session file: turn.json for the OS agent, turn-composer.json for workspace compose
 //! turns. {"kind": "user|heartbeat|os|compose", "prompt"?, "at", "agent", "model"?, "reads": [path],
-//! "fetched": [url]}; the files and pages arrive with the agent's tool calls during the turn.
+//! "fetched": [url], "outside": [tag]}; the files and pages arrive with the agent's tool calls during the
+//! turn. `outside` names the fenced blocks of outside text the prompt carries (notifications, away-events,
+//! event-data, job-context): os-mcp marks a memory saved in such a turn with its origin.
 use crate::{PromptKind, Shell};
 use serde_json::{json, Value};
 
@@ -43,6 +45,13 @@ fn words(text: &str) -> String {
     }
 }
 
+/// The fenced blocks of outside text (fence.rs, os-rules) a prompt carries.
+const OUTSIDE_TAGS: [&str; 4] = ["notifications", "away-events", "event-data", "job-context"];
+
+fn outside(text: &str) -> Vec<&'static str> {
+    OUTSIDE_TAGS.into_iter().filter(|t| text.contains(&format!("<{t}>"))).collect()
+}
+
 /// A workspace compose turn starts (the composer's own os-mcp reads this file).
 pub fn begin_compose(agent_cmd: &str) {
     write("turn-composer.json", &json!({ "kind": "compose", "at": crate::keep::now_secs(), "agent": agent_name(agent_cmd) }));
@@ -70,6 +79,7 @@ impl Shell {
             "agent": agent_name(&self.agent_cmd),
             "reads": [],
             "fetched": [],
+            "outside": outside(text),
         });
         if kind == PromptKind::User {
             record["prompt"] = json!(words(text));
@@ -116,5 +126,14 @@ mod tests {
         assert_eq!(words(&"a".repeat(400)).chars().count(), PROMPT_MAX + 1);
         assert_eq!(agent_name("opencode acp"), "opencode");
         assert_eq!(agent_name("/usr/bin/claude-code-acp --x"), "claude-code-acp");
+    }
+
+    #[test]
+    fn outside_text_is_named() {
+        let digest = crate::fence::block("notifications", &["- 09:00 app \"Mail\" title \"x\"".into()]);
+        assert_eq!(outside(&format!("Summarise these.
+
+{digest}")), vec!["notifications"]);
+        assert!(outside("Show the weather").is_empty());
     }
 }

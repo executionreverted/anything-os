@@ -5,7 +5,7 @@
 use super::{list_row, text_box, Body, Ctl, Val};
 use crate::{i18n, prefs, ui, Field, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, SharedString};
-use os_memory::{Kind, Memory, Patch, Source, Store, KINDS};
+use os_memory::{Kind, Memory, Origin, Patch, Source, Store, KINDS};
 use os_ui::icons::Icon;
 use os_ui::style;
 use serde_json::json;
@@ -41,13 +41,23 @@ fn source_label(s: Source) -> &'static str {
     })
 }
 
-/// "PINNED   DUE 2026-12-05 10:30   YOU SAID   3.12.2026"
+/// Outside content the memory's turn read (os-memory `origin`): the agent may have been steered by it.
+fn origin_label(o: Origin) -> &'static str {
+    i18n::t(match o {
+        Origin::Web => "mem_from_web",
+        Origin::Notification => "mem_from_notification",
+        Origin::Event => "mem_from_event",
+    })
+}
+
+/// "PINNED   DUE 2026-12-05 10:30   YOU SAID   READ ON THE WEB   3.12.2026"
 fn meta(m: &Memory) -> String {
     use chrono::TimeZone;
     let day = chrono::Local.timestamp_opt(m.updated as i64, 0).single().map(|t| t.format("%-d.%m.%Y").to_string()).unwrap_or_default();
     let pinned = if m.pinned { format!("{}   ", i18n::t("mem_pinned")) } else { String::new() };
     let due = m.due.as_deref().map(|d| format!("{}   ", i18n::tf("mem_due", d))).unwrap_or_default();
-    format!("{pinned}{due}{}   {day}", source_label(m.source))
+    let origin = m.origin.map(|o| format!("{}   ", origin_label(o))).unwrap_or_default();
+    format!("{pinned}{due}{}   {origin}{day}", source_label(m.source))
 }
 
 impl Settings {
@@ -72,7 +82,7 @@ impl Settings {
         let Some(id) = self.mem.editing.take() else { return };
         let text = std::mem::take(&mut self.mem.edit);
         self.field = None;
-        self.mem_work(cx, move || Store::open().update(&id, Patch { text: Some(text), ..Default::default() }, os_memory::now_secs()).map(|_| ()));
+        self.mem_work(cx, move || Store::open().update(&id, Patch { text: Some(text), origin: Some(None), ..Default::default() }, os_memory::now_secs()).map(|_| ()));
     }
 
     pub(crate) fn close_memory_edit(&mut self) {
