@@ -5,6 +5,8 @@
 //!
 //! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it);
 //! `os-mcp tile-revert <id> <version>` restores a tile from its history (the shell's Info view runs it);
+//! `os-mcp tile-export <id>` writes ~/Documents/Tiles/<id>.tile; `os-mcp tile-import --plan <path>`
+//! prints what a .tile file will do (JSON) and `os-mcp tile-import <path>` brings it in (portable.rs);
 //! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
 //! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
 //! workspace compose turns (workspaces.rs).
@@ -29,6 +31,7 @@ mod memory;
 mod ostools;
 mod patch;
 mod paths;
+mod portable;
 mod preview;
 mod probe;
 mod provenance;
@@ -126,6 +129,27 @@ fn main() {
         [] => serve(),
         ["--caps"] => println!("{}", json!(workspaces::CAPS)),
         ["seed-fixed", "--defs", path] => match workspaces::seed_fixed(path) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["tile-export", id] => match portable::export(id) {
+            Ok(path) => println!("{}", path.display()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["tile-import", "--plan", path] => match portable::read(std::path::Path::new(path)) {
+            Ok(doc) => println!("{}", portable::plan(&doc).to_json()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["tile-import", path] => match portable::import(std::path::Path::new(path)) {
             Ok(text) => println!("{text}"),
             Err(e) => {
                 eprintln!("{e}");

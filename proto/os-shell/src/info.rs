@@ -4,6 +4,8 @@
 //! focus view's panel in another mode (expanded.rs), so it morphs out of the tile the same way.
 //! What it shows comes from the tile's `provenance` (os-mcp provenance.rs) and its history ring
 //! (~/artifacts/<id>/history/NNN.json: {"at", "note", "view"}); restore runs `os-mcp tile-revert`.
+//! Each version shows when it was made, how (kit, recipe, patch or spec) and in one line how it differs
+//! from the tile as it is now.
 use crate::canvas::Palette;
 use crate::i18n::{self, Upper};
 use crate::{style, Shell};
@@ -14,12 +16,14 @@ use serde_json::Value;
 use std::time::{Duration, SystemTime};
 
 /// Versions listed (the ring keeps 30).
-const VERSIONS: usize = 6;
+const VERSIONS: usize = 8;
 /// The label column and the gap between sections.
 const LABEL_W: f32 = 96.0;
 const GAP: f32 = 18.0;
 const LINE: f32 = 18.0;
 const ROW: f32 = 26.0;
+/// A history row: the words that made the version over how and what differs.
+const VERSION_ROW: f32 = 40.0;
 
 pub struct Info {
     versions: Vec<Version>,
@@ -35,10 +39,62 @@ struct Version {
     at: u64,
     /// The words that made it, else its title.
     what: String,
+    /// How it was made and how it differs from now: "KIT HABITS · WAS 2X1 · 2 FEWER ELEMENTS".
+    how: String,
 }
 
-/// The tile's earlier versions, newest first.
-fn read_versions(dir: &std::path::Path) -> Vec<Version> {
+/// Elements in a spec tree.
+fn elements(el: &Value) -> usize {
+    usize::from(el.get("type").is_some()) + el["children"].as_array().map_or(0, |c| c.iter().map(elements).sum())
+}
+
+/// How version `old` differs from the tile `now`, in a few mono words (empty parts left out).
+pub(crate) fn diff_line(old: &Value, now: &Value) -> String {
+    let mut parts = Vec::new();
+    if old["title"] != now["title"] {
+        parts.push(i18n::tf("diff_title", old["title"].as_str().unwrap_or("")));
+    }
+    if old["size"] != now["size"] {
+        parts.push(i18n::tf("diff_size", old["size"].as_str().unwrap_or("2x1")));
+    }
+    if old["plate"] != now["plate"] {
+        parts.push(match old["plate"].as_str() {
+            Some(p) => i18n::tf("diff_plate", p),
+            None => i18n::t("diff_no_plate").to_string(),
+        });
+    }
+    let (a, b) = (elements(&old["spec"]), elements(&now["spec"]));
+    if a > b {
+        parts.push(i18n::tf("diff_more", a - b));
+    } else if a < b {
+        parts.push(i18n::tf("diff_fewer", b - a));
+    } else if old["spec"] != now["spec"] || old["detail"] != now["detail"] {
+        parts.push(i18n::t("diff_content").to_string());
+    }
+    if old["source"] != now["source"] {
+        parts.push(i18n::t("diff_source").to_string());
+    }
+    if parts.is_empty() {
+        i18n::t("diff_same").to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// How a version was made, from its `provenance.gen.via` ("kit habits", "recipe weather", "patch", "spec").
+fn via_word(view: &Value) -> Option<String> {
+    let via = view["provenance"]["gen"]["via"].as_str()?;
+    let (kind, name) = via.split_once(' ').unwrap_or((via, ""));
+    Some(match kind {
+        "kit" => i18n::tf("gen_kit", name),
+        "recipe" => i18n::tf("info_recipe", name),
+        "patch" => i18n::t("gen_patch").to_string(),
+        _ => i18n::t("gen_spec").to_string(),
+    })
+}
+
+/// The tile's earlier versions, newest first, each compared with `now` (the current view.json).
+fn read_versions(dir: &std::path::Path, now: &Value) -> Vec<Version> {
     let mut numbers: Vec<u32> = std::fs::read_dir(dir.join("history"))
         .into_iter()
         .flatten()
@@ -59,9 +115,11 @@ fn read_versions(dir: &std::path::Path) -> Vec<Version> {
                 (None, Some("heartbeat")) => i18n::t("hist_heartbeat").to_string(),
                 (None, Some("os")) => i18n::t("hist_os").to_string(),
                 (None, Some("compose")) => i18n::t("hist_compose").to_string(),
+                (None, Some("import")) => i18n::tf("hist_import", turn["file"].as_str().unwrap_or("")),
                 _ => view["title"].as_str().unwrap_or_default().to_string(),
             };
-            Some(Version { n, at, what })
+            let how = via_word(view).into_iter().chain([diff_line(view, now)]).collect::<Vec<_>>().join(" · ");
+            Some(Version { n, at, what, how })
         })
         .collect()
 }
@@ -91,7 +149,7 @@ fn ago(secs: u64) -> String {
 }
 
 /// A path as the user reads it: the home folder as ~.
-fn shown_path(path: &str) -> String {
+pub(crate) fn shown_path(path: &str) -> String {
     let home = crate::home_dir();
     match std::path::Path::new(path).strip_prefix(&home) {
         Ok(rest) => format!("~/{}", rest.display()),
@@ -208,6 +266,7 @@ impl Shell {
             Some("heartbeat") => i18n::t("why_heartbeat").to_string(),
             Some("os") => i18n::t("why_os").to_string(),
             Some("compose") => i18n::tf("why_compose", workspace.unwrap_or_default()),
+            Some("import") => i18n::tf("why_import", p["created"]["file"].as_str().unwrap_or("")),
             Some(_) => i18n::t("why_agent").to_string(),
             None => i18n::t("why_unknown").to_string(),
         }
@@ -219,7 +278,8 @@ impl Shell {
         let pal = *pal;
         let dir = crate::artifacts_dir().join(id);
         if let Some(info) = self.desk.expanded.as_mut().and_then(|e| e.info.as_mut()).filter(|i| i.read_for != view.modified) {
-            info.versions = read_versions(&dir);
+            let now: Value = std::fs::read_to_string(dir.join("view.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            info.versions = read_versions(&dir, &now);
             info.read_for = view.modified;
         }
         let p = &view.provenance;
@@ -362,18 +422,20 @@ impl Shell {
         sections.push(section(i18n::t("info_kept"), Self::copyable(body(kept.clone(), &pal), kept, id, cx), &pal));
 
         // History: each earlier version with the words that made it, and restore.
-        let versions = self.desk.expanded.as_ref().and_then(|e| e.info.as_ref()).map(|i| i.versions.iter().map(|v| (v.n, v.at, v.what.clone())).collect::<Vec<_>>()).unwrap_or_default();
+        let versions = self.desk.expanded.as_ref().and_then(|e| e.info.as_ref()).map(|i| i.versions.iter().map(|v| (v.n, v.at, v.what.clone(), v.how.clone())).collect::<Vec<_>>()).unwrap_or_default();
         let rows: Vec<AnyElement> = versions
             .into_iter()
-            .map(|(n, at, what)| {
+            .map(|(n, at, what, how)| {
                 let id_restore = id.to_string();
+                let words = Self::copyable(div().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(pal.fg).child(what.clone()), what, id, cx);
+                let how = div().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(how.upper());
                 div()
-                    .h(px(ROW))
+                    .h(px(VERSION_ROW))
                     .flex()
                     .items_center()
                     .gap(px(12.0))
                     .child(div().flex_none().w(px(92.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(stamp(at).upper()))
-                    .child(Self::copyable(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(pal.fg).child(what.clone()), what, id, cx))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.0)).child(words).child(how))
                     .child(
                         div()
                             .id(SharedString::from(format!("info-restore-{n}")))
@@ -399,10 +461,39 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        h += GAP + (rows.len().max(1) as f32) * ROW;
+        h += GAP + if rows.is_empty() { ROW } else { rows.len() as f32 * VERSION_ROW };
         let history = if rows.is_empty() { div().child(body(i18n::t("info_no_history").to_string(), &pal)) } else { div().flex().flex_col().children(rows) };
         sections.push(section(i18n::t("info_history"), history, &pal));
 
         (div().flex().flex_col().gap(px(GAP)).children(sections).into_any_element(), h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_version_says_how_it_differs_from_now() {
+        let metric = json!({ "type": "Metric", "props": { "value": "1" } });
+        let now = json!({ "title": "Water", "size": "2x2", "plate": "sky", "spec": { "type": "Stack", "children": [metric.clone(), metric.clone()] } });
+        assert_eq!(diff_line(&now, &now), i18n::t("diff_same"));
+        let old = json!({ "title": "Cups", "size": "2x1", "spec": { "type": "Stack", "children": [metric.clone()] } });
+        let line = diff_line(&old, &now);
+        for part in [i18n::tf("diff_title", "Cups"), i18n::tf("diff_size", "2x1"), i18n::t("diff_no_plate").to_string(), i18n::tf("diff_fewer", 1)] {
+            assert!(line.contains(&part), "{part} missing in {line}");
+        }
+        let mut edited = now.clone();
+        edited["spec"]["children"][0]["props"]["value"] = json!("2");
+        edited["source"] = json!({ "url": "https://x" });
+        assert_eq!(diff_line(&edited, &now), format!("{} · {}", i18n::t("diff_content"), i18n::t("diff_source")));
+    }
+
+    #[test]
+    fn a_version_says_how_it_was_made() {
+        assert_eq!(via_word(&json!({ "provenance": { "gen": { "via": "kit habits" } } })), Some(i18n::tf("gen_kit", "habits")));
+        assert_eq!(via_word(&json!({ "provenance": { "gen": { "via": "patch" } } })), Some(i18n::t("gen_patch").to_string()));
+        assert_eq!(via_word(&json!({})), None);
     }
 }

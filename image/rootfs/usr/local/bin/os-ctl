@@ -205,6 +205,15 @@ case "${1:-}" in
       next|prev|commit|cancel) send "/switch $2" ;;
       *) echo "usage: os-ctl switch next|prev|commit|cancel"; exit 1 ;;
     esac ;;
+  # ---- portable tiles: import asks first in the Island (what the tile reads and does); export writes ~/Documents/Tiles ----
+  tile)
+    case "${2:-}" in
+      import) [ -f "${3:-}" ] || { echo "usage: os-ctl tile import <file.tile>"; exit 1; }
+        send "/tile-import $(realpath -- "$3")" ;;
+      export) [[ "${3:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usage: os-ctl tile export <tile id>"; exit 1; }
+        exec os-mcp tile-export "$3" ;;
+      *) echo "usage: os-ctl tile import <file.tile>|export <tile id>"; exit 1 ;;
+    esac ;;
   # ---- automations: hypridle reports idle and resume; RUN NOW runs a rule by id ----
   rules)
     case "${2:-}" in
@@ -258,5 +267,5 @@ case "${1:-}" in
        + (if ($actions | length) > 0 then {actions: $actions} else {} end)') || exit 1
     send "/activity $json" ;;
   # ---- end desktop essentials ----
-  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>|activity start|update|end <id> [options]|expand"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>|tile import <file>|export <id>|activity start|update|end <id> [options]|expand"; exit 1 ;;
 esac

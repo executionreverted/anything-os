@@ -288,12 +288,8 @@ pub fn find(name: &str) -> Result<&'static Recipe, String> {
     })
 }
 
-/// The recipes as lines for the render_ui description: name{fields, * = required}: what it shows.
-pub fn catalog_text() -> String {
-    catalog_text_of(&RECIPES.iter().map(|r| r.name).collect::<Vec<_>>())
-}
-
-/// The lines of the named recipes only (the ones no kit covers).
+/// The named recipes as lines for the render_ui description (the ones no kit covers): name{fields,
+/// * = required}: what it shows.
 pub fn catalog_text_of(names: &[&str]) -> String {
     RECIPES
         .iter()

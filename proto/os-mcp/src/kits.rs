@@ -117,9 +117,19 @@ pub fn find(id: &str) -> Result<&'static Kit, String> {
         .ok_or_else(|| format!("unknown kit \"{id}\" ({})", ids().join(", ")))
 }
 
+/// Kits whose source is a shell command: composing a workspace allows url sources only, so the
+/// composer is not offered them.
+pub const COMMAND_KITS: &[&str] = &["worldclock", "sysmon"];
+
+/// The kits this server offers: all of them, or without the command kits while composing a workspace.
+fn offered() -> impl Iterator<Item = &'static Kit> {
+    let composer = crate::workspaces::composer();
+    KITS.iter().filter(move |k| !(composer && COMMAND_KITS.contains(&k.id)))
+}
+
 /// One line per kit: id{params, * = required}: what it is.
 pub fn catalog_text() -> String {
-    KITS.iter()
+    offered()
         .map(|k| {
             // `collection` is said once in the description, not on every data kit.
             let ps: Vec<String> = k.params.iter().filter(|p| p.name != "collection").map(|p| format!("{}{}", p.name, if p.required { "*" } else { "" })).collect();
@@ -715,12 +725,16 @@ fn clock(cx: &Cx) -> Result<Value, String> {
 pub const TOOLS: &[Tool] = &[Tool { name: "tile_kit", describe, schema, run }];
 
 fn describe() -> String {
-    format!(
+    let mut text = format!(
         "A designed small app or live tile in one short call, expanded and checked by the OS: {{kit, params, id?, \
          title?, size?, place?}}. Data kits (expenses, habits, kanban, reading) take collection:<name> to share \
          records.\nKITS (* required):\n{}",
         catalog_text()
-    )
+    );
+    if crate::workspaces::composer() {
+        text.push_str("\nWORKSPACE: pass place:{workspace} (the workspace you are composing) and id ws-<workspace>-<name>.");
+    }
+    text
 }
 
 fn schema() -> Value {
@@ -741,6 +755,9 @@ fn schema() -> Value {
 /// view keeps ({id, params}).
 pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
     let kit = find(arg(call, "kit"))?;
+    if crate::workspaces::composer() && COMMAND_KITS.contains(&kit.id) {
+        return Err(format!("kit {}: its source is a command, which is not available while composing a workspace", kit.id));
+    }
     let mut notes = Vec::new();
     if arg(call, "kit") != kit.id {
         notes.push(format!("kit {}->{}", arg(call, "kit"), kit.id));
@@ -877,6 +894,19 @@ mod tests {
             assert!(Report::check(&e.args["spec"], "spec").errors.is_empty(), "{n}");
             let v = crate::taste::judge(&e.args["spec"], "spec", &size, true);
             assert!(v.errors.is_empty() && !v.lints.iter().any(|l| l.starts_with("FILL") || l.starts_with("TRUNC")), "{n} {size}: {:?}", v.lints);
+        }
+    }
+
+    #[test]
+    fn the_command_kits_are_the_ones_with_a_command_source() {
+        for kit in KITS {
+            let e = expand(kit, Some(&sample(kit.id)), "").unwrap();
+            let source = e.args.get("source").cloned().or_else(|| {
+                let r = crate::recipes::find(e.args["recipe"].as_str()?).ok()?;
+                r.default_source(&e.args)
+            });
+            let command = source.is_some_and(|s| s.get("command").is_some());
+            assert_eq!(command, COMMAND_KITS.contains(&kit.id), "{}", kit.id);
         }
     }
 

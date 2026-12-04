@@ -139,9 +139,9 @@ pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str, a
             .unwrap_or(0.0);
         let cols = if w < 520.0 { 1 } else { ((w / 280.0).floor() as i64).max(1) };
         if w > 0.0 {
-            format!("in a column of {w:.0}px ({cols} tile column(s)): use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1")
+            format!("in a column of {w:.0}px ({cols} tile column(s)): prefer 2x1 and 1x1, size a hand-written spec 2x1")
         } else {
-            "in a narrow column: use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1".to_string()
+            "in a narrow column: prefer 2x1 and 1x1, size a hand-written spec 2x1".to_string()
         }
     };
     let t = tiles(paths, &def.name, now);
@@ -154,7 +154,7 @@ pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str, a
     let label = clean(def.label(lang), 32);
     let name = &def.name;
     let max = def.max;
-    // One render_ui per tile, plus room for a removal and workspace_mark_composed.
+    // One call per tile (tile_kit, tile_patch or render_ui), plus room for a removal and workspace_mark_composed.
     let calls = max + 2;
     let render = |local: &str| -> String {
         format!(
@@ -172,7 +172,7 @@ END-{nonce}>>\n\
 \n\
 Rules:\n\
 - At most {max} tiles for this workspace, drawn {region_text}.\n\
-- Use render_ui with workspace=\"{name}\" and ids starting with \"ws-{name}-\". Keep existing ids and sizes;\n  update a tile only if its data changed; remove a tile only if it no longer fits.\n\
+- Make a tile with tile_kit (place {{\"workspace\": \"{name}\"}}), else render_ui with a recipe or a spec and\n  workspace=\"{name}\"; ids start with \"ws-{name}-\". Keep existing ids and sizes; update a tile\n  with tile_patch only if its data changed; remove a tile only if it no longer fits.\n\
 - Current tiles: {tiles_text}. Do not re-add: {removed}.\n\
 - Be quick: at most {calls} tool calls; the current tiles are listed here, so no list_ui.\n\
 - Only show what you have data for (the local data above{web_clause}). If a hint has no data source, skip\n  it. Never invent items, todos, events or links.\n\
@@ -198,4 +198,34 @@ Rules:\n\
         out = out.chars().take(4000).collect();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::defs::{parse_def, Allowlist};
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_composer_is_told_to_make_tiles_with_kits_and_patches() {
+        let none = PathBuf::from("/nonexistent");
+        let paths = Paths {
+            home: none.clone(),
+            defaults: none.clone(),
+            config: none.clone(),
+            state: none.clone(),
+            ctl: none.clone(),
+            consent: none.clone(),
+            confirmed_hashes: none.clone(),
+            artifacts: none.clone(),
+            mcp: none.clone(),
+            applications: none.clone(),
+            attic: none,
+        };
+        let def = parse_def("read", "name = \"read\"\nindex = 2\nbrief = \"Reading\"\n[tiles]\nregion = \"full\"\n", &Allowlist::default()).unwrap();
+        let p = build(&paths, &def, &WsState::default(), "entered", "en", None);
+        assert!(p.contains("tile_kit (place {\"workspace\": \"read\"})") && p.contains("tile_patch"), "{p}");
+        assert!(!p.contains("use recipes"));
+        assert!(p.chars().count() <= 4000);
+    }
 }

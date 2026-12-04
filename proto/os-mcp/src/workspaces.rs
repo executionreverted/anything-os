@@ -1,8 +1,8 @@
 //! Intent workspaces (docs/workspaces.md 10, 18.6).
 //! - `workspace` on tiles: render_ui takes a workspace name from defs.json (or "all"), enforces its tile
 //!   cap and writes `view["workspace"]`; list_ui filters and tags by it.
-//! - The composer profile (`OS_MCP_PROFILE=composer`): only render_ui, remove_ui, list_ui,
-//!   workspace_state and workspace_mark_composed; a workspace is required, ids start with
+//! - The composer profile (`OS_MCP_PROFILE=composer`): only tile_kit, tile_patch, tile_recall, render_ui,
+//!   remove_ui, list_ui, workspace_state and workspace_mark_composed; a workspace is required, ids start with
 //!   `ws-<workspace>-`, `source.command` and `${SECRET}` headers are refused and `source.url` must pass the
 //!   URL rules of section 4.5.
 //! - Workspace tools that shell out to `os-ws` with argv. Definition changes are only ever proposals:
@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 pub const CAPS: &[&str] = &["workspace_field", "composer_profile", "seed_fixed"];
 
 /// Tools the composer profile exposes.
-pub const COMPOSER_TOOLS: &[&str] = &["render_ui", "remove_ui", "list_ui", "workspace_state", "workspace_mark_composed"];
+pub const COMPOSER_TOOLS: &[&str] = &["tile_kit", "tile_patch", "tile_recall", "render_ui", "remove_ui", "list_ui", "workspace_state", "workspace_mark_composed"];
 
 /// Workspace bookkeeping the OS agent's turns are not offered: the composer's own tools, and the list,
 /// whose names the other tools' schemas carry.
@@ -543,6 +543,18 @@ fn create_private(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_composer_makes_tiles_with_kits_and_patches() {
+        for t in ["tile_kit", "tile_patch", "tile_recall"] {
+            assert!(COMPOSER_TOOLS.contains(&t), "{t}");
+        }
+        // Every composer tool exists (the OS agent's list has all but the composer's own ones).
+        let names: Vec<&str> = crate::registry::all().iter().map(|t| t.name).collect();
+        for t in COMPOSER_TOOLS.iter().filter(|t| !COMPOSER_ONLY.contains(t)) {
+            assert!(names.contains(t), "{t}");
+        }
+    }
 
     #[test]
     fn url_rules() {

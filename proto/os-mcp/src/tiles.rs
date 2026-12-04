@@ -62,8 +62,9 @@ pub const TOOLS: &[Tool] = &[
 
 fn describe_render_ui() -> String {
     if workspaces::composer() {
-        // Composing a workspace: no render_many, no shell to try URLs with; workspace rules instead.
-        return describe_render_ui_full("", &format!("RECIPES: recipe + fields (+ source), no spec. A field is a path into the source's JSON (current.temp) or, with no source, the value itself.\n{}", recipes::catalog_text()))
+        // Composing a workspace: no render_many, no shell to try URLs with; workspace rules instead. Kits
+        // come first, as for the OS agent; the recipes listed are the ones no kit makes.
+        return describe_render_ui_full("", &brief::make_order())
             + "\nWORKSPACE: always pass workspace (the workspace you are composing) and ids starting with ws-<workspace>-. \
                Sources: url only (https, public hosts, no ${SECRET} headers); command sources are not available.";
     }
@@ -653,6 +654,15 @@ impl Prepared {
         }
         self.fixed.retain(|f| !f.starts_with("recipe "));
         self.fixed.insert(0, line);
+    }
+
+    /// A tile brought in from a .tile file (portable.rs): its provenance says so and names the file.
+    pub(crate) fn mark_import(&mut self, file: &str) {
+        let turn = json!({ "at": now_secs(), "kind": "import", "file": file });
+        self.view["provenance"]["created"] = turn.clone();
+        self.view["provenance"]["updated"] = turn;
+        let via = self.view["provenance"]["gen"]["via"].as_str().unwrap_or("spec").to_string();
+        provenance::gen(&mut self.view, &via);
     }
 
     /// A tile that tile_patch changed: what it was made from stays, the generation line says patch.

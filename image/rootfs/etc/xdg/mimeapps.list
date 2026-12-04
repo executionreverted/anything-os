@@ -49,3 +49,4 @@ application/xml=org.xfce.mousepad.desktop
 application/toml=org.xfce.mousepad.desktop
 application/yaml=org.xfce.mousepad.desktop
 application/x-zerosize=org.xfce.mousepad.desktop
+application/x-os-tile=os-tile-import.desktop

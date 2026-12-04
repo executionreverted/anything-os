@@ -63,6 +63,8 @@ pub enum Action {
     OpenFile(String),
     /// A prompt about a tile (an agent item of its menu): the tile is referenced, `confirm` asked first.
     TilePrompt { id: String, prompt: String, confirm: Option<String> },
+    /// Write the tile's .tile file to ~/Documents/Tiles (portable.rs).
+    Export(String),
 }
 
 #[derive(Clone)]
@@ -279,6 +281,9 @@ impl Shell {
             items.push(Item::new(label, Action::Pin(id.to_string())).icon(glyph));
         }
         items.push(Item::new(i18n::t("m_refer"), Action::Refer(id.to_string())).icon(Icon::Paperclip));
+        if !view.deck {
+            items.push(Item::new(i18n::t("m_export"), Action::Export(id.to_string())).icon(Icon::Share));
+        }
         if view.source.is_some() {
             items.push(Item::new(i18n::t("m_refresh_now"), Action::Refresh(id.to_string())).icon(Icon::Refresh));
         } else {
@@ -396,6 +401,7 @@ impl Shell {
             Action::Pin(id) => self.canvas.keep.toggle_pin(&id),
             Action::OpenFile(path) => crate::info::open_file(&path),
             Action::TilePrompt { id, prompt, confirm } => self.tile_prompt(&id, prompt, confirm),
+            Action::Export(id) => self.export_tile(&id),
         }
         cx.notify();
     }

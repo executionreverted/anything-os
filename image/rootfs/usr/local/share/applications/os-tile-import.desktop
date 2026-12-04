@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Import tile
+Name[tr]=Kutucuk içe aktar
+Exec=os-ctl tile import %f
+MimeType=application/x-os-tile;
+NoDisplay=true
+Terminal=false
