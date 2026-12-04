@@ -57,6 +57,7 @@ mod notifyd;
 mod offline;
 mod onboard;
 mod onboardui;
+mod onboardpw;
 mod orb;
 mod osd;
 mod overview;

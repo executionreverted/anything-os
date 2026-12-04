@@ -87,6 +87,8 @@ pub(crate) struct Onboard {
     note: Option<(String, Tone)>,
     /// When the key the tour waits for was pressed.
     hit: Option<Instant>,
+    /// The password step: the account has a password; the terminal that sets one was opened.
+    pw: (bool, bool),
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// The session's first OS prompt, held while setup is open.
@@ -129,6 +131,7 @@ impl Onboard {
             brief_made: false,
             note: None,
             hit: None,
+            pw: (false, false),
             tx,
             rx,
             held: None,
@@ -336,6 +339,9 @@ impl Shell {
         o.sel = o.default_sel(step);
         o.note = None;
         o.hit = None;
+        if step == Step::Password {
+            o.pw = (crate::onboardpw::has_password(), false);
+        }
         onboard::save(&onboard::state_dir(), &o.progress());
         self.fx(Fx::MenuSelect, None);
     }
@@ -346,6 +352,7 @@ impl Shell {
         match step {
             Step::Name => self.save_name(),
             Step::Speed => self.apply_speed(),
+            Step::Password if !self.onboard.pw.0 && !self.onboard.pw.1 => return self.open_password(),
             Step::Agent => self.onboard.paid = self.onboard.sel == 1,
             Step::Key if !self.onboard.key_ok => return self.save_key(),
             Step::Intents if !self.onboard.picked.is_empty() && self.onboard.made.is_empty() => return self.apply_intents(),
@@ -361,6 +368,18 @@ impl Shell {
     }
 
     /// Esc: the step is left as it is (nothing saved) and setup goes on.
+    /// Opens the terminal where passwd asks for the new password (twice); Enter then goes on.
+    fn open_password(&mut self) {
+        let o = &mut self.onboard;
+        o.note = Some(match crate::onboardpw::open_terminal(o.pw.0, i18n::t("ob_pw_title"), i18n::t("ob_pw_press_enter")) {
+            Ok(()) => {
+                o.pw.1 = true;
+                (i18n::t("ob_pw_opened").to_string(), Tone::Muted)
+            }
+            Err(e) => (e, Tone::Bad),
+        });
+    }
+
     fn onboard_skip(&mut self) {
         let o = &mut self.onboard;
         if o.key_busy || o.applying {
@@ -701,6 +720,7 @@ impl Shell {
             Step::Theme => 100.0,
             Step::Speed => 146.0,
             Step::Name => 96.0,
+            Step::Password => 96.0,
             Step::Agent => 146.0,
             Step::Key => 132.0,
             Step::Intents => 146.0,
@@ -795,6 +815,7 @@ impl Shell {
             Step::Theme => (t("ob_theme_title"), t("ob_theme_text")),
             Step::Speed => (t("ob_speed_title"), t("ob_speed_text")),
             Step::Name => (t("ob_name_title"), t("ob_name_text")),
+            Step::Password => (t("ob_pw_title"), t("ob_pw_text")),
             Step::Agent => (t("ob_agent_title"), t("ob_agent_text")),
             Step::Key => (t("ob_key_title"), t("ob_key_text")),
             Step::Intents => (t("ob_intents_title"), t("ob_intents_text")),
@@ -947,6 +968,18 @@ impl Shell {
                             .child(icon(Icon::Database, 13.0, style::faint()))
                             .child(sans(12.0, style::muted(), consent).flex_1().min_w(px(0.0))),
                     )
+                    .into_any_element()
+            }
+            Step::Password => {
+                let line = |ic: Icon, key: &'static str| div().flex().items_center().gap(px(10.0)).child(icon(ic, 13.0, style::muted())).child(sans(13.0, style::text(), i18n::t(key)));
+                let idle = if o.pw.0 { i18n::t("ob_pw_has") } else { i18n::t("ob_pw_none") };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(line(Icon::Lock, "ob_pw_lock"))
+                    .child(line(Icon::Shield, "ob_pw_admin"))
+                    .child(self.note_line(idle))
                     .into_any_element()
             }
             Step::Agent => {
@@ -1226,6 +1259,7 @@ impl Shell {
         let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").upper(), Some("ALT ←"), false, cx, Shell::onboard_back));
         let primary = match o.step {
             Step::Name if !o.name.trim().is_empty() => Some("ob_save"),
+            Step::Password if !o.pw.0 && !o.pw.1 => Some("ob_pw_set"),
             Step::Key if o.key_ok => Some("ob_continue"),
             Step::Key if !o.key.trim().is_empty() && !busy => Some("ob_test"),
             Step::Key => None,

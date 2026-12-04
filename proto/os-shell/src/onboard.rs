@@ -20,6 +20,8 @@ pub(crate) enum Step {
     /// Balanced or Turbo (os_ui perf.rs).
     Speed,
     Name,
+    /// Optional: a password for the account (locks the screen; onboardpw.rs).
+    Password,
     /// Free models or the user's own key.
     Agent,
     /// Pasting and testing a key (only after choosing one's own key).
@@ -42,6 +44,7 @@ impl Step {
             Step::Theme => "theme".into(),
             Step::Speed => "speed".into(),
             Step::Name => "name".into(),
+            Step::Password => "password".into(),
             Step::Agent => "agent".into(),
             Step::Key => "key".into(),
             Step::Intents => "intents".into(),
@@ -57,6 +60,7 @@ impl Step {
             "theme" => Step::Theme,
             "speed" => Step::Speed,
             "name" => Step::Name,
+            "password" => Step::Password,
             "agent" => Step::Agent,
             "key" => Step::Key,
             "intents" => Step::Intents,
@@ -68,7 +72,7 @@ impl Step {
 
     pub fn phase(self) -> usize {
         match self {
-            Step::Lang | Step::Theme | Step::Speed | Step::Name => 0,
+            Step::Lang | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
             Step::Agent | Step::Key => 1,
             Step::Intents | Step::Brief => 2,
             Step::Tour(_) => 3,
@@ -83,7 +87,8 @@ pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
         Step::Lang => Step::Theme,
         Step::Theme => Step::Speed,
         Step::Speed => Step::Name,
-        Step::Name => Step::Agent,
+        Step::Name => Step::Password,
+        Step::Password => Step::Agent,
         Step::Agent if paid => Step::Key,
         Step::Agent | Step::Key => Step::Intents,
         Step::Intents => Step::Brief,
@@ -101,7 +106,8 @@ pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
         Step::Theme => Step::Lang,
         Step::Speed => Step::Theme,
         Step::Name => Step::Speed,
-        Step::Agent => Step::Name,
+        Step::Password => Step::Name,
+        Step::Agent => Step::Password,
         Step::Key => Step::Agent,
         Step::Intents if paid => Step::Key,
         Step::Intents => Step::Agent,
@@ -311,15 +317,16 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 13);
+        assert_eq!(free.len(), 14);
         assert!(!free.contains(&Step::Key), "free models need no key step");
         assert_eq!(free[2], Step::Speed);
-        assert_eq!(free[5], Step::Intents);
-        assert_eq!(free[6], Step::Brief);
+        assert_eq!(free[4], Step::Password);
+        assert_eq!(free[6], Step::Intents);
+        assert_eq!(free[7], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
-        assert_eq!(paid[5], Step::Key);
-        assert_eq!(paid.len(), 14);
+        assert_eq!(paid[6], Step::Key);
+        assert_eq!(paid.len(), 15);
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
             for w in path.windows(2) {
