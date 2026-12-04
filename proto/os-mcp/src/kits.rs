@@ -391,16 +391,17 @@ fn checklist(cx: &Cx) -> Result<Value, String> {
         return Err("kit checklist: items, e.g. [\"Milk\", \"Bread\"]".into());
     }
     let items: Vec<Value> = items.into_iter().take(12).collect();
-    // The tile is as big as the list, the items in columns of at most 2 rows in a one-row tile and 6 in a
-    // 2x2 (a 2x2 column needs 6 rows to look full): 4 in a 2x1, 6 in a 3x1, 7-9 in one column, 12 in two.
+    // The tile is as big as the list: a one-row tile holds columns of 3 rows (20 px rows, 8 px gaps fill
+    // its 76 px body), a 2x2 columns of 6 (fewer leave it half empty). One-row columns are balanced:
+    // 4 items are 2 + 2, not 3 + 1.
     let n = items.len();
-    let (size, columns, per) = match n {
-        0..=2 => ("2x1", 1, 2),
-        3..=4 => ("2x1", 2, 2),
-        5..=6 => ("3x1", 3, 2),
-        7..=9 => ("2x2", 1, 9),
-        _ => ("2x2", 2, 6),
+    let (size, columns) = match n {
+        0..=3 => ("2x1", 1),
+        4..=6 => ("2x1", 2),
+        7..=9 => ("3x1", 3),
+        _ => ("2x2", 2),
     };
+    let per = if size == "2x2" { 6 } else { n.div_ceil(columns) };
     let lists: Vec<Value> = items
         .chunks(per)
         .enumerate()
@@ -420,8 +421,10 @@ fn counter(cx: &Cx) -> Result<Value, String> {
     let step = cx.num("step").filter(|s| *s != 0.0).unwrap_or(1.0);
     let start = cx.num("start").unwrap_or(0.0);
     let label = cx.text_or("label", "Count", "Sayaç");
-    // The title names what is counted; the hero is the number alone.
-    let value = el("Metric", json!({ "key": "count", "value": "{{= state.n || 0}}" }));
+    // The title names what is counted; the hero is the number alone: a Metric beside the keys in one
+    // row, a Display that takes the column's spare height in a tall tile.
+    let hero = if cx.rows() == 1 { "Metric" } else { "Display" };
+    let value = el(hero, json!({ "key": "count", "value": "{{= state.n || 0}}" }));
     let keys = el("Keypad", json!({ "key": "keys", "columns": 3, "keys": [
         { "label": "−", "do": { "set": { "n": format!("=(state.n || 0) - {}", num_text(step)) } } },
         { "label": "+", "do": { "set": { "n": format!("=(state.n || 0) + {}", num_text(step)) } } },

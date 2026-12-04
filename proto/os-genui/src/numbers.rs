@@ -19,7 +19,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// for accent), else the lit-dot ink.
     pub(crate) fn value_ink(&self, el: &Value, red: bool) -> Rgba {
         if red && !props::demoted(el) {
-            style::datum(props::s(el, "tone"))
+            self.pal().datum(props::s(el, "tone"))
         } else {
             self.pal().dot
         }

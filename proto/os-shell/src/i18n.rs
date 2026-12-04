@@ -57,6 +57,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "updated_ago" => ("{} AGO", "{} ÖNCE"),
         "updated_now" => ("JUST NOW", "AZ ÖNCE"),
         "source_error" => ("SOURCE ERROR", "KAYNAK HATASI"),
+        "source_unreachable" => ("Couldn't load this tile's data", "Bu kutucuğun verisi yüklenemedi"),
         "live" => ("LIVE", "CANLI"),
         // The media data source (media.rs): values a now-playing tile binds to.
         "media_playing" => ("Playing", "Çalıyor"),

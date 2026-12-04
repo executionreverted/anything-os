@@ -394,10 +394,10 @@ impl Shell {
         };
         let targets: Vec<(&str, (f32, f32, f32, f32))> = all.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
         self.motion_prune(&targets);
-        for (d, title, inverse, live) in self.motion_leaving() {
+        for (d, title, paper, live) in self.motion_leaving() {
             out.push(match live {
                 Some(id) => self.render_tile(&id, &d, cx),
-                None => Self::render_leaving(&d, title, inverse),
+                None => Self::render_leaving(&d, title, &paper),
             });
         }
         let origin = (left, top);

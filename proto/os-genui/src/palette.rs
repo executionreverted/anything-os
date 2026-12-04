@@ -25,6 +25,9 @@ pub struct Palette {
     pub bevel: gpui::Rgba,
     /// Hairlines inside the module (dividers, chart baselines).
     pub rule: gpui::Rgba,
+    /// Printed on a plate: the action colour would sink into the hue, so a key datum or an active
+    /// mark is drawn in the plate's ink instead (red still means it needs you).
+    pub plated: bool,
 }
 
 impl Palette {
@@ -44,6 +47,7 @@ impl Palette {
             cap: style::cap(),
             bevel: style::bevel(),
             rule: style::edge(),
+            plated: false,
         }
     }
 
@@ -64,6 +68,7 @@ impl Palette {
             cap: wash(0.3),
             bevel: gpui::rgba(0x00000000),
             rule: wash(0.2),
+            plated: false,
         }
     }
 
@@ -76,7 +81,26 @@ impl Palette {
 
     /// A plate tile: the plate's hue with its ink.
     pub fn plate(p: style::Plate) -> Self {
-        Self::printed(p.fill(), p.ink(), p.ink2())
+        Self { plated: true, ..Self::printed(p.fill(), p.ink(), p.ink2()) }
+    }
+
+    /// A key datum's ink for a `tone` (style::datum), or the plate's ink on a plate unless it needs you.
+    pub fn datum(&self, tone: &str) -> gpui::Rgba {
+        match tone {
+            "bad" | "warn" => style::red(), // red: KEY-DATUM
+            _ if self.plated => self.fg,
+            _ => style::datum(tone),
+        }
+    }
+
+    /// An active mark (the current row, a chart's highlight, a shape's accent): the action colour, or
+    /// the plate's ink on a plate.
+    pub fn hot(&self) -> gpui::Rgba {
+        if self.plated {
+            self.fg
+        } else {
+            style::accent()
+        }
     }
 
     pub fn for_tile(inverse: bool) -> Self {
@@ -174,6 +198,17 @@ mod tests {
         for name in PLATES {
             assert_eq!(style::Plate::parse(name).map(|p| p.key()), Some(name));
         }
+    }
+
+    #[test]
+    fn plates_print_key_data_in_their_ink() {
+        let plate = Palette::plate(style::Plate::Sky);
+        assert_eq!(plate.datum("accent"), plate.fg);
+        assert_eq!(plate.hot(), plate.fg);
+        assert_eq!(plate.datum("bad"), style::red(), "red still means it needs you");
+        let paper = Palette::dark();
+        assert_eq!(paper.datum("accent"), style::datum("accent"));
+        assert_eq!(paper.hot(), style::accent());
     }
 
     #[test]

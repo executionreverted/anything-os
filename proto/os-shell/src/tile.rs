@@ -143,7 +143,10 @@ impl Shell {
                     .child(text),
             );
         }
-        if src_error {
+        // A broken source with no earlier data: the body is the designed error state, which carries the
+        // retry key; with older data the body dims and the footer offers it.
+        let broken = src_error && self.source_data(id).is_none();
+        if src_error && !broken {
             footer = footer.child(div().flex_1()).child(
                 div()
                     .id(gpui::SharedString::from(format!("retry-{id}")))
@@ -181,7 +184,13 @@ impl Shell {
         self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
         // A tile the agent just built in front of the user resolves over its skeleton (live.rs).
         let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
-        let body = (whole > 0.0).then(|| self.render_staged(&self.bound_tile_spec(id), id, true, &pal, stage, cx));
+        let body = (whole > 0.0).then(|| {
+            if broken {
+                self.render_broken(id, &base, h, cx)
+            } else {
+                self.render_staged(&self.bound_tile_spec(id), id, true, &pal, stage, cx)
+            }
+        });
         let chips = chips.map(|c| self.render_staged(&c, id, true, &pal, stage, cx));
         let card = (carded > 0.0).then(|| self.render_card(id, &view.title, &pal, carded, grow));
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
@@ -226,7 +235,7 @@ impl Shell {
             .when_some(body, |e, body| {
                 e.child(fade(header))
                     .child({
-                        let dim = if src_error { 0.4 } else { 1.0 } * whole;
+                        let dim = if src_error && !broken { 0.4 } else { 1.0 } * whole;
                         div().flex_1().min_h_0().overflow_hidden().when(dim < 1.0, |e| e.opacity(dim)).when(rise > 0.0, |e| e.relative().top(px(rise))).child(body)
                     })
                     .when_some(chips, |d, row| d.child(fade(div().flex_none().when(rise > 0.0, |e| e.relative().top(px(rise))).child(row))))
@@ -315,6 +324,42 @@ impl Shell {
 }
 
 impl Shell {
+    /// The body of a tile whose source failed before it brought any data: the error glyph, one line
+    /// and a RETRY key (the source's own message is its tooltip). `h`: the tile's height.
+    fn render_broken(&self, id: &str, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let id_retry = id.to_string();
+        let why = self.sources.states.get(id).and_then(|s| s.error.clone()).unwrap_or_default();
+        let pal = *pal;
+        let retry = div()
+            .id(gpui::SharedString::from(format!("retry-body-{id}")))
+            .flex_none()
+            .h(px(24.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(6.0))
+            .bg(pal.key)
+            .border_1()
+            .border_color(pal.edge)
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.key_hover))
+            .when(!why.is_empty(), |d| d.tooltip(tip(why.clone())))
+            .child(icon(Icon::Refresh, 12.0, gpui::Hsla::from(pal.fg)))
+            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(i18n::t("retry")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e, _w, cx| {
+                    this.sources.refresh_now(&id_retry);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        // A one-row tile puts the glyph, the line and the key in one row.
+        let short = h < 200.0;
+        os_genui::notice(&pal, os_genui::Notice::Error, i18n::t("source_unreachable"), short).child(retry).into_any_element()
+    }
+
     /// A tile as a card in the docked column: its title (and what its value is) over its gist, the one
     /// value or line that matters most in its content, with the live data bound in. `alpha`: how far it
     /// has faded in; `grow`: the paper's growth (the card keeps the tile's content box).
@@ -354,10 +399,9 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A removed tile on its way out: paper and title only (its content is already gone), shrinking
-    /// and fading where it was.
-    pub(crate) fn render_leaving(d: &TileDraw, title: gpui::SharedString, inverse: bool) -> AnyElement {
-        let pal = Palette::for_tile(inverse);
+    /// A removed tile on its way out: paper (its plate's colour, if it has one) and title only (its
+    /// content is already gone), shrinking and fading where it was.
+    pub(crate) fn render_leaving(d: &TileDraw, title: gpui::SharedString, pal: &Palette) -> AnyElement {
         let grow = d.grow.max(-19.0);
         div()
             .absolute()

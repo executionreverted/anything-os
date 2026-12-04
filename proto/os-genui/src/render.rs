@@ -275,28 +275,15 @@ impl<H: GenuiHost> Ren<'_, H> {
         let gap = props::gap(el);
         let n = children(el).len().max(1) as f32;
         let horizontal = props::s(el, "direction") == "horizontal";
-        // A Keypad in a column takes about 60% of it (more if its keys need it, at most 75%); the rest share
-        // what is left.
-        let wants: Vec<Option<f32>> = children(el).iter().map(|c| (!horizontal && props::ty(c) == "Keypad").then(|| crate::apps::keypad_want(c))).collect();
-        let kids = self.kids(
-            el,
-            path,
-            |i, (w, h)| {
-                if horizontal {
-                    return ((w - gap * (n - 1.0)) / n, h);
-                }
-                let room = h - gap * (n - 1.0);
-                let share = |k: f32| (room * 0.62).max(k).min(room * 0.75);
-                let taken: f32 = wants.iter().flatten().map(|k| share(*k)).sum();
-                let others = wants.iter().filter(|k| k.is_none()).count();
-                match wants[i] {
-                    Some(k) => (w, share(k)),
-                    None if taken > 0.0 => (w, (room - taken) / others.max(1) as f32),
-                    None => (w, room / n),
-                }
-            },
-            cx,
-        );
+        // A column: keys, fixed content and growing content (dot numerals, visuals) get their heights
+        // from layout::column_heights, so a hero number takes the room the rest leaves.
+        let (bw, bh) = self.host.body();
+        let heights = if horizontal {
+            Vec::new()
+        } else {
+            layout::column_heights(children(el), bw, bh - gap * (n - 1.0), self.sc.compact, &layout::FixedMeasure::default())
+        };
+        let kids = self.kids(el, path, |i, (w, h)| if horizontal { ((w - gap * (n - 1.0)) / n, h) } else { (w, heights[i]) }, cx);
         let d = div().flex().gap(px(gap));
         if horizontal {
             // Equal shares, as the body boxes above (and layout::estimate) assume.
@@ -350,7 +337,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let dot = match &state {
             RunState::Failed(_) => style::red(), // red: NEEDS-YOU
             RunState::Pending => pal.fg,
-            RunState::Idle if accent => style::datum(props::s(el, "tone")),
+            RunState::Idle if accent => self.pal().datum(props::s(el, "tone")),
             RunState::Idle => pal.muted,
         };
         if let (Some(Err(why)), _) | (_, Some(Err(why))) = (&run, &todo) {

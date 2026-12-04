@@ -1,0 +1,8 @@
+{
+ "size": "2x2",
+ "spec": { "type": "Stack", "props": { "gap": 16 }, "children": [
+  { "type": "Display", "props": { "value": "5" } },
+  { "type": "Progress", "props": { "label": "Goal 8", "value": 63, "style": "segments" } },
+  { "type": "Records", "props": { "key": "log", "fields": ["habit", "ts"], "empty": "Nothing marked yet" } }
+ ] }
+}

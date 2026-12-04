@@ -7,7 +7,6 @@ use crate::render::Ren;
 use crate::GenuiHost;
 use gpui::{div, prelude::*, px, AnyElement, Rgba};
 use os_ui::icons::{icon, Icon};
-use os_ui::style;
 use serde_json::Value;
 
 /// The icon a Lucide name stands for.
@@ -42,7 +41,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn icon(&self, el: &Value) -> AnyElement {
         let pal = self.pal();
         let ink = if props::red_tone(el) && !props::demoted(el) {
-            style::datum(props::s(el, "tone"))
+            pal.datum(props::s(el, "tone"))
         } else if props::s(el, "tone") == "muted" {
             pal.muted
         } else {

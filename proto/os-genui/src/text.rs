@@ -102,6 +102,7 @@ pub(crate) enum Word {
     Save,
     Update,
     Minutes,
+    Nothing,
 }
 
 pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
@@ -130,6 +131,8 @@ pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
         (Word::Update, Lang::Tr) => "Güncelle",
         (Word::Minutes, Lang::En) => "MIN",
         (Word::Minutes, Lang::Tr) => "DK",
+        (Word::Nothing, Lang::En) => "Nothing here yet",
+        (Word::Nothing, Lang::Tr) => "Henüz bir şey yok",
     }
 }
 

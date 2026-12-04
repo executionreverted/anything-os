@@ -95,7 +95,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let highlight = props::num(el, "highlight").map(|h| h as usize).filter(|&h| h < data.len());
         let pal = *self.pal();
         // The highlighted point is the one thing to look at: the action colour.
-        let hot = if props::demoted(el) { pal.fg } else { style::accent() };
+        let hot = if props::demoted(el) { pal.fg } else { pal.hot() };
         let labels = props::strings(el, "labels");
         let has_labels = !labels.is_empty();
         // Inside a tile the plot takes what the header and axis rows leave (each a label line + gap).

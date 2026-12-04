@@ -4,7 +4,7 @@
 //!
 //! Each `fixtures/components/<name>.json` holds `{"size": "2x1", "spec": {...}}`, optionally with
 //! `"data"` (bound into the spec like a live source's JSON), `"state"` (the tile's state.json, as the
-//! user left its interactive components) and `"lang": "tr"`. The sheet writes
+//! user left its interactive components), `"plate": "sky"` (a plate tile) and `"lang": "tr"`. The sheet writes
 //! `<OUT_DIR>/<name>.png` (one tile on the shell's grid: cell 208 × 168 px, gap 14) plus
 //! `<OUT_DIR>/sheet.png` with all of them, and prints one line per fixture: size, render time, red
 //! pixels, the layout estimate and the lints the renderer reported.
@@ -41,6 +41,7 @@ struct Tile {
     spec: Value,
     state: Value,
     tile: (f32, f32),
+    pal: Palette,
     lang: Lang,
     tier: Tier,
     body: Cell<(f32, f32)>,
@@ -103,7 +104,7 @@ impl GenuiHost for Tile {
 
 impl Render for Tile {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = Palette::dark();
+        let pal = self.pal;
         let (w, h) = self.tile;
         let (bw, bh) = self.body_box();
         self.body.set((bw, bh));
@@ -182,11 +183,11 @@ fn tile_px((w, h): (u32, u32)) -> (f32, f32) {
 }
 
 /// Does the spec ask for red anywhere: an R2 source, or an unknown type (the NEEDS-YOU marker)?
-fn expects_red(el: &Value) -> bool {
+/// On a plate an accent key datum prints in the plate's ink; only bad and warn stay red.
+fn expects_red(el: &Value, plated: bool) -> bool {
     let ty = el.get("type").and_then(Value::as_str).unwrap_or("");
-    check::wants_red(el)
-        || !COMPONENTS.contains(&ty)
-        || el.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(expects_red))
+    let wants = if plated { matches!(el["props"]["tone"].as_str(), Some("bad" | "warn")) } else { check::wants_red(el) };
+    wants || !COMPONENTS.contains(&ty) || el.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(|c| expects_red(c, plated)))
 }
 
 /// Pixels that read as the accent red: clearly more red than green or blue. Grayscale ink never does.
@@ -194,17 +195,17 @@ fn red_pixels(img: &RgbaImage) -> usize {
     img.pixels().filter(|p| p.0[0] as i32 - (p.0[1].max(p.0[2]) as i32) > 48).count()
 }
 
-fn image_srcs(el: &Value, out: &mut Vec<(String, Look)>) {
+fn image_srcs(el: &Value, pal: &Palette, out: &mut Vec<(String, Look)>) {
     let src = |k: &str| el["props"][k].as_str().unwrap_or("").to_string();
+    let look = Look::of(el).inked(pal.fg, pal.bg);
     match el.get("type").and_then(Value::as_str) {
-        Some("Image") => out.push((src("src"), Look::of(el))),
-        Some("Avatar") => out.push((src("src"), Look::of(el))),
-        Some("LinkCard") => out.push((src("image"), Look::of(el))),
-        Some("NowPlaying") => out.push((src("art"), Look::Color)),
+        Some("Image") | Some("Avatar") => out.push((src("src"), look)),
+        Some("LinkCard") => out.push((src("image"), look)),
+        Some("NowPlaying") => out.push((src("art"), look)),
         _ => {}
     }
     for c in el.get("children").and_then(Value::as_array).into_iter().flatten() {
-        image_srcs(c, out);
+        image_srcs(c, pal, out);
     }
 }
 
@@ -221,9 +222,9 @@ fn write_test_image(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Starts every image the spec shows and waits (up to 5 s) until each is ready or failed.
-fn warm_images(cache: &ImageCache, artifacts: &Path, name: &str, spec: &Value) {
+fn warm_images(cache: &ImageCache, artifacts: &Path, name: &str, spec: &Value, pal: &Palette) {
     let mut srcs = Vec::new();
-    image_srcs(spec, &mut srcs);
+    image_srcs(spec, pal, &mut srcs);
     let deadline = Instant::now() + Duration::from_secs(5);
     for (src, look) in srcs {
         while cache.get_look(name, &artifacts.join(name), &src, look) == ImageState::Pending && Instant::now() < deadline {
@@ -320,8 +321,9 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let lang = if fixture["lang"].as_str() == Some("tr") { Lang::Tr } else { Lang::En };
         let state = fixture.get("state").cloned().unwrap_or(Value::Null);
         let spec = os_genui::bind::bind(&fixture["spec"], fixture.get("data"), Some(&state), lang);
+        let pal = Palette::for_view(false, os_genui::plate_for(&fixture));
         write_test_image(&artifacts.join(&name).join("assets"))?;
-        warm_images(&images, &artifacts, &name, &spec);
+        warm_images(&images, &artifacts, &name, &spec, &pal);
 
         let grid = parse_size(fixture["size"].as_str().unwrap_or("2x1"));
         let lints = Rc::new(RefCell::new(Vec::new()));
@@ -330,6 +332,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
             spec: spec.clone(),
             state,
             tile: tile_px(grid),
+            pal,
             lang,
             tier,
             body: Cell::new((0.0, 0.0)),
@@ -345,7 +348,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         shot.save(out.join(format!("{name}.png")))?;
 
         let red = red_pixels(&shot);
-        let want_red = expects_red(&spec);
+        let want_red = expects_red(&spec, pal.plated);
         let ok = want_red == (red > 0);
         if !ok {
             failed.push(name.clone());

@@ -1,8 +1,9 @@
 //! Row components: List, KeyValue, Table, Timeline and Steps.
-use crate::layout::row_text;
+use crate::layout::{list_fit, row_text, LIST_GAP, LIST_ROW};
 use crate::motion::marquee_speed;
 use crate::props;
 use crate::render::Ren;
+use crate::text::{word, Word};
 use crate::{GenuiHost, MenuExtra};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
@@ -31,20 +32,38 @@ impl<H: GenuiHost> Ren<'_, H> {
         let marquee = marquee_speed(el).filter(|_| compact);
         let key = self.memory_key(el, path);
         // The text's room in a row: the body less the mark (an icon or a dot) and its gap.
-        let room = self.host.body().0 - if mark.is_empty() { 4.0 } else { 14.0 } - 12.0;
-        let rows: Vec<AnyElement> = props::strings(el, "items")
+        let (bw, bh) = self.host.body();
+        let room = bw - if mark.is_empty() { 4.0 } else { 14.0 } - 12.0;
+        let items = props::strings(el, "items");
+        if items.is_empty() && compact {
+            let line = match props::text(el, "empty") {
+                t if !t.is_empty() => t,
+                _ => word(Word::Nothing, self.sc.lang).to_string(),
+            };
+            return crate::notice::notice(&pal, crate::Notice::Empty, &line, bh < 100.0).h(px(bh.min(160.0))).into_any_element();
+        }
+        // A tile shows the rows that fit whole; the last one counts the rest.
+        let shown = if compact && marquee.is_none() { list_fit(bh, items.len()) } else { items.len() };
+        let hidden = items.len() - shown;
+        let rows: Vec<AnyElement> = items
             .into_iter()
+            .take(shown)
             .enumerate()
             .map(|(i, t)| {
                 let text = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(t.clone());
+                let more = (hidden > 0 && i + 1 == shown)
+                    .then(|| div().flex_none().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(format!("+{hidden}")));
                 let menu_text = t.clone();
                 let row = div()
                     .id(SharedString::from(format!("li-{path}-{i}")))
                     .flex()
-                    .items_start()
+                    .when(compact, |d| d.items_center())
+                    .when(!compact, |d| d.items_start())
                     .gap(px(12.0))
                     .child(match self.named_icon(mark, 14.0, pal.muted) {
+                        Some(icon) if compact => div().flex_none().child(icon),
                         Some(icon) => div().flex_none().pt(px(3.0)).child(icon),
+                        None if compact => div().flex_none().child(div().size(px(4.0)).rounded_full().bg(pal.faint)),
                         None => div().flex_none().pt(px(8.0)).child(div().size(px(4.0)).rounded_full().bg(pal.faint)),
                     })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut H, _e, _w, _cx| this.on_menu(MenuExtra::Item(menu_text.clone()))));
@@ -53,7 +72,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     return row.child(line).into_any_element();
                 }
                 if compact {
-                    return row.child(text.truncate()).into_any_element();
+                    return row.h(px(LIST_ROW)).child(text.truncate().line_height(px(LIST_ROW))).children(more).into_any_element();
                 }
                 row.px(px(10.0))
                     .py(px(8.0))
@@ -72,7 +91,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .into_any_element()
             })
             .collect();
-        div().flex().flex_col().gap(px(if compact { 10.0 } else { 4.0 })).children(rows).into_any_element()
+        div().flex().flex_col().gap(px(if compact { LIST_GAP } else { 4.0 })).children(rows).into_any_element()
     }
 
     pub(crate) fn key_value(&self, el: &Value) -> AnyElement {
@@ -103,7 +122,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let now = props::num(el, "now").map(|n| n as usize);
         // Now is the active row: the action colour.
-        let now_ink = if props::demoted(el) { pal.fg } else { style::accent() };
+        let now_ink = if props::demoted(el) { pal.fg } else { pal.hot() };
         let rows = props::items(el, "items").iter().enumerate().map(|(i, r)| {
             let (marker, ink) = match now {
                 Some(n) if i == n => (now_ink, pal.fg),

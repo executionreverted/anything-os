@@ -171,7 +171,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             if compact {
                 let marquee = marquee_speed(el).is_some();
                 let cut = !marquee && items.iter().any(|t| lines(m, t, style::size::BODY, width - 32.0, false) > 1);
-                Est { h: n * 20.0 + (n - 1.0).max(0.0) * 10.0, cut }
+                Est { h: n * LIST_ROW + (n - 1.0).max(0.0) * LIST_GAP, cut }
             } else {
                 let h: f32 = items.iter().map(|t| 16.0 + lines(m, t, style::size::BODY, width - 62.0, false) as f32 * 20.0).sum();
                 Est { h: h + (n - 1.0).max(0.0) * 4.0, cut: false }
@@ -385,6 +385,55 @@ pub(crate) fn gauge_beside(body_h: f32) -> bool {
     body_h - 22.0 < GAUGE_STACKED_MIN
 }
 
+/// How much of a column's spare height an element takes: 0 for content with a fixed height, more
+/// for content that grows into its box (dot numerals, visuals, record lists). Heroes take twice the share.
+fn stretch(el: &Value) -> f32 {
+    match ty(el) {
+        "Display" | "Timer" | "Gauge" => 2.0,
+        "Metric" | "Delta" | "Records" | "Chart" | "Pattern" | "Image" | "Ring" | "Sparkline" | "Heatmap" => 1.0,
+        "Stack" | "Grid" | "Card" if children(el).iter().any(|c| stretch(c) > 0.0) => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// The heights of a vertical Stack's children in a column `room` px tall (gaps already taken off).
+/// A Keypad takes about 60% (more if its keys need it, at most 75%); content with a fixed height
+/// gets what it needs; content that grows shares the rest (each at least its own need). With nothing
+/// to grow, the shares are equal.
+pub(crate) fn column_heights(kids: &[Value], width: f32, room: f32, compact: bool, m: &dyn Measure) -> Vec<f32> {
+    let n = kids.len().max(1) as f32;
+    let share = |k: f32| (room * 0.62).max(k).min(room * 0.75);
+    // A Keypad's share, at most what its tallest keys draw.
+    let keypad: Vec<Option<f32>> = kids.iter().map(|c| (ty(c) == "Keypad").then(|| share(apps::keypad_want(c)).min(apps::keypad_cap(c)))).collect();
+    let taken: f32 = keypad.iter().flatten().sum();
+    let weights: Vec<f32> = kids.iter().zip(&keypad).map(|(c, k)| if k.is_some() { 0.0 } else { stretch(c) }).collect();
+    let total: f32 = weights.iter().sum();
+    if total <= 0.0 {
+        let others = keypad.iter().filter(|k| k.is_none()).count().max(1) as f32;
+        return keypad.iter().map(|k| k.unwrap_or(if taken > 0.0 { (room - taken) / others } else { room / n })).collect();
+    }
+    let needs: Vec<f32> = kids.iter().map(|c| estimate(c, width, compact, m).h).collect();
+    let fixed: f32 = (0..kids.len()).filter(|&i| weights[i] == 0.0 && keypad[i].is_none()).map(|i| needs[i]).sum();
+    let spare = (room - taken - fixed).max(0.0);
+    (0..kids.len())
+        .map(|i| match keypad[i] {
+            Some(k) => k,
+            None if weights[i] == 0.0 => needs[i],
+            None => (spare * weights[i] / total).max(needs[i]),
+        })
+        .collect()
+}
+
+/// A List row inside a tile, and the gap between rows (the 8 px grid: three rows fill a 2x1 body).
+pub(crate) const LIST_ROW: f32 = 20.0;
+pub(crate) const LIST_GAP: f32 = 8.0;
+
+/// How many of `n` list rows a tile body `body_h` px tall shows whole (at least one).
+pub(crate) fn list_fit(body_h: f32, n: usize) -> usize {
+    let fit = ((body_h + LIST_GAP + 1.0) / (LIST_ROW + LIST_GAP)).floor().max(1.0) as usize;
+    fit.min(n)
+}
+
 /// Code blocks show this many lines inside a tile.
 pub(crate) const CODE_LINES: usize = 6;
 
@@ -451,6 +500,41 @@ mod tests {
         assert_eq!(a.h, 3.0 * 14.0 * 1.45);
         let full = estimate(&el, 300.0, false, &m);
         assert!(!full.cut && full.h > a.h);
+    }
+
+    #[test]
+    fn a_list_shows_whole_rows() {
+        // A 2x1 body (76 px) holds three rows; a 2x2 body (258 px) nine.
+        assert_eq!(list_fit(76.0, 4), 3);
+        assert_eq!(list_fit(76.0, 2), 2);
+        assert_eq!(list_fit(70.0, 4), 2);
+        assert_eq!(list_fit(258.0, 20), 9);
+        assert_eq!(list_fit(5.0, 4), 1);
+        assert_eq!(list_fit(76.0, 0), 0);
+    }
+
+    #[test]
+    fn a_column_gives_its_spare_height_to_what_grows() {
+        let m = FixedMeasure::default();
+        let progress = json!({ "type": "Progress", "props": { "label": "goal", "value": 40 } });
+        let hero = json!({ "type": "Display", "props": { "value": "5" } });
+        let metric = json!({ "type": "Metric", "props": { "label": "runs", "value": "2" } });
+        // Fixed content gets what it needs, the rest goes to the hero.
+        let h = column_heights(&[hero.clone(), progress.clone()], 300.0, 200.0, true, &m);
+        assert_eq!(h[1], estimate(&progress, 300.0, true, &m).h);
+        assert_eq!(h[0], 200.0 - h[1]);
+        // A hero takes twice a metric's share of the spare height.
+        let h = column_heights(&[hero.clone(), metric.clone()], 300.0, 300.0, true, &m);
+        assert!((h[0] - 2.0 * h[1]).abs() < 0.01, "{h:?}");
+        // A grid of numbers grows like a number.
+        let grid = json!({ "type": "Grid", "children": [metric.clone(), metric.clone()] });
+        let h = column_heights(&[progress.clone(), grid], 300.0, 200.0, true, &m);
+        assert_eq!(h[1], 200.0 - h[0]);
+        // Nothing grows: equal shares, as before.
+        assert_eq!(column_heights(&[progress.clone(), progress], 300.0, 100.0, true, &m), vec![50.0, 50.0]);
+        // Never less than an element needs, even in a short column.
+        let h = column_heights(&[metric.clone()], 300.0, 10.0, true, &m);
+        assert_eq!(h[0], estimate(&metric, 300.0, true, &m).h);
     }
 
     #[test]

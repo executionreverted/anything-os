@@ -81,6 +81,8 @@ pub(crate) struct TileMotion {
     /// For the leaving frame.
     pub title: SharedString,
     pub inverse: bool,
+    /// Its plate: a leaving tile keeps its colour.
+    pub plate: Option<os_ui::style::Plate>,
     /// Leaving in a workspace switch: the tile still exists, so its content fades with its paper.
     scene_id: Option<String>,
 }
@@ -99,6 +101,7 @@ impl TileMotion {
             thrown: false,
             title: SharedString::default(),
             inverse: false,
+            plate: None,
             scene_id: None,
         }
     }
@@ -425,7 +428,7 @@ impl Shell {
         let scroll = self.desk.scroll;
         let pointer = self.desk.pointer;
         let born = self.desk.born.contains_key(id);
-        let (title, inverse) = self.canvas.views.get(id).map_or((None, false), |v| (Some(v.title.as_str()), v.inverse));
+        let (title, inverse, plate) = self.canvas.views.get(id).map_or((None, false, None), |v| (Some(v.title.as_str()), v.inverse, v.plate));
         let expanded = self.desk.expanded.as_ref().filter(|e| e.id == id).map(|e| e.panel_alpha());
         let dm = &mut self.desk.motion;
         let mut fresh = false;
@@ -472,6 +475,7 @@ impl Shell {
             }
         }
         m.inverse = inverse;
+        m.plate = plate;
         // Docking: this tile's place in the wave, from where it is now.
         let wave_delay = wave.map(|c| {
             let (x, y, w, h) = m.rect.rect();
@@ -602,7 +606,7 @@ impl Shell {
     /// The leaving tiles, shrinking and fading where they were: their paper, and the id of a tile
     /// whose content is drawn too (left in a workspace switch, still exists, and its incoming copy
     /// has not started showing).
-    pub(crate) fn motion_leaving(&self) -> Vec<(TileDraw, SharedString, bool, Option<String>)> {
+    pub(crate) fn motion_leaving(&self) -> Vec<(TileDraw, SharedString, os_genui::Palette, Option<String>)> {
         let scroll = self.desk.scroll;
         let dm = &self.desk.motion;
         dm.leaving
@@ -615,7 +619,7 @@ impl Shell {
                     .scene_id
                     .clone()
                     .filter(|id| self.canvas.views.contains_key(id) && dm.tiles.get(id).map_or(true, |m| m.presence.get() <= 0.0));
-                (d, l.title.clone(), l.inverse, live)
+                (d, l.title.clone(), os_genui::Palette::for_view(l.inverse, l.plate), live)
             })
             .collect()
     }

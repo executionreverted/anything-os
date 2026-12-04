@@ -67,6 +67,7 @@ fn is_playing(el: &Value) -> bool {
 impl<H: GenuiHost> Ren<'_, H> {
     /// A picture in a fixed box (`d` square or `w` × `h`), or an empty frame while it loads or fails.
     fn picture(&self, src: &str, look: Look, w: f32, h: f32, radius: f32) -> AnyElement {
+        let look = look.inked(self.pal().fg, self.pal().bg);
         let frame = || div().flex_none().w(px(w)).h(px(h)).rounded(px(radius)).bg(self.pal().key);
         if is_blank(src) || self.in_skeleton() {
             return frame().into_any_element();
@@ -78,7 +79,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .h(px(h))
                 .rounded(px(radius))
                 .object_fit(ObjectFit::Cover)
-                .grayscale(look != Look::Color)
+                .grayscale(look == Look::Gray)
                 .into_any_element(),
             ImageState::Pending => frame().into_any_element(),
             ImageState::Failed(why) => {
@@ -127,7 +128,8 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn now_playing(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
         let h = if self.sc.compact { NOW_PLAYING } else { NOW_PLAYING_FULL };
-        let art = self.picture(props::s(el, "art"), Look::Color, h, h, 10.0);
+        // Cover art is printed like every other picture (`tone: "color"` keeps its colours).
+        let art = self.picture(props::s(el, "art"), Look::of(el), h, h, 10.0);
         let player = props::s(el, "player");
         let lang = self.sc.lang;
         let mut key = |cmd: &str, label: Word| {

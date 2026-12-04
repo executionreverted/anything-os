@@ -1,0 +1,4 @@
+{
+ "size": "2x1",
+ "spec": { "type": "List", "props": { "items": ["Review the paper theme", "Book the dentist", "Water the plants", "Ship the plate ring"] } }
+}

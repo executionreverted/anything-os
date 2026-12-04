@@ -8,7 +8,6 @@ use crate::props;
 use crate::render::Ren;
 use crate::GenuiHost;
 use gpui::{canvas, prelude::*, px, AnyElement};
-use os_ui::style;
 use serde_json::Value;
 
 pub const COLUMNS: f32 = 12.0;
@@ -73,7 +72,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let items = parse(el);
         let rows = props::num(el, "rows").map_or(6.0, |r| r as f32).clamp(1.0, 24.0);
         let ink = self.pal().fg;
-        let accent = if props::demoted(el) { ink } else { style::accent() };
+        let accent = if props::demoted(el) { ink } else { self.pal().hot() };
         canvas(
             |_, _, _| (),
             move |b, (), window, _| {

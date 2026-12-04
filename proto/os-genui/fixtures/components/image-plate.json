@@ -1,0 +1,11 @@
+{
+ "size": "2x2",
+ "plate": "sky",
+ "spec": {
+  "type": "Image",
+  "props": {
+   "src": "assets/ramp.png",
+   "caption": "printed in the plate ink"
+  }
+ }
+}

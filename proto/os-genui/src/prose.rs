@@ -12,7 +12,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// Text ink: the key-datum ink for an undemoted accent tone (style::datum), muted, or the regular ink.
     fn ink(&self, el: &Value) -> gpui::Rgba {
         if props::red_tone(el) && !props::demoted(el) {
-            style::datum(props::s(el, "tone"))
+            self.pal().datum(props::s(el, "tone"))
         } else if props::s(el, "tone") == "muted" {
             self.pal().muted
         } else {
@@ -90,7 +90,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// A note set apart by a 2 px bar: ink normally, red for an undemoted accent tone.
     pub(crate) fn callout(&self, el: &Value) -> AnyElement {
         let red = props::red_tone(el) && !props::demoted(el);
-        let bar = if red { style::datum(props::s(el, "tone")) } else { self.pal().fg };
+        let bar = if red { self.pal().datum(props::s(el, "tone")) } else { self.pal().fg };
         let mut body = div().flex().flex_col().gap(px(6.0)).flex_1().min_w_0();
         if !props::s(el, "title").is_empty() {
             body = body.child(self.label(&props::text(el, "title")));
@@ -111,7 +111,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let red = props::red_tone(el) && !props::demoted(el);
         let pal = self.pal();
         let text = self.upper(&props::text(el, "text"));
-        let datum = style::datum(props::s(el, "tone"));
+        let datum = self.pal().datum(props::s(el, "tone"));
         let (ink, plate) = self.pulse(el, path, &text, if red { datum } else { pal.muted });
         div()
             .self_start()

@@ -1,0 +1,5 @@
+{
+ "size": "1x1",
+ "plate": "sky",
+ "spec": { "type": "Metric", "props": { "label": "Unread", "value": "7", "tone": "accent" } }
+}

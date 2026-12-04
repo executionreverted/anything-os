@@ -255,8 +255,10 @@ impl<H: GenuiHost> Ren<'_, H> {
         };
         let list = src.list().to_vec();
         if list.is_empty() {
+            // Nothing saved yet: the designed empty state in the room the records would take.
             let empty = props::text(el, "empty");
-            return div().h(px(RECORD_ROW)).flex().items_center().child(self.label(&empty)).into_any_element();
+            let bh = self.host.body().1.clamp(RECORD_ROW, 160.0);
+            return crate::notice::notice(&pal, crate::Notice::Empty, &empty, bh < 2.0 * RECORD_ROW + 40.0).h(px(bh)).into_any_element();
         }
         let fields = props::strings(el, "fields");
         let check = props::text(el, "check");
@@ -519,10 +521,19 @@ impl RecordRows {
 
 /// The height a Keypad's keys want in a column (34 px keys).
 pub(crate) fn keypad_want(el: &Value) -> f32 {
+    keypad_height(el, 34.0)
+}
+
+/// The most height a Keypad draws in a tile (its keys at their tallest); more would be empty.
+pub(crate) fn keypad_cap(el: &Value) -> f32 {
+    keypad_height(el, KEY_MAX)
+}
+
+fn keypad_height(el: &Value, key_h: f32) -> f32 {
     let cols = keypad_columns(el);
     let spans: Vec<usize> = props::items(el, "keys").iter().map(|k| k.get("span").and_then(Value::as_u64).map_or(1, |s| (s as usize).clamp(1, cols))).collect();
     let rows = keypad_rows(&spans, cols) as f32;
-    rows * 34.0 + (rows - 1.0) * KEY_GAP
+    rows * key_h + (rows - 1.0) * KEY_GAP
 }
 
 /// A Keypad's columns (1..6, default 4).

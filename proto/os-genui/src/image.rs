@@ -1,4 +1,5 @@
-//! Image: a picture, grayscale and Bayer-dithered by default, or in full colour for photos and art.
+//! Image: a picture, Bayer-dithered (os_ui::dither, 8 × 8) to two tones by default, the surface's ink
+//! and the surface itself (a plate's ink and the plate), or in full colour for photos and art.
 //!   {"type":"Image","props":{"src":"assets/photo.jpg","tone":"mono|color","dither":true,"fit":"cover|contain","caption":"…"}}
 //! `tone: "mono"` (default) draws grayscale, dithered unless `dither: false`; `tone: "color"` keeps the
 //! colours (cover art, photos the user asked to see as they are). `src` may be a `{{binding}}`: when a
@@ -19,7 +20,7 @@ use crate::props;
 use crate::render::Ren;
 use crate::GenuiHost;
 use gpui::{div, img, prelude::*, px, AnyElement, ObjectFit, StyledImage};
-use image::{imageops, DynamicImage, GrayImage, Luma};
+use image::{imageops, DynamicImage, GrayImage, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -38,9 +39,6 @@ const DITHER_EDGE: u32 = 360;
 const DITHER_UPSCALE: u32 = 3;
 /// Undithered images are kept at most this long on their long edge.
 const PLAIN_EDGE: u32 = 1600;
-/// The two inks of a dithered image.
-const INK_DARK: u8 = 0x14;
-const INK_LIGHT: u8 = 0xf2;
 /// Extensions a player-art file may have (or none at all).
 const ART_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 /// The directory outside the home folder where players write their art.
@@ -53,11 +51,34 @@ pub enum ImageState {
     Failed(String),
 }
 
+/// The two tones of a dithered picture, RGBA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tones {
+    pub ink: [u8; 4],
+    pub paper: [u8; 4],
+    /// The ink is lighter than the surface (graphite): it prints the picture's light parts, so the
+    /// picture reads the right way round.
+    pub light_ink: bool,
+}
+
+impl Tones {
+    /// Printed matter on its own: near-black ink on near-white paper (slides, proofs).
+    pub const PRINT: Tones = Tones { ink: [0x14, 0x14, 0x14, 0xff], paper: [0xf2, 0xf2, 0xf2, 0xff], light_ink: false };
+
+    /// `ink` on a transparent paper, so `surface` under the picture (the tile, its plate) is the
+    /// second tone.
+    pub fn on(ink: gpui::Rgba, surface: gpui::Rgba) -> Tones {
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let lum = |p: gpui::Rgba| 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b;
+        Tones { ink: [c(ink.r), c(ink.g), c(ink.b), 0xff], paper: [0, 0, 0, 0], light_ink: lum(ink) > lum(surface) }
+    }
+}
+
 /// How a picture is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Look {
-    /// Two-ink Bayer dither (the default printed look).
-    Dither,
+    /// Two-tone Bayer dither (the default printed look).
+    Dither(Tones),
     /// Plain grayscale.
     Gray,
     /// Full colour (`tone: "color"`).
@@ -70,17 +91,25 @@ impl Look {
         if props::s(el, "tone") == "color" {
             Look::Color
         } else if props::flag_or(el, "dither", true) {
-            Look::Dither
+            Look::Dither(Tones::PRINT)
         } else {
             Look::Gray
         }
     }
 
-    fn tag(self) -> u8 {
+    /// A dithered look printed in `ink` on `surface`; other looks stay.
+    pub fn inked(self, ink: gpui::Rgba, surface: gpui::Rgba) -> Look {
         match self {
-            Look::Gray => 0,
-            Look::Dither => 1,
-            Look::Color => 2,
+            Look::Dither(_) => Look::Dither(Tones::on(ink, surface)),
+            other => other,
+        }
+    }
+
+    fn tag(self) -> Vec<u8> {
+        match self {
+            Look::Gray => vec![0],
+            Look::Dither(t) => [&[1u8][..], &t.ink, &t.paper, &[u8::from(t.light_ink)]].concat(),
+            Look::Color => vec![2],
         }
     }
 }
@@ -179,14 +208,16 @@ fn player_art(path: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Ordered 4 × 4 Bayer dither to two inks.
-pub fn dither(src: &GrayImage) -> GrayImage {
-    const M: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    GrayImage::from_fn(src.width(), src.height(), |x, y| {
-        let l = src.get_pixel(x, y).0[0] as f32 / 255.0;
-        let t = (M[(y % 4) as usize][(x % 4) as usize] as f32 + 0.5) / 16.0;
-        Luma([if l > t { INK_LIGHT } else { INK_DARK }])
-    })
+/// The picture in two tones (os_ui::dither: contrast-stretched, Bayer 8 × 8).
+pub fn dither(src: &GrayImage, tones: Tones) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let mut lum = src.as_raw().clone();
+    os_ui::dither::stretch(&mut lum);
+    if tones.light_ink {
+        lum.iter_mut().for_each(|l| *l = 255 - *l);
+    }
+    let px = os_ui::dither::two_tone(&lum, w as usize, h as usize, tones.ink, tones.paper);
+    RgbaImage::from_raw(w, h, px).unwrap_or_else(|| RgbaImage::new(w, h))
 }
 
 /// Downscales so the long edge is at most `edge`.
@@ -203,10 +234,10 @@ fn fit_edge(img: DynamicImage, edge: u32) -> DynamicImage {
 pub fn process(bytes: &[u8], look: Look) -> Result<DynamicImage, String> {
     let decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     Ok(match look {
-        Look::Dither => {
-            let small = dither(&fit_edge(decoded, DITHER_EDGE).to_luma8());
+        Look::Dither(tones) => {
+            let small = dither(&fit_edge(decoded, DITHER_EDGE).to_luma8(), tones);
             let (w, h) = small.dimensions();
-            DynamicImage::ImageLuma8(imageops::resize(&small, w * DITHER_UPSCALE, h * DITHER_UPSCALE, imageops::FilterType::Nearest))
+            DynamicImage::ImageRgba8(imageops::resize(&small, w * DITHER_UPSCALE, h * DITHER_UPSCALE, imageops::FilterType::Nearest))
         }
         Look::Gray => DynamicImage::ImageLuma8(fit_edge(decoded, PLAIN_EDGE).to_luma8()),
         Look::Color => DynamicImage::ImageRgba8(fit_edge(decoded, PLAIN_EDGE).to_rgba8()),
@@ -262,16 +293,16 @@ impl ImageCache {
         Self::new(home.join(".cache/os/img"), home)
     }
 
-    /// A grayscale image, dithered or plain (os-proof's slide pictures).
+    /// A grayscale image, printed (dithered, dark ink on light paper) or plain (os-proof's slide pictures).
     pub fn get(&self, artifact: &str, artifact_dir: &Path, src: &str, dithered: bool) -> ImageState {
-        self.get_look(artifact, artifact_dir, src, if dithered { Look::Dither } else { Look::Gray })
+        self.get_look(artifact, artifact_dir, src, if dithered { Look::Dither(Tones::PRINT) } else { Look::Gray })
     }
 
     /// The state of an image; the first call for a source starts loading it in the background.
     /// A new `src` (a bound source moved on to the next track) is a new request; earlier ones stay
     /// cached in memory and on disk.
     pub fn get_look(&self, artifact: &str, artifact_dir: &Path, src: &str, look: Look) -> ImageState {
-        let request = format!("{artifact}\n{src}\n{}", look.tag());
+        let request = format!("{artifact}\n{src}\n{:?}", look.tag());
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = inner.states.get(&request) {
             return st.clone();
@@ -338,14 +369,15 @@ fn cache_key(origin: &Origin, look: Look) -> String {
             }
         }
     }
-    h.update([look.tag()]);
+    h.update(look.tag());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn image(&self, el: &Value) -> AnyElement {
         let src = props::s(el, "src");
-        let look = Look::of(el);
+        // Printed in the surface's ink; the tile (or its plate) is the second tone.
+        let look = Look::of(el).inked(self.pal().fg, self.pal().bg);
         let h = self.visual_h(el, 260.0) - if self.sc.compact && !props::s(el, "caption").is_empty() { 22.0 } else { 0.0 };
         let pal = self.pal();
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).border_1().border_color(pal.rule);
@@ -358,7 +390,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .h(px(h))
                     .rounded(px(10.0))
                     .object_fit(if props::s(el, "fit") == "contain" { ObjectFit::Contain } else { ObjectFit::Cover })
-                    .grayscale(look != Look::Color)
+                    .grayscale(look == Look::Gray)
                     .into_any_element(),
                 ImageState::Pending => frame().into_any_element(),
                 ImageState::Failed(why) => {
@@ -386,7 +418,7 @@ impl<H: GenuiHost> Ren<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgb, RgbImage};
+    use image::{Luma, Rgb, RgbImage};
     use serde_json::json;
 
     fn temp(name: &str) -> PathBuf {
@@ -458,19 +490,33 @@ mod tests {
 
     #[test]
     fn look_follows_tone_then_dither() {
-        assert_eq!(Look::of(&json!({ "props": { "src": "x" } })), Look::Dither);
+        assert_eq!(Look::of(&json!({ "props": { "src": "x" } })), Look::Dither(Tones::PRINT));
         assert_eq!(Look::of(&json!({ "props": { "dither": false } })), Look::Gray);
         assert_eq!(Look::of(&json!({ "props": { "tone": "color", "dither": true } })), Look::Color);
-        assert_eq!(Look::of(&json!({ "props": { "tone": "mono" } })), Look::Dither);
+        assert_eq!(Look::of(&json!({ "props": { "tone": "mono" } })), Look::Dither(Tones::PRINT));
+        let (ink, paper) = (gpui::rgba(0x112233ff), gpui::rgba(0xf0f0e8ff));
+        assert_eq!(Look::Dither(Tones::PRINT).inked(ink, paper), Look::Dither(Tones { ink: [0x11, 0x22, 0x33, 0xff], paper: [0, 0, 0, 0], light_ink: false }));
+        assert_eq!(Look::Color.inked(ink, paper), Look::Color);
+        assert_ne!(Look::Dither(Tones::on(ink, paper)).tag(), Look::Dither(Tones::PRINT).tag(), "each ink is its own cache entry");
+        // Light ink on a dark surface prints the light parts.
+        assert!(Tones::on(paper, ink).light_ink);
     }
 
     #[test]
     fn dither_keeps_mean_luminance() {
         let ramp = GrayImage::from_fn(64, 64, |x, _| Luma([(x * 4) as u8]));
-        let d = dither(&ramp);
-        assert!(d.pixels().all(|p| p.0[0] == INK_DARK || p.0[0] == INK_LIGHT));
-        let lit = d.pixels().filter(|p| p.0[0] == INK_LIGHT).count() as f32 / (64.0 * 64.0);
+        let d = dither(&ramp, Tones::PRINT);
+        assert!(d.pixels().all(|p| p.0 == Tones::PRINT.ink || p.0 == Tones::PRINT.paper));
+        let lit = d.pixels().filter(|p| p.0 == Tones::PRINT.paper).count() as f32 / (64.0 * 64.0);
         assert!((lit - 0.5).abs() < 0.05, "{lit}");
+        // On a surface: ink and transparent paper only.
+        let on = dither(&ramp, Tones::on(gpui::rgba(0x2050a0ff), gpui::rgba(0xffffffff)));
+        assert!(on.pixels().all(|p| p.0 == [0x20, 0x50, 0xa0, 0xff] || p.0[3] == 0));
+        // Light ink on graphite: the light end of the ramp is the inked one.
+        let neg = dither(&ramp, Tones::on(gpui::rgba(0xf0f0f0ff), gpui::rgba(0x202020ff)));
+        let inked = |img: &RgbaImage, x: u32| (0..64).filter(|&y| img.get_pixel(x, y).0[3] != 0).count();
+        assert!(inked(&neg, 63) > inked(&neg, 0));
+        assert!(inked(&on, 0) > inked(&on, 63));
     }
 
     #[test]
@@ -483,7 +529,7 @@ mod tests {
         assert_eq!(cache.get("demo", &art, "assets/ramp.png", true), ImageState::Pending);
         wait_ready(&cache);
         let ImageState::Ready(path) = cache.get("demo", &art, "assets/ramp.png", true) else { panic!("not ready") };
-        let out = image::open(path).unwrap().to_luma8();
+        let out = image::open(path).unwrap().to_rgba8();
         assert_eq!(out.dimensions(), (80 * DITHER_UPSCALE, 40 * DITHER_UPSCALE));
         assert!(matches!(cache.get("demo", &art, "~/nope.png", false), ImageState::Failed(_)));
     }

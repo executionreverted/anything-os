@@ -1,6 +1,7 @@
 //! os-ui: the shared look of the LLM-first OS. Every core app (shell, terminal, files, settings)
 //! uses these colors, materials, springs, fonts and the dot-matrix glyphs so they read as one system.
 pub mod chrome;
+pub mod dither;
 pub mod dotmatrix;
 pub mod edit;
 pub mod icons;

@@ -240,20 +240,19 @@ fn prune(dir: &Path) {
     }
 }
 
-/// The centre square of the cover, contrast-stretched, as ART × ART dots (ordered dither).
+/// The centre square of the cover, contrast-stretched, as ART × ART dots: the system's one ordered
+/// dither (os_ui::dither, Bayer 8 × 8); a dot is lit where the paper shows.
 fn dither(bytes: &[u8]) -> Result<Art, String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let side = img.width().min(img.height()).max(1);
     let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
-    let small = square.resize_exact(ART as u32, ART as u32, image::imageops::FilterType::Triangle).to_luma8();
-    let (lo, hi) = small.pixels().fold((255u8, 0u8), |(lo, hi), p| (lo.min(p.0[0]), hi.max(p.0[0])));
-    let span = (hi.saturating_sub(lo)).max(1) as f32;
-    let stretched = image::GrayImage::from_fn(ART as u32, ART as u32, |x, y| image::Luma([((small.get_pixel(x, y).0[0] - lo) as f32 / span * 255.0) as u8]));
-    let dots = os_genui::image::dither(&stretched);
+    let mut lum = square.resize_exact(ART as u32, ART as u32, image::imageops::FilterType::Triangle).to_luma8().into_raw();
+    os_ui::dither::stretch(&mut lum);
+    let ink = os_ui::dither::mask(&lum, ART, ART);
     let mut rows = [0u32; ART];
     for (y, row) in rows.iter_mut().enumerate() {
         for x in 0..ART {
-            if dots.get_pixel(x as u32, y as u32).0[0] > 128 {
+            if !ink[y * ART + x] {
                 *row |= 1 << (31 - x);
             }
         }
