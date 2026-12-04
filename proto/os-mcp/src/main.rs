@@ -46,6 +46,7 @@ mod registry;
 mod rules;
 mod scrolls;
 mod setext;
+mod sizes;
 mod spec;
 mod taste;
 mod tiles;

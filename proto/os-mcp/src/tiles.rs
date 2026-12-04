@@ -184,7 +184,7 @@ pub(crate) fn schema_render_ui() -> Value {
             },
             "views": {
                 "type": "object",
-                "description": "the tile designed for its other sizes: {\"1x1\": spec, \"4x2\": spec}; same state, source and logic; a size without its own view shows the nearest smaller one"
+                "description": "always give the tile's other three layouts (FOUR SIZES: S 1x1, M 2x1, L 2x2, XL 4x2; spec is the one at size): {\"1x1\": spec, \"2x1\": spec, \"4x2\": spec}; same state, source and logic; each larger layout shows more information, never the same one scaled"
             },
             "every": {
                 "type": "object",
@@ -809,6 +809,41 @@ impl Prepared {
         self.fixed.insert(0, line);
     }
 
+    /// Four real sizes (sizes.rs) for a tile the agent wrote: S and M derived from its spec where it gave
+    /// none (each kept only when it passes the checks at its size), then the VIEWS lint. Kit and recipe
+    /// tiles carry their own designs and are left as they are.
+    pub(crate) fn four_sizes(&mut self) {
+        if self.view.get("kit").is_some() || self.view.get("recipe").is_some() {
+            return;
+        }
+        let size = self.view["size"].as_str().unwrap_or("2x1").to_string();
+        let spec = self.view["spec"].clone();
+        let mut views = self.view["views"].as_object().cloned().unwrap_or_default();
+        let wanted = crate::sizes::derivable(&size);
+        let mut made = Vec::new();
+        for (at, candidates) in crate::sizes::derive(&spec) {
+            if views.contains_key(at) || !wanted.contains(&at) {
+                continue;
+            }
+            let fits = candidates.into_iter().find_map(|c| match check_views(&json!({ "views": { at: c } }), &size, &mut Vec::new()) {
+                Ok((Some(v), _)) => v.get(at).cloned(),
+                _ => None,
+            });
+            if let Some(v) = fits {
+                views.insert(at.to_string(), v);
+                made.push(at);
+            }
+        }
+        if !made.is_empty() {
+            self.view["views"] = Value::Object(views);
+            self.fixed.push(format!(
+                "views {} derived from the spec's hero so the tile shrinks honestly; write your own S/M/L/XL layouts to show more",
+                made.join(", ")
+            ));
+        }
+        self.lints.extend(crate::sizes::lint(&size, &spec, self.view["views"].as_object()));
+    }
+
     /// A tile brought in from a .tile file (portable.rs): its provenance says so and names the file.
     pub(crate) fn mark_import(&mut self, file: &str) {
         let turn = json!({ "at": now_secs(), "kind": "import", "file": file });
@@ -922,7 +957,12 @@ pub(crate) fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
 fn render_ui(args: &Value) -> Outcome {
     // A new tile is drawn as it is written (draft.rs): its sketch now, the tile once it is placed.
     let draft = Draft::begin(args, &normalize_id(arg(args, "id")).0);
-    let placed = prepare(args).and_then(place_with_map);
+    let placed = prepare(args)
+        .map(|mut p| {
+            p.four_sizes();
+            p
+        })
+        .and_then(place_with_map);
     if let Some(d) = draft {
         d.end(&placed);
     }

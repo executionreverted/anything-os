@@ -12,8 +12,13 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
   a spec last (MAKE in render_ui); tile_patch changes one.
   Tiles are a layer under the windows (no tile column or region). A tile is as big as its content: two lines are a
   2x1, never a 2x2; without a size the OS picks it, and an empty or overflowing tile is shrunk, refused or linted SIZE.
-  Tiles are responsive: give `views` for the other sizes it may take ({\"1x1\": glance value or icon, \"2x1\": value
-  and context, \"2x2\": list or chart, \"4x2\": the full tool}); spec is the view at `size`. At least the smallest.
+  FOUR SIZES: every tile ships four layouts, S 1x1, M 2x1, L 2x2 and XL 4x2: `spec` is the one at `size`, `views`
+  the other three ({\"1x1\": ..., \"2x1\": ..., \"4x2\": ...}), same source and state. Each larger one shows MORE
+  (rows, a chart, a list, a matrix), never the same tile scaled. CI: S the result and branch; M adds the last 12
+  runs as cells; L adds the failing test and a Rerun key; XL a branch x run matrix with durations. Weather: S 14°
+  and its word; M adds a 6-hour bar strip; L a 12-hour curve and rain chance; XL 24 h and seven days. Media: S a
+  progress ring; M title, artist, play and next; L adds the cover and a scrubber; XL album, time and every key.
+  Missing layouts are linted VIEWS; S and M are derived from your hero when you give none.
   Keys are icon-first: a Button, Keypad key or chip with an `icon` shows the icon alone (its label is the tooltip);
   text only where an icon would be ambiguous.
 2 Compose: one hero, large (Display, Metric, Ring), from real data; supporting facts in a structured grid (KeyValue
@@ -140,12 +145,13 @@ fn tile_guide() -> String {
          pictogram, rows of 0/1) for a mark, Shape (hairlines on the 12-column grid) for a diagram, Image with dither \
          for a printed photo (import_image first). Image tone:\"color\" only where colour is the content: album art, \
          a photo the user wants to see as it is.\n\
-         {}\n{}\n{}",
+         {}\n{}\n{}\n{}",
         spec::catalog_text(),
         budgets.join(", "),
         spec::WORDS_MAX,
         COMPONENT_GUIDE,
         golden_text(),
+        four_sizes_text(),
         controller_guide()
     )
 }
@@ -205,6 +211,14 @@ fn golden_text() -> String {
          chained in a sentence, moves a half-empty tile to the size that fits, and refuses pictures used as icons, \
          numbers buried in prose and empty tiles.\n{}",
         tiles.join("\n")
+    )
+}
+
+/// The four-size worked examples (sizes.rs) as the tile guide prints them.
+pub fn four_sizes_text() -> String {
+    format!(
+        "FOUR SIZES, worked (render_ui arguments; L is spec, S M XL are views; each larger layout shows more):\n{}",
+        crate::sizes::examples_text()
     )
 }
 
@@ -402,6 +416,19 @@ mod tests {
             let v = crate::taste::judge(&spec, "spec", size, true);
             assert!(v.errors.is_empty() && v.lints.is_empty() && v.size == size, "{size}: {v:?}");
         }
+    }
+
+    /// The brief asks for all four layouts with the spec's three examples; the guide carries them worked.
+    #[test]
+    fn the_brief_asks_for_four_sizes() {
+        for needle in ["FOUR SIZES", "S 1x1, M 2x1, L 2x2 and XL 4x2", "never the same tile scaled", "CI:", "Weather:", "Media:"] {
+            assert!(DESIGN_BRIEF.contains(needle), "{needle}");
+        }
+        let guide = tile_guide();
+        assert!(guide.contains("FOUR SIZES, worked") && guide.contains("\"id\":\"ci\"") && guide.contains("\"id\":\"now-playing\""), "worked examples");
+        let schema = crate::tiles::schema_render_ui();
+        let views = schema["properties"]["views"]["description"].as_str().unwrap();
+        assert!(views.contains("1x1") && views.contains("2x1") && views.contains("4x2") && views.contains("always"), "{views}");
     }
 
     /// The media recipe the agent copies must pass validation and the tile lint in both languages.

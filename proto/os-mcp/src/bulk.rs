@@ -118,7 +118,7 @@ pub const TOOLS: &[Tool] = &[
                     "tiles": {
                         "type": "array",
                         "maxItems": MAX_RENDER,
-                        "items": { "type": "object", "description": "render_ui arguments: id, title, size, recipe+fields or spec, source, actions, ..." }
+                        "items": { "type": "object", "description": "render_ui arguments: id, title, size, recipe+fields or spec, views (the other three of the FOUR SIZES), source, actions, ..." }
                     }
                 }),
                 &["tiles"],
@@ -594,7 +594,7 @@ fn render_many(args: &Value) -> Outcome {
         // A tile may be a kit call ({kit, params, id}) or a catalog entry ({entry}): it is expanded first (kits.rs).
         let handles: Vec<_> = specs
             .iter()
-            .map(|t| s.spawn(move || if ["kit", "entry"].iter().any(|k| t.get(k).is_some_and(|v| !v.is_null())) { crate::kits::prepare(t) } else { tiles::prepare(t) }))
+            .map(|t| s.spawn(move || if ["kit", "entry"].iter().any(|k| t.get(k).is_some_and(|v| !v.is_null())) { crate::kits::prepare(t) } else { tiles::prepare(t).map(|mut p| { p.four_sizes(); p }) }))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the tile could not be prepared".into()))).collect()
     });
@@ -885,6 +885,29 @@ mod tests {
         let text = render_many(&json!({ "tiles": [note, todo] })).unwrap().text;
         assert!(text.contains("Rendered 2 tiles:\n- not-defteri 2x1\n  FIXED: id \"Not Defteri\" -> not-defteri"), "{text}");
         assert!(text.contains("- yap ") && text.contains("Done: every tile is written"), "{text}");
+    }
+
+    #[test]
+    fn an_agent_tile_shrinks_honestly_and_is_told_what_is_missing() {
+        let _sandbox = sandbox("four-sizes");
+        let l = json!({ "id": "disk", "title": "Disk", "size": "2x2", "source": { "command": "disk-usage --json", "every": 600 }, "spec": { "type": "Stack", "props": { "gap": 16 }, "children": [
+            { "type": "Grid", "props": { "columns": 12, "gap": 16 }, "children": [
+                { "type": "Metric", "props": { "span": 6, "label": "Used", "value": "{{used}}", "unit": "GB" } },
+                { "type": "KeyValue", "props": { "span": 6, "items": [{ "key": "Free", "value": "{{free}} GB" }, { "key": "Disk", "value": "{{disk}}" }] } }] },
+            { "type": "Chart", "props": { "kind": "line", "data": "{{history|tail:30}}", "label": "Used", "unit": "GB" } }] } });
+        let mut p = tiles::prepare(&l).unwrap();
+        p.four_sizes();
+        let views = p.view()["views"].as_object().unwrap();
+        assert_eq!(views["1x1"]["type"], "Metric", "{views:?}");
+        assert_eq!(views["2x1"]["children"][1]["type"], "Sparkline", "the hero and its trend: {views:?}");
+        let line = p.summary();
+        assert!(line.contains("views 1x1, 2x1 derived from the spec's hero"), "{line}");
+        assert!(line.contains("VIEWS missing XL 4x2"), "{line}");
+        // A kit tile keeps its own designs.
+        let mut k = crate::kits::prepare(&json!({ "kit": "countdown", "params": { "to": "2027-06-01", "label": "Trip" } })).unwrap();
+        let before = k.view().clone();
+        k.four_sizes();
+        assert_eq!(k.view(), &before);
     }
 
     #[test]
