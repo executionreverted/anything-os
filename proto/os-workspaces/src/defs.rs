@@ -873,6 +873,12 @@ pub fn load_all(paths: &Paths) -> Loaded {
                 continue;
             }
         };
+        // A user file overrides the default key by key: what it leaves out (a hue, a field added in a
+        // later release) still comes from the default.
+        let text = match (from_user, util::read_limited(&def_path, 64 * 1024)) {
+            (true, Ok(default)) => with_defaults(&text, &default),
+            _ => text,
+        };
         match parse_def(&stem, &text, &allow) {
             Ok(mut d) => {
                 if d.index < 0 {
@@ -909,6 +915,25 @@ pub fn load_all(paths: &Paths) -> Loaded {
     Loaded { defs: keep, errors, hidden, allow }
 }
 
+/// `user` with every key it lacks taken from `default` (tables merge, any other value: the user's).
+/// Text that doesn't parse is returned as it is, so its errors are reported as before.
+fn with_defaults(user: &str, default: &str) -> String {
+    fn fill(into: &mut Table, from: &Table) {
+        for (k, v) in from {
+            match (into.get_mut(k), v) {
+                (Some(toml::Value::Table(a)), toml::Value::Table(b)) => fill(a, b),
+                (Some(_), _) => {}
+                (None, _) => {
+                    into.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    let (Ok(mut u), Ok(d)) = (user.parse::<Table>(), default.parse::<Table>()) else { return user.to_string() };
+    fill(&mut u, &d);
+    toml::to_string(&u).unwrap_or_else(|_| user.to_string())
+}
+
 /// The last confirmed sensitive fields: `confirmed/<name>.json`, else the root default, else empty.
 fn last_confirmed(paths: &Paths, stem: &str, def_path: &Path, allow: &Allowlist) -> Sensitive {
     if let Ok(text) = util::read_limited(&paths.confirmed_dir().join(format!("{stem}.json")), 256 * 1024) {
@@ -927,6 +952,27 @@ fn last_confirmed(paths: &Paths, stem: &str, def_path: &Path, allow: &Allowlist)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_user_file_keeps_the_defaults_it_leaves_out() {
+        let default = "name = \"focus\"
+index = 2
+hue = \"mint\"
+[layout]
+mode = \"tiled\"
+columns = 2
+";
+        let user = "name = \"focus\"
+index = 2
+[layout]
+mode = \"monocle\"
+";
+        let t: Table = with_defaults(user, default).parse().unwrap();
+        assert_eq!(t["hue"].as_str(), Some("mint"));
+        assert_eq!(t["layout"]["mode"].as_str(), Some("monocle"), "the user's value wins");
+        assert_eq!(t["layout"]["columns"].as_integer(), Some(2));
+        assert_eq!(with_defaults("not = = toml", default), "not = = toml");
+    }
 
     fn allow() -> Allowlist {
         let mut a = Allowlist::default();
