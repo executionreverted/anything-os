@@ -188,6 +188,11 @@ fn always_ask(tool: &Value) -> bool {
     tool.pointer("/rawInput/command").and_then(|c| c.as_str()).is_some_and(agentpolicy::is_privileged)
 }
 
+/// ~/.local/share/os/agent-cwd: the OS agent's own empty working folder.
+pub(crate) fn agent_cwd(home: &std::path::Path) -> PathBuf {
+    home.join(".local/share/os/agent-cwd")
+}
+
 pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
@@ -505,7 +510,9 @@ impl Shell {
         // A fresh harness gets a fresh chance: a refusal is only known again when it happens again.
         self.offline = None;
         self.sys(format!("connecting to agent: {}", self.agent_cmd));
-        match acp::Client::spawn(&self.agent_cmd, &fallback::agent_env(&self.agent_cmd), None) {
+        let dir = PathBuf::from(Self::cwd());
+        let _ = std::fs::create_dir_all(&dir);
+        match acp::Client::spawn(&self.agent_cmd, &fallback::agent_env(&self.agent_cmd), Some(&dir)) {
             Ok(mut client) => {
                 let id = client.request(
                     "initialize",
@@ -534,8 +541,10 @@ impl Shell {
         }
     }
 
+    /// The agent's working folder: an empty one of its own, not ~, so a planted ~/opencode.json,
+    /// ~/.opencode/ or ~/AGENTS.md is not project config (the agent still reaches ~ by absolute paths).
     fn cwd() -> String {
-        home_dir().to_string_lossy().into_owned()
+        agent_cwd(&home_dir()).to_string_lossy().into_owned()
     }
 
     fn new_session(&mut self) {

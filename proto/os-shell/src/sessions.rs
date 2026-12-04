@@ -293,9 +293,10 @@ fn placeholder_title(title: &str) -> bool {
 }
 
 /// The OS agent's sessions, newest first: the harness's list (None: it has none, the digests make it)
-/// narrowed to the sessions the shell opened in `cwd`, each with its digest and its title (the user's
+/// narrowed to the sessions the shell opened in one of `cwds` (the agent's folder now, and ~ where
+/// sessions were made before the agent had its own folder), each with its digest and its title (the user's
 /// name, else the first message, else the harness's title, else its date).
-fn merge(listed: Option<&[Value]>, cwd: &str, own: &HashSet<String>, digests: &BTreeMap<String, Digest>, names: &BTreeMap<String, String>) -> Vec<Entry> {
+fn merge(listed: Option<&[Value]>, cwds: &[String], own: &HashSet<String>, digests: &BTreeMap<String, Digest>, names: &BTreeMap<String, String>) -> Vec<Entry> {
     let entry = |id: &str, harness_title: &str, at_ms: Option<i64>| {
         let digest = digests.get(id).cloned();
         let at_ms = at_ms.or(digest.as_ref().map(|d| d.at_ms)).unwrap_or(0);
@@ -313,7 +314,7 @@ fn merge(listed: Option<&[Value]>, cwd: &str, own: &HashSet<String>, digests: &B
     let mut out: Vec<Entry> = match listed {
         Some(list) => list
             .iter()
-            .filter(|s| s["cwd"].as_str().map_or(true, |c| c == cwd))
+            .filter(|s| s["cwd"].as_str().map_or(true, |c| cwds.iter().any(|w| w == c)))
             .filter_map(|s| {
                 let id = s["sessionId"].as_str().filter(|id| own.contains(*id))?;
                 let at = s["updatedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
@@ -333,6 +334,11 @@ fn opencode_program(agent_cmd: &str) -> Option<String> {
 }
 
 impl Shell {
+    /// The folders the OS agent's sessions are made in: its own now, ~ before it had one.
+    fn session_cwds() -> Vec<String> {
+        vec![Self::cwd(), crate::home_dir().to_string_lossy().into_owned()]
+    }
+
     /// `/sessions`: opens the list (asking the harness for it again) or closes it.
     pub(crate) fn toggle_sessions(&mut self) {
         if self.island.sessions.open {
@@ -353,12 +359,12 @@ impl Shell {
         s.edit = None;
         s.note = None;
         if !s.listed {
-            s.entries = merge(None, &Self::cwd(), &own_ids(), &read_digests(), &read_names());
+            s.entries = merge(None, &Self::session_cwds(), &own_ids(), &read_digests(), &read_names());
         }
         s.sel = s.default_row(current.as_deref());
         s.fresh = true;
         if self.agent.is_some() && !self.pending.values().any(|p| matches!(p, Pending::ListSessions)) {
-            self.request("session/list", json!({ "cwd": Self::cwd() }), Pending::ListSessions);
+            self.request("session/list", json!({}), Pending::ListSessions);
         }
         self.fx(Fx::MenuOpen, None);
     }
@@ -368,7 +374,7 @@ impl Shell {
         let listed = result.and_then(|r| r["sessions"].as_array()).map(Vec::as_slice);
         let mut own = own_ids();
         own.extend(self.session_id.clone());
-        let entries = merge(listed, &Self::cwd(), &own, &read_digests(), &read_names());
+        let entries = merge(listed, &Self::session_cwds(), &own, &read_digests(), &read_names());
         let current = self.session_id.clone();
         let s = &mut self.island.sessions;
         s.listed = listed.is_some();
@@ -489,7 +495,7 @@ impl Shell {
         self.island.sessions.note = Some("sessions_delete_failed");
         self.island.sessions.listed = false;
         if self.island.sessions.open && self.agent.is_some() {
-            self.request("session/list", json!({ "cwd": Self::cwd() }), Pending::ListSessions);
+            self.request("session/list", json!({}), Pending::ListSessions);
         }
         true
     }
@@ -503,7 +509,7 @@ impl Shell {
         let name = one_line(name, NAME_MAX);
         if name.is_empty() {
             if self.agent.is_some() {
-                self.request("session/list", json!({ "cwd": Self::cwd() }), Pending::ListSessions);
+                self.request("session/list", json!({}), Pending::ListSessions);
             }
             return;
         }
@@ -929,7 +935,7 @@ mod tests {
             listed("ses_x", "/home/u", "Mine", "2026-12-04T10:00:00.000Z"),
             listed("ses_b2", "/home/u/.local/state/os/workspaces/composer-cwd", "Compose", "2026-12-04T10:00:00.000Z"),
         ];
-        let out = merge(Some(&list), "/home/u", &own, &digests, &names);
+        let out = merge(Some(&list), &["/home/u".to_string()], &own, &digests, &names);
         let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["ses_b", "ses_c", "ses_a"]);
         // The first message names it, then the user's name; a placeholder title gives way to the date.
@@ -937,7 +943,7 @@ mod tests {
         assert_eq!(out[1].title, "Taxes");
         assert!(out[2].title.contains("01.12"));
         // Without a harness list the digests make it.
-        let out = merge(None, "/home/u", &own, &digests, &names);
+        let out = merge(None, &["/home/u".to_string()], &own, &digests, &names);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].digest.as_ref().map(|d| d.n), Some(4));
     }

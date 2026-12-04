@@ -27,6 +27,9 @@ pub struct Client {
 
 impl Client {
     /// `env` is added to the agent's environment; `cwd` is its working folder (default: the shell's).
+    /// Unless the agent policy allows sudo (agentpolicy.rs), the agent starts with no_new_privs: nothing
+    /// it runs gains privileges (sudo, pkexec, su and other setuid programs fail), whatever the command.
+    /// OpenCode's local server gets a password (`server_env`) and ignores project config in its folder.
     pub fn spawn(cmd: &str, env: &[(&str, String)], cwd: Option<&std::path::Path>) -> std::io::Result<Self> {
         let mut command = if cfg!(windows) {
             let mut c = Command::new("cmd");
@@ -39,7 +42,12 @@ impl Client {
             crate::childenv::for_agent(&mut c);
             c
         };
+        command.envs(server_env());
         command.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
+        #[cfg(unix)]
+        if !crate::agentpolicy::load().sudo {
+            no_new_privs(&mut command);
+        }
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
@@ -112,10 +120,74 @@ impl Client {
     }
 }
 
+/// Sets no_new_privs in the child before it runs the agent (fails the spawn if the kernel refuses).
+#[cfg(unix)]
+fn no_new_privs(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The environment that locks OpenCode's local HTTP server (it listens on 127.0.0.1 for its own ACP
+/// bridge): a random password made once per shell start, never stored or logged, so no other local
+/// program (or web page, through DNS rebinding) can drive the agent through it; and no project-level
+/// opencode.json, .opencode/ or AGENTS.md from the agent's folder.
+fn server_env() -> [(&'static str, String); 2] {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let password = PASSWORD.get_or_init(random_hex).clone();
+    [("OPENCODE_SERVER_PASSWORD", password), ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into())]
+}
+
+/// 32 random bytes as hex (the kernel's CSPRNG); a time-and-pid fallback only where /dev/urandom is missing.
+fn random_hex() -> String {
+    use std::io::Read;
+    let mut buf = [0u8; 32];
+    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
+    if !ok {
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in buf.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
         let _ = self.child.kill();
         // Reap it (SIGKILL is immediate), so a reconnect or an exited agent leaves no zombie.
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn server_password_is_random_hex_and_stable() {
+        let a = super::server_env();
+        assert_eq!(a[0].1.len(), 64);
+        assert!(a[0].1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(a[0].1, super::server_env()[0].1);
+        assert_ne!(super::random_hex(), super::random_hex());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_new_privs_reaches_the_child() {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "grep NoNewPrivs /proc/self/status"]);
+        super::no_new_privs(&mut c);
+        let out = c.output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains('1'), "{}", String::from_utf8_lossy(&out.stdout));
     }
 }
