@@ -53,9 +53,13 @@ switch ($Action) {
     wsl -d archlinux -u root -- bash /mnt/c/Users/Cnr/Desktop/os/image/cleanup.sh
   }
   'deploy' {
+    # Builds the checkout this script lives in (main or a worktree); $env:OS_TARGET picks the WSL target dir.
     $env:WSL_UTF8 = 1
-    wsl -d archlinux -u cnr --cd /home/cnr -- bash /mnt/c/Users/Cnr/Desktop/os/image/build-shell-linux.sh
-    $rel = '\\wsl.localhost\archlinux\home\cnr\os-proto\target-linux\release'
+    $root = Split-Path -Parent $Here
+    $wslRoot = '/mnt/' + $root.Substring(0, 1).ToLower() + $root.Substring(2).Replace('\', '/')
+    $target = if ($env:OS_TARGET) { $env:OS_TARGET } else { '/home/cnr/os-proto/target-linux' }
+    wsl -d archlinux -u cnr --cd /home/cnr -- env OS_ROOT=$wslRoot OS_TARGET=$target bash "$wslRoot/image/build-shell-linux.sh"
+    $rel = '\\wsl.localhost\archlinux' + $target.Replace('/', '\') + '\release'
     foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-ws", "os-backdrop", "os-proof") {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
