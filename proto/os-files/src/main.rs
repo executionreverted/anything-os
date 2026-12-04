@@ -7,6 +7,7 @@
 mod apps;
 mod config;
 mod fsops;
+mod highlight;
 mod i18n;
 mod jobs;
 mod menu;
@@ -131,6 +132,7 @@ pub struct Files {
 impl Files {
     fn new(start: PathBuf, select: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = Prefs::load();
+        let preview_w = prefs.preview_w;
         let input = |cx: &mut Context<Self>, key: &'static str| cx.new(|cx| TextInput::new(cx, t(key)));
         let inputs = Inputs { path: input(cx, "ph_path"), rename: input(cx, "ph_rename"), search: input(cx, "ph_search"), ask: input(cx, "ph_ask") };
         for e in [&inputs.path, &inputs.rename, &inputs.search, &inputs.ask] {
@@ -207,7 +209,7 @@ impl Files {
             grid_cols: 4,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
-            panel: panel::Panel::new(),
+            panel: panel::Panel::new(preview_w),
             clock: Clock::new(),
             keys: None,
             wake_pending: false,

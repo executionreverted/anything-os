@@ -827,7 +827,7 @@ impl Files {
     pub fn render_root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let shift = self.panel_shift();
+        let shift = self.panel_shift(vw);
         // Grid columns follow the main view's width (minus padding, borders and the pane's share).
         let main_w = vw - PAD * 3.0 - SIDEBAR_W - INNER * 2.0 - 2.0 - shift;
         let cols = (main_w / CELL_W).floor().max(1.0) as usize;
@@ -854,6 +854,20 @@ impl Files {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
+                if this.panel.grip.is_some() {
+                    if e.pressed_button == Some(gpui::MouseButton::Left) {
+                        this.drag_panel(f32::from(e.position.x), f32::from(window.viewport_size().width));
+                    } else {
+                        this.drop_panel();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _e, _w, cx| {
+                this.drop_panel();
+                cx.notify();
+            }))
             .child(header)
             .child(
                 div()

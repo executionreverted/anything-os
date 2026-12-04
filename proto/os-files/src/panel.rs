@@ -3,13 +3,14 @@
 //! fades and settles a few px (SNAP) and crossfades when the cursor moves to another item.
 //! The detail (preview text, folder counts, MIME, default app) is built off the UI thread.
 use crate::fsops::{self, Entry, Kind};
+use crate::highlight::{self, Spans};
 use crate::i18n::{items_word, t, tf};
 use crate::menu::Act;
 use crate::places::Location;
 use crate::thumbs;
 use crate::ui::{label, GAP, PAD};
 use crate::Files;
-use gpui::{div, img, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, ObjectFit, StyledImage};
+use gpui::{div, img, prelude::*, px, AnyElement, ClipboardItem, Context, HighlightStyle, MouseButton, ObjectFit, StyledImage, StyledText};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::motion::{Animated, Preset, Spring};
 use os_ui::{dotmatrix, style};
@@ -18,7 +19,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+/// The pane's default width, and what a double-click on its edge returns to.
 pub const PANEL_W: f32 = 340.0;
+const MIN_W: f32 = 280.0;
+/// The pane never takes more than this share of the window.
+const MAX_SHARE: f32 = 0.6;
+/// The draggable strip on the pane's left edge.
+const GRIP_W: f32 = 8.0;
+
+/// `w` held between the minimum and 60% of the window (the minimum wins in a very narrow one).
+pub fn clamp_width(w: f32, window_w: f32) -> f32 {
+    w.min(window_w * MAX_SHARE).max(MIN_W)
+}
 const PREVIEW_H: f32 = 220.0;
 /// The text sniff looks at this much of a file's head.
 const SNIFF: usize = 8 * 1024;
@@ -31,7 +43,9 @@ const CACHE: usize = 6;
 
 pub enum Preview {
     /// The head of a text file; `truncated` when the cap or the line limit cut it.
-    Text { lines: Vec<String>, truncated: bool },
+    /// `spans` are the syntax tone runs of each line, None when the syntax is unknown or
+    /// highlighting ran out of time.
+    Text { lines: Vec<String>, spans: Option<Vec<Spans>>, truncated: bool },
     Folder { dirs: usize, files: usize, bytes: u64, more: bool },
     /// A picture: the file itself (images) or its thumbnail (PDF, video).
     Picture,
@@ -148,11 +162,25 @@ pub struct Panel {
     pub stale: bool,
     /// Recently shown details, newest last.
     cache: Vec<Detail>,
+    /// The pane's width in px: dragged directly, eased back by a double-click.
+    pub w: Spring,
+    /// An edge drag in progress: the pointer's x and the width when it began.
+    pub grip: Option<(f32, f32)>,
 }
 
 impl Panel {
-    pub fn new() -> Self {
-        Self { open: false, p: Spring::ratio(Preset::Glide, 0.0), c: Spring::ratio(Preset::Snap, 0.0), detail: None, want: None, stale: false, cache: Vec::new() }
+    pub fn new(width: f32) -> Self {
+        Self {
+            open: false,
+            p: Spring::ratio(Preset::Glide, 0.0),
+            c: Spring::ratio(Preset::Snap, 0.0),
+            detail: None,
+            want: None,
+            stale: false,
+            cache: Vec::new(),
+            w: Spring::px(Preset::Glide, width),
+            grip: None,
+        }
     }
 }
 
@@ -161,7 +189,7 @@ fn denied(e: &std::io::Error) -> bool {
 }
 
 /// Reads the head of a file (8 KB sniff, then up to the 64 KB cap if it is text).
-fn read_text(path: &std::path::Path, known_text: bool) -> Preview {
+fn read_text(path: &std::path::Path, ext: &str, known_text: bool) -> Preview {
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if denied(&e) => return Preview::Denied,
@@ -177,7 +205,8 @@ fn read_text(path: &std::path::Path, known_text: bool) -> Preview {
     let cut = buf.len() > TEXT_CAP;
     buf.truncate(TEXT_CAP);
     let (lines, truncated) = text_lines(&buf, cut);
-    Preview::Text { lines, truncated }
+    let spans = highlight::highlight(ext, &lines, highlight::BUDGET);
+    Preview::Text { lines, spans, truncated }
 }
 
 /// The entry count of a zip archive, read from the last 64 KB at most.
@@ -221,8 +250,8 @@ fn build(e: &Entry) -> Detail {
         },
         Class::Picture => Preview::Picture,
         Class::Card => Preview::Card { entries: if ext == "zip" { read_zip_entries(&e.path, e.size) } else { None } },
-        Class::Sniff if e.size == 0 => Preview::Text { lines: Vec::new(), truncated: false },
-        Class::Sniff => read_text(&e.path, matches!(e.kind, Kind::Text | Kind::Code)),
+        Class::Sniff if e.size == 0 => Preview::Text { lines: Vec::new(), spans: None, truncated: false },
+        Class::Sniff => read_text(&e.path, &ext, matches!(e.kind, Kind::Text | Kind::Code)),
     };
     let dims = (e.kind == Kind::Image && ext != "svg").then(|| image::image_dimensions(&e.path).ok()).flatten();
     let mime = fsops::mime_of(&e.path, e.is_dir);
@@ -351,20 +380,82 @@ impl Files {
     pub fn panel_step(&mut self, dt: f32, reduce: bool) -> bool {
         let a = self.panel.p.step(dt, reduce);
         let b = self.panel.c.step(dt, reduce);
+        let w = self.panel.w.step(dt, reduce);
         if !a && !self.panel.open {
             self.panel.detail = None;
         }
-        a || b
+        a || b || w
     }
 
     pub fn panel_settle(&mut self) {
         self.panel.p.settle();
         self.panel.c.settle();
+        self.panel.w.settle();
+    }
+
+    /// The pane's width in a window `vw` wide.
+    pub fn panel_width(&self, vw: f32) -> f32 {
+        clamp_width(self.panel.w.get(), vw)
     }
 
     /// How far the view's right edge has moved in for the pane.
-    pub fn panel_shift(&self) -> f32 {
-        self.panel.p.get().clamp(0.0, 1.05) * (PANEL_W + GAP)
+    pub fn panel_shift(&self, vw: f32) -> f32 {
+        self.panel.p.get().clamp(0.0, 1.05) * (self.panel_width(vw) + GAP)
+    }
+
+    /// A drag on the pane's edge moves it live (no spring: the pane follows the pointer).
+    pub fn drag_panel(&mut self, x: f32, vw: f32) {
+        if let Some((x0, w0)) = self.panel.grip {
+            self.panel.w.snap(clamp_width(w0 + (x0 - x), vw));
+        }
+    }
+
+    /// Ends an edge drag and keeps the width.
+    pub fn drop_panel(&mut self) {
+        if self.panel.grip.take().is_some() {
+            self.prefs.preview_w = self.panel.w.get();
+            self.prefs.save();
+        }
+    }
+
+    /// The edge strip: drag to resize, double-click to go back to the default width.
+    fn render_grip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dragging = self.panel.grip.is_some();
+        div()
+            .id("panel-grip")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(px(GRIP_W))
+            .cursor_ew_resize()
+            .group("grip")
+            .child(
+                div()
+                    .absolute()
+                    .top(px(style::RADIUS_PANEL))
+                    .bottom(px(style::RADIUS_PANEL))
+                    .left(px(1.0))
+                    .w(px(2.0))
+                    .rounded(px(1.0))
+                    .when(dragging, |s| s.bg(style::accent()))
+                    .group_hover("grip", |s| s.bg(style::accent())),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, _w, cx| {
+                    if e.click_count >= 2 {
+                        this.panel.grip = None;
+                        this.panel.w.to(PANEL_W);
+                        this.prefs.preview_w = PANEL_W;
+                        this.prefs.save();
+                    } else {
+                        this.panel.grip = Some((f32::from(e.position.x), this.panel.w.get()));
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
 
     fn panel_key(&self, id: &'static str, ic: Icon, tip_key: &'static str, act: Act, danger: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -399,19 +490,21 @@ impl Files {
             return None;
         }
         // Locked one GAP right of the view's right edge, so the pair moves as one piece.
-        let x = vw - PAD - self.panel_shift() + GAP;
+        let width = self.panel_width(vw);
+        let x = vw - PAD - self.panel_shift(vw) + GAP;
         let fh = body_h - PAD * 2.0;
         let c = self.panel.c.get().clamp(0.0, 1.0);
         let opacity = (c * ((p - 0.4) / 0.6).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let multi = self.selected.len() > 1;
-        let content = if multi { self.render_multi(fh, cx) } else { self.render_detail(fh, cx) };
+        let content = if multi { self.render_multi(fh, width, cx) } else { self.render_detail(fh, width, cx) };
+        let grip = self.render_grip(cx);
         Some(
             div()
                 .id("detail-panel")
                 .absolute()
                 .left(px(x))
                 .top(px(PAD))
-                .w(px(PANEL_W))
+                .w(px(width))
                 .h(px(fh))
                 .rounded(px(style::RADIUS_PANEL))
                 .bg(style::tile())
@@ -422,12 +515,13 @@ impl Files {
                 .on_mouse_down(MouseButton::Right, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
                 .child(div().absolute().top_0().left(px(style::RADIUS_PANEL)).right(px(style::RADIUS_PANEL)).h(px(1.0)).bg(style::bevel()))
                 .child(div().size_full().opacity(opacity).mt(px((1.0 - c) * 6.0)).children(content))
+                .child(grip)
                 .into_any_element(),
         )
     }
 
     /// Several items selected: their count, total size and the actions that take many.
-    fn render_multi(&mut self, fh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_multi(&mut self, fh: f32, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let targets = self.targets();
         let n = targets.len();
         let bytes: u64 = targets.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
@@ -439,7 +533,7 @@ impl Files {
         let in_trash = self.loc == Location::Trash;
         Some(
             div()
-                .w(px(PANEL_W - 2.0))
+                .w(px(width - 2.0))
                 .h(px(fh - 2.0))
                 .p(px(16.0))
                 .flex()
@@ -483,7 +577,7 @@ impl Files {
         )
     }
 
-    fn render_detail(&mut self, fh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_detail(&mut self, fh: f32, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let d = self.panel.detail.as_ref()?;
         let path = d.path.clone();
         let preview_h = PREVIEW_H.min((fh * 0.34).max(90.0));
@@ -500,7 +594,7 @@ impl Files {
         let preview: AnyElement = match (&d.preview, picture) {
             (Preview::Picture, Some(p)) => img(p).size_full().object_fit(ObjectFit::Contain).into_any_element(),
             (Preview::Text { lines, .. }, _) if lines.is_empty() => label(t("empty_file"), style::faint()).into_any_element(),
-            (Preview::Text { lines, truncated }, _) => {
+            (Preview::Text { lines, spans, truncated }, _) => {
                 let digits = lines.len().to_string().len();
                 // Each file gets its own scroll state, so a new item starts at its first line.
                 let key = d.path.to_string_lossy().bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
@@ -521,7 +615,13 @@ impl Files {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .child(div().flex_none().text_color(style::faint()).child(format!("{:>digits$}", i + 1)))
-                            .child(div().text_color(style::text()).child(if l.is_empty() { " ".to_string() } else { l.clone() }))
+                            .child(match spans.as_ref().and_then(|s| s.get(i)).filter(|s| !s.is_empty()) {
+                                Some(runs) => {
+                                    let runs = runs.iter().map(|(r, t)| (r.clone(), HighlightStyle { color: Some(highlight::color(*t).into()), ..Default::default() }));
+                                    div().text_color(style::text()).child(StyledText::new(l.clone()).with_highlights(runs))
+                                }
+                                None => div().text_color(style::text()).child(if l.is_empty() { " ".to_string() } else { l.clone() }),
+                            })
                     }));
                 // Lines clipped at the right edge fade out instead of ending on a cut glyph.
                 let bg = style::bg();
@@ -648,7 +748,7 @@ impl Files {
 
         Some(
             div()
-                .w(px(PANEL_W - 2.0))
+                .w(px(width - 2.0))
                 .h(px(fh - 2.0))
                 .p(px(16.0))
                 .flex()
@@ -712,6 +812,15 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_clamps_to_min_and_window_share() {
+        assert_eq!(clamp_width(340.0, 1200.0), 340.0);
+        assert_eq!(clamp_width(100.0, 1200.0), MIN_W);
+        assert_eq!(clamp_width(2000.0, 1000.0), 600.0);
+        // A very narrow window keeps the minimum.
+        assert_eq!(clamp_width(340.0, 400.0), MIN_W);
+    }
 
     #[test]
     fn kinds_map_to_preview_classes() {
