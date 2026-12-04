@@ -313,15 +313,26 @@ impl Shell {
             (left + col * (col_w + GAP), top + row * (ROW_H + GAP), w * col_w + (w - 1.0) * GAP, h * ROW_H + (h - 1.0) * GAP)
         };
         let targets: Vec<(&str, (f32, f32, f32, f32))> = placed.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
-        self.motion_prune(&targets, vw);
-        // The seam: the active workspace's plate hue as a rule under the bar, sliding with its scene (at
+        self.motion_prune(&targets);
+        // The seam: the active workspace's plate hue as a rule under the bar, crossfading with its scene (at
         // rest it follows the definition, a hue changed in Settings included).
         let hue = self.ws.hue_of(self.ws.active.id);
-        if self.desk.motion.seam.progress.at_rest() {
+        if !self.desk.motion.switching() {
             self.desk.motion.seam.to = hue;
         }
-        for (hue, shift) in self.desk.motion.seam.parts() {
-            out.push(div().absolute().left(px(left + shift * vw)).top(px(SEAM_TOP)).w(px(grid_w)).h(px(SEAM_H)).rounded(px(SEAM_H / 2.0)).bg(hue.fill()).into_any_element());
+        for (hue, drift, alpha) in self.desk.motion.seam_parts() {
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(left + drift))
+                    .top(px(SEAM_TOP))
+                    .w(px(grid_w))
+                    .h(px(SEAM_H))
+                    .rounded(px(SEAM_H / 2.0))
+                    .bg(hue.fill())
+                    .when(alpha < 1.0, |e| e.opacity(alpha))
+                    .into_any_element(),
+            );
         }
         for (d, title, paper, live) in self.motion_leaving() {
             out.push(match live {

@@ -784,6 +784,30 @@ pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// The calm curve's control points: a soft ease-out (`hl.curve("os-calm", ...)` in hyprland.lua, which a
+/// test keeps equal). A workspace switch crossfades on it, the windows in Hyprland and the tiles here.
+pub const CALM: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
+
+/// The calm curve at `t` (0..1 of its duration): CSS `cubic-bezier(CALM)`.
+pub fn calm(t: f32) -> f32 {
+    let [x1, y1, x2, y2] = CALM;
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
+    let bez = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+    // x(s) rises monotonically: bisect for the s where x(s) = t.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if bez(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bez(y1, y2, (lo + hi) / 2.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1064,6 +1088,24 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 2, "hyprland.lua names its springs after presets");
+    }
+
+    #[test]
+    fn the_calm_curve_is_hyprlands_and_eases_out() {
+        let lua = include_str!("../../../image/rootfs/etc/os/hypr/hyprland.lua");
+        let line = lua.lines().find(|l| l.contains("hl.curve(\"os-calm\"")).expect("os-calm in hyprland.lua");
+        let nums: Vec<f32> = line.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|s| s.parse().ok()).collect();
+        assert_eq!(nums, CALM.to_vec(), "{line}");
+        assert_eq!(calm(0.0), 0.0);
+        assert_eq!(calm(1.0), 1.0);
+        let mut last = 0.0;
+        for i in 1..=20 {
+            let v = calm(i as f32 / 20.0);
+            assert!(v >= last - 1e-5, "monotone");
+            last = v;
+        }
+        // Most of the change early, a long soft landing.
+        assert!(calm(0.25) > 0.6 && calm(0.75) > 0.97, "{} {}", calm(0.25), calm(0.75));
     }
 
     #[test]

@@ -92,6 +92,9 @@ hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_
 hl.layer_rule({ name = "os-bar", match = { namespace = "^os-bar$" }, no_anim = true })
 -- The workspace overview (Overlay layer, only while it is shown) morphs its own panel out of the bar.
 hl.layer_rule({ name = "os-overview", match = { namespace = "^os-overview$" }, no_anim = true })
+-- The ambient face grows out of the orb and folds back into it by itself (ambient.rs): a compositor pop
+-- on top would double the motion and keep a stale snapshot on screen after the fold.
+hl.layer_rule({ name = "os-ambient", match = { namespace = "^os-ambient$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- ---- Session services (system baseline) ----
@@ -170,26 +173,24 @@ hl.config({
 -- Opening grows (OPEN), closing lands without bounce (CLOSE), moves reflow (LAYOUT), large travel glides
 -- (GLIDE), opacity follows the hand (SNAP); geometry always moves with the fade, never a bare fade.
 hl.curve("soft", { type = "bezier", points = { { 0.2, 0.9 }, { 0.2, 1.0 } } })
+-- The calm curve (os_ui::motion::CALM, a test keeps them equal): a soft ease-out for fades.
+hl.curve("os-calm", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
 hl.curve("os-snap", { type = "spring", mass = 1, stiffness = 1366.0, damping = 73.92 })
 hl.curve("os-pop", { type = "spring", mass = 1, stiffness = 584.0, damping = 34.80 })
 hl.curve("os-close", { type = "spring", mass = 1, stiffness = 438.6, damping = 41.89 })
 hl.curve("os-open", { type = "spring", mass = 1, stiffness = 259.6, damping = 26.10 })
 hl.curve("os-layout", { type = "spring", mass = 1, stiffness = 304.6, damping = 32.11 })
 hl.curve("os-glide", { type = "spring", mass = 1, stiffness = 195.0, damping = 27.93 })
-hl.curve("os-swipe", { type = "spring", mass = 1, stiffness = 331.7, damping = 36.42 })
 hl.animation({ leaf = "global", enabled = true, speed = 4, bezier = "soft" })
-hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "os-open", style = "popin 92%" })
-hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, spring = "os-close", style = "popin 94%" })
+-- Windows open and close quietly: a slight pop (96-97%) with the fade.
+hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "os-open", style = "popin 96%" })
+hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, spring = "os-close", style = "popin 97%" })
 hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, spring = "os-layout" })
 hl.animation({ leaf = "border", enabled = true, speed = 4, spring = "os-snap" })
 hl.animation({ leaf = "fade", enabled = true, speed = 4, spring = "os-snap" })
 hl.animation({ leaf = "fadeDim", enabled = true, speed = 4, spring = "os-glide" })
 hl.animation({ leaf = "layersIn", enabled = true, speed = 4, spring = "os-pop", style = "popin 96%" })
 hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close", style = "popin 96%" })
--- Workspaces sit on a line in tab order: a switch slides the whole screen toward the higher number
--- (SWIPE: ~260 ms, no bounce, no fade). The shell slides its tiles and the tab pill on the same spring
--- (deskmotion.rs, bar/wstabs.rs), so windows, tiles and the pill move as one.
-hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-swipe", style = "slide" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
 -- The scratchpad drops down from the top edge and goes back up (special:scratch, binds.lua Super+S).
 hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 4, spring = "os-glide", style = "slidevert" })
@@ -197,26 +198,30 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 4, spring =
 
 -- ---- Lean motion (CPU tier) ----
 -- Without a GPU every compositor frame is a full software composite (llvmpipe), so the springs above
--- (0.4-0.7 s to settle) crawl at a few frames a second. Lean keeps the same moves on short eased curves
--- (speed is in 100 ms units): a workspace switch is a 120 ms fade with a short slide, windows pop in
--- 160 ms and leave in 120 ms. Blur is already off there (full_tier above); shadows are off on every tier.
-if not full_tier() then
-    hl.curve("lean", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
-    hl.animation({ leaf = "global", enabled = true, speed = 1.4, bezier = "lean" })
-    hl.animation({ leaf = "windowsIn", enabled = true, speed = 1.6, bezier = "lean", style = "popin 96%" })
-    hl.animation({ leaf = "windowsOut", enabled = true, speed = 1.2, bezier = "lean", style = "popin 96%" })
-    hl.animation({ leaf = "windowsMove", enabled = true, speed = 1.6, bezier = "lean" })
-    hl.animation({ leaf = "border", enabled = true, speed = 1.0, bezier = "lean" })
-    hl.animation({ leaf = "fade", enabled = true, speed = 1.2, bezier = "lean" })
-    hl.animation({ leaf = "fadeDim", enabled = true, speed = 2.0, bezier = "lean" })
-    hl.animation({ leaf = "layersIn", enabled = true, speed = 1.4, bezier = "lean", style = "popin 98%" })
-    hl.animation({ leaf = "layersOut", enabled = true, speed = 1.0, bezier = "lean", style = "popin 98%" })
-    hl.animation({ leaf = "workspaces", enabled = true, speed = 1.2, bezier = "lean", style = "slidefade 6%" })
-    hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 1.6, bezier = "lean", style = "slidefadevert 8%" })
-    hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 1.6, bezier = "lean", style = "slidevert" })
-    hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 1.2, bezier = "lean", style = "slidevert" })
+-- (0.4-0.7 s to settle) crawl at a few frames a second. Lean keeps the same moves on short calm curves
+-- (speed is in 100 ms units): windows pop in 160 ms and leave in 120 ms. Blur is already off there
+-- (full_tier above); shadows are off on every tier.
+local lean = not full_tier()
+if lean then
+    hl.animation({ leaf = "global", enabled = true, speed = 1.4, bezier = "os-calm" })
+    hl.animation({ leaf = "windowsIn", enabled = true, speed = 1.6, bezier = "os-calm", style = "popin 97%" })
+    hl.animation({ leaf = "windowsOut", enabled = true, speed = 1.2, bezier = "os-calm", style = "popin 98%" })
+    hl.animation({ leaf = "windowsMove", enabled = true, speed = 1.6, bezier = "os-calm" })
+    hl.animation({ leaf = "border", enabled = true, speed = 1.0, bezier = "os-calm" })
+    hl.animation({ leaf = "fade", enabled = true, speed = 1.2, bezier = "os-calm" })
+    hl.animation({ leaf = "fadeDim", enabled = true, speed = 2.0, bezier = "os-calm" })
+    hl.animation({ leaf = "layersIn", enabled = true, speed = 1.4, bezier = "os-calm", style = "popin 98%" })
+    hl.animation({ leaf = "layersOut", enabled = true, speed = 1.0, bezier = "os-calm", style = "popin 98%" })
+    hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 1.6, bezier = "os-calm", style = "slidefadevert 8%" })
+    hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 1.6, bezier = "os-calm", style = "slidevert" })
+    hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 1.2, bezier = "os-calm", style = "slidevert" })
 end
 -- ---- end Lean motion ----
+
+-- A workspace switch is a calm crossfade with a 1% drift toward the higher number: 200 ms (140 ms on the
+-- CPU tier) on the calm curve. This is its only definition; the shell crossfades its tiles, the seam and
+-- the tab pill in the same time on the same curve (deskmotion.rs SWITCH_SECS, bar/wstabs.rs).
+hl.animation({ leaf = "workspaces", enabled = true, speed = lean and 1.4 or 2.0, bezier = "os-calm", style = "slidefade 1%" })
 
 -- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
 -- their direction (Super+J toggles it); Super+P pseudotiles.

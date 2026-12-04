@@ -1,6 +1,6 @@
 //! The intent workspaces as tabs on the left of the top bar: an icon each, the active one a filled
 //! pill in its workspace's plate hue (the action colour without one) with its name, that slides to the
-//! next active tab on the workspace switch's own spring (SWIPE, as the windows and tiles) and a small dot on a workspace the
+//! next active tab in a short, soft glide (TUCK, inside the switch's crossfade) and a small dot on a workspace the
 //! composer is preparing (its tooltip says so; the peek names the others). A click switches to it
 //! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview.
 //!
@@ -72,8 +72,8 @@ pub(crate) struct Tabs {
 impl Tabs {
     pub fn new() -> Self {
         Self {
-            x: Spring::px(Preset::Swipe, 0.0),
-            w: Spring::px(Preset::Swipe, 0.0),
+            x: Spring::px(Preset::Tuck, 0.0),
+            w: Spring::px(Preset::Tuck, 0.0),
             clock: Clock::new(),
             shown: false,
             placed: false,
