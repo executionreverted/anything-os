@@ -790,7 +790,7 @@ impl Shell {
         dock
             // Files dragged over the dock light it; dropped, they become chips and the input opens. A
             // .tile file asks to be imported instead (portable.rs).
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(style::bevel()))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(style::key_hover()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
                 for path in paths.paths() {
                     if path.extension().is_some_and(|e| e == "tile") {

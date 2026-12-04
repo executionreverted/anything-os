@@ -892,6 +892,8 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
             if let Ok(path) = edge_path.build() {
                 window.paint_path(path, glass.edge);
             }
+            // No material has a lit top edge any more (os-ui style.rs); skip its paths when clear.
+            let lit = glass.bevel_l.a > 0.0 || glass.bevel_r.a > 0.0;
             let top_of = |c: &Vec<Corner>| {
                 // Walked clockwise from the top-left corner: the first two corners are the top edge.
                 let (l, r) = (c[0], c[1]);
@@ -904,7 +906,7 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 }
                 // The lit top edge runs through both top corners' arcs down to their sides, so it follows the
                 // border's radius instead of stopping where the corners begin.
-                if let Ok(path) = top_edge(&rings[i]).build() {
+                if let Some(Ok(path)) = lit.then(|| top_edge(&rings[i]).build()) {
                     let shade = linear_gradient(90.0, linear_color_stop(glass.bevel_l, 0.0), linear_color_stop(glass.bevel_r, 1.0));
                     window.paint_path(path, shade);
                 }
@@ -914,7 +916,7 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
             }
             // The lit top edge coming back on the shoulders of a segment under a short one (a bud
             // tucking away into it, or one just budding out of it).
-            for (ring, joins) in rings.iter().zip(&shoulders) {
+            for (ring, joins) in rings.iter().zip(&shoulders).filter(|_| lit) {
                 for (strength, spans) in joins {
                     let mut b = PathBuilder::stroke(px(EDGE));
                     for &(from, to, arc_from, arc_to) in spans {

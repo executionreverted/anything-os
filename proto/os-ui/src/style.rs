@@ -191,13 +191,9 @@ pub fn edge() -> Rgba { rgb(tokens().seam) }
 pub fn edge_lit() -> Rgba { rgb(tokens().seam_lit) }
 /// Keycap outline (tile index, small keys).
 pub fn cap() -> Rgba { rgb(tokens().cap) }
-/// Lit top edge of a module. Paper has no bevel (print, not glass): it is transparent there.
-pub fn bevel() -> Rgba {
-    match theme() {
-        Theme::Paper => rgba(0x00000000),
-        _ => rgba(0xffffff0d),
-    }
-}
+/// The top bevel of a module: none on every theme. A lit top edge reads as fake gloss; surfaces are
+/// told apart by fill and seam alone.
+pub fn bevel() -> Rgba { rgba(0x00000000) }
 pub fn key() -> Rgba { rgb(tokens().well) }
 pub fn key_hover() -> Rgba { rgb(tokens().well_hover) }
 pub fn text() -> Rgba { rgb(tokens().ink) }
@@ -234,8 +230,8 @@ pub fn datum(tone: &str) -> Rgba {
 /// Changed or fresh matrix dots flash in the action colour for one beat over the rest ink.
 pub fn flash() -> Rgba { rgb(tokens().action) }
 
-/// A material: fill, 1 px edge, and a top bevel running left → right (dark themes only: one key light at
-/// 11 o'clock, so the left end is brighter; on paper the bevel is transparent and a soft shadow lifts it).
+/// A material: fill and a 1 px edge. `bevel_l`/`bevel_r` (a lit top edge) are transparent on every theme:
+/// the owner's rule, no gloss lines on top of anything.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glass {
     pub fill: Rgba,
@@ -264,8 +260,8 @@ pub fn g1() -> Glass {
             fill_dense: rgba(0x1F1F1Df0),
             edge: rgba(0xffffff12),
             edge_lit: rgba(0xffffff26),
-            bevel_l: rgba(0xffffff2e),
-            bevel_r: rgba(0xffffff0f),
+            bevel_l: rgba(0x00000000),
+            bevel_r: rgba(0x00000000),
             tint: None,
         },
         t => {
@@ -340,8 +336,8 @@ fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
         fill_dense: fill(tint, alpha + (1.0 - alpha) * 0.6),
         edge: rgba(0xffffff00 | edge),
         edge_lit: rgba(0xffffff2e),
-        bevel_l: rgba(0xffffff38),
-        bevel_r: rgba(0xffffff14),
+        bevel_l: rgba(0x00000000),
+        bevel_r: rgba(0x00000000),
         tint: None,
     }
 }
@@ -368,8 +364,8 @@ pub fn g3() -> Glass {
             fill_dense: rgba(0xffffff08),
             edge: rgba(0xffffff1f),
             edge_lit: rgba(0xffffff33),
-            bevel_l: rgba(0xffffff40),
-            bevel_r: rgba(0xffffff00),
+            bevel_l: rgba(0x00000000),
+            bevel_r: rgba(0x00000000),
             tint: None,
         },
     }
@@ -417,10 +413,8 @@ pub fn dot_off_ceramic() -> Rgba {
 }
 /// The Glyph strip (the active top edge). No glow.
 pub fn glyph() -> Rgba { with_alpha(tokens().ink, 0xe6) }
-/// Hovered bevel: the uniform bevel on Lean, the peak of the pointer split on Full. Paper has none.
-pub fn bevel_hover() -> Rgba {
-    if is_light() { rgba(0x00000000) } else { rgba(0xffffff4d) }
-}
+/// Hovered bevel: none (no lit top edges, see `bevel`).
+pub fn bevel_hover() -> Rgba { rgba(0x00000000) }
 
 /// A drop shadow; it falls down-right from the 11 o'clock key light. On paper it is the elevation
 /// itself (soft, warm, low), in place of the glass blur.
@@ -472,7 +466,7 @@ pub fn keycap() -> Keycap {
     if is_light() {
         Keycap { fill: rgb(PAPER.well), fill_pressed: rgb(PAPER.well_hover), edge: rgb(PAPER.seam), bevel: rgba(0x00000000) }
     } else {
-        Keycap { fill: rgba(0xffffff0d), fill_pressed: rgba(0xffffff05), edge: rgba(0xffffff1a), bevel: rgba(0xffffff33) }
+        Keycap { fill: rgba(0xffffff0d), fill_pressed: rgba(0xffffff05), edge: rgba(0xffffff1a), bevel: rgba(0x00000000) }
     }
 }
 
@@ -743,6 +737,22 @@ mod tests {
                 assert!(w.fill.r >= 0x1f as f32 / 255.0 - 0.001);
             }
         }
+    }
+
+    #[test]
+    fn nothing_has_a_lit_top_edge() {
+        for th in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+            for level in [Level::Window, Level::Panel, Level::Popover] {
+                for tier in [Tier::Full, Tier::Lean] {
+                    let g = surface_of(th, level, tier, 60);
+                    assert_eq!((g.bevel_l.a, g.bevel_r.a), (0.0, 0.0), "{th:?} {level:?} {tier:?}");
+                }
+            }
+        }
+        for g in [g1(), g3()] {
+            assert_eq!((g.bevel_l.a, g.bevel_r.a), (0.0, 0.0));
+        }
+        assert_eq!((bevel().a, bevel_hover().a, keycap().bevel.a), (0.0, 0.0, 0.0));
     }
 
     #[test]
