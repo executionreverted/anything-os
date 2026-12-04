@@ -69,9 +69,12 @@ impl Entry {
         self.previews.iter().find(|(s, _)| s == size).map(|(_, p)| p)
     }
 
-    /// The `tile_kit` call that adds it at `size`.
-    pub fn call(&self, size: &str) -> Value {
+    /// The `tile_kit` call that adds it at `size`, on workspace `ws` (None: no intent workspace).
+    pub fn call(&self, size: &str, ws: Option<&str>) -> Value {
         let mut c = json!({ "kit": self.kit, "params": self.params, "size": size });
+        if let Some(ws) = ws {
+            c["workspace"] = json!(ws);
+        }
         if let Some(p) = &self.plate {
             c["plate"] = json!(p);
         }
@@ -250,13 +253,13 @@ impl Catalog {
     }
 
     /// Adds `e` at `size` through os-mcp's tile_kit, on a worker thread.
-    fn add(&mut self, e: &Entry, size: &str) {
+    fn add(&mut self, e: &Entry, size: &str, ws: Option<String>) {
         if self.adding.is_some() {
             return;
         }
         self.adding = Some(e.id.clone());
         self.error = None;
-        let call = e.call(size).to_string();
+        let call = e.call(size, ws.as_deref()).to_string();
         let done = self.done.clone();
         std::thread::spawn(move || {
             let out = std::process::Command::new(crate::os_mcp_path()).args(["tool", "tile_kit", &call]).stdin(std::process::Stdio::null()).output();
@@ -340,6 +343,8 @@ impl Shell {
 
     /// Keys while the catalog is open (it takes every key).
     pub(crate) fn catalog_key(&mut self, key: &str, typed: Option<&str>, shift: bool, cx: &mut Context<Self>) {
+        // New tiles go on the workspace the user is on.
+        let ws = self.ws.current().map(|d| d.name.clone());
         let c = &mut self.island.catalog;
         match key {
             "escape" => c.open = false,
@@ -356,7 +361,7 @@ impl Shell {
             "enter" => {
                 let picked = c.shown().get(c.sel).map(|e| ((*e).clone(), c.size_of(e).to_string()));
                 match picked {
-                    Some((e, size)) => c.add(&e, &size),
+                    Some((e, size)) => c.add(&e, &size, ws),
                     // Nothing in the catalog: the agent makes what was typed.
                     None if !c.query.trim().is_empty() => {
                         let ask = format!("{}{}", i18n::t("m_new_tile_prefill"), c.query.trim());
@@ -549,11 +554,12 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
+                    let ws = this.ws.current().map(|d| d.name.clone());
                     let c = &mut this.island.catalog;
                     let picked = c.entries.iter().find(|x| x.id == id).cloned();
                     if let Some(entry) = picked {
                         c.sel = c.shown().iter().position(|x| x.id == id).unwrap_or(0);
-                        c.add(&entry, &call_size);
+                        c.add(&entry, &call_size, ws);
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -650,7 +656,8 @@ mod tests {
         assert_eq!(c.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["day-progress", "sticky"]);
         assert_eq!(c.entries[1].previews[0].1.plate, Some(os_ui::style::Plate::Yellow));
         assert!(c.entries[1].previews[0].1.data.is_none());
-        assert_eq!(c.entries[1].call("2x2"), json!({ "kit": "sticky", "params": {}, "size": "2x2", "plate": "yellow" }));
+        assert_eq!(c.entries[1].call("2x2", None), json!({ "kit": "sticky", "params": {}, "size": "2x2", "plate": "yellow" }));
+        assert_eq!(c.entries[1].call("2x2", Some("work"))["workspace"], json!("work"), "a new tile lands on the workspace the user is on");
     }
 
     #[test]
