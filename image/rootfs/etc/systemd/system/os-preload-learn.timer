@@ -1,0 +1,9 @@
+[Unit]
+Description=Record the session's programs and libraries for os-preload, after login and every 2 hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=2h
+
+[Install]
+WantedBy=timers.target

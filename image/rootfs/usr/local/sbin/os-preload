@@ -1,0 +1,73 @@
+#!/bin/bash
+# os-preload: warms the page cache with the programs and libraries this machine's sessions use,
+# so that the first start of the shell, the compositor and the apps does not wait for random
+# reads from a slow USB stick.
+#   os-preload check   exit 0 only where preloading is worth it: the root filesystem is on a USB
+#                      disk (OS_PRELOAD=1 forces it). RAM is gated by the units (ConditionMemory).
+#   os-preload run     read every file in the list once, at idle I/O and CPU priority (the unit
+#                      sets them); the kernel can drop these pages again whenever it needs memory.
+#   os-preload learn   add the files that running processes have mapped now (executables, shared
+#                      libraries, fonts, ...) to the list; the list is rewritten only if it changed.
+# The list starts from the shell's and the compositor's binaries and libraries and grows with what
+# is actually used; it is capped at MAX_MB (files in use at the last learn are kept first).
+set -u
+LIST=${OS_PRELOAD_LIST:-/var/lib/os-preload/files}
+MAX_MB=${OS_PRELOAD_MAX_MB:-1024}
+SEED=(/usr/local/bin/os-shell /usr/bin/Hyprland /usr/bin/hyprland /usr/local/bin/os-backdrop)
+
+root_on_usb() {
+  local src disk
+  src=$(findmnt -no SOURCE / | sed 's/\[.*\]//')
+  disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+  [ -n "$disk" ] && [ "$(lsblk -dno TRAN "/dev/$disk" 2>/dev/null)" = usb ]
+}
+
+# Files worth preloading: regular files of the system (not user data), one path per line.
+system_files() {
+  grep -E '^/(usr|etc|opt|var/cache/fontconfig)/' | while IFS= read -r f; do
+    [ -f "$f" ] && echo "$f"
+  done
+}
+
+# Keep the first MAX_MB of the paths on stdin (deduplicated, first occurrence wins).
+cap() {
+  awk '!seen[$0]++' | while IFS= read -r f; do
+    printf '%s\t%s\n' "$(stat -c %s "$f" 2>/dev/null || echo 0)" "$f"
+  done | awk -F'\t' -v max=$((MAX_MB * 1024 * 1024)) '{ total += $1; if (total > max) exit; print $2 }'
+}
+
+seed() {
+  local b
+  for b in "${SEED[@]}"; do
+    [ -x "$b" ] || continue
+    echo "$b"
+    ldd "$b" 2>/dev/null | awk '$3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }'
+  done
+}
+
+mapped_now() {
+  local p
+  for p in /proc/[0-9]*; do
+    readlink "$p/exe" 2>/dev/null
+    awk '$6 ~ /^\// && $6 !~ / \(deleted\)$/ { print $6 }' "$p/maps" 2>/dev/null
+  done
+}
+
+case "${1:-}" in
+  check)
+    [ "${OS_PRELOAD:-}" = 1 ] || root_on_usb ;;
+  run)
+    if [ -s "$LIST" ]; then cat "$LIST"; else seed | system_files; fi |
+      while IFS= read -r f; do [ -f "$f" ] && cat -- "$f"; done > /dev/null 2>&1
+    exit 0 ;;
+  learn)
+    mkdir -p "${LIST%/*}"
+    new=$(mktemp) || exit 1
+    # Files mapped now win over older entries when the cap is reached; the list is kept sorted
+    # (stable, so an unchanged set is never rewritten, and roughly in on-disk order for reading).
+    { mapped_now | system_files | sort -u; cat "$LIST" 2>/dev/null; seed; } | system_files | cap | sort > "$new"
+    if ! cmp -s "$new" "$LIST"; then mv "$new" "$LIST"; chmod 644 "$LIST"; else rm -f "$new"; fi
+    exit 0 ;;
+  *)
+    echo "usage: os-preload check | run | learn" >&2; exit 2 ;;
+esac

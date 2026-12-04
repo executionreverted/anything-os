@@ -1,0 +1,23 @@
+[Unit]
+Description=Preload the session's programs and libraries into the page cache (USB boot, 8 GB+ RAM)
+Documentation=file:/usr/local/sbin/os-preload
+# Machines with ~8 GB of RAM or more (an "8 GB" machine reports a little less than 8 GiB).
+ConditionMemory=>=7500M
+After=local-fs.target
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+# exec, not oneshot: nothing waits for the preload; it reads alongside the boot at idle priority.
+Type=exec
+ExecCondition=/usr/local/sbin/os-preload check
+ExecStart=/usr/local/sbin/os-preload run
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+Nice=19
+NoNewPrivileges=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

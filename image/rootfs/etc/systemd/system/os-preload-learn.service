@@ -1,0 +1,14 @@
+[Unit]
+Description=Record which programs and libraries the session uses, for os-preload
+Documentation=file:/usr/local/sbin/os-preload
+ConditionMemory=>=7500M
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/sbin/os-preload check
+ExecStart=/usr/local/sbin/os-preload learn
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+Nice=19
+NoNewPrivileges=yes
+ProtectHome=yes
