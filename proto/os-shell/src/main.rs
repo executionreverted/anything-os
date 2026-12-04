@@ -1186,6 +1186,7 @@ impl Shell {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    timeline::start();
     gpui_platform::application().run(|cx: &mut App| {
         // A theme change in Settings redraws every window at once (look.rs).
         os_ui::look::watch(cx);
@@ -1193,4 +1194,3 @@ fn main() {
         surfaces::open_windows(cx, shell);
     });
 }
-    timeline::start();
