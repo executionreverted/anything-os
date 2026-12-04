@@ -55,6 +55,8 @@ pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume
 pub fn line() -> String {
     let kits: Vec<String> = KITS
         .iter()
+        .chain(super::github::KITS)
+        .chain(super::agents::KITS)
         .map(|k| {
             let ps: Vec<&str> = k.params.iter().map(|p| p.name).collect();
             if ps.is_empty() {

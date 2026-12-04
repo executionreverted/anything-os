@@ -145,6 +145,11 @@ fn type_ok(ty: &str, v: &Value) -> bool {
     }
 }
 
+/// An element that shows only while its source has failed (`when: "data.gh_error != null"`): not content.
+pub fn failure_state(el: &Value) -> bool {
+    el["props"]["when"].as_str().is_some_and(|w| w.starts_with("data.gh_error != null"))
+}
+
 /// What one walk over a tree learned. Errors reject; lints warn; the counts feed tile, slide and desktop lint.
 #[derive(Default)]
 pub struct Report {
@@ -194,7 +199,18 @@ impl Report {
         r
     }
 
+    /// A block shown only while a gh source has failed (the "install", "sign in" line) is checked like
+    /// the rest but adds nothing to the tile's density, words, types or accents.
     fn walk(&mut self, el: &Value, path: &str) {
+        if !failure_state(el) {
+            return self.walk_inner(el, path);
+        }
+        let (units, words, prose, types, accents, hero) = (self.units, self.words, self.prose_chars, self.types.clone(), self.accents, self.hero);
+        self.walk_inner(el, path);
+        (self.units, self.words, self.prose_chars, self.types, self.accents, self.hero) = (units, words, prose, types, accents, hero);
+    }
+
+    fn walk_inner(&mut self, el: &Value, path: &str) {
         let Some(obj) = el.as_object() else {
             self.errors.push(format!("{path}: an element must be an object {{type, props, children}}"));
             return;

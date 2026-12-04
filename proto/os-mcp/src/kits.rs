@@ -15,6 +15,9 @@ use serde_json::{json, Map, Value};
 
 /// The tile catalog's widgets (catalog.rs): kits the user adds from the shell's catalog.
 pub(crate) mod gallery;
+/// The catalog's GitHub widgets (gh as a read-only source) and its AI agent widgets (os-mcp agent-state).
+pub(crate) mod agents;
+pub(crate) mod github;
 /// Games that run on a Cells grid (every, keys, logic).
 mod games;
 
@@ -118,7 +121,7 @@ pub const KITS: &[Kit] = &[
 
 /// Every kit: the agent's own and the catalog's widgets.
 fn all() -> impl Iterator<Item = &'static Kit> {
-    KITS.iter().chain(gallery::KITS)
+    KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS)
 }
 
 pub fn find(id: &str) -> Result<&'static Kit, String> {
@@ -135,7 +138,7 @@ pub const COMMAND_KITS: &[&str] = &["worldclock", "sysmon"];
 
 /// A kit whose source is a shell command (its own or a catalog widget's).
 pub fn is_command(id: &str) -> bool {
-    COMMAND_KITS.contains(&id) || gallery::COMMAND_KITS.contains(&id)
+    COMMAND_KITS.contains(&id) || gallery::COMMAND_KITS.contains(&id) || agents::IDS.contains(&id)
 }
 
 /// The kits this server offers: all of them, or without the command kits while composing a workspace.

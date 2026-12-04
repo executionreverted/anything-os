@@ -124,7 +124,7 @@ pub const GH_MIN_EVERY: u64 = 120;
 /// How long a gh read may take (it talks to the network).
 pub const GH_TIMEOUT_S: u64 = 15;
 /// A gh --jq filter may be this long (other arguments: 256).
-const GH_JQ_MAX: usize = 600;
+const GH_JQ_MAX: usize = 1200;
 
 /// The argv runs the GitHub CLI.
 pub fn is_gh(argv: &[String]) -> bool {
@@ -154,6 +154,11 @@ pub fn gh_error_data(msg: &str) -> Value {
 /// A GitHub owner or repository name.
 fn gh_name(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && s != "." && s != ".." && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// "owner/name": a repository a tile may read.
+pub fn gh_repo(s: &str) -> bool {
+    s.split_once('/').is_some_and(|(o, n)| gh_name(o, 39) && gh_name(n, 100))
 }
 
 /// A `gh api` path: only these GET endpoints (with an optional plain query string):
@@ -216,7 +221,7 @@ fn gh_read(args: &[&str]) -> bool {
         let ok = match rest[i] {
             "--json" => !v.is_empty() && v.split(',').all(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric())),
             "--jq" | "-q" => gh_jq(v),
-            "-R" | "--repo" => v.split_once('/').is_some_and(|(o, n)| gh_name(o, 39) && gh_name(n, 100)),
+            "-R" | "--repo" => gh_repo(v),
             "--limit" | "-L" => v.parse::<u32>().is_ok_and(|n| (1..=100).contains(&n)),
             "--state" | "-s" => ["open", "closed", "merged", "all"].contains(v),
             "--author" | "-A" | "--assignee" | "-a" | "--label" | "-l" | "--branch" | "-b" | "--workflow" | "-w" | "--status" | "--search" | "-S" => {

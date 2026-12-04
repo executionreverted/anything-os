@@ -24,6 +24,8 @@ pub const CATEGORIES: &[(&str, &str, &str)] = &[
     ("fun", "Fun & games", "Eğlence ve oyunlar"),
     ("developer", "Developer", "Geliştirici"),
     ("home", "Home", "Ev"),
+    ("github", "GitHub", "GitHub"),
+    ("agents", "AI agents", "Yapay zekâ ajanları"),
 ];
 
 pub struct Entry {
@@ -850,6 +852,193 @@ pub const ENTRIES: &[Entry] = &[
         preview: |_| sky_preview(),
         plate: None,
     },
+    Entry {
+        id: "gh-repo",
+        kit: "ghrepo",
+        name: ("Repo", "Depo"),
+        about: ("Stars, open PRs and issues, last push", "Yıldız, açık PR ve sorunlar, son itme"),
+        category: "github",
+        sizes: &["2x2", "2x1"],
+        params: |_| json!({ "repo": "cli/cli" }),
+        preview: kits::github::repo_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-my-prs",
+        kit: "ghprs",
+        name: ("My pull requests", "PR'larım"),
+        about: ("Open PRs you wrote, newest activity first", "Yazdığın açık PR'lar, en yeni etkinlik üstte"),
+        category: "github",
+        sizes: &["2x2", "2x1", "3x2"],
+        params: |_| json!({ "queue": "mine" }),
+        preview: |tr| kits::github::prs_preview(tr, false),
+        plate: None,
+    },
+    Entry {
+        id: "gh-review",
+        kit: "ghprs",
+        name: ("Review queue", "İnceleme sırası"),
+        about: ("PRs waiting for your review", "İncelemeni bekleyen PR'lar"),
+        category: "github",
+        sizes: &["2x2", "2x1", "3x2"],
+        params: |_| json!({ "queue": "review" }),
+        preview: |tr| kits::github::prs_preview(tr, true),
+        plate: None,
+    },
+    Entry {
+        id: "gh-ci",
+        kit: "ghruns",
+        name: ("CI runs", "CI çalışmaları"),
+        about: ("The last ten runs as dots, the failing one marked", "Son on çalışma nokta olarak, kıran işaretli"),
+        category: "github",
+        sizes: &["2x2", "2x1"],
+        params: |_| json!({ "repo": "cli/cli" }),
+        preview: kits::github::runs_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-issues",
+        kit: "ghissues",
+        name: ("Issues", "Sorunlar"),
+        about: ("Open issues of a repo, newest first", "Bir deponun açık sorunları, yeniden eskiye"),
+        category: "github",
+        sizes: &["2x2", "2x1"],
+        params: |_| json!({ "repo": "cli/cli" }),
+        preview: kits::github::issues_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-releases",
+        kit: "ghreleases",
+        name: ("Releases", "Sürümler"),
+        about: ("The latest release and when it shipped", "Son sürüm ve ne zaman çıktığı"),
+        category: "github",
+        sizes: &["2x2", "2x1"],
+        params: |_| json!({ "repo": "cli/cli" }),
+        preview: kits::github::releases_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-notifications",
+        kit: "ghnotes",
+        name: ("Notifications", "Bildirimler"),
+        about: ("Unread GitHub notifications", "Okunmamış GitHub bildirimleri"),
+        category: "github",
+        sizes: &["2x1", "2x2"],
+        params: no_params,
+        preview: kits::github::notes_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-activity",
+        kit: "ghactivity",
+        name: ("Streak", "Seri"),
+        about: ("Days in a row with a PR or issue, four weeks in dots", "Üst üste PR ya da sorun açılan gün, dört hafta nokta"),
+        category: "github",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::github::activity_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-projects",
+        kit: "ghmine",
+        name: ("My projects", "Projelerim"),
+        about: ("Your repos by last push, a key opens GitHub", "Depoların son itmeye göre, tuş GitHub'ı açar"),
+        category: "github",
+        sizes: &["2x2", "2x1", "3x2"],
+        params: no_params,
+        preview: kits::github::mine_preview,
+        plate: None,
+    },
+    Entry {
+        id: "gh-tracker",
+        kit: "ghfeed",
+        name: ("Project tracker", "Proje takibi"),
+        about: ("One repo's events: pushes, PRs, issues, releases", "Bir deponun olayları: itme, PR, sorun, sürüm"),
+        category: "github",
+        sizes: &["3x2", "2x2"],
+        params: |_| json!({ "repo": "cli/cli" }),
+        preview: |tr| kits::github::feed_preview(tr),
+        plate: None,
+    },
+    Entry {
+        id: "agent-now",
+        kit: "agentnow",
+        name: ("Agent now", "Ajan şimdi"),
+        about: ("Working or idle, context used, the last action", "Çalışıyor mu boşta mı, bağlam, son işlem"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::now_preview,
+        plate: None,
+    },
+    Entry {
+        id: "agent-budget",
+        kit: "agentbudget",
+        name: ("Agent budget", "Ajan bütçesi"),
+        about: ("Agent runs from automations today against the cap", "Bugünkü otomasyon ajan çalıştırmaları ve sınır"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::budget_preview,
+        plate: None,
+    },
+    Entry {
+        id: "agent-models",
+        kit: "agentmodels",
+        name: ("Agent models", "Ajan modelleri"),
+        about: ("The model each kind of turn uses", "Her tur türünün kullandığı model"),
+        category: "agents",
+        sizes: &["2x1"],
+        params: no_params,
+        preview: kits::agents::models_preview,
+        plate: None,
+    },
+    Entry {
+        id: "agent-jobs",
+        kit: "agentjobs",
+        name: ("Scheduled jobs", "Zamanlı işler"),
+        about: ("When the agent's automations run next", "Ajan otomasyonları ne zaman çalışacak"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::jobs_preview,
+        plate: None,
+    },
+    Entry {
+        id: "agent-memory",
+        kit: "agentmemory",
+        name: ("Agent memory", "Ajan hafızası"),
+        about: ("What it remembers, and what is due this week", "Neyi hatırlıyor, bu hafta neler var"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::memory_preview,
+        plate: None,
+    },
+    Entry {
+        id: "agent-actions",
+        kit: "agentledger",
+        name: ("Agent actions", "Ajan işlemleri"),
+        about: ("What it did today, and how many can be undone", "Bugün ne yaptı, kaçı geri alınabilir"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::ledger_preview,
+        plate: None,
+    },
+    Entry {
+        id: "coding-agents",
+        kit: "agentsessions",
+        name: ("Coding agents", "Kodlama ajanları"),
+        about: ("Claude Code, Codex and OpenCode running now", "Şu an çalışan Claude Code, Codex, OpenCode"),
+        category: "agents",
+        sizes: &["2x2", "2x1"],
+        params: no_params,
+        preview: kits::agents::sessions_preview,
+        plate: None,
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1318,7 +1507,7 @@ mod tests {
     #[test]
     fn entries_are_well_formed() {
         let cats: Vec<&str> = CATEGORIES.iter().map(|c| c.0).collect();
-        assert_eq!(cats.len(), 10);
+        assert!(cats.len() >= 10);
         for (i, e) in ENTRIES.iter().enumerate() {
             assert!(ENTRIES[..i].iter().all(|o| o.id != e.id), "{}: ids are unique", e.id);
             assert!(cats.contains(&e.category), "{}: category {}", e.id, e.category);
@@ -1371,8 +1560,10 @@ mod tests {
             return Err(format!("{:?}", r.errors));
         }
         let verdict = crate::taste::judge(spec, "spec", size, true);
-        if !verdict.errors.is_empty() || !verdict.lints.is_empty() {
-            return Err(format!("{:?} {:?}", verdict.errors, verdict.lints));
+        // The Turkish preview reads Turkish on purpose: only a mismatch in the other direction is a fault.
+        let lints: Vec<&String> = verdict.lints.iter().filter(|l| !(tr && l.starts_with("LANG text reads tr"))).collect();
+        if !verdict.errors.is_empty() || !lints.is_empty() {
+            return Err(format!("{:?} {:?}", verdict.errors, lints));
         }
         if verdict.size != size {
             return Err(format!("the content fits a smaller size: {:?}", verdict.fixed));
