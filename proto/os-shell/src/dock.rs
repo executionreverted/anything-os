@@ -10,7 +10,7 @@ use crate::i18n::Upper;
 use crate::desktop::pixels;
 use crate::island::{self, Placed, Slot, Strip, Target, Top};
 use crate::mention::{display_path, Pick};
-use crate::{apps, home_dir, i18n, orb, style, AgentState, Shell};
+use crate::{apps, home_dir, i18n, orb, style, voice, AgentState, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
 use std::time::{Duration, Instant};
 
@@ -280,27 +280,37 @@ impl Shell {
             out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
         }
         let active = matches!(self.state, AgentState::Thinking) || self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-        // The silhouette goes under the segments once the conversation panel standing on them is placed.
-        let body = out.len();
-        for p in &placed {
-            out.push(self.render_segment(p, t, cx));
-        }
-        self.desk.hit.extend(self.island.hits(&placed, center, base));
 
-        // Above the Island: the window shelf, then the agent's voice.
+        // Above the Island: the window shelf, then the agent's voice (placed first: the segment it
+        // stands on flattens its top corners as the panel merges onto it).
+        let mut above = Vec::new();
         let mut top = placed.last().map_or(base, |p| p.y);
         let shelf = self.shelf_visible();
         let rise = self.desk.shelf.step(shelf, os_ui::look::look().reduce_motion).max(0.0);
         if self.desk.shelf.visible() && !self.running.shelf().is_empty() {
             top -= SHELF_H * rise;
-            out.push(self.render_shelf(vw, top, rise, shelf, cx));
+            above.push(self.render_shelf(vw, top, rise, shelf, cx));
         }
         if !shelf {
             self.desk.shelf_hover = false;
         }
         let (voice, panel) = self.render_voice(vw, vh, top, cx);
+        let mut placed = placed;
+        if let (Some(panel), Some(under)) = (panel.as_ref(), placed.last_mut()) {
+            if (under.y - (panel.y + panel.h)).abs() < 0.5 {
+                under.top_r = voice::seam_r(self.island.voice.presence(), under.top_r);
+            }
+        }
+
+        // The silhouette goes under the segments and the conversation panel standing on them.
+        let body = out.len();
+        for p in &placed {
+            out.push(self.render_segment(p, t, cx));
+        }
+        self.desk.hit.extend(self.island.hits(&placed, center, base));
         let parts: Vec<Placed> = placed.iter().copied().chain(panel).collect();
         out.insert(body, island::silhouette(&parts, active, self.strip(t)));
+        out.extend(above);
         out.extend(voice);
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
         out
@@ -709,7 +719,8 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .rounded(px(p.r));
+            .rounded_t(px(p.top_r))
+            .rounded_b(px(p.r));
 
         // The app keys stay on their closed places around the middle and fade as the dock opens (an odd
         // count leaves the last place on the right empty, so the orb stays centered).

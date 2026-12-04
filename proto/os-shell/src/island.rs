@@ -88,8 +88,9 @@ impl Target {
     }
 }
 
-/// A segment as drawn this frame: its current rect and radius, the size its content is laid out at,
-/// and the content's opacity.
+/// A segment as drawn this frame: its current rect and radius (`top_r` for its top corners, eased
+/// flat while the conversation panel merges onto it), the size its content is laid out at, and the
+/// content's opacity.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Placed {
     pub slot: Slot,
@@ -98,6 +99,7 @@ pub(crate) struct Placed {
     pub w: f32,
     pub h: f32,
     pub r: f32,
+    pub top_r: f32,
     pub content_w: f32,
     pub content_h: f32,
     pub alpha: f32,
@@ -106,7 +108,7 @@ pub(crate) struct Placed {
 /// Gap of a detached segment.
 const DETACH: f32 = 8.0;
 /// A new segment buds out of the one below as a pill this wide.
-const BUD_W: f32 = 96.0;
+pub(crate) const BUD_W: f32 = 96.0;
 /// The largest concave fillet at a join.
 const FILLET: f32 = 10.0;
 /// Bezier handle length for a quarter circle, as a fraction of the radius.
@@ -582,13 +584,15 @@ impl Island {
             bottom -= s.gap.get().max(0.0);
             let y = bottom - h;
             let content = s.target.unwrap_or(s.last);
+            let r = s.last.r.min(w / 2.0).min(h / 2.0).max(0.0);
             out.push(Placed {
                 slot,
                 x: center_x - w / 2.0,
                 y,
                 w,
                 h,
-                r: s.last.r.min(w / 2.0).min(h / 2.0).max(0.0),
+                r,
+                top_r: r,
                 content_w: content.w,
                 content_h: content.h,
                 alpha: s.alpha.clamp(0.0, 1.0),
@@ -686,8 +690,8 @@ fn contour(run: &[&Placed]) -> Vec<Corner> {
     let mut v: Vec<Corner> = Vec::new();
     let first = run[0];
     let last = run[run.len() - 1];
-    v.push((first.x, first.y, first.r));
-    v.push((first.x + first.w, first.y, first.r));
+    v.push((first.x, first.y, first.top_r));
+    v.push((first.x + first.w, first.y, first.top_r));
     // Right side, downwards.
     for pair in run.windows(2) {
         let (up, down) = (pair[0], pair[1]);
@@ -696,7 +700,7 @@ fn contour(run: &[&Placed]) -> Vec<Corner> {
         let f = FILLET.min((a - b).abs() / 2.0);
         if b > a {
             v.push((a, j, f));
-            v.push((b, j, down.r));
+            v.push((b, j, down.top_r));
         } else {
             v.push((a, j, up.r));
             v.push((b, j, f));
@@ -711,7 +715,7 @@ fn contour(run: &[&Placed]) -> Vec<Corner> {
         let (a, b) = (down.x, up.x);
         let f = FILLET.min((a - b).abs() / 2.0);
         if a < b {
-            v.push((a, j, down.r));
+            v.push((a, j, down.top_r));
             v.push((b, j, f));
         } else {
             v.push((a, j, f));
@@ -952,7 +956,7 @@ mod tests {
     use super::*;
 
     fn seg(slot: Slot, x: f32, y: f32, w: f32, h: f32, r: f32) -> Placed {
-        Placed { slot, x, y, w, h, r, content_w: w, content_h: h, alpha: 1.0 }
+        Placed { slot, x, y, w, h, r, top_r: r, content_w: w, content_h: h, alpha: 1.0 }
     }
 
     #[test]
@@ -972,6 +976,36 @@ mod tests {
         // Left side, walking up: the tab's fillet out to the panel's corner.
         assert_eq!(c[10], (100.0, 70.0, 10.0));
         assert_eq!(c[11], (20.0, 70.0, 8.0));
+    }
+
+    #[test]
+    fn a_panel_as_wide_as_the_dock_meets_it_on_a_flat_seam() {
+        // The input with its top corners flattened, the conversation panel on it at its full width.
+        let mut dock = seg(Slot::Dock, 0.0, 100.0, 640.0, 68.0, 24.0);
+        dock.top_r = 0.0;
+        let panel = seg(Slot::Voice, 0.0, 0.0, 640.0, 100.0, 8.0);
+        let out = outlines(&[dock, panel]);
+        assert_eq!(out.len(), 1);
+        let c = &out[0];
+        // The join's corners all have no radius: one straight side, no notch, no inner edge.
+        for k in c.iter().filter(|k| (k.1 - 100.0).abs() < 1e-3) {
+            assert_eq!(k.2, 0.0, "{k:?}");
+        }
+        // The panel's top corners and the dock's bottom corners keep theirs.
+        assert_eq!(c[0].2, 8.0);
+        assert!(c.iter().any(|k| k.1 == 168.0 && k.2 == 24.0));
+    }
+
+    #[test]
+    fn a_budding_panel_rounds_the_dock_with_its_eased_top_radius() {
+        // A bud on the dock: the dock's top corners take `top_r`, not its bottom radius.
+        let mut dock = seg(Slot::Dock, 0.0, 100.0, 640.0, 68.0, 24.0);
+        dock.top_r = 12.0;
+        let panel = seg(Slot::Voice, 272.0, 90.0, 96.0, 10.0, 8.0);
+        let c = &outlines(&[dock, panel])[0];
+        assert_eq!(c[3], (640.0, 100.0, 12.0));
+        assert_eq!(c[c.len() - 2], (0.0, 100.0, 12.0));
+        assert!(c.iter().any(|k| k.1 == 168.0 && k.2 == 24.0));
     }
 
     #[test]

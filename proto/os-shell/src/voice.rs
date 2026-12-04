@@ -17,26 +17,28 @@
 //! heartbeat, the OS's own prompts) never hold it: their replies only show for their reading time.
 //! Over an app window it never lingers: only the reading time of a new reply shows, compact (one
 //! line, the latest), and hovering opens it in full. Esc, its close key or a click on the desktop
-//! dismiss it until a new message arrives. Leaving, it shreds upwards: no effect ever touches a panel
-//! that is still up.
-use crate::island::{Placed, Slot, Top};
+//! dismiss it until a new message arrives.
+//!
+//! It comes and goes as the launcher does (a morphing Island container): it buds out of the middle of
+//! the Island's top edge as a pill and grows outwards to the input's full width, its content revealed
+//! over the last part of the growth; leaving, it walks the same path back (`grown`). It is drawn inside
+//! the Island's silhouette the whole way, so the seam with the input never opens, and the corners of
+//! the segment under it ease from round to flat as it merges (`seam_r`).
+use crate::island::{Placed, Slot, Top, BUD_W};
 use crate::i18n::Upper;
 use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, ScrollEvent, Window};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
-use os_ui::motion::{Animated, Clock, Preset, Spring};
+use os_ui::motion::{reveal, Animated, Clock, Preset, Spring, REVEAL_SHIFT};
 use os_ui::textmenu::CopyMenu;
 use os_ui::turns;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
 
 /// Message text: size and line height (1.47).
 const TEXT: f32 = 15.0;
 const LINE: f32 = 22.0;
-/// The text column's width: ~70 characters of Inter at 15 px.
-const MEASURE: f32 = 520.0;
 const ICON: f32 = 16.0;
 const GUTTER: f32 = 12.0;
 const PAD_X: f32 = 18.0;
@@ -56,9 +58,6 @@ const COMPACT_H: f32 = LINE + 2.0 * PAD_Y;
 const FADE: f32 = 26.0;
 /// Opacity of earlier turns.
 const OLDER: f32 = 0.5;
-/// The panel leaving: strips drifting up while they fade.
-const LEAVE_SECS: f32 = 0.45;
-const SLICES: usize = 8;
 /// Rows that are not messages (the current status, the wait for a reply).
 const NO_KEY: usize = usize::MAX;
 
@@ -121,15 +120,19 @@ fn full_h(turn_h: Option<f32>, held: Option<f32>, current: f32) -> f32 {
     }
 }
 
-struct Leaving {
-    rows: Vec<Row>,
-    shape: Shape,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scroll: f32,
-    start: Instant,
+/// The panel's drawn size at presence `p` (0: gone, 1: up) for a full size of `w` x `h`: a pill
+/// `BUD_W` wide (at most `w`) with no height at 0, growing in both axes to the full size at 1. Opening
+/// and closing walk the same path, so the close is the open backwards.
+pub(crate) fn grown(p: f32, w: f32, h: f32) -> (f32, f32) {
+    let p = p.clamp(0.0, 1.0);
+    let bud = BUD_W.min(w);
+    (bud + (w - bud) * p, h * p)
+}
+
+/// The top corners' radius of the segment the panel stands on, at the panel's presence `p`: its own
+/// radius `r` with no panel, flat once the panel sits on it in full (one silhouette, no notch).
+pub(crate) fn seam_r(p: f32, r: f32) -> f32 {
+    r * (1.0 - p.clamp(0.0, 1.0))
 }
 
 pub(crate) struct Voice {
@@ -142,10 +145,13 @@ pub(crate) struct Voice {
     measure: Rc<Cell<Measure>>,
     /// The scroll range as of the last frame.
     max: f32,
-    /// The panel's bottom edge (the Island's live top edge under it) and its height, which eases as
-    /// the turn grows and the shape changes.
+    /// The panel's bottom edge (the Island's live top edge under it) and its full height, which eases
+    /// as the turn grows and the shape changes.
     bottom: f32,
     h: Spring,
+    /// Presence: 0 gone, 1 up (MORPH in, as the input it stands on; CLOSE out). The drawn size is
+    /// `grown` of it.
+    grow: Spring,
     /// The turn whose text the panel's height holds (it only grows while that text writes).
     held: Option<Option<usize>>,
     /// How the panel shows this frame (None: it is not up).
@@ -156,10 +162,10 @@ pub(crate) struct Voice {
     /// Frames to place the scroll without animating (the panel just appeared, layout catching up).
     placing: u8,
     hover: bool,
+    /// The rows as last shown (a leaving panel keeps showing them).
     rows: Vec<Row>,
-    /// The panel's x and width as last drawn.
-    rect: (f32, f32),
-    leaving: Option<Leaving>,
+    /// Leaving: the shape it had while it was up.
+    leaving: Option<Shape>,
     moving: bool,
     /// A message's right-click menu.
     menu: CopyMenu,
@@ -176,13 +182,13 @@ impl Voice {
             max: 0.0,
             bottom: 0.0,
             h: Spring::px(Preset::Morph, PANEL_H),
+            grow: Spring::ratio(Preset::Morph, 0.0),
             held: None,
             shape: None,
             dismissed: None,
             placing: 0,
             hover: false,
             rows: Vec::new(),
-            rect: (0.0, 0.0),
             leaving: None,
             moving: false,
             menu: CopyMenu::new(),
@@ -192,6 +198,11 @@ impl Voice {
     /// The panel needs frames: it eases, scrolls, is leaving or its menu opens.
     pub fn moving(&self) -> bool {
         self.moving || self.menu.moving()
+    }
+
+    /// How far the panel is up (0..1), coming or going.
+    pub fn presence(&self) -> f32 {
+        self.grow.get().clamp(0.0, 1.0)
     }
 
     fn wheel(&mut self, dy: f32) {
@@ -361,12 +372,6 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
     col
 }
 
-/// A leaving panel's slab: the Island's material (`Level::Panel`), fill and edge, in the panel's shape.
-fn slab(w: f32, h: f32) -> gpui::Div {
-    let g = style::surface(style::Level::Panel, look().tier);
-    div().absolute().w(px(w)).h(px(h)).overflow_hidden().rounded(px(style::RADIUS_PANEL)).bg(g.fill).border_1().border_color(g.edge)
-}
-
 /// An edge fade over the text in the panel material's fill, at the top or the bottom edge.
 fn fade(top: bool) -> gpui::Div {
     let fill = style::surface(style::Level::Panel, look().tier).fill;
@@ -483,12 +488,13 @@ impl Shell {
     }
 
     /// The voice panel standing on `top` (the Island's live top edge; `vh` is the dock surface's
-    /// height, for the windows under it), and the strips of a panel leaving; with the panel's body for
-    /// the Island's silhouette while it is up. Records the panel's rect in the input region.
+    /// height, for the windows under it), with the panel's body for the Island's silhouette while it
+    /// is up, coming or going. Records the panel's rect in the input region while it is up.
     pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Placed>) {
-        let w = (MEASURE + ICON + GUTTER + 2.0 * PAD_X + CLOSE_ROOM).min(self.desk.dock_full_w).round();
-        let x = ((vw - w) / 2.0).round();
-        let bottom = top.round();
+        // As wide as the open input under it: one silhouette, no ledge at the seam.
+        let w = self.desk.dock_full_w.round();
+        let x = vw / 2.0 - w / 2.0;
+        let bottom = top;
         let over = self.running.window_over((x, bottom - PANEL_H, w, PANEL_H), vh);
         let mut rows = match self.voice_shape(over) {
             Some(_) => self.voice_rows(),
@@ -499,6 +505,8 @@ impl Shell {
             rows = rows.pop().map(|r| Row { older: false, ..r }).into_iter().collect();
         }
         let reduce = look().reduce_motion;
+        let typing = self.desk.typing;
+        let dock_w = self.desk.dock_w;
         let v = &mut self.island.voice;
         let dt = v.clock.tick();
         // In full the panel fits the current turn up to seven lines; while its text writes it only grows
@@ -524,26 +532,18 @@ impl Shell {
         }
         match (v.shape, shape) {
             (Some(was), None) => {
-                // Leaving: the last panel shreds away.
-                let (lx, lw) = v.rect;
-                let lh = v.h.get();
-                v.leaving = Some(Leaving {
-                    rows: std::mem::take(&mut v.rows),
-                    shape: was,
-                    x: lx,
-                    y: v.bottom - lh,
-                    w: lw,
-                    h: lh,
-                    scroll: v.scroll.get(),
-                    start: Instant::now(),
-                });
+                // Leaving: the panel folds back into the Island the way it came, with its last rows.
+                v.leaving = Some(was);
+                v.grow.to_with(0.0, Preset::Close);
                 v.hover = false;
             }
             (None, Some(_)) => {
+                // Coming (or back while still leaving: it grows on from where it is).
                 v.leaving = None;
                 v.placing = 3;
                 v.follow = true;
                 v.h.snap(h);
+                v.grow.to_with(1.0, Preset::Morph);
             }
             (Some(_), Some(_)) => v.h.to(h),
             (None, None) => {}
@@ -551,6 +551,7 @@ impl Shell {
         v.shape = shape;
         v.bottom = bottom;
         let mut moving = v.h.step(dt, reduce);
+        moving |= v.grow.step(dt, reduce);
         if shape == Some(Shape::Full) {
             // A new turn: back to following, the user's message scrolls to the top.
             let new_turn = anchor != v.anchor;
@@ -573,33 +574,41 @@ impl Shell {
                 v.h.snap(h);
             }
         }
-        let (ph, y) = (v.h.get().round(), (v.bottom - v.h.get()).round());
         if shape.is_some() {
             v.rows = rows.clone();
-            v.rect = (x, w);
-            self.desk.hit.push((x, y, w, ph));
+        } else if v.leaving.is_some() && v.grow.at_rest() {
+            // Folded away.
+            v.leaving = None;
+            v.rows.clear();
         }
-        let v = &mut self.island.voice;
         moving |= v.scroll.step(dt, reduce);
-        if let Some(l) = v.leaving.as_ref() {
-            if reduce || l.start.elapsed().as_secs_f32() >= LEAVE_SECS {
-                v.leaving = None;
-            } else {
-                moving = true;
-            }
-        }
         v.moving = moving || v.placing > 0;
         if !v.moving {
             v.clock.rest();
         }
+        // The full rect, and the drawn one: grown out of the middle of the edge it stands on. While the
+        // input is open the panel never overhangs it (the dock's spring may trail by a pixel).
+        let full_h = v.h.get().round();
+        let p = v.presence();
+        let (dw, dh) = grown(p, w, full_h);
+        let dw = if typing && dock_w > 0.0 { dw.min(dock_w) } else { dw };
+        let (dx, dy) = (vw / 2.0 - dw / 2.0, bottom - dh);
+        let drawn = match (shape, v.leaving) {
+            (Some(s), _) => Some((s, rows)),
+            (None, Some(s)) => Some((s, v.rows.clone())),
+            (None, None) => None,
+        };
+        let live = shape.is_some();
+        if live {
+            // The full rect: a click lands while it is still growing.
+            self.desk.hit.push((x, bottom - full_h, w, full_h));
+        }
         let mut out = Vec::new();
         let mut body = None;
-        if let Some(shape) = shape {
-            out.push(self.render_panel(&rows, shape, x, y, w, ph, cx));
-            body = Some(Placed { slot: Slot::Voice, x, y, w, h: ph, r: style::RADIUS_PANEL, content_w: w, content_h: ph, alpha: 1.0 });
-        }
-        if let Some(l) = self.island.voice.leaving.as_ref() {
-            out.push(render_leaving(l));
+        if let Some((s, rows)) = drawn.filter(|_| dw >= 0.5 && dh >= 0.5) {
+            let content_y = (bottom - full_h).round() - dy;
+            out.push(self.render_panel(&rows, s, (dx, dy, dw, dh), (x - dx, content_y, w, full_h), reveal(p), live, cx));
+            body = Some(Placed { slot: Slot::Voice, x: dx, y: dy, w: dw, h: dh, r: style::RADIUS_PANEL, top_r: style::RADIUS_PANEL, content_w: w, content_h: full_h, alpha: 1.0 });
         }
         // The panel's menu: it closes with the panel, and while open it is part of the dock's input region.
         if shape.is_none() {
@@ -614,37 +623,30 @@ impl Shell {
         (out, body)
     }
 
+    /// The panel's content, laid out at its full size (`content`: left and top inside the drawn rect,
+    /// width, height) and clipped to the rect drawn this frame (`clip`), at `alpha`, rising the last
+    /// few px into place as it is revealed. `live`: the panel is up and takes the pointer (a leaving
+    /// one only shows its last rows).
     #[allow(clippy::too_many_arguments)]
-    fn render_panel(&self, rows: &[Row], shape: Shape, x: f32, y: f32, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panel(&self, rows: &[Row], shape: Shape, clip: (f32, f32, f32, f32), content: (f32, f32, f32, f32), alpha: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
         let v = &self.island.voice;
+        let (cx0, cy0, w, h) = content;
         let full = shape == Shape::Full;
         let scroll = if full { v.scroll.get() } else { 0.0 };
         let m = v.measure.get();
         let above = full && scroll > 0.5;
         // Following the end, nothing waits below: no fade over the newest line.
-        let below = full && !v.follow && m.h - scroll > h - 2.0 * PAD_Y + 0.5;
-        let measure = full.then(|| v.measure.clone());
-        // The Island's silhouette draws the panel's material: here only its content, clipped to its shape.
-        let mut panel = div()
+        let below = live && full && !v.follow && m.h - scroll > h - 2.0 * PAD_Y + 0.5;
+        let measure = (live && full).then(|| v.measure.clone());
+        let col = if live { column(rows, shape, v.anchor, scroll, measure, Some(cx)) } else { column(rows, shape, v.anchor, scroll, None, None) };
+        let mut inner = div()
             .absolute()
+            .left(px(cx0))
+            .top(px(cy0 + (1.0 - alpha) * REVEAL_SHIFT))
             .w(px(w))
             .h(px(h))
-            .overflow_hidden()
-            .rounded(px(style::RADIUS_PANEL))
-            .id("voice")
-            .left(px(x))
-            .top(px(y))
-            .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
-                this.island.voice.hover = *hovered;
-                cx.notify();
-            }))
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| {
-                let dy = f32::from(ev.delta.pixel_delta(px(LINE)).y);
-                this.island.voice.wheel(dy);
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .child(column(rows, shape, v.anchor, scroll, measure, Some(cx)))
+            .opacity(alpha)
+            .child(col)
             .when(above, |d| d.child(fade(true)))
             .when(below, |d| d.child(fade(false)))
             .child(round_key("voice-sessions", Icon::Clock, "m_sessions").top(px(PAD_Y)).right(px(10.0 + CLOSE + KEY_GAP)).on_mouse_down(
@@ -664,7 +666,7 @@ impl Shell {
                 }),
             ));
         if below {
-            panel = panel.child(round_key("voice-latest", Icon::ArrowDown, "voice_latest").right(px(10.0)).bottom(px(10.0)).on_mouse_down(
+            inner = inner.child(round_key("voice-latest", Icon::ArrowDown, "voice_latest").right(px(10.0)).bottom(px(10.0)).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {
                     this.island.voice.latest();
@@ -673,35 +675,34 @@ impl Shell {
                 }),
             ));
         }
-        panel.into_any_element()
-    }
-}
-
-/// A leaving panel cut into horizontal strips: each strip is a clipped window onto the same panel,
-/// drifting up at its own speed with a little sideways jitter while it fades. Upper strips fly
-/// faster, so it tears from the top. Pure layout (clipping + offsets), no shader.
-fn render_leaving(l: &Leaving) -> AnyElement {
-    let p = (l.start.elapsed().as_secs_f32() / LEAVE_SECS).clamp(0.0, 1.0);
-    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-    let slices = if l.shape == Shape::Compact { 2 } else { SLICES };
-    let slice_h = l.h / slices as f32;
-    let anchor = l.rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
-    let scroll = if l.shape == Shape::Full { l.scroll } else { 0.0 };
-    let strips = (0..slices).map(|i| {
-        // A stable pseudo-random jitter per strip.
-        let seed = ((i as u64).wrapping_mul(2654435761).wrapping_add(40503) % 1000) as f32 / 500.0 - 1.0;
-        let lift = (slices - i) as f32 * 6.0 + 10.0 + seed.abs() * 8.0;
-        div()
+        // The Island's silhouette draws the panel's material: here only its content, clipped to its shape.
+        let (x, y, cw, ch) = clip;
+        let panel = div()
             .absolute()
-            .left(px(seed * ease * 14.0))
-            .top(px(i as f32 * slice_h - ease * lift))
-            .w(px(l.w))
-            .h(px(slice_h))
+            .left(px(x))
+            .top(px(y))
+            .w(px(cw))
+            .h(px(ch))
             .overflow_hidden()
-            .opacity(1.0 - p)
-            .child(slab(l.w, l.h).left_0().top(px(-(i as f32) * slice_h)).child(column(&l.rows, l.shape, anchor, scroll, None, None)))
-    });
-    div().absolute().left(px(l.x)).top(px(l.y)).w(px(l.w)).h(px(l.h)).children(strips).into_any_element()
+            .rounded_t(px(style::RADIUS_PANEL.min(ch / 2.0)))
+            .id("voice")
+            .child(inner);
+        if !live {
+            return panel.into_any_element();
+        }
+        panel
+            .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
+                this.island.voice.hover = *hovered;
+                cx.notify();
+            }))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(LINE)).y);
+                this.island.voice.wheel(dy);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -735,6 +736,66 @@ mod tests {
         assert_eq!(full_h(Some(5.0 * LINE), Some(tall), tall), fit_h(5.0 * LINE));
         // The new turn's row not laid out yet: no jump either way.
         assert_eq!(full_h(None, None, tall), tall);
+    }
+
+    #[test]
+    fn the_panel_buds_from_the_middle_and_grows_to_the_input_width() {
+        let (w, h) = (640.0, 120.0);
+        assert_eq!(grown(0.0, w, h), (BUD_W, 0.0));
+        assert_eq!(grown(1.0, w, h), (w, h));
+        // A spring's overshoot or undershoot never takes it past either end.
+        assert_eq!(grown(1.04, w, h), (w, h));
+        assert_eq!(grown(-0.02, w, h), (BUD_W, 0.0));
+        // Both axes grow together and only grow.
+        let mut last = (0.0, -1.0);
+        for i in 0..=20 {
+            let (gw, gh) = grown(i as f32 / 20.0, w, h);
+            assert!(gw >= last.0 && gh > last.1, "{i}: {gw}x{gh} after {last:?}");
+            last = (gw, gh);
+        }
+        // A panel narrower than a bud is a bud of its own width.
+        assert_eq!(grown(0.0, 60.0, h).0, 60.0);
+    }
+
+    #[test]
+    fn closing_walks_the_opening_path_backwards() {
+        // The shape is a function of presence only: whatever drives it down passes through the same
+        // sizes it grew through, so no part slides against another.
+        for i in 0..=50 {
+            let p = i as f32 / 50.0;
+            let up = grown(p, 640.0, 154.0);
+            let down = grown(1.0 - (1.0 - p), 640.0, 154.0);
+            assert!((up.0 - down.0).abs() < 1e-3 && (up.1 - down.1).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_panel_never_overhangs_the_input_while_both_open_or_close() {
+        // The input (closed width to full width) and the panel (bud to full width) on the same preset:
+        // the panel starts narrower and covers its longer travel in the same normalized time.
+        let (closed, full) = (520.0, 640.0);
+        for preset in [Preset::Morph, Preset::Close] {
+            for i in 0..=60 {
+                let q = preset.response_at(i as f32 / 100.0);
+                let dock = closed + (full - closed) * q;
+                let (panel, _) = grown(q, full, 100.0);
+                assert!(panel <= dock + 1e-3, "{preset:?} at {i}: panel {panel} over dock {dock}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_seam_eases_from_round_to_flat() {
+        let r = style::RADIUS_BODY;
+        assert_eq!(seam_r(0.0, r), r);
+        assert_eq!(seam_r(1.0, r), 0.0);
+        assert_eq!(seam_r(1.2, r), 0.0);
+        assert_eq!(seam_r(-0.1, r), r);
+        // No step anywhere: neighbouring presences give neighbouring radii.
+        for i in 0..100 {
+            let (a, b) = (seam_r(i as f32 / 100.0, r), seam_r((i + 1) as f32 / 100.0, r));
+            assert!(b <= a && a - b <= r / 100.0 + 1e-4, "{i}: {a} -> {b}");
+        }
     }
 
     #[test]
