@@ -1,13 +1,19 @@
 # The agent: harness, models, providers
 
-- Harness: `agent_cmd` in `~/.config/os/agent.json` (default `opencode acp`; also
+- Harness: `agent_cmd` in the root-owned `/etc/os/agent-policy` (default `opencode acp`; also
   `claude-code-acp`, `codex-acp`), chosen in Settings > Agent. The shell starts it with the os-mcp
-  server attached and `~` as the working folder. OpenCode reads `/etc/os/opencode.json`
+  server attached and its own empty folder `~/.local/share/os/agent-cwd` as the working folder (use
+  absolute or `~/` paths for the user's files). OpenCode reads `/etc/os/opencode.json`
   (`OPENCODE_CONFIG`, set by os-session): the default model, the permission rules (what asks, what is
-  denied) and the skill folders.
+  denied) and the skill folders. Project config in the working folder is off.
 - API keys: `~/.config/os/secrets.env` (mode 600), set in Settings > Agent, sourced at login. Never
   read or print it; to check a key exists, ask the user or look at Settings.
-- Approvals: `approvals` in agent.json, `ask` | `session` | `all` (Settings > Permissions).
+- Approvals: `approvals` in `/etc/os/agent-policy`, `ask` | `session` | `all` (Settings >
+  Permissions). Commands with sudo, doas, pkexec, su, run0 or systemd-run always ask.
+- Administrator rights: `sudo=on|off` in `/etc/os/agent-policy` (Settings > Permissions, off by
+  default). Off: the agent runs with no_new_privs, so sudo, pkexec and every setuid program fail for
+  it. Do not try to work around that; tell the user what needs root and let them run it or turn the
+  setting on. Only root writes the policy file; never try to change it.
 
 ## Models by task, free first
 

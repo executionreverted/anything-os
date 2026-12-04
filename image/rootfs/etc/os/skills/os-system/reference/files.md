@@ -9,6 +9,7 @@
 | `/etc/os/theme/theme.toml`, `/etc/os/theme/AGENT.md` | the shipped look and its reference |
 | `/etc/os/workspaces/*.toml`, `apps.toml`, `os-slots.lua` | default workspaces, the launch allowlist, the Hyprland side of workspaces |
 | `/etc/os/opencode.json` | the OS agent's OpenCode config (model, permissions, skill paths); `OPENCODE_CONFIG` points at it |
+| `/etc/os/agent-policy` (`sudo`, `approvals`, `agent_cmd`) | root-owned; Settings writes it through `os-agent-policy` (pkexec). The agent cannot change it |
 | `/etc/os/providers.json` | the default model list (used until the user saves their own) |
 | `/etc/os/skills/` | these skills |
 | `/usr/local/bin/os-*` | os-session, os-shell-start, os-shell, os-mcp, os-ctl, os-theme, os-ws, os-health, os-backdrop(-start), os-lock, os-power, os-icons, os-proof, the apps (os-term, os-files, os-settings, os-agents) |
@@ -26,7 +27,7 @@ refuses to edit are marked "denied".
 | `workspaces/<name>.toml` | Settings > Workspaces; the agent only proposes (`workspace_update`, `workspace_create`) | no (denied) |
 | `rules/<id>.json`, `automations.json` (`daily_agent_runs`) | rule tools, Settings > Automations | no: use the rule tools |
 | `settings.d/<id>.toml` (Settings > Installed sections; system ones in `/etc/os/settings.d`) | `settings_section_add`, `settings_section_list`, `settings_section_remove`; the user enables each in Settings | no: use the tools |
-| `agent.json` (`agent_cmd`, `heartbeat_secs`, `approvals`, model preferences) | Settings > Agent, the orb | no |
+| `agent.json` (`heartbeat_secs`, model preferences) | Settings > Agent, the orb | no (denied) |
 | `providers.json` (`chain`, `tasks`, `local_url`) | Settings > Agent | no |
 | `secrets.env` (API keys, mode 600) | Settings > Agent | never read it |
 | `display.lua` (`hl.monitor(...)` lines) | Settings > Display, onboarding | yes, carefully |

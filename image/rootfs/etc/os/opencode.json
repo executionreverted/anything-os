@@ -29,12 +29,31 @@
       "**/.local/share/os/memory/**": "deny",
       "**/.local/share/os/agent-browser/**": "deny"
     },
+    "external_directory": {
+      "*": "ask",
+      "~/*": "allow"
+    },
     "webfetch": "allow",
     "bash": {
       "*": "allow",
-      "sudo *": "ask",
+      "*sudo*": "ask",
+      "*doas*": "ask",
+      "*pkexec*": "ask",
+      "su": "ask",
       "su *": "ask",
-      "doas *": "ask",
+      "*/su *": "ask",
+      "* su *": "ask",
+      "* su": "ask",
+      "*run0*": "ask",
+      "*systemd-run*": "ask",
+      "*setpriv*": "ask",
+      "*passwd*": "ask",
+      "*visudo*": "ask",
+      "*bash -c*": "ask",
+      "*sh -c*": "ask",
+      "eval *": "ask",
+      "exec *": "ask",
+      "*hyprctl*exec*": "ask",
       "rm *": "ask",
       "rmdir *": "ask",
       "mv *": "ask",
@@ -86,7 +105,8 @@
       "*.local/state/os*": "deny",
       "*share/os/memory*": "deny",
       "*agent-browser*": "deny",
-      "*os-shell/inbox*": "deny"
+      "*os-shell/inbox*": "deny",
+      "*agent-policy*": "deny"
     },
     "os_see_screen": "ask",
     "os_clipboard_read": "ask",
