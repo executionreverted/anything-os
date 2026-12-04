@@ -91,6 +91,8 @@ impl Shell {
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
             // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).
             "/keys" => self.toggle_keysheet(),
+            // "/tiles": opens or closes the tile catalog (Super+T, catalog.rs).
+            "/tiles" => self.toggle_catalog(),
             // "/sessions": opens or closes the recent conversations (Super+Shift+A, sessions.rs).
             "/sessions" => self.toggle_sessions(),
             // "/overview": opens or closes the workspace overview (Super+`, overview.rs).

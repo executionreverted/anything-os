@@ -13,6 +13,9 @@ use crate::taste::dims;
 use crate::tiles;
 use serde_json::{json, Map, Value};
 
+/// The tile catalog's widgets (catalog.rs): kits the user adds from the shell's catalog.
+pub(crate) mod gallery;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum P {
     Text,
@@ -109,11 +112,16 @@ pub const KITS: &[Kit] = &[
     Kit { id: "clock", about: "time and date", params: &[], sizes: &[], build: clock },
 ];
 
+/// Every kit: the agent's own and the catalog's widgets.
+fn all() -> impl Iterator<Item = &'static Kit> {
+    KITS.iter().chain(gallery::KITS)
+}
+
 pub fn find(id: &str) -> Result<&'static Kit, String> {
-    let ids = || KITS.iter().map(|k| k.id).collect::<Vec<_>>();
-    KITS.iter()
+    let ids = || all().map(|k| k.id).collect::<Vec<_>>();
+    all()
         .find(|k| k.id == id)
-        .or_else(|| crate::autofix::closest(id, ids()).and_then(|c| KITS.iter().find(|k| k.id == c)))
+        .or_else(|| crate::autofix::closest(id, ids()).and_then(|c| all().find(|k| k.id == c)))
         .ok_or_else(|| format!("unknown kit \"{id}\" ({})", ids().join(", ")))
 }
 
@@ -121,10 +129,15 @@ pub fn find(id: &str) -> Result<&'static Kit, String> {
 /// composer is not offered them.
 pub const COMMAND_KITS: &[&str] = &["worldclock", "sysmon"];
 
+/// A kit whose source is a shell command (its own or a catalog widget's).
+pub fn is_command(id: &str) -> bool {
+    COMMAND_KITS.contains(&id) || gallery::COMMAND_KITS.contains(&id)
+}
+
 /// The kits this server offers: all of them, or without the command kits while composing a workspace.
 fn offered() -> impl Iterator<Item = &'static Kit> {
     let composer = crate::workspaces::composer();
-    KITS.iter().filter(move |k| !(composer && COMMAND_KITS.contains(&k.id)))
+    KITS.iter().filter(move |k| !(composer && is_command(k.id)))
 }
 
 /// One line per kit: id{params, * = required}: what it is.
@@ -135,6 +148,7 @@ pub fn catalog_text() -> String {
             let ps: Vec<String> = k.params.iter().filter(|p| p.name != "collection").map(|p| format!("{}{}", p.name, if p.required { "*" } else { "" })).collect();
             format!("{}{{{}}}: {}", k.id, ps.join(","), k.about)
         })
+        .chain(std::iter::once(gallery::line()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -263,10 +277,15 @@ pub struct Expanded {
 
 /// Expands `kit` with `params` at the asked size ("" for the kit's own).
 pub fn expand(kit: &Kit, params: Option<&Value>, size: &str) -> Result<Expanded, String> {
+    expand_in(kit, params, size, crate::paths::ui_lang() == "tr")
+}
+
+/// [`expand`] in a given UI language (`tr`: Turkish).
+pub fn expand_in(kit: &Kit, params: Option<&Value>, size: &str, tr: bool) -> Result<Expanded, String> {
     let mut notes = Vec::new();
     let params = check_params(kit, params, &mut notes)?;
     let size = kit_size(kit, size, &mut notes);
-    let cx = Cx { params: params.clone(), size: size.clone(), tr: crate::paths::ui_lang() == "tr" };
+    let cx = Cx { params: params.clone(), size: size.clone(), tr };
     let mut args = (kit.build)(&cx)?;
     if args.get("size").is_none() && !size.is_empty() {
         args["size"] = json!(size);
@@ -756,7 +775,7 @@ fn schema() -> Value {
 /// view keeps ({id, params}).
 pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
     let kit = find(arg(call, "kit"))?;
-    if crate::workspaces::composer() && COMMAND_KITS.contains(&kit.id) {
+    if crate::workspaces::composer() && is_command(kit.id) {
         return Err(format!("kit {}: its source is a command, which is not available while composing a workspace", kit.id));
     }
     let mut notes = Vec::new();
@@ -787,7 +806,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
             args[k] = v.clone();
         }
     }
-    for k in ["workspace", "material", "salience", "actions", "menu"] {
+    for k in ["workspace", "material", "salience", "actions", "menu", "plate"] {
         if let Some(v) = opt(call, k) {
             args[k] = v.clone();
         }
@@ -919,7 +938,7 @@ mod tests {
             let tokens = call.to_string().len() / 4;
             assert!(tokens <= 60, "{}: {tokens} tokens", kit.id);
         }
-        assert!(catalog_text().lines().count() == KITS.len());
+        assert!(catalog_text().lines().count() == KITS.len() + 1, "one line per kit and one for the catalog's widgets");
     }
 
     #[test]

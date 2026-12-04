@@ -19,6 +19,7 @@ mod backdrop_client;
 mod bar;
 mod canvas;
 mod capture;
+mod catalog;
 mod childenv;
 mod clipboard;
 mod composer;
@@ -1106,7 +1107,7 @@ impl Shell {
             self.sync_switcher();
             changed = true;
         }
-        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_sessions() | self.tick_onboard();
+        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_catalog() | self.tick_sessions() | self.tick_onboard();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         changed |= self.tick_live();
         let added = self.scan_tiles();

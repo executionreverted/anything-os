@@ -150,6 +150,7 @@ local ACTIONS = {
     { id = "media.prev", keys = { "XF86AudioPrev" }, locked = true, run = osctl("media prev") },
     { id = "system.power", keys = { "SUPER + Escape" }, run = osctl("power") },
     { id = "apps.keys", keys = { "SUPER + slash", "SUPER + K" }, run = osctl("keys") },
+    { id = "apps.tiles", keys = { "SUPER + T" }, run = osctl("tiles") },
     { id = "capture.shot_region", keys = { "Print" }, run = osctl("shot region") },
     { id = "capture.shot_full", keys = { "SHIFT + Print" }, run = osctl("shot full") },
     { id = "capture.shot_window", keys = { "SUPER + Print" }, run = osctl("shot window") },

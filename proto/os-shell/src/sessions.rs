@@ -341,6 +341,7 @@ impl Shell {
         }
         self.close_launcher();
         self.island.keysheet.open = false;
+        self.island.catalog.open = false;
         self.settings_open = false;
         self.desk.menu = None;
         self.close_input();

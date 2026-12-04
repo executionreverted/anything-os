@@ -50,7 +50,7 @@ pub fn lang_name() -> &'static str {
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         // Desktop / top bar
-        "empty_line" => ("EMPTY DESKTOP, ASK FOR A TILE", "MASAÜSTÜ BOŞ, BİR KARO İSTE"),
+        "empty_line" => ("EMPTY DESKTOP, ADD A TILE", "MASAÜSTÜ BOŞ, BİR KARO EKLE"),
         "new_building" => ("BUILDING", "YAPILIYOR"),
         "tile_not_placed" => ("TILE NOT PLACED", "KARO YERLEŞTİRİLMEDİ"),
         "retry" => ("RETRY", "TEKRAR"),
@@ -478,6 +478,18 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ctx_layout" => ("Keyboard layout: click for the next", "Klavye düzeni: sonraki için tıkla"),
         "ctx_awake" => ("Kept awake: click to allow sleep", "Uyanık tutuluyor: uykuya izin vermek için tıkla"),
         "ctx_awake_key" => ("KEEP AWAKE", "UYANIK TUT"),
+        // The tile catalog (catalog.rs)
+        "cat_search" => ("SEARCH TILES", "KARO ARA"),
+        "cat_all" => ("All", "Tümü"),
+        "cat_loading" => ("Reading the catalog…", "Katalog okunuyor…"),
+        "cat_empty" => ("Nothing here yet", "Burada henüz bir şey yok"),
+        "cat_none" => ("Nothing for \"{}\": Enter asks the agent to make it", "\"{}\" için bir şey yok: Enter ile ajan yapsın"),
+        "cat_live" => ("LIVE", "CANLI"),
+        "cat_k_cat" => ("CATEGORY", "KATEGORİ"),
+        "cat_k_pick" => ("TILE", "KARO"),
+        "cat_k_size" => ("SIZE", "BOYUT"),
+        "cat_k_add" => ("ADD", "EKLE"),
+        "cat_k_close" => ("CLOSE", "KAPAT"),
         // The keyboard shortcuts sheet (keysheet.rs): its groups and the binds of hyprland.lua
         "keys_title" => ("SHORTCUTS", "KISAYOLLAR"),
         "keys_filter" => ("TYPE TO FILTER", "SÜZMEK İÇİN YAZ"),

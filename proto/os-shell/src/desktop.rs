@@ -488,8 +488,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The empty desktop: a sparkles key and one line centered in the tile area; clicking opens the input
-    /// with a "make a tile" prefill.
+    /// The empty desktop: a sparkles key and one line centered in the tile area; clicking opens the tile
+    /// catalog.
     fn render_empty(&self, left: f32, width: f32, center_y: f32, cx: &mut Context<Self>) -> AnyElement {
         use os_ui::icons::{icon, Icon};
         div()
@@ -514,13 +514,12 @@ impl Shell {
                     .cursor_pointer()
                     .text_color(style::faint())
                     .hover(|s| s.text_color(style::muted()))
-                    .child(icon(Icon::Sparkles, 20.0, gpui::Hsla::from(style::faint())))
+                    .child(icon(Icon::Plus, 20.0, gpui::Hsla::from(style::faint())))
                     .child(div().font_family(style::mono()).text_size(px(11.0)).child(i18n::t("empty_line")))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _e, _w, cx| {
-                            this.open_input();
-                            this.with_input(cx, |input, window, cx| input.set_text(i18n::t("m_new_tile_prefill"), window, cx));
+                            this.open_catalog();
                             cx.stop_propagation();
                             cx.notify();
                         }),

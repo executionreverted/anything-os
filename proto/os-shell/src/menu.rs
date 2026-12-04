@@ -55,6 +55,8 @@ pub enum Action {
     UrlAsk(String),
     /// Open the app launcher.
     Launcher,
+    /// Open the tile catalog (catalog.rs).
+    Catalog,
     /// A tile's Info view: where it came from, its sources, its history (info.rs).
     Info(String),
     /// Pin or unpin a tile (pinned tiles stay; keep.rs).
@@ -307,7 +309,7 @@ impl Shell {
     pub(crate) fn desktop_menu(&mut self, x: f32, y: f32) {
         self.desk.menu_extra.clear();
         let items = vec![
-            Item::new(i18n::t("m_new_tile"), Action::Ask(i18n::t("m_new_tile_prefill").to_string())),
+            Item::new(i18n::t("m_new_tile"), Action::Catalog),
             Item::new(i18n::t("m_talk"), Action::Ask(String::new())),
             Item::sep(),
             Item::new(if self.desk.edit { i18n::t("m_done_edit") } else { i18n::t("m_edit_layout") }, Action::ToggleEdit),
@@ -397,6 +399,7 @@ impl Shell {
                 self.show_caption(i18n::t("m_copied"), "", false, 1.2);
             }
             Action::Launcher => self.open_launcher(crate::launcher::Mode::Apps),
+            Action::Catalog => self.open_catalog(),
             Action::Info(id) => self.open_info(&id),
             Action::Pin(id) => self.canvas.keep.toggle_pin(&id),
             Action::OpenFile(path) => crate::info::open_file(&path),

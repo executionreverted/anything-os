@@ -58,6 +58,8 @@ pub(crate) enum Top {
     Away,
     /// First-run setup (onboardui.rs).
     Onboard,
+    /// The tile catalog (catalog.rs).
+    Catalog,
 }
 
 /// A segment's wanted size, corner radius and gap below it.
@@ -387,6 +389,7 @@ pub struct Island {
     pub(crate) osd: crate::osd::Osd,
     pub(crate) switcher: crate::switcher::Switcher,
     pub(crate) keysheet: crate::keysheet::KeySheet,
+    pub(crate) catalog: crate::catalog::Catalog,
     pub(crate) sessions: crate::sessions::Sessions,
     pub(crate) activities: crate::activity::Activities,
 }
@@ -411,6 +414,7 @@ impl Island {
             osd: crate::osd::Osd::new(),
             switcher: crate::switcher::Switcher::new(),
             keysheet: crate::keysheet::KeySheet::new(),
+            catalog: crate::catalog::Catalog::new(),
             sessions: crate::sessions::Sessions::new(),
             activities: crate::activity::Activities::default(),
         }

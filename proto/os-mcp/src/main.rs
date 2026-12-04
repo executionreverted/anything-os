@@ -15,6 +15,7 @@ mod attic;
 mod autofix;
 mod brief;
 mod bulk;
+mod catalog;
 mod collections;
 mod deck;
 mod deck_lint;
@@ -131,6 +132,8 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => serve(),
         ["--caps"] => println!("{}", json!(workspaces::CAPS)),
+        // The tile catalog with its previews, for the shell's catalog panel (catalog.rs).
+        ["catalog"] => println!("{}", catalog::dump()),
         ["seed-fixed", "--defs", path] => match workspaces::seed_fixed(path) {
             Ok(text) => println!("{text}"),
             Err(e) => {
@@ -183,7 +186,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp catalog | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
             std::process::exit(2);
         }
     }

@@ -538,6 +538,16 @@ fn chains(el: &mut Value, path: &str, fixed: &mut Vec<String>) {
 
 /// Measures and checks a repaired tree for a tile of `size`. `fill` is false for the focus view, which
 /// has no fixed box.
+/// The share of a `size` tile's body the content fills, estimated as `judge` does (above 1 it
+/// overflows), and the texts the tile would cut off (the catalog's tests hold its widgets to it).
+#[cfg(test)]
+pub fn fill_share(spec: &Value, size: &str) -> (f32, Vec<String>) {
+    let (bw, bh) = body(size);
+    let mut cuts = Vec::new();
+    let h = est(spec, "spec", bw, bh, &mut cuts);
+    (h / bh, cuts)
+}
+
 pub fn judge(spec: &Value, path: &str, size: &str, fill: bool) -> Verdict {
     let mut v = Verdict { size: size.to_string(), ..Default::default() };
     let mut styles = BTreeSet::new();

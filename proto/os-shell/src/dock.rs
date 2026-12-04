@@ -107,6 +107,7 @@ impl Shell {
             self.desk.typing = true;
             self.island.launcher.open = false;
             self.island.keysheet.open = false;
+            self.island.catalog.open = false;
             self.island.sessions.close();
             self.fx(Fx::DockOpen, None);
         }
@@ -167,6 +168,9 @@ impl Shell {
         }
         if let Some(t) = self.keysheet_target(vw) {
             return Some((Top::Keys, t));
+        }
+        if let Some(t) = self.catalog_target(vw) {
+            return Some((Top::Catalog, t));
         }
         if let Some(t) = self.dock_menu_target() {
             return Some((Top::Menu, t));
@@ -351,6 +355,7 @@ impl Shell {
             Top::Sessions => self.render_sessions(cx),
             Top::Away => self.render_away(cx),
             Top::Onboard => self.render_onboard(cx),
+            Top::Catalog => self.render_catalog(cx),
         }
     }
 

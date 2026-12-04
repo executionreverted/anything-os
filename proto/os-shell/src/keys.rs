@@ -66,7 +66,7 @@ impl Shell {
             return;
         }
         // Shift+Tab: the agent's effort, one step round (low, medium, high, ...).
-        if key == "tab" && m.shift && !self.island.launcher.open && self.permission.is_none() {
+        if key == "tab" && m.shift && !self.island.launcher.open && !self.island.catalog.open && self.permission.is_none() {
             self.cycle_effort();
             cx.stop_propagation();
             cx.notify();
@@ -110,6 +110,13 @@ impl Shell {
         // The shortcuts sheet takes every key while it is open: typing filters it, Esc closes it.
         if self.island.keysheet.open {
             self.keysheet_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // The tile catalog takes every key while it is open: typing searches, the arrows pick, Enter adds.
+        if self.island.catalog.open {
+            self.catalog_key(key, typed.as_deref(), m.shift, cx);
             cx.stop_propagation();
             cx.notify();
             return;

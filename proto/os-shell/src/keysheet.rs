@@ -186,6 +186,7 @@ impl Shell {
         k.query.clear();
         k.load();
         self.close_launcher();
+        self.island.catalog.open = false;
         self.island.sessions.close();
         self.settings_open = false;
         self.desk.menu = None;
