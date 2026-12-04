@@ -152,8 +152,9 @@ pub(crate) enum Undo {
     Ask,
     /// The call saved this memory: it is forgotten.
     Forget { id: String },
-    /// A collection record goes back to `before` (None: the write made it, so it is removed).
-    Record { name: String, id: String, before: Option<Value> },
+    /// A collection record goes back to `before` (None: the write made it, so it is removed), unless
+    /// someone changed it after the write (journal change `seq`).
+    Record { name: String, id: String, before: Option<Value>, seq: Option<u64> },
     /// An automation moved a file: it goes back from `to` to `from` (rules.rs).
     FileBack { from: String, to: String },
     /// An automation copied a file: the copy goes to the attic.
@@ -180,7 +181,7 @@ impl Entry {
             Undo::Truncate { path, from, to } => json!({ "truncate": path, "from": from, "to": to }),
             Undo::Ask => json!("ask"),
             Undo::Forget { id } => json!({ "forget": id }),
-            Undo::Record { name, id, before } => json!({ "collection": name, "id": id, "before": before }),
+            Undo::Record { name, id, before, seq } => json!({ "collection": name, "id": id, "before": before, "seq": seq }),
             Undo::FileBack { from, to } => json!({ "file_back": to, "from": from }),
             Undo::Discard { path } => json!({ "discard": path }),
         };
@@ -199,7 +200,7 @@ impl Entry {
         } else if let Some(id) = s("forget") {
             Undo::Forget { id }
         } else if let (Some(name), Some(id)) = (s("collection"), s("id")) {
-            Undo::Record { name, id, before: Some(u["before"].clone()).filter(|b| !b.is_null()) }
+            Undo::Record { name, id, before: Some(u["before"].clone()).filter(|b| !b.is_null()), seq: u["seq"].as_u64() }
         } else if let (Some(to), Some(from)) = (s("file_back"), s("from")) {
             Undo::FileBack { from, to }
         } else if let Some(path) = s("discard") {
@@ -238,6 +239,8 @@ struct Running {
     title: String,
     kind: String,
     input: Value,
+    /// The first line of the call's reply (a record write names the record it made).
+    output: String,
     at: u64,
 }
 
@@ -246,6 +249,9 @@ pub(crate) struct Ledger {
     /// Today's entries, oldest first.
     pub today: Vec<Entry>,
     day: String,
+    /// Record undos run off the UI thread: (call, the collection, or why it was refused).
+    undone_tx: std::sync::mpsc::Sender<(String, Result<String, String>)>,
+    undone_rx: std::sync::mpsc::Receiver<(String, Result<String, String>)>,
 }
 
 fn dir() -> PathBuf {
@@ -297,7 +303,8 @@ impl Ledger {
     pub fn new() -> Self {
         prune();
         let day = today();
-        Self { running: HashMap::new(), today: read_day(&file_for(&day)), day }
+        let (undone_tx, undone_rx) = std::sync::mpsc::channel();
+        Self { running: HashMap::new(), today: read_day(&file_for(&day)), day, undone_tx, undone_rx }
     }
 
     /// A new day starts an empty ledger.
@@ -484,16 +491,25 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
     })
 }
 
-/// The undo of a collection_upsert or collection_delete call that started at `since`: its write in the
-/// collections journal, with the record as it was before.
-fn record_undo(input: &Value, since: u64) -> Option<Undo> {
+/// The record a collection write names: the call's id, else the one its reply names ("Added record
+/// k1 in ...").
+fn written_id(input: &Value, output: &str) -> Option<String> {
+    let given = input["id"].as_str().or_else(|| input["record"]["id"].as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let replied = ["Added record ", "Changed record ", "Deleted record "].iter().find_map(|p| output.trim_start().strip_prefix(p)?.split_whitespace().next());
+    given.or(replied).map(str::to_string)
+}
+
+/// The undo of a collection_upsert or collection_delete call that started at `since`: that record's
+/// write in the collections journal, with the record as it was before. A write whose record is not
+/// known has no undo (another record's write is never taken for it).
+fn record_undo(journal: &os_collections::Journal, input: &Value, output: &str, since: u64) -> Option<Undo> {
     let name = input["name"].as_str()?.trim();
-    let id = input["id"].as_str().or_else(|| input["record"]["id"].as_str()).map(str::trim);
-    let change = os_collections::Store::open().journal().latest(name, id, since)?;
+    let id = written_id(input, output)?;
+    let change = journal.latest(name, Some(&id), since)?;
     if !matches!(change.op, os_collections::Op::Insert | os_collections::Op::Update | os_collections::Op::Delete) {
         return None;
     }
-    Some(Undo::Record { name: name.to_string(), id: change.id?, before: change.before.map(|b| b.to_json()) })
+    Some(Undo::Record { name: name.to_string(), id, before: change.before.map(|b| b.to_json()), seq: Some(change.seq) })
 }
 
 /// The history version a call that started at `since` pushed for tile `id` (the version it replaced).
@@ -515,7 +531,7 @@ impl Shell {
     /// something becomes a ledger entry.
     pub(crate) fn ledger_note(&mut self, u: &Value) {
         let Some(call) = u["toolCallId"].as_str().map(str::to_string) else { return };
-        let r = self.ledger.running.entry(call.clone()).or_insert_with(|| Running { title: String::new(), kind: String::new(), input: json!({}), at: crate::keep::now_secs() });
+        let r = self.ledger.running.entry(call.clone()).or_insert_with(|| Running { title: String::new(), kind: String::new(), input: json!({}), output: String::new(), at: crate::keep::now_secs() });
         if let Some(t) = u["title"].as_str().filter(|t| !t.is_empty()) {
             r.title = t.to_string();
         }
@@ -524,6 +540,9 @@ impl Shell {
         }
         if u["rawInput"].as_object().map_or(false, |m| !m.is_empty()) {
             r.input = u["rawInput"].clone();
+        }
+        if let Some(text) = u["content"].as_array().and_then(|a| a.iter().find_map(|c| c.pointer("/content/text").and_then(Value::as_str))) {
+            r.output = text.lines().next().unwrap_or("").to_string();
         }
         match u["status"].as_str() {
             Some("completed") => {}
@@ -553,7 +572,7 @@ impl Shell {
             }
         }
         if matches!(tool_name(&r.title), "collection_upsert" | "collection_delete") {
-            undo = record_undo(&r.input, r.at).unwrap_or(Undo::None);
+            undo = record_undo(&os_collections::Store::open().journal(), &r.input, &r.output, r.at).unwrap_or(Undo::None);
         }
         let entry = Entry { call, at: crate::keep::now_secs(), act, target, undo, undone: false };
         self.ledger.roll();
@@ -604,8 +623,8 @@ impl Shell {
         self.ledger.today.push(entry);
     }
 
-    /// A tile's delete key removed a collection record; the undo puts it back.
-    pub(crate) fn ledger_record_deleted(&mut self, artifact: &str, name: &str, gone: &os_collections::Record) {
+    /// A tile's delete key removed a collection record (journal change `seq`); the undo puts it back.
+    pub(crate) fn ledger_record_deleted(&mut self, artifact: &str, name: &str, gone: &os_collections::Record, seq: Option<u64>) {
         let at = crate::keep::now_secs();
         let title = self.canvas.views.get(artifact).map_or(artifact, |v| v.title.as_str());
         let entry = Entry {
@@ -613,7 +632,7 @@ impl Shell {
             at,
             act: Act::RecordDeleted,
             target: format!("{name} {} ({title})", gone.id),
-            undo: Undo::Record { name: name.to_string(), id: gone.id.clone(), before: Some(gone.to_json()) },
+            undo: Undo::Record { name: name.to_string(), id: gone.id.clone(), before: Some(gone.to_json()), seq },
             undone: false,
         };
         self.ledger.roll();
@@ -662,18 +681,15 @@ impl Shell {
                     false
                 }
             },
-            Undo::Record { name, id, before } => {
+            Undo::Record { name, id, before, seq } => {
+                // Off the UI thread (the collection's lock may make it wait); `tick_ledger` settles it.
                 let before = before.as_ref().and_then(os_collections::Record::from_json);
-                match os_collections::Store::open().restore(name, id, before.as_ref()) {
-                    Ok(()) => {
-                        self.sources.refresh_collection(name);
-                        true
-                    }
-                    Err(err) => {
-                        log::warn!("[ledger] undo record {name} {id}: {err}");
-                        false
-                    }
-                }
+                let (tx, call, name, id, seq) = (self.ledger.undone_tx.clone(), e.call.clone(), name.clone(), id.clone(), *seq);
+                std::thread::spawn(move || {
+                    let done = os_collections::Store::open().restore_since(&name, &id, before.as_ref(), seq).map(|()| name);
+                    let _ = tx.send((call, done));
+                });
+                false
             }
             Undo::FileBack { from, to } => match crate::rules::undo_move(from, to) {
                 Ok(()) => true,
@@ -702,12 +718,36 @@ impl Shell {
             }
         };
         if done {
-            if let Some(x) = self.ledger.today.iter_mut().find(|x| x.call == e.call) {
-                x.undone = true;
-            }
-            append(&self.ledger.day, &json!({ "undone": e.call, "at": crate::keep::now_secs() }));
-            self.show_caption(i18n::t("act_undone"), &format!("{} {}", e.act.label(), e.target), false, 3.0);
+            self.ledger_undone(&e);
         }
+    }
+
+    fn ledger_undone(&mut self, e: &Entry) {
+        if let Some(x) = self.ledger.today.iter_mut().find(|x| x.call == e.call) {
+            x.undone = true;
+        }
+        append(&self.ledger.day, &json!({ "undone": e.call, "at": crate::keep::now_secs() }));
+        self.show_caption(i18n::t("act_undone"), &format!("{} {}", e.act.label(), e.target), false, 3.0);
+    }
+
+    /// Settles record undos that finished on their thread. True when the ledger changed.
+    pub(crate) fn tick_ledger(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((call, done)) = self.ledger.undone_rx.try_recv() {
+            let Some(e) = self.ledger.today.iter().find(|e| e.call == call).cloned() else { continue };
+            match done {
+                Ok(name) => {
+                    self.sources.refresh_collection(&name);
+                    self.ledger_undone(&e);
+                }
+                Err(why) => {
+                    log::warn!("[ledger] undo {call}: {why}");
+                    self.show_caption(i18n::t("act_not_undone"), &why, true, 6.0);
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -759,8 +799,29 @@ mod tests {
     }
 
     #[test]
+    fn a_record_undo_is_the_agents_own_write() {
+        let root = std::env::temp_dir().join(format!("ledger-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = os_collections::Store::at(&root);
+        store.create("notes", &os_collections::schema::parse_fields(&json!([{ "name": "t", "type": "text" }])).unwrap()).unwrap();
+        let obj = |v: Value| v.as_object().unwrap().clone();
+        let agent = store.upsert("notes", None, &obj(json!({ "t": "agent" }))).unwrap();
+        // A tile's form saves another record while the agent's call is still running.
+        store.upsert("notes", None, &obj(json!({ "t": "form" }))).unwrap();
+        let input = json!({ "name": "notes", "record": { "t": "agent" } });
+        let reply = format!("Added record {} in \"notes\": {{\"t\":\"agent\"}}", agent.record.id);
+        match record_undo(&store.journal(), &input, &reply, 0) {
+            Some(Undo::Record { id, before: None, seq: Some(_), .. }) => assert_eq!(id, agent.record.id),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(record_undo(&store.journal(), &input, "", 0), None, "an unknown record has no undo");
+        assert_eq!(written_id(&json!({ "id": " k1 " }), "Deleted record k2 from"), Some("k1".into()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn entries_round_trip() {
-        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: None }, Undo::FileBack { from: "/h/Downloads/a.pdf".into(), to: "/h/PDF/a.pdf".into() }, Undo::Discard { path: "/h/B/a.pdf".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: Some(json!({ "id": "k1", "created": 1, "updated": 1, "fields": { "amount": 3 } })) }] {
+        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: None, seq: Some(7) }, Undo::FileBack { from: "/h/Downloads/a.pdf".into(), to: "/h/PDF/a.pdf".into() }, Undo::Discard { path: "/h/B/a.pdf".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: Some(json!({ "id": "k1", "created": 1, "updated": 1, "fields": { "amount": 3 } })), seq: None }] {
             let e = Entry { call: "c1".into(), at: 9, act: Act::RecordSaved, target: "T".into(), undo, undone: false };
             assert_eq!(Entry::from_json(&e.to_json()), Some(e));
         }

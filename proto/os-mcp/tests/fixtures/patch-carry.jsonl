@@ -1,0 +1,11 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "clk", "recipe": "clock", "size": "2x2", "plate": "mint"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "edit_many", "arguments": {"selector": {"ids": ["clk"]}, "set": {"tone": "inverse"}}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tile_patch", "arguments": {"id": "clk", "ops": [{"op": "replace", "path": "/title", "value": "Time"}]}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tile_patch", "arguments": {"id": "clk", "ops": [{"op": "replace", "path": "/plate", "value": "sky"}]}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "notes", "title": "Reading notes", "spec": {"type": "Stack", "children": [{"type": "Heading", "props": {"text": "Chapter three"}}, {"type": "Text", "props": {"text": "Read pages 40 to 60 tonight"}}]}}}}
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tile_recall", "arguments": {"query": "reading notes"}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "tile_patch", "arguments": {"id": "notes-2", "from": "notes"}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "tile_patch", "arguments": {"id": "notes", "ops": []}}}
+{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "tile_kit", "arguments": {"kit": "expenses", "id": "bills-tile", "params": {"collection": "bills"}, "place": {"workspace": "nowhere"}}}}
+{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "render_many", "arguments": {"tiles": [{"kit": "expenses", "id": "trips-tile", "params": {"collection": "trips"}}, {"id": "broken", "spec": {"type": "Nope"}}]}}}

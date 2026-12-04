@@ -765,10 +765,8 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
     let e = expand(kit, opt(call, "params"), arg(call, "size"))?;
     notes.extend(e.notes);
     let mut args = e.args;
-    // A data kit on a collection makes it (additive: an existing collection only gains missing fields).
-    if let Some(c) = args.as_object_mut().and_then(|o| o.remove("_collection")) {
-        crate::collections::ensure(c["name"].as_str().unwrap_or(""), &c["fields"])?;
-    }
+    // A data kit on a collection makes it (additive: an existing collection only gains missing fields),
+    // once the tile is valid: the args carry it as `_collection` until `prepare` takes it.
     let id = match arg(call, "id") {
         "" => free_id(kit.id),
         id => id.to_string(),
@@ -804,10 +802,16 @@ fn free_id(base: &str) -> String {
     (2..100).map(|n| format!("{base}-{n}")).find(|id| crate::artifact::read_view(id).is_none()).unwrap_or_else(|| base.to_string())
 }
 
-/// Prepares a kit call as a tile.
+/// Prepares a kit call as a tile; the collection a data kit makes is checked against, not written.
 pub fn prepare(call: &Value) -> Result<tiles::Prepared, String> {
     let (args, tag, notes) = to_args(call)?;
-    let mut p = tiles::prepare(&args)?;
+    prepare_args(args, tag, notes)
+}
+
+fn prepare_args(mut args: Value, tag: Value, notes: Vec<String>) -> Result<tiles::Prepared, String> {
+    let collection = args.as_object_mut().and_then(|o| o.remove("_collection"));
+    let mut p = crate::collections::with_planned(collection.as_ref(), || tiles::prepare(&args))?;
+    p.collection = collection;
     p.mark_kit(tag, notes);
     Ok(p)
 }
@@ -815,10 +819,7 @@ pub fn prepare(call: &Value) -> Result<tiles::Prepared, String> {
 fn run(call: &Value) -> Outcome {
     let (args, tag, notes) = to_args(call)?;
     let draft = Draft::begin(&args, &crate::tiles::normalize_id(arg(&args, "id")).0);
-    let placed = tiles::prepare(&args).and_then(|mut p| {
-        p.mark_kit(tag, notes);
-        tiles::place_with_map(p)
-    });
+    let placed = prepare_args(args, tag, notes).and_then(tiles::place_with_map);
     if let Some(d) = draft {
         d.end(&placed);
     }

@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use toml_edit::{value, Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
 
+/// The plate ring (os-ui keeps the one list; this crate does not link gpui).
+#[path = "../../os-ui/src/plates.rs"]
+mod plates;
+
 /// Installed path of the workspace CLI (`OS_WS_BIN` overrides it for tests).
 pub const OS_WS: &str = "/usr/local/bin/os-ws";
 
@@ -404,7 +408,7 @@ pub fn diff_lines(a: &str, b: &str) -> Vec<(char, String)> {
 pub const TTLS: &[&str] = &["4h", "12h", "daily", "never"];
 pub const LOCAL_SOURCES: &[&str] = &["todo", "projects"];
 /// The plate hues a workspace may take (os-ws `defs::HUES`); empty: neutral.
-pub const HUES: &[&str] = &["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"];
+pub const HUES: &[&str] = &plates::PLATES;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Form {

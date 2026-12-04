@@ -41,8 +41,8 @@ struct Wrote {
     /// The tile's state after the key, saved once the writes succeeded.
     state: Value,
     effects: Vec<Effect>,
-    /// Each write made: the collection, and the record a delete removed.
-    written: Vec<(String, Option<os_collections::Record>)>,
+    /// Each write made: the collection, and the record a delete removed with its journal change.
+    written: Vec<(String, Option<(os_collections::Record, Option<u64>)>)>,
     result: Result<(), String>,
 }
 
@@ -137,7 +137,7 @@ fn paste() -> Result<String, String> {
 
 /// Makes a key's collection writes (off the UI thread): every one is checked first, so a refused one
 /// leaves all as they were. `written` gets each write made.
-fn write_collections(store: &os_collections::Store, writes: &[Effect], written: &mut Vec<(String, Option<os_collections::Record>)>) -> Result<(), String> {
+fn write_collections(store: &os_collections::Store, writes: &[Effect], written: &mut Vec<(String, Option<(os_collections::Record, Option<u64>)>)>) -> Result<(), String> {
     for w in writes {
         if let Effect::Collection { name, id, fields: Some(f) } = w {
             // An id that is not there yet is a new record with that id.
@@ -152,7 +152,12 @@ fn write_collections(store: &os_collections::Store, writes: &[Effect], written: 
                 store.upsert(name, id.as_deref(), f)?;
                 None
             }
-            None => Some(store.delete(name, id.as_deref().unwrap_or_default())?),
+            // A delete keeps its journal change, so its undo never reverts a later one.
+            None => {
+                let gone = store.delete(name, id.as_deref().unwrap_or_default())?;
+                let seq = store.journal().latest(name, Some(&gone.id), 0).map(|c| c.seq);
+                Some((gone, seq))
+            }
         };
         written.push((name.clone(), gone));
     }
@@ -208,8 +213,8 @@ impl Shell {
         let Wrote { artifact, key, state, effects, written, result } = w;
         self.tileapps.writing.remove(&artifact);
         for (name, gone) in written {
-            if let Some(gone) = gone {
-                self.ledger_record_deleted(&artifact, &name, &gone);
+            if let Some((gone, seq)) = gone {
+                self.ledger_record_deleted(&artifact, &name, &gone, seq);
             }
             self.sources.refresh_collection(&name);
         }
@@ -401,7 +406,8 @@ mod tests {
         write_collections(&store, &[Effect::Collection { name: "books".into(), id: Some(id.clone()), fields: None }], &mut written).unwrap();
         assert_eq!(written.len(), 2);
         assert!(written[0].1.is_none());
-        assert_eq!(written[1].1.as_ref().map(|r| r.id.as_str()), Some(id.as_str()));
+        assert_eq!(written[1].1.as_ref().map(|(r, _)| r.id.as_str()), Some(id.as_str()));
+        assert_eq!(written[1].1.as_ref().and_then(|(_, seq)| *seq), Some(store.journal().last_seq()), "the delete's own change");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

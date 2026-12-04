@@ -31,6 +31,9 @@ mod memory;
 mod ostools;
 mod patch;
 mod paths;
+/// The plate ring (os-ui keeps the one list; this crate does not link gpui).
+#[path = "../../os-ui/src/plates.rs"]
+mod plates;
 mod portable;
 mod preview;
 mod probe;
@@ -149,7 +152,8 @@ fn main() {
                 std::process::exit(1);
             }
         },
-        ["tile-import", path] => match portable::import(std::path::Path::new(path)) {
+        // `--as <file name>`: the path is the shell's private copy of the file the user opened.
+        ["tile-import", path] | ["tile-import", "--as", _, path] => match portable::import(std::path::Path::new(path), (args.len() == 4).then(|| args[2].as_str())) {
             Ok(text) => println!("{text}"),
             Err(e) => {
                 eprintln!("{e}");

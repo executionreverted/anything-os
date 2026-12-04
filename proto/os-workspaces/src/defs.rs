@@ -306,7 +306,7 @@ pub fn split_exec(s: &str) -> Vec<String> {
 
 /// The plate ring (os_ui::style::Plate keys), in the order a new workspace takes them: the role colours
 /// (orange = action, blue = agent) come last, red is never a plate.
-pub const HUES: &[&str] = &["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"];
+pub const HUES: &[&str] = &crate::plates::PLATES;
 
 /// The hue for a new workspace: the first of `HUES` no other workspace uses, else the least used one.
 pub fn free_hue<'a>(used: impl IntoIterator<Item = &'a str>) -> &'static str {

@@ -529,14 +529,15 @@ pub enum Plate {
     Sky,
     Mint,
     Pink,
+    Lilac,
     Stone,
     Blue,
     Orange,
-    Lilac,
 }
 
 impl Plate {
-    pub const ALL: [Plate; 8] = [Plate::Yellow, Plate::Sky, Plate::Mint, Plate::Pink, Plate::Stone, Plate::Blue, Plate::Orange, Plate::Lilac];
+    /// In ring order (`plates::PLATES`).
+    pub const ALL: [Plate; 8] = [Plate::Yellow, Plate::Sky, Plate::Mint, Plate::Pink, Plate::Lilac, Plate::Stone, Plate::Blue, Plate::Orange];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -706,6 +707,7 @@ mod tests {
         }
         assert_eq!(Plate::parse("red"), None);
         assert_eq!(Plate::parse(" Yellow "), Some(Plate::Yellow));
+        assert_eq!(Plate::ALL.map(Plate::key), crate::plates::PLATES, "one ring, one order");
     }
 
     #[test]

@@ -196,9 +196,11 @@ impl Shell {
             _ if text.starts_with("/away ") => self.away_command(&text["/away ".len()..]),
             // "/rules-event idle|resume" (hypridle via os-ctl rules), "/rule-run <id>" (Settings' RUN NOW).
             _ if text.starts_with("/rules-event ") || text.starts_with("/rule-run ") => self.rules_command(&text),
-            // "/tile-import <path>" (os-ctl tile import, a .tile opened from Files) asks first; the Island's
-            // IMPORT chip confirms; "/tile-done <json>" reports an export or import (portable.rs).
+            // "/tile-import <path>" (os-ctl tile import, a .tile opened from Files) asks first once
+            // "/tile-planned" wakes the shell for the plan; the Island's IMPORT chip confirms and CANCEL
+            // drops it; "/tile-done <json>" reports an export or import (portable.rs).
             _ if text.starts_with("/tile-import ") || text.starts_with("/tile-import-confirm ") || text.starts_with("/tile-done ") => self.tile_command(&text),
+            "/tile-planned" | "/tile-import-cancel" => self.tile_command(&text),
             _ => self.user_prompt(text),
         }
     }

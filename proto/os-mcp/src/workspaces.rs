@@ -397,7 +397,7 @@ fn workspace_create(args: &Value) -> Outcome {
 
 /// The workspace's plate colour: its tab, overview card and switch hint carry it.
 fn hue_schema() -> Value {
-    json!({ "type": "string", "enum": ["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"],
+    json!({ "type": "string", "enum": crate::plates::PLATES,
             "description": "plate colour of its tab and cards; pick one the other workspaces do not use (omit: one is picked)" })
 }
 

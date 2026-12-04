@@ -4,16 +4,13 @@ use crate::paths::{expand_home, now_secs};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::spec::{self, Report, TileContext};
 use crate::draft::Draft;
+use crate::plates::MAX_PLATES;
 use crate::{attic, brief, history, lang, layout, probe, provenance, recipes, taste, workspaces};
 use serde_json::{json, Value};
 
 /// Bento grid sizes: columns x rows (6-column grid, one row is ~170 px).
 pub const SIZES: &[&str] = &["1x1", "2x1", "3x1", "2x2", "1x2", "3x2", "4x2", "6x1"];
 pub const MATERIALS: &[&str] = &["glass", "solid", "ceramic"];
-/// The plate ring (os-ui style::Plate): a tile may own one hue; "none" clears it. Red is never a plate.
-pub const PLATES: &[&str] = &["none", "yellow", "sky", "mint", "pink", "stone", "blue", "orange", "lilac"];
-/// Plated tiles one scene (the global desktop or one workspace) may hold.
-const MAX_PLATES: usize = 2;
 const APPEAR: &[&str] = &["print", "grow", "none"];
 const UPDATE: &[&str] = &["roll", "flash", "none"];
 pub const SALIENCE: &[&str] = &["ambient", "normal", "notable"];
@@ -130,7 +127,7 @@ pub(crate) fn schema_render_ui() -> Value {
                 "description": "optional focus view when the user opens the tile (same components and bindings): the full list, more metrics, sources. Omit it when the tile shows everything."
             },
             "material": { "type": "string", "enum": MATERIALS },
-            "plate": { "type": "string", "enum": PLATES, "description": "the tile's own colour from the plate ring (none clears it); at most 2 plated tiles per desktop or workspace" },
+            "plate": { "type": "string", "enum": plate_names(), "description": "the tile's own colour from the plate ring (none clears it); at most 2 plated tiles per desktop or workspace" },
             "motion": {
                 "type": "object",
                 "properties": { "appear": { "type": "string", "enum": APPEAR }, "update": { "type": "string", "enum": UPDATE } }
@@ -201,6 +198,11 @@ pub(crate) fn normalize_id(raw: &str) -> (String, Option<String>) {
     let id: String = id.chars().take(64).collect::<String>().trim_end_matches('-').to_string();
     let note = (id != raw && !id.is_empty()).then(|| format!("id \"{raw}\" -> {id}"));
     (id, note)
+}
+
+/// The plate ring (os-ui plates.rs): a tile may own one hue; "none" clears it. Red is never a plate.
+fn plate_names() -> Vec<&'static str> {
+    std::iter::once("none").chain(crate::plates::PLATES).collect()
 }
 
 fn check_enum(args: &Value, key: &str, allowed: &[&str]) -> Result<Option<String>, String> {
@@ -336,6 +338,9 @@ pub(crate) struct Prepared {
     /// What render_ui applied for the agent (a recipe, repairs, a smaller size), one line each.
     fixed: Vec<String>,
     lints: Vec<String>,
+    /// The collection a kit makes or widens for this tile ({name, fields}): written with the tile, after
+    /// every check passed.
+    pub(crate) collection: Option<Value>,
 }
 
 pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
@@ -445,7 +450,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     // A recipe tile is designed again for its smaller sizes, so the desktop layout can shrink it well.
     let variants = recipe.map(|r| recipe_variants(r, args, source.is_some(), data, &size)).filter(|v| !v.is_empty());
     let material = check_enum(args, "material", MATERIALS)?;
-    let plate = check_enum(args, "plate", PLATES)?.filter(|p| p != "none");
+    let plate = check_enum(args, "plate", &plate_names())?.filter(|p| p != "none");
     let salience = check_enum(args, "salience", SALIENCE)?;
     let motion = opt(args, "motion").cloned();
     if let Some(m) = &motion {
@@ -504,7 +509,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     provenance::stamp(&mut view, old.as_ref());
     let via = recipe.map_or("spec".to_string(), |r| format!("recipe {}", r.name));
     provenance::gen(&mut view, &via);
-    Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
+    Ok(Prepared { id: id.to_string(), view, state, fixed, lints, collection: None })
 }
 
 /// What a tile shows, so that a second tile of the same thing can be refused: its recipe, or for a tile
@@ -683,7 +688,10 @@ pub(crate) fn write(p: &Prepared) -> Result<(), String> {
 
 /// `write` with the note history keeps for the version it replaces; returns that version's number.
 pub(crate) fn write_noted(p: &Prepared, note: &str) -> Result<Option<u32>, String> {
-    let Prepared { id, view, state, .. } = p;
+    let Prepared { id, view, state, collection, .. } = p;
+    if let Some(c) = collection {
+        crate::collections::ensure(c["name"].as_str().unwrap_or(""), &c["fields"])?;
+    }
     history::push(id, note)?;
     let saved = history::latest(id);
     // State first: the shell reloads both when it sees view.json change.

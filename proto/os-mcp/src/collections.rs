@@ -102,6 +102,28 @@ pub fn ensure(name: &str, fields: &Value) -> Result<(), String> {
     Store::open().create(name, &fields).map(|_| ())
 }
 
+thread_local! {
+    /// Collections a kit is about to make or widen: the tile is checked against them before anything
+    /// is written (`with_planned`).
+    static PLANNED: std::cell::RefCell<Vec<Schema>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` (a tile's checks) as if the collection `planned` ({name, fields}, a kit's `_collection`)
+/// already had these fields; nothing is written. `ensure` makes it once the tile is valid.
+pub fn with_planned<T>(planned: Option<&Value>, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let Some(c) = planned else { return f() };
+    let schema = Store::open().plan(c["name"].as_str().unwrap_or(""), &parse_fields_value(&c["fields"])?)?.schema;
+    PLANNED.with(|p| p.borrow_mut().push(schema));
+    let out = f();
+    PLANNED.with(|p| p.borrow_mut().pop());
+    out
+}
+
+/// A collection's schema, a planned one first.
+fn schema_of(store: &Store, name: &str) -> Result<Schema, String> {
+    PLANNED.with(|p| p.borrow().iter().rev().find(|s| s.name == name).cloned()).map_or_else(|| store.schema(name), Ok)
+}
+
 fn create(args: &Value) -> Outcome {
     let name = arg(args, "name");
     let fields = parse_fields_value(opt(args, "fields").unwrap_or(&Value::Null))?;
@@ -171,7 +193,7 @@ fn delete(args: &Value) -> Outcome {
 /// A `collection` source: the collection exists and the query fits its schema. Returns lint lines.
 pub fn check_source(src: &Value) -> Result<Vec<String>, String> {
     let name = src["collection"].as_str().ok_or("source.collection: a collection name")?;
-    let schema = Store::open().schema(name).map_err(|e| format!("source.collection: {e}"))?;
+    let schema = schema_of(&Store::open(), name).map_err(|e| format!("source.collection: {e}"))?;
     let q = Query::from_json(src).map_err(|e| format!("source: {e}"))?;
     q.check(&schema).map_err(|e| format!("source: {e}"))?;
     let mut lints = Vec::new();
@@ -189,7 +211,8 @@ pub fn check_source(src: &Value) -> Result<Vec<String>, String> {
 /// A `collection` source's data now (what the shell will bind).
 pub fn fetch(src: &Value) -> Result<Value, String> {
     let name = src["collection"].as_str().unwrap_or("");
-    Store::open().query(name, &Query::from_json(src)?, Clock::now())
+    let store = Store::open();
+    Query::from_json(src)?.run(&schema_of(&store, name)?, &store.records(name)?, Clock::now())
 }
 
 /// Checks a tile's trees against the collections they use: Forms that save into one, Records that list
@@ -223,7 +246,7 @@ fn form_fields<'a>(el: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
 
 impl Check {
     fn schema(&mut self, name: &str, at: &str) -> Option<Schema> {
-        match self.store.schema(name) {
+        match schema_of(&self.store, name) {
             Ok(s) => Some(s),
             Err(e) => {
                 self.errors.push(format!("{at}: {e}"));

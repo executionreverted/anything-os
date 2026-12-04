@@ -41,7 +41,7 @@ pub use image::{ImageCache, ImageState, Look};
 pub use interact::{Change, Field, Local};
 pub use layout::{estimate, Est, FixedMeasure, Measure};
 pub use notice::{notice, Notice};
-pub use palette::{check_plate, material_for, plate_for, Material, Palette, MAX_PLATES, PLATES};
+pub use palette::{material_for, plate_for, Material, Palette};
 pub use render::{render_spec, Scope, Stage};
 pub use text::{upper, Lang};
 

@@ -19,10 +19,16 @@ fn run(fixture: &str) -> (Vec<Value>, PathBuf) {
 
 /// `run`, after `setup` prepared the scratch HOME.
 fn run_with(fixture: &str, setup: impl FnOnce(&Path)) -> (Vec<Value>, PathBuf) {
+    run_env(fixture, &[], setup)
+}
+
+/// `run_with`, with these environment variables set too.
+fn run_env(fixture: &str, env: &[(&str, &str)], setup: impl FnOnce(&Path)) -> (Vec<Value>, PathBuf) {
     let home = scratch(fixture);
     setup(&home);
     let input = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_os-mcp"))
+        .envs(env.iter().copied())
         .env("HOME", &home)
         .env("OS_LANG", "en")
         .env_remove("OS_ARTIFACTS")

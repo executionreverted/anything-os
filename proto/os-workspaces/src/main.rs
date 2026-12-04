@@ -13,6 +13,9 @@ mod dsp;
 mod hypr;
 mod layout;
 mod paths;
+/// The plate ring (os-ui keeps the one list; this crate does not link gpui).
+#[path = "../../os-ui/src/plates.rs"]
+mod plates;
 mod prompt;
 mod state;
 mod sync;

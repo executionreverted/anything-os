@@ -1,10 +1,12 @@
 //! tile_patch: small edits to a tile without writing its spec again. The ops are a subset of RFC 6902
 //! JSON Patch (add, replace, remove) on the tile's document: {title, size, spec, detail, actions, menu,
-//! source, material, salience, motion} and, for a kit tile, {params} (changing a param expands the
-//! kit again; the other ops then apply on top). A path is a JSON pointer ("/spec/children/0/props/text")
+//! source, material, plate, tone, salience, motion} and, for a kit tile, {params} (changing a param
+//! expands the kit again; the other ops then apply on top). What a patch does not touch carries over,
+//! a recipe tile's smaller designs (variants) too while its spec, size and source stay as they were. A path is a JSON pointer ("/spec/children/0/props/text")
 //! or the dotted form the checks print ("spec.children[0].props.text"). The result goes through the same
 //! AutoFix and checks as render_ui and is one history entry: the reply names the version to revert to.
-//! `from` copies another tile first (a new tile like a kept one: tile_recall offers it).
+//! `from` copies another tile first, with or without ops (a new tile like a kept one: tile_recall offers
+//! it); the copy goes to the workspace its id names, or `workspace`.
 use crate::artifact;
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use crate::tiles;
@@ -12,16 +14,20 @@ use serde_json::{json, Map, Value};
 
 const MAX_OPS: usize = 24;
 /// The parts of a tile a patch may touch.
-const ROOTS: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "salience", "motion", "params"];
-/// What carries over from the view into render_ui arguments.
-const CARRY: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "salience", "motion", "data_file", "workspace"];
+const ROOTS: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "params"];
+/// What carries over from the view into render_ui arguments (tone and variants are set on the view
+/// after the checks: render_ui does not take them).
+const CARRY: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "data_file", "workspace", "variants"];
+/// Ops on these make a recipe tile's variants stale.
+const RESHAPE: &[&str] = &["spec", "size", "source", "params"];
 
 pub const TOOLS: &[Tool] = &[Tool {
     name: "tile_patch",
     describe: || {
         "Edits a tile with JSON Patch ops instead of rendering it again. Paths: /title, /size, /source/every, \
-         /spec/children/1/props/label (or LINT's spec.children[1].props.label), /actions/-, a kit's \
-         /params/<name>. Checked like render_ui; one undo step. from:<id> makes a new tile from a copy."
+         /spec/children/1/props/label (or LINT's spec.children[1].props.label), /plate, /actions/-, a kit's \
+         /params/<name>. Checked like render_ui; one undo step. from:<id> makes a new tile from a copy (ops \
+         optional; workspace:<name> places it on a workspace)."
             .into()
     },
     schema: || {
@@ -33,9 +39,10 @@ pub const TOOLS: &[Tool] = &[Tool {
                     "path": { "type": "string" },
                     "value": {}
                 }, "required": ["op", "path"] } },
-                "from": { "type": "string" }
+                "from": { "type": "string" },
+                "workspace": { "type": "string" }
             }),
-            &["id", "ops"],
+            &["id"],
         )
     },
     run,
@@ -123,15 +130,35 @@ fn verb(op: &Value) -> Result<&'static str, String> {
     }
 }
 
-/// The render_ui arguments a patch produces, with the kit tag (if any) and a short summary of the ops.
-pub fn patched(id: &str, from: &str, ops: &[Value]) -> Result<(Value, Option<Value>, String), String> {
+/// What a patch produces.
+pub struct Patched {
+    /// The render_ui arguments.
+    pub doc: Value,
+    /// The kit tag, for a kit tile.
+    pub kit: Option<Value>,
+    /// A short summary of the ops.
+    pub summary: String,
+    /// The collection the kit makes or widens ({name, fields}), written once the tile is valid.
+    pub collection: Option<Value>,
+}
+
+/// Whether `from` makes a new tile (a copy) rather than patching `id` itself.
+fn copies(id: &str, from: &str) -> bool {
+    !from.is_empty() && from != id
+}
+
+/// The render_ui arguments a patch produces. A copy (`from`) may come without ops; it goes to
+/// `workspace`, else the workspace its id names, else the desktop the user is on.
+pub fn patched(id: &str, from: &str, ops: &[Value], workspace: &str) -> Result<Patched, String> {
     let source_id = if from.is_empty() { id } else { from };
+    crate::artifact::writable_id(source_id).map_err(|_| format!("There is no tile named \"{source_id}\"."))?;
     let view = artifact::read_view(source_id).ok_or_else(|| format!("There is no tile named \"{source_id}\"."))?;
     if view["kind"].as_str() == Some("deck") {
         return Err(format!("\"{source_id}\" is a deck; use update_slide"));
     }
-    if ops.is_empty() || ops.len() > MAX_OPS {
-        return Err(format!("ops: 1 to {MAX_OPS} operations"));
+    let least = if copies(id, from) { 0 } else { 1 };
+    if ops.len() < least || ops.len() > MAX_OPS {
+        return Err(format!("ops: {least} to {MAX_OPS} operations"));
     }
     let mut doc = Map::new();
     for k in CARRY {
@@ -145,6 +172,7 @@ pub fn patched(id: &str, from: &str, ops: &[Value]) -> Result<(Value, Option<Val
     }
     let mut doc = Value::Object(doc);
     let mut said = Vec::new();
+    let mut collection = None;
     let (param_ops, other_ops): (Vec<&Value>, Vec<&Value>) = ops.iter().partition(|o| pointer(o["path"].as_str().unwrap_or("")).starts_with("/params"));
     for o in param_ops.iter().chain(other_ops.iter()) {
         let path = o["path"].as_str().unwrap_or("");
@@ -168,14 +196,12 @@ pub fn patched(id: &str, from: &str, ops: &[Value]) -> Result<(Value, Option<Val
             let e = crate::kits::expand(found, Some(&doc["params"]), &size)?;
             k["params"] = Value::Object(e.params.clone());
             let keep_title = doc["title"].clone();
-            for key in ["spec", "detail", "recipe", "fields", "source", "size"] {
+            for key in ["spec", "detail", "recipe", "fields", "source", "size", "variants"] {
                 if let Some(o) = doc.as_object_mut().filter(|_| key != "size" || !sized) {
                     o.remove(key);
                 }
             }
-            if let Some(c) = e.args.get("_collection") {
-                crate::collections::ensure(c["name"].as_str().unwrap_or(""), &c["fields"])?;
-            }
+            collection = e.args.get("_collection").cloned();
             for (key, val) in e.args.as_object().into_iter().flatten() {
                 if key != "state" && key != "title" && key != "_collection" {
                     doc[key] = val.clone();
@@ -184,55 +210,65 @@ pub fn patched(id: &str, from: &str, ops: &[Value]) -> Result<(Value, Option<Val
             doc["title"] = keep_title;
         }
     }
+    let reshaped = ops.iter().any(|o| RESHAPE.contains(&pointer(o["path"].as_str().unwrap_or("")).split('/').nth(1).unwrap_or("")));
     if let Some(o) = doc.as_object_mut() {
         o.remove("params");
-    }
-    // A recipe a kit chose is expanded here, so later patches see its spec.
-    if doc.get("recipe").is_some() {
-        let r = crate::recipes::find(doc["recipe"].as_str().unwrap_or(""))?;
-        let has_source = doc.get("source").is_some() || r.default_source(&doc).is_some();
-        let x = crate::recipes::expand(r, &doc, has_source, None)?;
-        doc["spec"] = x.spec;
-        doc["size"] = json!(x.size);
-        if doc.get("source").is_none() {
-            if let Some(s) = r.default_source(&doc) {
-                doc["source"] = s;
-            }
-        }
-        if let Some(o) = doc.as_object_mut() {
-            o.remove("recipe");
-            o.remove("fields");
+        // A recipe a kit chose stays a recipe: render_ui expands it with the source's data and designs
+        // its smaller sizes again.
+        if reshaped {
+            o.remove("variants");
         }
     }
     doc["id"] = json!(id);
-    if !from.is_empty() && from != id {
-        // A copy is a new tile on the desktop the user is on, unless the patch says otherwise.
-        if let Some(o) = doc.as_object_mut() {
-            o.remove("workspace");
+    if copies(id, from) {
+        let to = Some(workspace).filter(|w| !w.is_empty()).map(str::to_string).or_else(|| crate::workspaces::scope(id, &Value::Null));
+        match to {
+            Some(w) => doc["workspace"] = json!(w),
+            None => {
+                if let Some(o) = doc.as_object_mut() {
+                    o.remove("workspace");
+                }
+            }
         }
     }
     let mut summary = said.join(", ");
     if summary.chars().count() > 160 {
         summary = format!("{}…", summary.chars().take(159).collect::<String>());
     }
-    Ok((doc, kit, summary))
+    Ok(Patched { doc, kit, summary, collection })
 }
 
 fn run(args: &Value) -> Outcome {
     let id = tiles::normalize_id(arg(args, "id")).0;
     let from = arg(args, "from");
-    let ops = opt(args, "ops").and_then(Value::as_array).cloned().ok_or("ops: an array of {op, path, value}")?;
+    let ops = match opt(args, "ops") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v.as_array().cloned().ok_or("ops: an array of {op, path, value}")?,
+    };
     if from.is_empty() && artifact::read_view(&id).is_none() {
         return Err(format!("There is no tile named \"{id}\". Give from:<id> to start a new tile from another one."));
     }
-    let (doc, kit, summary) = patched(&id, from, &ops)?;
+    let Patched { mut doc, kit, summary, collection } = patched(&id, from, &ops, arg(args, "workspace"))?;
+    // render_ui does not take these; they go on the view once it is checked.
+    let (tone, variants) = match doc.as_object_mut() {
+        Some(o) => (o.remove("tone"), o.remove("variants")),
+        None => (None, None),
+    };
+    match tone.as_ref().map(|t| t.as_str()) {
+        None | Some(Some("default" | "inverse")) => {}
+        _ => return Err("/tone: default or inverse".into()),
+    }
     let old = artifact::read_view(if from.is_empty() { &id } else { from });
-    let mut p = tiles::prepare(&doc)?;
+    let mut p = crate::collections::with_planned(collection.as_ref(), || tiles::prepare(&doc))?;
+    p.collection = collection;
     let recipe = old.as_ref().map(|o| o["recipe"].clone()).unwrap_or(Value::Null);
-    let keep: Vec<(&str, Value)> = vec![("kit", kit.unwrap_or(Value::Null)), ("recipe", recipe)];
+    let keep: Vec<(&str, Value)> =
+        vec![("kit", kit.unwrap_or(Value::Null)), ("recipe", recipe), ("tone", tone.unwrap_or(Value::Null)), ("variants", variants.unwrap_or(Value::Null))];
     p.mark_patch(&keep);
-    let head = if from.is_empty() || from == id {
+    let head = if !copies(&id, from) {
         format!("Patched \"{id}\": {summary}. Undo: revert {{\"id\":\"{id}\",\"version\":{{version}}}}.")
+    } else if summary.is_empty() {
+        format!("Tile \"{id}\" placed as a copy of \"{from}\".")
     } else {
         format!("Tile \"{id}\" placed as a copy of \"{from}\": {summary}.")
     };

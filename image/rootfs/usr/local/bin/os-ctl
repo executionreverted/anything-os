@@ -3,7 +3,13 @@
 INBOX="$HOME/.local/state/os-shell/inbox"
 mkdir -p "$(dirname "$INBOX")"
 # One line for the shell, under the inbox lock (flock): the shell reads and empties the file under it too.
-send() { { flock 9; echo "$*" >&9; } 9>>"$INBOX"; }
+# A control character (a newline above all) could smuggle a second line, which the shell would take as
+# the user's prompt: such a line is refused.
+send() {
+  local line="$*"
+  if [[ "$line" == *[[:cntrl:]]* ]]; then echo "os-ctl: refused a line with a control character" >&2; return 1; fi
+  { flock 9; printf '%s\n' "$line" >&9; } 9>>"$INBOX"
+}
 
 # ---- capture: screenshots, recordings, "ask about this", clipboard history ----
 RUN_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os
@@ -211,7 +217,9 @@ case "${1:-}" in
   tile)
     case "${2:-}" in
       import) [ -f "${3:-}" ] || { echo "usage: os-ctl tile import <file.tile>"; exit 1; }
-        send "/tile-import $(realpath -- "$3")" ;;
+        # The path (from Files' %f too) must not carry a newline into the inbox.
+        f=$(realpath -- "$3") && [[ "$f" != *[[:cntrl:]]* ]] || { echo "os-ctl: the file name has a control character; rename it first" >&2; exit 1; }
+        send "/tile-import $f" ;;
       export) [[ "${3:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usage: os-ctl tile export <tile id>"; exit 1; }
         exec os-mcp tile-export "$3" ;;
       *) echo "usage: os-ctl tile import <file.tile>|export <tile id>"; exit 1 ;;

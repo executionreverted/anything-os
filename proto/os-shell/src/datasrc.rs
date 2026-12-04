@@ -7,7 +7,8 @@
 //!        or {"windows": true}                        (open windows: {windows: [{class, title, workspace}],
 //!           count, active})
 //!        or {"collection": "expenses", "where": "…", "sort": "-date", "limit": 20}   (os-collections: {records,
-//!           count, total, sum}; read again as soon as anyone writes the collection, see [`Sources::tick`])
+//!           count, total, sum}; read again as soon as anyone writes the collection while such a tile is on
+//!           screen: [`CollectionWatch`] waits on inotify off the UI thread)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
@@ -26,8 +27,6 @@ use std::time::{Duration, Instant};
 
 /// Sources at least this slow keep polling while hidden (they are cheap and should not go stale).
 pub const SLOW: Duration = Duration::from_secs(30);
-/// How often the collection files are looked at while a tile shows one.
-const WATCH_EVERY: Duration = Duration::from_millis(500);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct SourceState {
@@ -43,9 +42,8 @@ pub struct SourceState {
 
 pub struct Sources {
     pub states: HashMap<String, SourceState>,
-    /// Notices collection writes by any process (made when the first collection source appears).
-    watcher: Option<os_collections::Watcher>,
-    watched: Instant,
+    /// Notices collection writes by any process while a collection tile is on screen.
+    watch: Option<CollectionWatch>,
     /// Where the collections are (os_collections::dir(); a scratch folder in tests).
     collections: std::path::PathBuf,
     tx: Sender<(String, Result<Value, String>)>,
@@ -184,7 +182,7 @@ impl Sources {
 
     fn with_collections(collections: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        Self { states: HashMap::new(), watcher: None, watched: Instant::now(), collections, tx, rx }
+        Self { states: HashMap::new(), watch: None, collections, tx, rx }
     }
 
     /// Re-reads every tile bound to this collection now (a tile wrote it).
@@ -194,15 +192,16 @@ impl Sources {
         }
     }
 
-    /// Collections someone changed since the last look (at most every WATCH_EVERY): their tiles read
-    /// them again.
-    fn watch_collections(&mut self, now: Instant) {
-        if !self.states.values().any(|st| st.collection.is_some()) || now.duration_since(self.watched) < WATCH_EVERY {
-            return;
+    /// Follows collection writes while a collection tile is on screen: the watch starts (its first
+    /// report names every collection, so what was written while none showed is read again) and stops
+    /// with them. Tiles of a collection someone changed read it again.
+    fn watch_collections(&mut self, sources: &BTreeMap<String, Value>, visible: &HashSet<String>) {
+        let wanted = sources.iter().any(|(id, s)| s["collection"].is_string() && visible.contains(id));
+        if wanted != self.watch.is_some() {
+            self.watch = wanted.then(|| CollectionWatch::start(self.collections.clone()));
         }
-        self.watched = now;
-        let Some(w) = self.watcher.as_mut() else { return };
-        for name in w.changed() {
+        let names: Vec<String> = self.watch.iter().flat_map(|w| w.rx.try_iter()).flatten().collect();
+        for name in names {
             self.refresh_collection(&name);
         }
     }
@@ -223,11 +222,6 @@ impl Sources {
     pub fn tick(&mut self, sources: &BTreeMap<String, Value>, visible: &HashSet<String>) -> Vec<String> {
         let now = Instant::now();
         self.states.retain(|id, _| sources.contains_key(id));
-        // The watcher starts before the first read, so no write after that read goes unseen.
-        if self.watcher.is_none() && sources.values().any(|s| s["collection"].is_string()) {
-            self.watcher = Some(os_collections::Watcher::new(&self.collections));
-            self.watched = now;
-        }
         for (id, source) in sources {
             let signature = source.to_string();
             let st = self.states.entry(id.clone()).or_insert(SourceState {
@@ -255,7 +249,7 @@ impl Sources {
                 });
             }
         }
-        self.watch_collections(now);
+        self.watch_collections(sources, visible);
         let mut changed = Vec::new();
         while let Ok((id, result)) = self.rx.try_recv() {
             let Some(st) = self.states.get_mut(&id) else { continue };
@@ -280,6 +274,130 @@ impl Sources {
         }
         changed
     }
+}
+
+/// A thread that waits for writes to the collections folder (inotify; a slow poll where there is none)
+/// and sends the names of the collections that changed. It stops when this is dropped.
+pub struct CollectionWatch {
+    rx: Receiver<Vec<String>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    waiter: std::sync::Arc<Waiter>,
+}
+
+impl CollectionWatch {
+    fn start(root: std::path::PathBuf) -> Self {
+        let (tx, rx) = channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = std::sync::Arc::new(Waiter::new());
+        let (flag, wait) = (stop.clone(), waiter.clone());
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&root);
+            wait.watch(&root);
+            // Made first: a write after this is seen; the first report re-reads every collection.
+            let mut watcher = os_collections::Watcher::new(&root);
+            if tx.send(os_collections::Store::at(&root).names()).is_err() {
+                return;
+            }
+            loop {
+                wait.next();
+                if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let names = watcher.changed();
+                if !names.is_empty() && tx.send(names).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { rx, stop, waiter }
+    }
+}
+
+impl Drop for CollectionWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.waiter.wake();
+    }
+}
+
+/// What the watch thread sleeps on: inotify on the collections folder and a pipe that wakes it to stop.
+#[cfg(target_os = "linux")]
+struct Waiter {
+    notify: i32,
+    /// The pipe's (read, write) ends.
+    pipe: [i32; 2],
+}
+
+#[cfg(target_os = "linux")]
+impl Waiter {
+    fn new() -> Self {
+        let mut pipe = [-1i32; 2];
+        // SAFETY: plain syscalls; pipe2 fills a two-int array.
+        unsafe {
+            if libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+                pipe = [-1, -1];
+            }
+            Waiter { notify: libc::inotify_init1(libc::IN_CLOEXEC), pipe }
+        }
+    }
+
+    /// Watches the folder: record and schema replacements, journal appends, removals.
+    fn watch(&self, root: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return };
+        let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_ONLYDIR;
+        // SAFETY: a NUL-terminated path that lives for the call.
+        unsafe { libc::inotify_add_watch(self.notify, path.as_ptr(), mask) };
+    }
+
+    /// Blocks until the folder changed (a burst of events is read at once) or `wake`; without inotify
+    /// it sleeps a while instead.
+    fn next(&self) {
+        let mut fds = [libc::pollfd { fd: self.notify, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: self.pipe[0], events: libc::POLLIN, revents: 0 }];
+        // SAFETY: polls two descriptors this owns, with no timeout.
+        if self.notify < 0 || self.pipe[0] < 0 || unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            std::thread::sleep(Duration::from_secs(2));
+            return;
+        }
+        if fds[0].revents & libc::POLLIN != 0 {
+            let mut buf = [0u8; 4096];
+            // SAFETY: one read into a local buffer of its length.
+            unsafe { libc::read(self.notify, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        }
+    }
+
+    fn wake(&self) {
+        // SAFETY: writes one byte to the pipe this owns.
+        unsafe { libc::write(self.pipe[1], [1u8].as_ptr() as *const libc::c_void, 1) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        for fd in [self.notify, self.pipe[0], self.pipe[1]] {
+            if fd >= 0 {
+                // SAFETY: closes descriptors this owns, once.
+                unsafe { libc::close(fd) };
+            }
+        }
+    }
+}
+
+/// Where there is no inotify, the watch thread looks every half second.
+#[cfg(not(target_os = "linux"))]
+struct Waiter;
+
+#[cfg(not(target_os = "linux"))]
+impl Waiter {
+    fn new() -> Self {
+        Waiter
+    }
+    fn watch(&self, _root: &std::path::Path) {}
+    fn next(&self) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    fn wake(&self) {}
 }
 
 /// Should a fetch start now? Never while one runs; fast sources only while their tile is visible.
@@ -353,7 +471,7 @@ mod tests {
         // Ticks until the source's data changes (each tick is one 50 ms frame of the shell).
         let settle = |s: &mut Sources| {
             for _ in 0..100 {
-                if s.tick(&sources, &HashSet::new()).contains(&"month".to_string()) {
+                if s.tick(&sources, &HashSet::from(["month".to_string()])).contains(&"month".to_string()) {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -368,6 +486,9 @@ mod tests {
         store.upsert("expenses", None, &f).unwrap();
         assert!(settle(&mut s), "the write is noticed");
         assert_eq!(os_genui::bind::bind(&spec, s.states["month"].data.as_ref(), None, lang)["props"], json!({ "value": 12.5, "label": "1 records" }));
+        // Off screen, nothing watches the collection.
+        s.tick(&sources, &HashSet::new());
+        assert!(s.watch.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

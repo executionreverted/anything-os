@@ -1128,7 +1128,7 @@ impl Shell {
         self.desk.born.retain(|_, t| t.elapsed().as_secs_f32() < 1.0);
         // Data-bound tiles refresh themselves; the agent is not involved.
         // A finished button action refreshes its tile's source at once (playing -> paused shows now).
-        changed |= self.tick_tileapps();
+        changed |= self.tick_tileapps() | self.tick_ledger();
         let (refresh, keys_changed) = self.actions.tick();
         changed |= keys_changed;
         for id in refresh {

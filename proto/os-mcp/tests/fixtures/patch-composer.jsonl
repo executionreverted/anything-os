@@ -1,0 +1,4 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "ws-work-notes", "workspace": "work", "title": "Reading notes", "spec": {"type": "Stack", "children": [{"type": "Heading", "props": {"text": "Chapter three"}}, {"type": "Text", "props": {"text": "Read pages 40 to 60 tonight"}}]}}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tile_recall", "arguments": {"query": "reading notes"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tile_patch", "arguments": {"id": "ws-work-notes-2", "from": "ws-work-notes"}}}

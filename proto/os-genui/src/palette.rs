@@ -126,28 +126,10 @@ impl Palette {
     }
 }
 
-/// The plate names a tile may carry (`"plate": "yellow"`), in ring order.
-pub const PLATES: [&str; 8] = ["yellow", "sky", "mint", "pink", "stone", "blue", "orange", "lilac"];
-
-/// At most this many plated tiles in one scene (desktop or workspace).
-pub const MAX_PLATES: usize = 2;
-
 /// A view's plate: `plate` on the view (or its spec root). None when absent or unknown.
 pub fn plate_for(view: &Value) -> Option<style::Plate> {
     let v = view.get("plate").or_else(|| view.get("spec").and_then(|s| s.get("plate")))?;
     style::Plate::parse(v.as_str()?)
-}
-
-/// Validates a `plate` argument: absent, null, `"none"` or one of `PLATES`.
-pub fn check_plate(v: Option<&Value>) -> Result<Option<&'static str>, String> {
-    match v {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s == "none" => Ok(None),
-        Some(Value::String(s)) => style::Plate::parse(s)
-            .map(|p| Some(p.key()))
-            .ok_or_else(|| format!("plate: {s:?} is not one of {} (red is never a plate)", PLATES.join(", "))),
-        Some(other) => Err(format!("plate: {other} is not a string")),
-    }
 }
 
 /// The module material: glass for numbers, solid for prose, ceramic for today's one key fact.
@@ -190,13 +172,8 @@ mod tests {
         assert_eq!(plate_for(&json!({ "plate": "yellow" })), Some(style::Plate::Yellow));
         assert_eq!(plate_for(&json!({ "spec": { "type": "Text", "plate": "sky" } })), Some(style::Plate::Sky));
         assert_eq!(plate_for(&json!({ "plate": "red" })), None);
-        assert_eq!(check_plate(Some(&json!("mint"))), Ok(Some("mint")));
-        assert_eq!(check_plate(Some(&json!("none"))), Ok(None));
-        assert_eq!(check_plate(None), Ok(None));
-        assert!(check_plate(Some(&json!("red"))).is_err());
-        assert!(check_plate(Some(&json!(3))).is_err());
-        for name in PLATES {
-            assert_eq!(style::Plate::parse(name).map(|p| p.key()), Some(name));
+        for name in os_ui::plates::PLATES {
+            assert_eq!(plate_for(&json!({ "plate": name })).map(|p| p.key()), Some(name));
         }
     }
 

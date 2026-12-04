@@ -260,6 +260,20 @@ impl Store {
     /// Makes a collection, or adds fields to one (see [`Schema::merged`]).
     pub fn create(&self, name: &str, fields: &[Field]) -> Result<Created, String> {
         check_name(name)?;
+        let _lock = self.lock(name)?;
+        let c = self.plan(name, fields)?;
+        if c.new || !c.changed.is_empty() {
+            let text = serde_json::to_string_pretty(&c.schema.to_json()).unwrap_or_default();
+            write_atomic(&self.schema_file(name), &format!("{text}\n"))?;
+            self.journal().note(name, Op::Create, None, None);
+        }
+        Ok(c)
+    }
+
+    /// What `create` would make, without writing anything (a tile is checked against the collection its
+    /// kit is about to make before either is written).
+    pub fn plan(&self, name: &str, fields: &[Field]) -> Result<Created, String> {
+        check_name(name)?;
         if fields.is_empty() {
             return Err("a collection needs at least one field".into());
         }
@@ -270,25 +284,16 @@ impl Store {
                 }
             }
         }
-        let _lock = self.lock(name)?;
-        let (schema, new, changed) = if self.exists(name) {
-            let old = self.schema(name)?;
-            let (next, changed) = old.merged(fields)?;
-            (next, false, changed)
-        } else {
-            if self.names().len() >= COLLECTIONS_MAX {
-                return Err(format!("there are {COLLECTIONS_MAX} collections already; delete one first"));
-            }
-            let probe = Schema { name: name.to_string(), fields: Vec::new(), created: now_secs() };
-            let (s, _) = probe.merged(fields)?;
-            (s, true, fields.iter().map(|f| format!("+{}", f.name)).collect())
-        };
-        if new || !changed.is_empty() {
-            let text = serde_json::to_string_pretty(&schema.to_json()).unwrap_or_default();
-            write_atomic(&self.schema_file(name), &format!("{text}\n"))?;
-            self.journal().note(name, Op::Create, None, None);
+        if self.exists(name) {
+            let (schema, changed) = self.schema(name)?.merged(fields)?;
+            return Ok(Created { schema, new: false, changed });
         }
-        Ok(Created { schema, new, changed })
+        if self.names().len() >= COLLECTIONS_MAX {
+            return Err(format!("there are {COLLECTIONS_MAX} collections already; delete one first"));
+        }
+        let probe = Schema { name: name.to_string(), fields: Vec::new(), created: now_secs() };
+        let (schema, _) = probe.merged(fields)?;
+        Ok(Created { schema, new: true, changed: fields.iter().map(|f| format!("+{}", f.name)).collect() })
     }
 
     /// Removes a collection: its schema and records. Returns how many records it held.
@@ -423,8 +428,19 @@ impl Store {
     /// Puts a record back as it was (`before` None: removes it): the ledger's undo. The record keeps
     /// its id and times; no schema check (it was valid when it was written).
     pub fn restore(&self, name: &str, id: &str, before: Option<&Record>) -> Result<(), String> {
+        self.restore_since(name, id, before, None)
+    }
+
+    /// `restore`, only when the write being undone (journal change `seq`) is still the record's last
+    /// change: someone else's later change is never reverted with it.
+    pub fn restore_since(&self, name: &str, id: &str, before: Option<&Record>, seq: Option<u64>) -> Result<(), String> {
         self.schema(name)?;
         let _lock = self.lock(name)?;
+        if let Some(seq) = seq {
+            if self.journal().since(seq).iter().any(|c| c.name == name && c.id.as_deref() == Some(id)) {
+                return Err(format!("record {id} of \"{name}\" changed again since; undoing would undo that change too"));
+            }
+        }
         let mut lines = self.read(name)?;
         let at = lines.records.iter().position(|r| r.id == id);
         let now = lines.records.get(at.unwrap_or(usize::MAX)).cloned();
@@ -469,6 +485,38 @@ mod tests {
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn an_undo_never_reverts_a_later_change() {
+        let s = scratch("undo-later");
+        s.create("notes", &fields(json!([{"name": "t", "type": "text"}]))).unwrap();
+        let added = s.upsert("notes", None, &obj(json!({"t": "agent"}))).unwrap();
+        let seq = s.journal().last_seq();
+        let other = s.upsert("notes", None, &obj(json!({"t": "someone else"}))).unwrap();
+        // Another record's change does not stand in the way.
+        s.restore_since("notes", &added.record.id, None, Some(seq)).unwrap();
+        assert!(s.get("notes", &added.record.id).is_err());
+        let seq = s.journal().last_seq();
+        s.restore_since("notes", &added.record.id, Some(&added.record), Some(seq)).unwrap();
+        let undo_seq = s.journal().last_seq();
+        s.upsert("notes", Some(&added.record.id), &obj(json!({"t": "edited later"}))).unwrap();
+        let refused = s.restore_since("notes", &added.record.id, None, Some(undo_seq)).unwrap_err();
+        assert!(refused.contains("changed again"), "{refused}");
+        assert_eq!(s.get("notes", &added.record.id).unwrap().fields["t"], json!("edited later"));
+        assert!(s.get("notes", &other.record.id).is_ok());
+    }
+
+    #[test]
+    fn plan_writes_nothing() {
+        let s = scratch("plan");
+        let c = s.plan("books", &fields(json!([{"name": "title", "type": "text"}]))).unwrap();
+        assert!(c.new && c.schema.field("title").is_some());
+        assert!(!s.exists("books") && s.journal().since(0).is_empty());
+        s.create("books", &fields(json!([{"name": "title", "type": "text"}]))).unwrap();
+        let more = s.plan("books", &fields(json!([{"name": "done", "type": "bool"}]))).unwrap();
+        assert_eq!((more.new, more.changed.clone()), (false, vec!["+done".to_string()]));
+        assert!(s.schema("books").unwrap().field("done").is_none());
     }
 
     #[test]

@@ -141,7 +141,9 @@ fn line(e: &Value) -> String {
     let reuse = if e["kit"].is_object() {
         json!({ "kit": e["kit"]["id"], "params": e["kit"]["params"] }).to_string()
     } else {
-        format!("tile_patch {{\"id\":\"<new>\",\"from\":\"{id}\",\"ops\":[]}} ({} B spec)", e["bytes"].as_u64().unwrap_or(0))
+        // A copy needs no ops; in the composer the new id names the workspace it goes to.
+        let new = if crate::workspaces::composer() { "ws-<workspace>-<name>" } else { "<new>" };
+        format!("tile_patch {{\"id\":\"{new}\",\"from\":\"{id}\"}} ({} B spec)", e["bytes"].as_u64().unwrap_or(0))
     };
     format!("- {id} \"{title}\"{asked}: {reuse}")
 }
