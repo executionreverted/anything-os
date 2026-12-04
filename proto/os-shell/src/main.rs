@@ -19,6 +19,7 @@ mod attic;
 mod away;
 mod backdrop_client;
 mod bar;
+mod cachecap;
 mod canvas;
 mod capture;
 mod catalog;
@@ -77,6 +78,7 @@ mod rules;
 mod segments;
 mod sense;
 mod sessions;
+mod statefile;
 mod settings;
 mod scrub;
 mod sfx;
@@ -1348,6 +1350,7 @@ impl Shell {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     timeline::start();
+    cachecap::spawn();
     gpui_platform::application().run(|cx: &mut App| {
         // A theme change in Settings redraws every window at once (look.rs).
         os_ui::look::watch(cx);

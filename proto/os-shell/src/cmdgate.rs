@@ -5,7 +5,7 @@
 //! the agent's file tools and os-mcp may not write (opencode.json, os-protect). Bash could still write
 //! it, so every source command also runs with no_new_privs and without the API keys (datasrc.rs): an
 //! approval it forged gains it nothing its own shell does not have.
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 /// The error a source reports while its command waits for the user's yes (tile.rs shows ALLOW).
@@ -19,9 +19,7 @@ fn store() -> PathBuf {
 }
 
 fn read(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    crate::statefile::load_json(path)
         .and_then(|v| v["commands"].as_array().cloned())
         .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
@@ -53,8 +51,7 @@ fn approve_in(path: &Path, cmd: &str) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&json!({ "commands": with(read(path), cmd) })).unwrap_or_default();
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())
+    crate::statefile::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// How a `command` source may run now.

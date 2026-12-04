@@ -4,7 +4,7 @@
 //! a Source is {"url"}, {"command"}, {"media": "player"} or {"file"}: the tile's live source, the file
 //! its numbers come from, and the files and pages the agent read during the turn.
 //!
-//! The shell writes the turn it is running to its state folder (turn.json; turn-composer.json for
+//! The shell writes the turn it is running to $XDG_RUNTIME_DIR/os-shell/ (turn.json; turn-composer.json for
 //! workspace compose turns, which use the composer profile):
 //!   {"kind", "prompt"?, "at", "agent", "model"?, "reads": [path], "fetched": [url]}
 use crate::fsops::read_json;
@@ -20,7 +20,9 @@ const SOURCES_MAX: usize = 8;
 /// The turn the shell is running now, if any.
 pub fn turn() -> Option<Value> {
     let name = if workspaces::composer() { "turn-composer.json" } else { "turn.json" };
-    read_json(&shell_state_dir().join(name)).filter(|t| now_secs().saturating_sub(t["at"].as_u64().unwrap_or(0)) < TURN_TTL)
+    // The shell writes to $XDG_RUNTIME_DIR/os-shell/; the old place (its state folder) is read as a fallback for one release.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("os-shell").join(name));
+    runtime.and_then(|p| read_json(&p)).or_else(|| read_json(&shell_state_dir().join(name))).filter(|t| now_secs().saturating_sub(t["at"].as_u64().unwrap_or(0)) < TURN_TTL)
 }
 
 /// The current turn as a provenance Turn.

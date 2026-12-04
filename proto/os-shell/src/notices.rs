@@ -131,7 +131,12 @@ pub(crate) struct Notices {
     pub list: Vec<Note>,
     pub dnd: bool,
     toast: Option<Toast>,
+    /// Changes wait here and are written at most once per SAVE_EVERY (the stick is not written per event).
+    pending: crate::statefile::Debounce,
 }
+
+/// The history is written at most this often, and on shutdown.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
 
 fn state_file() -> PathBuf {
     crate::session_file().with_file_name("notifications.json")
@@ -139,23 +144,43 @@ fn state_file() -> PathBuf {
 
 /// The saved history and do not disturb.
 fn load() -> (Vec<Note>, bool) {
-    let v: Value = std::fs::read_to_string(state_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let v: Value = crate::statefile::load_json(&state_file()).unwrap_or_default();
     let list = v["history"].as_array().map(|a| a.iter().filter_map(Note::from_json).collect()).unwrap_or_default();
     (list, v["dnd"].as_bool().unwrap_or(false))
+}
+
+impl Drop for Notices {
+    fn drop(&mut self) {
+        if self.pending.dirty() {
+            self.write_now();
+        }
+    }
 }
 
 impl Notices {
     pub fn new() -> Self {
         let (list, dnd) = load();
-        Self { bus: Some(notifyd::start()), list, dnd, toast: None }
+        Self { bus: Some(notifyd::start()), list, dnd, toast: None, pending: Default::default() }
     }
 
-    fn save(&self) {
+    /// The history changed: it is written soon (see `flush_due`).
+    fn save(&mut self) {
+        self.pending.mark(Instant::now());
+    }
+
+    fn write_now(&mut self) {
+        self.pending.take();
         let v = json!({ "dnd": self.dnd, "history": self.list.iter().map(Note::to_json).collect::<Vec<_>>() });
         let path = state_file();
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, v.to_string()).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        if crate::statefile::write_if_changed(&path, v.to_string().as_bytes()).is_err() {
             log::warn!("[notify] could not write {}", path.display());
+        }
+    }
+
+    /// Writes the history when a change has waited long enough.
+    fn flush_due(&mut self) {
+        if self.pending.take_due(Instant::now(), SAVE_EVERY) {
+            self.write_now();
         }
     }
 
@@ -174,7 +199,7 @@ impl Notices {
 
     /// When the toast runs out (a deadline of the state loop).
     pub(crate) fn wake_at(&self) -> Option<Instant> {
-        self.toast.as_ref().and_then(|t| t.until)
+        [self.toast.as_ref().and_then(|t| t.until), self.pending.due_at(SAVE_EVERY)].into_iter().flatten().min()
     }
 
     fn toast_note(&self) -> Option<&Note> {
@@ -282,6 +307,7 @@ impl Shell {
                 events.push(e);
             }
         }
+        self.notices.flush_due();
         let mut changed = !events.is_empty();
         for e in events {
             match e {

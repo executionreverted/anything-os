@@ -283,8 +283,7 @@ impl Shell {
             return;
         }
         let path = crate::session_file().with_file_name("desk.json");
-        let tmp = path.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, desk.to_string()).and_then(|()| std::fs::rename(&tmp, &path)) {
+        if let Err(e) = crate::statefile::write_atomic(&path, desk.to_string().as_bytes()) {
             log::warn!("[layout] desk.json: {e}");
         }
         self.desk.layout.published = Some(desk);

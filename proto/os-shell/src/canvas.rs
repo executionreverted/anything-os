@@ -222,8 +222,8 @@ impl Canvas {
 
     fn load_layout(&mut self) {
         self.layout_stamp.set(self.layout_mtime());
-        let Ok(text) = std::fs::read_to_string(self.layout_path()) else { return };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+        // A truncated file (power loss) is kept as .layout.json.corrupt and the desktop starts unplaced.
+        let Some(v) = crate::statefile::load_json(&self.layout_path()) else { return };
         self.apply_layout(&v);
     }
 
@@ -256,7 +256,11 @@ impl Canvas {
         let sizes: serde_json::Map<String, Value> =
             self.user_sizes.iter().map(|(k, (w, h))| (k.clone(), json!(format!("{w}x{h}")))).collect();
         let at: serde_json::Map<String, Value> = self.pins.iter().map(|(k, (c, r))| (k.clone(), json!([c, r]))).collect();
-        let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes, "at": at, "cells": crate::layout::cells_to_json(&self.cells) }).to_string());
+        // Atomic, and not written when nothing changed (a drop that lands where it was).
+        let doc = json!({ "order": self.order, "sizes": sizes, "at": at, "cells": crate::layout::cells_to_json(&self.cells) });
+        if let Err(e) = crate::statefile::write_if_changed(&self.layout_path(), doc.to_string().as_bytes()) {
+            log::warn!("[canvas] .layout.json: {e}");
+        }
         self.layout_stamp.set(self.layout_mtime());
     }
 

@@ -1,6 +1,6 @@
 //! The turn the agent is running, for tile provenance: os-mcp reads it when a tile is made or changed
 //! (os-mcp provenance.rs) and keeps the prompt, the agent, the model and what the turn read with the tile.
-//! Written next to the session file: turn.json for the OS agent, turn-composer.json for workspace compose
+//! Written to $XDG_RUNTIME_DIR/os-shell/ (RAM): turn.json for the OS agent, turn-composer.json for workspace compose
 //! turns. {"kind": "user|heartbeat|os|compose", "prompt"?, "at", "agent", "model"?, "reads": [path],
 //! "fetched": [url], "outside": [tag]}; the files and pages arrive with the agent's tool calls during the
 //! turn. `outside` names the fenced blocks of outside text the prompt carries (notifications, away-events,
@@ -18,8 +18,17 @@ pub struct Turn {
     record: Value,
 }
 
+/// The turn files change on every prompt and tool call, so they live in the runtime folder (RAM), not on
+/// the stick. Without XDG_RUNTIME_DIR (a dev run) they sit next to the session file.
 fn path(name: &str) -> std::path::PathBuf {
-    crate::session_file().with_file_name(name)
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => {
+            let dir = std::path::PathBuf::from(d).join("os-shell");
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(name)
+        }
+        None => crate::session_file().with_file_name(name),
+    }
 }
 
 fn write(name: &str, v: &Value) {

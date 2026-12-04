@@ -1,5 +1,5 @@
 //! Runtime state per workspace (docs/workspaces.md section 4.6), budget, settings and consent.
-//! All writes are atomic and happen under `state.lock`.
+//! All writes are atomic and happen under `state.lock`; unchanged state is not rewritten.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,17 +76,28 @@ impl WsState {
 }
 
 pub fn load(paths: &Paths, name: &str) -> WsState {
-    let mut st: WsState = util::read_limited(&paths.ws_state(name), 1024 * 1024)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let path = paths.ws_state(name);
+    let mut st = match util::read_limited(&path, 1024 * 1024) {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
+            // A truncated or half-written file (a pulled stick): keep it for a look, start from defaults.
+            util::quarantine(&path);
+            WsState::default()
+        }),
+        Err(_) => WsState::default(),
+    };
     st.name = name.to_string();
     st
 }
 
+/// Saves the state; a write that would leave the file byte for byte the same (a window event that
+/// changed nothing) is skipped, so the stick is not written for it.
 pub fn save(paths: &Paths, st: &WsState) -> std::io::Result<()> {
     let data = serde_json::to_vec_pretty(st).unwrap_or_default();
-    util::write_atomic(&paths.ws_state(&st.name), &data)
+    let path = paths.ws_state(&st.name);
+    if std::fs::read(&path).is_ok_and(|old| old == data) {
+        return Ok(());
+    }
+    util::write_atomic(&path, &data)
 }
 
 /// Runs `f` on the state of `name` under `state.lock` and saves it.
@@ -139,10 +150,14 @@ pub struct Budget {
 }
 
 pub fn load_budget(paths: &Paths, today: &str) -> Budget {
-    let mut b: Budget = util::read_limited(&paths.budget_json(), 64 * 1024)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let path = paths.budget_json();
+    let mut b: Budget = match util::read_limited(&path, 64 * 1024) {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
+            util::quarantine(&path);
+            Budget::default()
+        }),
+        Err(_) => Budget::default(),
+    };
     if b.day != today {
         let notice = b.budget_notice_day.take();
         b = Budget { day: today.to_string(), budget_notice_day: notice, ..Default::default() };
@@ -265,5 +280,68 @@ pub fn effective_consent(paths: &Paths, announced: Option<&Consent>) -> (Consent
         Some(f) if &f != a => (a.lower(&f), true),
         Some(_) => (a.clone(), false),
         None => (a.clone(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(tag: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("os-ws-state-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let p = |n: &str| root.join(n);
+        Paths {
+            home: root.clone(),
+            defaults: p("defaults"),
+            config: p("config"),
+            state: p("state"),
+            ctl: p("ctl.sock"),
+            consent: p("consent.json"),
+            confirmed_hashes: p("confirmed.json"),
+            artifacts: p("artifacts"),
+            mcp: p("os-mcp"),
+            applications: p("applications"),
+            attic: p("attic"),
+            logos: p("logos"),
+        }
+    }
+
+    #[test]
+    fn a_truncated_state_file_starts_from_defaults_and_is_kept() {
+        let p = paths("corrupt");
+        util::ensure_dir(&p.state).unwrap();
+        let f = p.ws_state("work");
+        std::fs::write(&f, "{\"entry_seq\": 4, \"windo").unwrap();
+        let st = load(&p, "work");
+        assert_eq!((st.name.as_str(), st.entry_seq), ("work", 0));
+        assert!(!f.exists());
+        let mut kept = f.as_os_str().to_owned();
+        kept.push(".corrupt");
+        assert!(std::path::Path::new(&kept).exists());
+        // A zero-length file (power loss after create) is the same.
+        std::fs::write(&f, "").unwrap();
+        assert_eq!(load(&p, "work").entry_seq, 0);
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    #[test]
+    fn saving_unchanged_state_does_not_write() {
+        let p = paths("same");
+        util::ensure_dir(&p.state).unwrap();
+        let mut st = load(&p, "work");
+        st.entry_seq = 3;
+        save(&p, &st).unwrap();
+        let f = p.ws_state("work");
+        // Make the file read-only content-wise detectable: a rewrite would replace the inode.
+        use std::os::unix::fs::MetadataExt;
+        let ino = std::fs::metadata(&f).unwrap().ino();
+        save(&p, &st).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().ino(), ino, "an identical save keeps the file");
+        st.entry_seq = 4;
+        save(&p, &st).unwrap();
+        assert_eq!(load(&p, "work").entry_seq, 4);
+        let _ = std::fs::remove_dir_all(&p.home);
     }
 }

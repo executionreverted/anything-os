@@ -245,10 +245,13 @@ fn fetch_url(home: &Path, url: &str) -> Result<(), String> {
     if let Some(dir) = cache.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = cache.with_extension("tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &cache).map_err(|e| e.to_string())?;
-    std::fs::write(cache.with_extension("url"), url).map_err(|e| e.to_string())
+    // Same bytes as the cache: only its time moves forward (that is its freshness), no data is written.
+    if crate::statefile::write_if_changed(&cache, &bytes).map_err(|e| e.to_string())? {
+        log::debug!("[calendar] cache updated");
+    } else if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&cache) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    crate::statefile::write_if_changed(&cache.with_extension("url"), url.as_bytes()).map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ----- khal ---------------------------------------------------------------------------------------

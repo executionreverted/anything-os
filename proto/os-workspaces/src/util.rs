@@ -64,6 +64,14 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Keeps a corrupt state file as `<name>.corrupt` (the newest one) and logs a warning.
+pub fn quarantine(path: &Path) {
+    let mut to = path.as_os_str().to_owned();
+    to.push(".corrupt");
+    eprintln!("os-workspaces: {} is corrupt; kept as {}", path.display(), Path::new(&to).display());
+    let _ = std::fs::rename(path, std::path::PathBuf::from(to));
+}
+
 /// Reads a small text file (refuses files above `max` bytes).
 pub fn read_limited(path: &Path, max: u64) -> std::io::Result<String> {
     let f = File::open(path)?;

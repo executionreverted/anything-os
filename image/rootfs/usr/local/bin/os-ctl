@@ -290,21 +290,29 @@ case "${1:-}" in
         types=$(wl-paste --list-types 2>/dev/null) || exit 0
         grep -qx 'x-kde-passwordManagerHint' <<< "$types" && exit 0
         mkdir -p -m 700 "$CLIP_DIR"
-        tmp=$(mktemp "$CLIP_DIR/.new.XXXXXX")
+        # The copy is staged in RAM: a rejected one (too big, empty, a repeat) never touches the stick.
+        tmp=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/clip.XXXXXX") || exit 0
+        trap 'rm -f "$tmp"' EXIT
         if grep -qx 'image/png' <<< "$types"; then
           ext=png; wl-paste --no-newline --type image/png > "$tmp"
         elif grep -qE '^(text/plain|UTF8_STRING|STRING|TEXT)' <<< "$types"; then
           ext=txt; wl-paste --no-newline --type text > "$tmp"
         else
-          rm -f "$tmp"; exit 0
+          exit 0
         fi
         size=$(stat -c %s "$tmp")
         if [ "$size" -eq 0 ] || [ "$size" -gt 8388608 ] || { [ $ext = txt ] && ! grep -q '[^[:space:]]' "$tmp"; }; then
-          rm -f "$tmp"; exit 0
+          exit 0
         fi
         file="$CLIP_DIR/$(sha1sum < "$tmp" | cut -c1-16).$ext"
-        mv -f "$tmp" "$file" && touch "$file"
-        ls -t "$CLIP_DIR" | tail -n +$((CLIP_MAX + 1)) | while read -r old; do rm -f "$CLIP_DIR/$old"; done ;;
+        newest=$(ls -t "$CLIP_DIR" | head -n 1)
+        # The same as the newest entry: nothing to write. An older identical one only moves to the top.
+        [ "$file" = "$CLIP_DIR/$newest" ] && exit 0
+        if [ -e "$file" ]; then touch "$file"; else cp "$tmp" "$file.new" && mv -f "$file.new" "$file"; fi
+        ls -t "$CLIP_DIR" | tail -n +$((CLIP_MAX + 1)) | while read -r old; do rm -f "$CLIP_DIR/$old"; done
+        # At most 30 images (they are the big ones).
+        ls -t "$CLIP_DIR"/*.png 2>/dev/null | tail -n +31 | while read -r old; do rm -f "$old"; done
+        exit 0 ;;
       clear) rm -rf "$CLIP_DIR" ;;
       *) echo "usage: os-ctl clip watch|store|clear"; exit 1 ;;
     esac ;;

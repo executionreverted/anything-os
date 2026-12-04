@@ -231,7 +231,7 @@ fn name_key(id: &str) -> String {
 }
 
 fn read_digests() -> BTreeMap<String, Digest> {
-    let v: Value = std::fs::read_to_string(digests_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let v: Value = crate::statefile::load_json(&digests_file()).unwrap_or_default();
     let text = |d: &Value, k: &str| d[k].as_str().unwrap_or("").to_string();
     v.as_object()
         .into_iter()
@@ -244,12 +244,8 @@ fn read_digests() -> BTreeMap<String, Digest> {
 }
 
 fn write_json(path: &PathBuf, v: &Value) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default())?;
-    std::fs::rename(tmp, path)
+    // Atomic, and not at all when the file already says the same (a digest rewrite per turn is up to 50 KB).
+    crate::statefile::write_if_changed(path, serde_json::to_string_pretty(v).unwrap_or_default().as_bytes()).map(|_| ())
 }
 
 /// Writes the digests of the sessions the shell has opened (others are dropped).
@@ -265,7 +261,7 @@ fn write_digests(map: &BTreeMap<String, Digest>, own: &HashSet<String>) {
 }
 
 fn read_names() -> BTreeMap<String, String> {
-    std::fs::read_to_string(names_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::statefile::load_json(&names_file()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
 /// Saves the user's name for a session (empty clears it), in the Agents app's list.

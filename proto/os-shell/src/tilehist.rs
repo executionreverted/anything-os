@@ -240,7 +240,13 @@ pub(crate) struct Journal {
 impl Journal {
     /// Reads the journal at `path` (an empty one when there is none) and prunes it as of `now`.
     pub(crate) fn open(path: PathBuf, now: u64) -> Self {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // Bytes, lossy: a stick pulled mid-write can leave a cut line (or a cut character); the lines
+        // before it stay, and the cut one is closed so the next record starts on its own line.
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        if bytes.last().is_some_and(|b| *b != 10) {
+            let _ = std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| f.write_all(&[10]));
+        }
         let mut j = Journal { path, events: Vec::new(), redo: Vec::new(), lines: 0 };
         for v in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
             j.lines += 1;
@@ -955,6 +961,28 @@ mod tests {
         ] {
             assert_eq!(State::from_json(&s.to_json()), Some(s));
         }
+    }
+
+    #[test]
+    fn a_cut_last_line_is_skipped_and_the_next_record_survives() {
+        let dir = tmp("cut");
+        let path = file_for(&dir, "");
+        let mut j = Journal::open(path.clone(), 0);
+        let mut e = ev("a", Kind::Add, State::Added { attic: None });
+        e.at = 10_000_000;
+        j.push(e);
+        // Power loss: half a record, no newline.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"seq\":2,\"tile\":\"b\",\"ki").unwrap();
+        drop(f);
+        let mut j = Journal::open(path.clone(), 10_000_000);
+        assert_eq!(j.events.len(), 1);
+        let mut e = ev("c", Kind::Add, State::Added { attic: None });
+        e.at = 10_000_001;
+        j.push(e);
+        let r = Journal::open(path, 10_000_000);
+        assert_eq!(r.events.iter().map(|e| e.tile.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
