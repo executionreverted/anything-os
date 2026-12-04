@@ -236,13 +236,12 @@ end
 hl.animation({ leaf = "workspaces", enabled = true, speed = lean and 1.4 or 2.0, bezier = "os-calm", style = "slidefade 1%" })
 
 -- ---- Turbo (old machines) ----
--- No compositor animations, no blur, no shadows, and frames only when something on screen changed.
+-- No compositor animations, no blur, no shadows (Hyprland 0.57 always renders only on change: no vfr key).
 -- Applied last among the system's settings so it wins over the tiers above; user.lua still comes after.
 if turbo() then
     hl.config({
         animations = { enabled = false },
         decoration = { blur = { enabled = false }, shadow = { enabled = false } },
-        misc = { vfr = true },
     })
 end
 -- ---- end Turbo ----

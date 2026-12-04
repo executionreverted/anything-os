@@ -166,7 +166,7 @@ mod tests {
         let start = lua.find("if turbo() then").expect("the turbo block");
         let block = &lua[start..start + lua[start..].find("
 end").expect("its end")];
-        for want in ["animations = { enabled = false }", "blur = { enabled = false }", "shadow = { enabled = false }", "vfr = true"] {
+        for want in ["animations = { enabled = false }", "blur = { enabled = false }", "shadow = { enabled = false }"] {
             assert!(block.contains(want), "turbo block: {want}");
         }
         // It comes after every animation the system defines, and before the user's own file.

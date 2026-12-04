@@ -74,7 +74,7 @@ impl Settings {
             }
             ("performance", Val::Pick(p)) => {
                 self.prefs.performance = p.clone();
-                // Hyprland reads it for animations, blur, shadows and vfr (hyprland.lua) at a reload; the
+                // Hyprland reads it for animations, blur and shadows (hyprland.lua) at a reload; the
                 // shell and the backdrop follow settings.json by themselves.
                 let work = move || {
                     prefs::set(os_ui::perf::KEY, json!(p))?;
