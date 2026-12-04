@@ -112,13 +112,16 @@ pub struct ArtifactView {
     pub workspace: Option<String>,
     /// The os-mcp recipe the tile was made from (`"recipe"` in view.json; none = a hand-written spec).
     pub recipe: Option<String>,
-    /// The tile designed again for smaller sizes (`"variants": {"2x2": spec}`, from recipes): what it
-    /// shows when the layout shrinks it.
+    /// The tile designed for its other sizes: `"views": {"1x1": spec}` (the agent's) and a recipe's
+    /// `"variants"` (views.rs picks one for the size it is drawn at).
     pub variants: Vec<((u32, u32), Value)>,
     /// Layout priority: 1 notable (salience notable, ceramic or inverse), 0 normal, -1 ambient.
     pub priority: i8,
     /// When view.json last changed (the age of a static tile's data).
     pub modified: SystemTime,
+    /// What it does by itself and from the keyboard (`every`, `keys`, `logic`; play.rs). A program
+    /// os-mcp would have refused is left out (logged).
+    pub program: os_genui::program::Program,
     /// What the user set with the tile's interactive components (state.json, by element key).
     pub state: Value,
     /// What its changed values do (`"motion": {"update": "roll|flash|none"}`).
@@ -302,9 +305,10 @@ impl Canvas {
                         plate: os_genui::plate_for(&v),
                         workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
                         recipe: v["recipe"].as_str().map(String::from),
-                        variants: v["variants"]
+                        variants: v["views"]
                             .as_object()
                             .into_iter()
+                            .chain(v["variants"].as_object())
                             .flatten()
                             .filter(|(_, spec)| spec.is_object())
                             .filter_map(|(s, spec)| Some((os_bento::parse_size(s)?, spec.clone())))
@@ -317,6 +321,10 @@ impl Canvas {
                         modified,
                         // os-mcp writes state.json before view.json, so both are read together.
                         update: os_genui::Update::parse(v["motion"]["update"].as_str().unwrap_or("")),
+                        program: os_genui::program::parse(&v).unwrap_or_else(|e| {
+                            log::warn!("[canvas] {id}: program: {e}");
+                            Default::default()
+                        }),
                         state: std::fs::read_to_string(e.path().join("state.json"))
                             .ok()
                             .and_then(|t| serde_json::from_str(&t).ok())

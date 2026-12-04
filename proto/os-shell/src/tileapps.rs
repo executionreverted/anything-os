@@ -255,7 +255,10 @@ impl Shell {
                 });
             }
             Effect::Launch(id) => match self.island.launcher.app_by_id(&id) {
-                Some(e) => crate::apps::spawn(&if e.terminal { format!("os-term -e {}", crate::launcher::quote(&e.exec)) } else { e.exec.clone() }),
+                Some(e) => {
+                    self.expect_window();
+                    crate::apps::spawn(&if e.terminal { format!("os-term -e {}", crate::launcher::quote(&e.exec)) } else { e.exec.clone() });
+                }
                 None => self.actions.fail(key.to_string(), format!("no app {id}")),
             },
             Effect::Write { file, line } => {
@@ -265,7 +268,13 @@ impl Shell {
                     self.ask_to_write(Pending { artifact: artifact.to_string(), key: key.to_string(), file, line });
                 }
             }
-            Effect::Run(run) => self.actions.start(artifact.to_string(), key.to_string(), run),
+            Effect::Run(run) => {
+                // `open` hands an address to its app, which may open a window.
+                if run.argv.first().is_some_and(|p| p == "xdg-open") {
+                    self.expect_window();
+                }
+                self.actions.start(artifact.to_string(), key.to_string(), run)
+            }
             Effect::Ask(text) => self.tile_prompt(artifact, text, None),
             // Written before the state was saved (write_collections).
             Effect::Collection { .. } => {}

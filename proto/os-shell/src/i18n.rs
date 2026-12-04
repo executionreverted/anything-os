@@ -326,6 +326,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "diff_content" => ("OTHER CONTENT", "FARKLI İÇERİK"),
         "diff_source" => ("OTHER SOURCE", "FARKLI KAYNAK"),
         // Portable tiles (portable.rs): Export… and importing a .tile file.
+        "tile_stopped" => ("TILE STOPPED", "KUTUCUK DURDU"),
         "m_export" => ("Export…", "Dışa aktar…"),
         "tile_export" => ("EXPORTING", "DIŞA AKTARILIYOR"),
         "tile_exported" => ("EXPORTED", "DIŞA AKTARILDI"),

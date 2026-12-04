@@ -167,7 +167,9 @@ impl Shell {
             );
         }
 
-        let rest = if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
+        // The tile the keys go to (play.rs) wears the action colour's edge.
+        let playing = self.play.focused.as_deref() == Some(id);
+        let rest = if playing { pal.hot() } else if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
         // Lifted: the edge brightens toward the ink (depth by light, not by shadow).
         let border = mix_rgba(rest, pal.fg, 0.55 * d.lift.clamp(0.0, 1.0));
         // Body size for content sizing (dot numerals scale to the module); the chips row takes its share.
@@ -178,10 +180,20 @@ impl Shell {
         self.desk.body.set((w - 42.0, h - 42.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
         // A tile the agent just built in front of the user resolves over its skeleton (live.rs).
         let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
+        let stopped = self.stopped(id);
         let body = if broken {
             self.render_broken(id, &base, h, cx)
+        } else if let Some(why) = stopped {
+            os_genui::notice(&base, os_genui::Notice::Error, why, h < 200.0).into_any_element()
         } else {
-            self.render_staged(&self.bound_tile_spec(id), id, true, &pal, stage, cx)
+            let spec = self.bound_tile_spec(id);
+            let fade = self.views.opacity(id);
+            let content = self.render_staged(&spec, id, true, &pal, stage, cx);
+            if fade < 1.0 {
+                div().size_full().opacity(fade).child(content).into_any_element()
+            } else {
+                content
+            }
         };
         let chips = chips.map(|c| self.render_staged(&c, id, true, &pal, stage, cx));
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
@@ -297,6 +309,7 @@ impl Shell {
                     }
                     if !this.desk.edit {
                         this.canvas.keep.touch(&id_open);
+                        this.focus_tile(&id_open);
                         // Open the focus view (morphing from the tile's rect) only when there is more to see;
                         // otherwise the press travel is all that happens.
                         this.desk.motion.press(&id_open);

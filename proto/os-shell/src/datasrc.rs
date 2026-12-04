@@ -9,6 +9,12 @@
 //!        or {"collection": "expenses", "where": "…", "sort": "-date", "limit": 20}   (os-collections: {records,
 //!           count, total, sum}; read again as soon as anyone writes the collection while such a tile is on
 //!           screen: [`CollectionWatch`] waits on inotify off the UI thread)
+//!        or {"watch": "~/notes/todo.md"}             (a file as `file` reads it, read again the moment it
+//!           changes: [`PathWatch`], inotify on its folder)
+//!        or {"watch": "~/Downloads"}                 (a folder: {entries: [{name, dir, size, modified}],
+//!           count, files, folders}, newest first, no hidden entries; also followed by inotify)
+//!        or {"watch": ["df", "-h", "/"], "every": 10} (a read-only command's output, os-genui action.rs
+//!           `check_read`; at least every 2 s, only while its tile is on screen)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
@@ -54,6 +60,10 @@ pub struct Sources {
     /// The tiles on screen at the last tick, kept while a fast source waits for its tile to show: a
     /// frame that shows another set wakes the state loop (surfaces.rs).
     pub waiting_on: Option<HashSet<String>>,
+    /// The folders `watch` path sources follow, by tile, and the tiles whose folder changed.
+    paths: HashMap<String, PathWatch>,
+    path_tx: Sender<String>,
+    path_rx: Receiver<String>,
 }
 
 fn expand_env(s: &str) -> String {
@@ -107,11 +117,56 @@ fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String>
         read_file(f)
     } else if source["windows"].as_bool() == Some(true) {
         windows()
+    } else if let Some(w) = source.get("watch").filter(|w| !w.is_null()) {
+        watch(w)
     } else if let Some(name) = source["collection"].as_str() {
         let q = os_collections::Query::from_json(source)?;
         os_collections::Store::at(collections).query(name, &q, os_collections::Clock::now())
     } else {
         Err("source needs a url, a command, media, a file, the windows or a collection".into())
+    }
+}
+
+/// A `watch` source: a file or a folder under ~, or a read-only command's output.
+fn watch(w: &Value) -> Result<Value, String> {
+    if let Some(path) = w.as_str() {
+        let rest = os_genui::ops::home_file(path.trim_end_matches('/'))?;
+        let full = crate::home_dir().join(&rest);
+        if !full.is_dir() {
+            return read_file(path);
+        }
+        let entries = std::fs::read_dir(&full).map_err(|e| e.to_string())?;
+        let list = entries
+            .flatten()
+            .take(5000)
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                Some((e.file_name().to_string_lossy().into_owned(), meta.is_dir(), meta.len(), modified))
+            })
+            .collect();
+        return Ok(os_genui::ops::dir_data(list));
+    }
+    let argv: Vec<String> = w.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+    let run = os_genui::action::check_read(&argv)?;
+    let mut cmd = std::process::Command::new(&run.argv[0]);
+    crate::childenv::for_app(&mut cmd).args(run.argv[1..].iter().map(|a| match a.strip_prefix("~/") {
+        Some(rest) => crate::home_dir().join(rest).to_string_lossy().into_owned(),
+        None if a == "~" => crate::home_dir().to_string_lossy().into_owned(),
+        None => a.clone(),
+    }));
+    let out = crate::actions::run_with_timeout(cmd, Duration::from_secs(3))?;
+    Ok(parse_body(&String::from_utf8_lossy(&out)))
+}
+
+/// The folder whose changes a `watch` path source follows: the folder itself, or a file's folder.
+fn watched_dir(source: &Value) -> Option<std::path::PathBuf> {
+    let path = source.get("watch")?.as_str()?;
+    let full = crate::home_dir().join(os_genui::ops::home_file(path.trim_end_matches('/')).ok()?);
+    if full.is_dir() {
+        Some(full)
+    } else {
+        full.parent().filter(|p| p.is_dir()).map(std::path::Path::to_path_buf)
     }
 }
 
@@ -167,6 +222,11 @@ pub fn every(source: &Value) -> Duration {
     } else if source.get("collection").is_some() {
         // Writes are noticed at once (the watcher); this only re-reads now and then.
         (60, 3600)
+    } else if source.get("watch").is_some_and(Value::is_string) {
+        // inotify reads it again as it changes; this is the safety net.
+        (60, 600)
+    } else if source.get("watch").is_some() {
+        (2, 10)
     } else {
         (1, 600)
     };
@@ -188,7 +248,8 @@ impl Sources {
 
     fn with_collections(collections: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        Self { states: HashMap::new(), watch: None, collections, tx, rx, next_due: None, waiting_on: None }
+        let (path_tx, path_rx) = channel();
+        Self { states: HashMap::new(), watch: None, collections, tx, rx, next_due: None, waiting_on: None, paths: HashMap::new(), path_tx, path_rx }
     }
 
     /// Re-reads every tile bound to this collection now (a tile wrote it).
@@ -210,6 +271,24 @@ impl Sources {
         let names: Vec<String> = self.watch.iter().flat_map(|w| w.rx.try_iter()).flatten().collect();
         for name in names {
             self.refresh_collection(&name);
+        }
+    }
+
+    /// Follows the folders of `watch` path sources (on screen or not: a local read is cheap), and reads
+    /// a tile again when its folder changed.
+    fn watch_paths(&mut self, sources: &BTreeMap<String, Value>) {
+        let wanted: HashMap<&String, std::path::PathBuf> = sources.iter().filter_map(|(id, s)| Some((id, watched_dir(s)?))).collect();
+        self.paths.retain(|id, w| wanted.get(id) == Some(&w.dir));
+        for (id, dir) in wanted {
+            if !self.paths.contains_key(id) {
+                if let Some(w) = PathWatch::start(id.clone(), dir, self.path_tx.clone()) {
+                    self.paths.insert(id.clone(), w);
+                }
+            }
+        }
+        let ids: Vec<String> = self.path_rx.try_iter().collect();
+        for id in ids {
+            self.refresh_now(&id);
         }
     }
 
@@ -263,6 +342,7 @@ impl Sources {
             }
         }
         self.watch_collections(sources, visible);
+        self.watch_paths(sources);
         let mut changed = Vec::new();
         while let Ok((id, result)) = self.rx.try_recv() {
             let Some(st) = self.states.get_mut(&id) else { continue };
@@ -340,6 +420,40 @@ impl CollectionWatch {
 }
 
 impl Drop for CollectionWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.waiter.wake();
+    }
+}
+
+/// A thread that waits for changes in one folder (a `watch` source's) and sends its tile's id. Only
+/// where inotify is: elsewhere the source's interval reads it again. It stops when this is dropped.
+pub struct PathWatch {
+    dir: std::path::PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    waiter: std::sync::Arc<Waiter>,
+}
+
+impl PathWatch {
+    fn start(id: String, dir: std::path::PathBuf, tx: Sender<String>) -> Option<Self> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = std::sync::Arc::new(Waiter::new());
+        waiter.watch(&dir);
+        let (flag, wait) = (stop.clone(), waiter.clone());
+        std::thread::spawn(move || loop {
+            wait.next();
+            if flag.load(std::sync::atomic::Ordering::Relaxed) || tx.send(id.clone()).is_err() {
+                break;
+            }
+        });
+        Some(Self { dir, stop, waiter })
+    }
+}
+
+impl Drop for PathWatch {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.waiter.wake();
@@ -467,6 +581,8 @@ mod tests {
         assert_eq!(every(&json!({ "command": "x", "every": 999_999 })), Duration::from_secs(86_400));
         assert_eq!(every(&json!({ "windows": true, "every": 1 })), Duration::from_secs(2));
         assert_eq!(every(&json!({ "windows": true })), Duration::from_secs(5));
+        assert_eq!(every(&json!({ "watch": ["df", "-h"], "every": 1 })), Duration::from_secs(2));
+        assert_eq!(every(&json!({ "watch": "~/notes" })), Duration::from_secs(600));
     }
 
     #[test]
@@ -516,6 +632,20 @@ mod tests {
         s.tick(&sources, &HashSet::new());
         assert!(s.watch.is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watched_folder_reports_its_changes() {
+        let dir = std::env::temp_dir().join(format!("os-shell-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = channel();
+        let w = PathWatch::start("notes".into(), dir.clone(), tx).unwrap();
+        std::fs::write(dir.join("todo.md"), "milk\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).as_deref(), Ok("notes"));
+        drop(w);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

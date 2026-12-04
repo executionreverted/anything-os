@@ -74,6 +74,8 @@ mod tile;
 mod tileapps;
 mod topbar;
 mod turn;
+mod play;
+mod views;
 mod voice;
 mod wake;
 mod workspaces;
@@ -314,6 +316,10 @@ pub struct Shell {
     picker: mention::Picker,
     last_purge: Instant,
     /// A tool call is running (the orb flattens into its "writing" disc).
+    /// Tiles that run: ticks, keys, logic and the windows they open (play.rs).
+    play: play::Play,
+    /// Responsive tiles: the view each tile shows and its fade (views.rs).
+    views: views::Fades,
     tool_until: Option<Instant>,
     /// Settings the harness exposes (model, thinking level, mode...).
     config: Vec<settings::ConfigOption>,
@@ -431,6 +437,8 @@ impl Shell {
             last_activity: Instant::now(),
             usage: topbar::Usage::default(),
             bar: None,
+            play: Default::default(),
+            views: Default::default(),
             bar_request: None,
             bar_drag: None,
             ws: workspaces::Ws::new(),
@@ -567,6 +575,8 @@ impl Shell {
              Greet the user again in one short sentence, in {}.",
             i18n::lang_name()
         )
+             Tiles are a layer under the windows: a kit first (tile_kit), sized to their content, icon-first keys; \
+             the OS floats a window a tile opens and follows it to its workspace. \
     }
 
     fn heartbeat_prompt() -> String {
@@ -1137,7 +1147,7 @@ impl Shell {
         self.desk.born.retain(|_, t| t.elapsed().as_secs_f32() < 1.0);
         // Data-bound tiles refresh themselves; the agent is not involved.
         // A finished button action refreshes its tile's source at once (playing -> paused shows now).
-        changed |= self.tick_tileapps() | self.tick_ledger();
+        changed |= self.tick_tileapps() | self.tick_ledger() | self.tick_play();
         let (refresh, keys_changed) = self.actions.tick();
         changed |= keys_changed;
         for id in refresh {
@@ -1156,6 +1166,7 @@ impl Shell {
         self.drain_fx();
         changed
     }
+            self.views.retain(|id| self.canvas.views.contains_key(id));
 }
 
 fn main() {

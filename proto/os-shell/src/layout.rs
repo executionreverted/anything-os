@@ -111,7 +111,7 @@ impl Shell {
         if let Some(known) = entry.1.get(&key) {
             return *known;
         }
-        let shows = view.variants.iter().any(|(v, _)| *v == drawn) || {
+        let shows = crate::views::pick(view.size, &view.variants, drawn).is_some() || {
             let (bw, bh) = body_px(drawn, cells);
             !crate::canvas::estimate(&self.bound_spec(id), bw, true).clipped(bh)
         };
@@ -119,12 +119,15 @@ impl Shell {
         shows
     }
 
-    /// The tile's spec as drawn in its grid cell: the variant for the size the layout gave it, if the
-    /// tile has one, with live data and the clock bound in.
+    /// The tile's spec as drawn in its grid cell: its view for the size the layout gave it (views.rs),
+    /// with live data and the clock bound in.
     pub(crate) fn bound_tile_spec(&self, id: &str) -> Value {
         let Some(view) = self.canvas.views.get(id) else { return Value::Null };
-        let drawn = self.desk.layout.drawn.get(id).copied();
-        match view.variants.iter().find(|(s, _)| Some(*s) == drawn && *s != view.size) {
+        let drawn = self.desk.layout.drawn.get(id).copied().unwrap_or(view.size);
+        let picked = crate::views::pick(view.size, &view.variants, drawn);
+        let mode = self.desk.motion.mode;
+        self.views.note(id, picked, mode.lean || mode.reduce);
+        match picked.and_then(|p| view.variants.iter().find(|(s, _)| *s == p)) {
             Some((_, spec)) => crate::datasrc::bind(spec, self.source_data(id), Some(&view.state)),
             None => self.bound_spec(id),
         }

@@ -31,6 +31,8 @@ os-rules = { path = "../os-rules" }
 os-collections = { path = "../os-collections" }
 # Entities in text (a launcher query, a pasted clipboard entry, a notification) become action chips (sense.rs).
 os-sense = { path = "../os-sense" }
+# Tile logic: the sandboxed Luau runtime of tiles that run (play.rs).
+os-logic = { path = "../os-logic" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"

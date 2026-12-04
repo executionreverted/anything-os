@@ -219,12 +219,21 @@ impl Shell {
                         let mut text = input.text().to_string();
                         text.pop();
                         input.set_text(text, window, cx);
+        // A running tile (open or focused, play.rs) takes the keys it binds while the composer is closed;
+        // never one with Ctrl, Alt or Super (the shell's and the compositor's shortcuts).
+        if !self.desk.typing && !(m.control || m.alt || m.platform) && self.play_key(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
                     });
                     self.fx(Fx::KeyBack, None);
                 }
             }
             "escape" => {
-                if self.desk.expanded.is_some() {
+                if self.unfocus_tile() {
+                    // The running tile lets go first; the next Escape closes what is open.
+                } else if self.desk.expanded.is_some() {
                     self.close_tile();
                 } else if self.desk.typing {
                     // Closing keeps the draft and the chips; reopening continues where it stopped.

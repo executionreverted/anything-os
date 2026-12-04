@@ -279,6 +279,7 @@ impl Shell {
                 self.actions.wake_at(),
                 self.sources.wake_at(),
             ]
+                self.play_wake(),
             .into_iter()
             .flatten(),
         );
@@ -294,7 +295,7 @@ impl Shell {
 
     /// The desktop surface needs another frame: OR of its parts (non-short-circuit, every part steps).
     fn desktop_animating(&mut self, dt: f32) -> bool {
-        self.desk.animating(dt) | self.present.animating(dt)
+        self.desk.animating(dt) | self.present.animating(dt) | self.views.animating()
     }
 
     /// The dock surface needs another frame: OR of its parts (non-short-circuit, every part steps).
@@ -355,6 +356,9 @@ impl Shell {
                 let on_dock = part == Part::All && this.desk.hit.iter().any(|(hx, hy, hw, hh)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh);
                 if !on_dock && (this.dismiss_voice() | this.dismiss_away()) {
                     cx.notify();
+                if !on_dock {
+                    this.play_press(x, y);
+                }
                 }
             }));
         }
