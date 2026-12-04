@@ -193,7 +193,7 @@ export OPENCODE_CONFIG=/etc/os/opencode.json
 if [ -f "$HOME/.config/os/secrets.env" ]; then
   set -a; . "$HOME/.config/os/secrets.env"; set +a
 fi
-export RUST_LOG=${RUST_LOG:-info}
+export RUST_LOG=${RUST_LOG:-warn,os_shell=info}
 
 # Secrets (gnome-keyring, socket-activated) and the SSH agent (gcr-ssh-agent.socket).
 # tty1 autologin hands PAM no password, so pam_gnome_keyring could never unlock an encrypted login

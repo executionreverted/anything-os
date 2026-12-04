@@ -53,7 +53,7 @@ impl FrameStats {
             let avg = self.sum.as_secs_f64() * 1000.0 / self.frames as f64;
             let max = self.max.as_secs_f64() * 1000.0;
             self.text = format!("{fps:.0} FPS, AVG {avg:.1} MS, MAX {max:.1} MS").into();
-            log::info!("fps: {fps:.1} avg_ms: {avg:.2} max_ms: {max:.2}");
+            log::debug!("fps: {fps:.1} avg_ms: {avg:.2} max_ms: {max:.2}");
             self.window_start = now;
             self.frames = 0;
             self.sum = Duration::ZERO;
