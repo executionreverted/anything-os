@@ -102,7 +102,7 @@ pacstrap -K "$MNT" \
   mesa vulkan-intel vulkan-radeon vulkan-swrast vulkan-icd-loader vulkan-tools \
   nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
-  firefox xdg-utils nodejs npm git ripgrep \
+  firefox xdg-utils nodejs npm git github-cli ripgrep \
   imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip librsvg \
   poppler ffmpeg udisks2 \
   zram-generator \
