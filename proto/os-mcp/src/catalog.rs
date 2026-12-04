@@ -750,6 +750,105 @@ pub const ENTRIES: &[Entry] = &[
         preview: none,
         plate: None,
     },
+    Entry {
+        id: "load",
+        kit: "load",
+        name: ("Load average", "Yük ortalaması"),
+        about: ("The load over 1, 5 and 15 minutes", "1, 5 ve 15 dakikalık yük"),
+        category: "developer",
+        sizes: &["2x1", "1x1", "2x2"],
+        params: no_params,
+        preview: |_| json!({ "m1": "0.52", "m5": "0.61", "m15": "0.48", "v": 13, "cores": 4 }),
+        plate: None,
+    },
+    Entry {
+        id: "dev-time",
+        kit: "devtime",
+        name: ("Dev time", "Geliştirici saati"),
+        about: ("UTC and the unix timestamp", "UTC ve unix zaman damgası"),
+        category: "developer",
+        sizes: &["2x1", "1x1"],
+        params: no_params,
+        preview: |_| json!({ "utc": "13:32", "unix": "1796391120" }),
+        plate: None,
+    },
+    Entry {
+        id: "inbox-note",
+        kit: "notes",
+        name: ("Inbox note", "Gelen not"),
+        about: ("A line a time, added to ~/Notes/inbox.md", "Satır satır, ~/Notes/inbox.md dosyasına eklenir"),
+        category: "productivity",
+        sizes: &["2x2"],
+        params: |_| json!({ "file": "~/Notes/inbox.md" }),
+        preview: inbox_preview,
+        plate: None,
+    },
+    Entry {
+        id: "music",
+        kit: "folder",
+        name: ("Music", "Müzik"),
+        about: ("The music folder and its newest files", "Müzik klasörü ve en yeni dosyalar"),
+        category: "media",
+        sizes: &["2x1", "2x2"],
+        params: |_| json!({ "dir": "Music" }),
+        preview: |_| folder_preview("Music"),
+        plate: None,
+    },
+    Entry {
+        id: "coffee",
+        kit: "counter",
+        name: ("Coffee", "Kahve"),
+        about: ("Cups today, against a goal of four", "Bugünkü fincanlar, hedef dört"),
+        category: "health",
+        sizes: &["2x1", "2x2"],
+        params: |tr| json!({ "label": if tr { "Kahve" } else { "Coffee" }, "goal": 4 }),
+        preview: none,
+        plate: None,
+    },
+    Entry {
+        id: "laundry",
+        kit: "timer",
+        name: ("Laundry", "Çamaşır"),
+        about: ("Forty-five minutes until the wash is done", "Yıkama bitene kırk beş dakika"),
+        category: "home",
+        sizes: &["2x1"],
+        params: |tr| json!({ "mode": "countdown", "minutes": 45, "label": if tr { "Çamaşır" } else { "Laundry" } }),
+        preview: none,
+        plate: None,
+    },
+    Entry {
+        id: "tea",
+        kit: "timer",
+        name: ("Tea", "Çay"),
+        about: ("Four minutes for the tea to steep", "Çayın demlenmesi için dört dakika"),
+        category: "home",
+        sizes: &["2x1"],
+        params: |tr| json!({ "mode": "countdown", "minutes": 4, "label": if tr { "Çay" } else { "Tea" } }),
+        preview: none,
+        plate: None,
+    },
+    Entry {
+        id: "packing",
+        kit: "tick",
+        name: ("Packing list", "Bavul listesi"),
+        about: ("Things to pack, ticked off", "Bavula girecekler, işaretlenir"),
+        category: "home",
+        sizes: &["2x2"],
+        params: |tr| json!({ "title": if tr { "Bavul" } else { "Packing" }, "items": if tr { ["Pasaport", "Şarj aleti", "Diş fırçası", "Ceket", "Kulaklık", "İlaçlar", "Cüzdan", "Gözlük"] } else { ["Passport", "Charger", "Toothbrush", "Jacket", "Headphones", "Medicine", "Wallet", "Glasses"] } }),
+        preview: none,
+        plate: None,
+    },
+    Entry {
+        id: "rain",
+        kit: "sky",
+        name: ("Rain chance", "Yağış ihtimali"),
+        about: ("Today's chance of rain and the humidity", "Bugünkü yağış ihtimali ve nem"),
+        category: "weather",
+        sizes: &["2x1", "1x1"],
+        params: |_| json!({ "what": "rain" }),
+        preview: |_| sky_preview(),
+        plate: None,
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -807,14 +906,14 @@ pub fn moon_disc(phase: f64) -> Value {
                 .map(|x| {
                     let (dx, dy) = (x as f64 - 5.0, y as f64 - 5.0);
                     if dx * dx + dy * dy > r * r {
-                        return '0';
+                        return '.';
                     }
                     let t = (r * r - dy * dy).sqrt() * (2.0 * std::f64::consts::PI * phase).cos();
                     let lit = if phase < 0.5 { dx >= t } else { dx <= -t };
                     if lit {
-                        '1'
+                        '#'
                     } else {
-                        '0'
+                        '.'
                     }
                 })
                 .collect()
@@ -842,7 +941,11 @@ fn processes_preview() -> Value {
 }
 
 fn folder_preview(dir: &str) -> Value {
-    let names: [&str; 4] = if dir == "Pictures" { ["screenshot-0412.png", "ankara.jpg", "logo.svg", "desk.jpg"] } else { ["os-notes.pdf", "invoice-12.pdf", "photo.jpg", "setup.tar.zst"] };
+    let names: [&str; 4] = match dir {
+        "Pictures" => ["screenshot-0412.png", "ankara.jpg", "logo.svg", "desk.jpg"],
+        "Music" => ["blue-in-green.flac", "so-what.flac", "flamenco-sketches.flac", "all-blues.flac"],
+        _ => ["os-notes.pdf", "invoice-12.pdf", "photo.jpg", "setup.tar.zst"],
+    };
     json!({ "n": 14, "newest": names[0], "names": names })
 }
 
@@ -856,10 +959,16 @@ fn payday_params(tr: bool) -> Value {
 
 fn sky_preview() -> Value {
     json!({
-        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "wind_speed_10m": 13.0, "wind_gusts_10m": 27.0 },
+        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "wind_gusts_10m": 27.0 },
         "hourly": { "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
-        "daily": { "sunrise": ["2026-12-04T07:12"], "sunset": ["2026-12-04T16:51"], "uv_index_max": [1.4] }
+        "daily": { "sunrise": ["2026-12-04T07:12"], "sunset": ["2026-12-04T16:51"], "uv_index_max": [1.4], "precipitation_probability_max": [20] }
     })
+}
+
+fn inbox_preview(tr: bool) -> Value {
+    let lines: Vec<&str> = if tr { vec!["- süt al", "- Ada'yı ara", "- taslağı gönder", "- bisikleti tamir et", "- faturayı öde", "- pazar için kek"] } else { vec!["- buy milk", "- call Ada", "- send the draft", "- fix the bike", "- pay the invoice", "- cake for Sunday"] };
+    json!({ "text": lines.join("
+"), "lines": lines, "tail": lines, "count": lines.len() })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1039,7 +1148,7 @@ mod tests {
     /// their preview data has (so a preview shows what the tile will).
     #[test]
     fn local_commands_answer_like_their_previews() {
-        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder"].contains(&e.kit)) {
+        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder", "load", "devtime"].contains(&e.kit)) {
             let v = preview(e, e.sizes[0], false).unwrap();
             let out = crate::probe::fetch(&v["source"]).unwrap_or_else(|| panic!("{}: no command", e.id));
             let out = out.unwrap_or_else(|why| panic!("{}: {why}", e.id));
@@ -1050,10 +1159,10 @@ mod tests {
 
     #[test]
     fn the_moon_disc_waxes_from_the_right() {
-        let lit = |p: f64| moon_disc(p).as_array().unwrap().iter().map(|r| r.as_str().unwrap().matches('1').count()).sum::<usize>();
+        let lit = |p: f64| moon_disc(p).as_array().unwrap().iter().map(|r| r.as_str().unwrap().matches('#').count()).sum::<usize>();
         assert!(lit(0.02) < 10 && lit(0.5) > 80, "new {} full {}", lit(0.02), lit(0.5));
         let row = moon_disc(0.25)[5].as_str().unwrap().to_string();
-        assert!(row.ends_with('1') && row.starts_with('0'), "first quarter lights the right half: {row}");
+        assert!(row.ends_with('#') && row.starts_with('.'), "first quarter lights the right half: {row}");
     }
 
     #[test]

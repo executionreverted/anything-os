@@ -15,7 +15,7 @@ const METRICS: &[&str] = &["cpu", "memory", "disk", "battery", "temp"];
 const DIRS: &[&str] = &["Downloads", "Documents", "Pictures", "Desktop", "Music"];
 const CHANCES: &[&str] = &["dice", "coin", "decide"];
 const BILLS: &[&str] = &["tip", "split"];
-const SKIES: &[&str] = &["temperature", "wind", "sun", "uv"];
+const SKIES: &[&str] = &["temperature", "wind", "sun", "uv", "rain"];
 
 pub const KITS: &[Kit] = &[
     Kit { id: "today", about: "big date and the reminders ahead", params: &[], sizes: &["2x2", "4x2"], build: today },
@@ -40,11 +40,13 @@ pub const KITS: &[Kit] = &[
     Kit { id: "bill", about: "tip|split a bill", params: &[p("mode", P::Choice(BILLS))], sizes: &["2x2"], build: bill },
     Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
+    Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
+    Kit { id: "devtime", about: "UTC time and the unix timestamp", params: &[], sizes: &["2x1", "1x1"], build: devtime },
     Kit { id: "sticky", about: "one note on paper, rewritten in place", params: &[p("note", P::Text)], sizes: &["2x1"], build: sticky },
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo"];
+pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "devtime"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -117,12 +119,12 @@ fn progress(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 /// awk over the unix time: the phase (0 new .. 0.5 full .. 1) from a known new moon, the lit share, the
-/// phase's index (0-7) and an 11x11 disc: lit cells `1`, the dark part and the corners `0`.
-const MOON_AWK: &str = r#"{s=$1; syn=29.530588853; ph=((s-947182440)/86400)/syn; ph=ph-int(ph); lit=(1-cos(2*3.14159265*ph))/2;
+/// phase's index (0-7) and an 11x11 disc for a Cells grid: lit cells `#`, the dark part and the corners `.`.
+const MOON_AWK: &str = r##"{s=$1; syn=29.530588853; ph=((s-947182440)/86400)/syn; ph=ph-int(ph); lit=(1-cos(2*3.14159265*ph))/2;
 i=int(ph*8+0.5)%8; printf "{\"lit\":%d,\"phase\":%d,\"age\":%d,\"disc\":[", lit*100+0.5, i, ph*syn;
 r=5.2; for(y=0;y<11;y++){ printf "%s\"", (y?",":""); for(x=0;x<11;x++){ dx=x-5; dy=y-5; on=0;
 if(dx*dx+dy*dy<=r*r){ w=sqrt(r*r-dy*dy); t=w*cos(2*3.14159265*ph); if(ph<0.5){on=(dx>=t)}else{on=(dx<=-t)} }
-printf "%d", on } printf "\"" } printf "]}"}"#;
+printf "%s", (on?"#":".") } printf "\"" } printf "]}"}"##;
 
 fn moon(cx: &Cx) -> Result<Value, String> {
     let names: [&str; 8] = if cx.tr {
@@ -135,13 +137,13 @@ fn moon(cx: &Cx) -> Result<Value, String> {
     for i in (0..7).rev() {
         name = format!("data.phase == {i} ? '{}' : {name}", names[i]);
     }
-    let disc = el("Glyph", json!({ "key": "disc", "bitmap": "{{disc}}" }));
+    let disc = el("Cells", json!({ "key": "disc", "cells": "{{disc}}" }));
     let phase = format!("{{{{= {name}}}}}");
     let spec = if cx.rows() == 1 {
-        let lit = el("Metric", json!({ "key": "lit", "label": phase, "value": "{{lit}}", "unit": cx.t("% lit", "% aydınlık") }));
+        let lit = el("Display", json!({ "key": "lit", "label": format!("{{{{= {name} + ', %'}}}}"), "value": "{{lit}}" }));
         row(vec![(4, disc), (8, lit)])
     } else {
-        let lit = el("Metric", json!({ "key": "lit", "label": phase, "value": "{{lit}}", "unit": "%", "delta": cx.t("lit", "aydınlık") }));
+        let lit = el("Metric", json!({ "key": "lit", "label": phase, "value": "{{lit}}", "unit": cx.t("% lit", "% aydınlık") }));
         col(vec![disc, lit])
     };
     let command = format!("date +%s | awk '{MOON_AWK}'");
@@ -367,7 +369,7 @@ fn network(cx: &Cx) -> Result<Value, String> {
         (_, 1) => row(vec![(6, down("down")), (6, up("up"))]),
         _ => col(vec![
             row(vec![(6, down("down")), (6, up("up"))]),
-            el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Download, last minutes", "İndirme, son dakikalar"), "height": 130 })),
+            el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Download history", "İndirme geçmişi"), "height": 130 })),
         ]),
     };
     Ok(json!({ "title": cx.t("Network", "Ağ"), "spec": spec, "source": { "command": NETWORK_CMD, "every": 5 } }))
@@ -410,7 +412,7 @@ fn mic(cx: &Cx) -> Result<Value, String> {
     let label = format!("{{{{= data.muted ? '{}' : '{}'}}}}", cx.t("Mic muted", "Mikrofon kapalı"), cx.t("Microphone", "Mikrofon"));
     let level = el("Metric", json!({ "key": "level", "label": label, "value": "{{v}}", "unit": "%" }));
     let key = el("Button", json!({ "icon": "mic-off", "label": cx.t("Mute or unmute", "Sustur ya da aç"), "run": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"] }));
-    Ok(json!({ "title": cx.t("Microphone", "Mikrofon"), "spec": row(vec![(8, level), (4, key)]), "source": { "command": MIC_CMD, "every": 5 } }))
+    Ok(json!({ "title": cx.t("Microphone", "Mikrofon"), "spec": row(vec![(9, level), (3, key)]), "source": { "command": MIC_CMD, "every": 5 } }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,11 +466,11 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         let side = format!("{{{{= state.c == 'H' ? '{}' : state.c == 'T' ? '{}' : '-'}}}}", cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"));
         let flip = roll(json!({ "c": "=random(2) == 0 ? 'H' : 'T'", "n": "=(state.n || 0) + 1" }));
         let spec = if cx.rows() == 1 {
-            row(vec![(8, el("Metric", json!({ "key": "side", "label": cx.t("Coin", "Yazı tura"), "value": side }))), (4, flip)])
+            row(vec![(9, el("Metric", json!({ "key": "side", "label": cx.t("Coin", "Yazı tura"), "value": side }))), (3, flip)])
         } else {
             col(vec![
                 el("Display", json!({ "key": "side", "label": cx.t("Coin", "Yazı tura"), "value": side })),
-                row(vec![(8, el("Metric", json!({ "key": "flips", "label": cx.t("Flips", "Atış"), "value": "{{= state.n || 0}}" }))), (4, flip)]),
+                row(vec![(9, el("Metric", json!({ "key": "flips", "label": cx.t("Flips", "Atış"), "value": "{{= state.n || 0}}" }))), (3, flip)]),
             ])
         };
         return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": spec, "state": { "c": "", "n": 0 } }));
@@ -488,7 +490,7 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         } else {
             col(vec![
                 el("Display", json!({ "key": "answer", "label": cx.t("Ask, then press", "Sor, sonra bas"), "value": answer })),
-                row(vec![(8, el("Metric", json!({ "key": "asked", "label": cx.t("Asked", "Soruldu"), "value": "{{= state.n || 0}}" }))), (4, ask)]),
+                row(vec![(9, el("Metric", json!({ "key": "asked", "label": cx.t("Asked", "Soruldu"), "value": "{{= state.n || 0}}" }))), (3, ask)]),
             ])
         };
         return Ok(json!({ "title": cx.t("Decide", "Karar ver"), "spec": spec, "state": { "n": 0 } }));
@@ -501,8 +503,8 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         col(vec![
             el("Display", json!({ "key": "dice", "label": cx.t("Dice", "Zar"), "value": faces })),
             row(vec![
-                (8, el("Metric", json!({ "key": "sum", "label": cx.t("Total", "Toplam"), "value": "{{= (state.a || 0) + (state.b || 0)}}" }))),
-                (4, both),
+                (9, el("Metric", json!({ "key": "sum", "label": cx.t("Total", "Toplam"), "value": "{{= (state.a || 0) + (state.b || 0)}}" }))),
+                (3, both),
             ]),
         ])
     };
@@ -518,7 +520,7 @@ fn since(cx: &Cx) -> Result<Value, String> {
     let days = "{{= state.at ? floor((now - state.at) / 86400) : '-'}}";
     let done = el("Button", json!({ "icon": "check", "label": cx.t("Done just now", "Az önce yapıldı"), "do": { "set": { "at": "=now" } } }));
     let spec = if cx.rows() == 1 {
-        row(vec![(8, el("Metric", json!({ "key": "days", "label": cx.t("Days ago", "Gün önce"), "value": days }))), (4, done)])
+        row(vec![(9, el("Metric", json!({ "key": "days", "label": cx.t("Days ago", "Gün önce"), "value": days }))), (3, done)])
     } else {
         let hint = format!("{{{{= state.at ? '' : '{}'}}}}", cx.t("Press the key when it is done", "Yapınca tuşa bas"));
         col(vec![
@@ -598,7 +600,7 @@ fn sky(cx: &Cx) -> Result<Value, String> {
         return Err("kit sky: lat -90..90, lon -180..180".into());
     }
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m&daily=sunrise,sunset,uv_index_max&hourly=temperature_2m&forecast_hours=12&forecast_days=1&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m&daily=sunrise,sunset,uv_index_max,precipitation_probability_max&hourly=temperature_2m&forecast_hours=12&forecast_days=1&timezone=auto"
     );
     let what = cx.text("what").unwrap_or_else(|| "temperature".into());
     let one = cx.size == "1x1";
@@ -625,6 +627,14 @@ fn sky(cx: &Cx) -> Result<Value, String> {
             let dots = el("Heatmap", json!({ "key": "day", "data": band, "rows": 2, "levels": 1, "max": 1, "label": cx.t("The day, a dot an hour", "Gün, saat başı bir nokta") }));
             (cx.t("Sun", "Güneş"), col(vec![rise_set(), dots]))
         }
+        "rain" if one => (cx.t("Rain", "Yağmur"), el("Display", json!({ "key": "rain", "label": cx.t("Rain chance, %", "Yağış ihtimali, %"), "value": "{{daily.precipitation_probability_max[0]}}" }))),
+        "rain" => (
+            cx.t("Rain", "Yağmur"),
+            row(vec![
+                (6, el("Metric", json!({ "key": "rain", "label": cx.t("Rain chance", "Yağış ihtimali"), "value": "{{daily.precipitation_probability_max[0]}}", "unit": "%" }))),
+                (6, el("Metric", json!({ "key": "humidity", "label": cx.t("Humidity", "Nem"), "value": "{{current.relative_humidity_2m}}", "unit": "%" }))),
+            ]),
+        ),
         "uv" => (cx.t("UV index", "UV indeksi"), el("Display", json!({ "key": "uv", "label": cx.t("UV peak today", "Bugünkü UV zirvesi"), "value": "{{daily.uv_index_max[0]|round}}" }))),
         _ if one => (cx.t("Temperature", "Sıcaklık"), el("Display", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" }))),
         _ if cx.rows() == 1 => (
@@ -643,4 +653,42 @@ fn sky(cx: &Cx) -> Result<Value, String> {
         ),
     };
     Ok(json!({ "title": title, "spec": spec, "source": { "url": url, "every": 900 } }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Load: the kernel's load average, and the one-minute load as a share of the cores.
+// ---------------------------------------------------------------------------------------------
+
+const LOAD_CMD: &str = r#"awk -v n="$(awk '/^processor/{c++} END{print c+0}' /proc/cpuinfo)" 'BEGIN{if(n<1)n=1} {p=$1/n*100; if(p>100)p=100; printf "{\"m1\":\"%s\",\"m5\":\"%s\",\"m15\":\"%s\",\"v\":%d,\"cores\":%d}", $1, $2, $3, p, n}' /proc/loadavg"#;
+
+fn load(cx: &Cx) -> Result<Value, String> {
+    let m = |k: &str, label: &str| el("Metric", json!({ "key": k, "label": label, "value": format!("{{{{{k}}}}}") }));
+    let (one, five, fifteen) = (cx.t("1 minute", "1 dakika"), cx.t("5 minutes", "5 dakika"), cx.t("15 minutes", "15 dakika"));
+    let spec = match (cx.size.as_str(), cx.rows()) {
+        ("1x1", _) => el("Display", json!({ "key": "m1", "label": cx.t("Load, 1 min", "Yük, 1 dk"), "value": "{{m1}}" })),
+        (_, 1) => row(vec![(6, m("m1", one)), (6, el("Metric", json!({ "key": "per", "label": cx.t("Per core", "Çekirdek başına"), "value": "{{v}}", "unit": "%" })))]),
+        _ => col(vec![
+            el("Ring", json!({ "key": "per", "label": cx.t("Per core", "Çekirdek başına"), "value": "{{v}}", "unit": "%", "warn": 90 })),
+            row(vec![(4, m("m1", one)), (4, m("m5", five)), (4, m("m15", fifteen))]),
+        ]),
+    };
+    Ok(json!({ "title": cx.t("Load average", "Yük ortalaması"), "spec": spec, "source": { "command": LOAD_CMD, "every": 10 } }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dev time: UTC and the unix timestamp, for logs and timestamps.
+// ---------------------------------------------------------------------------------------------
+
+const DEVTIME_CMD: &str = r#"printf '{"utc":"%s","unix":"%s"}' "$(date -u +%H:%M)" "$(date +%s)""#;
+
+fn devtime(cx: &Cx) -> Result<Value, String> {
+    let spec = if cx.size == "1x1" {
+        el("Display", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))
+    } else {
+        row(vec![
+            (5, el("Metric", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))),
+            (7, el("Metric", json!({ "key": "unix", "label": cx.t("Unix time", "Unix zamanı"), "value": "{{unix}}" }))),
+        ])
+    };
+    Ok(json!({ "title": cx.t("Dev time", "Geliştirici saati"), "spec": spec, "source": { "command": DEVTIME_CMD, "every": 15 } }))
 }
