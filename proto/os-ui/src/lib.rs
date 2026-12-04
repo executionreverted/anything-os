@@ -10,6 +10,7 @@ pub mod fswatch;
 pub mod icons;
 pub mod input;
 pub mod look;
+pub mod mascot;
 pub mod motion;
 pub mod perf;
 pub mod plates;
