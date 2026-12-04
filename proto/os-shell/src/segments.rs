@@ -54,6 +54,9 @@ impl Shell {
     pub(crate) fn track_turn(&mut self) {
         if !self.turn_active() {
             self.island.turn = None;
+            // A turn that ended without its prompt's answer (the agent exited, a timeout, a refusal):
+            // the Plan Strip folds as stopped.
+            self.island.plan.finish(false, Instant::now());
             return;
         }
         if self.island.turn.is_none() && self.island.choices.as_ref().map_or(false, |c| c.transient) {
@@ -75,6 +78,10 @@ impl Shell {
 
     pub(crate) fn caption_tab_target(&self) -> Option<Target> {
         self.island.turn.as_ref()?;
+        // The Plan Strip carries the turn's state and time while it is up.
+        if self.plan_up() {
+            return None;
+        }
         let text = self.tab_word().chars().count();
         let w = 14.0 + 12.0 + 8.0 + text as f32 * MONO_10 + 18.0 + dotmatrix::width_for(5, TIMER_DOT) + 14.0;
         Some(Target::new(w.max(160.0), TAB_H, style::RADIUS_KEY))

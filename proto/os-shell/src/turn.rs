@@ -79,6 +79,8 @@ impl Shell {
         }
         write("turn.json", &record);
         self.turn.record = record;
+        // The Plan Strip follows the user's own turns only (plan.rs).
+        self.island.plan.begin((kind == PromptKind::User).then(|| words(text)), std::time::Instant::now());
     }
 
     /// A tool call (or its update) of the running turn: files it reads and pages it fetches join the record.

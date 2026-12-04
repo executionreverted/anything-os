@@ -260,6 +260,7 @@ impl Shell {
         self.island.want(Slot::Toast, toast);
         let tray = self.tray_target(vw);
         self.island.want(Slot::Tray, tray);
+        self.want_plan(vw);
         let top = self.top_target(vw);
         self.island.want_top(top);
 
@@ -334,6 +335,7 @@ impl Shell {
             Slot::Choices => self.render_choices(cx),
             Slot::Toast => self.render_toast(cx),
             Slot::Tray => self.render_chip_tray(p.content_w, cx),
+            Slot::Plan => self.render_plan(p.content_w, cx),
             Slot::Top => match self.island.top() {
                 Some(kind) => self.render_top(kind, p.content_w, true, cx),
                 None => div().into_any_element(),
@@ -840,7 +842,7 @@ impl Shell {
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
         // The strip's late dark step on a waiting ask (island.rs `Strip::alert`).
         let ask = self.permission.as_ref().and_then(|a| [a.since + Duration::from_millis(20_000), a.since + Duration::from_millis(20_300)].into_iter().find(|t| *t > now));
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), ask]
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.plan_wake(), ask]
             .into_iter()
             .flatten()
             .filter(|t| *t > now)

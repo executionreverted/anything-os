@@ -37,13 +37,16 @@ pub(crate) enum Slot {
     /// A screenshot or recording that was just saved (capture.rs).
     Toast,
     Tray,
+    /// The Plan Strip of a multi-step turn, then its receipt (plan.rs). Under the top segment, so a
+    /// permission ask stands on the strip whose step it notches.
+    Plan,
     Top,
     /// The conversation panel (voice.rs): not one of the Island's springs (it sizes and places itself
     /// on the Island's live top edge), only part of its silhouette, so both read as one body.
     Voice,
 }
 
-const ORDER: [Slot; 9] = [Slot::Dock, Slot::Activity, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Top];
+const ORDER: [Slot; 10] = [Slot::Dock, Slot::Activity, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Plan, Slot::Top];
 
 /// What the top segment holds (one at a time; switching morphs the segment across).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -377,7 +380,7 @@ pub(crate) struct Turn {
 
 pub struct Island {
     clock: Clock,
-    segs: [Seg; 9],
+    segs: [Seg; 10],
     top: Option<Top>,
     prev_top: Option<PrevTop>,
     moving: bool,
@@ -403,6 +406,8 @@ pub struct Island {
     pub(crate) timeline: crate::timeline_ui::TimelineView,
     pub(crate) scrub: crate::scrub::Scrub,
     pub(crate) activities: crate::activity::Activities,
+    /// The running turn's steps and the last one's receipt (plan.rs).
+    pub(crate) plan: crate::plan::Plan,
 }
 
 impl Island {
@@ -430,6 +435,7 @@ impl Island {
             timeline: crate::timeline_ui::TimelineView::new(),
             scrub: crate::scrub::Scrub::new(),
             activities: crate::activity::Activities::default(),
+            plan: crate::plan::Plan::default(),
         }
     }
 

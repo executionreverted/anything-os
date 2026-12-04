@@ -62,6 +62,7 @@ mod onboardui;
 mod onboardpw;
 mod orb;
 mod osd;
+mod plan;
 mod overview;
 mod portable;
 mod present;
@@ -150,6 +151,8 @@ struct PermissionAsk {
     key: String,
     /// When the ask appeared: keys are ignored for a moment so an Enter meant for the prompt can't allow it.
     since: Instant,
+    /// The tool call it asks for (its step in the Plan Strip, plan.rs).
+    call: Option<String>,
 }
 
 /// Keys pressed this soon after an ask appears are swallowed.
@@ -809,6 +812,8 @@ impl Shell {
                     self.usage.on_turn(usage);
                     self.write_usage();
                 }
+                // The Plan Strip folds into its receipt.
+                self.island.plan.finish(reason == "end_turn", Instant::now());
                 let label = self.caption_label();
                 if self.current_kind == PromptKind::Heartbeat {
                     self.last_heartbeat_done = Some(Instant::now());
@@ -878,6 +883,10 @@ impl Shell {
             self.note_build(kind, u);
             self.note_tool(u);
             self.ledger_note(u);
+        }
+        // The Plan Strip follows the turn's plan and tool calls (plan.rs).
+        if !self.loading {
+            self.island.plan.on_update(u, Instant::now());
         }
         if let Some(opts) = u.get("configOptions") {
             let parsed = settings::parse(opts);
@@ -963,6 +972,7 @@ impl Shell {
                 reject: find(&["reject_once", "reject_always"]),
                 key,
                 since: Instant::now(),
+                call: params.pointer("/toolCall/toolCallId").and_then(|c| c.as_str()).map(str::to_string),
             };
             let auto = !must_ask && match approvals_pref() {
                 Approvals::All => true,
@@ -975,6 +985,9 @@ impl Shell {
                 self.answer_permission(true);
                 self.show_caption(i18n::t("auto_allowed"), &title, false, 2.0);
                 return;
+            }
+            if let Some(tool) = params.get("toolCall") {
+                self.island.plan.on_permission(tool, Instant::now());
             }
             self.permission = Some(ask);
             self.sys(format!("permission requested: {title}"));
@@ -1009,6 +1022,9 @@ impl Shell {
 
     fn answer_permission(&mut self, allow: bool) {
         let Some(ask) = self.permission.take() else { return };
+        if let Some(call) = ask.call.as_deref() {
+            self.island.plan.answered(call);
+        }
         let option = if allow { ask.allow } else { ask.reject };
         let outcome = match option {
             Some(opt) => json!({ "outcome": { "outcome": "selected", "optionId": opt } }),
@@ -1018,6 +1034,19 @@ impl Shell {
             agent.respond(ask.id, outcome);
         }
         self.show_caption(if allow { i18n::t("allowed") } else { i18n::t("denied") }, "", !allow, 0.0);
+        self.state = AgentState::Thinking;
+    }
+
+    /// The turn is being cancelled: a pending ask is answered as cancelled (ACP wants every open
+    /// permission request answered so; the harness then ends the turn with stopReason cancelled).
+    pub(crate) fn cancel_asks(&mut self) {
+        let Some(ask) = self.permission.take() else { return };
+        if let Some(call) = ask.call.as_deref() {
+            self.island.plan.answered(call);
+        }
+        if let Some(agent) = self.agent.as_mut() {
+            agent.respond(ask.id, json!({ "outcome": { "outcome": "cancelled" } }));
+        }
         self.state = AgentState::Thinking;
     }
 
