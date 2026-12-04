@@ -32,8 +32,9 @@ pub const TOOLS: &[Tool] = &[
         name: "arrange",
         describe: || {
             "Rearranges the desktop: order (tile ids, top to bottom), sizes ({id: \"2x1\"}) and groups ([{label, ids}]). \
-             Ids you leave out keep their relative order after the ones you list. Ordered tiles leave the cells the \
-             user dropped them on; sizes you set stay fixed (the OS no longer shrinks or widens them). A snapshot is taken first and the \
+             Ids you leave out keep their relative order after the ones you list. An order lays every workspace out \
+             again, packed in that order (it replaces the cells the user moved tiles to); sizes you set stay fixed and \
+             keep each tile's top-left cell. To move one tile, give render_ui its cell instead. A snapshot is taken first and the \
              user gets KEEP / REVERT chips; the change stays provisional until they press KEEP. Use it only when the \
              user asked for a tidier desktop or a new grouping."
                 .into()
@@ -286,9 +287,11 @@ fn arrange(args: &Value) -> Outcome {
             }
         }
         layout["order"] = json!(out);
-        // Tiles the user dropped somewhere follow the new order instead.
-        if let Some(at) = layout["at"].as_object_mut() {
-            at.retain(|id, _| !wanted.contains(&id.as_str()));
+        // Every workspace is packed again in the new order (the shell lays out a workspace without cells
+        // that way), cells the user dropped tiles on included.
+        if let Some(l) = layout.as_object_mut() {
+            l.remove("cells");
+            l.remove("at");
         }
     }
     if let Some(sizes) = opt(args, "sizes") {

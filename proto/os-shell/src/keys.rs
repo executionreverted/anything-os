@@ -77,6 +77,23 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Super+Alt+arrows: the selected (else the last pressed) tile moves one cell. Super+arrows,
+        // Super+Shift+arrows and Super+Ctrl+arrows belong to the windows (binds.lua).
+        if m.platform && m.alt && !m.shift && !m.control {
+            let step = match key {
+                "left" => Some((-1, 0)),
+                "right" => Some((1, 0)),
+                "up" => Some((0, -1)),
+                "down" => Some((0, 1)),
+                _ => None,
+            };
+            if let Some((dx, dy)) = step {
+                self.nudge_tile(dx, dy);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         // While a permission ask is pending the keyboard belongs to it: nothing is typed into the input
         // (the input waits, locked, and continues after the decision).
         if self.permission.is_some() {

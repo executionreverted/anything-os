@@ -48,6 +48,7 @@ struct Live {
     order: Vec<String>,
     sizes: HashMap<String, (u32, u32)>,
     pins: HashMap<String, (u32, u32)>,
+    cells: crate::layout::WsCells,
 }
 
 pub(crate) struct Scrub {
@@ -203,6 +204,7 @@ impl Shell {
                 order: std::mem::take(&mut c.order),
                 sizes: std::mem::take(&mut c.user_sizes),
                 pins: std::mem::take(&mut c.pins),
+                cells: std::mem::take(&mut c.cells),
             });
             c.frozen = true;
         }
@@ -212,6 +214,7 @@ impl Shell {
         c.order.clear();
         c.user_sizes.clear();
         c.pins.clear();
+        c.cells.clear();
         c.apply_layout(&layout);
         let ids: Vec<String> = c.views.keys().filter(|id| !c.order.contains(id)).cloned().collect();
         c.order.extend(ids);
@@ -225,6 +228,7 @@ impl Shell {
         c.order = live.order;
         c.user_sizes = live.sizes;
         c.pins = live.pins;
+        c.cells = live.cells;
         c.frozen = false;
         c.scan_soon();
     }

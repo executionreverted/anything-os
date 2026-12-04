@@ -769,7 +769,7 @@ fn schema() -> Value {
             "id": { "type": "string" },
             "title": { "type": "string" },
             "size": { "type": "string", "enum": tiles::SIZES },
-            "place": { "type": "object", "description": "{workspace, material}" }
+            "place": { "type": "object", "description": "{workspace, material, cell: [col, row]}" }
         }),
         &["kit"],
     )
@@ -806,7 +806,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
         args["title"] = t.clone();
     }
     for (k, v) in opt(call, "place").and_then(Value::as_object).into_iter().flatten() {
-        if ["workspace", "material", "salience", "size"].contains(&k.as_str()) {
+        if ["workspace", "material", "salience", "size", "cell"].contains(&k.as_str()) {
             args[k] = v.clone();
         }
     }

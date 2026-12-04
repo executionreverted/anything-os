@@ -1,68 +1,74 @@
 //! The desktop as the user sees it, for the agent. The shell writes the layout it draws to desk.json in its
-//! state folder (os-shell layout.rs); this reads it, and runs the same os-bento pass to show a change the
-//! shell has not drawn yet (a tile just placed or removed).
+//! state folder (os-shell layout.rs): the workspace on screen and each tile's size and cell. Every tile's
+//! stored cell per workspace is in ~/artifacts/.layout.json (`cells`); this lays the desktop out the way the
+//! shell does (os_bento::place) to show a change it has not drawn yet, and puts a tile on the cell the agent
+//! asked for (`put`).
+use crate::artifact::layout_path;
+use crate::fsops::{read_json, write_json};
 use crate::paths::shell_state_dir;
-use crate::taste;
-use os_bento::{Placed, Size, Tile};
-use serde_json::Value;
+use os_bento::{Cell, Placed, Size};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 
 struct Desk {
     cols: u32,
     rows: u32,
     workspace: Option<String>,
-    tiles: Vec<Tile>,
-    placed: Vec<Placed>,
+    /// The tiles on screen and the sizes they ask for, in the desktop order.
+    tiles: Vec<(String, Size)>,
+    /// Their stored cells (as drawn when .layout.json has none for the workspace yet).
+    stored: HashMap<String, Cell>,
 }
 
 fn size_of(v: &Value) -> Option<Size> {
     v.as_str().and_then(os_bento::parse_size)
 }
 
+/// The workspace's key in `cells`: its name, "" for the global desktop.
+fn key(ws: Option<&str>) -> String {
+    ws.unwrap_or_default().to_string()
+}
+
+/// The cells .layout.json stores for workspace `ws`.
+fn stored_cells(layout: &Value, ws: &str) -> Option<HashMap<String, Cell>> {
+    let tiles = layout["cells"].get(ws)?.as_object()?;
+    Some(
+        tiles
+            .iter()
+            .filter_map(|(id, c)| {
+                let nums: Vec<u64> = c.as_array()?.iter().filter_map(Value::as_u64).collect();
+                Some((id.clone(), Cell::decode(&nums)?))
+            })
+            .collect(),
+    )
+}
+
 fn read() -> Option<Desk> {
     let text = std::fs::read_to_string(shell_state_dir().join("desk.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let num = |x: &Value| x.as_u64().unwrap_or(0) as u32;
+    let workspace = v["workspace"].as_str().map(String::from);
     let mut tiles = Vec::new();
-    let mut placed = Vec::new();
+    let mut drawn = HashMap::new();
     for t in v["tiles"].as_array()? {
         let id = t["id"].as_str()?.to_string();
-        tiles.push(Tile {
-            id: id.clone(),
-            size: size_of(&t["size"])?,
-            fixed: t["fixed"].as_bool().unwrap_or(false),
-            at: t["at"].as_array().map(|a| (num(&a[0]), num(&a[1]))),
-            smaller: t["smaller"].as_array().into_iter().flatten().filter_map(size_of).collect(),
-            priority: t["priority"].as_i64().unwrap_or(0).clamp(-1, 1) as i8,
-            updated: t["updated"].as_u64().unwrap_or(0),
-        });
-        placed.push(Placed { id, col: num(&t["col"]), row: num(&t["row"]), w: num(&t["w"]), h: num(&t["h"]) });
+        let size = size_of(&t["size"])?;
+        let p = Placed::new(&id, (num(&t["col"]), num(&t["row"])), (num(&t["w"]).max(1), num(&t["h"]).max(1)));
+        drawn.insert(id.clone(), Cell::of(&p, size));
+        tiles.push((id, size));
     }
-    Some(Desk { cols: num(&v["cols"]), rows: num(&v["rows"]), workspace: v["workspace"].as_str().map(String::from), tiles, placed })
+    let layout = read_json(&layout_path()).unwrap_or(Value::Null);
+    let stored = stored_cells(&layout, &key(workspace.as_deref())).unwrap_or(drawn);
+    Some(Desk { cols: num(&v["cols"]).max(1), rows: num(&v["rows"]), workspace, tiles, stored })
 }
 
-/// What the layout pass reads from a tile's view.json: its size, the smaller sizes it has a variant for or
-/// its content fits, and its priority.
-fn tile_of(id: &str, view: &Value) -> Option<Tile> {
-    let size = size_of(&view["size"])?;
-    let smaller = os_bento::ladder(size)
-        .into_iter()
-        .take_while(|s| {
-            let s = os_bento::size_text(*s);
-            view["variants"].get(&s).is_some() || taste::fits_tile(&view["spec"], &s)
-        })
-        .collect();
-    let priority = match (view["salience"].as_str(), view["material"].as_str(), view["tone"].as_str()) {
-        (Some("ambient"), _, _) => -1,
-        (Some("notable"), _, _) | (_, Some("ceramic"), _) | (_, _, Some("inverse")) => 1,
-        _ => 0,
-    };
-    Some(Tile { id: id.to_string(), size, fixed: false, at: None, smaller, priority, updated: view["updated"].as_u64().unwrap_or_else(crate::paths::now_secs) })
+fn map_of(d: &Desk) -> String {
+    os_bento::map(&os_bento::place(&d.tiles, &d.stored, d.cols), d.cols, d.rows)
 }
 
-/// The map of the desktop on screen now, as the shell drew it (None before the shell has drawn one).
+/// The map of the desktop on screen now, as the shell draws it (None before the shell has drawn one).
 pub fn map_now() -> Option<String> {
-    let d = read()?;
-    Some(os_bento::map(&d.tiles, &d.placed, d.cols, d.rows))
+    read().map(|d| map_of(&d))
 }
 
 /// The workspace the shell shows now (None: the global desktop, or no layout drawn yet).
@@ -77,37 +83,77 @@ pub fn map_after(id: &str, view: Option<&Value>) -> Option<String> {
         Some(view) => map_after_many(&[(id, view)]),
         None => {
             let mut d = read()?;
-            d.tiles.retain(|t| t.id != id);
-            let placed = os_bento::arrange(&d.tiles, d.cols, d.rows);
-            Some(os_bento::map(&d.tiles, &placed, d.cols, d.rows))
+            d.tiles.retain(|(t, _)| t != id);
+            Some(map_of(&d))
         }
     }
 }
 
-/// The map once every tile of `views` is on the desktop the user sees. Tiles of another workspace are left
-/// out; None when none of them is on screen or the shell has drawn no layout yet.
+/// The map once every tile of `views` is on the desktop the user sees: a new tile in the first free hole
+/// that fits (or on its stored cell), a tile that changed size grown from its corner. Tiles of another
+/// workspace are left out; None when none of them is on screen or the shell has drawn no layout yet.
 pub fn map_after_many(views: &[(&str, &Value)]) -> Option<String> {
     let mut d = read()?;
+    let user_sizes = read_json(&layout_path()).map(|l| l["sizes"].clone()).unwrap_or(Value::Null);
     let mut shown = 0;
     for (id, view) in views {
-        if view["workspace"].as_str().is_some_and(|ws| d.workspace.as_deref() != Some(ws)) {
+        if view["workspace"].as_str().is_some_and(|ws| ws != "all" && d.workspace.as_deref() != Some(ws)) {
             continue;
         }
-        let Some(tile) = tile_of(id, view) else { continue };
+        let Some(size) = size_of(&user_sizes[*id]).or_else(|| size_of(&view["size"])) else { continue };
         shown += 1;
-        match d.tiles.iter_mut().find(|t| t.id == *id) {
-            // An update keeps the tile's place, and a size the user set.
-            Some(t) if t.fixed => t.priority = tile.priority,
-            Some(t) => *t = Tile { at: t.at, ..tile },
-            None => {
-                let at = os_bento::place_new(&d.tiles, &tile, d.cols, d.rows);
-                d.tiles.insert(at, tile);
-            }
+        match d.tiles.iter_mut().find(|(t, _)| t == id) {
+            Some(t) => t.1 = size,
+            None => d.tiles.push((id.to_string(), size)),
         }
     }
-    if shown == 0 {
-        return None;
+    (shown > 0).then(|| map_of(&d))
+}
+
+/// A tool's `cell` argument: [col, row] on the grid, from the top-left.
+pub fn parse_cell(cell: &Value) -> Result<(u32, u32), String> {
+    let at = cell.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a[0].as_u64()?, a[1].as_u64()?)));
+    match at.filter(|(c, r)| *c < os_bento::COLS as u64 && *r < 100) {
+        Some((c, r)) => Ok((c as u32, r as u32)),
+        None => Err(format!("cell is [col, row]: col 0-{}, row 0-99", os_bento::COLS - 1)),
     }
-    let placed = os_bento::arrange(&d.tiles, d.cols, d.rows);
-    Some(os_bento::map(&d.tiles, &placed, d.cols, d.rows))
+}
+
+/// Puts tile `id` (its view as written) on `(col, row)` of the workspace it shows on: its own, else the one
+/// on screen. The tiles it covers there move down. Returns a note for the result.
+pub fn put(id: &str, view: &Value, (col, row): (u32, u32)) -> Result<String, String> {
+    let desk = read();
+    let ws = match view["workspace"].as_str().filter(|w| *w != "all") {
+        Some(w) => Some(w.to_string()),
+        None => desk.as_ref().and_then(|d| d.workspace.clone()),
+    };
+    let ws_key = key(ws.as_deref());
+    let path = layout_path();
+    let mut layout = read_json(&path).unwrap_or_else(|| json!({}));
+    let stored = match stored_cells(&layout, &ws_key) {
+        Some(s) => s,
+        // The shell stores a workspace's cells the first time it draws it: until then, what it drew.
+        None => match desk.filter(|d| d.workspace == ws) {
+            Some(d) => d.stored,
+            None => return Ok("The tile goes to the first free hole: its workspace has not been on screen yet.".into()),
+        },
+    };
+    let size = size_of(&layout["sizes"][id]).or_else(|| size_of(&view["size"])).unwrap_or((2, 1));
+    let mut placed: Vec<Placed> = stored.iter().map(|(t, c)| Placed::new(t, (c.col, c.row), (c.w, c.h))).collect();
+    placed.sort_by(|a, b| a.id.cmp(&b.id));
+    let placed = os_bento::insert(&placed, Placed::new(id, (col, row), size), os_bento::COLS);
+    let cells: serde_json::Map<String, Value> = placed
+        .iter()
+        .map(|p| {
+            let asked = if p.id == id { size } else { stored[&p.id].asked };
+            (p.id.clone(), json!(Cell::of(p, asked).encode()))
+        })
+        .collect();
+    if !layout["cells"].is_object() {
+        layout["cells"] = json!({});
+    }
+    layout["cells"][&ws_key] = Value::Object(cells);
+    write_json(&path, &layout)?;
+    let me = placed.iter().find(|p| p.id == id).map_or((col, row), Placed::cell);
+    Ok(format!("Placed at [{}, {}]; tiles it covered moved down.", me.0, me.1))
 }

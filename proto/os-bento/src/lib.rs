@@ -1,16 +1,18 @@
-//! The desktop's bento layout, one deterministic pass shared by the shell (which draws it) and os-mcp
-//! (which shows it to the agent as a map). Tiles keep the desktop order; the pass
-//! - fits tiles wider than the grid (a narrow screen) to it: they narrow and lose rows in proportion, as
-//!   far as their content allows (`fitted`),
-//! - places tiles the user dropped somewhere (edit mode) on that cell first,
-//! - shrinks tiles down their size ladder when the desktop would not fit one screen, one step at a time:
-//!   lowest priority and least shrunk first, the step that packs best, the least recently updated tile;
-//!   never the hero (the most important, then largest tile), the tile written last nor a size the user
-//!   set, and only when shrinking can make it fit (a desktop that scrolls anyway keeps its sizes),
-//! - packs the rest densely, the hero first and then in order (each tile in the first free cell where it
-//!   fits), or largest first when that does not fit one screen,
-//! - closes the holes that remain: a shrunk tile takes back a step, or a tile widens by one column.
-//! `place_new` picks where a new tile goes in the order: where it fits best, not always first.
+//! The desktop's bento grid, shared by the shell (which draws it and lets the user move tiles) and os-mcp
+//! (which shows it to the agent as a map). Placement is free: every tile has its own cell on each workspace
+//! (column, row, width, height), stored with the layout; nothing packs or compacts, holes stay where the
+//! user leaves them.
+//! - `place` lays out what a workspace shows from its stored cells: a tile whose size changed keeps its
+//!   top-left corner, a tile that no longer fits the grid is clamped into it, tiles that then overlap are
+//!   pushed down, and tiles without a cell go to the first free hole that fits them.
+//! - `drop` puts a tile on a cell: when it covers one tile of its own size (at least half of it), the two
+//!   swap places; otherwise the tiles it covers are pushed down.
+//! - `swap` exchanges two tiles' corners; `insert` puts a tile on a cell and pushes the others down.
+//! - `legacy` is the order-based packer of the layouts before free placement: a workspace without stored
+//!   cells starts from what it drew, so nothing moves on the upgrade.
+use std::collections::HashMap;
+
+pub mod legacy;
 
 /// Columns of the full desktop grid.
 pub const COLS: u32 = 6;
@@ -19,29 +21,6 @@ pub const MAX_H: u32 = 3;
 
 /// (columns, rows).
 pub type Size = (u32, u32);
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tile {
-    pub id: String,
-    /// The size the agent designed, or the one the user set.
-    pub size: Size,
-    /// The user set the size by hand (edit mode, the tile menu, or arrange): never shrunk or widened.
-    pub fixed: bool,
-    /// The cell the user dropped the tile on in edit mode: it stays there.
-    pub at: Option<(u32, u32)>,
-    /// Smaller sizes the tile's content also fits, largest first (a prefix of `ladder(size)`).
-    pub smaller: Vec<Size>,
-    /// 1 notable (the hero candidates), 0 normal, -1 ambient (shrinks first).
-    pub priority: i8,
-    /// When the tile was last written (Unix seconds): among equals the least recent shrinks first.
-    pub updated: u64,
-}
-
-impl Tile {
-    pub fn new(id: &str, size: Size) -> Self {
-        Self { id: id.to_string(), size, fixed: false, at: None, smaller: Vec::new(), priority: 0, updated: 0 }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
@@ -53,12 +32,68 @@ pub struct Placed {
 }
 
 impl Placed {
+    pub fn new(id: &str, (col, row): (u32, u32), (w, h): Size) -> Self {
+        Self { id: id.to_string(), col, row, w, h }
+    }
+
     pub fn size(&self) -> Size {
         (self.w, self.h)
     }
 
+    pub fn cell(&self) -> (u32, u32) {
+        (self.col, self.row)
+    }
+
     fn bottom(&self) -> u32 {
         self.row + self.h
+    }
+
+    /// Cells the two rects share.
+    fn shared(&self, o: &Placed) -> u32 {
+        let w = (self.col + self.w).min(o.col + o.w).saturating_sub(self.col.max(o.col));
+        let h = self.bottom().min(o.bottom()).saturating_sub(self.row.max(o.row));
+        w * h
+    }
+
+    fn overlaps(&self, o: &Placed) -> bool {
+        self.shared(o) > 0
+    }
+}
+
+/// A tile's stored cell on one workspace, and the size the tile asked for when it was placed (a tile the
+/// old packer drew shrunk or widened keeps that size until it asks for another one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub col: u32,
+    pub row: u32,
+    pub w: u32,
+    pub h: u32,
+    pub asked: Size,
+}
+
+impl Cell {
+    pub fn of(p: &Placed, asked: Size) -> Self {
+        Self { col: p.col, row: p.row, w: p.w, h: p.h, asked }
+    }
+
+    /// `[col, row, w, h]`, with the asked size appended when it differs: `[col, row, w, h, aw, ah]`.
+    pub fn encode(&self) -> Vec<u32> {
+        let mut v = vec![self.col, self.row, self.w, self.h];
+        if self.asked != (self.w, self.h) {
+            v.extend([self.asked.0, self.asked.1]);
+        }
+        v
+    }
+
+    pub fn decode(v: &[u64]) -> Option<Self> {
+        let n = |i: usize, max: u64| v.get(i).map(|x| (*x).min(max) as u32);
+        let (col, row) = (n(0, COLS as u64 - 1)?, n(1, 999)?);
+        let (w, h) = (n(2, COLS as u64)?.max(1), n(3, MAX_H as u64)?.max(1));
+        let asked = match (n(4, COLS as u64), n(5, MAX_H as u64)) {
+            (Some(aw), Some(ah)) => (aw.max(1), ah.max(1)),
+            _ => (w, h),
+        };
+        Some(Self { col, row, w, h, asked })
     }
 }
 
@@ -88,28 +123,6 @@ fn step((w, h): Size) -> Option<Size> {
     }
 }
 
-/// The size a tile is drawn at on a grid of `cols` columns, and the smaller sizes it can step down to there
-/// (largest first, without repeats). A tile wider than the grid narrows to it and keeps its aspect: it asks
-/// for the rows its width lost in proportion (a 3x2 or 4x2 on 2 columns asks for 2x1), the smallest of its
-/// smaller sizes that is still that tall, so content that needs the height keeps it. A size the user set
-/// only narrows.
-pub fn fitted(t: &Tile, cols: u32) -> (Size, Vec<Size>) {
-    let cols = cols.clamp(1, COLS);
-    let fit = |(w, h): Size| (w.clamp(1, cols), h.clamp(1, MAX_H));
-    let mut size = fit(t.size);
-    let mut lower: Vec<Size> = t.smaller.iter().map(|s| fit(*s)).collect();
-    if t.size.0 > cols && !t.fixed {
-        let tall = ((t.size.1 * cols + t.size.0 / 2) / t.size.0).max(1);
-        if let Some(at) = lower.iter().rposition(|s| s.1 >= tall) {
-            size = lower[at];
-            lower.drain(..=at);
-        }
-    }
-    lower.dedup();
-    lower.retain(|s| *s != size);
-    (size, lower)
-}
-
 /// Every smaller size of a tile, largest first.
 pub fn ladder(size: Size) -> Vec<Size> {
     std::iter::successors(step(size), |s| step(*s)).collect()
@@ -119,72 +132,9 @@ fn area((w, h): Size) -> u32 {
     w * h
 }
 
-/// Occupied cells, `cols` wide, growing downwards.
-struct Grid {
-    cols: u32,
-    rows: Vec<[bool; COLS as usize]>,
-}
-
-impl Grid {
-    fn new(cols: u32) -> Self {
-        Self { cols, rows: Vec::new() }
-    }
-
-    fn free(&mut self, col: u32, row: u32, (w, h): Size) -> bool {
-        if col + w > self.cols {
-            return false;
-        }
-        while self.rows.len() < (row + h) as usize {
-            self.rows.push([false; COLS as usize]);
-        }
-        (row..row + h).all(|r| (col..col + w).all(|c| !self.rows[r as usize][c as usize]))
-    }
-
-    fn take(&mut self, col: u32, row: u32, (w, h): Size) {
-        for r in row..row + h {
-            for c in col..col + w {
-                self.rows[r as usize][c as usize] = true;
-            }
-        }
-    }
-}
-
-/// Pinned tiles on their cells, then every other tile, in the order `seq` gives (indices into `tiles`), in
-/// the first free cell where it fits. The result keeps the order of `tiles`.
-fn pack(tiles: &[Tile], sizes: &[Size], cols: u32, seq: &[usize]) -> Vec<Placed> {
-    let mut grid = Grid::new(cols);
-    let mut cells: Vec<Option<(u32, u32)>> = vec![None; tiles.len()];
-    for (i, t) in tiles.iter().enumerate() {
-        if let Some((c, r)) = t.at {
-            if grid.free(c, r, sizes[i]) {
-                grid.take(c, r, sizes[i]);
-                cells[i] = Some((c, r));
-            }
-        }
-    }
-    for &i in seq {
-        if cells[i].is_some() {
-            continue;
-        }
-        let size = sizes[i];
-        let mut row = 0;
-        cells[i] = loop {
-            if let Some(c) = (0..=cols - size.0).find(|c| grid.free(*c, row, size)) {
-                grid.take(c, row, size);
-                break Some((c, row));
-            }
-            row += 1;
-        };
-    }
-    tiles
-        .iter()
-        .zip(sizes)
-        .zip(cells)
-        .map(|((t, (w, h)), cell)| {
-            let (col, row) = cell.unwrap_or((0, 0));
-            Placed { id: t.id.clone(), col, row, w: *w, h: *h }
-        })
-        .collect()
+/// A size on a grid of `cols` columns.
+fn fit((w, h): Size, cols: u32) -> Size {
+    (w.clamp(1, cols), h.clamp(1, MAX_H))
 }
 
 /// Rows the placed tiles take.
@@ -198,129 +148,142 @@ fn empty_in(placed: &[Placed], cols: u32, rows: u32) -> u32 {
     (cols * rows).saturating_sub(taken)
 }
 
-/// Empty cells above the last used row's bottom edge.
-pub fn holes(placed: &[Placed], cols: u32) -> u32 {
-    empty_in(placed, cols, used_rows(placed))
+/// The first cell, reading row by row, where a tile of `size` overlaps none of `placed`.
+pub fn first_free(placed: &[Placed], size: Size, cols: u32) -> (u32, u32) {
+    let (w, h) = fit(size, cols.clamp(1, COLS));
+    (0..=used_rows(placed))
+        .flat_map(|row| (0..=cols.clamp(1, COLS) - w).map(move |col| (col, row)))
+        .find(|&cell| !placed.iter().any(|p| p.overlaps(&Placed::new("", cell, (w, h)))))
+        .unwrap_or((0, used_rows(placed)))
 }
 
-/// Free cells on one screen of `rows` rows.
-pub fn free_on_screen(placed: &[Placed], cols: u32, rows: u32) -> u32 {
-    empty_in(placed, cols, rows)
-}
-
-/// The most important tile: highest priority, then largest, then first in order.
-fn hero(tiles: &[Tile], sizes: &[Size]) -> Option<usize> {
-    (0..tiles.len()).max_by_key(|&i| (tiles[i].priority, area(sizes[i]), std::cmp::Reverse(i)))
-}
-
-/// Packs in the order `lead` gives; when that takes more than `rows` rows (0: no limit), largest first if
-/// that packs into fewer.
-fn pack_within(tiles: &[Tile], sizes: &[Size], cols: u32, lead: &[usize], rows: u32) -> Vec<Placed> {
-    let direct = pack(tiles, sizes, cols, lead);
-    if rows == 0 || used_rows(&direct) <= rows {
-        return direct;
-    }
-    let mut largest = lead.to_vec();
-    largest.sort_by_key(|&i| std::cmp::Reverse(area(sizes[i])));
-    let largest = pack(tiles, sizes, cols, &largest);
-    if used_rows(&largest) < used_rows(&direct) {
-        largest
-    } else {
-        direct
-    }
-}
-
-/// Lays the tiles out on a grid of `cols` columns where `rows` rows fit the screen (0: unknown, never
-/// shrink). The result is in the order of `tiles`.
-pub fn arrange(tiles: &[Tile], cols: u32, rows: u32) -> Vec<Placed> {
-    let cols = cols.clamp(1, COLS);
-    let (asked, lower): (Vec<Size>, Vec<Vec<Size>>) = tiles.iter().map(|t| fitted(t, cols)).unzip();
-    let mut sizes = asked.clone();
-    // Kept at their size: the hero, the tile written last (what the user just asked for) and sizes the user set.
-    let hero = hero(tiles, &sizes);
-    // The hero leads, then the desktop order; when that does not fit one screen, largest first if it packs
-    // into fewer rows.
-    let lead: Vec<usize> = hero.into_iter().chain((0..tiles.len()).filter(|&i| Some(i) != hero)).collect();
-    let packed = |sizes: &[Size]| pack_within(tiles, sizes, cols, &lead, rows);
-    let newest = tiles.iter().map(|t| t.updated).max().filter(|&u| u > 0 && tiles.iter().filter(|t| t.updated == u).count() == 1);
-    let shrinkable = |i: usize| Some(i) != hero && Some(tiles[i].updated) != newest && !tiles[i].fixed;
-    let mut steps = vec![0usize; tiles.len()];
-    if rows > 0 && used_rows(&packed(&sizes)) > rows {
-        let floor: Vec<Size> = (0..tiles.len()).map(|i| if shrinkable(i) { lower[i].last().copied().unwrap_or(sizes[i]) } else { sizes[i] }).collect();
-        if used_rows(&packed(&floor)) <= rows {
-            // One step at a time, among the lowest priority and least shrunk tiles: the step that packs
-            // best, then the least recently updated tile, then the largest.
-            while used_rows(&packed(&sizes)) > rows {
-                let candidates: Vec<usize> = (0..tiles.len()).filter(|&i| shrinkable(i) && steps[i] < lower[i].len()).collect();
-                let Some(tier) = candidates.iter().map(|&i| (std::cmp::Reverse(tiles[i].priority), std::cmp::Reverse(steps[i]))).max() else { break };
-                let pick = candidates
-                    .into_iter()
-                    .filter(|&i| (std::cmp::Reverse(tiles[i].priority), std::cmp::Reverse(steps[i])) == tier)
-                    .min_by_key(|&i| {
-                        let mut trial = sizes.clone();
-                        trial[i] = lower[i][steps[i]];
-                        let p = packed(&trial);
-                        (used_rows(&p), holes(&p, cols), tiles[i].updated, std::cmp::Reverse(area(sizes[i])), std::cmp::Reverse(i))
-                    });
-                let Some(i) = pick else { break };
-                sizes[i] = lower[i][steps[i]];
-                steps[i] += 1;
-            }
+/// Resolves overlaps: the first anchor stays where it is; the other anchors (in their order), then every
+/// other tile in reading order, keep their cell when it is free, else move down their column to the first
+/// row where they overlap nothing settled before them.
+fn settle(placed: &mut [Placed], anchors: &[&str]) {
+    let mut seq: Vec<usize> = anchors.iter().filter_map(|a| placed.iter().position(|p| p.id == *a)).collect();
+    let mut rest: Vec<usize> = (0..placed.len()).filter(|i| !seq.contains(i)).collect();
+    rest.sort_by_key(|&i| (placed[i].row, placed[i].col, i));
+    seq.extend(rest);
+    for (n, &i) in seq.iter().enumerate() {
+        while seq[..n].iter().any(|&j| placed[j].overlaps(&placed[i])) {
+            placed[i].row += 1;
         }
     }
-    let mut placed = packed(&sizes);
-    // Close holes: a shrunk tile takes back a step, else a tile widens by one column (narrowest first);
-    // kept only when it leaves fewer holes in no more rows.
-    let shrunk = sizes.clone();
-    loop {
-        let (now_holes, now_rows) = (holes(&placed, cols), used_rows(&placed));
-        if now_holes == 0 {
-            break;
-        }
-        let back = (0..tiles.len()).filter(|&i| steps[i] > 0 && sizes[i] == shrunk[i]).map(|i| {
-            let s = if steps[i] == 1 { asked[i] } else { lower[i][steps[i] - 2] };
-            (i, s)
-        });
-        let mut wide: Vec<usize> = (0..tiles.len()).filter(|&i| !tiles[i].fixed && sizes[i].0 < cols.min(shrunk[i].0 + 1)).collect();
-        wide.sort_by_key(|&i| (sizes[i].0, i));
-        let better = back.chain(wide.into_iter().map(|i| (i, (sizes[i].0 + 1, sizes[i].1)))).find_map(|(i, s)| {
-            let mut trial = sizes.clone();
-            trial[i] = s;
-            let p = packed(&trial);
-            (holes(&p, cols) < now_holes && used_rows(&p) <= now_rows).then_some((trial, p))
-        });
-        let Some((trial, p)) = better else { break };
-        sizes = trial;
-        placed = p;
-    }
-    placed
 }
 
-/// Where a new tile goes in the order (an index into `tiles`): a new hero (larger than every tile) leads;
-/// otherwise the place where it shows on the first screen, shrinks the fewest tiles, leaves the fewest holes
-/// and rows, and moves the fewest tiles, the earliest such place.
-pub fn place_new(tiles: &[Tile], new: &Tile, cols: u32, rows: u32) -> usize {
+/// A tile clamped into a grid of `cols` columns: narrowed to it, then moved left until it fits.
+fn clamp(p: &mut Placed, cols: u32) {
+    p.w = p.w.clamp(1, cols);
+    p.h = p.h.clamp(1, MAX_H);
+    p.col = p.col.min(cols - p.w);
+}
+
+/// The tiles a workspace shows (`tiles`: id and the size it asks for, in the desktop order) on a grid of
+/// `cols` columns, from the cells stored for that workspace (see the module comment). The result is in the
+/// order of `tiles`.
+pub fn place(tiles: &[(String, Size)], stored: &HashMap<String, Cell>, cols: u32) -> Vec<Placed> {
     let cols = cols.clamp(1, COLS);
-    let fit = |t: &Tile| area(fitted(t, cols).0);
-    if tiles.iter().all(|t| fit(new) > fit(t)) {
-        return 0;
+    // Settled first: tiles that changed size (they keep their corner), then the ones that stay as stored,
+    // then the ones clamped into a narrower grid.
+    let (mut resized, mut kept, mut clamped) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, size) in tiles {
+        let Some(c) = stored.get(id) else { continue };
+        let size = fit(*size, cols);
+        let mut p = Placed::new(id, (c.col, c.row), (c.w, c.h));
+        let grows = fit(c.asked, cols) != size;
+        if grows {
+            (p.w, p.h) = size;
+        }
+        let before = p.clone();
+        clamp(&mut p, cols);
+        match (grows, p == before) {
+            (true, _) => resized.push(p),
+            (false, true) => kept.push(p),
+            (false, false) => clamped.push(p),
+        }
     }
-    let before = arrange(tiles, cols, rows);
-    let score = |at: usize| {
-        let mut all = tiles.to_vec();
-        all.insert(at, new.clone());
-        let placed = arrange(&all, cols, rows);
-        let shown = placed.iter().find(|p| p.id == new.id).map_or(false, |p| rows == 0 || p.bottom() <= rows);
-        let shrunk = placed.iter().zip(&all).filter(|(p, t)| area(p.size()) < fit(t)).count();
-        let moved = before.iter().filter(|b| placed.iter().find(|p| p.id == b.id) != Some(*b)).count();
-        (!shown, shrunk, holes(&placed, cols), used_rows(&placed), moved, at)
-    };
-    (0..=tiles.len()).min_by_key(|&at| score(at)).unwrap_or(0)
+    kept.sort_by_key(|p| (p.row, p.col));
+    clamped.sort_by_key(|p| (p.row, p.col));
+    let mut placed: Vec<Placed> = resized.into_iter().chain(kept).chain(clamped).collect();
+    let seq: Vec<String> = placed.iter().map(|p| p.id.clone()).collect();
+    settle(&mut placed, &seq.iter().map(String::as_str).collect::<Vec<_>>());
+    for (id, size) in tiles.iter().filter(|(id, _)| !stored.contains_key(id)) {
+        let size = fit(*size, cols);
+        let cell = first_free(&placed, size, cols);
+        placed.push(Placed::new(id, cell, size));
+    }
+    tiles.iter().filter_map(|(id, _)| placed.iter().find(|p| &p.id == id).cloned()).collect()
+}
+
+/// Tile `id` dropped with its top-left corner on `cell` (see the module comment). Unknown ids change nothing.
+pub fn drop(placed: &[Placed], id: &str, cell: (u32, u32), cols: u32) -> Vec<Placed> {
+    let Some(me) = placed.iter().find(|p| p.id == id) else { return placed.to_vec() };
+    let mut at = me.clone();
+    (at.col, at.row) = cell;
+    clamp(&mut at, cols.clamp(1, COLS));
+    let under: Vec<&Placed> = placed.iter().filter(|p| p.id != id && p.overlaps(&at)).collect();
+    if let [o] = under[..] {
+        if o.size() == me.size() && 2 * o.shared(&at) >= area(o.size()) {
+            return swap(placed, id, &o.id, cols);
+        }
+    }
+    let moved = insert(placed, at, cols);
+    placed.iter().filter_map(|o| moved.iter().find(|p| p.id == o.id).cloned()).collect()
+}
+
+/// Tile `id` at `size` with its top-left corner kept (clamped into the grid); the tiles it then covers are
+/// pushed down. Unknown ids change nothing.
+pub fn resize(placed: &[Placed], id: &str, size: Size, cols: u32) -> Vec<Placed> {
+    let Some(me) = placed.iter().find(|p| p.id == id) else { return placed.to_vec() };
+    let moved = insert(placed, Placed::new(id, me.cell(), size), cols);
+    placed.iter().filter_map(|o| moved.iter().find(|p| p.id == o.id).cloned()).collect()
+}
+
+/// How far past the half-cell between two counts a dragged edge must go before the snap changes (cells).
+pub const HYSTERESIS: f32 = 0.15;
+
+/// The whole count of cells a drag of `raw` cells (fractional: a position or a span measured in cells)
+/// snaps to, within `lo..=hi`: the nearest one, except that the `current` count holds until the drag is
+/// `HYSTERESIS` past the half-cell, so an edge resting on the boundary does not flicker.
+pub fn snap(raw: f32, current: Option<u32>, lo: u32, hi: u32) -> u32 {
+    let near = raw.round().clamp(lo as f32, hi.max(lo) as f32) as u32;
+    match current {
+        Some(c) if (raw - c as f32).abs() < 0.5 + HYSTERESIS => c.clamp(lo, hi.max(lo)),
+        _ => near,
+    }
+}
+
+/// Tile `tile` put on its cell (clamped into the grid) among `placed`, which are pushed down where it
+/// covers them. The result is `placed` in its order with `tile` last.
+pub fn insert(placed: &[Placed], mut tile: Placed, cols: u32) -> Vec<Placed> {
+    clamp(&mut tile, cols.clamp(1, COLS));
+    let id = tile.id.clone();
+    let mut out: Vec<Placed> = placed.iter().filter(|p| p.id != id).cloned().collect();
+    out.push(tile);
+    settle(&mut out, &[&id]);
+    out
+}
+
+/// Tiles `a` and `b` exchange their top-left corners; tiles they then cover are pushed down (and the lower
+/// of the two below the other when they overlap there).
+pub fn swap(placed: &[Placed], a: &str, b: &str, cols: u32) -> Vec<Placed> {
+    let mut out = placed.to_vec();
+    let (Some(i), Some(j)) = (out.iter().position(|p| p.id == a), out.iter().position(|p| p.id == b)) else { return out };
+    let (ci, cj) = (out[i].cell(), out[j].cell());
+    (out[i].col, out[i].row) = cj;
+    (out[j].col, out[j].row) = ci;
+    clamp(&mut out[i], cols.clamp(1, COLS));
+    clamp(&mut out[j], cols.clamp(1, COLS));
+    // The one that lands higher keeps its cell when the two overlap there.
+    let first = if (out[j].row, out[j].col) < (out[i].row, out[i].col) { [b, a] } else { [a, b] };
+    settle(&mut out, &first);
+    out
 }
 
 /// The layout as a small map for the agent: one letter per tile, `.` for a free cell, a fold line where
-/// the screen ends, and a legend with each tile's size and why it differs from the one it asked for.
-pub fn map(tiles: &[Tile], placed: &[Placed], cols: u32, rows: u32) -> String {
+/// the screen ends, and a legend with each tile's id, size and cell.
+pub fn map(placed: &[Placed], cols: u32, rows: u32) -> String {
     const MARKS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let cols = cols.clamp(1, COLS);
     let used = used_rows(placed);
@@ -335,27 +298,10 @@ pub fn map(tiles: &[Tile], placed: &[Placed], cols: u32, rows: u32) -> String {
                 cells[r as usize][c as usize] = mark;
             }
         }
-        let mut item = format!("{mark} {} {}", p.id, size_text(p.size()));
-        if let Some(t) = tiles.iter().find(|t| t.id == p.id) {
-            let asked = fitted(t, cols).0;
-            if area(p.size()) < area(asked) {
-                item.push_str(&format!(" (shrunk from {})", size_text(t.size)));
-            } else if p.size() != asked {
-                item.push_str(&format!(" (widened from {})", size_text(t.size)));
-            } else if asked != t.size {
-                item.push_str(&format!(" (fitted to {cols} columns from {})", size_text(t.size)));
-            }
-            if t.fixed {
-                item.push_str(" (size set by the user)");
-            }
-            if t.at.is_some() {
-                item.push_str(" (placed by the user)");
-            }
-        }
-        legend.push(item);
+        legend.push(format!("{mark} {} {} at [{}, {}]", p.id, size_text(p.size()), p.col, p.row));
     }
-    let screen = if rows > 0 { format!("{rows} rows fit the screen, {} cells free on it", free_on_screen(placed, cols, rows)) } else { "screen size unknown".into() };
-    let mut out = format!("Desktop map ({cols} columns, {screen}):\n");
+    let screen = if rows > 0 { format!("{rows} rows fit the screen, {} cells free on it", empty_in(placed, cols, rows)) } else { "screen size unknown".into() };
+    let mut out = format!("Desktop map ({cols} columns, cells [col, row] from the top-left, {screen}):\n");
     for (r, line) in cells.iter().enumerate() {
         if rows > 0 && r as u32 == rows {
             out.push_str("~~ fold: below needs scrolling ~~\n");
@@ -374,14 +320,27 @@ pub fn map(tiles: &[Tile], placed: &[Placed], cols: u32, rows: u32) -> String {
 mod tests {
     use super::*;
 
-    fn t(id: &str, w: u32, h: u32) -> Tile {
-        let mut t = Tile::new(id, (w, h));
-        t.smaller = ladder((w, h));
-        t
+    fn p(id: &str, col: u32, row: u32, w: u32, h: u32) -> Placed {
+        Placed::new(id, (col, row), (w, h))
     }
 
-    fn at<'a>(p: &'a [Placed], id: &str) -> &'a Placed {
-        p.iter().find(|p| p.id == id).unwrap()
+    fn at<'a>(p: &'a [Placed], id: &str) -> (u32, u32, u32, u32) {
+        let p = p.iter().find(|p| p.id == id).unwrap();
+        (p.col, p.row, p.w, p.h)
+    }
+
+    fn no_overlaps(placed: &[Placed]) -> bool {
+        placed.iter().enumerate().all(|(i, a)| placed[i + 1..].iter().all(|b| !a.overlaps(b)))
+    }
+
+    fn stored(placed: &[Placed]) -> HashMap<String, Cell> {
+        placed.iter().map(|p| (p.id.clone(), Cell::of(p, p.size()))).collect()
+    }
+
+    /// The owner's desktop: Hacker News 2x2, music and system 2x1 on the first row, the to-do 2x2 under
+    /// music; a hole under Hacker News.
+    fn owner() -> Vec<Placed> {
+        vec![p("hn", 0, 0, 2, 2), p("music", 2, 0, 2, 1), p("sys", 4, 0, 2, 1), p("todo", 2, 1, 2, 2)]
     }
 
     #[test]
@@ -396,125 +355,194 @@ mod tests {
     }
 
     #[test]
-    fn widens_into_holes_evenly() {
-        let tiles = [t("a", 2, 1), t("b", 2, 1)];
-        let p = arrange(&tiles, 6, 4);
-        assert_eq!((at(&p, "a").w, at(&p, "b").w), (3, 3));
-        assert_eq!(holes(&p, 6), 0);
-        // A hero with two small tiles beside it: the small ones widen to close the right column.
-        let tiles = [t("hero", 3, 2), t("x", 2, 1), t("y", 2, 1)];
-        let p = arrange(&tiles, 6, 4);
-        assert_eq!(holes(&p, 6), 0);
-        assert_eq!((at(&p, "x").w, at(&p, "y").w), (3, 3));
-    }
-
-    #[test]
-    fn shrinks_to_fit_one_screen_but_keeps_the_hero_and_user_sizes() {
-        // 4 x 3x2 on 6x4 fit exactly; a fifth 3x2 does not.
-        let mut tiles: Vec<Tile> = (0..5).map(|i| t(&format!("t{i}"), 3, 2)).collect();
-        tiles[2].fixed = true;
-        let p = arrange(&tiles, 6, 4);
-        assert!(used_rows(&p) <= 4, "{p:?}");
-        assert_eq!(at(&p, "t0").size(), (3, 2), "the hero keeps its size");
-        assert_eq!(at(&p, "t2").size(), (3, 2), "the user's size stays");
-        assert!(area(at(&p, "t3").size()) < 6 && area(at(&p, "t4").size()) < 6, "{}", map(&tiles, &p, 6, 4));
-    }
-
-    #[test]
-    fn largest_first_packs_a_full_screen_without_shrinking() {
-        // In this order the first-fit pass leaves the 3x2 tiles no room; largest first fills 6x4 exactly.
-        let tiles = [t("odak", 2, 2), t("saat", 2, 1), t("sistem", 2, 1), t("todo", 2, 2), t("hava", 3, 2), t("pokemon", 3, 2)];
-        let p = arrange(&tiles, 6, 4);
-        assert!(p.iter().zip(&tiles).all(|(p, t)| p.size() == t.size), "{}", map(&tiles, &p, 6, 4));
-        assert_eq!((used_rows(&p), holes(&p, 6)), (4, 0));
-        assert_eq!(p.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["odak", "saat", "sistem", "todo", "hava", "pokemon"]);
-    }
-
-    #[test]
-    fn older_tiles_shrink_before_the_new_one_and_one_step_each() {
-        // Hero, three 2x2 tiles and a 3x2 just added: 22 cells of tiles plus 6 do not fit 6x4.
-        let mut tiles = vec![t("hero", 3, 2), t("a", 2, 2), t("b", 2, 2), t("c", 2, 2), t("new", 3, 2)];
-        for (i, t) in tiles.iter_mut().enumerate() {
-            t.updated = 100 + i as u64;
+    fn a_drop_into_a_hole_moves_only_the_dropped_tile() {
+        let after = drop(&owner(), "todo", (0, 2), 6);
+        assert_eq!(at(&after, "todo"), (0, 2, 2, 2));
+        for id in ["hn", "music", "sys"] {
+            assert_eq!(at(&after, id), at(&owner(), id), "{id} stays");
         }
-        let p = arrange(&tiles, 6, 4);
-        assert!(used_rows(&p) <= 4, "{}", map(&tiles, &p, 6, 4));
-        assert_eq!(at(&p, "new").size(), (3, 2), "{}", map(&tiles, &p, 6, 4));
-        assert_eq!(at(&p, "hero").size(), (3, 2));
+        // The hole it left stays a hole: nothing compacts.
+        assert!(!after.iter().any(|t| t.overlaps(&p("", 2, 1, 2, 2))));
     }
 
     #[test]
-    fn ambient_tiles_shrink_first() {
-        let mut tiles: Vec<Tile> = (0..5).map(|i| t(&format!("t{i}"), 3, 2)).collect();
-        tiles[1].priority = -1;
-        let p = arrange(&tiles, 6, 4);
-        assert!(area(at(&p, "t1").size()) < 6);
+    fn a_drop_on_tiles_pushes_them_down() {
+        // A 2x1 dropped on the left half of Hacker News: it is not the same size, so Hacker News moves down.
+        let after = drop(&owner(), "sys", (0, 0), 6);
+        assert_eq!(at(&after, "sys"), (0, 0, 2, 1));
+        assert_eq!(at(&after, "hn"), (0, 1, 2, 2));
+        assert_eq!(at(&after, "music"), (2, 0, 2, 1));
+        assert!(no_overlaps(&after));
+        // A pushed tile pushes the ones under it in turn.
+        let col = vec![p("a", 0, 0, 1, 1), p("b", 0, 1, 1, 1), p("c", 0, 2, 1, 1), p("big", 2, 0, 1, 2)];
+        let after = drop(&col, "big", (0, 0), 6);
+        assert_eq!((at(&after, "a").1, at(&after, "b").1, at(&after, "c").1), (2, 3, 4));
+        assert!(no_overlaps(&after));
     }
 
     #[test]
-    fn a_desktop_that_scrolls_anyway_keeps_its_sizes() {
-        let tiles: Vec<Tile> = (0..20).map(|i| t(&format!("t{i}"), 3, 2)).collect();
-        let p = arrange(&tiles, 6, 4);
-        assert!(p.iter().all(|p| p.size() == (3, 2)));
+    fn same_sizes_swap() {
+        let after = drop(&owner(), "sys", (2, 0), 6);
+        assert_eq!(at(&after, "sys"), (2, 0, 2, 1));
+        assert_eq!(at(&after, "music"), (4, 0, 2, 1));
+        // Half covered is enough: the dropped tile lands on the other's cell, which takes its place.
+        let after = drop(&owner(), "music", (3, 0), 6);
+        assert_eq!((at(&after, "music").0, at(&after, "sys").0), (4, 2));
+        let after = drop(&owner(), "todo", (0, 1), 6);
+        assert_eq!((at(&after, "todo"), at(&after, "hn")), ((0, 0, 2, 2), (2, 1, 2, 2)));
+        assert!(no_overlaps(&after));
+        // Less than half: pushed down instead.
+        let row = vec![p("a", 0, 0, 3, 1), p("b", 3, 0, 3, 1)];
+        let after = drop(&row, "a", (1, 0), 6);
+        assert_eq!((at(&after, "a"), at(&after, "b")), ((1, 0, 3, 1), (3, 1, 3, 1)));
     }
 
     #[test]
-    fn pinned_tiles_stay_on_their_cell() {
-        let mut tiles = vec![t("a", 2, 1), t("b", 2, 1), t("c", 2, 1)];
-        tiles[2].at = Some((0, 0));
-        tiles[2].fixed = true;
-        let p = arrange(&tiles, 6, 4);
-        assert_eq!((at(&p, "c").col, at(&p, "c").row), (0, 0));
+    fn drops_are_clamped_into_the_grid() {
+        let after = drop(&owner(), "music", (5, 4), 6);
+        assert_eq!(at(&after, "music"), (4, 4, 2, 1));
+        assert_eq!(drop(&owner(), "nobody", (0, 0), 6), owner());
     }
 
     #[test]
-    fn new_tiles_fill_a_gap_and_a_new_hero_leads() {
-        // A hero and one small tile leave room on the right: a new small tile goes there, nothing moves.
-        let tiles = vec![t("hero", 3, 2), t("todo", 3, 1)];
-        let i = place_new(&tiles, &t("new", 2, 1), 6, 4);
-        let mut all = tiles.clone();
-        all.insert(i, t("new", 2, 1));
-        let p = arrange(&all, 6, 4);
-        assert_eq!((at(&p, "hero").col, at(&p, "hero").row), (0, 0));
-        assert_eq!(at(&p, "new").row, 1);
-        assert_eq!(holes(&p, 6), 0);
-        // Bigger than everything: first.
-        assert_eq!(place_new(&tiles, &t("big", 4, 2), 6, 4), 0);
-        assert_eq!(place_new(&[], &t("first", 2, 1), 6, 4), 0);
+    fn new_tiles_take_the_first_hole_that_fits() {
+        // Reading row by row: right of the to-do for a 2x1 and a 2x2 (columns 4-5 are free from row 1), the
+        // row under everything for a 3x1; with that hole filled, the one under Hacker News.
+        assert_eq!(first_free(&owner(), (2, 1), 6), (4, 1));
+        assert_eq!(first_free(&owner(), (2, 2), 6), (4, 1));
+        assert_eq!(first_free(&owner(), (3, 1), 6), (0, 3));
+        let mut full = owner();
+        full.push(p("x", 4, 1, 2, 2));
+        assert_eq!(first_free(&full, (2, 1), 6), (0, 2));
+        assert_eq!(first_free(&[], (6, 1), 6), (0, 0));
+        // `place` puts tiles without a cell there and keeps the rest.
+        let mut tiles: Vec<(String, Size)> = owner().iter().map(|t| (t.id.clone(), t.size())).collect();
+        tiles.insert(1, ("new".into(), (2, 1)));
+        let placed = place(&tiles, &stored(&owner()), 6);
+        assert_eq!(placed.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["hn", "new", "music", "sys", "todo"]);
+        assert_eq!(at(&placed, "new"), (4, 1, 2, 1));
+        for t in owner() {
+            assert_eq!(at(&placed, &t.id), at(&owner(), &t.id));
+        }
     }
 
     #[test]
-    fn narrow_grids_keep_the_aspect_as_far_as_content_allows() {
-        // On 2 columns a 3x2 or 4x2 that also shows at 2x1 asks for 2x1; on 1 column for 1x1.
-        assert_eq!(fitted(&t("a", 3, 2), 2), ((2, 1), vec![]));
-        assert_eq!(fitted(&t("a", 4, 2), 2), ((2, 1), vec![]));
-        assert_eq!(fitted(&t("a", 3, 2), 1), ((1, 1), vec![]));
-        assert_eq!(fitted(&t("a", 3, 3), 2), ((2, 2), vec![(2, 1)]));
-        // Content that needs the height keeps it (2x2 is the smallest size it shows at).
-        let mut tall = t("music", 3, 2);
-        tall.smaller = vec![(2, 2)];
-        assert_eq!(fitted(&tall, 2), ((2, 2), vec![]));
-        // A size the user set only narrows; tiles that fit the grid are unchanged.
-        let mut fixed = Tile::new("f", (3, 2));
-        fixed.fixed = true;
-        assert_eq!(fitted(&fixed, 2).0, (2, 2));
-        assert_eq!(fitted(&t("a", 3, 2), 6), ((3, 2), vec![(2, 2), (2, 1)]));
-        // Four wide tiles on a 2-column grid where 4 rows fit: one screen, no slabs.
-        let tiles = [t("hn", 3, 2), t("music", 3, 2), t("keys", 4, 2), t("sys", 2, 1)];
-        let p = arrange(&tiles, 2, 4);
-        assert!(p.iter().all(|p| p.size() == (2, 1)), "{}", map(&tiles, &p, 2, 4));
-        assert!(map(&tiles, &p, 2, 4).contains("fitted to 2 columns from 4x2"));
+    fn a_resized_tile_keeps_its_corner_and_pushes_down() {
+        let mut tiles: Vec<(String, Size)> = owner().iter().map(|t| (t.id.clone(), t.size())).collect();
+        tiles[1].1 = (2, 2); // music grows a row: the to-do under it moves down
+        let placed = place(&tiles, &stored(&owner()), 6);
+        assert_eq!(at(&placed, "music"), (2, 0, 2, 2));
+        assert_eq!(at(&placed, "todo"), (2, 2, 2, 2));
+        assert_eq!(at(&placed, "hn"), (0, 0, 2, 2));
+        assert!(no_overlaps(&placed));
+        // Growing past the right edge: clamped into the grid, still on its row.
+        tiles[1].1 = (2, 1);
+        tiles[2].1 = (3, 1);
+        let placed = place(&tiles, &stored(&owner()), 6);
+        assert_eq!(at(&placed, "sys"), (3, 0, 3, 1));
+        assert!(no_overlaps(&placed));
+    }
+
+    #[test]
+    fn a_kept_size_differs_from_the_asked_one_until_it_asks_again() {
+        // Migrated from the old packer drawn shrunk to 2x1 while it asks for 3x2: it stays 2x1.
+        let mut s = stored(&owner());
+        s.get_mut("sys").unwrap().asked = (3, 2);
+        let tiles: Vec<(String, Size)> = owner().iter().map(|t| (t.id.clone(), if t.id == "sys" { (3, 2) } else { t.size() })).collect();
+        assert_eq!(place(&tiles, &s, 6), owner());
+        assert_eq!(s["sys"].encode(), vec![4, 0, 2, 1, 3, 2]);
+        assert_eq!(Cell::decode(&[4, 0, 2, 1, 3, 2]), Some(s["sys"]));
+        assert_eq!(Cell::decode(&[0, 1, 2, 2]), Some(Cell { col: 0, row: 1, w: 2, h: 2, asked: (2, 2) }));
+        assert_eq!(Cell::decode(&[9, 0, 9, 9]).map(|c| (c.col, c.w, c.h)), Some((5, 6, 3)));
+        assert_eq!(Cell::decode(&[0, 1]), None);
+    }
+
+    #[test]
+    fn narrower_grids_clamp_and_push_only_what_no_longer_fits() {
+        let tiles: Vec<(String, Size)> = owner().iter().map(|t| (t.id.clone(), t.size())).collect();
+        let placed = place(&tiles, &stored(&owner()), 4);
+        // Hacker News, music and the to-do fit 4 columns and stay; system is clamped onto music's row
+        // and pushed under it.
+        assert_eq!(at(&placed, "hn"), (0, 0, 2, 2));
+        assert_eq!(at(&placed, "music"), (2, 0, 2, 1));
+        assert_eq!(at(&placed, "todo"), (2, 1, 2, 2));
+        assert_eq!(at(&placed, "sys"), (2, 3, 2, 1));
+        assert!(no_overlaps(&placed));
+        // A 6-wide tile narrows to the grid.
+        let wide = place(&[("w".into(), (6, 1))], &HashMap::new(), 4);
+        assert_eq!(at(&wide, "w"), (0, 0, 4, 1));
+    }
+
+    #[test]
+    fn migration_keeps_what_the_old_packer_drew() {
+        // The order-based pass drew these; stored as cells, the free layout draws exactly the same.
+        let old: Vec<legacy::Tile> = ["hn:2x2", "music:2x1", "sys:2x1", "todo:2x2", "clock:1x1"]
+            .iter()
+            .map(|s| {
+                let (id, size) = s.split_once(':').unwrap();
+                legacy::Tile::new(id, parse_size(size).unwrap())
+            })
+            .collect();
+        let drawn = legacy::arrange(&old, 6, 4);
+        let s: HashMap<String, Cell> = drawn.iter().zip(&old).map(|(p, t)| (p.id.clone(), Cell::of(p, t.size))).collect();
+        let tiles: Vec<(String, Size)> = old.iter().map(|t| (t.id.clone(), t.size)).collect();
+        assert_eq!(place(&tiles, &s, 6), drawn);
+    }
+
+    #[test]
+    fn swap_exchanges_corners_and_pushes_what_they_cover() {
+        let after = swap(&owner(), "sys", "hn", 6);
+        assert_eq!((at(&after, "sys"), at(&after, "hn")), ((0, 0, 2, 1), (4, 0, 2, 2)));
+        assert!(no_overlaps(&after));
+        let after = swap(&owner(), "music", "todo", 6);
+        // Stacked: the to-do goes up, music lands under it.
+        assert_eq!((at(&after, "music"), at(&after, "todo")), ((2, 2, 2, 1), (2, 0, 2, 2)));
+        assert!(no_overlaps(&after));
+    }
+
+    #[test]
+    fn snapping_takes_the_nearest_cell_and_holds_at_the_boundary() {
+        assert_eq!(snap(2.3, None, 1, 6), 2);
+        assert_eq!(snap(2.6, None, 1, 6), 3);
+        // From 2, the half-cell boundary at 2.5 is not enough: it takes 2.65.
+        assert_eq!(snap(2.55, Some(2), 1, 6), 2);
+        assert_eq!(snap(2.64, Some(2), 1, 6), 2);
+        assert_eq!(snap(2.66, Some(2), 1, 6), 3);
+        // And back: 3 holds down to 2.35.
+        assert_eq!(snap(2.45, Some(3), 1, 6), 3);
+        assert_eq!(snap(2.34, Some(3), 1, 6), 2);
+        // A fast drag jumps several cells at once; the range clamps.
+        assert_eq!(snap(5.2, Some(2), 1, 6), 5);
+        assert_eq!(snap(9.0, Some(2), 1, 6), 6);
+        assert_eq!(snap(-1.0, None, 1, 3), 1);
+        assert_eq!(snap(0.4, Some(4), 0, 4), 0);
+    }
+
+    #[test]
+    fn a_resize_keeps_the_corner_and_pushes_down() {
+        let after = resize(&owner(), "music", (2, 2), 6);
+        assert_eq!((at(&after, "music"), at(&after, "todo")), ((2, 0, 2, 2), (2, 2, 2, 2)));
+        assert_eq!(after.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["hn", "music", "sys", "todo"]);
+        let after = resize(&owner(), "sys", (4, 1), 6);
+        assert_eq!(at(&after, "sys"), (2, 0, 4, 1));
+        assert!(no_overlaps(&after));
+    }
+
+    #[test]
+    fn insert_pushes_down() {
+        let after = insert(&owner(), p("new", 0, 0, 6, 1), 6);
+        assert_eq!(at(&after, "new"), (0, 0, 6, 1));
+        assert_eq!((at(&after, "hn").1, at(&after, "music").1, at(&after, "sys").1, at(&after, "todo").1), (1, 1, 1, 2));
+        assert!(no_overlaps(&after));
+        assert_eq!(after.last().unwrap().id, "new");
     }
 
     #[test]
     fn map_draws_letters_fold_and_legend() {
-        let tiles: Vec<Tile> = (0..5).map(|i| t(&format!("t{i}"), 3, 2)).collect();
-        let p = arrange(&tiles, 6, 4);
-        let m = map(&tiles, &p, 6, 4);
-        assert!(m.starts_with("Desktop map (6 columns, 4 rows fit the screen"), "{m}");
-        assert!(m.contains("AAA"), "{m}");
-        assert!(m.contains("shrunk from 3x2"), "{m}");
-        let m = map(&[], &[], 6, 4);
-        assert!(m.contains("(empty)"));
+        let m = map(&owner(), 6, 2);
+        assert!(m.starts_with("Desktop map (6 columns, cells [col, row] from the top-left, 2 rows fit the screen, 2 cells free on it)"), "{m}");
+        assert!(m.contains("AABBCC\nAADD..\n~~ fold"), "{m}");
+        assert!(m.contains("D todo 2x2 at [2, 1]"), "{m}");
+        assert!(map(&[], 6, 4).contains("(empty)"));
     }
 }

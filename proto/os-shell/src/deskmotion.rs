@@ -18,8 +18,10 @@
 //!   place becomes the tile where it stands and its content resolves over the skeleton (GLIDE).
 //! - **Leaving.** A removed tile keeps its rect while its paper shrinks and fades (CLOSE).
 //! - **Edit drag.** The held tile follows the pointer 1:1 and lifts (POP): its paper grows 6 px
-//!   and brightens, the rest dims a little. Released, it is thrown into its slot with the pointer's
-//!   velocity (SETTLE). No tilt, no shadow.
+//!   and brightens, the rest dims a little; resized from its grip, its frame follows the pointer the
+//!   same way. The cell rect it will land on shows under it, and the tiles it would push glide to
+//!   where they would go (LAYOUT). Released, it is thrown into its cell with the pointer's velocity
+//!   (SETTLE; on Lean in 3 keys, cut with reduced motion). No tilt, no shadow.
 //! - **Press (Full).** Down sinks the tile 2 px (SNAP); release springs back with a PRESS kick.
 //! - **Detail.** expanded.rs: a shared-element morph from the tile's live rect; the rest of the
 //!   grid recedes (paper shrinks 5 px) under the scrim.
@@ -548,11 +550,10 @@ impl Shell {
     }
 
     /// Places a tile at its grid `target` (content coordinates) and returns how to draw it.
-    /// `held`: the pointer-relative grab offset while it is being dragged. `origin`: the grid's
+    /// `held`: its on-screen rect while it is being dragged (it follows the pointer). `origin`: the grid's
     /// top-left corner (where an arrival cascade starts).
-    pub(crate) fn motion_place(&mut self, id: &str, target: (f32, f32, f32, f32), held: Option<(f32, f32)>, origin: (f32, f32)) -> TileDraw {
+    pub(crate) fn motion_place(&mut self, id: &str, target: (f32, f32, f32, f32), held: Option<(f32, f32, f32, f32)>, origin: (f32, f32)) -> TileDraw {
         let scroll = self.desk.scroll;
-        let pointer = self.desk.pointer;
         let born = self.desk.born.contains_key(id);
         let (title, inverse, plate) = self.canvas.views.get(id).map_or((None, false, None), |v| (Some(v.title.as_str()), v.inverse, v.plate));
         let expanded = self.desk.expanded.as_ref().filter(|e| e.id == id).map(|e| e.panel_alpha());
@@ -597,9 +598,9 @@ impl Shell {
         m.inverse = inverse;
         m.plate = plate;
         let mut retarget = false;
-        if let Some(grab) = held {
-            // Follows the pointer 1:1; the slot is where it will land.
-            m.rect.snap_rect((pointer.0 - grab.0, pointer.1 - grab.1 + scroll, target.2, target.3), os_ui::style::RADIUS);
+        if let Some((hx, hy, hw, hh)) = held {
+            // Follows the pointer 1:1; the cell rect drawn under it is where it will land.
+            m.rect.snap_rect((hx, hy + scroll, hw, hh), os_ui::style::RADIUS);
             if m.lift.target() < 1.0 {
                 m.lift.to_with(1.0, Preset::Pop);
             }

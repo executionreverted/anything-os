@@ -85,7 +85,14 @@ pub struct Desktop {
     pub(crate) layout: crate::layout::Layout,
     /// The desktop's cells at the last frame (where tiles go, and what desk.json describes).
     pub(crate) full: crate::layout::Cells,
-    drag_over: Option<String>,
+    /// The grid's left edge and top (content coordinates) at the last frame.
+    grid: (f32, f32),
+    /// The cell a held tile would land on (its top-left corner), while it is dragged.
+    drop_cell: Option<(u32, u32)>,
+    /// The size a tile resized from its grip would snap to, while the grip is dragged.
+    resize_to: Option<os_bento::Size>,
+    /// The tile pressed last: Super+Alt+arrows move it (or the tile selected in edit mode).
+    pub(crate) last_tile: Option<String>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
     /// layout pass will give it.
     pub building: Option<Building>,
@@ -163,7 +170,10 @@ impl Desktop {
             view_h: 0.0,
             layout: crate::layout::Layout::default(),
             full: crate::layout::Cells { cols: COLS, col_w: 100.0, row_h: ROW_H },
-            drag_over: None,
+            grid: (0.0, TOP),
+            drop_cell: None,
+            resize_to: None,
+            last_tile: None,
             building: None,
             awaiting: None,
             agent: Default::default(),
@@ -253,7 +263,6 @@ impl Shell {
 
     fn render_grid(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::layout::Cells;
-        use os_bento::Tile;
         // The active intent workspace decides which tiles show; they always lay out on the full desktop
         // grid, a layer under the windows.
         let shown = self.ws_shown(&self.canvas.order);
@@ -264,19 +273,26 @@ impl Shell {
         self.desk.full = full;
         let composing = self.ws_composing().map(String::from);
 
-        // The layout pass (layout.rs): rows that fit the screen decide when tiles shrink.
+        self.desk.grid = (left, top);
+        // The layout pass (layout.rs): every tile on its cell of this workspace.
         let rows_fit = ((bottom - top + GAP) / (ROW_H + GAP)).floor().max(1.0) as u32;
-        let mut tiles = self.bento_tiles(&shown, full);
-        // The tile being built: a ghost module where the layout will put it.
+        let mut placed = self.lay_out(&shown, rows_fit);
+        self.publish_layout(&placed, COLS, rows_fit);
+        // The tile being built: a ghost module in the first free hole, where the tile will land.
         if let Some(size) = self.desk.building.as_ref().map(|b| b.size) {
-            let ghost = Tile::new(GHOST, size);
-            let at = self.desk.layout.place_new(&tiles, &ghost, COLS, rows_fit);
-            tiles.insert(at, ghost);
+            placed.push(os_bento::Placed::new(GHOST, os_bento::first_free(&placed, size, COLS), size));
+        }
+        // A held tile: the others make room where it would land, or for the size it would snap to (nothing
+        // is stored before the release).
+        if let Some(d) = self.desk.drag.as_ref() {
+            if let Some(cell) = self.desk.drop_cell {
+                placed = os_bento::drop(&placed, &d.id, cell, COLS);
+            } else if let Some(size) = self.desk.resize_to {
+                placed = os_bento::resize(&placed, &d.id, size, COLS);
+            }
         }
         // Nothing on this desktop: one quiet invitation at its center.
-        let empty = tiles.is_empty();
-        let placed = self.desk.layout.arrange(&tiles, COLS, rows_fit);
-        self.publish_layout(&tiles, &placed, COLS, rows_fit);
+        let empty = placed.is_empty();
         self.desk.layout.drawn = placed.iter().map(|p| (p.id.clone(), p.size())).collect();
         let rows = os_bento::used_rows(&placed);
         let content_h = top + rows as f32 * (ROW_H + GAP) - GAP;
@@ -292,7 +308,18 @@ impl Shell {
         let mut out: Vec<AnyElement> = Vec::new();
         self.desk.rects.clear();
         self.desk.view_h = vh;
-        let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
+        // The held tile follows the pointer: moved by its grab point, or resized from its grip (its frame
+        // follows continuously, between one cell and the grid's edges, while its content takes the snapped size).
+        let dragging = self.desk.drag.as_ref().filter(|d| d.moved).map(|d| (d.id.clone(), d.resize, d.grab));
+        let pointer = self.desk.pointer;
+        let held_rect = |(tx, ty, _, _): (f32, f32, f32, f32), (tw, th): (f32, f32), resize: bool, grab: (f32, f32), scroll: f32| {
+            if resize {
+                let (y, max_h) = (ty - scroll, os_bento::MAX_H as f32 * (ROW_H + GAP) - GAP);
+                (tx, y, (pointer.0 - tx).clamp(col_w, left + grid_w - tx), (pointer.1 - y).clamp(ROW_H, max_h))
+            } else {
+                (pointer.0 - grab.0, pointer.1 - grab.1, tw, th)
+            }
+        };
         let mut on_top: Vec<AnyElement> = Vec::new();
 
         // y in whole px: rows are a whole number of px apart, so each mark lands where rounding it alone
@@ -349,11 +376,11 @@ impl Shell {
         }
         let glowing: Vec<String> = self.desk.agent.tiles().map(String::from).collect();
         let glow_phase = self.desk.agent.since().map(|s| self.edge_phase(s));
-        let held_lift = dragging.as_ref().and_then(|(d, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
+        let held_lift = dragging.as_ref().and_then(|(d, _, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
         for p in placed.iter() {
             let id = &p.id;
             let (tx, ty, tw, th) = slot(p.col, p.row, p.w, p.h);
-            let held = dragging.as_ref().filter(|(d, _)| d == id).map(|(_, g)| *g);
+            let held = dragging.as_ref().filter(|(d, _, _)| d == id).map(|(_, resize, grab)| held_rect((tx, ty, tw, th), (tw, th), *resize, *grab, self.desk.scroll));
             let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
                 ghost_rect = Some((tx, ty - self.desk.scroll, tw, th));
@@ -365,7 +392,7 @@ impl Shell {
             }
             self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
             if held.is_some() {
-                // The slot the held tile will drop into.
+                // The cell rect the held tile will land on.
                 out.push(
                     div()
                         .absolute()
@@ -536,11 +563,6 @@ impl Shell {
         self.desk.motion.pointer(x, y);
         if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 5.0 {
             d.moved = true;
-            // A held tile follows the order while it moves; it is pinned again where it is dropped.
-            if !d.resize {
-                let id = d.id.clone();
-                self.canvas.pins.remove(&id);
-            }
             self.desk.selected = None;
             self.fx(Fx::DragLift, Some((x, y)));
         }
@@ -548,74 +570,83 @@ impl Shell {
         if !d.moved {
             return true;
         }
-        let (id, resize) = (d.id.clone(), d.resize);
+        let (id, resize, grab) = (d.id.clone(), d.resize, d.grab);
+        let pitch = (self.desk.full.col_w + GAP, ROW_H + GAP);
+        let (left, top) = self.desk.grid;
         if resize {
-            if let Some((_, rx, ry, _, _)) = self.desk.rects.iter().find(|r| r.0 == id).cloned() {
-                let cols = ((x - rx + GAP) / (self.desk.full.col_w + GAP)).round().clamp(1.0, COLS as f32) as u32;
-                let rows = ((y - ry + GAP) / (ROW_H + GAP)).round().clamp(1.0, 3.0) as u32;
-                if self.canvas.size_of(&id) != (cols, rows) {
-                    self.canvas.user_sizes.insert(id, (cols, rows));
-                    self.fx(Fx::DragSnap, Some((x, y)));
+            // The grip keeps the tile's top-left corner; the layout pass moves what it then covers down.
+            if let Some(p) = self.desk.layout.placed().iter().find(|p| p.id == id) {
+                let (rx, ry) = (left + p.col as f32 * pitch.0, top + p.row as f32 * pitch.1 - self.desk.scroll);
+                let now = self.desk.resize_to.unwrap_or(p.size());
+                let size = (
+                    os_bento::snap((x - rx + GAP) / pitch.0, Some(now.0), 1, COLS - p.col),
+                    os_bento::snap((y - ry + GAP) / pitch.1, Some(now.1), 1, os_bento::MAX_H),
+                );
+                if self.desk.resize_to != Some(size) {
+                    if size != now {
+                        self.fx(Fx::DragSnap, Some((x, y)));
+                    }
+                    self.desk.resize_to = Some(size);
                 }
             }
         } else {
-            // Insert (not swap): the held tile takes the hovered tile's place and the rest shift along.
-            let over = self
-                .desk
-                .rects
-                .iter()
-                .find(|r| r.0 != id && x >= r.1 && x <= r.1 + r.3 && y >= r.2 && y <= r.2 + r.4)
-                .map(|r| r.0.clone());
-            if over != self.desk.drag_over {
-                if let Some(target) = &over {
-                    let from = self.canvas.order.iter().position(|o| *o == id);
-                    let to = self.canvas.order.iter().position(|o| o == target);
-                    if let (Some(f), Some(t)) = (from, to) {
-                        let item = self.canvas.order.remove(f);
-                        self.canvas.order.insert(t, item);
-                        self.fx(Fx::DragSnap, Some((x, y)));
-                    }
+            // The cell under the held tile's top-left corner: the others make room there (render_grid).
+            let w = self.desk.layout.placed().iter().find(|p| p.id == id).map_or(1, |p| p.w);
+            let now = self.desk.drop_cell;
+            let col = os_bento::snap((x - grab.0 - left) / pitch.0, now.map(|c| c.0), 0, COLS - w);
+            let row = os_bento::snap((y - grab.1 + self.desk.scroll - top) / pitch.1, now.map(|c| c.1), 0, u32::MAX / 2);
+            let cell = Some((col, row));
+            if cell != self.desk.drop_cell {
+                if self.desk.drop_cell.is_some() {
+                    self.fx(Fx::DragSnap, Some((x, y)));
                 }
-                self.desk.drag_over = over;
+                self.desk.drop_cell = cell;
             }
         }
         true
     }
 
-    /// Mouse released. A press without movement is a tap: select, then tap another tile to swap.
+    /// Mouse released: a held tile lands on its cell. A press without movement is a tap: select, then
+    /// tap another tile to swap the two.
     pub(crate) fn drag_end(&mut self) -> bool {
         let released = self.desk.motion.release();
         let Some(d) = self.desk.drag.take() else { return released };
-        self.desk.drag_over = None;
+        let (cell, size) = (self.desk.drop_cell.take(), self.desk.resize_to.take());
         if d.moved {
-            if !d.resize {
-                self.desk.motion.throw(&d.id);
-                // Moves by hand are sticky: the layout pass keeps the tile on this cell.
-                if let Some(cell) = self.desk.layout.cell(&d.id) {
-                    self.canvas.pins.insert(d.id.clone(), cell);
-                }
+            // It springs from where the pointer left it into its cell.
+            self.desk.motion.throw(&d.id);
+            if let Some(cell) = cell {
+                self.drop_tile(&d.id, cell);
+            }
+            if let Some(size) = size.filter(|s| *s != self.canvas.size_of(&d.id)) {
+                // The size is the user's from now on; the layout pass keeps the corner and moves what it covers.
+                self.canvas.user_sizes.insert(d.id.clone(), size);
             }
             self.canvas.save_layout();
             self.fx(Fx::DragDrop, Some(self.desk.pointer));
         } else if !d.resize {
             match self.desk.selected.take() {
                 Some(sel) if sel != d.id => {
-                    let a = self.canvas.order.iter().position(|x| *x == sel);
-                    let b = self.canvas.order.iter().position(|x| *x == d.id);
-                    if let (Some(a), Some(b)) = (a, b) {
-                        self.canvas.order.swap(a, b);
-                        // Both tiles stay where the swap put them.
-                        if let (Some(ca), Some(cb)) = (self.desk.layout.cell(&sel), self.desk.layout.cell(&d.id)) {
-                            self.canvas.pins.insert(sel, cb);
-                            self.canvas.pins.insert(d.id, ca);
-                        }
-                        self.canvas.save_layout();
-                    }
+                    let swapped = os_bento::swap(self.desk.layout.placed(), &sel, &d.id, COLS);
+                    self.store_cells(&swapped);
                 }
                 Some(_) => {}
                 None => self.desk.selected = Some(d.id),
             }
         }
+        true
+    }
+
+    /// Super+Alt+arrows: the tile selected in edit mode, else the one pressed last, moves one cell (a tile
+    /// of its size there swaps with it, others move down). True when a tile moved.
+    pub(crate) fn nudge_tile(&mut self, dx: i32, dy: i32) -> bool {
+        let Some(id) = self.desk.selected.clone().or_else(|| self.desk.last_tile.clone()) else { return false };
+        let Some(p) = self.desk.layout.placed().iter().find(|p| p.id == id) else { return false };
+        let cell = ((p.col as i32 + dx).max(0) as u32, (p.row as i32 + dy).max(0) as u32);
+        if cell == p.cell() || !self.drop_tile(&id, cell) {
+            return false;
+        }
+        self.fx(Fx::DragSnap, self.desk.tile_center(&id));
         true
     }
 

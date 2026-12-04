@@ -640,13 +640,6 @@ fn motion_lints(spec: &Value, path: &str, size: &str) -> Vec<String> {
     out
 }
 
-/// The content fits a tile of `size` without clipping: the layout may shrink the tile to it.
-pub fn fits_tile(spec: &Value, size: &str) -> bool {
-    let (w, h) = body(size);
-    let mut cuts = Vec::new();
-    est(spec, "spec", w, h, &mut cuts) <= h + 2.0 && cuts.is_empty()
-}
-
 /// Taller sizes for content a 2x1 cannot hold, smallest first.
 const TALLER: [&str; 3] = ["2x2", "3x2", "4x2"];
 

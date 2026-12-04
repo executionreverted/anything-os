@@ -2,6 +2,6 @@
 name = "os-bento"
 version = "0.1.0"
 edition = "2021"
-description = "The desktop's tile layout: one deterministic packer shared by the shell (draws it) and os-mcp (shows it to the agent)"
+description = "The desktop's tile layout: the free tile grid shared by the shell (draws it, the user moves tiles on it) and os-mcp (shows it to the agent)"
 
 [dependencies]

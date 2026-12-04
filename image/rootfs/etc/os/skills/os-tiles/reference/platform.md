@@ -40,7 +40,6 @@ send a prop or source kind the description does not list (the checks refuse it).
 
 ## Coming
 
-- **Free bento placement:** explicit cells per workspace instead of the OS placing tiles.
 - **Media:** animations, video and 3D in tiles (still images work today).
 - **Catalog widgets as kits:** today, progress, moon, ring, volume, launch, sticky.
 

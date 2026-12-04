@@ -302,6 +302,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                    this.desk.last_tile = Some(id_s.clone());
                     if this.desk.edit {
                         let p = (pixels(e.position.x), pixels(e.position.y));
                         this.desk.pointer = p;

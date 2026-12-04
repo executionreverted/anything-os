@@ -80,8 +80,10 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (default), ceramic (only \
          today's single most important fact). plate: one hue of the ring for the tile itself, at most 2 per \
          scene. salience ambient|normal|notable.\n\
-         LAYOUT: the OS places, shrinks and grows tiles itself; the result ends with the desktop map. arrange only \
-         when the user asks for another order or size.\n\
+         LAYOUT: every tile has its own cell on each workspace and the user moves tiles freely (holes stay). A new \
+         tile takes the first free hole that fits, or the `cell` you pass; the result ends with the desktop map \
+         (each tile's [col, row]). Pass cell only when the user asked for a place; arrange only when they ask for \
+         another order or size.\n\
          LIVE DATA: a `source` the OS polls: {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, \
          every >= 30), {{\"command\": \"shell command printing JSON\", \"every\": 60}} or {{\"media\": true}}; other \
          output becomes {{\"text\"}}. The render probes it once (SOURCE OK with its keys, or UNBOUND): never curl it \
@@ -120,6 +122,11 @@ pub(crate) fn schema_render_ui() -> Value {
             "id": { "type": "string", "description": "short, stable id (lowercase, dashes). E.g. server-status" },
             "title": { "type": "string", "description": "short tile label (e.g. Istanbul, Servers)" },
             "size": { "type": "string", "enum": SIZES, "description": "tile size (default 2x1)" },
+            "cell": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "optional [col, row] for the tile's top-left corner on the desktop grid (0-based, 6 columns; the map's legend gives each tile's cell); tiles it covers move down. Omit it: a new tile takes the first free hole, an updated one stays where it is"
+            },
             "recipe": { "type": "string", "description": "instead of spec (MAKE)" },
             "fields": { "type": "object", "description": "recipe fields: paths into the source's JSON, or values when there is no source" },
             "spec": { "type": "object", "description": "element tree (when no recipe fits)" },
@@ -372,6 +379,8 @@ pub(crate) struct Prepared {
     /// The collection a kit makes or widens for this tile ({name, fields}): written with the tile, after
     /// every check passed.
     pub(crate) collection: Option<Value>,
+    /// The cell the agent asked for ([col, row]), placed after the tile is written.
+    cell: Option<(u32, u32)>,
 }
 
 pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
@@ -486,7 +495,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     }
     fixed.extend(verdict.fixed);
     let size = verdict.size;
-    // A recipe tile is designed again for its smaller sizes, so the desktop layout can shrink it well.
+    // A recipe tile is designed again for its smaller sizes, so it shows well when the user makes it smaller.
     let variants = recipe.map(|r| recipe_variants(r, args, source.is_some(), data, &size)).filter(|v| !v.is_empty());
     let material = check_enum(args, "material", MATERIALS)?;
     let plate = check_enum(args, "plate", &plate_names())?.filter(|p| p != "none");
@@ -556,7 +565,8 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     provenance::stamp(&mut view, old.as_ref());
     let via = recipe.map_or("spec".to_string(), |r| format!("recipe {}", r.name));
     provenance::gen(&mut view, &via);
-    Ok(Prepared { id: id.to_string(), view, state, fixed, lints, collection: None })
+    let cell = opt(args, "cell").map(layout::parse_cell).transpose()?;
+    Ok(Prepared { id: id.to_string(), view, state, fixed, lints, collection: None, cell })
 }
 
 /// A tile's views: the same tile designed for other sizes (`{"1x1": spec, "4x2": spec}`), sharing its
@@ -830,10 +840,15 @@ pub(crate) fn place(p: Prepared) -> Result<String, String> {
     place_noted(p, "replaced by render_ui", None)
 }
 
-/// `place`, then the desktop map (tile_kit).
+/// `place`, then the cell the agent asked for, then the desktop map (render_ui, tile_kit).
 pub(crate) fn place_with_map(p: Prepared) -> Result<String, String> {
-    let (id, view) = (p.id.clone(), p.view.clone());
-    Ok(with_map(place(p)?, &id, Some(&view)))
+    let (id, view, cell) = (p.id.clone(), p.view.clone(), p.cell);
+    let mut text = place(p)?;
+    if let Some(cell) = cell {
+        text = format!("{text}
+{}", layout::put(&id, &view, cell)?);
+    }
+    Ok(with_map(text, &id, Some(&view)))
 }
 
 /// Writes a validated tile with the history note `note`; `head` replaces the first line of the result
@@ -859,7 +874,7 @@ pub(crate) fn place_noted(p: Prepared, note: &str, head: Option<&str>) -> Result
 }
 
 /// The recipe's own designs for the sizes below `size` on the layout's ladder: what the tile shows when
-/// the desktop shrinks it.
+/// the user makes it smaller.
 fn recipe_variants(r: &recipes::Recipe, args: &Value, has_source: bool, data: Option<&Value>, size: &str) -> serde_json::Map<String, Value> {
     let Some(size) = os_bento::parse_size(size) else { return Default::default() };
     os_bento::ladder(size)
@@ -888,10 +903,7 @@ pub(crate) fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
 fn render_ui(args: &Value) -> Outcome {
     // A new tile is drawn as it is written (draft.rs): its sketch now, the tile once it is placed.
     let draft = Draft::begin(args, &normalize_id(arg(args, "id")).0);
-    let placed = prepare(args).and_then(|p| {
-        let (id, view) = (p.id.clone(), p.view.clone());
-        Ok(with_map(place(p)?, &id, Some(&view)))
-    });
+    let placed = prepare(args).and_then(place_with_map);
     if let Some(d) = draft {
         d.end(&placed);
     }

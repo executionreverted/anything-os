@@ -260,8 +260,9 @@ pub fn media_example(lang: &str) -> Value {
 }
 
 const DESKTOP_GUIDE: &str = "DESKTOP GUIDE
-- The desktop is a 6-column bento grid read top to bottom; the user owns the order (arrange proposes a new one,
-  the user keeps or reverts it).
+- The desktop is a 6-column bento grid; every tile has its own cell on each workspace and the user moves
+  tiles freely (holes are theirs to keep). New tiles take the first free hole; give render_ui a cell only when
+  the user names a place. arrange proposes a new order, which the user keeps or reverts.
 - One hero tile: the most important fact today, often the only ceramic tile. Everything else is quieter.
 - Vary the forms: no more than 3 tiles built from the same main component; mix numbers, a chart, a list, a visual.
 - Spread red: at most one red element per tile, and only a few tiles with red at all.

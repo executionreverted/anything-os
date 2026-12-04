@@ -143,13 +143,14 @@ const CLOCKS_KEPT: usize = 256;
 pub struct Canvas {
     dir: PathBuf,
     pub views: BTreeMap<String, ArtifactView>,
-    /// Desktop order: the layout pass packs in it (layout.rs), new tiles go where they fit best. The user
-    /// can edit it.
+    /// Desktop order: new tiles join its end; a workspace without cells yet is packed in it (layout.rs).
     pub order: Vec<String>,
     /// Sizes the user set by hand.
     pub user_sizes: HashMap<String, (u32, u32)>,
-    /// Cells the user dropped tiles on in edit mode (`"at"`): the layout keeps them there.
+    /// Cells the user dropped tiles on before free placement (`"at"`): the old packer kept them there.
     pub pins: HashMap<String, (u32, u32)>,
+    /// Every tile's cell on each workspace (`"cells"`, layout.rs).
+    pub cells: crate::layout::WsCells,
     last_scan: Instant,
     /// Something in the folder changed since the last scan: an inotify watch on it and on every tile's
     /// folder sets this and wakes the state loop (`watch_folders`).
@@ -194,6 +195,7 @@ impl Canvas {
             order: Vec::new(),
             user_sizes: HashMap::new(),
             pins: HashMap::new(),
+            cells: Default::default(),
             last_scan: Instant::now() - std::time::Duration::from_secs(10),
             dirty,
             polled,
@@ -243,6 +245,7 @@ impl Canvas {
                 self.pins.insert(k.clone(), (c.min(crate::desktop::COLS as u64) as u32, r.min(999) as u32));
             }
         }
+        self.cells = crate::layout::cells_from_json(&v["cells"]);
     }
 
     pub fn save_layout(&self) {
@@ -252,7 +255,7 @@ impl Canvas {
         let sizes: serde_json::Map<String, Value> =
             self.user_sizes.iter().map(|(k, (w, h))| (k.clone(), json!(format!("{w}x{h}")))).collect();
         let at: serde_json::Map<String, Value> = self.pins.iter().map(|(k, (c, r))| (k.clone(), json!([c, r]))).collect();
-        let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes, "at": at }).to_string());
+        let _ = std::fs::write(self.layout_path(), json!({ "order": self.order, "sizes": sizes, "at": at, "cells": crate::layout::cells_to_json(&self.cells) }).to_string());
         self.layout_stamp.set(self.layout_mtime());
     }
 
@@ -407,6 +410,9 @@ impl Canvas {
         self.order.retain(|x| x != id);
         self.user_sizes.remove(id);
         self.pins.remove(id);
+        for ws in self.cells.values_mut() {
+            ws.remove(id);
+        }
         self.save_layout();
         entry
     }

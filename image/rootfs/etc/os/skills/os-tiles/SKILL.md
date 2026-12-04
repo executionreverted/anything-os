@@ -19,8 +19,9 @@ Tiles are a layer under the windows: glanceable, quiet at rest, never a document
    a size without its own view uses the nearest smaller one). `spec` is the view at `size`; supply
    at least the smallest size. Each view is checked against the size rule for its size.
 6. Catalog kits first (tile_kit), a spec last.
-7. Free bento placement (coming): explicit cells per workspace. Today the OS places tiles itself;
-   `arrange` only when the user asks for another order or size.
+7. Free bento placement: every tile has its own cell per workspace and the user moves tiles freely
+   (holes stay). New tiles take the first free hole; pass render_ui `cell: [col, row]` only when the
+   user names a place. `arrange` only when the user asks for another order or size.
 8. Media in tiles (coming): images are available (Image, `import_image`); animations, video and 3D
    are not yet.
 
