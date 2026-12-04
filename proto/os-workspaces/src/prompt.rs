@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::defs::Def;
 use crate::paths::Paths;
 use crate::state::WsState;
-use crate::sync::Area;
 use crate::util;
 
 fn clean(s: &str, max: usize) -> String {
@@ -105,7 +104,7 @@ pub fn tiles(paths: &Paths, name: &str, now: i64) -> Vec<String> {
     out
 }
 
-pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str, area: Option<&Area>) -> String {
+pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str) -> String {
     let now = util::epoch_secs(&util::now());
     let nonce = util::nonce();
     let brief = if !def.confirmed && def.from_user {
@@ -131,19 +130,6 @@ pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str, a
         }
     }
     let web_clause = if def.eff.web { ", and pages you fetch with webfetch" } else { "" };
-    let region_text = if def.region == "full" {
-        "on the full desktop behind floating windows".to_string()
-    } else {
-        let w = area
-            .map(|a| crate::sync::region_box(def, a)["w"].as_f64().unwrap_or(0.0))
-            .unwrap_or(0.0);
-        let cols = if w < 520.0 { 1 } else { ((w / 280.0).floor() as i64).max(1) };
-        if w > 0.0 {
-            format!("in a column of {w:.0}px ({cols} tile column(s)): use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1")
-        } else {
-            "in a narrow column: use recipes, prefer 2x1 and 1x1, size a hand-written spec 2x1".to_string()
-        }
-    };
     let t = tiles(paths, &def.name, now);
     let tiles_text = if t.is_empty() { "none".to_string() } else { t.join("; ") };
     let removed = if st.user_removed_tiles.is_empty() {
@@ -171,7 +157,7 @@ local data:\n\
 END-{nonce}>>\n\
 \n\
 Rules:\n\
-- At most {max} tiles for this workspace, drawn {region_text}.\n\
+- At most {max} tiles for this workspace, drawn on the desktop, a layer under the windows.\n\
 - Use render_ui with workspace=\"{name}\" and ids starting with \"ws-{name}-\". Keep existing ids and sizes;\n  update a tile only if its data changed; remove a tile only if it no longer fits.\n\
 - Current tiles: {tiles_text}. Do not re-add: {removed}.\n\
 - Be quick: at most {calls} tool calls; the current tiles are listed here, so no list_ui.\n\

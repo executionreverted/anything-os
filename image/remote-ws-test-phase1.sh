@@ -93,7 +93,7 @@ brief = "Test workspace: todo list beside a terminal."
 refresh_ttl = "daily"
 [layout]
 mode = "tiled"
-columns = ["tiles:0.3", "main:0.45", "side:0.25"]
+columns = ["main:0.6", "side:0.4"]
 default_slot = "main"
 [[apps]]
 app = "testterm"
@@ -102,7 +102,6 @@ relaunch = "once_per_day"
 [tiles]
 policy = "agent"
 max = 3
-region = "tiles"
 local = ["todo"]
 hints = ["my todo list from ~/todo.md"]
 EOF
@@ -124,8 +123,8 @@ $OSWS sync; echo "exit=$?"
 cat $T/state/layout.txt
 out2=$($OSWS sync); echo "$out2"
 check "A1 second sync reports unchanged" grep -q "layout.txt unchanged" <<<"$out2"
-check "A1 defs.json has 2 workspaces with a pixel region" test "$(jq '[.workspaces[] | select(.tiles.region.w > 0)] | length' $T/state/defs.json)" = 2
-jq -c '.workspaces[] | {name,index,mode,region:.tiles.region}' $T/state/defs.json
+check "A1 defs.json has 2 workspaces" test "$(jq '.workspaces | length' $T/state/defs.json)" = 2
+jq -c '.workspaces[] | {name,index,mode,policy:.tiles.policy}' $T/state/defs.json
 echo "== list"; $OSWS list
 
 echo "== load the test os-slots.lua into Hyprland (runtime only)"

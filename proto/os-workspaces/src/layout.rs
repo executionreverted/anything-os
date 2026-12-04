@@ -31,7 +31,7 @@ pub fn generate(defs: &[Def], allow: &Allowlist) -> String {
         out.push_str(&format!("ws {} {} {} {} {}\n", d.index, d.name, d.mode.as_str(), d.default_slot, cols.join(",")));
         let mut classes: Vec<String> = Vec::new();
         for a in d.eff_apps() {
-            let slot = if d.has_column(&a.slot) && a.slot != "tiles" { a.slot.clone() } else { d.default_slot.clone() };
+            let slot = if d.has_column(&a.slot) { a.slot.clone() } else { d.default_slot.clone() };
             if let Some(c) = allow.resolve(&a.app).and_then(|s| class_token(&s.class)) {
                 if !classes.contains(&c) {
                     out.push_str(&format!("app {} {} {}\n", d.index, c, slot));
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn grammar() {
-        let t = "v 1\nws 1 work tiled main tiles:0.3,main:0.45,side:0.25\napp 1 os-terminal side\nws 2 focus monocle main main:1\n";
+        let t = "v 1\nws 1 work tiled main main:0.6,side:0.4\napp 1 os-terminal side\nws 2 focus monocle main main:1\n";
         assert_eq!(parse(t), (2, 0));
         let bad = "ws 1 x tiled main a:2\nws 1 \")..x tiled main main:1\ngarbage\napp 7 c s\n";
         assert_eq!(parse(bad), (0, 4));

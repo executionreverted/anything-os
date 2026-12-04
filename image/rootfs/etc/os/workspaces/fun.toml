@@ -13,7 +13,6 @@ mode = "floating"
 [tiles]
 policy = "agent"
 max = 6
-region = "full"
 show_global = false
 web = true
 hints = ["new videos, articles or music matching the brief, with links"]

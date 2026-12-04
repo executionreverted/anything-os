@@ -200,15 +200,11 @@ impl App {
             return None;
         }
         let now = Instant::now();
-        let deadline = self.field.next_deadline(self.now_s(now)).map(Duration::from_secs_f32);
-        let frame = (!self.frame_pending)
-            .then(|| self.pacer.due(now, self.field.lean_fps(self.now_s(now))))
-            .flatten()
-            .map(|due| due.saturating_duration_since(now));
+        let field = field_wait(&self.field, &self.pacer, self.frame_pending, now, self.now_s(now));
         let battery = (self.tier == Tier::Gpu).then(|| {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
-        [deadline, frame, battery].into_iter().flatten().min()
+        [field, battery].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
@@ -308,6 +304,17 @@ impl App {
         }
         self.pacer.changed(Instant::now());
     }
+}
+
+/// How long the loop may sleep for the field's sake: until its next deadline (`Field::tick` work) or
+/// the next due frame. None sleeps until an event; at rest this must be None, or the loop spins.
+fn field_wait(field: &Field, pacer: &Pacer, frame_pending: bool, now: Instant, t: f32) -> Option<Duration> {
+    let deadline = field.next_deadline(t).map(Duration::from_secs_f32);
+    let frame = (!frame_pending)
+        .then(|| pacer.due(now, field.lean_fps(t)))
+        .flatten()
+        .map(|due| due.saturating_duration_since(now));
+    [deadline, frame].into_iter().flatten().min()
 }
 
 impl CompositorHandler for App {
@@ -511,4 +518,123 @@ fn main() {
         None => run(),
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ipc::Mode;
+
+    /// Drives the loop's wait, tick and draw on a virtual clock for `secs`, with `msgs` arriving at
+    /// their times and every frame callback answered at once. Returns (loop turns, frames, slept
+    /// until an event at the end).
+    fn run(tier: Tier, msgs: &[(f32, ClientMsg)], secs: f32) -> (u32, u32, bool) {
+        let start = Instant::now();
+        let mut field = Field::new(tier);
+        field.resize(1920.0, 1080.0);
+        let mut pacer = Pacer::new(tier, 0.0);
+        let (mut now, mut turns, mut frames, mut next) = (start, 0, 0, 0);
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        while now <= at(secs) {
+            let t = (now - start).as_secs_f32();
+            turns += 1;
+            assert!(turns < 20_000, "{tier:?}: the loop spins at t={t} (turns {turns}, frames {frames})");
+            while let Some((_, msg)) = msgs.get(next).filter(|(s, _)| at(*s) <= now) {
+                if field.apply(msg, t).redraw {
+                    pacer.changed(now);
+                }
+                next += 1;
+            }
+            if field.tick(t) {
+                pacer.changed(now);
+            }
+            if pacer.due(now, field.lean_fps(t)).is_some_and(|due| due <= now) {
+                field.snap();
+                pacer.drawn(now);
+                frames += 1;
+            }
+            let wait = field_wait(&field, &pacer, false, now, t);
+            let message = msgs.get(next).map(|(s, _)| at(*s).saturating_duration_since(now));
+            match [wait, message].into_iter().flatten().min() {
+                Some(dt) => now += dt,
+                None => return (turns, frames, true),
+            }
+        }
+        (turns, frames, false)
+    }
+
+    fn state(mode: Mode) -> ClientMsg {
+        ClientMsg::State { mode }
+    }
+
+    #[test]
+    fn lean_sleeps_once_a_steady_tone_has_settled() {
+        for tier in [Tier::Cpu, Tier::Still] {
+            for mode in [Mode::Thinking, Mode::Tool, Mode::Alert, Mode::Listening, Mode::Offline] {
+                let (turns, frames, slept) = run(tier, &[(1.0, state(mode))], 30.0);
+                assert!(slept, "{tier:?} {mode:?}: still busy after 30 s ({turns} turns, {frames} frames)");
+                // The first frame, the rise or pulse and the thinking ripple in keyframes (4-5 fps).
+                assert!(frames <= 45, "{tier:?} {mode:?}: {frames} frames");
+            }
+        }
+    }
+
+    #[test]
+    fn lean_sleeps_after_a_working_session() {
+        let msgs = [
+            (1.0, state(Mode::Thinking)),
+            (3.0, state(Mode::Tool)),
+            (4.0, state(Mode::Thinking)),
+            (9.0, state(Mode::Idle)),
+            (9.0, ClientMsg::Ring { x: 0.5, y: 0.95 }),
+            (9.0, ClientMsg::Edge { flash: "done".into() }),
+        ];
+        let (turns, frames, slept) = run(Tier::Cpu, &msgs, 60.0);
+        assert!(slept && frames <= 90, "{turns} turns, {frames} frames");
+    }
+
+    #[test]
+    fn full_offline_does_not_spin() {
+        // Full draws on at its idle rate; the loop must turn once per frame, not continuously.
+        let (turns, frames, _) = run(Tier::Gpu, &[(1.0, state(Mode::Offline))], 10.0);
+        assert!(turns <= frames + 10, "{turns} turns for {frames} frames");
+    }
+
+    /// Real-clock CPU of the Lean loop at rest in a steady tone: `OS_BACKDROP_IDLE_SECS` (default 30)
+    /// seconds, sleeping as the event loop would. Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn lean_rest_cpu() {
+        let secs: f32 = std::env::var("OS_BACKDROP_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0);
+        let cpu = || -> f64 {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+            let rest = stat.rsplit_once(')').map_or("", |(_, r)| r);
+            // After the name, field 3 (state) comes first: utime and stime (14, 15) are at 11 and 12.
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            (ticks(11) + ticks(12)) / 100.0
+        };
+        let start = Instant::now();
+        let mut field = Field::new(Tier::Cpu);
+        let mut pacer = Pacer::new(Tier::Cpu, 0.0);
+        field.apply(&state(Mode::Thinking), 0.0);
+        let (c0, mut turns, mut frames) = (cpu(), 0_u64, 0_u32);
+        while start.elapsed().as_secs_f32() < secs {
+            turns += 1;
+            let now = Instant::now();
+            let t = (now - start).as_secs_f32();
+            if field.tick(t) {
+                pacer.changed(now);
+            }
+            if pacer.due(now, field.lean_fps(t)).is_some_and(|due| due <= now) {
+                field.snap();
+                pacer.drawn(now);
+                frames += 1;
+            }
+            let left = Duration::from_secs_f32((secs - t).max(0.0));
+            std::thread::sleep(field_wait(&field, &pacer, false, now, t).map_or(left, |w| w.min(left)));
+        }
+        let used = cpu() - c0;
+        println!("lean rest: {:.1}% CPU over {secs} s, {turns} loop turns, {frames} frames", used * 100.0 / secs as f64);
+    }
 }

@@ -40,8 +40,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "empty_line" => ("EMPTY DESKTOP, ASK FOR A TILE", "MASAÜSTÜ BOŞ, BİR KARO İSTE"),
         "new_building" => ("BUILDING", "YAPILIYOR"),
         "tile_not_placed" => ("TILE NOT PLACED", "KARO YERLEŞTİRİLMEDİ"),
-        "dock_more" => ("+{} MORE", "+{} DAHA"),
-        "dock_less" => ("SHOW LESS", "DAHA AZ GÖSTER"),
         "retry" => ("RETRY", "TEKRAR"),
         "state_idle" => ("IDLE", "BOŞTA"),
         "state_thinking" => ("THINKING", "DÜŞÜNÜYOR"),

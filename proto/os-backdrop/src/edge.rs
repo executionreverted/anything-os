@@ -140,6 +140,8 @@ pub struct Edge {
     breathe: bool,
     /// The agent state's tone and when it began.
     steady: Option<(Tone, f32)>,
+    /// The steady tone has stopped changing (its rise or pulse is over); it holds from here.
+    steady_settled: bool,
     /// The tone it replaced, its level when replaced, and when.
     fading: Option<(Tone, f32, f32)>,
     flash: Option<(Tone, f32)>,
@@ -147,7 +149,7 @@ pub struct Edge {
 
 impl Edge {
     pub fn new(breathe: bool) -> Self {
-        Self { breathe, steady: None, fading: None, flash: None }
+        Self { breathe, steady: None, steady_settled: false, fading: None, flash: None }
     }
 
     /// The agent state changed: its tone takes over, the old one fades out. True when it changed.
@@ -157,6 +159,7 @@ impl Edge {
         }
         self.fading = self.steady.map(|(t, start)| (t, t.level(now - start, self.breathe), now));
         self.steady = tone.map(|t| (t, now));
+        self.steady_settled = false;
         true
     }
 
@@ -189,9 +192,12 @@ impl Edge {
         l.rgb.map(|c| c / 255.0 * l.peak * level)
     }
 
-    /// When the last change in progress ends (a fade, a flash, a pulse, a rise), if one is.
+    /// When the last change in progress ends (a fade, a flash, a pulse, a rise), if one is. A change
+    /// stays here until `expire` drops it, so it is never in the past once that ran: the event loop
+    /// sleeps until this time, and a past one would wake it at once, forever.
     pub fn settles_at(&self) -> Option<f32> {
-        let steady = self.steady.and_then(|(t, start)| t.settles(self.breathe).map(|s| start + s));
+        let steady = self.steady.filter(|_| !self.steady_settled);
+        let steady = steady.and_then(|(t, start)| t.settles(self.breathe).map(|s| start + s));
         let fading = self.fading.map(|(_, _, start)| start + FADE_OUT_S);
         let flash = self.flash.and_then(|(t, start)| t.settles(self.breathe).map(|s| start + s));
         [steady, fading, flash].into_iter().flatten().reduce(f32::max)
@@ -203,9 +209,15 @@ impl Edge {
         breathing || self.settles_at().is_some_and(|end| now < end)
     }
 
-    /// Drops what has ended by `now`. True when something did (the frame showing its end is owed).
+    /// Drops what has ended by `now`, and marks a steady tone that stopped changing as held. True
+    /// when something did (the frame showing its end is owed).
     pub fn expire(&mut self, now: f32) -> bool {
         let mut ended = false;
+        let risen = self.steady.is_some_and(|(t, start)| t.settles(self.breathe).is_some_and(|s| now >= start + s));
+        if risen && !self.steady_settled {
+            self.steady_settled = true;
+            ended = true;
+        }
         if self.fading.is_some_and(|(_, _, start)| now >= start + FADE_OUT_S) {
             self.fading = None;
             ended = true;
@@ -279,6 +291,10 @@ mod tests {
         e.set(Some(Tone::Working), 0.0);
         assert!(e.animating(0.3) && !e.animating(RISE_S));
         assert_eq!(e.settles_at(), Some(RISE_S));
+        assert!(!e.expire(RISE_S - 0.01));
+        assert!(e.expire(RISE_S), "the frame showing the risen tone is owed");
+        assert_eq!(e.settles_at(), None, "then nothing is pending");
+        assert!(!e.expire(100.0) && !e.animating(100.0));
         assert_eq!(e.light(RISE_S), e.light(100.0));
         assert_eq!(e.light(100.0), e.held());
     }
@@ -292,6 +308,7 @@ mod tests {
         assert!(e.animating(end - 0.01) && !e.animating(end));
         assert!((strength(&e, end) / peak - OFFLINE_HOLD).abs() < 1e-3);
         assert!((strength(&e, end + 30.0) / peak - OFFLINE_HOLD).abs() < 1e-3, "holds");
+        assert!(e.expire(end) && e.settles_at().is_none(), "and nothing is pending once it holds");
     }
 
     #[test]

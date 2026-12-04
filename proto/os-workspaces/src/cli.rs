@@ -453,8 +453,7 @@ fn prompt_compose(paths: &Paths, name: &str, reason: &str, lang: Option<String>)
         }
         state::save_budget(paths, &b);
     }
-    let area = Hypr::from_env().ok().and_then(|h| sync::work_area(&h));
-    print!("{}", prompt::build(paths, def, &st, reason, lang, area.as_ref()));
+    print!("{}", prompt::build(paths, def, &st, reason, lang));
     util::log(paths, &format!("prompt built ws={name} reason={reason}"));
     0
 }
@@ -515,7 +514,7 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
 
 const PROPOSE_KEYS: &[&str] = &[
     "brief", "label.en", "label.tr", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.max", "tiles.hints",
-    "tiles.region", "browser.urls", "enabled",
+    "browser.urls", "enabled",
 ];
 
 fn propose(paths: &Paths, rest: &[String]) -> i32 {

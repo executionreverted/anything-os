@@ -23,9 +23,9 @@
 //! `hyprctl dispatch` with the Lua `hl.dsp` API, off the UI thread.
 use crate::apps::APPS;
 use crate::bar::ui::{dim, glyph, Rows, BRIEFCASE, DIGITS, GAMEPAD, SPARKLE, TARGET};
-use crate::desktop::{pixels, BOTTOM_RESERVE, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
+use crate::desktop::{pixels, BOTTOM_RESERVE, COLS, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
 use crate::i18n::{self, Upper};
-use crate::workspaces::{region_cols, visible, Region};
+use crate::workspaces::visible;
 use crate::{style, Shell};
 use gpui::{
     div, prelude::*, px, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -201,36 +201,35 @@ pub(crate) fn scale_rect((x, y, w, h): Rect, screen: (f32, f32), (mx, my, mw, mh
     (mx + rx, my + ry, (w * sx).max(6.0).min(mw - rx), (h * sy).max(6.0).min(mh - ry))
 }
 
-/// The faint blocks for tiles of these sizes (grid units) in a tile region (desktop px): the desktop's
-/// flow, row by row over the region's columns, as far as the region reaches.
-pub(crate) fn tile_blocks(sizes: &[(u32, u32)], region: Region) -> Vec<Rect> {
-    let cols = region_cols(region.w).max(1);
-    let cell = (region.w + GAP_DESK) / cols as f32;
-    let (mut col, mut y, mut row_h) = (0, region.y, 0.0f32);
+/// The faint blocks for tiles of these sizes (grid units) on a `screen`-sized monitor (desktop px): the
+/// desktop's flow, row by row over its grid, as far as one screen reaches.
+pub(crate) fn tile_blocks(sizes: &[(u32, u32)], screen: (f32, f32)) -> Vec<Rect> {
+    let (ax, ay, aw, ah) = desktop_area(screen);
+    let cell = (aw + GAP_DESK) / COLS as f32;
+    let (mut col, mut y, mut row_h) = (0, ay, 0.0f32);
     let mut out = Vec::new();
     for &(w, h) in sizes {
-        let w = w.clamp(1, cols);
-        if col + w > cols {
+        let w = w.clamp(1, COLS);
+        if col + w > COLS {
             col = 0;
             y += row_h + GAP_DESK;
             row_h = 0.0;
         }
         let bh = h.max(1) as f32 * (ROW_H + GAP_DESK) - GAP_DESK;
-        if y + bh > region.y + region.h + 0.5 {
+        if y + bh > ay + ah + 0.5 {
             break;
         }
-        out.push((region.x + col as f32 * cell, y, w as f32 * cell - GAP_DESK, bh));
+        out.push((ax + col as f32 * cell, y, w as f32 * cell - GAP_DESK, bh));
         col += w;
         row_h = row_h.max(bh);
     }
     out
 }
 
-/// The full desktop's tile grid on a `screen`-sized monitor (desktop.rs): where tiles sit on a workspace
-/// without a tile column.
-fn desktop_region(screen: (f32, f32)) -> Region {
+/// The desktop's tile grid on a `screen`-sized monitor (desktop.rs).
+fn desktop_area(screen: (f32, f32)) -> Rect {
     let w = (screen.0 - 96.0).min(1320.0).max(600.0);
-    Region { x: (screen.0 - w) / 2.0, y: DESK_TOP, w, h: screen.1 - BOTTOM_RESERVE - DESK_TOP }
+    ((screen.0 - w) / 2.0, DESK_TOP, w, screen.1 - BOTTOM_RESERVE - DESK_TOP)
 }
 
 /// A workspace's dot glyph: the one its definition names, else one for its name; None: its number.
@@ -987,12 +986,11 @@ impl Shell {
         let (cx0, cy0, cw, ch) = rel(card, panel);
 
         let mut body = div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).rounded(px(8.0)).bg(gpui::rgba(0x00000059)).overflow_hidden();
-        // The workspace's tiles as faint blocks where they sit (its tile column, or the whole desktop).
+        // The workspace's tiles as faint blocks where they sit on the desktop.
         let order: Vec<String> = self.canvas.order.iter().filter(|t| self.canvas.views.contains_key(*t)).cloned().collect();
         let sizes: Vec<(u32, u32)> = visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t)).map(|v| v.size).collect();
         let screen = o.snap.screen;
-        let region = def.and_then(|d| d.region).unwrap_or_else(|| desktop_region(screen));
-        for b in tile_blocks(&sizes, region) {
+        for b in tile_blocks(&sizes, screen) {
             let (bx, by, bw, bh) = scale_rect(b, screen, (0.0, 0.0, mw, mh));
             body = body.child(div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh)).rounded(px(3.0)).bg(gpui::rgba(0xffffff0f)));
         }
@@ -1360,16 +1358,16 @@ mod tests {
         // Tiny or off-screen windows stay visible inside the blueprint.
         let r = scale_rect((5000.0, -40.0, 1.0, 1.0), (1920.0, 1080.0), mini);
         assert!(r.0 + r.2 <= 292.01 && r.1 >= 50.0 && r.2 >= 6.0 && r.3 >= 6.0);
-        // A 564 px tile column has 2 columns: a 2x1 tile spans it, two 1x1 tiles share a row.
-        let region = Region { x: 20.0, y: 20.0, w: 564.0, h: 928.0 };
-        let blocks = tile_blocks(&[(2, 1), (1, 1), (1, 1), (4, 2)], region);
+        // The desktop's grid: a 2x1 and two 1x1 tiles share the first row, a 4x2 tile starts the next.
+        let screen = (1920.0, 1080.0);
+        let (ax, ay, aw, ah) = desktop_area(screen);
+        assert!(ax > 0.0 && ax + aw <= 1920.0 && ay + ah <= 1080.0);
+        let blocks = tile_blocks(&[(2, 1), (1, 1), (1, 1), (4, 2)], screen);
         assert_eq!(blocks.len(), 4);
-        assert_eq!(blocks[0], (20.0, 20.0, 564.0, ROW_H));
-        assert_eq!((blocks[1].1, blocks[2].1), (blocks[0].1 + ROW_H + GAP_DESK, blocks[0].1 + ROW_H + GAP_DESK));
-        assert!(blocks[2].0 > blocks[1].0);
-        assert!(blocks.iter().all(|b| b.0 >= 20.0 && b.0 + b.2 <= 584.01 && b.1 + b.3 <= 948.0));
-        assert!(tile_blocks(&[(1, 1); 200], region).len() < 200, "blocks past the region are left out");
-        let full = desktop_region((1920.0, 1080.0));
-        assert!(full.x > 0.0 && full.x + full.w <= 1920.0 && full.y + full.h <= 1080.0);
+        assert_eq!((blocks[0].0, blocks[0].1, blocks[0].3), (ax, ay, ROW_H));
+        assert!(blocks[1].1 == ay && blocks[2].1 == ay && blocks[2].0 > blocks[1].0);
+        assert_eq!(blocks[3].1, ay + ROW_H + GAP_DESK);
+        assert!(blocks.iter().all(|b| b.0 >= ax && b.0 + b.2 <= ax + aw + 0.01 && b.1 + b.3 <= ay + ah + 0.01));
+        assert!(tile_blocks(&[(1, 1); 200], screen).len() < 200, "blocks past one screen are left out");
     }
 }

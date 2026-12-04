@@ -500,8 +500,13 @@ impl Island {
     /// Advances every spring by the frame's dt and stacks the segments upwards from `base_y` (the
     /// dock's bottom edge), centered on `center_x`. Returns them bottom to top.
     pub(crate) fn step(&mut self, center_x: f32, base_y: f32) -> Vec<Placed> {
-        let reduce = look().reduce_motion;
         let dt = self.clock.tick();
+        self.step_by(dt, center_x, base_y)
+    }
+
+    /// `step` by a given `dt` (seconds).
+    fn step_by(&mut self, dt: f32, center_x: f32, base_y: f32) -> Vec<Placed> {
+        let reduce = look().reduce_motion;
         let mut moving = false;
         for s in self.segs.iter_mut().filter(|s| s.live) {
             moving |= s.w.step(dt, reduce) | s.h.step(dt, reduce) | s.gap.step(dt, reduce);
@@ -587,7 +592,13 @@ type Corner = (f32, f32, f32);
 /// The outlines of the stacked segments (bottom to top): one closed contour per attached run, as an
 /// orthogonal polygon walked clockwise from the top-left corner. Joins where the width changes get
 /// a convex corner on the wider segment and a concave fillet of `min(10, |Δw|/2)` on the narrower one.
-pub(crate) fn outlines(placed: &[Placed]) -> Vec<Vec<Corner>> {
+#[cfg(test)]
+fn outlines(placed: &[Placed]) -> Vec<Vec<Corner>> {
+    runs(placed).iter().map(|run| contour(run)).collect()
+}
+
+/// The attached runs of drawn segments, each top to bottom.
+fn runs(placed: &[Placed]) -> Vec<Vec<&Placed>> {
     let mut runs: Vec<Vec<&Placed>> = Vec::new();
     for p in placed.iter().filter(|p| p.w >= 0.5 && p.h >= 0.5) {
         match runs.last_mut() {
@@ -596,11 +607,45 @@ pub(crate) fn outlines(placed: &[Placed]) -> Vec<Vec<Corner>> {
             _ => runs.push(vec![p]),
         }
     }
-    runs.into_iter().map(|mut run| {
-        run.reverse(); // top to bottom
-        contour(&run)
-    })
-    .collect()
+    for run in &mut runs {
+        run.reverse();
+    }
+    runs
+}
+
+/// Below this height a segment attached on top lets the lit top edge of the one under it show on
+/// its shoulders, fully once it is gone: a segment tucking away hands the top edge back over its last
+/// few px instead of the edge popping in when the sliver is dropped.
+const SHOULDER_FADE: f32 = 12.0;
+
+/// Where a run's lower segments show the lit top edge beside a short segment sitting on them: per
+/// join, the strength (1 with nothing above, 0 from `SHOULDER_FADE` up) and the spans of the
+/// contour (`contour`'s vertex indices, walked clockwise) along the exposed shoulders. Each span is
+/// (from, to, round `from`'s corner, round `to`'s corner).
+fn shoulders(run: &[&Placed]) -> Vec<(f32, Vec<(usize, usize, bool, bool)>)> {
+    let n = run.len().saturating_sub(1);
+    let mut out = Vec::new();
+    for (k, pair) in run.windows(2).enumerate() {
+        let (up, down) = (pair[0], pair[1]);
+        let strength = 1.0 - (up.h / SHOULDER_FADE).clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            continue;
+        }
+        let mut spans = Vec::new();
+        // The right side walks down: the fillet, then the lower segment's corner.
+        if down.x + down.w > up.x + up.w {
+            spans.push((2 + 2 * k, 3 + 2 * k, false, true));
+        }
+        // The left side walks up (pairs in reverse): the lower segment's corner, then the fillet.
+        if down.x < up.x {
+            let i = 4 + 2 * n + 2 * (n - 1 - k);
+            spans.push((i, i + 1, true, false));
+        }
+        if !spans.is_empty() {
+            out.push((strength, spans));
+        }
+    }
+    out
 }
 
 fn contour(run: &[&Placed]) -> Vec<Corner> {
@@ -735,9 +780,16 @@ fn trace(b: &mut PathBuilder, c: &[Corner]) {
 /// top-right corner's side (the corners are walked clockwise from the top-left, as in `trace`).
 fn top_edge(c: &[Corner]) -> PathBuilder {
     let mut b = PathBuilder::stroke(px(EDGE));
+    span(&mut b, c, 0, 1, true, true);
+    b
+}
+
+/// Adds the stroke along a contour from corner `i` to the next corner `k`, through `i`'s arc (or from
+/// where it ends) and on through `k`'s arc (or up to where it begins).
+fn span(b: &mut PathBuilder, c: &[Corner], i: usize, k: usize, arc_i: bool, arc_k: bool) {
     let n = c.len();
-    if n < 3 {
-        return b;
+    if n < 3 || i >= n || k >= n {
+        return;
     }
     let toward = |i: usize, k: usize| {
         let (dx, dy) = (c[k].0 - c[i].0, c[k].1 - c[i].1);
@@ -753,19 +805,26 @@ fn top_edge(c: &[Corner]) -> PathBuilder {
             b.cubic_bezier_to(at(leave), at(c1), at(c2));
         }
     };
-    let (enter0, leave0) = (toward(0, n - 1), toward(0, 1));
-    let (enter1, leave1) = (toward(1, 0), toward(1, 2));
-    b.move_to(at(enter0));
-    arc(&mut b, 0, enter0, leave0);
-    b.line_to(at(enter1));
-    arc(&mut b, 1, enter1, leave1);
-    b
+    let (enter_i, leave_i) = (toward(i, (i + n - 1) % n), toward(i, k));
+    let (enter_k, leave_k) = (toward(k, i), toward(k, (k + 1) % n));
+    if arc_i {
+        b.move_to(at(enter_i));
+        arc(b, i, enter_i, leave_i);
+    } else {
+        b.move_to(at(leave_i));
+    }
+    b.line_to(at(enter_k));
+    if arc_k {
+        arc(b, k, enter_k, leave_k);
+    }
 }
 
 /// The silhouette as one canvas: one fill (and the ice tint, the same path again), one 1 px stroke,
 /// the bevel on the top edge of each run and the Glyph strip on the topmost one.
 pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) -> AnyElement {
-    let contours = outlines(placed);
+    let runs = runs(placed);
+    let contours: Vec<Vec<Corner>> = runs.iter().map(|run| contour(run)).collect();
+    let shoulders: Vec<_> = runs.iter().map(|run| shoulders(run)).collect();
     let glass = style::g2(look().tier, agent_active);
     canvas(
         move |_, _, _| contours,
@@ -813,6 +872,21 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 }
                 if i + 1 == contours.len() {
                     paint_strip(window, strip, x0, x1, y);
+                }
+            }
+            // The lit top edge coming back on the shoulders of a segment under a short one (a bud
+            // tucking away into it, or one just budding out of it).
+            for (ring, joins) in rings.iter().zip(&shoulders) {
+                for (strength, spans) in joins {
+                    let mut b = PathBuilder::stroke(px(EDGE));
+                    for &(from, to, arc_from, arc_to) in spans {
+                        span(&mut b, ring, from, to, arc_from, arc_to);
+                    }
+                    let dim = |c: Rgba| Rgba { a: c.a * strength, ..c };
+                    if let Ok(path) = b.build() {
+                        let shade = linear_gradient(90.0, linear_color_stop(dim(glass.bevel_l), 0.0), linear_color_stop(dim(glass.bevel_r), 1.0));
+                        window.paint_path(path, shade);
+                    }
                 }
             }
         },
@@ -932,6 +1006,72 @@ mod tests {
             island.step(500.0, 900.0);
         }
         assert!(!island.segs[Slot::Caption as usize].live);
+    }
+
+    /// How strongly the dock's lit top edge is drawn on its shoulders this frame (1 when nothing sits on it).
+    fn dock_edge(placed: &[Placed]) -> f32 {
+        for run in runs(placed) {
+            let Some(at) = run.iter().position(|p| p.slot == Slot::Dock) else { continue };
+            if at == 0 {
+                return 1.0;
+            }
+            // `shoulders` lists only joins with something showing, in run order; the dock's join is the last.
+            let joins = shoulders(&run);
+            let up = run[at - 1];
+            return if up.h >= SHOULDER_FADE { 0.0 } else { joins.last().map_or(0.0, |j| j.0) };
+        }
+        0.0
+    }
+
+    #[test]
+    fn the_docks_top_edge_comes_back_smoothly_as_a_segment_tucks_away() {
+        let mut island = Island::new();
+        let dt = 1.0 / 60.0;
+        island.want(Slot::Dock, Some(Target::new(400.0, 56.0, 24.0)));
+        island.want(Slot::Top, Some(Target::new(360.0, 300.0, 20.0)));
+        for _ in 0..120 {
+            island.step_by(dt, 500.0, 900.0);
+        }
+        // Open: the panel's own top edge is lit, the dock's shoulders under it are not.
+        let open = island.step_by(dt, 500.0, 900.0);
+        assert_eq!(open.len(), 2);
+        assert_eq!(dock_edge(&open), 0.0);
+        island.want(Slot::Top, None);
+        let mut last = 0.0;
+        let mut frames = 0;
+        while island.segs[Slot::Top as usize].live {
+            let placed = island.step_by(dt, 500.0, 900.0);
+            let edge = dock_edge(&placed);
+            // The edge never pops in: no frame-to-frame jump, at 60 fps and as the bud is dropped.
+            assert!(edge - last <= 0.5, "the dock's top edge jumped from {last} to {edge} at frame {frames}");
+            assert!(edge >= last, "the dock's top edge dimmed while the segment tucked away");
+            last = edge;
+            frames += 1;
+            assert!(frames < 120, "the segment never finished tucking away");
+        }
+        assert_eq!(last, 1.0);
+        // Done within the tuck (TUCK settles in well under half a second), not a beat later.
+        assert!(frames as f32 * dt < 0.5, "{frames} frames");
+    }
+
+    #[test]
+    fn shoulders_light_only_beside_a_short_segment() {
+        let dock = seg(Slot::Dock, 0.0, 100.0, 400.0, 56.0, 24.0);
+        let bud = seg(Slot::Top, 152.0, 94.0, 96.0, 6.0, 20.0);
+        let placed = [dock, bud];
+        let all = runs(&placed);
+        let run = &all[0];
+        let s = shoulders(run);
+        assert_eq!(s.len(), 1);
+        assert!((s[0].0 - 0.5).abs() < 1e-6);
+        // Right: the fillet then the dock's top-right corner; left: the dock's top-left corner then the fillet.
+        let c = contour(run);
+        let (r, l) = (s[0].1[0], s[0].1[1]);
+        assert_eq!(((c[r.0].0, c[r.0].1), (c[r.1].0, c[r.1].1)), ((248.0, 100.0), (400.0, 100.0)));
+        assert_eq!(((c[l.0].0, c[l.0].1), (c[l.1].0, c[l.1].1)), ((0.0, 100.0), (152.0, 100.0)));
+        // A full-height tab: the shoulders stay dark (the look at rest is unchanged).
+        let tab = seg(Slot::Caption, 100.0, 70.0, 200.0, 30.0, 12.0);
+        assert!(shoulders(&runs(&[dock, tab])[0]).is_empty());
     }
 
     #[test]
