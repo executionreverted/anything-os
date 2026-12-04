@@ -71,11 +71,26 @@ btrfs subvolume create "$MNT/@" >/dev/null
 btrfs subvolume create "$MNT/@home" >/dev/null
 btrfs subvolume create "$MNT/@snapshots" >/dev/null
 umount "$MNT"
-OPTS=noatime,compress=zstd:3
-mount -o "$OPTS,subvol=@" "$P4" "$MNT"
+# btrfs mount options for the running system (fstab below):
+# - compress=zstd:3: the USB stick, not the CPU, is the bottleneck. zstd:3 still compresses at
+#   several hundred MB/s across cores (far above a stick's 10-40 MB/s writes) and writes fewer bytes
+#   than zstd:1; decompression speed does not depend on the level.
+# - noatime: reading a file never turns into a metadata write.
+# - commit=60: one transaction every 60 s instead of 30 s, so small writes are batched. Data that
+#   was not fsync'ed can be lost for up to ~60 s after a power cut or a pulled stick (programs
+#   that fsync, such as databases and Firefox, are not affected).
+# - no "ssd" and no "discard": the kernel picks the allocator from the device and turns on
+#   discard=async by itself when the device supports TRIM (batched in the background, no discard
+#   storms); sticks without TRIM simply get none.
+OPTS=noatime,compress=zstd:3,commit=60
+# The image is written once, so it is compressed harder: zstd:9 makes the image smaller and every
+# later read from the stick shorter, at no runtime cost (decompression is as fast as for zstd:3).
+# Files keep the compression they were written with until they are rewritten.
+BUILD_OPTS=noatime,compress=zstd:9
+mount -o "$BUILD_OPTS,subvol=@" "$P4" "$MNT"
 mkdir -p "$MNT/home" "$MNT/.snapshots" "$MNT/boot/efi" "$MNT/mnt/drop"
-mount -o "$OPTS,subvol=@home" "$P4" "$MNT/home"
-mount -o "$OPTS,subvol=@snapshots" "$P4" "$MNT/.snapshots"
+mount -o "$BUILD_OPTS,subvol=@home" "$P4" "$MNT/home"
+mount -o "$BUILD_OPTS,subvol=@snapshots" "$P4" "$MNT/.snapshots"
 mount "$P2" "$MNT/boot/efi"
 
 echo "== pacstrap (takes a few minutes)"
@@ -190,4 +205,6 @@ echo "== shell dependencies"
 arch-chroot "$MNT" ldd /usr/local/bin/os-shell | grep "not found" || echo "all libraries present"
 
 du -sh --apparent-size "$MNT" 2>/dev/null | tail -1
+# How well the root compressed (compsize is optional on the build host).
+command -v compsize >/dev/null && compsize -x "$MNT" 2>/dev/null | head -3
 echo "== done: $IMG"
