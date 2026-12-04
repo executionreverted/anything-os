@@ -28,6 +28,9 @@ const EXPECT_FLOAT_MS: u64 = 1500;
 /// moves and tiles it again where it is dropped.
 const FLOAT_SETTLE: Duration = Duration::from_secs(5);
 const SPAWN_WATCH: Duration = Duration::from_secs(20);
+/// Hyprland runs `hyprland.start` (which starts the supervisor) before it writes `hyprland.lock`: on
+/// 0.57.2 the supervisor found no lock at boot and exited, and os-ws never ran (nor synced) that session.
+const LOCK_WAIT: Duration = Duration::from_secs(15);
 
 pub fn run(paths: &Paths, supervise: bool) -> i32 {
     let hypr = match Hypr::from_env() {
@@ -55,7 +58,7 @@ pub fn run(paths: &Paths, supervise: bool) -> i32 {
             return 1;
         }
     };
-    let Some(pid) = hypr.compositor_pid() else {
+    let Some(pid) = hypr.wait_compositor_pid(LOCK_WAIT) else {
         util::log(paths, "no hyprland.lock for this instance; exiting");
         return 1;
     };
@@ -65,7 +68,7 @@ pub fn run(paths: &Paths, supervise: bool) -> i32 {
 
 /// Restarts the daemon (2 s backoff, at most 10 restarts per 10 min) while the compositor lives.
 fn supervise_loop(paths: &Paths, hypr: &Hypr) -> i32 {
-    let Some(pid) = hypr.compositor_pid() else {
+    let Some(pid) = hypr.wait_compositor_pid(LOCK_WAIT) else {
         util::log(paths, "supervisor: no hyprland.lock; exiting");
         return 1;
     };

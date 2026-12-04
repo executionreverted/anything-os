@@ -19,8 +19,10 @@
 //! only the strip does, so clicks never land on a panel that is going away and the transparent
 //! rest passes them to the windows below.
 //!
-//! Z-order of the surface, bottom to top: the click catcher, the dropdown, the strip. The dropdown
-//! grows out from under its module, whose key stays on top while the glass forms beneath it.
+//! Z-order of the surface, bottom to top: the click catcher, the active workspace tab's pill, the
+//! dropdown, the strip. The dropdown grows out from under its module, whose key stays on top while the
+//! glass forms beneath it; the pill is the strip's one filled shape, so it lies under the glass (a
+//! calendar growing out of the clock passes over the tabs and covered everything but the pill).
 use crate::bar::{self, net, Hub, Status};
 use crate::{i18n, style, AgentState, Shell};
 use gpui::{
@@ -247,7 +249,10 @@ impl Bar {
         });
         let mut subs = vec![
             cx.observe(&shell, |bar, shell, cx| {
-                let (m, view) = shell.update(cx, |shell, _| (shell.bar_request.take(), shell.bar_agent.take()));
+                let (m, view, drag) = shell.update(cx, |shell, _| (shell.bar_request.take(), shell.bar_agent.take(), shell.bar_drag.take()));
+                if let Some(start) = drag {
+                    bar.window_drag(start, cx);
+                }
                 if let Some(view) = view {
                     bar.request_agent(view, cx);
                 } else if let Some(m) = m {
@@ -833,6 +838,7 @@ impl Render for Bar {
         let left = self.render_left(&shell, window, cx);
         let right = self.render_right(&shell, &st, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
+        let pill = self.render_ws_pill();
         // The media dropdown's progress eases on its own spring.
         if moving || std::mem::take(&mut self.media.moving) {
             window.request_animation_frame();
@@ -901,8 +907,9 @@ impl Render for Bar {
             .size_full()
             .font_family(style::sans())
             .text_color(style::text())
-            // Z-order: catcher, dropdown, strip (module doc).
+            // Z-order: catcher, the active tab's pill, dropdown, strip (module doc).
             .children(catcher)
+            .children(pill)
             .children(panel)
             .child(strip);
         if self.dragging {

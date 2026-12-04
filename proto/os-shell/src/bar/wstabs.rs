@@ -57,7 +57,13 @@ pub(crate) struct Tabs {
     /// A tab's laid-out rect changed in the last paint (the rects read this frame are a frame old).
     relaid: Rc<Cell<bool>>,
     tabs: Rc<RefCell<HashMap<i64, (f32, f32)>>>,
-    origin: Rc<Cell<f32>>,
+    /// Where the tabs were laid out (window coordinates).
+    origin: Rc<Cell<(f32, f32)>>,
+    /// The pill's fill this frame (None: no pill). The pill is drawn under the bar's dropdown
+    /// (`render_ws_pill`), so a dropdown's glass growing out of a nearby module covers it.
+    pill: Option<Rgba>,
+    /// A window dragged over the tabs (bar/wsdrop.rs).
+    pub(crate) drag: super::wsdrop::Drag,
     /// The bar follows Hyprland's window view (started at the first frame).
     watching: bool,
     /// The inactive tab under the pointer, and whether the pointer is over the open peek.
@@ -70,6 +76,11 @@ pub(crate) struct Tabs {
 }
 
 impl Tabs {
+    /// Each tab's laid-out left edge and width (window coordinates).
+    pub(crate) fn tab_rects(&self) -> HashMap<i64, (f32, f32)> {
+        self.tabs.borrow().clone()
+    }
+
     pub fn new() -> Self {
         Self {
             x: Spring::px(Preset::Tuck, 0.0),
@@ -80,6 +91,8 @@ impl Tabs {
             relaid: Rc::default(),
             tabs: Rc::default(),
             origin: Rc::default(),
+            pill: None,
+            drag: Default::default(),
             watching: false,
             hover: None,
             over_peek: false,
@@ -311,6 +324,7 @@ impl Bar {
     pub(crate) fn render_ws_tabs(&mut self, tabs: &[WsTab], window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if tabs.is_empty() {
             self.ws_tabs.shown = false;
+            self.ws_tabs.pill = None;
             return None;
         }
         self.watch_windows(cx);
@@ -324,12 +338,12 @@ impl Bar {
             // Slides only from a place it was really drawn at: a pill that appears (or was placed from
             // rects that the next paint moved) is placed again, never sent flying from a stale rect.
             Some((x, w)) if p.shown && !(p.placed && relaid) => {
-                p.x.to(x - p.origin.get());
+                p.x.to(x - p.origin.get().0);
                 p.w.to(w);
                 p.placed = false;
             }
             Some((x, w)) => {
-                p.x.snap(x - p.origin.get());
+                p.x.snap(x - p.origin.get().0);
                 p.w.snap(w);
                 p.shown = true;
                 p.placed = true;
@@ -344,7 +358,8 @@ impl Bar {
         }
         // The active workspace is the active thing on screen: its plate (the action colour without one).
         let (fill, pill_ink) = pill_colors(tabs.iter().find(|t| t.active).and_then(|t| t.hue));
-        let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(fill));
+        p.pill = p.shown.then_some(fill);
+        let drop = p.drag.target;
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
         let relaid = p.relaid.clone();
@@ -362,6 +377,10 @@ impl Bar {
                 .gap(px(6.0))
                 .rounded(px(TAB_H / 2.0))
                 .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
+                // A window dragged over it lands here when let go (bar/wsdrop.rs).
+                .when(drop == Some(index), |d| {
+                    d.bg(style::key_hover()).child(div().absolute().top_0().left_0().size_full().rounded(px(TAB_H / 2.0)).border_1().border_color(style::edge_lit()))
+                })
                 .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
                 .child(mark(t, ink))
                 .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
@@ -408,11 +427,18 @@ impl Bar {
                 .flex()
                 .items_center()
                 .gap(px(2.0))
-                .children(pill)
                 .children(items)
-                .child(canvas(move |b, _, _| origin.set(f32::from(b.origin.x)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .child(canvas(move |b, _, _| origin.set((f32::from(b.origin.x), f32::from(b.origin.y))), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .into_any_element(),
         )
+    }
+
+    /// The active tab's pill in window coordinates, for the bar to draw under its dropdown (and over
+    /// nothing else of its own): the tabs' marks and names stay in the strip above it.
+    pub(crate) fn render_ws_pill(&self) -> Option<AnyElement> {
+        let p = &self.ws_tabs;
+        let (x, y) = p.origin.get();
+        p.pill.map(|fill| div().absolute().top(px(y)).left(px(x + p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(fill).into_any_element())
     }
 
     /// The peek's rows: the workspace's glyph, name and counts; the blueprint; the window under the

@@ -327,6 +327,8 @@ pub struct Shell {
     bar: Option<Entity<topbar::Bar>>,
     /// A bar dropdown asked for through the inbox (`/power`), handed to the bar when it next looks.
     bar_request: Option<topbar::Module>,
+    /// A window drag started (true) or ended (`/drag`, bar/wsdrop.rs), handed to the bar likewise.
+    bar_drag: Option<bool>,
     /// Intent workspaces (workspaces.rs) and their composer session (composer.rs).
     ws: workspaces::Ws,
     composer: composer::Composer,
@@ -430,6 +432,7 @@ impl Shell {
             usage: topbar::Usage::default(),
             bar: None,
             bar_request: None,
+            bar_drag: None,
             ws: workspaces::Ws::new(),
             composer: composer::Composer::new(),
             turn: turn::Turn::default(),

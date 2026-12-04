@@ -13,6 +13,7 @@ pub mod power;
 pub mod sound;
 pub mod ui;
 pub mod weather;
+pub mod wsdrop;
 pub mod wstabs;
 
 use std::process::{Command, Stdio};

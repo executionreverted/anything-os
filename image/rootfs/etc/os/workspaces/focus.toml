@@ -8,7 +8,9 @@ compose = "on_entry"
 refresh_ttl = "never"          # layer 1 only, zero LLM cost
 
 [layout]
-mode = "monocle"
+# Tiled: whatever you open here (Super+Enter, the launcher) splits the screen beside the window you
+# work in; one window fills it. Calm comes from no tiles, not from hiding windows.
+mode = "tiled"
 columns = ["main:1"]
 
 [[apps]]

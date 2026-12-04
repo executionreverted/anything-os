@@ -429,9 +429,57 @@ pub fn focus_window(w: &Win) {
     });
 }
 
+/// The cursor in layout coordinates (`j/cursorpos`); blocks on the socket (worker threads only).
+pub(crate) fn cursor() -> Option<(f32, f32)> {
+    let v: serde_json::Value = serde_json::from_str(&request("j/cursorpos")?).ok()?;
+    Some((v["x"].as_f64()? as f32, v["y"].as_f64()? as f32))
+}
+
+/// Every window as Hyprland has it now (a floating window moved by hand sends no event, so the view's
+/// rects can be old); blocks on the socket (worker threads only).
+#[cfg(unix)]
+pub(crate) fn read_windows() -> Option<Vec<Win>> {
+    Some(windows(&serde_json::from_str(&request("j/clients")?).ok()?))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn read_windows() -> Option<Vec<Win>> {
+    None
+}
+
+/// The window on top at `(x, y)` among the shown workspaces: floating ones lie over tiled ones, and of
+/// two that overlap the one focused more recently is on top.
+pub fn window_at(windows: &[Win], shown: &[i64], (x, y): (f32, f32)) -> Option<Win> {
+    windows
+        .iter()
+        .filter(|w| shown.contains(&w.ws) && x >= w.rect.0 && x < w.rect.0 + w.rect.2 && y >= w.rect.1 && y < w.rect.1 + w.rect.3)
+        .min_by_key(|w| (!w.floating, w.focus))
+        .cloned()
+}
+
+/// Sends a window to another workspace and stays here; a floating one is centred there (it was let go
+/// over the top bar).
+pub fn send_window(w: &Win, ws: i64) {
+    if !(1..=9).contains(&ws) || w.address.is_empty() || !w.address.trim_start_matches("0x").bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let sel = format!("address:{}", w.address);
+    let mut cmds = vec![format!("dispatch hl.dsp.window.move({{ window = \"{sel}\", workspace = {ws}, follow = false }})")];
+    if w.floating {
+        cmds.push(format!("dispatch hl.dsp.window.center({{ window = \"{sel}\" }})"));
+    }
+    std::thread::spawn(move || {
+        for c in cmds {
+            if request(&c).map(|r| r.trim() == "ok") != Some(true) {
+                log::warn!("[ws] {c} failed");
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{change, monitors, parse_event, window_event, windows, Change, Dots, View};
+    use super::{change, monitors, parse_event, window_at, window_event, windows, Change, Dots, View};
     use serde_json::json;
 
     #[test]
@@ -473,6 +521,22 @@ mod tests {
         view.urgent.push("20".into());
         assert_eq!(view.dots(1).urgent, [false, true, false], "event addresses have no 0x");
         assert_eq!(view.dots(3), Dots::default());
+    }
+
+    #[test]
+    fn the_window_under_the_pointer_is_the_one_on_top() {
+        let clients = json!([
+            { "address": "0x1", "class": "firefox", "workspace": { "id": 2 }, "at": [0, 56], "size": [1920, 900], "focusHistoryID": 0 },
+            { "address": "0x2", "class": "foot", "workspace": { "id": 2 }, "at": [400, 300], "size": [600, 400], "floating": true, "focusHistoryID": 3 },
+            { "address": "0x3", "class": "mpv", "workspace": { "id": 2 }, "at": [500, 350], "size": [300, 200], "floating": true, "focusHistoryID": 1 },
+            { "address": "0x4", "class": "foot", "workspace": { "id": 1 }, "at": [0, 56], "size": [1920, 900], "focusHistoryID": 2 }]);
+        let w = windows(&clients);
+        let at = |x: f32, y: f32| window_at(&w, &[2], (x, y)).map(|w| w.address);
+        assert_eq!(at(100.0, 100.0).as_deref(), Some("0x1"), "the tiled window");
+        assert_eq!(at(450.0, 320.0).as_deref(), Some("0x2"), "a floating window lies over the tiled one");
+        assert_eq!(at(600.0, 400.0).as_deref(), Some("0x3"), "of two floating windows, the one focused last");
+        assert_eq!(at(100.0, 20.0), None, "the top bar is no window");
+        assert_eq!(window_at(&w, &[3], (100.0, 100.0)), None, "only shown workspaces");
     }
 
     #[test]

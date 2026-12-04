@@ -89,6 +89,9 @@ impl Shell {
             _ if text.starts_with("/osd ") => self.osd(&text["/osd ".len()..]),
             // "/switch next|prev|commit|cancel": the window switcher (Alt+Tab).
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
+            // "/drag start|end": a window drag (Super+drag); dropped on a workspace tab it moves there.
+            "/drag start" => self.bar_drag = Some(true),
+            "/drag end" => self.bar_drag = Some(false),
             // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).
             "/keys" => self.toggle_keysheet(),
             // "/tiles": opens or closes the tile catalog (Super+T, catalog.rs).

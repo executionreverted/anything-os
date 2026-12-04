@@ -359,6 +359,12 @@ for _, a in ipairs(ACTIONS) do
         elseif a.each then
             for _, k in ipairs(SETS[a.each] or { a.each }) do
                 bind(join(combo, k), a.run(k), opts)
+                if a.id == "window.drag" then
+                    -- The shell follows a window drag: dropped on a workspace tab in the top bar, the
+                    -- window moves to that workspace (os-shell bar/wsdrop.rs). Bound after the drag itself.
+                    bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag start"))
+                    bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag end"), { release = true })
+                end
             end
         else
             bind(combo, a.run(), opts)
@@ -385,6 +391,13 @@ hl.define_submap("os-switch", function()
         end
     end
     bind("Escape", switch_end("cancel"), { ignore_mods = true })
+    -- Shift (backwards) is pressed and released inside the switch; any other key leaves it as it was.
+    -- Without this, a lost modifier release (the host took Alt+Tab, the pointer left the VM) kept every
+    -- other shortcut dead until Alt or Esc was pressed again: Super goes back to the normal binds at once.
+    for _, key in ipairs({ "Shift_L", "Shift_R" }) do
+        bind(key, function() end, { ignore_mods = true })
+    end
+    bind("catchall", switch_end("cancel"), { ignore_mods = true })
 end)
 
 -- While Settings records a new combination it enters this submap (and resets it when done), so the

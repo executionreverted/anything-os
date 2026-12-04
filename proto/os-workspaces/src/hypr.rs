@@ -62,6 +62,21 @@ impl Hypr {
         text.lines().next()?.trim().parse().ok()
     }
 
+    /// The compositor pid, waiting up to `wait` for `hyprland.lock` to appear (it is written after the
+    /// config's `hyprland.start` hook runs).
+    pub fn wait_compositor_pid(&self, wait: Duration) -> Option<i32> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            if let Some(pid) = self.compositor_pid() {
+                return Some(pid);
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn connect_events(&self) -> std::io::Result<UnixStream> {
         UnixStream::connect(self.dir.join(".socket2.sock"))
     }
@@ -127,4 +142,31 @@ pub fn spawned_by_os_ws(pid: i64) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Hypr;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn waits_for_the_lock_written_after_start() {
+        let dir = std::env::temp_dir().join(format!("os-ws-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("hyprland.lock"));
+        let h = Hypr { dir: dir.clone(), sig: "t".into() };
+        assert_eq!(h.wait_compositor_pid(Duration::from_millis(150)), None, "no lock: gives up after the wait");
+        let lock = dir.join("hyprland.lock");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(lock, "4242
+wayland-1
+").unwrap();
+        });
+        let t = Instant::now();
+        assert_eq!(h.wait_compositor_pid(Duration::from_secs(5)), Some(4242));
+        assert!(t.elapsed() < Duration::from_secs(2));
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -9,7 +9,7 @@
 //! desktop is ever drawn under the Top-layer surfaces. Inside a surface, children paint in order
 //! (no z-index): desktop: tiles, lifted tiles, detail view, input catcher, menu catcher, context
 //! menu; dock: input scrim and light, the Island's silhouette, its segments bottom to top, window
-//! shelf, voice panel, workspace layer; bar: catcher, dropdown, strip (topbar.rs). The only deferred
+//! shelf, voice panel, workspace layer; bar: catcher, workspace pill, dropdown, strip (topbar.rs). The only deferred
 //! element is a text field's edit menu (os_ui::textmenu, priority 1), drawn over its whole surface;
 //! tooltips paint after it. The single dev window stacks the same: desktop, dock layer, bar, menus.
 use crate::desktop::{pixels, Part};
