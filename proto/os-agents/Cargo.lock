@@ -3709,8 +3709,18 @@ dependencies = [
  "gpui-pre-platform",
  "libc",
  "log",
+ "os-bay",
  "os-ui",
  "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "os-bay"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "serde",
  "serde_json",
 ]

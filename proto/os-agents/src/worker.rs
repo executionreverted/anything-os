@@ -487,7 +487,8 @@ pub fn run(tx: async_channel::Sender<Snapshot>, ctl: Arc<Ctl>) {
             let live = st.live(&sessions);
             let os_current = opencode::os_session_id();
             let accounts = st.accounts(installed, os_current.as_deref(), force, active);
-            Snapshot { live, sessions, installed, os_current, accounts }
+            let bays = crate::bays::scan();
+            Snapshot { live, sessions, installed, os_current, accounts, bays }
         }));
         force = false;
         match snap {

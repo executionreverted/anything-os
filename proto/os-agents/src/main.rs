@@ -8,6 +8,7 @@
 //! snapshot differs, a chat streams, or springs move. Transcript content never reaches the log.
 mod acp;
 mod actions;
+mod bays;
 mod chat;
 mod claude;
 mod codex;

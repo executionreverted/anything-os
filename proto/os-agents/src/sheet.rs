@@ -46,6 +46,7 @@ pub struct NewSheet {
 pub enum Confirm {
     Delete(Session),
     Stop { pid: i32, force: bool, name: String },
+    DiscardBay(String),
 }
 
 pub enum Sheet {
@@ -161,6 +162,11 @@ impl Hub {
         } else {
             self.sheet = Some(Sheet::Confirm(Confirm::Delete(s)));
         }
+    }
+
+    /// The bays section's discard key: confirm first (discarding is irreversible).
+    pub fn ask_discard_bay(&mut self, name: String, _cx: &mut Context<Self>) {
+        self.sheet = Some(Sheet::Confirm(Confirm::DiscardBay(name)));
     }
 
     pub fn ask_stop(&mut self, pid: i32, force: bool, name: String, _cx: &mut Context<Self>) {
@@ -324,6 +330,10 @@ impl Hub {
                     }
                 });
             }
+            Sheet::Confirm(Confirm::DiscardBay(name)) => {
+                self.close_sheet(window, cx);
+                self.bay_discard(name, cx);
+            }
             Sheet::Rename { key, input } => {
                 let title = input.read(cx).text().trim().to_string();
                 self.close_sheet(window, cx);
@@ -382,7 +392,7 @@ impl Hub {
         }
     }
 
-    fn ctl_refresh(&self) {
+    pub fn ctl_refresh(&self) {
         self.ctl.refresh();
     }
 
@@ -553,11 +563,13 @@ impl Hub {
                     Confirm::Delete(s) => (Icon::Trash, t("delete_q"), format!("{}  {}", s.harness.name(), title_of(s)), t("delete"), true),
                     Confirm::Stop { force: false, name, .. } => (Icon::Stop, t("stop_q"), name.clone(), t("stop"), true),
                     Confirm::Stop { force: true, name, .. } => (Icon::Stop, t("kill_q"), name.clone(), t("kill"), true),
+                    Confirm::DiscardBay(name) => (Icon::Trash, t("discard_bay_q"), name.clone(), t("bay_discard"), true),
                 };
                 let note = match c {
                     Confirm::Delete(_) => t("delete_note"),
                     Confirm::Stop { force: false, .. } => t("stop_note"),
                     Confirm::Stop { .. } => t("kill_note"),
+                    Confirm::DiscardBay(_) => t("discard_bay_note"),
                 };
                 div()
                     .flex()

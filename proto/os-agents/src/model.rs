@@ -187,6 +187,8 @@ pub struct Snapshot {
     pub os_current: Option<String>,
     /// Accounts, quotas and usage per harness (Claude, Codex, OpenCode, OS agent).
     pub accounts: Vec<crate::usage::Account>,
+    /// Bays (os-bay), oldest first.
+    pub bays: Vec<crate::bays::BayRow>,
 }
 
 /// Newest-first sort, then one row per (harness, id): a session resumed from a second folder, a Codex

@@ -239,7 +239,8 @@ impl Hub {
                         .child(div().flex_1())
                         .child(label(t("live_keys"), style::faint())),
                 )
-                .child(body),
+                .child(body)
+                .children(self.render_bays(cx)),
         )
     }
 }

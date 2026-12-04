@@ -104,6 +104,19 @@ fn term_args(cwd: &str, popup: Option<&str>, argv: Vec<String>) -> Vec<String> {
     args
 }
 
+/// A terminal in bay `name`: the user's shell, run through `os-bay run` (the bay's scope and sandbox).
+pub fn bay_terminal(name: &str) -> std::io::Result<()> {
+    let b = os_bay::bay::open(name).map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))?;
+    let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/bash".into());
+    in_terminal(&b.paths.tree.to_string_lossy(), vec!["os-bay".into(), "run".into(), name.into(), "--".into(), shell])
+}
+
+/// Bay `name`'s diff in a terminal (os-bay pages it).
+pub fn bay_diff(name: &str) -> std::io::Result<()> {
+    let b = os_bay::bay::open(name).map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))?;
+    in_terminal(&b.paths.tree.to_string_lossy(), vec!["os-bay".into(), "diff".into(), name.into()])
+}
+
 /// Starts a new session of `h` in a terminal in `cwd`.
 pub fn new_in_terminal(h: Harness, cwd: &str, model: Option<&str>) -> std::io::Result<()> {
     if !safe_dir(cwd) || !Path::new(cwd).is_dir() {
