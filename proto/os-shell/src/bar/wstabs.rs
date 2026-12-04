@@ -467,8 +467,10 @@ impl Bar {
             Some(ws) if self.peeking() => self.peek(ws, cx),
             // Another dropdown is open: hovering a tab leaves it.
             Some(_) if self.open_module().is_some() => {}
+            // A context menu is open (the workspace's right-click menu or any other): no card over it.
+            Some(_) if self.shell.read(cx).desk.menu.is_some() => {}
             Some(ws) => self.after_hover(HOVER_DELAY, cx, move |bar, cx| {
-                if bar.open_module().is_none() {
+                if bar.open_module().is_none() && bar.shell.read(cx).desk.menu.is_none() {
                     bar.peek(ws, cx);
                 }
             }),
