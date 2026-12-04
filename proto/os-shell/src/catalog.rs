@@ -629,7 +629,6 @@ impl Shell {
                 .border_1()
                 .border_color(if selected { style::text() } else { pal.edge })
                 .overflow_hidden()
-                .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
                 .child(div().absolute().top(px(20.0 + 14.0 + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule))
                 .child(div().flex_none().h(px(14.0)).flex().items_center().justify_between().child(label(&p.title)).child(div().size(px(6.0)).rounded_full().bg(pal.off)))
                 .child(div().flex_1().min_h_0().overflow_hidden().child(body))

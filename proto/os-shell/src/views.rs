@@ -33,6 +33,19 @@ pub(crate) fn pick(own: Size, views: &[(Size, Value)], drawn: Size) -> Option<Si
     Some(best)
 }
 
+/// Has the tile a design for `size`? Yes at its own size or a view's; no for any other size of a tile
+/// that has views or comes from a designed kit (`designed`: drawn there it would be another design
+/// squeezed or stretched); None when only measuring its content can tell (an agent's single spec).
+pub(crate) fn designed_for(own: Size, views: &[(Size, Value)], designed: bool, size: Size) -> Option<bool> {
+    if own == size || views.iter().any(|(s, _)| *s == size) {
+        Some(true)
+    } else if designed || !views.is_empty() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The view each tile showed last, and when that changed.
 #[derive(Default)]
 pub(crate) struct Fades {
@@ -89,6 +102,17 @@ fn ramp(t: f32) -> f32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_designed_tile_takes_only_its_designed_sizes() {
+        let views = vec![((2, 2), json!({})), ((1, 1), json!({}))];
+        assert_eq!(designed_for((3, 2), &views, true, (2, 2)), Some(true));
+        assert_eq!(designed_for((3, 2), &views, true, (3, 2)), Some(true));
+        assert_eq!(designed_for((3, 2), &views, true, (2, 1)), Some(false), "no view: refused, not squeezed");
+        assert_eq!(designed_for((3, 2), &[], true, (2, 1)), Some(false), "a kit tile with one design keeps it");
+        assert_eq!(designed_for((3, 2), &views, false, (4, 2)), Some(false), "views make it designed");
+        assert_eq!(designed_for((2, 1), &[], false, (1, 1)), None, "an agent's spec is measured");
+    }
 
     #[test]
     fn the_exact_view_else_the_nearest_smaller_one() {

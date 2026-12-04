@@ -696,6 +696,8 @@ impl Shell {
                     os_bento::snap((x - rx + GAP) / pitch.0, Some(now.0), 1, COLS - p.col),
                     os_bento::snap((y - ry + GAP) / pitch.1, Some(now.1), 1, os_bento::MAX_H),
                 );
+                // A size the tile has no honest view for is passed over: the grip keeps the last one.
+                let size = if self.resizes_to(&id, size) { size } else { now };
                 if self.desk.resize_to != Some(size) {
                     if size != now {
                         self.fx(Fx::DragSnap, Some((x, y)));
@@ -815,9 +817,9 @@ impl Shell {
     /// The tile's size key (and its menu's Resize): the next size of the cycle, set by hand from now on.
     pub(crate) fn cycle_size(&mut self, id: &str) {
         self.hist_mark(id);
-        let cur = self.canvas.size_of(id);
-        let i = crate::canvas::SIZE_CYCLE.iter().position(|s| *s == cur).unwrap_or(0);
-        self.canvas.user_sizes.insert(id.to_string(), crate::canvas::SIZE_CYCLE[(i + 1) % crate::canvas::SIZE_CYCLE.len()]);
+        // Only sizes the tile has a design for (layout.rs `next_size`).
+        let next = self.next_size(id);
+        self.canvas.user_sizes.insert(id.to_string(), next);
         self.canvas.save_layout();
         self.hist_moved();
     }

@@ -139,6 +139,27 @@ impl Shell {
         shows
     }
 
+    /// The user may resize the tile to `size`: it is its own size or one of its views, or, for a tile not
+    /// made from a designed kit, its content still fits there without clipping. A size without an honest
+    /// view is refused rather than drawn squeezed (a 3x2 expense ledger in a 1x1).
+    pub(crate) fn resizes_to(&self, id: &str, size: Size) -> bool {
+        let Some(view) = self.canvas.views.get(id) else { return true };
+        if let Some(known) = crate::views::designed_for(view.size, &view.variants, view.designed, size) {
+            return known;
+        }
+        let (bw, bh) = body_px(size, self.desk.full);
+        !crate::canvas::estimate(&self.bound_spec(id), bw, true).clipped(bh)
+    }
+
+    /// The size after the tile's current one in the size cycle (its menu, its size key) that it has an
+    /// honest view for; its own size when there is none.
+    pub(crate) fn next_size(&self, id: &str) -> Size {
+        let cycle = crate::canvas::SIZE_CYCLE;
+        let cur = self.canvas.size_of(id);
+        let at = cycle.iter().position(|s| *s == cur).unwrap_or(0);
+        (1..=cycle.len()).map(|k| cycle[(at + k) % cycle.len()]).find(|s| self.resizes_to(id, *s)).unwrap_or(cur)
+    }
+
     /// The tile's spec as drawn in its grid cell: its view for the size the layout gave it (views.rs),
     /// with live data and the clock bound in.
     pub(crate) fn bound_tile_spec(&self, id: &str) -> Value {
