@@ -29,7 +29,7 @@ pub fn defs_json(loaded: &Loaded, caps: &Value) -> Value {
             "compose": if d.compose_manual { "manual" } else { "on_entry" },
             "refresh_ttl": d.ttl_text,
             "confirmed": d.confirmed,
-            "tiles": { "policy": d.policy.as_str(), "max": d.max, "show_global": d.show_global, "pinned": d.pinned,
+            "tiles": { "policy": d.policy.as_str(), "compose_hint": d.compose_hint, "show_global": d.show_global, "pinned": d.pinned,
                        "fixed": d.eff.fixed },
         }));
     }

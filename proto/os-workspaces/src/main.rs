@@ -20,6 +20,7 @@ mod prompt;
 mod state;
 mod sync;
 mod urlcheck;
+mod userset;
 mod util;
 
 fn main() {

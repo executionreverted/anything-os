@@ -26,8 +26,7 @@ slot = "main"
 relaunch = "once_per_day"
 
 [tiles]
-policy = "agent"
-max = 4
+policy = "agent"                # the agent composes about compose_hint tiles (default 4); you add as many as you like
 show_global = false
 web = false
 local = ["todo", "projects"]

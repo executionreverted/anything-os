@@ -120,7 +120,10 @@ pub struct Def {
     pub browser_slot: String,
     pub browser_relaunch: Relaunch,
     pub policy: Policy,
-    pub max: i64,
+    /// How many tiles the composer makes by itself on entry (`tiles.compose_hint`; older files say
+    /// `max`). Only a hint for the agent: the desktop has no tile limit and the user's adds are never
+    /// refused.
+    pub compose_hint: i64,
     pub show_global: bool,
     pub pinned: Vec<String>,
     #[allow(dead_code)] // phase 2 (habit memory)
@@ -164,7 +167,8 @@ impl Def {
         let v = json!({
             "eff": serde_json::to_value(&self.eff).unwrap_or(Value::Null),
             "name": self.name, "label": [self.label_en, self.label_tr],
-            "max": self.max, "policy": self.policy.as_str(),
+            // "max" kept as the key so hashes from before the rename stay equal (no forced recompose).
+            "max": self.compose_hint, "policy": self.policy.as_str(),
         });
         util::sha256_hex(v.to_string().as_bytes())
     }
@@ -351,6 +355,11 @@ pub fn parse_ttl(s: &str) -> Option<Ttl> {
     }
     Some(Ttl::Secs(secs))
 }
+
+/// Tiles the composer makes by itself on entry when a definition does not say (`tiles.compose_hint`).
+pub const COMPOSE_HINT: i64 = 4;
+/// The largest hint taken: a larger one is read as this (a warning, never an error).
+pub const COMPOSE_HINT_MAX: i64 = 24;
 
 const TOP_KEYS: &[&str] = &[
     "name", "index", "label", "icon", "hue", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
@@ -673,7 +682,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     // [tiles]
     let mut tp = P { t: tiles_t, sec: "tiles", errs };
     // `region` (the tiles column) is gone: older files that still set it load with an unknown-key warning.
-    tp.unknown(&["policy", "max", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
+    // `max` is the older name of `compose_hint` (it was a cap; now it is a hint and nothing is refused).
+    tp.unknown(&["policy", "compose_hint", "max", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
     let policy = match tp.str("policy").as_deref() {
         None | Some("agent") => Policy::Agent,
         Some("fixed") => Policy::Fixed,
@@ -683,10 +693,20 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
             Policy::Agent
         }
     };
-    let max = tp.int("max").unwrap_or(4);
-    if !(0..=8).contains(&max) {
-        tp.errs.push("tiles.max must be 0-8".into());
-    }
+    // A hint never stops a definition from loading: a bad value is a warning and the default applies.
+    let hint_raw = tp.t.get("compose_hint").or_else(|| tp.t.get("max"));
+    let compose_hint = match hint_raw.map(|v| v.as_integer().ok_or(v)) {
+        None => COMPOSE_HINT,
+        Some(Err(v)) => {
+            warns.push(format!("tiles.compose_hint must be a number, not {v}; using {COMPOSE_HINT}"));
+            COMPOSE_HINT
+        }
+        Some(Ok(n)) if (0..=COMPOSE_HINT_MAX).contains(&n) => n,
+        Some(Ok(n)) => {
+            warns.push(format!("tiles.compose_hint {n} is outside 0-{COMPOSE_HINT_MAX}; using {}", n.clamp(0, COMPOSE_HINT_MAX)));
+            n.clamp(0, COMPOSE_HINT_MAX)
+        }
+    };
     let show_global = tp.bool("show_global", true);
     let pinned = tp.strs("pinned");
     if pinned.len() > 8 || !pinned.iter().all(|p| token_ok(p)) {
@@ -777,7 +797,7 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         browser_slot,
         browser_relaunch,
         policy,
-        max,
+        compose_hint,
         show_global,
         pinned,
         learn,
@@ -890,7 +910,15 @@ pub fn load_all(paths: &Paths) -> Loaded {
                 let h = d.sens.hash();
                 d.confirmed = !from_user || hashes.get(&stem).map(|l| l.contains(&h)).unwrap_or(false);
                 if !d.confirmed {
-                    d.eff = last_confirmed(paths, &stem, &def_path, &allow);
+                    // A user file whose sensitive fields are the ones last confirmed (or the root
+                    // default's) changed only plain settings (`os-ws set`: label, hue, layout, tile
+                    // policy): nothing to review.
+                    let last = last_confirmed(paths, &stem, &def_path, &allow);
+                    if last == d.sens {
+                        d.confirmed = true;
+                    } else {
+                        d.eff = last;
+                    }
                 }
                 defs.push(d);
             }
@@ -917,7 +945,7 @@ pub fn load_all(paths: &Paths) -> Loaded {
 
 /// `user` with every key it lacks taken from `default` (tables merge, any other value: the user's).
 /// Text that doesn't parse is returned as it is, so its errors are reported as before.
-fn with_defaults(user: &str, default: &str) -> String {
+pub fn with_defaults(user: &str, default: &str) -> String {
     fn fill(into: &mut Table, from: &Table) {
         for (k, v) in from {
             match (into.get_mut(k), v) {
@@ -1031,6 +1059,42 @@ size = "2x2"
         let only = parse_def("x", "index = 2\n[layout]\nmode = \"tiled\"\ncolumns = [\"tiles:1\"]\n", &allow()).unwrap();
         assert_eq!(only.columns, vec![("main".to_string(), 1.0)]);
         assert_eq!(only.default_slot, "main");
+    }
+
+    #[test]
+    fn older_files_with_max_load_and_it_is_only_a_hint() {
+        // An old `max` (it was a cap of 0-8) is read as the composer's hint, never an error.
+        let old = WORK.replace("[tiles]
+", "[tiles]
+max = 4
+");
+        let d = parse_def("work", &old, &allow()).unwrap();
+        assert_eq!(d.compose_hint, 4);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(parse_def("work", &WORK.replace("[tiles]
+", "[tiles]
+max = 0
+"), &allow()).unwrap().compose_hint, 0);
+        // The new name wins over the old one.
+        let both = WORK.replace("[tiles]
+", "[tiles]
+max = 2
+compose_hint = 9
+");
+        assert_eq!(parse_def("work", &both, &allow()).unwrap().compose_hint, 9);
+        // Out of range or not a number: a warning and a usable value, the definition still loads.
+        let big = parse_def("work", &WORK.replace("[tiles]
+", "[tiles]
+max = 50
+"), &allow()).unwrap();
+        assert_eq!(big.compose_hint, COMPOSE_HINT_MAX);
+        assert_eq!(big.warnings.len(), 1, "{:?}", big.warnings);
+        let text = parse_def("work", &WORK.replace("[tiles]
+", "[tiles]
+max = \"lots\"
+"), &allow()).unwrap();
+        assert_eq!(text.compose_hint, COMPOSE_HINT);
+        assert_eq!(parse_def("work", WORK, &allow()).unwrap().compose_hint, COMPOSE_HINT, "no key: the default hint");
     }
 
     #[test]

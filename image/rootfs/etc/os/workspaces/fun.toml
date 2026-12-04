@@ -13,7 +13,7 @@ mode = "floating"
 
 [tiles]
 policy = "agent"
-max = 6
+compose_hint = 6               # tiles the agent makes by itself on entry; not a limit, add as many as you like
 show_global = false
 web = true
 hints = ["new videos, articles or music matching the brief, with links"]

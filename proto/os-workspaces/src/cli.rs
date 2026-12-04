@@ -25,6 +25,8 @@ usage: os-ws [--json] COMMAND
   prompt compose NAME --reason R [--lang en|tr]   print the compose prompt (exit 3 if not needed)
   mark-composed NAME [--by-shell] [--stop R] [--background]
   refresh NAME | override NAME [--clear] [--tile ID]
+  set NAME KEY VALUE | reset NAME  the user's plain settings (label.en label.tr hue layout.mode
+                                  tiles.policy tiles.show_global tiles.compose_hint); reset = defaults
   propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
@@ -222,6 +224,35 @@ pub fn run(args: &[String], json_mode: bool) -> i32 {
             println!("{name}: override {}", if clear { "cleared" } else { "set" });
             0
         }
+        "set" => match rest {
+            [name, key, value] => match crate::userset::set(&paths, name, key, value) {
+                Ok(()) => {
+                    resync(&paths);
+                    println!("{name}: {key} = {value}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("os-ws set: {e}");
+                    1
+                }
+            },
+            _ => usage(),
+        },
+        "reset" => match rest {
+            [name] => match crate::userset::reset(&paths, name) {
+                Ok(true) => {
+                    resync(&paths);
+                    println!("{name}: back to the default settings");
+                    0
+                }
+                Ok(false) => 3,
+                Err(e) => {
+                    eprintln!("os-ws reset: {e}");
+                    1
+                }
+            },
+            _ => usage(),
+        },
         "propose" => propose(&paths, rest),
         "propose-new" => propose_new(&paths, rest),
         "settings" => settings(&paths, rest, json_mode),
@@ -254,6 +285,14 @@ pub fn run(args: &[String], json_mode: bool) -> i32 {
             0
         }
         _ => usage(),
+    }
+}
+
+/// After `set`/`reset`: defs.json and layout.txt now (the daemon's watch does the same when it runs).
+fn resync(paths: &Paths) {
+    let h = Hypr::from_env().ok();
+    if let Err(e) = sync::sync(paths, h.as_ref(), true, None) {
+        eprintln!("os-ws: sync: {e}");
     }
 }
 
@@ -513,7 +552,7 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
 // writes the user file and its confirmation.
 
 const PROPOSE_KEYS: &[&str] = &[
-    "brief", "label.en", "label.tr", "hue", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.max", "tiles.hints",
+    "brief", "label.en", "label.tr", "hue", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.compose_hint", "tiles.max", "tiles.hints",
     "browser.urls", "enabled",
 ];
 
@@ -554,15 +593,22 @@ fn propose(paths: &Paths, rest: &[String]) -> i32 {
             }
             toml_edit::value(a)
         }
-        "tiles.max" => match value.parse::<i64>() {
+        "tiles.compose_hint" | "tiles.max" => match value.parse::<i64>() {
             Ok(i) => toml_edit::value(i),
             Err(_) => return usage(),
         },
         "enabled" => toml_edit::value(value == "true"),
         _ => toml_edit::value(value.as_str()),
     };
+    // `tiles.max` is the older name of the composer's hint.
+    let key = if key == "tiles.max" { "tiles.compose_hint" } else { key.as_str() };
     match key.split_once('.') {
         Some((sec, k)) => {
+            if sec == "tiles" && k == "compose_hint" {
+                if let Some(t) = doc.get_mut("tiles").and_then(|t| t.as_table_like_mut()) {
+                    t.remove("max");
+                }
+            }
             if !doc.contains_key(sec) {
                 doc[sec] = toml_edit::table();
             }
@@ -574,7 +620,7 @@ fn propose(paths: &Paths, rest: &[String]) -> i32 {
             }
             doc[sec][k] = item;
         }
-        None => doc[key.as_str()] = item,
+        None => doc[key] = item,
     }
     write_proposal(paths, name, &doc.to_string())
 }

@@ -139,9 +139,9 @@ pub fn build(paths: &Paths, def: &Def, st: &WsState, reason: &str, lang: &str) -
     };
     let label = clean(def.label(lang), 32);
     let name = &def.name;
-    let max = def.max;
+    let hint = def.compose_hint;
     // One call per tile (tile_kit, tile_patch or render_ui), plus room for a removal and workspace_mark_composed.
-    let calls = max + 2;
+    let calls = hint + 2;
     let render = |local: &str| -> String {
         format!(
             "You are composing the desktop tiles of the workspace \"{name}\" ({label}), reason: {reason}.\n\
@@ -157,7 +157,7 @@ local data:\n\
 END-{nonce}>>\n\
 \n\
 Rules:\n\
-- At most {max} tiles for this workspace, drawn on the desktop, a layer under the windows.\n\
+- About {hint} tiles of your own for this workspace, drawn on the desktop, a layer under the windows.\n  A target for what you add, not a limit: the user may add more, and the tiles they added stay.\n\
 - Make a tile with tile_kit (place {{\"workspace\": \"{name}\"}}), else render_ui with a recipe or a spec and\n  workspace=\"{name}\"; ids start with \"ws-{name}-\". Keep existing ids and sizes; update a tile\n  with tile_patch only if its data changed; remove a tile only if it no longer fits.\n\
 - Current tiles: {tiles_text}. Do not re-add: {removed}.\n\
 - Be quick: at most {calls} tool calls; the current tiles are listed here, so no list_ui.\n\

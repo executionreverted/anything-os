@@ -19,8 +19,7 @@ slot = "main"
 relaunch = "missing"
 
 [tiles]
-policy = "none"                # no tiles: an empty desktop behind the terminal
-max = 0
+policy = "none"                # the agent adds no tiles: an empty desktop behind the terminal (yours still can)
 show_global = false
 
 [habits]
