@@ -354,7 +354,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .when(icon_only, |d| d.tooltip(os_ui::icons::tip(label.clone())))
+            .when(icon_only, |d| d.justify_center().tooltip(os_ui::icons::tip(label.clone())))
             .px(px(12.0))
             .py(px(7.0))
             .rounded(px(10.0))
@@ -364,7 +364,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             .cursor_pointer()
             .hover(move |st| st.bg(pal.key_hover).border_color(pal.faint))
             .active(move |st| st.bg(pal.faint))
-            .child(div().size(px(6.0)).rounded_full().bg(dot))
+            // An icon key at rest is the icon alone: its dot lights only while it runs, fails or is the accent.
+            .when(!(icon_only && state == RunState::Idle && !accent), |d| d.child(div().size(px(6.0)).rounded_full().bg(dot)))
             .children(glyph)
             .when(!icon_only, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&label))))
             .on_mouse_down(

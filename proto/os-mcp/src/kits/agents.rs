@@ -40,12 +40,13 @@ fn now(cx: &Cx) -> Result<Value, String> {
     let body = if cx.rows() == 1 {
         row(vec![(5, metric("state", cx.t("Agent", "Ajan"), &state)), (7, el("Text", json!({ "key": "doing", "text": doing })))])
     } else {
-        let ring = el("Ring", json!({ "key": "context", "value": "{{pct}}", "max": 100, "unit": "%", "warn": 90, "label": cx.t("Context", "Bağlam") }));
+        // No session has a context yet (the agent is offline): no empty ring and no "0 / 0".
+        let ring = el("Ring", json!({ "key": "context", "value": "{{pct}}", "max": 100, "unit": "%", "warn": 90, "label": cx.t("Context", "Bağlam"), "when": "data.has_context" }));
         let facts = el(
             "KeyValue",
             json!({ "key": "facts", "items": [
                 kv(cx.t("State", "Durum"), &state),
-                kv(cx.t("Context", "Bağlam"), "{{used}} / {{size}}"),
+                kv(cx.t("Context", "Bağlam"), "{{= data.has_context ? data.used + ' / ' + data.size : '-'}}"),
                 kv(cx.t("Last action", "Son işlem"), "{{= data.doing == '' ? '-' : data.doing}}"),
             ] }),
         );
@@ -101,7 +102,12 @@ fn jobs(cx: &Cx) -> Result<Value, String> {
         ])
     } else {
         col(vec![
-            row(vec![(6, metric("next", cx.t("Next run", "Sıradaki"), next)), (6, metric("count", cx.t("Scheduled", "Zamanlı"), "{{count}}"))]),
+            // Nothing scheduled: the list's empty state alone, not a "-" and a 0 above it.
+            {
+                let mut head = row(vec![(6, metric("next", cx.t("Next run", "Sıradaki"), next)), (6, metric("count", cx.t("Scheduled", "Zamanlı"), "{{count}}"))]);
+                head["props"]["when"] = json!("data.count > 0");
+                head
+            },
             el("List", json!({ "key": "jobs", "items": "{{items|take:4}}", "empty": cx.t("No scheduled jobs", "Zamanlı iş yok") })),
         ])
     };

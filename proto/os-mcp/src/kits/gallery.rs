@@ -182,14 +182,15 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     if metric == "temp" {
         ring["warn"] = json!(85);
     } else if metric == "battery" {
-        // A machine without a battery says so where the label is (the ring stays dark).
+        // A machine without a battery says so where the label is, with no value.
         ring["label"] = json!(format!("{{{{= data.status == 'none' ? '{}' : '{label}'}}}}", cx.t("No battery", "Pil yok")));
+        ring["value"] = json!("{{= data.v == null ? '' : data.v}}");
     } else {
         ring["warn"] = json!(90);
     }
     if cx.size == "1x1" {
         // One glance: the number alone, its unit in the label.
-        let mut hero = json!({ "key": "ring", "label": ring["label"], "value": "{{v}}" });
+        let mut hero = json!({ "key": "ring", "label": ring["label"], "value": ring["value"] });
         if metric != "battery" && metric != "temp" {
             hero["label"] = json!(format!("{label}, %"));
         }
@@ -199,7 +200,8 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     }
     let mut kids = vec![el("Ring", ring)];
     if cx.rows() > 1 && metric == "cpu" {
-        kids.push(el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "height": 40 })));
+        // One reading is no history yet: its single bar would fill the width.
+        kids.push(el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "height": 40, "min": 0, "max": 100, "when": "len(data.history) > 1" })));
     }
     if cx.rows() > 1 && (metric == "memory" || metric == "disk") {
         let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
@@ -207,6 +209,9 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     }
     let spec = if metric == "temp" {
         el("Metric", reading("temp", "thermometer", label, cx.t("No temperature sensor", "Sıcaklık sensörü yok"), Some("°C")))
+    } else if metric == "battery" {
+        // A reading like the temperature's: a ring with no battery would be an empty circle.
+        el("Metric", reading("ring", "battery", label, cx.t("No battery", "Pil yok"), Some("%")))
     } else if kids.len() == 1 {
         kids.remove(0)
     } else {
@@ -221,7 +226,8 @@ fn ring(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 /// {v, muted, bar}: the bar is twenty columns of two dots (column by column), lit up to the volume.
-const VOLUME_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"; printf "{\"v\":%d,\"muted\":%s,\"bar\":[", v, m; for(c=0;c<20;c++){ on=(v>c*5)?1:0; printf "%s%d,%d", (c?",":""), on, on } printf "]}"}'"#;
+/// With no output wpctl prints an error (on stdout, exit 0): that reads as 0, not as a broken tile.
+const VOLUME_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '$1=="Volume:"{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"} END{printf "{\"v\":%d,\"muted\":%s,\"bar\":[", v, (m==""?"false":m); for(c=0;c<20;c++){ on=(v>c*5)?1:0; printf "%s%d,%d", (c?",":""), on, on } printf "]}"}'"#;
 
 fn volume(cx: &Cx) -> Result<Value, String> {
     let sink = "@DEFAULT_AUDIO_SINK@";
@@ -415,10 +421,11 @@ fn network(cx: &Cx) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Processes: the five busiest, from top's first screen.
+// Processes: the seven busiest programs, from top's second screen (its first is a sample of a few
+// milliseconds: a tick or two per process), each program once (os-term's windows, firefox's tabs added up).
 // ---------------------------------------------------------------------------------------------
 
-const PROCESSES_CMD: &str = r#"top -bn1 | awk 'BEGIN{printf "{\"rows\":["} NR>7 && NR<=14 {n=$12; gsub(/[^A-Za-z0-9._+-]/,"",n); printf "%s{\"key\":\"%s\",\"value\":\"%s %%\"}", (c++?",":""), n, $9} END{printf "]}"}'"#;
+const PROCESSES_CMD: &str = r#"LC_ALL=C top -bn2 -d0.5 -w 512 | awk '/^top -/{f++; h=0; next} f==2 && h && $12!="top" && $12!~/^(kworker|ksoftirqd|kswapd|rcu_|migration)/ {a[$12]+=$9} f==2 && /^ *PID/{h=1} END{for(n in a) if(a[n]>=0.1) printf "%.1f %s\n", a[n], n}' | sort -rn | head -n 7 | awk 'BEGIN{printf "{\"rows\":["} {n=$2; gsub(/[^A-Za-z0-9._+-]/,"",n); printf "%s{\"key\":\"%s\",\"value\":\"%s %%\"}", (c++?",":""), n, $1} END{printf "]}"}'"#;
 
 fn processes(cx: &Cx) -> Result<Value, String> {
     let list = el("KeyValue", json!({ "key": "busy", "items": "{{rows}}" }));
@@ -438,6 +445,9 @@ fn brightness(cx: &Cx) -> Result<Value, String> {
         run_key("minus", cx.t("Dimmer", "Kıs"), json!(["brightnessctl", "set", "10%-"])),
         run_key("plus", cx.t("Brighter", "Parlat"), json!(["brightnessctl", "set", "10%+"])),
     ]);
+    // No backlight (a desktop's monitor): the keys could do nothing, so there are none.
+    let mut keys = keys;
+    keys["props"]["when"] = json!("data.v != null");
     Ok(json!({ "title": cx.t("Brightness", "Parlaklık"), "spec": row(vec![(6, level), (6, keys)]), "source": { "command": BRIGHTNESS_CMD, "every": 30 } }))
 }
 
@@ -445,12 +455,21 @@ fn brightness(cx: &Cx) -> Result<Value, String> {
 // Mic: the input level and one key that mutes or unmutes it.
 // ---------------------------------------------------------------------------------------------
 
-const MIC_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | awk '{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"; printf "{\"v\":%d,\"muted\":%s}", v, m}'"#;
+/// {v, muted}; v is null when there is no input: wpctl then prints "Translate ID error: '-1' is not a
+/// valid ID" (on stdout, exit 0), so only a "Volume:" line is a reading.
+const MIC_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | awk '$1=="Volume:"{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"; printf "{\"v\":%d,\"muted\":%s}", v, m; ok=1} END{if(!ok) printf "{\"v\":null,\"muted\":false}"}'"#;
 
 fn mic(cx: &Cx) -> Result<Value, String> {
-    let label = format!("{{{{= data.muted ? '{}' : '{}'}}}}", cx.t("Mic muted", "Mikrofon kapalı"), cx.t("Microphone", "Mikrofon"));
-    let level = el("Metric", json!({ "key": "level", "label": label, "value": "{{v}}", "unit": "%" }));
-    let key = keypad("key", vec![run_key("mic-off", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]))]);
+    let label = format!(
+        "{{{{= data.v == null ? '{}' : data.muted ? '{}' : '{}'}}}}",
+        cx.t("No microphone", "Mikrofon yok"),
+        cx.t("Mic muted", "Mikrofon kapalı"),
+        cx.t("Microphone", "Mikrofon")
+    );
+    let level = el("Metric", json!({ "key": "level", "label": label, "value": "{{= data.v == null ? '' : data.v}}", "unit": "{{= data.v == null ? '' : '%'}}" }));
+    let mut key = keypad("key", vec![run_key("mic-off", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]))]);
+    // No microphone: nothing to mute.
+    key["props"]["when"] = json!("data.v != null");
     Ok(json!({ "title": cx.t("Microphone", "Mikrofon"), "spec": row(vec![(9, level), (3, key)]), "source": { "command": MIC_CMD, "every": 5 } }))
 }
 
@@ -499,13 +518,11 @@ fn chance(cx: &Cx) -> Result<Value, String> {
     if kind == "coin" {
         let side = format!("{{{{= state.c == 'H' ? '{}' : state.c == 'T' ? '{}' : '-'}}}}", cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"));
         let flip = roll(json!({ "c": "=random(2) == 0 ? 'H' : 'T'", "n": "=(state.n || 0) + 1" }));
+        let last = cx.t("Last flip", "Son atış");
         let spec = if cx.rows() == 1 {
-            row(vec![(9, el("Metric", json!({ "key": "side", "label": cx.t("Coin", "Yazı tura"), "value": side }))), (3, flip)])
+            row(vec![(9, el("Metric", json!({ "key": "side", "label": last, "value": side }))), (3, flip)])
         } else {
-            col(vec![
-                el("Display", json!({ "key": "side", "label": cx.t("Coin", "Yazı tura"), "value": side })),
-                row(vec![(9, el("Metric", json!({ "key": "flips", "label": cx.t("Flips", "Atış"), "value": "{{= state.n || 0}}" }))), (3, flip)]),
-            ])
+            col(vec![el("Display", json!({ "key": "side", "label": last, "value": side })), flip])
         };
         return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": spec, "state": { "c": "H", "n": 0 } }));
     }
@@ -519,29 +536,14 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         }
         let answer = format!("{{{{= state.k == null ? '-' : {answer}}}}}");
         let ask = roll(json!({ "k": "=random(6)", "n": "=(state.n || 0) + 1" }));
-        let spec = if cx.rows() == 1 {
-            row(vec![(9, el("Display", json!({ "key": "answer", "label": cx.t("Ask, then press", "Sor, sonra bas"), "value": answer }))), (3, ask)])
-        } else {
-            col(vec![
-                el("Display", json!({ "key": "answer", "label": cx.t("Ask, then press", "Sor, sonra bas"), "value": answer })),
-                row(vec![(9, el("Metric", json!({ "key": "asked", "label": cx.t("Asked", "Soruldu"), "value": "{{= state.n || 0}}" }))), (3, ask)]),
-            ])
-        };
+        let face = el("Display", json!({ "key": "answer", "label": cx.t("Ask, then press", "Sor, sonra bas"), "value": answer }));
+        let spec = if cx.rows() == 1 { row(vec![(9, face), (3, ask)]) } else { col(vec![face, ask]) };
         return Ok(json!({ "title": cx.t("Decide", "Karar ver"), "spec": spec, "state": { "n": 0 } }));
     }
     let both = roll(json!({ "a": "=random(1, 7)", "b": "=random(1, 7)" }));
     let faces = "{{= (state.a || '-') + ' ' + (state.b || '-')}}";
-    let spec = if cx.rows() == 1 {
-        row(vec![(9, el("Display", json!({ "key": "dice", "label": cx.t("Dice", "Zar"), "value": faces }))), (3, both)])
-    } else {
-        col(vec![
-            el("Display", json!({ "key": "dice", "label": cx.t("Dice", "Zar"), "value": faces })),
-            row(vec![
-                (9, el("Metric", json!({ "key": "sum", "label": cx.t("Total", "Toplam"), "value": "{{= (state.a || 0) + (state.b || 0)}}" }))),
-                (3, both),
-            ]),
-        ])
-    };
+    let face = el("Display", json!({ "key": "dice", "label": cx.t("Two dice", "İki zar"), "value": faces }));
+    let spec = if cx.rows() == 1 { row(vec![(9, face), (3, both)]) } else { col(vec![face, both]) };
     Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": spec, "state": { "a": 1, "b": 1 } }))
 }
 
@@ -845,6 +847,113 @@ mod tests {
         assert!(text.contains("(state.n || 0) + 50") && text.contains("(state.n || 0) - 50"), "{text}");
         assert_eq!(a["state"]["n"], 100);
         assert!(text.contains("\"icon\":\"rotate-ccw\"") && !text.contains("\"label\":\"Reset\""));
+    }
+
+    /// The element with `key` in a spec.
+    fn find_key<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["props"]["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array().into_iter().flatten().find_map(|c| find_key(c, key))
+    }
+
+    /// A prop as the tile shows it with `data`: a `{{= …}}` expression evaluated, `when` as a bool.
+    fn shown(el: &serde_json::Value, prop: &str, data: serde_json::Value) -> serde_json::Value {
+        let raw = &el["props"][prop];
+        let src = match raw.as_str() {
+            Some(s) if prop == "when" => s.to_string(),
+            Some(s) => match s.strip_prefix("{{=").and_then(|r| r.strip_suffix("}}")) {
+                Some(e) => e.trim().to_string(),
+                None => return raw.clone(),
+            },
+            None => return raw.clone(),
+        };
+        let state = json!({});
+        let env = crate::spec::expr::Env::new(&state, &data, 0.0, 0.0);
+        let v = crate::spec::expr::eval_str(&src, &env).unwrap_or_else(|e| panic!("{src}: {e}"));
+        if prop == "when" {
+            json!(crate::spec::expr::truthy(&v))
+        } else {
+            v
+        }
+    }
+
+    #[test]
+    fn a_machine_without_a_microphone_says_so_with_no_key() {
+        let a = expand("mic", json!({}), "2x1").unwrap();
+        let level = find_key(&a["spec"], "level").unwrap();
+        let key = find_key(&a["spec"], "key").unwrap();
+        assert_eq!(shown(level, "label", json!({ "v": null, "muted": false })), "No microphone");
+        assert_eq!(shown(level, "value", json!({ "v": null, "muted": false })), "");
+        assert_eq!(shown(key, "when", json!({ "v": null, "muted": false })), json!(false));
+        assert_eq!(shown(key, "when", json!({ "v": 40, "muted": false })), json!(true));
+        assert_eq!(shown(level, "label", json!({ "v": 40, "muted": true })), "Mic muted");
+        assert_eq!(shown(level, "value", json!({ "v": 40, "muted": true })), 40);
+        // The command reports no input as data, not as a failed tile.
+    }
+
+    /// A source command run with wpctl's output replaced by `line`.
+    fn run_with(cmd: &str, wpctl: &str, line: &str) -> serde_json::Value {
+        let cmd = cmd.replacen(wpctl, &format!("printf '%s\\n' \"{line}\""), 1);
+        let out = std::process::Command::new("sh").args(["-c", &cmd]).output().expect("sh runs");
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+    }
+
+    #[test]
+    fn wpctl_errors_are_readings_not_broken_tiles() {
+        // With no device wpctl prints its error on stdout and exits 0.
+        let none = "Translate ID error: '-1' is not a valid ID (returned by default-nodes-api)";
+        let mic = "wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null";
+        assert_eq!(run_with(super::MIC_CMD, mic, none), json!({ "v": null, "muted": false }));
+        assert_eq!(run_with(super::MIC_CMD, mic, "Volume: 0.40 [MUTED]"), json!({ "v": 40, "muted": true }));
+        let sink = "wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null";
+        let v = run_with(super::VOLUME_CMD, sink, none);
+        assert_eq!((v["v"].clone(), v["bar"].as_array().map(Vec::len)), (json!(0), Some(40)));
+        let v = run_with(super::VOLUME_CMD, sink, "Volume: 0.55");
+        assert_eq!((v["v"].clone(), v["muted"].clone()), (json!(55), json!(false)));
+    }
+
+    #[test]
+    fn no_backlight_no_battery_no_keys_and_no_empty_ring() {
+        let a = expand("brightness", json!({}), "2x1").unwrap();
+        let keys = find_key(&a["spec"], "keys").unwrap();
+        assert_eq!(shown(keys, "when", json!({ "v": null })), json!(false));
+        assert_eq!(shown(keys, "when", json!({ "v": 70 })), json!(true));
+        for size in ["2x1", "1x1"] {
+            let a = expand("ring", json!({ "metric": "battery" }), size).unwrap();
+            assert!(!a["spec"].to_string().contains("\"Ring\""), "{size}: no ring without a battery");
+            let v = find_key(&a["spec"], "ring").unwrap();
+            assert_eq!(shown(v, "label", json!({ "v": null, "status": "none" })), "No battery", "{size}");
+            assert_eq!(shown(v, "value", json!({ "v": null, "status": "none" })), "", "{size}");
+            assert_eq!(shown(v, "value", json!({ "v": 76, "status": "Charging" })), 76, "{size}");
+        }
+    }
+
+    #[test]
+    fn the_cpu_history_waits_for_a_second_reading() {
+        let a = expand("ring", json!({ "metric": "cpu" }), "2x2").unwrap();
+        let chart = find_key(&a["spec"], "history").unwrap();
+        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9] })), json!(false));
+        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9, 12] })), json!(true));
+    }
+
+    #[test]
+    fn processes_come_from_a_real_sample_one_row_per_program() {
+        // top's second screen (its first is a few milliseconds), C numbers, programs added up.
+        let c = super::PROCESSES_CMD;
+        assert!(c.contains("LC_ALL=C top -bn2") && c.contains("a[$12]+=$9") && c.contains("sort -rn"));
+    }
+
+    #[test]
+    fn chance_keys_carry_no_counters() {
+        for kind in ["coin", "dice", "decide"] {
+            for size in ["2x1", "2x2"] {
+                let text = expand("chance", json!({ "kind": kind }), size).unwrap()["spec"].to_string();
+                for counter in ["Flips", "Asked", "Total", "state.n || 0}}"] {
+                    assert!(!text.contains(counter), "{kind} {size}: {counter}");
+                }
+            }
+        }
     }
 
     #[test]

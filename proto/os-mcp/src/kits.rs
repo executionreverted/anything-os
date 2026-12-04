@@ -743,7 +743,8 @@ fn converter(cx: &Cx) -> Result<Value, String> {
     let &(_, from, to, factor, offset) = PAIRS.iter().find(|p| p.0 == id).ok_or_else(|| format!("kit converter: pair is one of {}", PAIR_IDS.join(", ")))?;
     let offset_text = if offset == 0.0 { String::new() } else { format!(" + {}", num_text(offset)) };
     let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
-    let out = el("Metric", json!({ "key": "out", "label": to, "unit": to,
+    // The label names the unit, so the number carries none (a "mi MI" pair said it twice).
+    let out = el("Metric", json!({ "key": "out", "label": to,
         "value": format!("{{{{= state.v ? round(num(state.v) * {}{offset_text}, 2) : '-'}}}}", num_text(factor)) }));
     Ok(json!({ "title": format!("{from} → {to}"), "spec": row(vec![(6, input), (6, out)]) }))
 }
