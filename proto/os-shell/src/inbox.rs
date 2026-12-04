@@ -156,6 +156,9 @@ impl Shell {
             // "/whisper <text>" or "/whisper <json with text, prompt>": a one-line suggestion in the Island
             // (Tab sends it to the agent, Esc dismisses, it hides by itself after 20 s).
             _ if text.starts_with("/whisper ") => self.whisper(&text["/whisper ".len()..]),
+            // "/activity <json>": start, update, end or expand a Live Activity in the Island (os-ctl
+            // activity, os-mcp activity, the automations' activity action; activity.rs).
+            _ if text.starts_with("/activity ") => self.activity_command(text["/activity ".len()..].trim()),
             // "/light <json>": {preset, intensity, ttl_s} for the light field (os-mcp set_light).
             _ if text.starts_with("/light ") => match serde_json::from_str(text["/light ".len()..].trim()) {
                 Ok(args) => self.backdrop.send(Msg::Light(args)),

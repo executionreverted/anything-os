@@ -122,6 +122,11 @@ fn rows(g: Glyph, tall: bool) -> Vec<u8> {
     out
 }
 
+/// The 7 body rows of a character (bit 4 is the leftmost dot), for drawing it on another grid (the orb).
+pub fn body_rows(c: char) -> Option<[u8; 7]> {
+    glyph(c).map(|g| g.body)
+}
+
 /// Can the whole text be drawn as dot matrix?
 pub fn supports(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= 8 && text.chars().all(|c| glyph(c).is_some())

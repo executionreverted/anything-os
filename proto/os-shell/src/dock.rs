@@ -1,5 +1,5 @@
 //! Dock layer: the Island (island.rs) and what floats above it. The Island stacks, bottom to top,
-//! the dock itself (app keys + orb, morphing into the text input), the caption tab, the whisper, the
+//! the dock itself (app keys + orb, morphing into the text input), the Live Activity, the caption tab, the whisper, the
 //! agent's choice chips, the capture toast, the chip tray and one top segment (permission, a dock menu, the launcher,
 //! settings or the @/$ picker), drawn as one silhouette. Above it: the window shelf (windows without a
 //! key and minimized ones, while the dock is hovered) and the agent's voice (voice.rs: the conversation
@@ -214,6 +214,8 @@ impl Shell {
         };
         self.island.want(Slot::Dock, Some(dock));
         self.island.keys.to(if open || self.input_openness() > 0.15 { 0.0 } else { 1.0 });
+        let activity = self.activity_target(vw);
+        self.island.want(Slot::Activity, activity);
         let osd = self.osd_target(vw);
         self.island.want(Slot::Osd, osd);
         self.track_turn();
@@ -280,6 +282,7 @@ impl Shell {
     fn render_segment(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
         let content = match p.slot {
             Slot::Dock => return self.render_dock(p, t, cx),
+            Slot::Activity => self.render_activity(cx),
             Slot::Osd => self.render_osd(),
             Slot::Caption => self.render_caption_tab(),
             Slot::Whisper => self.render_whisper(cx),
@@ -595,6 +598,7 @@ impl Shell {
                 AgentState::Idle => orb::Mode::Idle,
             }
         };
+        let (mode, orb_face) = self.orb_face(mode);
         let orb_size = (ORB - (ORB - ORB_OPEN) * openness + self.island.breath.get()).max(24.0);
         let well = orb_size + 6.0;
         let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
@@ -617,7 +621,7 @@ impl Shell {
             .justify_center()
             .child(face(0.0, style::bevel()))
             .child(face(1.0, style::key()))
-            .child(self.desk.orb.sphere(t, mode, orb_size))
+            .child(self.desk.orb.sphere(t, mode, orb_size, orb_face))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -719,11 +723,16 @@ impl Shell {
             );
         }
         dock
-            // Files dragged over the dock light it; dropped, they become chips and the input opens.
+            // Files dragged over the dock light it; dropped, they become chips and the input opens. A
+            // .tile file asks to be imported instead (portable.rs).
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(style::bevel()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
                 for path in paths.paths() {
-                    this.attach(path.clone());
+                    if path.extension().is_some_and(|e| e == "tile") {
+                        this.ask_import(&path.to_string_lossy());
+                    } else {
+                        this.attach(path.clone());
+                    }
                 }
                 cx.notify();
             }))
@@ -743,11 +752,12 @@ impl Shell {
     /// The dock needs every frame while it listens, the voice scrolls or leaves, or the agent is busy
     /// or asking (the Island reports its own motion).
     /// The next moment the dock changes by itself while nothing moves: a caption (and the voice panel
-    /// reading it), the listening glow, a tool's strip, a whisper or the capture toast running out.
+    /// reading it), the listening glow, a tool's strip, a whisper or the capture toast running out, a
+    /// Live Activity's clock or end.
     pub(crate) fn dock_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until()].into_iter().flatten().filter(|t| *t > now).min()
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake()].into_iter().flatten().filter(|t| *t > now).min()
     }
 
     pub(crate) fn dock_busy(&self) -> bool {

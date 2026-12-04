@@ -62,6 +62,8 @@ fn t(key: &str, lang: Lang) -> &'static str {
         "a_copy_it" => ("Copy the file to {}", "Dosyayı {} klasörüne kopyala"),
         "a_setting" => ("Set {} to {}", "{} ayarını {} yap"),
         "a_agent" => ("Ask the agent: {}", "Ajana sor: {}"),
+        "a_activity" => ("Show \"{}\" as a live activity", "\"{}\" canlı etkinliğini göster"),
+        "a_activity_for" => ("Count down {} min: \"{}\"", "{} dk geri say: \"{}\""),
         _ => ("", ""),
     };
     if lang == Lang::Tr {
@@ -158,6 +160,8 @@ pub fn action(a: &Action, lang: Lang) -> String {
         Action::CopyFile { from: Some(f), to } => fill(t("a_copy", lang), &[f, to]),
         Action::CopyFile { from: None, to } => fill(t("a_copy_it", lang), &[to]),
         Action::Setting { key, value } => fill(t("a_setting", lang), &[key, value]),
+        Action::Activity { title, minutes: Some(m), .. } => fill(t("a_activity_for", lang), &[&m.to_string(), title]),
+        Action::Activity { title, .. } => fill(t("a_activity", lang), &[title]),
         Action::Agent(p) => fill(t("a_agent", lang), &[p]),
     }
 }
@@ -262,7 +266,8 @@ mod tests {
         assert_eq!(days(Days(0b101), Lang::En), "Mon, Wed");
         assert_eq!(days(Days(0b101), Lang::Tr), "Pzt, Çar");
         assert_eq!(action(&Action::MoveFile { from: None, to: "~/Documents/PDF".into() }, Lang::En), "Move the file to ~/Documents/PDF");
-        for k in ["daily", "at", "file", "c_expr", "a_agent", "a_move_it", "a_copy_it"] {
+        assert_eq!(action(&Action::Activity { kind: "timer".into(), title: "Stretch".into(), minutes: Some(5) }, Lang::En), "Count down 5 min: \"Stretch\"");
+        for k in ["daily", "at", "file", "c_expr", "a_agent", "a_move_it", "a_copy_it", "a_activity", "a_activity_for"] {
             assert!(!t(k, Lang::En).is_empty() && !t(k, Lang::Tr).is_empty(), "{k}");
         }
     }

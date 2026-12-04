@@ -1,4 +1,4 @@
-//! The Island: the dock, the OSD (volume, brightness, media), caption tab, whisper, choice chips, the
+//! The Island: the dock, the Live Activity (activity.rs), the OSD (volume, brightness, media), caption tab, whisper, choice chips, the
 //! capture toast, chip tray and one top segment (permission, dock menu, launcher, settings, the @/$ picker, the window
 //! switcher, the keyboard shortcuts or the recent conversations) as one stack of touching segments with a single
 //! silhouette (design §6.3).
@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Slot {
     Dock,
+    /// The most important Live Activity, above the orb (activity.rs).
+    Activity,
     Osd,
     Caption,
     Whisper,
@@ -38,7 +40,7 @@ pub(crate) enum Slot {
     Top,
 }
 
-const ORDER: [Slot; 8] = [Slot::Dock, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Top];
+const ORDER: [Slot; 9] = [Slot::Dock, Slot::Activity, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Top];
 
 /// What the top segment holds (one at a time; switching morphs the segment across).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -360,7 +362,7 @@ pub(crate) struct Turn {
 
 pub struct Island {
     clock: Clock,
-    segs: [Seg; 8],
+    segs: [Seg; 9],
     top: Option<Top>,
     prev_top: Option<PrevTop>,
     moving: bool,
@@ -382,6 +384,7 @@ pub struct Island {
     pub(crate) switcher: crate::switcher::Switcher,
     pub(crate) keysheet: crate::keysheet::KeySheet,
     pub(crate) sessions: crate::sessions::Sessions,
+    pub(crate) activities: crate::activity::Activities,
 }
 
 impl Island {
@@ -405,6 +408,7 @@ impl Island {
             switcher: crate::switcher::Switcher::new(),
             keysheet: crate::keysheet::KeySheet::new(),
             sessions: crate::sessions::Sessions::new(),
+            activities: crate::activity::Activities::default(),
         }
     }
 
@@ -460,6 +464,17 @@ impl Island {
         s.gap.to(t.gap);
         s.target = Some(t);
         s.last = t;
+    }
+
+    /// The segment's content changed in kind (a Live Activity opened, or another one leads): it is
+    /// revealed again over the segment's coming morph, as a new segment's is.
+    pub(crate) fn recontent(&mut self, slot: Slot) {
+        let s = &mut self.segs[slot as usize];
+        if s.live && s.closing.is_none() {
+            s.from = (s.w.get(), s.h.get());
+            s.shown = false;
+            s.alpha = 0.0;
+        }
     }
 
     /// The top segment: another kind morphs the segment across, fading the old content out while the

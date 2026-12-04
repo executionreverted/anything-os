@@ -1,4 +1,4 @@
-//! Tools that talk to the shell through its inbox: notify, offer_choices, set_light, show.
+//! Tools that talk to the shell through its inbox: notify, offer_choices, set_light, show, activity.
 use super::cmd::local_time;
 use crate::deck::LIGHTS;
 use crate::fsops::{read_json, write_json};
@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 const LEVELS: &[&str] = &["quiet", "normal", "urgent"];
 const LIGHT_EVERY_S: u64 = 30;
 const LIGHT_TTL_MAX: u64 = 600;
+const ACTIVITY_KINDS: &[&str] = &["timer", "progress", "media", "call", "build", "download", "recording", "custom"];
+const ACTIVITY_OPS: &[&str] = &["start", "update", "end"];
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -81,6 +83,32 @@ pub const TOOLS: &[Tool] = &[
         schema: || object(json!({ "id": { "type": "string" } }), &["id"]),
         run: show,
     },
+    Tool {
+        name: "activity",
+        describe: || {
+            "Starts, updates or ends a Live Activity: something running that the user can glance at in the Island \
+             above the orb (the orb's dots show it too): a timer (\"25-minute timer\" -> kind timer, minutes 25), a \
+             long task's progress, a download, a call. op start (default) needs kind and title; update changes \
+             progress, title or the end; end removes it. Use one id per thing and end it when it is over (a timer \
+             ends itself). Not for messages: those are notify."
+                .into()
+        },
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "string", "description": "a short id: letters, digits, _ . : -" },
+                    "op": { "type": "string", "enum": ACTIVITY_OPS },
+                    "kind": { "type": "string", "enum": ACTIVITY_KINDS },
+                    "title": { "type": "string", "description": "a few words, at most 48 characters" },
+                    "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "ends_at": { "type": "string", "description": "when it ends, ISO 8601 (local time or with an offset)" },
+                    "minutes": { "type": "number", "minimum": 0, "description": "or: it ends this many minutes from now" }
+                }),
+                &["id"],
+            )
+        },
+        run: activity,
+    },
 ];
 
 fn notify(args: &Value) -> Outcome {
@@ -142,6 +170,70 @@ fn set_light(args: &Value) -> Outcome {
     ))
 }
 
+fn activity(args: &Value) -> Outcome {
+    let id = arg(args, "id");
+    if !(1..=64).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)) {
+        return Err("id is 1-64 letters, digits or _ . : -".into());
+    }
+    let op = match arg(args, "op") {
+        "" => "start",
+        o if ACTIVITY_OPS.contains(&o) => o,
+        o => return Err(format!("op \"{o}\" is one of {}", ACTIVITY_OPS.join(", "))),
+    };
+    let mut cmd = json!({ "op": op, "id": id });
+    if op != "end" {
+        let kind = arg(args, "kind");
+        match kind {
+            "" if op == "start" => return Err("start needs a kind".into()),
+            "" => {}
+            k if ACTIVITY_KINDS.contains(&k) => cmd["kind"] = json!(k),
+            k => return Err(format!("kind \"{k}\" is one of {}", ACTIVITY_KINDS.join(", "))),
+        }
+        let mut title = json!({ "t": arg(args, "title") });
+        spec::strip_emoji(&mut title);
+        match title["t"].as_str().unwrap_or("").trim() {
+            "" if op == "start" => return Err("start needs a title".into()),
+            "" => {}
+            t if t.chars().count() > 48 => return Err("title is at most 48 characters".into()),
+            t => cmd["title"] = json!(t),
+        }
+        if let Some(p) = args.get("progress").filter(|v| !v.is_null()) {
+            match p.as_f64() {
+                Some(p) if (0.0..=1.0).contains(&p) => cmd["progress"] = json!(p),
+                _ => return Err("progress is a number 0..1".into()),
+            }
+        }
+        let ends = match (args.get("minutes").and_then(Value::as_f64), arg(args, "ends_at")) {
+            (Some(m), _) if m >= 0.0 => Some(now_secs() as f64 + m * 60.0),
+            (Some(_), _) => return Err("minutes is 0 or more".into()),
+            (None, "") => None,
+            (None, iso) => Some(iso_secs(iso).ok_or_else(|| format!("ends_at \"{iso}\" is not an ISO 8601 time like 2026-05-01T14:30"))?),
+        };
+        if let Some(e) = ends {
+            cmd["ends_at"] = json!(e.round());
+        }
+    }
+    inbox::send(&format!("/activity {cmd}"))?;
+    ok(match (op, cmd["ends_at"].as_f64()) {
+        ("end", _) => format!("Activity {id} ended."),
+        (_, Some(e)) => format!("Activity {id} is in the Island until {}.", local_time(e as u64)),
+        _ => format!("Activity {id} is in the Island; end it when it is over."),
+    })
+}
+
+/// Unix seconds of an ISO 8601 time: with an offset, or local.
+fn iso_secs(s: &str) -> Option<f64> {
+    use chrono::{Local, NaiveDateTime, TimeZone};
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(t.timestamp() as f64);
+    }
+    ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+        .and_then(|t| Local.from_local_datetime(&t).earliest())
+        .map(|t| t.timestamp() as f64)
+}
+
 fn show(args: &Value) -> Outcome {
     let id = arg(args, "id");
     if !artifact::slug_ok(id) || artifact::read_view(id).is_none() {
@@ -149,4 +241,23 @@ fn show(args: &Value) -> Outcome {
     }
     inbox::send(&format!("/open {id}"))?;
     ok(format!("\"{id}\" is open in the focus view (it stays closed if it has nothing more to show)."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_arguments_are_checked_before_anything_is_sent() {
+        let err = |v: Value| activity(&v).err().unwrap_or_default();
+        assert!(err(json!({ "id": "a b", "kind": "timer", "title": "x" })).contains("id"));
+        assert!(err(json!({ "id": "t", "title": "x" })).contains("kind"));
+        assert!(err(json!({ "id": "t", "kind": "alarm", "title": "x" })).contains("kind"));
+        assert!(err(json!({ "id": "t", "kind": "timer" })).contains("title"));
+        assert!(err(json!({ "id": "t", "kind": "progress", "title": "x", "progress": 2 })).contains("0..1"));
+        assert!(err(json!({ "id": "t", "kind": "timer", "title": "x", "ends_at": "soon" })).contains("ISO"));
+        assert!(err(json!({ "id": "t", "op": "pause" })).contains("op"));
+        assert_eq!(iso_secs("2027-01-15T09:00:00+01:00"), Some(1_800_000_000.0));
+        assert!(iso_secs("2027-01-15T09:00").is_some());
+    }
 }

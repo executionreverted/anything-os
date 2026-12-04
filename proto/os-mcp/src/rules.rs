@@ -25,7 +25,9 @@ app_focused {class} | app_running {class} | battery {below|above} | charging {on
 !charging\"}. actions[].type: notify {text, title?, level?:quiet|normal} | os_ctl {verb: volume up|down|mute, mic mute, \
 brightness up|down, media play|next|prev, power lock, shot full|window} | workspace {to} | launch {app: desktop id} | \
 tile {op: refresh|open|pin|unpin|retire, id} | move_file/copy_file {to, from?: default the trigger's file; inside home, never \
-overwrites} | setting {key: power_profile|dnd|volume|brightness, value} | agent {prompt} (an automation turn on free models; \
+overwrites} | setting {key: power_profile|dnd|volume|brightness, value} | activity {title, kind?: timer (default; needs \
+minutes)|progress|media|call|build|download|custom, minutes?: 1-1440} (a Live Activity in the Island) | agent {prompt} (an \
+automation turn on free models; \
 at most every 30 min). Texts may use {file} {filename} {app} {workspace} {battery} {time} {date}.";
 
 pub const TOOLS: &[Tool] = &[

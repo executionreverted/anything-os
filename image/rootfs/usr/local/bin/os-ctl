@@ -213,6 +213,50 @@ case "${1:-}" in
         send "/rule-run $3" ;;
       *) echo "usage: os-ctl rules idle|resume|run <rule id>"; exit 1 ;;
     esac ;;
+  # ---- Live Activities in the Island: anything long-running starts, updates and ends one by id ----
+  # os-ctl activity start <id> --kind timer|progress|media|call|build|download|recording|custom --title T
+  #   [--progress 0..1] [--ends-at <time: ISO 8601, unix seconds or anything `date -d` reads, e.g. "+25 min">]
+  #   [--glyph <Lucide name>] [--plate <hue>] [--action LABEL=<os-ctl verb>]...   (at most 3 actions)
+  # os-ctl activity update <id> [the same options]; os-ctl activity end <id>; os-ctl activity expand
+  activity)
+    usage_activity() { echo "usage: os-ctl activity start|update <id> --kind K --title T [--progress 0..1] [--ends-at TIME] [--glyph G] [--plate HUE] [--action LABEL=VERB]... | end <id> | expand"; exit 1; }
+    op=${2:-}
+    case "$op" in
+      expand) send '/activity {"op":"expand"}'; exit 0 ;;
+      start|update|end) ;;
+      *) usage_activity ;;
+    esac
+    id=${3:-}
+    [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,63}$ ]] || usage_activity
+    shift 3
+    kind="" title="" progress="" ends="" glyph="" plate=""
+    actions=()
+    while [ $# -gt 0 ]; do
+      [ $# -ge 2 ] || usage_activity
+      case "$1" in
+        --kind) kind=$2 ;;
+        --title) title=$2 ;;
+        --progress) [[ "$2" =~ ^(0(\.[0-9]+)?|1(\.0+)?|\.[0-9]+)$ ]] || { echo "os-ctl activity: --progress is 0..1" >&2; exit 1; }; progress=$2 ;;
+        --ends-at)
+          if [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then ends=$2
+          else ends=$(date -d "$2" +%s 2>/dev/null) || { echo "os-ctl activity: --ends-at \"$2\" is not a time" >&2; exit 1; }
+          fi ;;
+        --glyph) glyph=$2 ;;
+        --plate) plate=$2 ;;
+        --action) [[ "$2" == *=* ]] || usage_activity; actions+=("$2") ;;
+        *) usage_activity ;;
+      esac
+      shift 2
+    done
+    acts=$(jq -nc '$ARGS.positional | map(index("=") as $i | {label: .[:$i], run: .[$i + 1:]})' --args "${actions[@]}") || exit 1
+    json=$(jq -nc --arg op "$op" --arg id "$id" --arg kind "$kind" --arg title "$title" --arg progress "$progress" \
+      --arg ends "$ends" --arg glyph "$glyph" --arg plate "$plate" --argjson actions "$acts" \
+      '{op: $op, id: $id, kind: $kind, title: $title, glyph: $glyph, plate: $plate}
+       | with_entries(select(.value != ""))
+       + (if $progress != "" then {progress: ($progress | tonumber)} else {} end)
+       + (if $ends != "" then {ends_at: ($ends | tonumber)} else {} end)
+       + (if ($actions | length) > 0 then {actions: $actions} else {} end)') || exit 1
+    send "/activity $json" ;;
   # ---- end desktop essentials ----
-  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>|activity start|update|end <id> [options]|expand"; exit 1 ;;
 esac

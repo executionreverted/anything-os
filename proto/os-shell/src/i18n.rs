@@ -451,6 +451,20 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "overview_pin" => ("Pin to all workspaces", "Tüm çalışma alanlarına sabitle"),
         "overview_unpin" => ("Unpin", "Sabitlemeyi kaldır"),
         "overview_close_window" => ("Close window", "Pencereyi kapat"),
+        // Live Activities in the Island (activity.rs)
+        "act_timer" => ("TIMER", "ZAMANLAYICI"),
+        "act_progress" => ("PROGRESS", "İLERLEME"),
+        "act_media" => ("PLAYING", "ÇALIYOR"),
+        "act_call" => ("CALL", "ARAMA"),
+        "act_build" => ("BUILD", "DERLEME"),
+        "act_download" => ("DOWNLOAD", "İNDİRME"),
+        "act_recording" => ("REC", "KAYIT"),
+        "act_custom" => ("LIVE", "CANLI"),
+        "act_done" => ("DONE", "BİTTİ"),
+        "act_end" => ("END", "BİTİR"),
+        "act_stop" => ("STOP", "DURDUR"),
+        "act_open" => ("OPEN", "AÇ"),
+        "act_screen" => ("Screen recording", "Ekran kaydı"),
         _ => return None,
     })
 }

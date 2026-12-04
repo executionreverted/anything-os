@@ -9,6 +9,7 @@
 //   elsewhere a single normal window.
 // This file holds the shell state and the agent (ACP) session.
 mod acp;
+mod activity;
 mod actions;
 mod apps;
 mod attic;

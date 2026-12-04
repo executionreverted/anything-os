@@ -47,6 +47,8 @@ pub(crate) enum Ui {
     Launch(String),
     Dnd(bool),
     Agent { rule: String, prompt: String },
+    /// A Live Activity command (activity.rs JSON).
+    Activity(String),
     Ledger { call: String, target: String, undo: Undo },
 }
 
@@ -563,6 +565,14 @@ impl Worker {
                 }
                 Ok((format!("{key} {value}"), false))
             }
+            Action::Activity { kind, title, minutes } => {
+                let mut cmd = json!({ "op": "start", "id": format!("rule-{}", f.id), "kind": kind, "title": text(title) });
+                if let Some(m) = minutes {
+                    cmd["ends_at"] = json!(at + u64::from(*m) * 60);
+                }
+                send(Ui::Activity(cmd.to_string()))?;
+                Ok((format!("activity {}", text(title)), false))
+            }
             Action::Agent(prompt) => {
                 send(Ui::Agent { rule: f.name.clone(), prompt: text(prompt) })?;
                 Ok(("asked the agent".into(), false))
@@ -604,7 +614,7 @@ fn run(prog: &str, args: &[&str]) -> Result<(), String> {
 }
 
 /// Starts a program in its own session without waiting for it (os-ctl power lock blocks until unlock).
-fn detach(prog: &str, args: &[&str]) -> Result<(), String> {
+pub(crate) fn detach(prog: &str, args: &[&str]) -> Result<(), String> {
     let mut c = std::process::Command::new("setsid");
     crate::childenv::for_app(&mut c).arg("-f").arg(prog).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().map_err(|e| format!("{prog}: {e}"))?;
@@ -680,6 +690,7 @@ impl Shell {
                     );
                     self.queue.push_back((PromptKind::Rule, text));
                 }
+                Ui::Activity(json) => self.activity_command(&json),
                 Ui::Ledger { call, target, undo } => self.ledger_rule(call, target, undo),
             }
         }

@@ -6,6 +6,7 @@
 //!   /choices {"id", "title"?, "choices": [Choice]}                 chips in the island tray
 //!   /light {"preset", "intensity", "ttl_s"}                        the light field (set_light)
 //!   /open <tile-id>                                                opens a tile in the focus view (show)
+//!   /activity {"op", "id", "kind"?, "title"?, "progress"?, "ends_at"?}  a Live Activity in the Island (activity)
 //!   /reminders-reload                                              reminders.json changed
 //! A Choice is {"key": "<i18n key>"} or {"label": "<literal text>"}, plus at most one action:
 //!   "send": "<text>"  submitted to the agent as the user's message,

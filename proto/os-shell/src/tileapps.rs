@@ -291,6 +291,8 @@ impl Shell {
         self.tileapps.checked = sec;
         let now = os_genui::apps::unix_now();
         let mut done = Vec::new();
+        // Running countdowns are Live Activities in the Island (activity.rs).
+        let mut running = Vec::new();
         for (id, view) in &self.canvas.views {
             if !view.state.is_object() || os_genui::apps::timers(&view.spec).is_empty() {
                 continue;
@@ -298,10 +300,13 @@ impl Shell {
             let bound = self.bound_spec(id);
             for el in os_genui::apps::timers(&bound) {
                 let r = os_genui::apps::timer_reading(el, Some(&view.state), now);
+                let key = el["props"]["key"].as_str().unwrap_or_default();
                 if r.running && r.left == Some(0.0) {
                     if let Some(ops) = os_genui::apps::timer_finish(el) {
-                        done.push((id.clone(), format!("{id}#{}", el["props"]["key"].as_str().unwrap_or_default()), ops));
+                        done.push((id.clone(), format!("{id}#{key}"), ops));
                     }
+                } else if let (true, Some(left)) = (r.running, r.left) {
+                    running.push((id.clone(), key.to_string(), left, left + r.elapsed));
                 }
             }
         }
@@ -309,7 +314,7 @@ impl Shell {
             self.apply_ops(&id, &key, &ops);
             changed = true;
         }
-        changed
+        changed | self.sync_tile_timers(running)
     }
 
     /// Input fields show their tile's state again after operations changed it (Window needed).

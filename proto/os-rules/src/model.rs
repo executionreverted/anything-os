@@ -65,7 +65,9 @@ pub const TRIGGERS: [&str; 15] = [
     "new_day",
 ];
 pub const CONDITIONS: [&str; 9] = ["time_window", "days", "workspace", "app_focused", "app_running", "battery", "charging", "network", "expr"];
-pub const ACTIONS: [&str; 9] = ["notify", "os_ctl", "workspace", "launch", "tile", "move_file", "copy_file", "setting", "agent"];
+pub const ACTIONS: [&str; 10] = ["notify", "os_ctl", "workspace", "launch", "tile", "move_file", "copy_file", "setting", "activity", "agent"];
+/// Live Activity kinds a rule may start (the recording is the shell's own).
+pub const ACTIVITY_KINDS: [&str; 7] = ["timer", "progress", "media", "call", "build", "download", "custom"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Trigger {
@@ -123,6 +125,8 @@ pub enum Action {
     MoveFile { from: Option<String>, to: String },
     CopyFile { from: Option<String>, to: String },
     Setting { key: String, value: String },
+    /// A Live Activity in the Island; with `minutes` it counts down.
+    Activity { kind: String, title: String, minutes: Option<u32> },
     Agent(String),
 }
 
@@ -137,6 +141,7 @@ impl Action {
             Action::MoveFile { .. } => "move_file",
             Action::CopyFile { .. } => "copy_file",
             Action::Setting { .. } => "setting",
+            Action::Activity { .. } => "activity",
             Action::Agent(_) => "agent",
         }
     }
@@ -475,6 +480,27 @@ pub fn parse_action(v: &Value, i: usize) -> Result<Action, String> {
             setting_ok(key, &value).map_err(|e| format!("{at}: {e}"))?;
             Action::Setting { key: key.to_string(), value }
         }
+        "activity" => {
+            let kind = s(v, "kind").unwrap_or("timer");
+            if !ACTIVITY_KINDS.contains(&kind) {
+                return Err(format!("{at}.kind: one of {}", ACTIVITY_KINDS.join(", ")));
+            }
+            let title = text(v, "title", at)?;
+            if title.chars().count() > 48 {
+                return Err(format!("{at}.title: at most 48 characters"));
+            }
+            let minutes = match v.get("minutes") {
+                None | Some(Value::Null) => None,
+                Some(m) => match m.as_u64() {
+                    Some(m @ 1..=1440) => Some(m as u32),
+                    _ => return Err(format!("{at}.minutes: 1-1440")),
+                },
+            };
+            if kind == "timer" && minutes.is_none() {
+                return Err(format!("{at}.minutes: a timer needs minutes"));
+            }
+            Action::Activity { kind: kind.to_string(), title, minutes }
+        }
         _ => Action::Agent(text(v, "prompt", at)?),
     })
 }
@@ -504,6 +530,13 @@ pub fn action_json(a: &Action) -> Value {
         Action::MoveFile { from, to } => file("move_file", from, to),
         Action::CopyFile { from, to } => file("copy_file", from, to),
         Action::Setting { key, value } => json!({ "type": "setting", "key": key, "value": value }),
+        Action::Activity { kind, title, minutes } => {
+            let mut v = json!({ "type": "activity", "kind": kind, "title": title });
+            if let Some(m) = minutes {
+                v["minutes"] = json!(m);
+            }
+            v
+        }
         Action::Agent(p) => json!({ "type": "agent", "prompt": p }),
     }
 }
@@ -712,6 +745,17 @@ mod tests {
         assert!(e(json!({ "name": "x", "id": "Bad Id", "trigger": { "type": "login" }, "actions": note.clone() })).contains("id: \"Bad Id\""));
         assert!(e(json!({ "name": "x", "trigger": { "type": "login" }, "conditions": [{ "type": "expr", "expr": "foo > 1" }], "actions": note })).contains("conditions[0].expr: unknown name"));
         assert!(parse(json!([1])).is_err());
+    }
+
+    #[test]
+    fn activity_actions() {
+        let a = parse_action(&json!({ "type": "activity", "title": "Stretch", "minutes": 5 }), 0).unwrap();
+        assert_eq!(a, Action::Activity { kind: "timer".into(), title: "Stretch".into(), minutes: Some(5) });
+        assert_eq!(parse_action(&action_json(&a), 0).unwrap(), a);
+        assert!(parse_action(&json!({ "type": "activity", "kind": "media", "title": "Radio" }), 0).is_ok());
+        assert!(parse_action(&json!({ "type": "activity", "title": "Stretch" }), 0).unwrap_err().contains("minutes"));
+        assert!(parse_action(&json!({ "type": "activity", "kind": "recording", "title": "x" }), 0).unwrap_err().contains("kind"));
+        assert!(parse_action(&json!({ "type": "activity", "title": "x", "minutes": 0 }), 0).unwrap_err().contains("1-1440"));
     }
 
     #[test]
