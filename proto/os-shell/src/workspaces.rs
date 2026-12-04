@@ -26,6 +26,12 @@ pub struct WsDef {
     pub hue: Option<os_ui::style::Plate>,
     pub show_global: bool,
     pub pinned: Vec<String>,
+    /// Its window layout ("tiled", "monocle", "floating").
+    pub mode: String,
+    /// Who adds its tiles: "agent", "fixed" or "none" (the user always can).
+    pub policy: String,
+    /// How many tiles the composer makes by itself on entry (never a limit).
+    pub compose_hint: i64,
 }
 
 impl WsDef {
@@ -56,6 +62,10 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 hue: w["hue"].as_str().and_then(os_ui::style::Plate::parse),
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
+                mode: w["mode"].as_str().unwrap_or("tiled").to_string(),
+                policy: t["policy"].as_str().unwrap_or("agent").to_string(),
+                // A defs.json written before the rename says `max`.
+                compose_hint: t["compose_hint"].as_i64().or_else(|| t["max"].as_i64()).unwrap_or(4),
             })
         })
         .collect();
@@ -129,6 +139,8 @@ pub enum Done {
     Diff { notice: u64, lines: Vec<(char, String)> },
     /// `os-ws prompt compose` (exit code, stdout) and whether the workspace may fetch web pages.
     Prompt { ws: String, code: i32, prompt: String, web: bool },
+    /// A change from the tab menu (`os-ws set`/`reset`, wsmenu.rs) failed.
+    Failed,
 }
 
 pub struct Ws {
@@ -148,6 +160,10 @@ pub struct Ws {
     next_notice: u64,
     /// The notice cards' motion (wsui.rs).
     pub ui: crate::wsui::WsMotion,
+    /// Where the tab menu opened (window x; wsmenu.rs), so its pages open there too.
+    pub menu_x: f32,
+    /// The input is open to rename this workspace (the tab menu's Rename): Enter sets its label.
+    pub renaming: Option<String>,
 }
 
 impl Ws {
@@ -175,6 +191,8 @@ impl Ws {
             notices: Vec::new(),
             next_notice: 1,
             ui: crate::wsui::WsMotion::new(),
+            menu_x: 0.0,
+            renaming: None,
         };
         ws.reload_defs();
         ws
@@ -391,6 +409,7 @@ impl Shell {
                 }
             }
             Done::Prompt { ws, code, prompt, web } => self.composer_prompt(ws, code, prompt, web),
+            Done::Failed => self.show_caption(i18n::t("wsm_failed"), "", false, 3.0),
         }
     }
 
@@ -439,6 +458,8 @@ mod tests {
         assert_eq!(d[4].pinned, vec!["notes"]);
         assert_eq!(d[0].hue, Some(os_ui::style::Plate::Sky));
         assert_eq!(d[1].hue, None, "no hue: neutral");
+        assert_eq!((d[0].policy.as_str(), d[0].compose_hint), ("agent", 4), "an older `max` reads as the hint");
+        assert_eq!((d[1].policy.as_str(), d[2].compose_hint), ("none", 4));
     }
 
     #[test]

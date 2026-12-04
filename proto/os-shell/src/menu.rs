@@ -67,6 +67,8 @@ pub enum Action {
     TilePrompt { id: String, prompt: String, confirm: Option<String> },
     /// Write the tile's .tile file to ~/Documents/Tiles (portable.rs).
     Export(String),
+    /// A row of a workspace tab's settings menu (wsmenu.rs).
+    Ws(crate::wsmenu::WsAct),
 }
 
 #[derive(Clone)]
@@ -405,6 +407,7 @@ impl Shell {
             Action::OpenFile(path) => crate::info::open_file(&path),
             Action::TilePrompt { id, prompt, confirm } => self.tile_prompt(&id, prompt, confirm),
             Action::Export(id) => self.export_tile(&id),
+            Action::Ws(act) => self.ws_act(act, cx),
         }
         cx.notify();
     }

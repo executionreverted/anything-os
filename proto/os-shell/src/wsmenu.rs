@@ -1,0 +1,314 @@
+//! A workspace tab's settings menu (right click on a tab in the top bar, bar/wstabs.rs): its name, colour,
+//! window layout, who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
+//! by itself, and "reset to default". It is a context menu (menu.rs): under the tab on a bare desktop,
+//! the Island's top segment when windows cover the desktop layer; a row with choices opens its page
+//! in its place.
+//!
+//! Every change goes through `os-ws set NAME KEY VALUE` (`os-ws reset NAME` for the reset): os-ws writes
+//! the key into `~/.config/os/workspaces/<name>.toml`, which overrides the default key by key, and syncs
+//! defs.json, which the shell watches. The shell never writes the definition itself.
+use crate::menu::{Action, Item};
+use crate::workspaces::WsDef;
+use crate::{desktop::Part, i18n, Shell};
+use gpui::Context;
+use os_ui::icons::Icon;
+
+/// Hints the menu offers (tiles the agent makes by itself on entry; never a limit).
+pub(crate) const HINTS: &[i64] = &[0, 2, 4, 6, 8, 12];
+const MODES: &[&str] = &["tiled", "monocle", "floating"];
+const POLICIES: &[&str] = &["agent", "fixed", "none"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Main,
+    Hue,
+    Layout,
+    Tiles,
+    Hint,
+}
+
+/// What a row of the menu does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WsAct {
+    /// Show this page of the workspace's menu.
+    Open(String, Page),
+    /// `os-ws set WS KEY VALUE`.
+    Set { ws: String, key: &'static str, value: String },
+    /// Type a new name in the input (Enter sets it).
+    Rename(String),
+    /// `os-ws reset WS`.
+    Reset(String),
+}
+
+impl WsAct {
+    /// The os-ws argv this row runs (None: it opens a page or the input).
+    pub fn argv(&self) -> Option<Vec<String>> {
+        match self {
+            WsAct::Set { ws, key, value } => Some(vec!["set".into(), ws.clone(), key.to_string(), value.clone()]),
+            WsAct::Reset(ws) => Some(vec!["reset".into(), ws.clone()]),
+            _ => None,
+        }
+    }
+}
+
+/// One row: its label, icon, what it does (None: a separator), and whether it is a danger row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub act: Option<WsAct>,
+    pub danger: bool,
+}
+
+fn row(label: impl Into<String>, icon: Option<Icon>, act: WsAct) -> Row {
+    Row { label: label.into(), icon, act: Some(act), danger: false }
+}
+
+fn sep() -> Row {
+    Row { label: String::new(), icon: None, act: None, danger: false }
+}
+
+fn hue_name(h: &str) -> &'static str {
+    i18n::t(match h {
+        "yellow" => "hue_yellow",
+        "sky" => "hue_sky",
+        "mint" => "hue_mint",
+        "pink" => "hue_pink",
+        "lilac" => "hue_lilac",
+        "stone" => "hue_stone",
+        "blue" => "hue_blue",
+        "orange" => "hue_orange",
+        _ => "hue_none",
+    })
+}
+
+fn mode_name(m: &str) -> &'static str {
+    i18n::t(match m {
+        "monocle" => "mode_monocle",
+        "floating" => "mode_floating",
+        _ => "mode_tiled",
+    })
+}
+
+fn policy_name(p: &str) -> &'static str {
+    i18n::t(match p {
+        "fixed" => "pol_fixed",
+        "none" => "pol_none",
+        _ => "pol_agent",
+    })
+}
+
+fn hint_name(n: i64) -> String {
+    if n == 0 {
+        i18n::t("wsm_hint_0").to_string()
+    } else {
+        i18n::tf("wsm_hint_n", n)
+    }
+}
+
+/// The label key the UI language edits.
+fn label_key() -> &'static str {
+    match i18n::lang() {
+        i18n::Lang::Tr => "label.tr",
+        i18n::Lang::En => "label.en",
+    }
+}
+
+/// The rows of `page` for workspace `d`. A choice row marks the current value with a check.
+pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
+    let ws = d.name.clone();
+    let set = |key: &'static str, value: &str| WsAct::Set { ws: ws.clone(), key, value: value.to_string() };
+    let check = |on: bool| on.then_some(Icon::Check);
+    let hue = d.hue.map(|h| h.key()).unwrap_or("");
+    let back = || row(i18n::t("wsm_back"), Some(Icon::ChevronLeft), WsAct::Open(ws.clone(), Page::Main));
+    match page {
+        Page::Main => vec![
+            row(i18n::t("wsm_rename"), Some(Icon::Rename), WsAct::Rename(ws.clone())),
+            row(i18n::tf("wsm_colour", hue_name(hue)), Some(Icon::Palette), WsAct::Open(ws.clone(), Page::Hue)),
+            row(i18n::tf("wsm_layout", mode_name(&d.mode)), Some(Icon::Grid), WsAct::Open(ws.clone(), Page::Layout)),
+            sep(),
+            row(i18n::tf("wsm_tiles", policy_name(&d.policy)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Tiles)),
+            row(i18n::tf("wsm_hint", hint_name(d.compose_hint)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Hint)),
+            if d.show_global {
+                row(i18n::t("wsm_global_hide"), Some(Icon::EyeOff), set("tiles.show_global", "false"))
+            } else {
+                row(i18n::t("wsm_global_show"), Some(Icon::Eye), set("tiles.show_global", "true"))
+            },
+            sep(),
+            Row { danger: true, ..row(i18n::t("wsm_reset"), Some(Icon::Refresh), WsAct::Reset(ws.clone())) },
+        ],
+        Page::Hue => {
+            let mut out = vec![back(), sep(), row(hue_name(""), check(hue.is_empty()), set("hue", ""))];
+            out.extend(os_wsfiles::HUES.iter().map(|h| row(hue_name(h), check(*h == hue), set("hue", h))));
+            out
+        }
+        Page::Layout => {
+            let mut out = vec![back(), sep()];
+            out.extend(MODES.iter().map(|m| row(mode_name(m), check(*m == d.mode), set("layout.mode", m))));
+            out
+        }
+        Page::Tiles => {
+            let mut out = vec![back(), sep()];
+            out.extend(POLICIES.iter().map(|p| row(policy_name(p), check(*p == d.policy), set("tiles.policy", p))));
+            out
+        }
+        Page::Hint => {
+            let mut out = vec![back(), sep()];
+            out.extend(HINTS.iter().map(|n| row(hint_name(*n), check(*n == d.compose_hint), set("tiles.compose_hint", &n.to_string()))));
+            out
+        }
+    }
+}
+
+/// The new name typed for workspace `ws`: the `set` it runs (None: nothing usable was typed).
+pub fn rename(ws: &str, text: &str) -> Option<WsAct> {
+    let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    (!name.is_empty()).then(|| WsAct::Set { ws: ws.to_string(), key: label_key(), value: name })
+}
+
+impl Shell {
+    /// Right click on a workspace tab at window x `x`: its settings menu opens under the tab.
+    pub(crate) fn ws_tab_menu(&mut self, ws: &str, x: f32) {
+        self.ws.menu_x = x;
+        self.ws_menu_page(ws, Page::Main);
+    }
+
+    fn ws_menu_page(&mut self, ws: &str, page: Page) {
+        let Some(d) = self.ws.by_name(ws).cloned() else { return };
+        let items = rows(&d, page)
+            .into_iter()
+            .map(|r| match r.act {
+                None => Item::sep(),
+                Some(act) => {
+                    let mut it = Item::new(r.label, Action::Ws(act));
+                    it.icon = r.icon;
+                    if r.danger {
+                        it = it.danger();
+                    }
+                    it
+                }
+            })
+            .collect();
+        self.desk.menu_extra.clear();
+        // The desktop lies under the windows: with windows on this workspace the menu is the Island's
+        // top segment (as the orb's), which is always above them; on a bare desktop it opens under the tab.
+        let windows = self.ws.active.id.map_or(0, |id| self.ws.active.view().dots(id).n);
+        let part = if windows > 0 { Part::Dock } else { Part::Desktop };
+        self.open_menu(part, self.ws.menu_x, crate::topbar::BAR_H, d.label().to_string(), items);
+    }
+
+    /// Runs a row of the workspace menu.
+    pub(crate) fn ws_act(&mut self, act: WsAct, cx: &mut Context<Self>) {
+        match act {
+            WsAct::Open(ws, page) => self.ws_menu_page(&ws, page),
+            WsAct::Rename(ws) => {
+                let label = self.ws.label_of(&ws);
+                self.open_input();
+                self.ws.renaming = Some(ws);
+                self.show_caption(i18n::t("wsm_rename_hint"), &label, false, 4.0);
+                self.with_input(cx, move |input, window, cx| input.set_text(label, window, cx));
+            }
+            act => self.ws_run(act),
+        }
+    }
+
+    /// `os-ws set` / `os-ws reset` off the UI thread; a failure shows as a caption.
+    pub(crate) fn ws_run(&mut self, act: WsAct) {
+        let Some(argv) = act.argv() else { return };
+        let tx = self.ws.done_tx.clone();
+        std::thread::spawn(move || {
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let (code, _) = crate::workspaces::os_ws(&refs);
+            if code != 0 && code != 3 {
+                log::warn!("[ws] os-ws {} exited {code}", refs.join(" "));
+                let _ = tx.send(crate::workspaces::Done::Failed);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def() -> WsDef {
+        crate::workspaces::parse_defs(&serde_json::json!({ "workspaces": [
+            { "name": "work", "index": 1, "label": { "en": "Work" }, "hue": "sky", "mode": "tiled",
+              "tiles": { "policy": "agent", "compose_hint": 4, "show_global": false } }
+        ] }))
+        .remove(0)
+    }
+
+    fn acts(rows: &[Row]) -> Vec<WsAct> {
+        rows.iter().filter_map(|r| r.act.clone()).collect()
+    }
+
+    fn sets(rows: &[Row]) -> Vec<Vec<String>> {
+        acts(rows).iter().filter_map(WsAct::argv).collect()
+    }
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn the_main_page_opens_the_pages_and_toggles_globals() {
+        let d = def();
+        let main = rows(&d, Page::Main);
+        let a = acts(&main);
+        assert_eq!(a[0], WsAct::Rename("work".into()));
+        for p in [Page::Hue, Page::Layout, Page::Tiles, Page::Hint] {
+            assert!(a.contains(&WsAct::Open("work".into(), p)), "{p:?}");
+        }
+        assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])]);
+        assert!(main.last().unwrap().danger, "reset is the danger row, last");
+        // Showing them already: the row hides them.
+        let mut shown = d.clone();
+        shown.show_global = true;
+        assert_eq!(sets(&rows(&shown, Page::Main))[0], v(&["set", "work", "tiles.show_global", "false"]));
+    }
+
+    #[test]
+    fn every_choice_maps_to_an_os_ws_key_os_ws_accepts() {
+        let d = def();
+        let hue = sets(&rows(&d, Page::Hue));
+        assert_eq!(hue[0], v(&["set", "work", "hue", ""]), "none: neutral");
+        assert_eq!(hue.len(), 1 + os_wsfiles::HUES.len());
+        assert!(hue.contains(&v(&["set", "work", "hue", "mint"])));
+        assert_eq!(sets(&rows(&d, Page::Layout)), vec![v(&["set", "work", "layout.mode", "tiled"]), v(&["set", "work", "layout.mode", "monocle"]), v(&["set", "work", "layout.mode", "floating"])]);
+        assert_eq!(sets(&rows(&d, Page::Tiles)), vec![v(&["set", "work", "tiles.policy", "agent"]), v(&["set", "work", "tiles.policy", "fixed"]), v(&["set", "work", "tiles.policy", "none"])]);
+        let hints = sets(&rows(&d, Page::Hint));
+        assert_eq!(hints.len(), HINTS.len());
+        assert_eq!(hints[2], v(&["set", "work", "tiles.compose_hint", "4"]));
+        // Only keys `os-ws set` takes (os-workspaces userset.rs SET_KEYS).
+        let keys = ["label.en", "label.tr", "hue", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
+        for p in [Page::Main, Page::Hue, Page::Layout, Page::Tiles, Page::Hint] {
+            for a in acts(&rows(&d, p)) {
+                if let WsAct::Set { key, .. } = a {
+                    assert!(keys.contains(&key), "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_current_value_is_checked_and_pages_lead_back() {
+        let d = def();
+        for (page, current) in [(Page::Hue, "hue_sky"), (Page::Layout, "mode_tiled"), (Page::Tiles, "pol_agent")] {
+            let r = rows(&d, page);
+            assert_eq!(r[0].act, Some(WsAct::Open("work".into(), Page::Main)), "{page:?}: back first");
+            let checked: Vec<&Row> = r.iter().filter(|r| r.icon == Some(Icon::Check)).collect();
+            assert_eq!(checked.len(), 1, "{page:?}");
+            assert_eq!(checked[0].label, i18n::t(current));
+        }
+    }
+
+    #[test]
+    fn a_rename_sets_the_label_in_the_ui_language() {
+        assert_eq!(rename("work", "  Deep work \n"), Some(WsAct::Set { ws: "work".into(), key: label_key(), value: "Deep work".into() }));
+        assert_eq!(rename("work", "   "), None);
+        let long = "x".repeat(80);
+        let Some(WsAct::Set { value, .. }) = rename("work", &long) else { panic!() };
+        assert_eq!(value.chars().count(), 32);
+    }
+}

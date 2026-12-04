@@ -2,7 +2,8 @@
 //! pill in its workspace's plate hue (the action colour without one) with its name, that slides to the
 //! next active tab in a short, soft glide (TUCK, inside the switch's crossfade) and a small dot on a workspace the
 //! composer is preparing (its tooltip says so; the peek names the others). A click switches to it
-//! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview.
+//! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview;
+//! a right click opens the workspace's settings menu under the tab (wsmenu.rs).
 //!
 //! Each tab carries one dot per window on its workspace (at most five, then a plus) on the glyph's
 //! bottom row, the one focused there last lit, a window that asks for attention red. They follow
@@ -387,6 +388,7 @@ impl Bar {
         let items = tabs.iter().map(|t| {
             let ink = if t.active { pill_ink } else { style::muted() };
             let (index, active, rects, relaid, modules) = (t.index, t.active, measured.clone(), relaid.clone(), modules.clone());
+            let name = t.name.clone();
             div()
                 .id(("ws-tab", t.index as usize))
                 .relative()
@@ -438,6 +440,21 @@ impl Bar {
                             // The active tab opens the workspace overview (overview.rs).
                             bar.shell.update(cx, |shell, cx| shell.toggle_overview(cx));
                         }
+                    }),
+                )
+                // Right click: the workspace's settings menu, under the tab (wsmenu.rs).
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |bar, e: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if bar.peeking() {
+                            bar.close(cx);
+                        }
+                        let x = f32::from(e.position.x);
+                        bar.shell.update(cx, |shell, cx| {
+                            shell.ws_tab_menu(&name, x);
+                            cx.notify();
+                        });
                     }),
                 )
         });
