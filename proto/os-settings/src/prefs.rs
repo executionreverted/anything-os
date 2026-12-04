@@ -1,5 +1,6 @@
 //! Interface preferences in ~/.config/os/settings.json, the file the shell, os-ui and the sound engine
-//! read: "theme" (paper | graphite | signal, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion", "ui_sounds" (quiet | full | off),
+//! read: "theme" (paper | graphite | signal, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion",
+//! "performance" (balanced | turbo, os-ui perf.rs; Hyprland reads it too), "ui_sounds" (quiet | full | off),
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
 //! "desktop_cleanup_days" for custom. Writes merge one key and keep every other one.
@@ -7,6 +8,7 @@ use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
 
 pub const LOOKS: [&str; 3] = ["auto", "full", "lean"];
+pub const PERFORMANCES: [&str; 2] = ["balanced", "turbo"];
 pub const THEMES: [&str; 3] = ["paper", "graphite", "signal"];
 pub const UI_SOUNDS: [&str; 3] = ["quiet", "full", "off"];
 pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
@@ -19,6 +21,7 @@ pub struct Prefs {
     pub theme: String,
     pub look: String,
     pub reduce_motion: bool,
+    pub performance: String,
     pub ui_sounds: String,
     pub ui_sound_level: f64,
     pub key_clicks: bool,
@@ -37,6 +40,7 @@ pub fn from_value(v: &Value) -> Prefs {
         theme: pick("theme", &THEMES, "paper"),
         look: pick("look", &LOOKS, "auto"),
         reduce_motion: v["reduce_motion"].as_bool().unwrap_or(false),
+        performance: pick("performance", &PERFORMANCES, "balanced"),
         ui_sounds: pick("ui_sounds", &UI_SOUNDS, "quiet"),
         ui_sound_level: v["ui_sound_level"].as_f64().unwrap_or(DEFAULT_SOUND_LEVEL).clamp(0.0, 1.0),
         key_clicks: v["key_clicks"].as_bool().unwrap_or(false),
@@ -61,6 +65,12 @@ mod tests {
     fn defaults_and_bounds() {
         let p = from_value(&json!({}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks, p.reduce_motion), ("auto", "quiet", 0.6, false, false));
+        assert_eq!(p.performance, "balanced");
+        assert_eq!(from_value(&json!({"performance": "turbo"})).performance, "turbo");
+        assert_eq!(from_value(&json!({"performance": "warp"})).performance, "balanced");
+        for k in PERFORMANCES {
+            assert!(os_ui::perf::Performance::parse(k).is_some(), "{k} is a mode os-ui knows");
+        }
         assert!(p.clipboard_history);
         assert!(!from_value(&json!({"clipboard_history": false})).clipboard_history);
         assert_eq!((p.desktop_cleanup.as_str(), p.cleanup_days), ("weekly", 14));

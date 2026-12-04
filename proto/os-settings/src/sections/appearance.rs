@@ -1,4 +1,5 @@
-//! Appearance: the colour theme (three swatch cards), the look tier and reduce motion (settings.json,
+//! Appearance: the colour theme (three swatch cards), the performance mode (balanced or turbo, os-ui
+//! perf.rs), the look tier and reduce motion (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
 //! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame).
 use super::{opts, Body, Ctl, Val};
@@ -27,7 +28,7 @@ impl Settings {
 
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
-        self.rows(b, Some(i18n::t("grp_effects")), &["look", "reduce_motion"], cx);
+        self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
     }
@@ -40,6 +41,7 @@ impl Settings {
             ),
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
+            "performance" => Ctl::Choice(opts(&[("balanced", "perf_balanced"), ("turbo", "perf_turbo")]), self.prefs.performance.clone()),
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
                 let Some((key, step, unit)) = SIZES.iter().find(|(k, _, _)| *k == id) else { return Ctl::Hidden };
@@ -66,6 +68,16 @@ impl Settings {
                 // Hyprland reads the tier for its blur behind windows (hyprland.lua) at a reload.
                 let work = move || {
                     prefs::set("look", json!(l))?;
+                    sys::run("hyprctl", &["reload", "config-only"]).map(|_| ()).map_err(|e| e.text())
+                };
+                self.row_work(id, None, cx, work, |_, _| os_ui::look::invalidate());
+            }
+            ("performance", Val::Pick(p)) => {
+                self.prefs.performance = p.clone();
+                // Hyprland reads it for animations, blur, shadows and vfr (hyprland.lua) at a reload; the
+                // shell and the backdrop follow settings.json by themselves.
+                let work = move || {
+                    prefs::set(os_ui::perf::KEY, json!(p))?;
                     sys::run("hyprctl", &["reload", "config-only"]).map(|_| ()).map_err(|e| e.text())
                 };
                 self.row_work(id, None, cx, work, |_, _| os_ui::look::invalidate());

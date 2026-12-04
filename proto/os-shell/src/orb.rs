@@ -169,6 +169,9 @@ impl Orb {
 
     /// The answer arrived: one expanding ring.
     pub fn pulse_ring(&mut self) {
+        if look().turbo {
+            return;
+        }
         self.ring = Some(Instant::now());
     }
 
@@ -180,7 +183,7 @@ impl Orb {
             || !self.lit.at_rest()
             || !self.face_amt.at_rest()
             || self.ring.map_or(false, |r| r.elapsed().as_secs_f32() < 0.4)
-            || (self.mode == Mode::Alert && since < PULSE_STEP * PULSE.len() as f32)
+            || (self.mode == Mode::Alert && since < PULSE_STEP * PULSE.len() as f32 && !look().turbo)
             // The sphere is still on screen and unflattening.
             || (self.rest.get() < 1.0 && self.flat > 0.01 && self.flat < 0.99)
     }
@@ -193,10 +196,12 @@ impl Orb {
         self.last = now;
         // The first step after rest is one frame long, not the time spent resting (design §6.1).
         let spring_dt = if self.rest.at_rest() && self.lit.at_rest() && self.face_amt.at_rest() { 1.0 / 60.0 } else { dt };
+        // Turbo: never the turning sphere, only the still matrix in the mode's colour.
+        let turbo = look().turbo;
         if mode != self.mode {
             self.mode = mode;
             self.mode_since = now;
-            self.rest.to(if mode.rests() { 1.0 } else { 0.0 });
+            self.rest.to(if mode.rests() || turbo { 1.0 } else { 0.0 });
             self.lit.to(if mode == Mode::Offline { 0.0 } else { 1.0 });
         }
         let reduce = look().reduce_motion;
@@ -227,7 +232,7 @@ impl Orb {
         if rest > 0.0 {
             // Alert: 0.4, 1.0, 0.4, then lit for as long as the ask waits.
             let alert = mode == Mode::Alert;
-            let pulse = if alert { PULSE.get((since / PULSE_STEP) as usize).copied().unwrap_or(1.0) } else { 1.0 };
+            let pulse = if alert && !turbo { PULSE.get((since / PULSE_STEP) as usize).copied().unwrap_or(1.0) } else { 1.0 };
             let amount = if self.face.is_some() { self.face_amt.get().clamp(0.0, 1.0) } else { 0.0 };
             // The face crossfades with the sphere's matrix inside the same disc.
             matrix(size, self.lit.get().clamp(0.0, 1.0), alert, rest * pulse * (1.0 - amount), &mut dots);

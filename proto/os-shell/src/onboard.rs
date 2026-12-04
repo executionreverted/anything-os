@@ -1,4 +1,5 @@
-//! First-run setup, shown once in the Island: language, theme, the name to call the user, the agent's
+//! First-run setup, shown once in the Island: language, theme, the performance mode (balanced or
+//! turbo, preselected from how slow the machine looks, os_ui perf.rs), the name to call the user, the agent's
 //! provider, what the user does (intent workspaces with a starter desktop, starter.rs), whether a
 //! morning brief should run on weekdays and when (a scheduled job, os-rules job.rs), a five-key tour
 //! and the orb's first greeting. Every step can be skipped (Esc), the whole setup too; it is resumable:
@@ -8,6 +9,7 @@
 //!
 //! This file holds the model: the steps and their order, the tour's keys and what counts as pressing
 //! them, the progress and marker files. onboardui.rs draws it and handles its keys and work.
+use os_ui::perf::{Machine, Performance};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub(crate) enum Step {
     Lang,
     Theme,
+    /// Balanced or Turbo (os_ui perf.rs).
+    Speed,
     Name,
     /// Free models or the user's own key.
     Agent,
@@ -36,6 +40,7 @@ impl Step {
         match self {
             Step::Lang => "lang".into(),
             Step::Theme => "theme".into(),
+            Step::Speed => "speed".into(),
             Step::Name => "name".into(),
             Step::Agent => "agent".into(),
             Step::Key => "key".into(),
@@ -50,6 +55,7 @@ impl Step {
         Some(match s {
             "lang" => Step::Lang,
             "theme" => Step::Theme,
+            "speed" => Step::Speed,
             "name" => Step::Name,
             "agent" => Step::Agent,
             "key" => Step::Key,
@@ -62,7 +68,7 @@ impl Step {
 
     pub fn phase(self) -> usize {
         match self {
-            Step::Lang | Step::Theme | Step::Name => 0,
+            Step::Lang | Step::Theme | Step::Speed | Step::Name => 0,
             Step::Agent | Step::Key => 1,
             Step::Intents | Step::Brief => 2,
             Step::Tour(_) => 3,
@@ -75,7 +81,8 @@ impl Step {
 pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
         Step::Lang => Step::Theme,
-        Step::Theme => Step::Name,
+        Step::Theme => Step::Speed,
+        Step::Speed => Step::Name,
         Step::Name => Step::Agent,
         Step::Agent if paid => Step::Key,
         Step::Agent | Step::Key => Step::Intents,
@@ -92,7 +99,8 @@ pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
         Step::Lang => return None,
         Step::Theme => Step::Lang,
-        Step::Name => Step::Theme,
+        Step::Speed => Step::Theme,
+        Step::Name => Step::Speed,
         Step::Agent => Step::Name,
         Step::Key => Step::Agent,
         Step::Intents if paid => Step::Key,
@@ -263,6 +271,19 @@ pub(crate) fn mark_done(dir: &Path) {
     let _ = std::fs::remove_file(progress_file(dir));
 }
 
+/// The option the performance step starts on: what the user chose before (setup run again), else the
+/// guess from the machine. Only this step writes the setting; nothing changes it behind the user's back.
+pub(crate) fn speed_default(chosen: Option<Performance>, machine: &Machine) -> Performance {
+    chosen.unwrap_or_else(|| os_ui::perf::suggest(machine))
+}
+
+/// The performance mode settings.json holds, if the user ever chose one.
+pub(crate) fn chosen_performance() -> Option<Performance> {
+    let path = crate::home_dir().join(".config/os/settings.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Performance::parse(v.get(os_ui::perf::KEY)?.as_str()?)
+}
+
 /// Sets one key of ~/.config/os/settings.json (the language and the theme setup picks), keeping the rest.
 pub(crate) fn set_setting(key: &str, value: Value) -> Result<(), String> {
     let path = crate::home_dir().join(".config/os/settings.json");
@@ -290,14 +311,15 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 12);
+        assert_eq!(free.len(), 13);
         assert!(!free.contains(&Step::Key), "free models need no key step");
-        assert_eq!(free[4], Step::Intents);
-        assert_eq!(free[5], Step::Brief);
+        assert_eq!(free[2], Step::Speed);
+        assert_eq!(free[5], Step::Intents);
+        assert_eq!(free[6], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
-        assert_eq!(paid[4], Step::Key);
-        assert_eq!(paid.len(), 13);
+        assert_eq!(paid[5], Step::Key);
+        assert_eq!(paid.len(), 14);
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
             for w in path.windows(2) {
@@ -308,6 +330,17 @@ mod tests {
         // The phases only ever move forward.
         let phases: Vec<usize> = walk(true).iter().map(|s| s.phase()).collect();
         assert!(phases.windows(2).all(|w| w[0] <= w[1]) && phases.last() == Some(&(PHASES - 1)));
+    }
+
+    #[test]
+    fn speed_starts_on_the_choice_then_the_guess() {
+        let old = Machine { cores: 2, ram_mib: 2048, software_gl: true, lean: true };
+        let new = Machine { cores: 8, ram_mib: 16_000, software_gl: false, lean: false };
+        assert_eq!(speed_default(None, &old), Performance::Turbo);
+        assert_eq!(speed_default(None, &new), Performance::Balanced);
+        // A choice the user made stands, whatever the machine looks like.
+        assert_eq!(speed_default(Some(Performance::Balanced), &old), Performance::Balanced);
+        assert_eq!(speed_default(Some(Performance::Turbo), &new), Performance::Turbo);
     }
 
     #[test]

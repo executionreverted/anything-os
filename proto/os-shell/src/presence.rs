@@ -163,7 +163,10 @@ impl Shell {
     /// Where the edge light's head is on its lap (0..1): continuous on Full, in 8 fps steps on Lean.
     pub(crate) fn edge_phase(&self, since: Instant) -> f32 {
         let t = since.elapsed().as_secs_f32();
-        if self.desk.motion.mode.lean {
+        if os_ui::look::look().turbo {
+            // Turbo: a lit edge that does not travel.
+            0.0
+        } else if self.desk.motion.mode.lean {
             ((t * 8.0) as u64 % LEAN_STEPS) as f32 / LEAN_STEPS as f32
         } else {
             (t / LAP_S).fract()

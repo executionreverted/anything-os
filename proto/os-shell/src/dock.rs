@@ -831,7 +831,8 @@ impl Shell {
             || self.island.voice.moving()
             || self.desk.shelf.moving()
             || self.ws.ui.moving()
-            || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
+            // The orb turns while the agent works; turbo holds it still (orb.rs), so no frames for it.
+            || (!os_ui::look::look().turbo && matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission))
     }
 }
 

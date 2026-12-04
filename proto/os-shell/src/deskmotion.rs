@@ -52,6 +52,17 @@ const PRESS_KICK: f32 = -40.0;
 pub(crate) const PRINT_RISE: f32 = 8.0;
 /// Lean frame interval for open-ended motion (scroll, drag).
 const LEAN_FRAME: f32 = 1.0 / 30.0;
+/// The same under turbo (os_ui perf.rs): 20 frames a second for scroll and drag.
+const TURBO_FRAME: f32 = 1.0 / 20.0;
+
+/// The frame interval Lean draws open-ended motion at.
+pub(crate) fn lean_frame(turbo: bool) -> f32 {
+    if turbo {
+        TURBO_FRAME
+    } else {
+        LEAN_FRAME
+    }
+}
 /// A workspace switch's crossfade: Hyprland's `workspaces` animation (speed 2.0 / 1.4 on os-calm).
 pub(crate) const SWITCH_SECS: f32 = 0.2;
 pub(crate) const SWITCH_SECS_LEAN: f32 = 0.14;
@@ -693,7 +704,7 @@ impl Shell {
                     Beat::In(s) => s,
                     Beat::Last => 0.0,
                 },
-                None => LEAN_FRAME,
+                None => lean_frame(os_ui::look::look().turbo),
             };
             wake.map_or(next, |w| w.min(next))
         };
@@ -810,6 +821,12 @@ mod tests {
         let parts = dm.seam_parts();
         assert_eq!(parts.len(), 1, "a neutral workspace has no seam");
         assert!(parts[0].1 > 0.0 && parts[0].2 < 1.0);
+    }
+
+    #[test]
+    fn turbo_lowers_the_lean_frame_cap() {
+        assert!(lean_frame(true) > lean_frame(false));
+        assert!(1.0 / lean_frame(true) <= 20.5, "turbo: at most 20 fps for scroll and drag");
     }
 
     #[test]

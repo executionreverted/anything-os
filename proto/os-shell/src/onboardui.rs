@@ -14,6 +14,7 @@ use crate::{style, AgentState, PromptKind, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Rgba};
 use os_ui::icons::{icon, Icon};
 use os_ui::look::Theme;
+use os_ui::perf::Performance;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -144,6 +145,10 @@ impl Onboard {
         match step {
             Step::Lang => usize::from(i18n::lang() == Lang::Tr),
             Step::Theme => Theme::ALL.iter().position(|t| *t == os_ui::look::theme()).unwrap_or(0),
+            Step::Speed => {
+                let p = onboard::speed_default(onboard::chosen_performance(), &os_ui::perf::Machine::read());
+                usize::from(p == Performance::Turbo)
+            }
             Step::Agent => usize::from(self.paid),
             _ => 0,
         }
@@ -340,6 +345,7 @@ impl Shell {
         let step = self.onboard.step;
         match step {
             Step::Name => self.save_name(),
+            Step::Speed => self.apply_speed(),
             Step::Agent => self.onboard.paid = self.onboard.sel == 1,
             Step::Key if !self.onboard.key_ok => return self.save_key(),
             Step::Intents if !self.onboard.picked.is_empty() && self.onboard.made.is_empty() => return self.apply_intents(),
@@ -388,6 +394,26 @@ impl Shell {
         match onboard::set_setting("theme", serde_json::json!(theme.key())) {
             Ok(()) => os_ui::look::invalidate(),
             Err(e) => log::warn!("[onboard] theme: {e}"),
+        }
+    }
+
+    /// Writes the performance mode the step shows (Enter is the consent; Esc leaves it as it was), then
+    /// Hyprland reloads to take it (hyprland.lua reads it) and every surface follows the look.
+    fn apply_speed(&mut self) {
+        let p = Performance::ALL[self.onboard.sel.min(1)];
+        match onboard::set_setting(os_ui::perf::KEY, serde_json::json!(p.key())) {
+            Ok(()) => {
+                log::info!("[onboard] performance {}", p.key());
+                os_ui::look::invalidate();
+                std::thread::spawn(|| {
+                    let _ = std::process::Command::new("hyprctl")
+                        .args(["reload", "config-only"])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                });
+            }
+            Err(e) => log::warn!("[onboard] performance: {e}"),
         }
     }
 
@@ -617,7 +643,7 @@ impl Shell {
         let n = match step {
             Step::Lang => 2,
             Step::Theme => Theme::ALL.len(),
-            Step::Agent | Step::Brief => 2,
+            Step::Agent | Step::Brief | Step::Speed => 2,
             Step::Intents => INTENTS.len(),
             _ => 0,
         };
@@ -673,6 +699,7 @@ impl Shell {
         match self.onboard.step {
             Step::Lang => 52.0,
             Step::Theme => 100.0,
+            Step::Speed => 146.0,
             Step::Name => 96.0,
             Step::Agent => 146.0,
             Step::Key => 132.0,
@@ -766,6 +793,7 @@ impl Shell {
         match o.step {
             Step::Lang => (t("ob_lang_title"), t("ob_lang_text")),
             Step::Theme => (t("ob_theme_title"), t("ob_theme_text")),
+            Step::Speed => (t("ob_speed_title"), t("ob_speed_text")),
             Step::Name => (t("ob_name_title"), t("ob_name_text")),
             Step::Agent => (t("ob_agent_title"), t("ob_agent_text")),
             Step::Key => (t("ob_key_title"), t("ob_key_text")),
@@ -857,6 +885,45 @@ impl Shell {
                         )
                 }))
                 .into_any_element(),
+            Step::Speed => {
+                let card = |i: usize, tag: &'static str, title: &'static str, text: &'static str| {
+                    option(o.sel == i)
+                        .id(("ob-speed", i))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(116.0))
+                        .p(px(14.0))
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(mono(10.0, style::muted(), i18n::t(tag).upper()))
+                        .child(sans(15.0, style::text(), i18n::t(title)).font_weight(FontWeight::MEDIUM))
+                        .child(sans(12.0, style::muted(), i18n::t(text)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.onboard.sel = i;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                };
+                // Turbo was preselected because the machine looked slow (not chosen before).
+                let guessed = onboard::chosen_performance().is_none() && !os_ui::perf::slow_reasons(&os_ui::perf::Machine::read()).is_empty();
+                let note = if !guessed { i18n::t("ob_speed_later").to_string() } else { i18n::t("ob_speed_slow").to_string() };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.0))
+                            .child(card(0, "ob_balanced_tag", "ob_balanced_title", "ob_balanced_text"))
+                            .child(card(1, "ob_turbo_tag", "ob_turbo_title", "ob_turbo_text")),
+                    )
+                    .child(div().flex().items_center().gap(px(8.0)).child(icon(Icon::Info, 13.0, style::faint())).child(sans(12.0, style::muted(), note).flex_1().min_w(px(0.0))))
+                    .into_any_element()
+            }
             Step::Name => {
                 let field = if o.name.is_empty() {
                     div().flex().items_center().gap(px(6.0)).child(caret()).child(sans(20.0, style::faint(), i18n::t("ob_name_hint")))

@@ -226,6 +226,10 @@ impl Desktop {
     /// Step (8 per second) of the build scanner and the edge light while the agent builds or edits a
     /// tile: the shared ticker redraws on each new step.
     pub fn agent_step(&self) -> Option<u64> {
+        // Turbo: the scanner and the edge light stand still, so nothing to step (no 8 Hz redraws).
+        if os_ui::look::look().turbo {
+            return None;
+        }
         self.building.as_ref().map(|b| (b.since.elapsed().as_secs_f32() * 8.0) as u64).or_else(|| self.agent.step())
     }
 
@@ -488,7 +492,7 @@ impl Shell {
             }
             // The composer is preparing this tile's workspace: its edge breathes once a second.
             if composing.is_some() && self.tile_ws(id) == composing {
-                let lit = chrono::Utc::now().timestamp() % 2 == 0;
+                let lit = os_ui::look::look().turbo || chrono::Utc::now().timestamp() % 2 == 0;
                 out.push(
                     div()
                         .absolute()
