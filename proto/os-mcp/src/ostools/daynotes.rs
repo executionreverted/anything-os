@@ -24,7 +24,7 @@ pub const TOOLS: &[Tool] = &[Tool {
          Read-only calendars (khal, calcurse, .ics) are shown next to them; this does not change them."
             .into()
     },
-    schema: || object(json!({ "date": { "type": "string" }, "text": { "type": "string" } }), &["date", "text"]),
+    schema: || object(json!({ "date": { "type": "string" }, "text": { "type": "string" }, "note": { "type": "string", "description": crate::tileact::NOTE_ARG } }), &["date", "text"]),
     run: day_note,
 }];
 

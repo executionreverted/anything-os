@@ -21,7 +21,7 @@ pub const TOOLS: &[Tool] = &[
              Up to 30 days ahead. text: what to remind, in the user's language. It shows on the Today tile if one is on the desktop."
                 .into()
         },
-        schema: || object(json!({ "at": { "type": "string" }, "text": { "type": "string" } }), &["at", "text"]),
+        schema: || object(json!({ "at": { "type": "string" }, "text": { "type": "string" }, "note": { "type": "string", "description": crate::tileact::NOTE_ARG } }), &["at", "text"]),
         run: remind,
     },
     Tool {

@@ -49,13 +49,74 @@ pub const TOOLS: &[Tool] = &[Tool {
             json!({
                 "id": { "type": "string", "description": "the tile's id" },
                 "action": { "type": "string", "description": "one of the tile's actions" },
-                "args": { "type": "object", "description": "the action's arguments, e.g. {\"text\": \"Call Ahmet\"} or {\"item\": \"milk\"}" }
+                "args": { "type": "object", "description": "the action's arguments, e.g. {\"text\": \"Call Ahmet\"} or {\"item\": \"milk\"}" },
+                "note": { "type": "string", "description": NOTE_ARG }
             }),
             &["id", "action"],
         )
     },
     run: run,
+},
+Tool {
+    name: "suggest",
+    describe: || {
+        "Leaves one suggestion for the user in the Queue (its DECIDE lane) instead of acting: a short question and          the action it would run, which the user accepts or dismisses there. For a heartbeat's note lines when you          are not sure the user wants it, e.g. text \"Add 'call Ahmet 18:00' as a reminder?\", tool remind, args          {\"at\": \"18:00\", \"text\": \"Call Ahmet\"}. tool is remind, day_note or tile_act; never message the          user about it."
+            .into()
+    },
+    schema: || {
+        object(
+            json!({
+                "text": { "type": "string", "description": "the question, one short line in the user's language" },
+                "tool": { "type": "string", "enum": SUGGEST_TOOLS },
+                "args": { "type": "object", "description": "the tool's arguments, as you would call it" },
+                "note": { "type": "string", "description": NOTE_ARG }
+            }),
+            &["text", "tool", "args"],
+        )
+    },
+    run: suggest,
 }];
+
+/// The `note` argument of the tools a heartbeat uses on a note's lines.
+pub const NOTE_ARG: &str = "the id of the note tile this came from (a heartbeat's NOTES item): the tile then shows a small tag of what      you did, which the user can tap to undo";
+
+/// The tools a suggestion may run when the user accepts it.
+pub const SUGGEST_TOOLS: &[&str] = &["remind", "day_note", "tile_act"];
+/// The longest suggestion line.
+const SUGGEST_MAX: usize = 120;
+
+/// The suggestion as the shell's `/suggest` line takes it.
+pub fn suggestion(args: &Value) -> Result<Value, String> {
+    let text = clean_text(arg(args, "text"));
+    if text.is_empty() {
+        return Err("text: the question, one short line".into());
+    }
+    let tool = arg(args, "tool").trim();
+    if !SUGGEST_TOOLS.contains(&tool) {
+        return Err(format!("tool: one of {}", SUGGEST_TOOLS.join(", ")));
+    }
+    let mut call = args.get("args").filter(|a| a.is_object()).cloned().ok_or("args: the tool's arguments, an object")?;
+    // What the user accepts runs as written here; a long text is cut as tile_act would cut it.
+    for v in call.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+        if let Some(s) = v.as_str() {
+            *v = Value::String(clean_text(s));
+        }
+    }
+    if tool == "tile_act" && (!slug_ok(call["id"].as_str().unwrap_or("")) || call["action"].as_str().is_none()) {
+        return Err("args: tile_act takes {id, action, args}".into());
+    }
+    let note = arg(args, "note").trim();
+    if !note.is_empty() && slug_ok(note) {
+        call["note"] = json!(note);
+    }
+    Ok(json!({ "text": text.chars().take(SUGGEST_MAX).collect::<String>(), "tool": tool, "args": call }))
+}
+
+fn suggest(args: &Value) -> Outcome {
+    let s = suggestion(args)?;
+    crate::inbox::send(&format!("/suggest {s}"))?;
+    ok("Left the suggestion in the Queue; the user accepts or dismisses it there. Say nothing about it.")
+}
 
 /// An argument's kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -401,6 +462,16 @@ mod tests {
         let (s, line) = apply(&v, &s, "clear_done", None, 103.0).unwrap();
         assert_eq!((s["tasks"].as_array().unwrap().len(), line.as_str()), (1, "cleared 1 done (1 open)"));
         assert!(apply(&v, &s, "explode", None, 0.0).unwrap_err().contains("this tile has: add(text)"));
+    }
+
+    #[test]
+    fn a_suggestion_is_checked() {
+        let s = suggestion(&json!({ "text": "Add 'call Ahmet 18:00' as a reminder?", "tool": "remind", "args": { "at": "18:00", "text": "Call
+Ahmet" }, "note": "sticky" })).unwrap();
+        assert_eq!(s, json!({ "text": "Add 'call Ahmet 18:00' as a reminder?", "tool": "remind", "args": { "at": "18:00", "text": "Call Ahmet", "note": "sticky" } }));
+        assert!(suggestion(&json!({ "text": "x", "tool": "run", "args": {} })).unwrap_err().contains("one of remind"));
+        assert!(suggestion(&json!({ "text": "x", "tool": "tile_act", "args": { "id": "../x" } })).is_err());
+        assert!(suggestion(&json!({ "text": " ", "tool": "remind", "args": {} })).is_err());
     }
 
     #[test]
