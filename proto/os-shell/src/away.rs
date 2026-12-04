@@ -371,11 +371,23 @@ fn rules_since(since: u64) -> Vec<Item> {
                 at: e.at,
                 kind: Kind::Rule,
                 title: r.name.clone(),
-                detail: if e.cause.is_empty() { e.result.clone() } else { format!("{} → {}", e.cause, e.result) },
+                detail: rule_detail(&e.cause, e.ok, &e.result),
                 open: Open::Spawn("os-settings automations"),
             })
         })
         .collect()
+}
+
+/// A run's line on the card: what set it off; a failure says so in the user's language. The history's
+/// result ("notified", "switched to Work") is a log record in English, so a run that went well shows
+/// only its cause.
+fn rule_detail(cause: &str, ok: bool, result: &str) -> String {
+    if ok {
+        return cause.to_string();
+    }
+    let why = result.rsplit_once("failed: ").map_or(result, |(_, e)| e);
+    let failed = i18n::tf("rule_failed", why);
+    if cause.is_empty() { failed } else { format!("{cause} → {failed}") }
 }
 
 fn clip(text: &str) -> String {
@@ -827,6 +839,14 @@ mod tests {
 
     fn item(at: u64, kind: Kind) -> Item {
         Item { at, kind, title: format!("{kind:?} {at}"), detail: String::new(), open: Open::Nothing }
+    }
+
+    #[test]
+    fn a_rule_run_shows_its_cause_and_only_a_failure_says_more() {
+        assert_eq!(rule_detail("09:57", true, "notified"), "09:57");
+        assert_eq!(rule_detail("", true, "switched to Work"), "");
+        let failed = rule_detail("09:57", false, "notified; failed: move: no such file");
+        assert!(failed.starts_with("09:57 → ") && failed.ends_with("move: no such file") && !failed.contains("notified"), "{failed}");
     }
 
     #[test]
