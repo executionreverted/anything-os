@@ -6,6 +6,7 @@ pub mod agentkey;
 pub mod bell;
 pub mod calendar;
 pub mod context;
+pub mod history;
 pub mod ledger;
 pub mod media;
 pub mod net;

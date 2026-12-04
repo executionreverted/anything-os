@@ -48,6 +48,13 @@ pub fn begin_compose(agent_cmd: &str) {
     write("turn-composer.json", &json!({ "kind": "compose", "at": crate::keep::now_secs(), "agent": agent_name(agent_cmd) }));
 }
 
+impl Turn {
+    /// The user's words of the running turn (none for a heartbeat or an OS turn).
+    pub(crate) fn prompt(&self) -> Option<&str> {
+        self.record["prompt"].as_str().filter(|p| !p.trim().is_empty())
+    }
+}
+
 impl Shell {
     /// The display name of the model the harness runs, when it offers a model option.
     fn model_name(&self) -> Option<String> {

@@ -314,7 +314,7 @@ impl Shell {
         if let Some(ws) = self.tile_ws(id) {
             os_ws_bg(vec!["override".into(), ws, "--tile".into(), id.to_string()]);
         }
-        self.canvas.remove(id);
+        self.hist_remove(id);
     }
 
     /// Tile menu "Refresh this workspace": mark it stale and compose it now.

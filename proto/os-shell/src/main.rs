@@ -80,6 +80,7 @@ mod starter;
 mod surfaces;
 mod switcher;
 mod tile;
+mod tilehist;
 mod play;
 mod views;
 mod tileapps;
@@ -371,6 +372,8 @@ pub struct Shell {
     notices: notices::Notices,
     /// What the agent did today (ledger.rs).
     ledger: ledger::Ledger,
+    /// Each workspace's tile history, with undo and redo (tilehist.rs).
+    hist: tilehist::Hist,
     /// The provider refused the agent (offline.rs), the harness log's mark for this turn, and the last
     /// prompt (RETRY sends it again).
     offline: Option<offline::Offline>,
@@ -477,6 +480,7 @@ impl Shell {
             turn: turn::Turn::default(),
             notices: notices::Notices::new(),
             ledger: ledger::Ledger::new(),
+            hist: tilehist::Hist::new(),
             offline: None,
             watch: offline::Watch::new(),
             last_prompt: None,
@@ -1186,6 +1190,7 @@ impl Shell {
             log::info!("[canvas] new tile: {id}");
             changed = true;
             if fresh {
+                self.hist_appeared(&id);
                 if !self.adopt_build(&id) {
                     self.desk.born.insert(id, Instant::now());
                 }

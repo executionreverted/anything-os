@@ -413,6 +413,7 @@ impl Bar {
                         move |b, window, _| {
                             // The peek grows out of the tab it belongs to.
                             modules.borrow_mut().insert(Module::Peek(index), b);
+                            modules.borrow_mut().insert(Module::History(index), b);
                             let r = (f32::from(b.origin.x), f32::from(b.size.width));
                             if rects.borrow_mut().insert(index, r) != Some(r) {
                                 relaid.set(true);

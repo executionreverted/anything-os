@@ -248,6 +248,19 @@ impl Shell {
         if self.canvas.input_focused(window, cx) {
             return;
         }
+        // Ctrl+Z / Ctrl+Shift+Z: undo and redo on the workspace's tile history (tilehist.rs), while
+        // nothing is being typed.
+        if key.eq_ignore_ascii_case("z") && m.control && !m.alt && !m.platform && !self.desk.typing {
+            let ws = self.ws_key();
+            if m.shift {
+                self.hist_redo(&ws, None);
+            } else {
+                self.hist_undo(&ws, None);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // A running tile (open or focused, play.rs) takes the keys it binds while the composer is closed;
         // never one with Ctrl, Alt or Super (the shell's and the compositor's shortcuts).
         if !self.desk.typing && !(m.control || m.alt || m.platform) && self.play_key(key) {

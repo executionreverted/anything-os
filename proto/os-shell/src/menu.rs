@@ -11,7 +11,7 @@
 use crate::fx::Fx;
 use crate::i18n::Upper;
 use crate::island::{slab_el, Slab, Target};
-use crate::{apps, canvas::SIZE_CYCLE, desktop::Part, i18n, style, Shell};
+use crate::{apps, desktop::Part, i18n, style, Shell};
 use gpui::{div, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem, Context, MouseButton};
 use os_genui::Local;
 use os_ui::icons::{icon, Icon};
@@ -371,12 +371,7 @@ impl Shell {
                     self.user_prompt(format!("Refresh the '{title}' tile (id: {id}) with up-to-date data."));
                 }
             }
-            Action::Resize(id) => {
-                let cur = self.canvas.size_of(&id);
-                let i = SIZE_CYCLE.iter().position(|s| *s == cur).unwrap_or(0);
-                self.canvas.user_sizes.insert(id, SIZE_CYCLE[(i + 1) % SIZE_CYCLE.len()]);
-                self.canvas.save_layout();
-            }
+            Action::Resize(id) => self.cycle_size(&id),
             Action::Remove(id) => {
                 if self.desk.expanded.as_ref().map_or(false, |e| e.id == id) {
                     self.desk.expanded = None;

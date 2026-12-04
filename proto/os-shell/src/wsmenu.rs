@@ -1,5 +1,5 @@
 //! A workspace tab's settings menu (right click on a tab in the top bar, bar/wstabs.rs): its name, colour,
-//! window layout, who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
+//! window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
 //! by itself, and "reset to default". It is a context menu (menu.rs): under the tab on a bare desktop,
 //! the Island's top segment when windows cover the desktop layer; a row with choices opens its page
 //! in its place.
@@ -38,6 +38,8 @@ pub enum WsAct {
     Rename(String),
     /// `os-ws reset WS`.
     Reset(String),
+    /// The workspace's tile history (tilehist.rs), as the bar's dropdown under its tab.
+    History(String),
 }
 
 impl WsAct {
@@ -127,6 +129,7 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
             row(i18n::tf("wsm_colour", hue_name(hue)), Some(Icon::Palette), WsAct::Open(ws.clone(), Page::Hue)),
             row(i18n::tf("wsm_layout", mode_name(&d.mode)), Some(Icon::Grid), WsAct::Open(ws.clone(), Page::Layout)),
             sep(),
+            row(i18n::t("wsm_history"), Some(Icon::Clock), WsAct::History(ws.clone())),
             row(i18n::tf("wsm_tiles", policy_name(&d.policy)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Tiles)),
             row(i18n::tf("wsm_hint", hint_name(d.compose_hint)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Hint)),
             if d.show_global {
@@ -201,6 +204,7 @@ impl Shell {
     pub(crate) fn ws_act(&mut self, act: WsAct, cx: &mut Context<Self>) {
         match act {
             WsAct::Open(ws, page) => self.ws_menu_page(&ws, page),
+            WsAct::History(ws) => self.open_history(&ws),
             WsAct::Rename(ws) => {
                 let label = self.ws.label_of(&ws);
                 self.open_input();
@@ -266,6 +270,20 @@ mod tests {
         let mut shown = d.clone();
         shown.show_global = true;
         assert_eq!(sets(&rows(&shown, Page::Main))[0], v(&["set", "work", "tiles.show_global", "false"]));
+    }
+
+    #[test]
+    fn the_history_row_opens_the_workspaces_history() {
+        let main = rows(&def(), Page::Main);
+        let h = main.iter().find(|r| r.act == Some(WsAct::History("work".into()))).expect("a History row");
+        assert_eq!(h.label, i18n::t("wsm_history"));
+        assert_eq!(h.icon, Some(Icon::Clock));
+        assert!(!h.danger);
+        assert_eq!(WsAct::History("work".into()).argv(), None, "it runs no os-ws command");
+        // It sits with the tile rows, after the window rows.
+        let at = |a: &WsAct| main.iter().position(|r| r.act.as_ref() == Some(a)).unwrap();
+        assert!(at(&WsAct::Open("work".into(), Page::Layout)) < at(&WsAct::History("work".into())));
+        assert!(at(&WsAct::History("work".into())) < at(&WsAct::Open("work".into(), Page::Tiles)));
     }
 
     #[test]

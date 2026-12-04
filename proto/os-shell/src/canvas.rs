@@ -392,10 +392,6 @@ impl Canvas {
         (self.views.len(), self.views.values().map(|v| v.modified).max(), self.layout_stamp.get())
     }
 
-    pub fn remove(&mut self, id: &str) {
-        self.retire(id, "removed from the desktop by the user");
-    }
-
     /// Moves a tile to the attic (never deleted outright; purged after a few days); returns its entry.
     pub fn retire(&mut self, id: &str, reason: &str) -> Option<PathBuf> {
         let entry = match crate::attic::discard(&self.dir.join(id), reason) {

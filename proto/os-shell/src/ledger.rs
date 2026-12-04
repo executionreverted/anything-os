@@ -529,6 +529,17 @@ fn pushed_version(artifacts: &Path, id: &str, since: u64) -> Option<u64> {
         .min()
 }
 
+/// Puts tile `id` back at history version `version` (os-mcp tile-revert, off the UI thread; os-mcp
+/// pushes the version it replaces first).
+pub(crate) fn revert_tile(id: &str, version: u64) {
+    let (exe, id, version) = (crate::os_mcp_path(), id.to_string(), version.to_string());
+    std::thread::spawn(move || match std::process::Command::new(&exe).args(["tile-revert", &id, &version]).output() {
+        Ok(o) if o.status.success() => log::info!("[ledger] {id} back at version {version}"),
+        Ok(o) => log::warn!("[ledger] tile-revert {id} {version}: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => log::warn!("[ledger] {}: {e}", exe.display()),
+    });
+}
+
 impl Shell {
     /// Follows a tool call (or its update) of the OS agent's session; a finished one that changed
     /// something becomes a ledger entry.
@@ -580,6 +591,8 @@ impl Shell {
         let entry = Entry { call, at: crate::keep::now_secs(), act, target, undo, undone: false };
         self.ledger.roll();
         append(&self.ledger.day, &entry.to_json());
+        // A tile it made, changed or removed is an event of its workspace's tile history (tilehist.rs).
+        self.hist_from_ledger(&entry, &r.title, &r.input);
         self.ledger.today.push(entry);
     }
 
@@ -647,15 +660,12 @@ impl Shell {
     pub(crate) fn ledger_undo(&mut self, call: &str) {
         self.ledger.roll();
         let Some(e) = self.ledger.today.iter().find(|e| e.call == call && !e.undone).cloned() else { return };
+        // The tile history's event of this call is undone with it (tilehist.rs).
+        let hist = matches!(e.undo, Undo::Version { .. } | Undo::Retire { .. } | Undo::Restore { .. }).then(|| self.hist_ledger_prepare(call)).flatten();
         let done = match &e.undo {
             Undo::None => false,
             Undo::Version { id, version } => {
-                let (exe, id, version) = (crate::os_mcp_path(), id.clone(), version.to_string());
-                std::thread::spawn(move || match std::process::Command::new(&exe).args(["tile-revert", &id, &version]).output() {
-                    Ok(o) if o.status.success() => log::info!("[ledger] {id} back at version {version}"),
-                    Ok(o) => log::warn!("[ledger] tile-revert {id} {version}: {}", String::from_utf8_lossy(&o.stderr).trim()),
-                    Err(e) => log::warn!("[ledger] {}: {e}", exe.display()),
-                });
+                revert_tile(id, *version);
                 true
             }
             Undo::Retire { id } => self.canvas.retire(id, "undone from the activity ledger").is_some(),
@@ -722,6 +732,9 @@ impl Shell {
         };
         if done {
             self.ledger_undone(&e);
+            if let Some(h) = hist {
+                self.hist_ledger_settle(h);
+            }
         }
     }
 

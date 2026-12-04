@@ -1,7 +1,7 @@
 //! One tile on the grid: title (with a pin when the user pinned it), body (the agent's spec), the
 //! tile's next-step chips, footer (live dot and data freshness, retry), print-in cover and the
 //! edit-mode keys (size, delete, resize grip).
-use crate::canvas::{Palette, SIZE_CYCLE};
+use crate::canvas::Palette;
 use crate::deskmotion::{TileDraw, PRINT_RISE};
 use crate::desktop::{pixels, Drag};
 use crate::fx::Fx;
@@ -78,10 +78,7 @@ impl Shell {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
-                                    let cur = this.canvas.size_of(&id_size);
-                                    let i = SIZE_CYCLE.iter().position(|s| *s == cur).unwrap_or(0);
-                                    this.canvas.user_sizes.insert(id_size.clone(), SIZE_CYCLE[(i + 1) % SIZE_CYCLE.len()]);
-                                    this.canvas.save_layout();
+                                    this.cycle_size(&id_size);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),

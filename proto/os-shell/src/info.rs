@@ -125,7 +125,7 @@ fn read_versions(dir: &std::path::Path, now: &Value) -> Vec<Version> {
 }
 
 /// "5 MIN", "3 H", "2 D" (localized).
-fn span(secs: u64) -> String {
+pub(crate) fn span(secs: u64) -> String {
     if secs < 3600 {
         i18n::tf("span_min", (secs / 60).max(1))
     } else if secs < 48 * 3600 {

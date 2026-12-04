@@ -724,8 +724,9 @@ impl Shell {
         let Some(d) = self.desk.drag.take() else { return released };
         let (cell, size) = (self.desk.drop_cell.take(), self.desk.resize_to.take());
         if d.moved {
-            // It springs from where the pointer left it into its cell.
+            // It springs from where the pointer left it into its cell. The move is a tile history event.
             self.desk.motion.throw(&d.id);
+            self.hist_mark(&d.id);
             if let Some(cell) = cell {
                 self.drop_tile(&d.id, cell);
             }
@@ -734,12 +735,15 @@ impl Shell {
                 self.canvas.user_sizes.insert(d.id.clone(), size);
             }
             self.canvas.save_layout();
+            self.hist_moved();
             self.fx(Fx::DragDrop, Some(self.desk.pointer));
         } else if !d.resize {
             match self.desk.selected.take() {
                 Some(sel) if sel != d.id => {
+                    self.hist_mark(&d.id);
                     let swapped = os_bento::swap(self.desk.layout.placed(), &sel, &d.id, COLS);
                     self.store_cells(&swapped);
+                    self.hist_moved();
                 }
                 Some(_) => {}
                 None => self.desk.selected = Some(d.id),
@@ -775,6 +779,7 @@ impl Shell {
         let Some(cell) = p.cell else { return true };
         let ws = self.ws.current().map(|d| d.name.clone());
         if self.island.catalog.add(&p.entry, &p.size, ws) {
+            self.hist.user_add = Some(Instant::now());
             let known = self.canvas.views.keys().chain(self.canvas.order.iter()).cloned().collect();
             let ws = self.ws_key();
             self.desk.landing = Some(Landing { entry: p.entry, size: p.size, cells: p.cells, cell, ws, known, since: Instant::now() });
@@ -794,11 +799,27 @@ impl Shell {
         let Some(id) = self.desk.selected.clone().or_else(|| self.desk.last_tile.clone()) else { return false };
         let Some(p) = self.desk.layout.placed().iter().find(|p| p.id == id) else { return false };
         let cell = ((p.col as i32 + dx).max(0) as u32, (p.row as i32 + dy).max(0) as u32);
-        if cell == p.cell() || !self.drop_tile(&id, cell) {
+        if cell == p.cell() {
             return false;
         }
+        self.hist_mark(&id);
+        if !self.drop_tile(&id, cell) {
+            self.hist.mark_clear();
+            return false;
+        }
+        self.hist_moved();
         self.fx(Fx::DragSnap, self.desk.tile_center(&id));
         true
+    }
+
+    /// The tile's size key (and its menu's Resize): the next size of the cycle, set by hand from now on.
+    pub(crate) fn cycle_size(&mut self, id: &str) {
+        self.hist_mark(id);
+        let cur = self.canvas.size_of(id);
+        let i = crate::canvas::SIZE_CYCLE.iter().position(|s| *s == cur).unwrap_or(0);
+        self.canvas.user_sizes.insert(id.to_string(), crate::canvas::SIZE_CYCLE[(i + 1) % crate::canvas::SIZE_CYCLE.len()]);
+        self.canvas.save_layout();
+        self.hist_moved();
     }
 
     /// Enters or leaves edit mode (clearing the tap selection). Its chrome fades and slides in (SNAP;

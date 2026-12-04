@@ -64,6 +64,8 @@ pub enum Module {
     Media,
     /// A workspace's layout, grown from its tab while the tab is hovered (bar/wstabs.rs).
     Peek(i64),
+    /// A workspace's tile history, grown from its tab (its menu's History row; bar/history.rs).
+    History(i64),
 }
 
 /// What the agent dropdown opens on when the shell asks for it.
@@ -163,6 +165,8 @@ pub(crate) struct Snap {
     pub(crate) ledger: Vec<crate::ledger::Row>,
     /// The provider refused the agent (quota, balance, auth).
     pub(crate) offline: Option<crate::offline::Offline>,
+    /// The tile history changed (the history dropdown reads it again).
+    pub(crate) hist_rev: u64,
 }
 
 pub struct Bar {
@@ -209,7 +213,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev }
 }
 
 /// The harness's current model, by its display name.
