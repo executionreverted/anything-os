@@ -125,6 +125,18 @@ impl Agenda {
     fn marked(&self, d: NaiveDate) -> bool {
         !self.events_on(d).is_empty() || !self.notes_on(d).is_empty()
     }
+
+    /// Agenda rows `d` takes: its notes and events (at most MAX_AGENDA, the last one "+N MORE"), or the
+    /// one "nothing on this day" row.
+    fn rows_on(&self, d: NaiveDate) -> usize {
+        (self.events_on(d).len() + self.notes_on(d).len()).clamp(1, MAX_AGENDA)
+    }
+
+    /// The most rows any of the `days` days from `start` takes: the agenda area is this tall for every
+    /// picked day, so moving the pick never changes the panel's height.
+    fn rows_reserved(&self, start: NaiveDate, days: u64) -> usize {
+        (0..days).map(|i| self.rows_on(start + Days::new(i))).max().unwrap_or(1)
+    }
 }
 
 /// The newest read; an older one that finishes late is dropped.
@@ -813,6 +825,7 @@ impl Bar {
 
         let events = a.events_on(picked);
         let notes = a.notes_on(picked);
+        let reserved = a.rows_reserved(start, 42);
         let total = events.len() + notes.len();
         if total == 0 {
             let hint = if a.connected || a.range.is_none() { nothing() } else { value(s("no_source"), style::faint()).into_any_element() };
@@ -830,6 +843,10 @@ impl Bar {
         }
         if total > shown {
             r.add(ROW, line(value(s("more").replacen("{}", &(total - shown).to_string(), 1), style::faint()), nothing()));
+        }
+        // Room for the busiest day of the grid, so the dropdown keeps its height as the pick moves.
+        if let Some(spare) = reserved.checked_sub(a.rows_on(picked)).filter(|n| *n > 0) {
+            r.add(ROW * spare as f32, nothing());
         }
         r
     }
@@ -861,8 +878,11 @@ impl Bar {
             .gap(px(4.0))
             .rounded(px(8.0))
             .cursor_pointer()
+            // Every cell has the border (clear unless picked), so picking one never moves its content.
+            .border_1()
+            .border_color(gpui::transparent_black())
             .when(is_today, |c| c.bg(style::text()))
-            .when(!is_today && d == picked, |c| c.bg(style::key()).border_1().border_color(style::edge_lit()))
+            .when(!is_today && d == picked, |c| c.bg(style::key()).border_color(style::edge_lit()))
             .when(!is_today, |c| c.hover(|s| s.bg(style::key_hover())))
             .child(micro(d.day(), ink))
             .child(div().size(px(3.0)).rounded_full().when(mark, |c| c.bg(if is_today { style::bg() } else { style::muted() })))
@@ -941,6 +961,21 @@ mod tests {
                 (d(2026, 12, 25), None, "Christmas"),
             ]
         );
+    }
+
+    #[test]
+    fn agenda_height_is_the_busiest_day_of_the_grid() {
+        let note = |n: usize| (0..n).map(|i| format!("n{i}")).collect::<Vec<_>>();
+        let notes = BTreeMap::from([(d(2026, 12, 2), note(3)), (d(2026, 12, 9), note(9))]);
+        let ev = |day| Event { day, time: None, title: "e".into(), place: String::new() };
+        let a = Agenda { range: None, events: Arc::new(vec![ev(d(2026, 12, 2)), ev(d(2026, 12, 3))]), notes: Arc::new(notes), connected: true };
+        assert_eq!(a.rows_on(d(2026, 12, 1)), 1, "an empty day shows one row");
+        assert_eq!(a.rows_on(d(2026, 12, 3)), 1);
+        assert_eq!(a.rows_on(d(2026, 12, 2)), 4);
+        assert_eq!(a.rows_on(d(2026, 12, 9)), MAX_AGENDA, "capped: five rows and '+N MORE'");
+        assert_eq!(a.rows_reserved(d(2026, 11, 29), 42), MAX_AGENDA);
+        assert_eq!(a.rows_reserved(d(2026, 11, 29), 7), 4, "only the days asked for count");
+        assert_eq!(Agenda::default().rows_reserved(d(2026, 11, 29), 42), 1);
     }
 
     #[test]
