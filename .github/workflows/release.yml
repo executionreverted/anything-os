@@ -57,7 +57,7 @@ jobs:
       - name: Build (as image/build-shell-linux.sh)
         run: |
           MAXLINES=400 OS_ROOT="$GITHUB_WORKSPACE" OS_TARGET="$GITHUB_WORKSPACE/target" bash image/build-shell-linux.sh
-          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update; do
+          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update os-stt; do
             test -x "target/release/$p" || { echo "missing target/release/$p" >&2; exit 1; }
           done
 
@@ -70,7 +70,7 @@ jobs:
           git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/^-----BEGIN PGP/,$d' > changelog.txt
           [ -s changelog.txt ] || git log --no-merges --pretty='- %s' "${PREV:+$PREV..}$GITHUB_REF_NAME" | head -n 60 > changelog.txt
           BINS=""
-          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof os-update; do
+          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof os-update os-stt; do
             [ -x "target/release/$p" ] && BINS="$BINS target/release/$p"
           done
           # shellcheck disable=SC2086

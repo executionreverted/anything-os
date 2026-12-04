@@ -12,7 +12,7 @@
 | `/etc/os/agent-policy` (`sudo`, `approvals`, `agent_cmd`) | root-owned; Settings writes it through `os-agent-policy` (pkexec). The agent cannot change it |
 | `/etc/os/providers.json` | the default model list (used until the user saves their own) |
 | `/etc/os/skills/` | these skills |
-| `/usr/local/bin/os-*` | os-session, os-shell-start, os-shell, os-mcp, os-ctl, os-theme, os-ws, os-health, os-backdrop(-start), os-lock, os-power, os-icons, os-proof, the apps (os-term, os-files, os-settings, os-agents) |
+| `/usr/local/bin/os-*` | os-session, os-shell-start, os-shell, os-mcp, os-ctl, os-theme, os-ws, os-health, os-backdrop(-start), os-lock, os-power, os-icons, os-proof, os-stt (on-device dictation), the apps (os-term, os-files, os-settings, os-agents) |
 
 ## User-owned (`~/.config/os/`)
 
@@ -45,6 +45,7 @@ print nothing.
 |---|---|---|
 | `~/artifacts/<id>/` | a tile or deck: `view.json`, `state.json` (what the user ticked or typed), `assets/` | tile tools, never by hand |
 | `~/.local/share/os/memory/memories.jsonl` | the agent's memory | memory tools (denied to edit) |
+| `~/.local/share/os/whisper/ggml-*.bin` | dictation's speech models (Settings > Sound downloads them) | no |
 | `~/.local/state/os/rules/` | rule run state and history | `rule_list`, `rule_test` |
 | `~/.local/state/os/workspaces/` | workspace state, `daemon.log`, `layout.txt` | `workspace_*` tools |
 | `~/.local/state/os/day-notes.json` | notes on calendar days | `day_note` |
