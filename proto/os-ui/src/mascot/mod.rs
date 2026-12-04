@@ -556,8 +556,8 @@ impl Player {
     }
 }
 
-/// The dots of a `w` x `h` sprite centred in a `side` px square: the pitch and the origin are rounded
-/// to device pixels once, so every state sits on the same grid.
+/// The dots of a `w` x `h` sprite centred in a `side` px square (inside its inscribed circle, the well):
+/// the pitch and the origin are rounded to device pixels once, so every state sits on the same grid.
 pub fn view(w: usize, h: usize, colors: Vec<Rgba>, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -565,11 +565,17 @@ pub fn view(w: usize, h: usize, colors: Vec<Rgba>, side: f32) -> impl IntoElemen
             let s = window.scale_factor();
             let (pitch, dot, ox, oy) = grid(w, h, side * s, f32::from(b.origin.x) * s, f32::from(b.origin.y) * s);
             let r = px(dot / s / 2.0);
+            // The well is round: dots whose square corner would leave its face are not drawn.
+            let (cx, cy, reach) = (f32::from(b.origin.x) * s + side * s / 2.0, f32::from(b.origin.y) * s + side * s / 2.0, side * s / 2.0 - dot);
             for (i, c) in colors.iter().enumerate() {
                 if c.a <= 0.0 {
                     continue;
                 }
                 let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let (dx, dy) = (ox + x * pitch + dot / 2.0 - cx, oy + y * pitch + dot / 2.0 - cy);
+                if dx * dx + dy * dy > reach * reach {
+                    continue;
+                }
                 let o = point(px((ox + x * pitch) / s), px((oy + y * pitch) / s));
                 window.paint_quad(fill(Bounds::new(o, size(px(dot / s), px(dot / s))), *c).corner_radii(r));
             }
@@ -738,6 +744,27 @@ mod tests {
             }
             let per = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
             println!("{:?}: {:.1} us a frame on the CPU, {} quads a frame", c, per, lit as u64 / n);
+        }
+    }
+
+    /// Only off dots may fall outside the round well; a lit one never does (at the closed and the open
+    /// dock's sizes, 1x and 2x).
+    #[test]
+    fn lit_dots_stay_inside_the_well() {
+        for c in [Character::Nib, Character::Oru] {
+            let s = sprite(c);
+            for side in [76.0, 44.0, 152.0, 88.0] {
+                let (pitch, dot, ox, oy) = grid(s.w, s.h, side, 0.0, 0.0);
+                let reach = side / 2.0 - dot;
+                for st in State::ALL {
+                    for f in &s.anim(st).frames {
+                        for (i, cell) in f.cells.iter().enumerate() {
+                            let (dx, dy) = (ox + (i % s.w) as f32 * pitch + dot / 2.0 - side / 2.0, oy + (i / s.w) as f32 * pitch + dot / 2.0 - side / 2.0);
+                            assert!(!lit(*cell) || dx * dx + dy * dy <= reach * reach, "{} {} at {side}: dot {i} leaves the well", s.name, st.key());
+                        }
+                    }
+                }
+            }
         }
     }
 
