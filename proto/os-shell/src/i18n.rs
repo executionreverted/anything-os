@@ -47,6 +47,12 @@ pub fn lang_name() -> &'static str {
     }
 }
 
+/// A key's English and Turkish strings (tests check that both exist and carry the same slots).
+#[cfg(test)]
+pub(crate) fn pair_for_test(key: &str) -> Option<(&'static str, &'static str)> {
+    pair(key)
+}
+
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         // Desktop / top bar
@@ -265,12 +271,18 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "offline_balance" => ("BALANCE", "BAKİYE"),
         "offline_auth" => ("AUTH", "GİRİŞ"),
         "offline_server" => ("SERVER", "SUNUCU"),
+        "offline_rate" => ("RATE LIMIT", "HIZ SINIRI"),
+        "offline_not_found" => ("NO MODEL", "MODEL YOK"),
+        "offline_network" => ("NETWORK", "AĞ"),
         "offline_all_failed" => ("Every provider failed", "Tüm sağlayıcılar başarısız"),
         // The provider fallback (fallback.rs): the model switched to, then the one that failed.
         "fallback_quota" => ("Switched to {} ({} ran out)", "{} modeline geçildi ({} kotası bitti)"),
         "fallback_balance" => ("Switched to {} ({} is out of credit)", "{} modeline geçildi ({} bakiyesi bitti)"),
         "fallback_auth" => ("Switched to {} ({} refused the key)", "{} modeline geçildi ({} anahtarı reddetti)"),
         "fallback_server" => ("Switched to {} ({} is not responding)", "{} modeline geçildi ({} yanıt vermiyor)"),
+        "fallback_rate" => ("Switched to {} ({} asks to wait)", "{} modeline geçildi ({} beklemek istiyor)"),
+        "fallback_not_found" => ("Switched to {} ({} is not available)", "{} modeline geçildi ({} kullanılamıyor)"),
+        "fallback_network" => ("Switched to {} ({} could not be reached)", "{} modeline geçildi ({} ulaşılamadı)"),
         "fallback_back" => ("Back to {}", "Yeniden {}"),
         // A turn other than the user's skipped for want of a free model (fallback.rs, filed in the history).
         "task_name_chat" => ("Conversation", "Sohbet"),
@@ -743,6 +755,31 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ws_why_timeout" => ("it took too long", "çok uzun sürdü"),
         "ws_why_no_model" => ("no free model is available", "ücretsiz model yok"),
         "ws_why_error" => ("the agent failed", "ajan başarısız oldu"),
+        "ws_composed_fallback" => ("prepared with {model}; {from} couldn't answer ({why})", "{model} ile hazırlandı; {from} yanıt veremedi ({why})"),
+        // The model-error modal (modelerr.rs)
+        "me_title" => ("{model} couldn't answer", "{model} yanıt veremedi"),
+        "me_cause_quota_free" => ("Free usage limit reached on {provider}", "{provider} ücretsiz kullanım sınırına ulaşıldı"),
+        "me_cause_quota" => ("Usage limit reached on {provider}", "{provider} kullanım sınırına ulaşıldı"),
+        "me_cause_rate" => ("Too many requests to {provider}; it asks to wait", "{provider} için çok fazla istek; beklemek gerekiyor"),
+        "me_cause_balance" => ("Balance is empty on {provider}", "{provider} bakiyesi boş"),
+        "me_cause_auth" => ("Sign-in expired on {provider}", "{provider} oturumunun süresi doldu"),
+        "me_cause_not_found" => ("Model not available", "Model kullanılamıyor"),
+        "me_cause_network" => ("No network", "Ağ yok"),
+        "me_cause_server" => ("{provider} is not responding", "{provider} yanıt vermiyor"),
+        "me_aff_message" => ("Your message", "Mesajınız"),
+        "me_aff_workspace" => ("Preparing the {name} workspace", "{name} çalışma alanının hazırlanması"),
+        "me_aff_job" => ("{name}", "{name}"),
+        "me_aff_system" => ("The greeting", "Karşılama"),
+        "me_aff_background" => ("A background review", "Bir arka plan incelemesi"),
+        "me_also_tried" => ("Also tried {model}", "{model} da denendi"),
+        "me_details" => ("Details", "Ayrıntılar"),
+        "me_use_main" => ("Use the main agent's model", "Ana ajanın modelini kullan"),
+        "me_retry" => ("Retry", "Tekrar dene"),
+        "me_sign_in" => ("Sign in", "Oturum aç"),
+        "me_billing" => ("Open billing", "Faturalandırmayı aç"),
+        "me_not_now" => ("Not now", "Şimdi değil"),
+        "me_local" => ("the local model", "yerel model"),
+        "q_model_error" => ("{model} couldn't answer: {cause}", "{model} yanıt veremedi: {cause}"),
         "ws_tiles" => ("{} tile(s)", "{} karo"),
         // The OSD (osd.rs)
         "osd_muted" => ("MUTED", "SESSİZ"),

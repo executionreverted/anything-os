@@ -25,20 +25,32 @@ const LOG_MAX: u64 = 2 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Cause {
+    /// A usage limit (a free tier's, a plan's) is spent.
     Quota,
+    /// Too many requests right now: the provider asks to wait.
+    RateLimit,
     Balance,
     Auth,
+    /// The provider does not know the model (renamed, withdrawn, not on this plan).
+    NotFound,
+    /// The provider could not be reached at all.
+    Network,
     /// The provider's servers failed (5xx, overloaded).
     Server,
 }
+
+pub(crate) const CAUSES: [Cause; 7] = [Cause::Quota, Cause::RateLimit, Cause::Balance, Cause::Auth, Cause::NotFound, Cause::Network, Cause::Server];
 
 impl Cause {
     /// The bar's short word ("QUOTA").
     pub fn word(self) -> &'static str {
         i18n::t(match self {
             Cause::Quota => "offline_quota",
+            Cause::RateLimit => "offline_rate",
             Cause::Balance => "offline_balance",
             Cause::Auth => "offline_auth",
+            Cause::NotFound => "offline_not_found",
+            Cause::Network => "offline_network",
             Cause::Server => "offline_server",
         })
     }
@@ -47,14 +59,17 @@ impl Cause {
     pub fn id(self) -> &'static str {
         match self {
             Cause::Quota => "quota",
+            Cause::RateLimit => "rate_limit",
             Cause::Balance => "balance",
             Cause::Auth => "auth",
+            Cause::NotFound => "not_found",
+            Cause::Network => "network",
             Cause::Server => "server",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Cause> {
-        [Cause::Quota, Cause::Balance, Cause::Auth, Cause::Server].into_iter().find(|c| c.id() == id)
+        CAUSES.into_iter().find(|c| c.id() == id)
     }
 }
 
@@ -75,10 +90,16 @@ pub(crate) fn classify(text: &str) -> Option<Offline> {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     let cause = if has(&["insufficient balance", "insufficient credit", "credit balance", "payment required", "billing"]) {
         Cause::Balance
-    } else if has(&["usage limit", "quota", "rate limit", "too many requests", "resource_exhausted"]) {
+    } else if has(&["usage limit", "quota", "limit is used up", "resource_exhausted"]) {
         Cause::Quota
-    } else if has(&["unauthorized", "invalid api key", "invalid x-api-key", "authentication", "api key not", "missing api key", "401"]) {
+    } else if has(&["rate limit", "rate_limit", "too many requests", "429"]) {
+        Cause::RateLimit
+    } else if has(&["unauthorized", "invalid api key", "invalid x-api-key", "authentication", "api key not", "missing api key", "401", "token expired", "not logged in"]) {
         Cause::Auth
+    } else if has(&["model not found", "unknown model", "no such model", "model_not_found", "does not exist", "is not available for", "not a valid model"]) {
+        Cause::NotFound
+    } else if has(&["econnrefused", "econnreset", "enotfound", "eai_again", "etimedout", "cannot connect to api", "network is unreachable", "fetch failed", "unable to connect"]) {
+        Cause::Network
     } else if has(&["internal server error", "bad gateway", "service unavailable", "gateway timeout", "overloaded", "server error"]) {
         Cause::Server
     } else {
@@ -284,9 +305,11 @@ impl Shell {
         self.streaming = None;
         self.end_building();
         self.state = AgentState::Offline;
-        self.show_caption(i18n::t("offline_title"), &off.title(), true, 0.0);
-        self.island.choices = Some(off.choices());
-        self.fx(crate::fx::Fx::Error, None);
+        // The model-error modal (modelerr.rs) says why and offers what fits: another model, RETRY,
+        // sign-in or billing; when the user is not there it waits in the Queue.
+        let model = self.model_option().map(|o| o.current.clone()).unwrap_or_default();
+        let task = self.last_prompt.as_ref().map_or(crate::fallback::Task::Chat, |(k, _)| crate::fallback::Task::of(*k));
+        self.raise_model_error(task, &model, &off, None, None);
         self.offline = Some(off);
     }
 

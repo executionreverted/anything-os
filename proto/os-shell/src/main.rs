@@ -66,6 +66,7 @@ mod media;
 mod memory;
 mod mention;
 mod menu;
+mod modelerr;
 mod notices;
 mod notifyd;
 mod offline;
@@ -405,6 +406,8 @@ pub struct Shell {
     /// Intent workspaces (workspaces.rs) and their composer session (composer.rs).
     ws: workspaces::Ws,
     composer: composer::Composer,
+    /// Turns a model or its provider failed: the modal and its Queue tickets (modelerr.rs).
+    model_err: modelerr::ModelErrors,
     /// The running turn's record for tile provenance (turn.rs).
     turn: turn::Turn,
     /// The notification center (notices.rs, the daemon in notifyd.rs).
@@ -526,6 +529,7 @@ impl Shell {
             bar_drag: None,
             ws: workspaces::Ws::new(),
             composer: composer::Composer::new(),
+            model_err: modelerr::ModelErrors::default(),
             turn: turn::Turn::default(),
             notices: notices::Notices::new(),
             ledger: ledger::Ledger::new(),

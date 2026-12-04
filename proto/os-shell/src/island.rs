@@ -72,6 +72,8 @@ pub(crate) enum Top {
     Queue,
     /// The scrolls the agent wrote (artifacts.rs).
     Artifacts,
+    /// A model or its provider failed a turn (modelerr.rs).
+    ModelError,
 }
 
 /// A segment's wanted size, corner radius and gap below it.

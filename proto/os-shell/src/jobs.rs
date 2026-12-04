@@ -166,6 +166,11 @@ impl Shell {
             .collect()
     }
 
+    /// The name of the job whose turn runs now (the model-error modal says what failed).
+    pub(crate) fn jobs_current_name(&self) -> Option<String> {
+        self.jobs.current.as_ref().map(|t| t.name.clone())
+    }
+
     /// A prompt goes out: a job's turn is remembered until it ends (a refused turn sent again to the
     /// next model keeps it).
     pub(crate) fn job_started(&mut self, kind: PromptKind, text: &str) {

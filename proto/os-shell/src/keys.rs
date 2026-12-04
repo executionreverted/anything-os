@@ -124,6 +124,12 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The model-error modal: Enter retries, Esc is NOT NOW (modelerr.rs).
+        if self.model_error_key(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Dictating: Enter stops and transcribes, Esc cancels (dictation.rs).
         if self.dictation_key(key, cx) {
             cx.stop_propagation();
@@ -352,6 +358,13 @@ impl Shell {
                 _ => {}
             }
             return true;
+        }
+        if self.model_err.open.is_some() && !self.desk.typing {
+            match key {
+                InputKey::Enter => return self.model_error_key("enter"),
+                InputKey::Escape => return self.model_error_key("escape"),
+                _ => {}
+            }
         }
         // Dictating: Enter stops and transcribes (never sends), Esc cancels.
         let dictating = match key {

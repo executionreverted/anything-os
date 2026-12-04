@@ -100,7 +100,7 @@ impl Task {
         })
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Task::Chat => "chat",
             Task::System => "system",
@@ -158,6 +158,35 @@ pub(crate) fn parse_chain(v: &Value) -> Chain {
         .map(|(id, r)| (id.clone(), Rule { model: r["model"].as_str().filter(|m| m.contains('/')).map(str::to_string), free_only: r["free_only"].as_bool().unwrap_or(false) }))
         .collect();
     Chain { models, off, free, local_url: v["local_url"].as_str().map(str::to_string), tasks }
+}
+
+/// `providers.json` with the rule of `task` set to `model` ("free only" when the model is free, so a
+/// free pick keeps the rule's money guard and a paid pick is allowed). Other keys stay as they are.
+pub(crate) fn with_task_model(mut v: Value, task: Task, model: &str, free: bool) -> Value {
+    if !v.is_object() {
+        v = json!({});
+    }
+    if !v["tasks"].is_object() {
+        v["tasks"] = json!({});
+    }
+    v["tasks"][task.id()] = json!({ "model": model, "free_only": free });
+    v
+}
+
+/// Saves the model a kind of turn (not the user's conversation) runs on, from the model-error modal
+/// (modelerr.rs): the user's providers.json, started from the image's when the user has none.
+pub(crate) fn save_task_model(task: Task, model: &str) -> Result<(), String> {
+    let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let base = read(chain_path()).or_else(|| read(PathBuf::from("/etc/os/providers.json"))).unwrap_or_else(|| json!({}));
+    let free = parse_chain(&base).is_free(model);
+    let out = with_task_model(base, task, model, free);
+    let path = chain_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&out).unwrap_or_default()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
 pub(crate) fn load_chain() -> Chain {
@@ -238,7 +267,9 @@ pub(crate) struct Fallback {
 /// How long a provider rests after a refusal: until the reset the error names, else an hour; five
 /// minutes after a server error.
 pub(crate) fn rest(off: &Offline) -> Duration {
-    off.reset.unwrap_or(if off.cause == Cause::Server { COOL_SERVER } else { COOL })
+    // A rate limit, a network failure or a server error passes soon; a spent quota, an empty balance, a
+    // refused key or an unknown model does not.
+    off.reset.unwrap_or(if matches!(off.cause, Cause::Server | Cause::RateLimit | Cause::Network) { COOL_SERVER } else { COOL })
 }
 
 /// The model the session should use, if not `current`: the first that is on in the chain, offered by the
@@ -329,7 +360,7 @@ impl Fallback {
         self.save();
     }
 
-    fn cooling(&self, p: &str, at: u64) -> bool {
+    pub(crate) fn cooling(&self, p: &str, at: u64) -> bool {
         self.cool.get(p).map_or(false, |c| c.until > at)
     }
 
@@ -360,15 +391,15 @@ impl Fallback {
 }
 
 impl Shell {
-    fn model_option(&self) -> Option<&crate::settings::ConfigOption> {
+    pub(crate) fn model_option(&self) -> Option<&crate::settings::ConfigOption> {
         self.config.iter().find(|o| o.id == "model")
     }
 
-    fn model_display(&self, value: &str) -> String {
+    pub(crate) fn model_display(&self, value: &str) -> String {
         self.model_option().and_then(|o| o.options.iter().find(|(v, _)| v == value)).map_or_else(|| value.to_string(), |(_, n)| n.clone())
     }
 
-    fn offered(&self) -> Vec<String> {
+    pub(crate) fn offered(&self) -> Vec<String> {
         self.model_option().map(|o| o.options.iter().map(|(v, _)| v.clone()).collect()).unwrap_or_default()
     }
 
@@ -483,8 +514,11 @@ impl Shell {
                 }
                 let verb = i18n::t(match off.cause {
                     Cause::Quota => "fallback_quota",
+                    Cause::RateLimit => "fallback_rate",
                     Cause::Balance => "fallback_balance",
                     Cause::Auth => "fallback_auth",
+                    Cause::NotFound => "fallback_not_found",
+                    Cause::Network => "fallback_network",
                     Cause::Server => "fallback_server",
                 });
                 let line = verb.replacen("{}", &self.model_display(&next), 1).replacen("{}", &self.model_display(&current), 1);
@@ -495,6 +529,9 @@ impl Shell {
                 log::warn!("[fallback] {task:?} turn dropped: {current} refused ({:?}: {}) and no other model is allowed", off.cause, off.detail);
                 self.end_refused_turn();
                 self.turn_skipped(task);
+                // An automation's or a review's turn the model failed: the modal (or a Queue ticket)
+                // says what was affected and offers another model for that kind of turn.
+                self.raise_model_error(task, &current, &off, None, None);
             }
             _ => {
                 off.tried = self.fallback.failures(now());

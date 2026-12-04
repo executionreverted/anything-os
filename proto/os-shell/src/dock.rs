@@ -169,6 +169,9 @@ impl Shell {
         if let Some(t) = self.permission_target(vw) {
             return Some((Top::Permission, t));
         }
+        if let Some(t) = self.model_error_target(vw) {
+            return Some((Top::ModelError, t));
+        }
         if let Some(t) = self.switcher_target(vw) {
             return Some((Top::Switcher, t));
         }
@@ -410,6 +413,7 @@ impl Shell {
             Top::Tape => self.render_tape(cx),
             Top::Queue => self.render_queue(w, cx),
             Top::Artifacts => self.render_artifacts(cx),
+            Top::ModelError => self.render_model_error(cx),
         }
     }
 

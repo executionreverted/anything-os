@@ -109,6 +109,29 @@ struct Job {
     ws: String,
     reason: String,
     not_before: Instant,
+    /// A compose sent again on the main agent's model after its own model refused (`fallback_model`):
+    /// that model, and the refused model's name and words.
+    fallback: Option<(String, Fallback)>,
+}
+
+/// What a compose that fell back to the main agent's model remembers of the refusal.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fallback {
+    pub from: String,
+    pub why: String,
+}
+
+/// The model a refused compose tries once more on: the main agent's model, when it is another model,
+/// the main agent is not offline (`main_ok`), its provider is not resting for the composer or the
+/// fallback, and this compose did not fall back already. Once only, and only for this compose: the
+/// composer's own rule (free models by default) stays, so a paid main model is not used by stealth,
+/// and the notice says it was used.
+pub(crate) fn fallback_model(refused: Option<&str>, main: Option<&str>, already: bool, main_ok: bool, resting: &dyn Fn(&str) -> bool) -> Option<String> {
+    let main = main.filter(|m| !m.is_empty())?;
+    if already || !main_ok || Some(main) == refused || resting(crate::fallback::provider(main)) {
+        return None;
+    }
+    Some(main.to_string())
 }
 
 #[derive(PartialEq)]
@@ -125,6 +148,8 @@ struct Turn {
     phase: Phase,
     /// The model the session runs on (its provider rests after a refusal).
     model: Option<String>,
+    /// Set when this compose runs on the main agent's model after a refusal (the model to use).
+    fallback: Option<(String, Fallback)>,
     /// Where the harness log ended when the prompt went out, and the last look at it.
     log_from: u64,
     checked: Option<Instant>,
@@ -170,7 +195,14 @@ impl Composer {
         if self.busy_with(ws) || self.queue.iter().any(|j| j.ws == ws) {
             return;
         }
-        self.queue.push_back(Job { ws: ws.to_string(), reason: reason.to_string(), not_before: Instant::now() });
+        self.queue.push_back(Job { ws: ws.to_string(), reason: reason.to_string(), not_before: Instant::now(), fallback: None });
+    }
+
+    /// The same compose again, now, on `model` (the main agent's) after its own model refused. A user
+    /// request for os-ws, which stops composing a workspace by itself after a failure.
+    fn enqueue_fallback(&mut self, ws: &str, model: String, fb: Fallback) {
+        self.queue.retain(|j| j.ws != ws);
+        self.queue.push_front(Job { ws: ws.to_string(), reason: "user_request".into(), not_before: Instant::now(), fallback: Some((model, fb)) });
     }
 
     pub fn busy_with(&self, ws: &str) -> bool {
@@ -232,6 +264,7 @@ impl Shell {
                         ws: job.ws.clone(),
                         phase: Phase::Preparing,
                         model: None,
+                        fallback: job.fallback.clone(),
                         log_from: 0,
                         checked: None,
                         prompt: String::new(),
@@ -259,18 +292,17 @@ impl Shell {
         let refused = self.composer_refusal();
         let over = match refused {
             Some(off) => {
-                let why = off.detail.clone();
                 self.composer_rest(&off);
-                Some((format!("refused_{}", off.cause.id()), Some(why)))
+                Some((format!("refused_{}", off.cause.id()), Some(off)))
             }
             None => self.composer.overdue(Instant::now()).map(|s| (s.to_string(), None)),
         };
-        if let Some((stop, why)) = over {
+        if let Some((stop, off)) = over {
             let c = &mut self.composer;
             if let (Some(client), Some(sid)) = (c.client.as_mut(), c.turn.as_ref().and_then(|t| t.session.clone())) {
                 client.notify("session/cancel", json!({ "sessionId": sid }));
             }
-            self.finish_turn_why(&stop, why);
+            self.finish_turn_why(&stop, off);
             changed = true;
         }
         let c = &mut self.composer;
@@ -409,9 +441,33 @@ impl Shell {
         self.finish_turn_why(stop, None);
     }
 
-    /// As `finish_turn`, with the provider's own words when it refused.
-    fn finish_turn_why(&mut self, stop: &str, why: Option<String>) {
+    /// As `finish_turn`, with the provider's refusal when it refused: the compose falls back once to the
+    /// main agent's model (`fallback_model`), else the model-error modal (modelerr.rs) says why.
+    fn finish_turn_why(&mut self, stop: &str, refusal: Option<crate::offline::Offline>) {
         let Some(turn) = self.composer.end_turn(&mut self.ws.pending) else { return };
+        if let Some(off) = refusal.as_ref() {
+            let main = self.model_option().map(|o| o.current.clone());
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let resting = |p: &str| self.composer.resting(p, at) || self.fallback.cooling(p, at);
+            let main_ok = self.offline.is_none() && self.agent.is_some();
+            if let Some(m) = fallback_model(turn.model.as_deref(), main.as_deref(), turn.fallback.is_some(), main_ok, &resting) {
+                let from = turn.model.as_deref().map(|v| self.model_display(v)).unwrap_or_default();
+                log::info!("[composer] {} refused on {from}; once more on the main agent's {m}", turn.ws);
+                self.composer.enqueue_fallback(&turn.ws, m, Fallback { from, why: off.detail.clone() });
+                // os-ws books the failure; the fallback runs as the user's request.
+                let (ws, stop) = (turn.ws.clone(), stop_token(stop));
+                std::thread::spawn(move || {
+                    os_ws(&["mark-composed", &ws, "--by-shell", "--stop", &stop]);
+                });
+                return;
+            }
+            let model = turn.model.clone().unwrap_or_default();
+            let label = self.ws.label_of(&turn.ws);
+            let also = turn.fallback.as_ref().map(|(m, _)| self.model_display(m));
+            self.raise_model_error(crate::fallback::Task::Composer, &model, off, Some((turn.ws.clone(), label)), also);
+        }
+        // A refusal went to the modal; the quiet notice is for the other failures (a stall, a timeout).
+        let shown = stop.starts_with("refused_");
         let stop = stop_token(stop);
         log::info!("[composer] {} done: {stop}, {} tool call(s)", turn.ws, turn.tools);
         let ok = stop == "end_turn";
@@ -426,10 +482,18 @@ impl Shell {
         if let (Some(s), true) = (sentence, ok) {
             self.ws.notify(NoticeKind::Said(s), Some(turn.ws.clone()), Some(4.0));
         }
+        // Prepared on the main agent's model after the composer's own refused: say so, once.
+        if let (true, Some((m, fb))) = (ok, turn.fallback.as_ref()) {
+            let text = i18n::t("ws_composed_fallback")
+                .replace("{model}", &self.model_display(m))
+                .replace("{from}", &fb.from)
+                .replace("{why}", &fb.why);
+            self.ws.notify(NoticeKind::Said(text), Some(turn.ws.clone()), Some(8.0));
+        }
         // A failure of the workspace on screen: one quiet notice with RETRY (os-ws composes it no more by
         // itself today). One elsewhere stays in the activity history.
-        if !ok && self.ws.current().map_or(false, |d| d.name == turn.ws) {
-            let why = why.unwrap_or_else(|| failure_words(&stop).to_string());
+        if !ok && !shown && self.ws.current().map_or(false, |d| d.name == turn.ws) {
+            let why = failure_words(&stop).to_string();
             self.ws.notify(NoticeKind::ComposeFailed(why), Some(turn.ws.clone()), Some(FAILED_NOTICE_SECS));
         }
         let ws = turn.ws;
@@ -522,7 +586,11 @@ impl Shell {
                 // A background turn: the user's model when it is free, else a free one (fallback.rs).
                 let want = crate::settings::load_prefs().get("model").and_then(Value::as_str).map(String::from);
                 let options = crate::settings::parse(&result["configOptions"]);
-                let model = if options.iter().any(|o| o.id == "model") {
+                let forced = self.composer.turn.as_ref().and_then(|t| t.fallback.as_ref().map(|(m, _)| m.clone()));
+                let offered_forced = forced.filter(|m| options.iter().any(|o| o.id == "model" && o.options.iter().any(|(v, _)| v == m)));
+                let model = if let Some(m) = offered_forced {
+                    Some(m)
+                } else if options.iter().any(|o| o.id == "model") {
                     let Some(m) = self.composer_model(&options, want.as_deref()) else {
                         log::info!("[composer] skipped: no free model available");
                         self.turn_skipped(crate::fallback::Task::Composer);
@@ -591,6 +659,7 @@ mod tests {
             ws: ws.into(),
             phase: Phase::Running,
             model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            fallback: None,
             log_from: 0,
             checked: None,
             prompt: String::new(),
@@ -693,6 +762,29 @@ mod tests {
         for hit in [".id(", "on_mouse", "on_click", "occlude", "cursor", "hover", "tooltip", "track_focus"] {
             assert!(!edge.contains(hit), "the breathing edge takes the pointer: {hit}");
         }
+    }
+
+    #[test]
+    fn a_refused_compose_falls_back_to_the_main_model_once() {
+        let none = |_: &str| false;
+        let free = Some("opencode/deepseek-free");
+        // The main agent works on another model: the compose runs once more on it.
+        assert_eq!(fallback_model(free, Some("openrouter/main"), false, true, &none), Some("openrouter/main".into()));
+        // Not a second time, and not to the model that just refused (the VM: both on the same free model).
+        assert_eq!(fallback_model(free, Some("openrouter/main"), true, true, &none), None);
+        assert_eq!(fallback_model(free, free, false, true, &none), None);
+        // Not while the main agent is offline, nor to a provider resting for the composer.
+        assert_eq!(fallback_model(free, Some("openrouter/main"), false, false, &none), None);
+        assert_eq!(fallback_model(free, Some("openrouter/main"), false, true, &|p| p == "openrouter"), None);
+        assert_eq!(fallback_model(free, None, false, true, &none), None);
+        // The fallback job is a user request (os-ws stops composing by itself after a failure) and
+        // replaces a queued compose of the same workspace.
+        let mut c = Composer::new();
+        c.enqueue("fun", "entry");
+        c.enqueue_fallback("fun", "openrouter/main".into(), Fallback { from: "Free".into(), why: "Free usage limit reached".into() });
+        assert_eq!(c.queue.len(), 1);
+        let j = c.queue.front().unwrap();
+        assert_eq!((j.reason.as_str(), j.fallback.as_ref().map(|(m, _)| m.as_str())), ("user_request", Some("openrouter/main")));
     }
 
     #[test]

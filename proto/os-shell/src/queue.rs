@@ -88,6 +88,8 @@ pub(crate) enum Source {
     Done(u64),
     /// An outside coding agent's ring (doorbell.rs), by its ticket id.
     Bell(u64),
+    /// A turn a model or its provider failed (modelerr.rs), by its id.
+    Model(u64),
 }
 
 /// What decides a ticket's lane.
@@ -434,6 +436,19 @@ impl Shell {
             out.push(Ticket { source: Source::Done(d.id), lane: classify(Raw::Done), title: d.title.clone(), detail: d.detail.clone(), tool: String::new(), path: None });
         }
         out.extend(self.bell_tickets());
+        // A model failure the modal did not show (the user was away, or the same cause popped lately),
+        // or that NOT NOW did not dismiss (sign-in, billing): NEEDS, ✓ retries, ↗ opens the modal.
+        for e in self.model_err.list.iter().filter(|e| self.model_err.open != Some(e.id)) {
+            let cause = crate::modelerr::cause_text(e.cause, &e.detail, crate::fallback::provider(&e.model));
+            out.push(Ticket {
+                source: Source::Model(e.id),
+                lane: Lane::Needs,
+                title: i18n::t("q_model_error").replace("{model}", &e.name).replace("{cause}", &cause),
+                detail: crate::modelerr::affected_text(&e.affected),
+                tool: String::new(),
+                path: None,
+            });
+        }
         out.retain(|t| !q.snoozed(&t.source, now));
         out
     }
@@ -543,6 +558,14 @@ impl Shell {
                     self.bell_jump(*id);
                 }
                 (Source::Bell(id), _) => self.bell_dismiss(*id),
+                (Source::Model(id), Act::Yes) => self.model_error_act(*id, crate::modelerr::Key::Retry),
+                (Source::Model(id), Act::No) => self.model_error_act(*id, crate::modelerr::Key::NotNow),
+                (Source::Model(id), Act::Open) => {
+                    self.island.queue.open = false;
+                    self.model_err.open = Some(*id);
+                    self.model_err.details = false;
+                    leaves = false;
+                }
             }
         }
         let q = &mut self.island.queue;
