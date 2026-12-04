@@ -622,6 +622,23 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "l_task_models" => ("Models by task", "Göreve göre modeller"),
         "l_restart_agent" => ("Restart the agent", "Ajanı yeniden başlat"),
         "l_approvals" => ("Permission requests", "İzin istekleri"),
+        "l_agent_sudo" => ("Let the agent use sudo", "Ajan sudo kullanabilsin"),
+        "h_agent_sudo" => (
+            "Off: nothing the agent runs can gain administrator rights. On: sudo works for it, and every sudo command still asks you first.",
+            "Kapalı: ajanın çalıştırdığı hiçbir şey yönetici yetkisi alamaz. Açık: sudo çalışır, her sudo komutu yine önce size sorar.",
+        ),
+        "agent_sudo_off_desc" => (
+            "The agent cannot use sudo, pkexec or su. When a task needs root, it tells you the command to run yourself.",
+            "Ajan sudo, pkexec veya su kullanamaz. Bir iş root gerektirdiğinde çalıştırmanız gereken komutu size söyler.",
+        ),
+        "agent_sudo_on_desc" => (
+            "The agent may run commands as root. Commands with sudo, doas, pkexec or su always ask, whatever the setting above.",
+            "Ajan komutları root olarak çalıştırabilir. sudo, doas, pkexec veya su içeren komutlar, yukarıdaki ayar ne olursa olsun her zaman sorar.",
+        ),
+        "agent_sudo_warning" => (
+            "Root can change anything on this computer. A web page, file or message the agent reads could trick it; a disguised command may not be recognised as sudo. Turn this on only while you need it.",
+            "Root bu bilgisayarda her şeyi değiştirebilir. Ajanın okuduğu bir web sayfası, dosya veya mesaj onu kandırabilir; gizlenmiş bir komut sudo olarak tanınmayabilir. Yalnızca gerektiğinde açın.",
+        ),
         "l_forget_approvals" => ("Forget this session's approvals", "Bu oturumun onaylarını unut"),
         "l_grants" => ("Standing grants", "Kalıcı izinler"),
         "l_user_name" => ("Signed in as", "Oturum açan"),

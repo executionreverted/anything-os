@@ -1,0 +1,43 @@
+#!/bin/bash
+# os-agent-policy: the agent settings the agent itself must not change, in /etc/os/agent-policy
+# (root-owned, 644; os-shell ignores the file unless only root can write it). Settings runs this
+# through pkexec (polkit action org.os.agent-policy; /etc/polkit-1/rules.d/50-os-wheel.rules lets the
+# administrator at the screen pass without a prompt). The agent runs with no_new_privs unless sudo is
+# on, so it cannot reach pkexec or sudo to run this itself.
+#   os-agent-policy sudo on|off                 the agent may use sudo (applies when it restarts)
+#   os-agent-policy approvals ask|session|all   how permission requests are answered
+#   os-agent-policy cmd COMMAND                 the ACP command the shell starts
+#   os-agent-policy show                        the file as it is
+set -eu
+FILE=/etc/os/agent-policy
+usage() { echo "usage: os-agent-policy sudo on|off | approvals ask|session|all | cmd COMMAND | show" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "os-agent-policy: run it through pkexec" >&2; exit 1; }
+
+if [ "${1:-}" = show ] && [ $# = 1 ]; then
+  [ -f "$FILE" ] && cat "$FILE"
+  exit 0
+fi
+[ $# = 2 ] || usage
+key=
+case $1 in
+  sudo) case $2 in on|off) key=sudo ;; esac ;;
+  approvals) case $2 in ask|session|all) key=approvals ;; esac ;;
+  cmd)
+    # One line of printable text, at most 256 bytes.
+    if [ -n "${2// /}" ] && [ ${#2} -le 256 ] && ! [[ $2 =~ [[:cntrl:]] ]]; then key=agent_cmd; fi ;;
+esac
+[ -n "$key" ] || usage
+
+mkdir -p /etc/os
+tmp=$(mktemp /etc/os/.agent-policy.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+{
+  echo "# Written by os-agent-policy (Settings). Root-owned: the agent cannot change it."
+  [ -f "$FILE" ] && grep -v -e '^#' -e "^$key=" "$FILE" || true
+  printf '%s=%s\n' "$key" "$2"
+} > "$tmp"
+chown root:root "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$FILE"
+trap - EXIT
+echo "$key=$2"

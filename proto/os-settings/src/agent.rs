@@ -1,15 +1,23 @@
 //! The OS agent: harness (ACP command), heartbeat and the model preferences the shell's orb saves —
-//! all in ~/.config/os/agent.json, same keys as the shell ("agent_cmd", "heartbeat_secs", and one key
-//! per ACP config option id, e.g. "model", "effort"). API keys live in ~/.config/os/secrets.env
+//! in ~/.config/os/agent.json ("heartbeat_secs", and one key per ACP config option id, e.g. "model",
+//! "effort"). What the agent may do — its command, how approvals are answered and whether it may use
+//! sudo — is in the root-owned /etc/os/agent-policy instead (the agent can write every file the user
+//! owns), changed through `pkexec os-agent-policy` (os-shell agentpolicy.rs reads it the same way). API keys live in ~/.config/os/secrets.env
 //! (mode 600, sourced by os-session at login and again by the shell whenever the agent starts). This
 //! module only ever reports whether a key is set; values are written, never read back, shown or logged
 //! (a provider TEST reads one for its request alone, providers.rs).
 use crate::sys::{agent_path, config_dir, home_dir, read_json, remove_json_key, running, which, write_private};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::path::PathBuf;
 
 pub const DEFAULT_AGENT_CMD: &str = "opencode acp";
 pub const DEFAULT_HEARTBEAT: u64 = 600;
+/// The root-owned agent policy and the helper that writes it.
+pub const POLICY_PATH: &str = "/etc/os/agent-policy";
+pub const POLICY_HELPER: &str = "/usr/local/sbin/os-agent-policy";
+/// ACP commands still taken from agent.json (older installs kept the choice there): only known ones.
+const KNOWN_CMDS: [&str; 3] = ["opencode acp", "claude-code-acp", "codex-acp"];
+
 /// agent.json keys this app owns; every other key is an orb preference.
 const OWN_KEYS: [&str; 3] = ["agent_cmd", "heartbeat_secs", "approvals"];
 /// Values of "approvals": ask every time, ask once per command per session, allow everything.
@@ -71,6 +79,8 @@ pub struct AgentCfg {
     pub shell_running: bool,
     /// How permission requests are handled: "ask" | "session" | "all".
     pub approvals: String,
+    /// The agent may use sudo (else it runs with no_new_privs).
+    pub sudo: bool,
     /// The fallback providers (providers.rs).
     pub providers: crate::providers::Providers,
 }
@@ -86,7 +96,13 @@ pub fn inbox_path() -> PathBuf {
 pub fn load() -> Result<AgentCfg, String> {
     use std::os::unix::fs::PermissionsExt;
     let v = read_json(&agent_path())?;
-    let cmd = v["agent_cmd"].as_str().map(str::to_string).or_else(|| std::env::var("OS_AGENT_CMD").ok()).unwrap_or_else(|| DEFAULT_AGENT_CMD.to_string());
+    let policy = load_policy();
+    let cmd = std::env::var("OS_AGENT_CMD")
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+        .or(policy.agent_cmd)
+        .or_else(|| v["agent_cmd"].as_str().map(str::trim).filter(|c| KNOWN_CMDS.contains(c)).map(str::to_string))
+        .unwrap_or_else(|| DEFAULT_AGENT_CMD.to_string());
     let heartbeat_secs = v["heartbeat_secs"]
         .as_u64()
         .or_else(|| v["heartbeat_secs"].as_str().and_then(|s| s.parse().ok()))
@@ -99,12 +115,12 @@ pub fn load() -> Result<AgentCfg, String> {
         .filter(|(k, _)| !OWN_KEYS.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
         .collect();
-    let approvals = v["approvals"].as_str().filter(|a| APPROVALS.contains(a)).unwrap_or("ask").to_string();
+    let approvals = policy.approvals.unwrap_or_else(|| "ask".into());
     let installed = HARNESSES.iter().map(|h| Installed { cli: which(h.cli).is_some(), acp: which(h.acp).is_some() }).collect();
     let path = secrets_path();
     let secrets_mode = std::fs::metadata(&path).ok().map(|m| m.permissions().mode() & 0o777);
     let names = std::fs::read_to_string(&path).map(|t| key_names(&t)).unwrap_or_default();
-    Ok(AgentCfg { cmd, heartbeat_secs, installed, prefs, keys: key_states(&names), secrets_mode, shell_running: running("os-shell"), approvals, providers: crate::providers::load() })
+    Ok(AgentCfg { cmd, heartbeat_secs, installed, prefs, keys: key_states(&names), secrets_mode, shell_running: running("os-shell"), approvals, sudo: policy.sudo, providers: crate::providers::load() })
 }
 
 /// Known providers first, then any other variable in the file.
@@ -178,10 +194,53 @@ pub fn write_key(name: &str, value: Option<String>) -> Result<(), String> {
     write_private(&path, &with_key(&old, name, value.as_deref()))
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Policy {
+    pub sudo: bool,
+    pub approvals: Option<String>,
+    pub agent_cmd: Option<String>,
+}
+
+/// The policy file's `key=value` lines (unknown keys and values are ignored).
+pub fn parse_policy(text: &str) -> Policy {
+    let mut p = Policy::default();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "sudo" => p.sudo = v == "on",
+            "approvals" if APPROVALS.contains(&v) => p.approvals = Some(v.to_string()),
+            "agent_cmd" if !v.is_empty() && !v.chars().any(char::is_control) => p.agent_cmd = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    p
+}
+
+/// The policy as the shell applies it: a file only root may write, else the defaults.
+pub fn load_policy() -> Policy {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(POLICY_PATH) {
+        Ok(m) if m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 => std::fs::read_to_string(POLICY_PATH).map(|t| parse_policy(&t)).unwrap_or_default(),
+        _ => Policy::default(),
+    }
+}
+
+/// Sets one policy key as root (pkexec; administrators at the screen pass without a prompt).
+fn set_policy(key: &str, value: &str) -> Result<(), String> {
+    crate::sys::run_for("pkexec", &[POLICY_HELPER, key, value], 120).map(|_| ()).map_err(|e| e.text())
+}
+
 pub fn save_cmd(cmd: &str) -> Result<(), String> {
-    let mut m = Map::new();
-    m.insert("agent_cmd".into(), json!(cmd));
-    crate::sys::merge_json(&agent_path(), m)
+    set_policy("cmd", cmd.trim())
+}
+
+/// Lets the agent use sudo (on) or starts it with no_new_privs (off); the agent restarts to apply it.
+pub fn save_sudo(on: bool) -> Result<(), String> {
+    set_policy("sudo", if on { "on" } else { "off" })?;
+    // The shell may not be running (setup, a test): the next start applies it then.
+    let _ = restart_agent();
+    Ok(())
 }
 
 pub fn save_heartbeat(secs: u64) -> Result<(), String> {
@@ -194,9 +253,7 @@ pub fn save_approvals(mode: &str) -> Result<(), String> {
     if !APPROVALS.contains(&mode) {
         return Err(format!("approvals: {mode}"));
     }
-    let mut m = Map::new();
-    m.insert("approvals".into(), json!(mode));
-    crate::sys::merge_json(&agent_path(), m)
+    set_policy("approvals", mode)
 }
 
 /// Forgets an orb preference; the harness default applies to the next session.
@@ -236,6 +293,20 @@ pub(crate) fn inbox(line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policy_lines() {
+        let p = parse_policy("# root
+sudo=on
+approvals=session
+agent_cmd=codex-acp
+x=1
+");
+        assert_eq!(p, Policy { sudo: true, approvals: Some("session".into()), agent_cmd: Some("codex-acp".into()) });
+        assert_eq!(parse_policy("sudo=1
+approvals=any
+"), Policy::default());
+    }
 
     #[test]
     fn secrets_lines() {

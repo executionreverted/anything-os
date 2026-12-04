@@ -1,5 +1,6 @@
-//! Agent permissions: how permission requests are answered (agent.json "approvals"), forgetting the
-//! session's approvals, and the standing grants in grants.json with a REVOKE key each.
+//! Agent permissions: how permission requests are answered and whether the agent may use sudo (the
+//! root-owned /etc/os/agent-policy, written through pkexec: agent.rs), forgetting the session's
+//! approvals, and the standing grants in grants.json with a REVOKE key each.
 use super::{list_row, opts, Body, Ctl, Val};
 use crate::agent::{self, APPROVALS};
 use crate::{grants, i18n, ui, Load, Settings};
@@ -20,6 +21,9 @@ impl Settings {
             _ => i18n::t("approve_ask_desc"),
         };
         b.push(ui::module().child(ui::note(desc)).when(mode == "all", |d| d.child(ui::error(i18n::t("approve_all_warning")))));
+        self.rows(b, None, &["agent_sudo"], cx);
+        let sudo = self.agent.ready().is_some_and(|a| a.sudo);
+        b.push(ui::module().child(ui::note(i18n::t(if sudo { "agent_sudo_on_desc" } else { "agent_sudo_off_desc" }))).when(sudo, |d| d.child(ui::error(i18n::t("agent_sudo_warning")))));
         b.push(self.grants_module(cx));
     }
 
@@ -55,6 +59,11 @@ impl Settings {
                 Load::Failed(e) => Ctl::Off(e.clone()),
                 Load::Ready(a) => Ctl::Choice(opts(&[("ask", "approve_ask"), ("session", "approve_session"), ("all", "approve_all")]), a.approvals.clone()),
             },
+            "agent_sudo" => match &self.agent {
+                Load::Loading => Ctl::Loading,
+                Load::Failed(e) => Ctl::Off(e.clone()),
+                Load::Ready(a) => Ctl::Toggle(a.sudo),
+            },
             "forget_approvals" => Ctl::Action { label: i18n::t("forget").to_string(), value: String::new(), danger: false },
             "grants" => match &self.grants {
                 Load::Ready(l) => Ctl::Open(l.len().to_string()),
@@ -72,6 +81,12 @@ impl Settings {
                     a.approvals = mode.clone();
                 }
                 self.row_work(id, None, cx, move || agent::save_approvals(&mode), |this, cx| this.load_agent(cx));
+            }
+            ("agent_sudo", Val::Bool(on)) => {
+                if let Load::Ready(a) = &mut self.agent {
+                    a.sudo = on;
+                }
+                self.row_work(id, None, cx, move || agent::save_sudo(on), |this, cx| this.load_agent(cx));
             }
             ("forget_approvals", Val::Press) => self.row_work(id, Some(i18n::t("approvals_forgotten").to_string()), cx, agent::forget_session_approvals, |_, _| {}),
             _ => {}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- pkexec os-agent-policy (Settings › Permissions: the agent's administrator rights, approvals and
+     command). /etc/polkit-1/rules.d/50-os-wheel.rules lets administrators run it without a prompt. -->
+<policyconfig>
+  <action id="org.os.agent-policy">
+    <description>Change what the OS agent is allowed to do</description>
+    <message>Authentication is required to change what the OS agent is allowed to do</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/os-agent-policy</annotate>
+  </action>
+</policyconfig>

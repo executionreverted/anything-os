@@ -9,6 +9,7 @@
 //   elsewhere a single normal window.
 // This file holds the shell state and the agent (ACP) session.
 mod acp;
+mod agentpolicy;
 mod activity;
 mod actions;
 mod apps;
@@ -148,8 +149,9 @@ struct PermissionAsk {
 /// Keys pressed this soon after an ask appears are swallowed.
 const PERMISSION_KEY_GUARD: Duration = Duration::from_millis(800);
 
-/// How permission requests are handled (os-settings writes "approvals" into ~/.config/os/agent.json):
-/// ask every time, ask once per command for this agent session, or allow everything.
+/// How permission requests are handled (the root-owned agent policy, agentpolicy.rs; Settings writes it
+/// through pkexec, the agent cannot): ask every time, ask once per command for this agent session, or
+/// allow everything. Privileged commands (sudo, pkexec …) always ask.
 #[derive(Clone, Copy, PartialEq)]
 enum Approvals {
     Ask,
@@ -158,29 +160,32 @@ enum Approvals {
 }
 
 fn approvals_pref() -> Approvals {
-    match settings::load_prefs().get("approvals").and_then(|v| v.as_str()) {
+    match agentpolicy::load().approvals.as_deref() {
         Some("session") => Approvals::Session,
         Some("all") => Approvals::All,
         _ => Approvals::Ask,
     }
 }
 
-/// The unit a session approval covers: the command name for shell commands ("sudo pacman" keeps both
-/// words, since sudo alone says nothing), otherwise the tool kind or title.
+/// The unit a session approval covers: the whole command for shell commands (approving `git push`
+/// approves exactly that, not `git push --force` or `git status; rm -rf ~`), otherwise the tool's name
+/// (its title) and kind.
 fn approval_key(tool: &Value) -> String {
     if let Some(cmd) = tool.pointer("/rawInput/command").and_then(|c| c.as_str()) {
-        let mut words = cmd.split_whitespace();
-        return match words.next() {
-            Some("sudo") => format!("sudo {}", words.next().unwrap_or("")),
-            Some(w) => w.to_string(),
-            None => "shell".into(),
-        };
+        let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+        return if cmd.is_empty() { "shell".into() } else { format!("$ {cmd}") };
     }
-    tool.get("kind")
-        .and_then(|k| k.as_str())
-        .or_else(|| tool.get("title").and_then(|t| t.as_str()))
-        .unwrap_or("action")
-        .to_string()
+    let kind = tool.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    match tool.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
+        Some(title) => format!("{kind}: {title}"),
+        None if !kind.is_empty() => kind.to_string(),
+        None => "action".into(),
+    }
+}
+
+/// A request that must always reach the user: a shell command asking for privileges.
+fn always_ask(tool: &Value) -> bool {
+    tool.pointer("/rawInput/command").and_then(|c| c.as_str()).is_some_and(agentpolicy::is_privileged)
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -382,13 +387,12 @@ pub struct Shell {
 
 impl Shell {
     fn new(cx: &mut Context<Self>) -> Self {
-        // Env wins (dev/testing); otherwise what os-settings saved in ~/.config/os/agent.json.
         let prefs = settings::load_prefs();
+        // Env wins (dev/testing); then the root-owned agent policy; agent.json may only pick a known harness.
         let agent_cmd = std::env::var("OS_AGENT_CMD")
             .ok()
-            .or_else(|| prefs.get("agent_cmd").and_then(|v| v.as_str()).map(str::to_string))
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "opencode acp".into());
+            .unwrap_or_else(|| agentpolicy::agent_cmd(&agentpolicy::load(), prefs.get("agent_cmd").and_then(|v| v.as_str())));
         let heartbeat_secs = std::env::var("OS_HEARTBEAT_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -915,6 +919,7 @@ impl Shell {
         if method == "session/request_permission" {
             let title = params.pointer("/toolCall/title").and_then(|t| t.as_str()).unwrap_or("an action").to_string();
             let key = params.get("toolCall").map(approval_key).unwrap_or_else(|| "action".into());
+            let must_ask = params.get("toolCall").is_some_and(always_ask);
             let options = params.get("options").and_then(|o| o.as_array()).cloned().unwrap_or_default();
             // Prefer the one-shot options: session approvals are kept by the OS, not by the harness.
             let find = |kinds: &[&str]| {
@@ -932,7 +937,7 @@ impl Shell {
                 key,
                 since: Instant::now(),
             };
-            let auto = match approvals_pref() {
+            let auto = !must_ask && match approvals_pref() {
                 Approvals::All => true,
                 Approvals::Session => self.allow_all_session || self.session_grants.contains(&ask.key),
                 Approvals::Ask => self.allow_all_session,
@@ -1204,4 +1209,28 @@ fn main() {
         let shell = cx.new(Shell::new);
         surfaces::open_windows(cx, shell);
     });
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::{always_ask, approval_key};
+    use serde_json::json;
+
+    #[test]
+    fn a_session_approval_covers_the_exact_command() {
+        let k = |c: &str| approval_key(&json!({ "kind": "execute", "rawInput": { "command": c } }));
+        assert_eq!(k("git  push"), "$ git push");
+        assert_ne!(k("git push"), k("git push --force"));
+        assert_ne!(k("git status"), k("git status; rm -rf ~"));
+        assert_eq!(approval_key(&json!({ "kind": "other", "title": "os_clipboard_read" })), "other: os_clipboard_read");
+        assert_ne!(approval_key(&json!({ "kind": "other", "title": "os_clipboard_read" })), approval_key(&json!({ "kind": "other", "title": "os_open_any" })));
+        assert_eq!(approval_key(&json!({ "kind": "edit" })), "edit");
+    }
+
+    #[test]
+    fn privileged_commands_always_ask() {
+        assert!(always_ask(&json!({ "rawInput": { "command": "env sudo pacman -Syu" } })));
+        assert!(!always_ask(&json!({ "rawInput": { "command": "ls" } })));
+        assert!(!always_ask(&json!({ "title": "sudo-looking title" })));
+    }
 }

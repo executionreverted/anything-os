@@ -151,6 +151,7 @@ pub const ITEMS: &[Item] = items![
     "collections_list", "collections", "l_collections", "", "collections records tables schema fields delete koleksiyonlar kayıtlar tablolar alanlar sil";
     "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
     "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";
+    "agent_sudo", "permissions", "l_agent_sudo", "h_agent_sudo", "sudo root administrator admin no_new_privs yönetici";
     "grants", "permissions", "l_grants", "", "always allowed revoke her zaman geri al";
     "user_name", "user", "l_user_name", "", "name login ad giriş";
     "password", "user", "l_password", "h_password", "change passwd şifre parola değiştir";

@@ -16,7 +16,10 @@ polkit.addRule(function (action, subject) {
         id.indexOf("net.hadess.PowerProfiles.") === 0 ||
         // Wi-Fi and wired connections, the radio, shared and system-wide profiles (Settings › Network).
         id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
-        id === "org.os.firewall") {
+        id === "org.os.firewall" ||
+        // What the OS agent may do (Settings › Permissions). The agent itself never gets here: it
+        // runs with no_new_privs (pkexec fails for it) unless the user already gave it sudo.
+        id === "org.os.agent-policy") {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;
