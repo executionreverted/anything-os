@@ -119,13 +119,13 @@ pub struct ArtifactView {
     pub priority: i8,
     /// When view.json last changed (the age of a static tile's data).
     pub modified: SystemTime,
-    /// What it does by itself and from the keyboard (`every`, `keys`, `logic`; play.rs). A program
-    /// os-mcp would have refused is left out (logged).
-    pub program: os_genui::program::Program,
     /// What the user set with the tile's interactive components (state.json, by element key).
     pub state: Value,
     /// What its changed values do (`"motion": {"update": "roll|flash|none"}`).
     pub update: os_genui::Update,
+    /// What it does by itself and from the keyboard (`every`, `keys`, `logic`; play.rs). A program
+    /// os-mcp would have refused is left out (logged).
+    pub program: os_genui::program::Program,
 }
 
 /// One element's motion clock (see `GenuiHost::clock`).

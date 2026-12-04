@@ -279,8 +279,8 @@ impl Shell {
                 self.overview_wake(),
                 self.actions.wake_at(),
                 self.sources.wake_at(),
-            ]
                 self.play_wake(),
+            ]
             .into_iter()
             .flatten(),
         );
@@ -355,11 +355,11 @@ impl Shell {
             root = root.capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                 let (x, y) = (pixels(e.position.x), pixels(e.position.y));
                 let on_dock = part == Part::All && this.desk.hit.iter().any(|(hx, hy, hw, hh)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh);
-                if !on_dock && (this.dismiss_voice() | this.dismiss_away()) {
-                    cx.notify();
                 if !on_dock {
                     this.play_press(x, y);
                 }
+                if !on_dock && (this.dismiss_voice() | this.dismiss_away()) {
+                    cx.notify();
                 }
             }));
         }

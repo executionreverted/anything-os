@@ -205,6 +205,13 @@ impl Shell {
         if self.canvas.input_focused(window, cx) {
             return;
         }
+        // A running tile (open or focused, play.rs) takes the keys it binds while the composer is closed;
+        // never one with Ctrl, Alt or Super (the shell's and the compositor's shortcuts).
+        if !self.desk.typing && !(m.control || m.alt || m.platform) && self.play_key(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
 
         // The input doesn't have the keyboard: typing goes into it from here.
         let picking = !self.picks().is_empty();
@@ -219,13 +226,6 @@ impl Shell {
                         let mut text = input.text().to_string();
                         text.pop();
                         input.set_text(text, window, cx);
-        // A running tile (open or focused, play.rs) takes the keys it binds while the composer is closed;
-        // never one with Ctrl, Alt or Super (the shell's and the compositor's shortcuts).
-        if !self.desk.typing && !(m.control || m.alt || m.platform) && self.play_key(key) {
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
                     });
                     self.fx(Fx::KeyBack, None);
                 }

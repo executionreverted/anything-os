@@ -72,11 +72,11 @@ mod starter;
 mod surfaces;
 mod switcher;
 mod tile;
+mod play;
+mod views;
 mod tileapps;
 mod topbar;
 mod turn;
-mod play;
-mod views;
 mod voice;
 mod wake;
 mod workspaces;
@@ -312,6 +312,10 @@ pub struct Shell {
     actions: actions::Actions,
     /// Tile apps' bridges: pending writes, clipboard reads, countdowns (tileapps.rs).
     tileapps: tileapps::TileApps,
+    /// Tiles that run: ticks, keys, logic and the windows they open (play.rs).
+    play: play::Play,
+    /// Responsive tiles: the view each tile shows and its fade (views.rs).
+    views: views::Fades,
     /// Tiles the user referenced for the next message (right click > refer, or @mention).
     refs: Vec<String>,
     /// Files and folders (@mention, drop, /attach) and skills ($mention) attached to the next message.
@@ -321,10 +325,6 @@ pub struct Shell {
     picker: mention::Picker,
     last_purge: Instant,
     /// A tool call is running (the orb flattens into its "writing" disc).
-    /// Tiles that run: ticks, keys, logic and the windows they open (play.rs).
-    play: play::Play,
-    /// Responsive tiles: the view each tile shows and its fade (views.rs).
-    views: views::Fades,
     tool_until: Option<Instant>,
     /// Settings the harness exposes (model, thinking level, mode...).
     config: Vec<settings::ConfigOption>,
@@ -431,6 +431,8 @@ impl Shell {
             sources: datasrc::Sources::new(),
             actions: actions::Actions::new(),
             tileapps: tileapps::TileApps::new(),
+            play: Default::default(),
+            views: Default::default(),
             refs: Vec::new(),
             files: Vec::new(),
             skill_refs: Vec::new(),
@@ -444,8 +446,6 @@ impl Shell {
             last_activity: Instant::now(),
             usage: topbar::Usage::default(),
             bar: None,
-            play: Default::default(),
-            views: Default::default(),
             bar_request: None,
             bar_drag: None,
             ws: workspaces::Ws::new(),
@@ -1152,6 +1152,7 @@ impl Shell {
         }
         if (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max()) != before {
             changed = true; // a tile was rewritten or removed
+            self.views.retain(|id| self.canvas.views.contains_key(id));
             // Its countdowns are looked at now, not at the next second it is drawn in.
             self.tileapps.recheck();
         }
@@ -1177,7 +1178,6 @@ impl Shell {
         self.drain_fx();
         changed
     }
-            self.views.retain(|id| self.canvas.views.contains_key(id));
 }
 
 fn main() {

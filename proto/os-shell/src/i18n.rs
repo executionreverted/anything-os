@@ -300,6 +300,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_new_window" => ("New window", "Yeni pencere"),
         "m_copied" => ("COPIED", "KOPYALANDI"),
         "m_not_saved" => ("NOT SAVED", "KAYDEDİLMEDİ"),
+        "tile_stopped" => ("TILE STOPPED", "KUTUCUK DURDU"),
         "tile_write_ask" => ("Add to {}?", "{} dosyasına eklensin mi?"),
         "tile_write_allow" => ("ALLOW", "İZİN VER"),
         "m_tell_more" => ("Tell me more", "Daha fazla anlat"),
@@ -359,7 +360,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "diff_content" => ("OTHER CONTENT", "FARKLI İÇERİK"),
         "diff_source" => ("OTHER SOURCE", "FARKLI KAYNAK"),
         // Portable tiles (portable.rs): Export… and importing a .tile file.
-        "tile_stopped" => ("TILE STOPPED", "KUTUCUK DURDU"),
         "m_export" => ("Export…", "Dışa aktar…"),
         "tile_export" => ("EXPORTING", "DIŞA AKTARILIYOR"),
         "tile_exported" => ("EXPORTED", "DIŞA AKTARILDI"),
