@@ -13,6 +13,7 @@ mod agentpolicy;
 mod activity;
 mod actions;
 mod apps;
+mod artifacts;
 mod ambient;
 mod attic;
 mod away;
@@ -340,6 +341,8 @@ pub struct Shell {
     grab: grab::Grab,
     /// The dock's microphone key (dictation.rs).
     dictation: dictation::Dictation,
+    /// The scrolls the agent wrote: the orb's artifacts key and panel (artifacts.rs).
+    artifacts: artifacts::Artifacts,
     caption: Option<Caption>,
     heartbeat_every: Duration,
     last_heartbeat: Instant,
@@ -463,6 +466,7 @@ impl Shell {
             capture: capture::Capture::new(),
             grab: grab::Grab::new(),
             dictation: dictation::Dictation::new(),
+            artifacts: artifacts::Artifacts::new(),
             present: present::Present,
             backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),

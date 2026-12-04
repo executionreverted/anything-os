@@ -72,6 +72,8 @@ pub(crate) enum Top {
     Scrub,
     /// Everything the agent needs from the user, as tickets (queue.rs).
     Queue,
+    /// The scrolls the agent wrote (artifacts.rs).
+    Artifacts,
 }
 
 /// A segment's wanted size, corner radius and gap below it.

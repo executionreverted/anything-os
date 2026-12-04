@@ -4,7 +4,7 @@
 //! document stays and the artifacts key on the orb lists it. `artifact_update` makes a new version
 //! (an open scroll follows it live), `artifact_delete` moves it to the attic.
 //!
-//! The shell hears about changes through its inbox: `/artifacts` (the list changed: the panel and
+//! The shell hears about changes through its inbox: `/artifacts-reload` (the list changed: the panel and
 //! the key's unread dot follow) and `/scroll <id>` (open it now).
 use crate::attic;
 use crate::inbox;
@@ -154,7 +154,7 @@ fn create(args: &Value) -> Outcome {
         Some(_) => return Err("show must be true or false".into()),
     };
     let meta = store().create(title, markdown, summary, os_docs::now_secs())?;
-    tell_shell("/artifacts");
+    tell_shell("/artifacts-reload");
     if show {
         tell_shell(&format!("/scroll {}", meta.id));
     }
@@ -196,7 +196,7 @@ fn update(args: &Value) -> Outcome {
     if !changed {
         return ok(format!("Nothing changed: {id} already reads like that (v{}).", meta.versions));
     }
-    tell_shell("/artifacts");
+    tell_shell("/artifacts-reload");
     ok(format!("Updated {id} to v{}. An open scroll shows it now.", meta.versions))
 }
 
@@ -229,7 +229,7 @@ fn delete(args: &Value) -> Outcome {
     let meta = s.meta(id)?;
     let reason = optional_text(args, "reason")?.filter(|r| !r.trim().is_empty()).unwrap_or("artifact deleted");
     let entry = attic::store(&s.dir(id)?, &format!("scroll-{id}"), reason, false)?;
-    tell_shell("/artifacts");
+    tell_shell("/artifacts-reload");
     ok(format!("Moved \"{}\" to the attic as {entry} (restore brings it back within 7 days).", meta.title))
 }
 

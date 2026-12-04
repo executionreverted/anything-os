@@ -181,6 +181,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The artifacts panel takes every key while it is open: typing filters, Enter opens a scroll.
+        if self.artifacts_live() {
+            self.artifacts_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // The recent conversations take every key while they are open: typing filters, Enter opens one.
         if self.island.sessions.open {
             self.sessions_key(key, typed.as_deref());

@@ -192,6 +192,9 @@ impl Shell {
         if let Some(t) = self.timeline_target(vw) {
             return Some((Top::Timeline, t));
         }
+        if let Some(t) = self.artifacts_target(vw) {
+            return Some((Top::Artifacts, t));
+        }
         if self.island.launcher.open {
             return Some((Top::Launcher, self.launcher_target(vw)));
         }
@@ -411,6 +414,7 @@ impl Shell {
             Top::Timeline => self.render_timeline(cx),
             Top::Scrub => self.render_scrub(cx),
             Top::Queue => self.render_queue(w, cx),
+            Top::Artifacts => self.render_artifacts(cx),
         }
     }
 
@@ -799,6 +803,11 @@ impl Shell {
             let (cx0, cy0) = (orb_x + well / 2.0, h / 2.0);
             let at = well / 2.0 * 0.76;
             dock = dock.child(self.render_mic_key(cx0 - at - SESSIONS_KEY / 2.0, cy0 + at - SESSIONS_KEY / 2.0, SESSIONS_KEY, t, cx));
+        }
+        // The artifacts key on the upper right, under the conversations' key's conditions (artifacts.rs).
+        if openness < 0.05 && (self.desk.dock_hover || self.artifacts.open) {
+            let (left, top) = crate::artifacts::rim_key_at(orb_x + well / 2.0, h / 2.0, well, SESSIONS_KEY);
+            dock = dock.child(self.render_artifacts_key(left, top, SESSIONS_KEY, cx));
         }
         // The input only once the width has travelled 70% (it takes the keyboard when drawn).
         self.desk.input_shown = self.desk.typing && openness >= 0.7;

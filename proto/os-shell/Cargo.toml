@@ -42,5 +42,7 @@ os-stt = { path = "../os-stt", default-features = false }
 libc = "0.2"
 # The timeline: the collector writes its journal (timeline.rs), the Island segment searches it (timeline_ui.rs).
 os-timeline = { path = "../os-timeline" }
+# The scrolls the agent writes (artifacts.rs: the panel and the orb's artifacts key).
+os-docs = { path = "../os-docs" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).
 zbus = "5"

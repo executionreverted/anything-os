@@ -8,6 +8,8 @@
 //!   /open <tile-id>                                                opens a tile in the focus view (show)
 //!   /activity {"op", "id", "kind"?, "title"?, "progress"?, "ends_at"?}  a Live Activity in the Island (activity)
 //!   /reminders-reload                                              reminders.json changed
+//!   /artifacts-reload                                              the scrolls changed (scrolls.rs)
+//!   /scroll <id>                                                   opens a scroll (artifact_create, artifact_show)
 //! A Choice is {"key": "<i18n key>"} or {"label": "<literal text>"}, plus at most one action:
 //!   "send": "<text>"  submitted to the agent as the user's message,
 //!   "run": "<slash command>"  run by the shell (only /present and /desktop-revert are used),

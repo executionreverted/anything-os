@@ -100,6 +100,11 @@ impl Shell {
             "/sessions" => self.toggle_sessions(),
             // "/timeline": opens or closes the timeline (Super+H, timeline_ui.rs).
             "/timeline" => self.toggle_timeline(),
+            // "/artifacts": opens or closes the artifacts panel (the orb's key, artifacts.rs);
+            // "/artifacts-reload": os-mcp changed the scrolls; "/scroll <id>": opens one (artifact_show).
+            "/artifacts" => self.toggle_artifacts(),
+            "/artifacts-reload" => self.reload_artifacts(),
+            _ if text.starts_with("/scroll ") => self.show_scroll(text["/scroll ".len()..].trim()),
             _ if text.starts_with("/timeline ") => self.open_timeline(text["/timeline ".len()..].trim()),
             // "/scrub back|forward|restore|cancel": the desktop time scrubber (Super+Alt+` held, scrub.rs).
             _ if text.starts_with("/scrub ") => self.scrub_command(text["/scrub ".len()..].trim()),

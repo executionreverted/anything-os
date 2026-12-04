@@ -380,7 +380,7 @@ fn scrolls_are_written_versioned_shown_and_discarded() {
     // The shell was told: the list changed, and the new one opens as a scroll.
     let inbox = std::fs::read_to_string(home.join(".local/state/os-shell/inbox")).unwrap();
     assert!(inbox.lines().any(|l| l == "/scroll weekend-research"), "{inbox}");
-    assert!(inbox.lines().any(|l| l == "/artifacts"), "{inbox}");
+    assert!(inbox.lines().any(|l| l == "/artifacts-reload"), "{inbox}");
     assert!(!home.join("artifacts/docs/weekend-research").exists());
     let attic: Vec<String> = std::fs::read_dir(home.join("attic")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(attic.iter().any(|n| n.ends_with("scroll-weekend-research")), "{attic:?}");

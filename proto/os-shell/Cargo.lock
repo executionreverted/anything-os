@@ -3960,6 +3960,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-docs"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-genui"
 version = "0.1.0"
 dependencies = [
@@ -4032,6 +4039,7 @@ dependencies = [
  "log",
  "os-bento",
  "os-collections",
+ "os-docs",
  "os-genui",
  "os-keybinds",
  "os-logic",

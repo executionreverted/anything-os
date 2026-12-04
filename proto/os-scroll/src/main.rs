@@ -116,7 +116,7 @@ impl Scroll {
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         if let Ok(meta) = self.store.set_pinned(&self.id, !self.meta.pinned) {
             self.meta = meta;
-            tell_shell("/artifacts");
+            tell_shell("/artifacts-reload");
         }
         cx.notify();
     }
