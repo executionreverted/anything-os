@@ -365,6 +365,8 @@ pub struct Shell {
     caption: Option<Caption>,
     heartbeat_every: Duration,
     last_heartbeat: Instant,
+    /// The last workspace scout (a heartbeat that may propose one new workspace, `WS_SCOUT_EVERY`).
+    last_ws_scout: Instant,
     last_heartbeat_done: Option<Instant>,
     running: apps::Running,
     sources: datasrc::Sources,
@@ -499,6 +501,7 @@ impl Shell {
             caption: None,
             heartbeat_every: Duration::from_secs(heartbeat_secs),
             last_heartbeat: Instant::now(),
+            last_ws_scout: Instant::now(),
             last_heartbeat_done: None,
             running: apps::Running::new(),
             sources: datasrc::Sources::new(),
@@ -689,6 +692,28 @@ impl Shell {
              with one short sentence, in {}, saying what you did.",
             i18n::lang_name()
         )
+    }
+
+    /// Now and then (`WS_SCOUT_EVERY`), the heartbeat looks for one workspace the user would use, and leaves
+    /// it as a suggestion on the cartridge shelf's `+` (workspace_create is a proposal the user accepts).
+    fn ws_scout_prompt(&self) -> Option<String> {
+        // The OS agent has no workspace_list: the shell tells it what exists and what is already proposed.
+        let defs = &self.ws.defs;
+        let names: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
+        let pending: Vec<_> = os_wsfiles::proposals().into_iter().filter(|p| !names.contains(&p.name)).collect();
+        if !pending.is_empty() || defs.len() >= 6 {
+            return None;
+        }
+        let free = (1..=9).find(|i| !defs.iter().any(|d| d.index == *i))?;
+        let list: Vec<String> = defs.iter().map(|d| format!("- {} ({}): {}", d.label_en, d.name, d.brief)).collect();
+        Some(format!(
+            "[OS heartbeat: workspace suggestions] Check whether one new workspace would help the user. The              workspaces they have now:
+{}
+
+Look at what the user has been doing lately (timeline_search over the              last few days, recent conversations and memories, the apps, files and sites they keep coming back to,              recurring projects or routines). Propose a workspace only when there is a clear, recurring activity that              none of the workspaces above covers (for example a project they open every day, a study or writing              routine, a hobby with its own apps or sites). Never propose one that duplicates or only renames an              existing workspace, and never more than one. If you propose one, call workspace_create with index {free},              a short name, a brief in the user's own words saying what it is for, a fitting mode and hue, and a logo              (an icon name, or a simple SVG you draw); it appears as a suggestion on the + of the workspace bar, and              the user accepts or dismisses it. Do not message the user about it and do not touch tiles in this review.              If nothing qualifies, do nothing and reply with one word: none.",
+            list.join("
+")
+        ))
     }
 
     /// The first heartbeat of a new local day: a morning review of what the user planned or asked to be
@@ -1295,6 +1320,13 @@ impl Shell {
                 self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt()));
             }
         }
+        // Now and then a quiet review proposes one workspace for the shelf; never during a focus session.
+        if self.session_id.is_some() && self.last_ws_scout.elapsed() >= WS_SCOUT_EVERY && !self.focus_session.holds() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
+            self.last_ws_scout = Instant::now();
+            if let Some(p) = self.ws_scout_prompt() {
+                self.queue.push_back((PromptKind::Heartbeat, p));
+            }
+        }
         // A prompt waits while the model changes; before it goes out, the provider list may change the model.
         let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
         let front = self.queue.front().map(|(k, t)| (*k, t.clone())).filter(|_| ready);
@@ -1382,6 +1414,9 @@ impl Shell {
         changed
     }
 }
+
+/// How often the heartbeat looks for a workspace to suggest (a few times a day at most).
+const WS_SCOUT_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
