@@ -278,14 +278,16 @@ fn launch(cx: &Cx) -> Result<Value, String> {
 
 fn sticky(cx: &Cx) -> Result<Value, String> {
     let note = cx.text_or("note", "Water the plants. Call mom about Sunday.", "Çiçekleri sula. Pazar için annemi ara.");
-    // Reading: the note and one icon key. Writing: the field alone; Enter writes the note over the old
-    // one and the key comes back. (A horizontal stack, so the estimate takes the larger of the two.)
+    // Reading: the note and one icon key. Writing: a text area opened on the note, the caret at its end;
+    // Enter breaks the line, Ctrl+Enter or a click elsewhere keeps it, Escape leaves the old note. (A
+    // horizontal stack, so the estimate takes the larger of the two.)
     let text = json!({ "type": "Text", "props": { "key": "note", "text": "{{state.note}}", "size": "lg" } });
-    let pencil = el("Button", json!({ "icon": "pencil", "label": cx.t("New note", "Yeni not"), "do": { "set": { "writing": true } } }));
+    let pencil = el("Button", json!({ "icon": "pencil", "label": cx.t("Edit note", "Notu düzenle"), "do": { "set": { "writing": true, "draft": "=state.note" } } }));
     let mut reading = row(vec![(10, text), (2, pencil)]);
     reading["props"]["when"] = json!("!state.writing");
-    let input = json!({ "type": "Input", "props": { "key": "draft", "placeholder": cx.t("Write, Enter", "Yaz, Enter"), "when": "state.writing",
-        "do": [{ "set": { "note": "=state.draft", "writing": false } }, { "clear": "draft" }] } });
+    let input = json!({ "type": "Input", "props": { "key": "draft", "multiline": true, "placeholder": cx.t("Write, Ctrl+Enter keeps it", "Yaz, Ctrl+Enter kaydeder"), "when": "state.writing",
+        "do": [{ "set": { "note": "=state.draft", "writing": false } }, { "clear": "draft" }],
+        "cancel": [{ "set": { "writing": false } }, { "clear": "draft" }] } });
     let spec = json!({ "type": "Stack", "props": { "direction": "horizontal" }, "children": [reading, input] });
     Ok(json!({ "title": cx.t("Note", "Not"), "spec": spec, "state": { "note": note, "writing": false } }))
 }

@@ -104,6 +104,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
+    // A text area (`set_enter_newline`): Enter breaks the line, Ctrl+Enter submits.
+    let area = Some("OsTextArea");
+    cx.bind_keys([KeyBinding::new("enter", Newline, area), KeyBinding::new("ctrl-enter", Submit, area)]);
     // While the text menu is open (bound later, so these outrank the input's own keys).
     let menu = Some("OsTextMenu");
     cx.bind_keys([
@@ -153,6 +156,13 @@ pub struct TextInput {
     masked: bool,
     /// One line only: Shift+Enter adds nothing and pasted text keeps its first line.
     single_line: bool,
+    /// A text area: Enter breaks the line and Ctrl+Enter submits.
+    enter_newline: bool,
+    /// Focus (true) or let go of the keyboard (false) at the next paint (the host has no window).
+    focus_request: Option<bool>,
+    /// Called with the text when the input loses the keyboard; `blur_sub` watches for it once painted.
+    blur: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    blur_sub: Option<gpui::Subscription>,
     family: SharedString,
     font_size: f32,
     line_height: f32,
@@ -180,6 +190,10 @@ impl TextInput {
             last_mention: None,
             masked: false,
             single_line: false,
+            enter_newline: false,
+            focus_request: None,
+            blur: None,
+            blur_sub: None,
             family: SharedString::new_static(style::sans()),
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
@@ -267,6 +281,35 @@ impl TextInput {
             self.placeholder = placeholder;
             cx.notify();
         }
+    }
+
+    /// Replaces the text from the host (no Changed event, the caret at the end): a field showing a value
+    /// that changed elsewhere. Needs no window, so a host can call it while drawing.
+    pub fn replace_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.buffer.set_text(normalize_newlines(&text.into()));
+        self.scroll_row = 0;
+        cx.notify();
+    }
+
+    /// A text area: Enter breaks the line, Ctrl+Enter submits (Shift+Enter still breaks it too).
+    pub fn set_enter_newline(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.enter_newline = on;
+        if on {
+            self.single_line = false;
+        }
+        cx.notify();
+    }
+
+    /// Takes the keyboard (true) or lets it go (false) at the next paint.
+    pub fn request_focus(&mut self, focus: bool, cx: &mut Context<Self>) {
+        self.focus_request = Some(focus);
+        cx.notify();
+    }
+
+    /// `blur` gets the text whenever the input loses the keyboard (a click elsewhere).
+    pub fn on_blur(&mut self, blur: impl Fn(String, &mut Window, &mut App) + 'static) {
+        self.blur = Some(Rc::new(blur));
     }
 
     /// Adds "ask the agent about the selection" to the text menu, under `label` (already in the UI's
@@ -1224,11 +1267,29 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.focus_request.take() {
+            Some(true) => window.focus(&self.focus_handle, cx),
+            Some(false) if self.focus_handle.is_focused(window) => window.blur(cx),
+            _ => {}
+        }
+        if self.blur.is_some() && self.blur_sub.is_none() {
+            self.blur_sub = Some(cx.on_blur(&self.focus_handle, window, |this, window, cx| {
+                if let Some(blur) = this.blur.clone() {
+                    blur(this.buffer.text().to_string(), window, cx);
+                }
+            }));
+        }
         let menu = self.render_menu(window, cx);
+        let context = match (menu.is_some(), self.enter_newline) {
+            (true, true) => "OsTextInput OsTextArea OsTextMenu",
+            (true, false) => "OsTextInput OsTextMenu",
+            (false, true) => "OsTextInput OsTextArea",
+            (false, false) => "OsTextInput",
+        };
         let input = div()
             .flex()
             .w_full()
-            .key_context(if menu.is_some() { "OsTextInput OsTextMenu" } else { "OsTextInput" })
+            .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))

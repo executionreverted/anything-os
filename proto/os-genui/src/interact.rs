@@ -54,9 +54,27 @@ pub struct Field {
     pub live: bool,
     /// What Enter does after keeping the text: the form's save, or the Input's own `do`.
     pub ops: Vec<Op>,
+    /// The text kept in the state now: what the field shows when it opens and what Escape puts back.
+    pub value: String,
+    /// A text area (`multiline`): Enter breaks the line, Ctrl+Enter or a click elsewhere saves.
+    pub multiline: bool,
+    /// What Escape does after putting the kept text back (the Input's `cancel`).
+    pub cancel: Vec<Op>,
+    /// The field is shown only in a state (`when`): when it appears, it takes the keyboard.
+    pub autofocus: bool,
 }
 
 impl Field {
+    /// The same element (its value aside): the host keeps its editor and only refreshes the text.
+    pub fn same_element(&self, other: &Field) -> bool {
+        Field { value: String::new(), ..self.clone() } == Field { value: String::new(), ..other.clone() }
+    }
+
+    /// Escape: the kept text goes back into the field (a `live` field's draft too), then `cancel` runs.
+    pub fn restore(&self) -> Change {
+        Change { artifact: self.artifact.clone(), key: self.key.clone(), value: Value::String(self.value.clone()), tell: None, commit: self.live }
+    }
+
     /// The change a submitted text makes.
     pub fn submit(&self, text: String) -> Change {
         let tell = self.agent.then(|| format!("Tile \"{}\": the user entered \"{text}\" in {}.", self.artifact, self.subject));
@@ -72,6 +90,8 @@ pub(crate) const TOGGLE_H: f32 = 24.0;
 pub(crate) const SLIDER_H: f32 = 16.0;
 pub(crate) const SEGMENTED_H: f32 = 28.0;
 pub(crate) const INPUT_H: f32 = 34.0;
+/// A multiline Input: three lines of 22 px and the field's padding (it fits a 2x1 tile's body, 74 px).
+pub(crate) const INPUT_AREA_H: f32 = 3.0 * 22.0 + 8.0;
 pub const CHIP_H: f32 = 26.0;
 /// A label line above a Slider, Segmented or Input (with its gap).
 pub(crate) const FIELD_LABEL: f32 = 22.0;
@@ -524,6 +544,15 @@ impl<H: GenuiHost> Ren<'_, H> {
         if let Some(Err(why)) = &own {
             self.host.lint(Lint::Action(why.clone()));
         }
+        let cancel = match props::get(el, "cancel").map(ops::parse) {
+            Some(Ok(ops)) => ops,
+            Some(Err(why)) => {
+                self.host.lint(Lint::Action(why));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let multiline = props::get(el, "multiline").and_then(Value::as_bool) == Some(true);
         let field = Field {
             artifact: self.sc.artifact.to_string(),
             key: self.field_key(el),
@@ -536,6 +565,10 @@ impl<H: GenuiHost> Ren<'_, H> {
                 (None, Some(Ok(ops))) => ops,
                 _ => Vec::new(),
             },
+            value: self.current(el).map(props::display).unwrap_or_default(),
+            multiline,
+            cancel,
+            autofocus: props::get(el, "when").is_some(),
         };
         let placeholder = field.placeholder.clone();
         let body = match self.host.text_input(field, cx) {
@@ -554,7 +587,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         };
         let frame = div()
             .id(SharedString::from(format!("inp-{path}")))
-            .h(px(INPUT_H))
+            .h(px(if multiline { INPUT_AREA_H } else { INPUT_H }))
+            .when(multiline, |d| d.py(px(4.0)).items_start())
             .pl(px(10.0))
             .pr(px(if key.is_some() { 3.0 } else { 10.0 }))
             .flex()
@@ -609,11 +643,30 @@ mod tests {
     fn options_and_submit() {
         let el = json!({ "type": "Segmented", "props": { "options": ["°C", { "value": "f", "label": "°F" }] } });
         assert_eq!(options(&el), vec![(json!("°C"), "°C".to_string()), (json!("f"), "°F".to_string())]);
-        let f = Field { artifact: "trip".into(), key: "city".into(), placeholder: String::new(), subject: "City".into(), agent: true, live: false, ops: Vec::new() };
+        let f = Field {
+            artifact: "trip".into(),
+            key: "city".into(),
+            placeholder: String::new(),
+            subject: "City".into(),
+            agent: true,
+            live: false,
+            ops: Vec::new(),
+            value: "Oslo".into(),
+            multiline: false,
+            cancel: Vec::new(),
+            autofocus: false,
+        };
         let c = f.submit("Rome".into());
         assert_eq!(c.tell.as_deref(), Some("Tile \"trip\": the user entered \"Rome\" in City."));
         assert!(c.commit && c.value == json!("Rome"));
-        assert_eq!(Field { agent: false, ..f }.submit("x".into()).tell, None);
+        assert_eq!(Field { agent: false, ..f.clone() }.submit("x".into()).tell, None);
+        // Escape puts the kept text back; a form's field writes it to the draft at once.
+        let back = f.restore();
+        assert!(back.value == json!("Oslo") && back.tell.is_none() && !back.commit);
+        assert!(Field { live: true, ..f.clone() }.restore().commit);
+        // A new value is the same field (the editor stays); another key is not.
+        assert!(f.same_element(&Field { value: "Rome".into(), ..f.clone() }));
+        assert!(!f.same_element(&Field { key: "town".into(), ..f.clone() }));
     }
 
     #[test]

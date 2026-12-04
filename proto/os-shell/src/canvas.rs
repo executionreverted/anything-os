@@ -170,7 +170,7 @@ pub struct Canvas {
     /// Pinned tiles and when each was last used (keep.rs).
     pub keep: crate::keep::Keep,
     /// Editable fields of Input elements, by "artifact#key" (kept across frames).
-    inputs: RefCell<HashMap<String, (Entity<TextInput>, os_genui::Field)>>,
+    inputs: RefCell<HashMap<String, TileField>>,
     /// Interactive elements with a drag in progress (not saved yet), by "artifact#key".
     drafts: HashSet<String>,
     /// The time scrubber shows a snapshot (scrub.rs): no scans, and the layout is not written.
@@ -627,17 +627,31 @@ impl GenuiHost for Shell {
         self.run_action(action, cx);
     }
 
-    /// One os-ui TextInput per Input element, made on first draw; Enter submits it as a change.
+    /// One os-ui TextInput per Input element, made on first draw. It shows the state's value (refreshed
+    /// whenever that changes: a kit's editor opens on the note it edits); Enter (Ctrl+Enter in a text
+    /// area, or a click elsewhere) submits it as a change; Escape puts the kept text back and runs cancel.
     fn text_input(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = format!("{}#{}", field.artifact, field.key);
         let mut inputs = self.canvas.inputs.borrow_mut();
-        if inputs.get(&id).map_or(true, |(_, f)| *f != field) {
+        if inputs.get(&id).map_or(true, |t| !t.field.same_element(&field)) {
             let placeholder = field.placeholder.clone();
             let input = cx.new(|cx| TextInput::new(cx, placeholder));
             let shell = cx.entity().downgrade();
             let artifact = field.artifact.clone();
+            let multiline = field.multiline;
+            let blur_shell = shell.clone();
+            let blur_id = id.clone();
             input.update(cx, |i, cx| {
-                i.set_max_rows(1, cx);
+                if multiline {
+                    i.set_max_rows(3, cx);
+                    i.set_enter_newline(true, cx);
+                    // A click elsewhere keeps the note (Escape is the way out without saving).
+                    i.on_blur(move |text, _window, cx| {
+                        let _ = blur_shell.update(cx, |shell, cx| shell.field_blur(&blur_id, text, cx));
+                    });
+                } else {
+                    i.set_max_rows(1, cx);
+                }
                 // The text menu's agent item: the selection goes to the composer, the tile as a reference.
                 i.on_ask(crate::i18n::t("m_ask_selection").upper(), move |text, _window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
@@ -646,27 +660,57 @@ impl GenuiHost for Shell {
                     });
                 });
             });
-            let f = field.clone();
-            cx.subscribe(&input, move |this: &mut Shell, input, ev: &TextInputEvent, cx| match ev {
-                // Enter keeps the text, then saves the form or runs the field's `do`.
-                TextInputEvent::Submit(text) if f.live || !text.trim().is_empty() => {
-                    this.on_change(f.submit(text.trim().to_string()), cx);
-                    if !f.ops.is_empty() {
-                        this.on_ops(f.artifact.clone(), format!("{}#{}", f.artifact, f.key), f.ops.clone(), cx);
+            let key = id.clone();
+            cx.subscribe(&input, move |this: &mut Shell, input, ev: &TextInputEvent, cx| {
+                let Some(f) = this.canvas.inputs.borrow().get(&key).map(|t| t.field.clone()) else { return };
+                match ev {
+                    TextInputEvent::Submit(text) => this.field_submit(&key, &f, text, cx),
+                    TextInputEvent::Cancel => {
+                        if let Some(t) = this.canvas.inputs.borrow_mut().get_mut(&key) {
+                            (t.shown, t.quiet_blur) = (None, true);
+                        }
+                        input.update(cx, |i, cx| {
+                            i.replace_text(f.value.clone(), cx);
+                            i.request_focus(false, cx);
+                        });
+                        if f.live {
+                            this.on_change(f.restore(), cx);
+                        }
+                        if !f.cancel.is_empty() {
+                            this.on_ops(f.artifact.clone(), key.clone(), f.cancel.clone(), cx);
+                        }
                     }
+                    // A form's field is in its draft as it is typed.
+                    TextInputEvent::Changed if f.live => {
+                        let mut change = f.submit(input.read(cx).text().to_string());
+                        (change.commit, change.tell) = (false, None);
+                        this.on_change(change, cx);
+                    }
+                    _ => {}
                 }
-                // A form's field is in its draft as it is typed.
-                TextInputEvent::Changed if f.live => {
-                    let mut change = f.submit(input.read(cx).text().to_string());
-                    (change.commit, change.tell) = (false, None);
-                    this.on_change(change, cx);
-                }
-                _ => {}
             })
             .detach();
-            inputs.insert(id.clone(), (input, field));
+            inputs.insert(id.clone(), TileField { input, field: field.clone(), shown: None, quiet_blur: false });
         }
-        inputs.get(&id).map(|(input, _)| input.clone().into_any_element())
+        let t = inputs.get_mut(&id)?;
+        let text = t.input.read(cx).text().to_string();
+        let (replace, focus) = field_sync(t.shown.as_deref(), &field.value, &text, field.autofocus);
+        if replace.is_some() || focus {
+            t.input.update(cx, |i, cx| {
+                if let Some(text) = replace {
+                    i.replace_text(text, cx);
+                }
+                if focus {
+                    i.request_focus(true, cx);
+                }
+            });
+        }
+        if t.shown.as_deref() != Some(field.value.as_str()) {
+            t.quiet_blur = false;
+        }
+        t.shown = Some(field.value.clone());
+        t.field = field;
+        Some(t.input.clone().into_any_element())
     }
 
     fn on_menu(&mut self, menu: MenuExtra) {
@@ -697,6 +741,49 @@ impl GenuiHost for Shell {
     }
 }
 
+/// A tile's Input editor: the field it draws and the state value it last showed (`None` after a submit
+/// or Escape, so the next draw shows the state again); `quiet_blur`: Escape let go of the keyboard, so
+/// the blur that follows saves nothing.
+pub(crate) struct TileField {
+    input: Entity<TextInput>,
+    field: Field,
+    shown: Option<String>,
+    quiet_blur: bool,
+}
+
+/// What a tile's editor does when drawn with the state's `value`, having last shown `shown` and holding
+/// `text`: the text to put in (when the state changed under it) and whether to take the keyboard (a
+/// field shown only in a state, as it opens). While the state stays what it showed, the user's typing
+/// is left alone.
+pub(crate) fn field_sync(shown: Option<&str>, value: &str, text: &str, autofocus: bool) -> (Option<String>, bool) {
+    if shown == Some(value) {
+        return (None, false);
+    }
+    ((text != value).then(|| value.to_string()), autofocus)
+}
+
+impl Shell {
+    /// Enter (Ctrl+Enter in a text area): keeps the text, then saves the form or runs the field's `do`.
+    fn field_submit(&mut self, key: &str, f: &Field, text: &str, cx: &mut Context<Self>) {
+        if !f.live && text.trim().is_empty() {
+            return;
+        }
+        if let Some(t) = self.canvas.inputs.borrow_mut().get_mut(key) {
+            (t.shown, t.quiet_blur) = (None, true);
+        }
+        self.on_change(f.submit(text.trim().to_string()), cx);
+        if !f.ops.is_empty() {
+            self.on_ops(f.artifact.clone(), key.to_string(), f.ops.clone(), cx);
+        }
+    }
+
+    /// A text area lost the keyboard: a click elsewhere saves it, unless Enter or Escape just closed it.
+    fn field_blur(&mut self, key: &str, text: String, cx: &mut Context<Self>) {
+        let Some(f) = self.canvas.inputs.borrow().get(key).filter(|t| t.shown.is_some() && !t.quiet_blur).map(|t| t.field.clone()) else { return };
+        self.field_submit(key, &f, &text, cx);
+    }
+}
+
 impl Canvas {
     /// Writes a tile's state to its state.json (atomically).
     pub(crate) fn save_state(&self, artifact: &str) {
@@ -710,12 +797,12 @@ impl Canvas {
 
     /// The Input fields of these tiles: (field, artifact, key).
     pub(crate) fn inputs_of(&self, tiles: &HashSet<String>) -> Vec<(Entity<TextInput>, String, String)> {
-        self.inputs.borrow().values().filter(|(_, f)| tiles.contains(&f.artifact)).map(|(i, f)| (i.clone(), f.artifact.clone(), f.key.clone())).collect()
+        self.inputs.borrow().values().filter(|t| tiles.contains(&t.field.artifact)).map(|t| (t.input.clone(), t.field.artifact.clone(), t.field.key.clone())).collect()
     }
 
     /// Does a tile's Input field have the keyboard? Then keys are typed into it, not into the composer.
     pub(crate) fn input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.inputs.borrow().values().any(|(input, _)| input.focus_handle(cx).is_focused(window))
+        self.inputs.borrow().values().any(|t| t.input.focus_handle(cx).is_focused(window))
     }
 }
 
@@ -789,5 +876,24 @@ impl Shell {
         let update = self.canvas.views.get(artifact).map_or_else(Default::default, |v| v.update);
         let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang(), stage, update };
         os_genui::render_spec(self, el, path, &scope, cx)
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::field_sync;
+
+    #[test]
+    fn an_editor_opens_on_the_kept_text_and_leaves_typing_alone() {
+        // The sticky's pencil copies the note into the draft: the editor shows it and takes the keyboard.
+        assert_eq!(field_sync(None, "Call mom", "", true), (Some("Call mom".into()), true));
+        // While the state stays what it showed, the user's typing is theirs.
+        assert_eq!(field_sync(Some("Call mom"), "Call mom", "Call mom on Sunday", true), (None, false));
+        // After Escape or a submit (shown is None) the next draw shows the state again: the old text.
+        assert_eq!(field_sync(None, "Call mom", "Call mom on Sunday", true), (Some("Call mom".into()), true));
+        // A field that is always there is refreshed but never takes the keyboard by itself.
+        assert_eq!(field_sync(Some(""), "Rome", "", false), (Some("Rome".into()), false));
+        // A form's field typed into: the draft already holds the text, nothing to put back.
+        assert_eq!(field_sync(Some("Ro"), "Rom", "Rom", false), (None, false));
     }
 }

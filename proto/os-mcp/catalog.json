@@ -395,12 +395,14 @@
       }
     },
     "Input": {
-      "desc": "a single-line text field, Enter submits; needs key; use on_change agent to receive what the user typed",
+      "desc": "a text field showing {{state.<key>}}, Enter submits (multiline: a text area, Enter breaks the line, Ctrl+Enter or a click elsewhere saves); Escape puts the kept text back and runs cancel; needs key; use on_change agent to receive what the user typed",
       "props": {
         "label": { "type": "text" },
         "placeholder": { "type": "text" },
         "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" },
-        "do": { "type": "ops", "desc": "operations run after Enter keeps the text (outside a Form)" }
+        "do": { "type": "ops", "desc": "operations run after Enter keeps the text (outside a Form)" },
+        "multiline": { "type": "boolean", "desc": "a text area of three lines (it scrolls past them) for notes" },
+        "cancel": { "type": "ops", "desc": "operations run after Escape (close an editor: set writing false)" }
       }
     },
     "Actions": {

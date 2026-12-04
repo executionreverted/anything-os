@@ -309,7 +309,12 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
         }
         "Segmented" | "Input" => {
             let label = if props::s(el, "label").is_empty() { 0.0 } else { interact::FIELD_LABEL };
-            Est::fixed(label + if ty(el) == "Input" { interact::INPUT_H } else { interact::SEGMENTED_H })
+            let field = match ty(el) {
+                "Input" if props::get(el, "multiline").and_then(Value::as_bool) == Some(true) => interact::INPUT_AREA_H,
+                "Input" => interact::INPUT_H,
+                _ => interact::SEGMENTED_H,
+            };
+            Est::fixed(label + field)
         }
         "Actions" => {
             let w: f32 = props::items(el, "items")
