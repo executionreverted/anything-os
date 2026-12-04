@@ -56,6 +56,8 @@ pub fn t(key: &'static str) -> &'static str {
         "preview" => ("QUICK LOOK", "HIZLI BAKIŞ"),
         "key_space" => ("SPACE", "BOŞLUK"),
         "agent" => ("AGENT", "AJAN"),
+        "more" => ("MORE", "DAHA FAZLA"),
+        "path" => ("PATH", "YOL"),
         "search_names" => ("SEARCHING NAMES, TAB FOR CONTENTS", "ADLARDA ARANIYOR, İÇERİK İÇİN TAB"),
         "search_content" => ("SEARCHING CONTENTS, TAB FOR NAMES", "İÇERİKTE ARANIYOR, ADLAR İÇİN TAB"),
         "close_search" => ("CLOSE SEARCH", "ARAMAYI KAPAT"),

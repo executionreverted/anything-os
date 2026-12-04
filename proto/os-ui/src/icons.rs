@@ -96,6 +96,7 @@ icons! {
     SortDesc => "arrow-down-wide-narrow",
     Eye => "eye",
     EyeOff => "eye-off",
+    PanelLeft => "panel-left",
     PanelRight => "panel-right",
     ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
@@ -226,8 +227,11 @@ pub struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // A long tooltip (a full file name) wraps inside a small window instead of leaving it.
+        let max_w = (f32::from(window.viewport_size().width) - 16.0).clamp(120.0, 420.0);
         div()
+            .max_w(px(max_w))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -240,8 +244,8 @@ impl Render for Tip {
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
             .text_color(style::text())
-            .child(self.text.clone())
-            .children(self.keys.clone().map(|k| div().text_color(style::muted()).child(k)))
+            .child(div().min_w_0().child(self.text.clone()))
+            .children(self.keys.clone().map(|k| div().flex_none().text_color(style::muted()).child(k)))
     }
 }
 

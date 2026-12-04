@@ -10,6 +10,7 @@ mod fsops;
 mod highlight;
 mod i18n;
 mod jobs;
+mod layout;
 mod menu;
 mod panel;
 mod places;
@@ -120,6 +121,8 @@ pub struct Files {
     watcher: Option<notify::RecommendedWatcher>,
     watch_tx: UnboundedSender<()>,
     pub grid_cols: usize,
+    /// The view for the window's current size (layout.rs), set each frame.
+    pub lay: layout::Layout,
     pub scroll: UniformListScrollHandle,
     pub focus: FocusHandle,
     pub panel: panel::Panel,
@@ -207,6 +210,7 @@ impl Files {
             watcher: None,
             watch_tx,
             grid_cols: 4,
+            lay: layout::Layout::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             panel: panel::Panel::new(preview_w),

@@ -4,6 +4,7 @@ pub mod chrome;
 pub mod dither;
 pub mod dotmatrix;
 pub mod edit;
+pub mod fit;
 #[cfg(target_os = "linux")]
 pub mod fswatch;
 pub mod icons;

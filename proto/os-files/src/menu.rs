@@ -45,6 +45,16 @@ pub enum Act {
     Sort(SortKey),
     ToggleHidden,
     SelectAll,
+    // Header keys that a small window folds into its More menu.
+    Navigate(Location),
+    Back,
+    Forward,
+    Up,
+    Search,
+    ToggleView,
+    TogglePanel,
+    SortMenu,
+    AgentMenu,
 }
 
 pub enum Text {
@@ -307,6 +317,82 @@ impl Files {
         self.menu = Some(Menu::new(x, y, t("sort").into(), items));
     }
 
+    /// The places (and drives) as a menu: the sidebar of a window too narrow for one.
+    pub fn places_menu(&mut self, x: f32, y: f32) {
+        let mut items: Vec<MenuItem> = self
+            .places
+            .iter()
+            .map(|pl| MenuItem {
+                checked: self.search.is_none() && self.loc == pl.location,
+                text: Text::Raw(t(pl.key).upper()),
+                ..item(pl.icon, "places", None, Act::Navigate(pl.location.clone()))
+            })
+            .collect();
+        if !self.drives.is_empty() {
+            items.push(sep());
+        }
+        for d in &self.drives {
+            let ic = if d.removable { Icon::Usb } else { Icon::HardDrive };
+            let act = match &d.mount {
+                Some(m) => Act::Navigate(Location::Dir(m.clone())),
+                None => Act::Mount(d.device.clone()),
+            };
+            let on = d.mount.as_ref().map_or(false, |m| self.search.is_none() && self.loc == Location::Dir(m.clone()));
+            items.push(MenuItem { checked: on, text: Text::Raw(d.label.upper()), ..item(ic, "drives", None, act) });
+        }
+        self.menu = Some(Menu::new(x, y, t("places").into(), items));
+    }
+
+    /// The folders a folded breadcrumb hides, outermost first.
+    pub fn crumbs_menu(&mut self, x: f32, y: f32, hidden: Vec<(String, PathBuf, Option<Icon>)>) {
+        let items = hidden
+            .into_iter()
+            .map(|(name, path, ic)| {
+                let text = if name.is_empty() { fsops::display_path(&path) } else { name };
+                MenuItem { text: Text::Raw(text), ..item(ic.unwrap_or(Icon::Folder), "path", None, Act::Navigate(Location::Dir(path))) }
+            })
+            .collect();
+        self.menu = Some(Menu::new(x, y, t("path").into(), items));
+    }
+
+    /// What the header has no room for, by toolbar level.
+    pub fn more_menu(&mut self, x: f32, y: f32) {
+        use crate::layout::Toolbar;
+        let tb = self.lay.toolbar;
+        let grid = self.fv.view == crate::config::View::Grid;
+        let mut items = Vec::new();
+        if tb <= Toolbar::Tiny {
+            items.push(item(Icon::ChevronLeft, "back", Some("ALT ←"), Act::Back));
+        }
+        if tb <= Toolbar::Narrow {
+            items.push(item(Icon::ArrowUp, "up", Some("ALT ↑"), Act::Up));
+        }
+        if tb <= Toolbar::Medium {
+            items.push(item(Icon::ChevronRight, "forward", Some("ALT →"), Act::Forward));
+        }
+        if tb <= Toolbar::Tiny {
+            items.push(item(Icon::Search, "search", Some("CTRL F"), Act::Search));
+        }
+        items.push(sep());
+        if tb <= Toolbar::Narrow {
+            let (ic, key, hint) = if grid { (Icon::List, "view_list", "CTRL 1") } else { (Icon::Grid, "view_grid", "CTRL 2") };
+            items.push(item(ic, key, Some(hint), Act::ToggleView));
+        }
+        items.push(item(if self.fv.desc { Icon::SortDesc } else { Icon::SortAsc }, "sort", None, Act::SortMenu));
+        items.push(MenuItem { checked: self.prefs.hidden, ..item(Icon::Eye, "m_hidden", Some("CTRL H"), Act::ToggleHidden) });
+        if self.cwd().is_some() {
+            items.push(item(Icon::FolderPlus, "m_new_folder", Some("CTRL ⇧ N"), Act::NewFolder));
+        }
+        if self.lay.panel {
+            items.push(MenuItem { checked: self.panel.open, ..item(Icon::PanelRight, "preview", None, Act::TogglePanel) });
+        }
+        if tb <= Toolbar::Narrow {
+            items.push(sep());
+            items.push(item(Icon::Sparkles, "agent", None, Act::AgentMenu));
+        }
+        self.menu = Some(Menu::new(x, y, t("more").into(), items));
+    }
+
     fn open_with_menu(&mut self, x: f32, y: f32) {
         let Some(e) = self.cursor_entry().cloned() else { return };
         let mime = fsops::mime_of(&e.path, e.is_dir);
@@ -403,14 +489,17 @@ impl Files {
 
     /// Window position just below the cursor's item (for keyboard-opened menus).
     pub fn cursor_point(&self) -> (f32, f32) {
-        use crate::ui::{CELL_H, COLS_H, HEADER_H, PAD, ROW_H, SIDEBAR_W};
-        let x = PAD + SIDEBAR_W + PAD + 80.0;
+        use crate::ui::{COLS_H, HEADER_H, ROW_H};
+        let l = &self.lay;
+        let side = if l.sidebar_w > 0.0 { l.sidebar_w + l.pad } else { 0.0 };
+        let x = l.pad + side + 40.0;
+        let cols_h = if l.col_header { COLS_H } else { 0.0 };
         let y = match (self.fv.view, self.cursor) {
-            (crate::config::View::List, Some(c)) => HEADER_H + PAD + COLS_H + (c.min(14) as f32 + 1.0) * ROW_H,
-            (crate::config::View::Grid, Some(c)) => HEADER_H + PAD + ((c / self.grid_cols.max(1)).min(3) as f32 + 0.9) * CELL_H,
-            _ => HEADER_H + PAD + 40.0,
+            (crate::config::View::List, Some(c)) => HEADER_H + l.pad + cols_h + (c.min(14) as f32 + 1.0) * ROW_H,
+            (crate::config::View::Grid, Some(c)) => HEADER_H + l.pad + ((c / self.grid_cols.max(1)).min(3) as f32 + 0.9) * l.grid.row_h(),
+            _ => HEADER_H + l.pad + 40.0,
         };
-        (x, y)
+        (x, y.min(l.vh - 40.0))
     }
 
     pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +576,25 @@ impl Files {
             Act::Sort(k) => self.sort_by(k),
             Act::ToggleHidden => self.toggle_hidden(),
             Act::SelectAll => self.select_all(),
+            Act::Navigate(loc) => self.navigate(loc, None, cx),
+            Act::Back => self.go_back(cx),
+            Act::Forward => self.go_forward(cx),
+            Act::Up => self.go_up(cx),
+            Act::Search => self.open_search(window, cx),
+            Act::ToggleView => {
+                use crate::config::{FolderView, View};
+                let view = if self.fv.view == View::Grid { View::List } else { View::Grid };
+                self.set_view(FolderView { view, ..self.fv });
+            }
+            Act::TogglePanel => self.toggle_panel(),
+            Act::SortMenu => {
+                let (x, y) = menu_at.unwrap_or_else(|| self.cursor_point());
+                self.sort_menu(x, y);
+            }
+            Act::AgentMenu => {
+                let (x, y) = menu_at.unwrap_or_else(|| self.cursor_point());
+                self.ai_menu(x, y);
+            }
         }
         cx.notify();
     }
@@ -507,7 +615,8 @@ impl Files {
         let m = self.menu.as_ref()?;
         let body_h: f32 = m.items.iter().map(|i| if i.act.is_some() { ITEM_H } else { SEP_H }).sum();
         let h = 12.0 + HEAD_H + body_h;
-        let x = m.x.min(vw - MENU_W - 8.0).max(8.0);
+        let menu_w = MENU_W.min(vw - 16.0).max(120.0);
+        let x = m.x.min(vw - menu_w - 8.0).max(8.0);
         let below = m.y + h + 8.0 < vh;
         let y = if below { m.y } else { (m.y - h).max(8.0) };
         let p = m.pop.get().clamp(0.0, 1.2);
@@ -598,7 +707,7 @@ impl Files {
                         .absolute()
                         .left(px(x))
                         .top(px(top))
-                        .w(px(MENU_W))
+                        .w(px(menu_w))
                         .h(px(shown_h))
                         .overflow_hidden()
                         .opacity(p.min(1.0))
@@ -613,7 +722,7 @@ impl Files {
                             div()
                                 .absolute()
                                 .left_0()
-                                .w(px(MENU_W - 2.0))
+                                .w(px(menu_w - 2.0))
                                 .when(below, |d| d.top_0())
                                 .when(!below, |d| d.bottom_0())
                                 .p(px(6.0))
