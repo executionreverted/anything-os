@@ -10,6 +10,7 @@ pub mod icons;
 pub mod input;
 pub mod look;
 pub mod motion;
+pub mod perf;
 pub mod plates;
 pub mod style;
 pub mod textmenu;

@@ -18,6 +18,8 @@ pub struct Pacer {
     tier: Tier,
     /// Lean stop-motion rate (`OS_BACKDROP_LEAN_IDLE_FPS`); 0 keeps the field still.
     lean_idle_fps: f32,
+    /// Turbo performance mode: on any tier, only frames for a change (as the still tier), no boost.
+    pub turbo: bool,
     cover: Cover,
     locked: bool,
     pub on_battery: bool,
@@ -37,6 +39,7 @@ impl Pacer {
         Self {
             tier,
             lean_idle_fps,
+            turbo: false,
             cover: Cover::default(),
             locked: false,
             on_battery: false,
@@ -51,7 +54,7 @@ impl Pacer {
     /// Marks the look as changed; Full also boosts for a moment.
     pub fn changed(&mut self, now: Instant) {
         self.dirty = true;
-        if self.tier == Tier::Gpu {
+        if self.tier == Tier::Gpu && !self.turbo {
             self.boost_until = Some(now + BOOST);
         }
     }
@@ -96,7 +99,7 @@ impl Pacer {
     /// The continuous frame rate wanted now; 0 means only dirty frames. `anim`: the rate Lean steps
     /// what is in flight at (rings, the edge light, parallax; 0: nothing, `Field::lean_fps`).
     pub fn fps(&self, now: Instant, anim: f32) -> f32 {
-        if self.dark() {
+        if self.dark() || self.turbo {
             return 0.0;
         }
         match self.tier {
@@ -164,6 +167,20 @@ pub fn on_battery() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turbo_draws_only_changes_on_every_tier() {
+        let now = Instant::now();
+        for tier in [Tier::Gpu, Tier::Cpu] {
+            let mut p = Pacer::new(tier, 4.0);
+            p.turbo = true;
+            p.changed(now);
+            assert_eq!(p.due(now, 4.0), Some(now), "{tier:?}: a change is drawn");
+            p.drawn(now);
+            assert_eq!(p.fps(now, 4.0), 0.0, "{tier:?}: no boost, no idle rate, no Lean steps");
+            assert_eq!(p.due(now + Duration::from_secs(1), 4.0), None, "{tier:?}: then it sleeps");
+        }
+    }
 
     #[test]
     fn lean_is_still_when_idle() {

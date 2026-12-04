@@ -79,6 +79,18 @@ local function full_tier()
     return false
 end
 
+-- Turbo performance mode (os_ui perf.rs): settings.json "performance": "turbo", set only by the user in
+-- Settings > Appearance or first-run setup (both reload Hyprland after writing it).
+local function turbo()
+    local f = io.open(home .. "/.config/os/settings.json", "r")
+    if not f then
+        return false
+    end
+    local perf = f:read("a"):match('"performance"%s*:%s*"(%a+)"')
+    f:close()
+    return perf == "turbo"
+end
+
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 load_if_exists(home .. "/.config/os/display.lua")
 
@@ -222,6 +234,18 @@ end
 -- CPU tier) on the calm curve. This is its only definition; the shell crossfades its tiles, the seam and
 -- the tab pill in the same time on the same curve (deskmotion.rs SWITCH_SECS, bar/wstabs.rs).
 hl.animation({ leaf = "workspaces", enabled = true, speed = lean and 1.4 or 2.0, bezier = "os-calm", style = "slidefade 1%" })
+
+-- ---- Turbo (old machines) ----
+-- No compositor animations, no blur, no shadows, and frames only when something on screen changed.
+-- Applied last among the system's settings so it wins over the tiers above; user.lua still comes after.
+if turbo() then
+    hl.config({
+        animations = { enabled = false },
+        decoration = { blur = { enabled = false }, shadow = { enabled = false } },
+        misc = { vfr = true },
+    })
+end
+-- ---- end Turbo ----
 
 -- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
 -- their direction (Super+J toggles it); Super+P pseudotiles.

@@ -9,6 +9,8 @@
 //! 4. first-boot guess: any `/dev/dri/renderD128..=135` → Full, otherwise Lean
 //!
 //! Reduce motion comes from settings.json `"reduce_motion": true` or env `OS_MOTION=off`.
+//! Turbo (perf.rs: settings.json `"performance": "turbo"`, or env `OS_PERFORMANCE=turbo`) forces the Lean
+//! tier and reduce motion on top of those (env `OS_LOOK` still wins for the tier).
 //! The colour theme comes from env `OS_THEME`, then settings.json `"theme": "paper"|"graphite"|"signal"`
 //! (default paper); style.rs reads it through `theme()` on every colour call, so a window follows a
 //! change at its next frame (`watch` makes that frame happen in apps that are otherwise idle).
@@ -16,6 +18,7 @@
 //! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
 //! `look()` is cached; call `refresh()` from an idle tick or a render (it re-reads only when settings.json,
 //! gfx-tier or a theme file changed) and `invalidate()` when the backdrop says hello.
+use crate::perf::Performance;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -85,6 +88,9 @@ pub struct Look {
     /// surface level and the Lean lift from it.
     pub window_opacity: u8,
     pub theme: Theme,
+    /// Turbo performance mode (perf.rs): implies Lean and reduce motion; surfaces drop their remaining
+    /// fluff (idle glows, peek thumbnails) on it.
+    pub turbo: bool,
 }
 
 /// The theme's `window_opacity` bounds (the os-theme schema) and its shipped default.
@@ -224,6 +230,7 @@ struct Inputs {
     env_look: Option<String>,
     env_motion: Option<String>,
     env_theme: Option<String>,
+    env_perf: Option<String>,
     settings: Option<serde_json::Value>,
     gfx_tier: Option<String>,
     render_node: bool,
@@ -238,6 +245,7 @@ impl Inputs {
             env_look: std::env::var("OS_LOOK").ok(),
             env_motion: std::env::var("OS_MOTION").ok(),
             env_theme: std::env::var("OS_THEME").ok(),
+            env_perf: std::env::var("OS_PERFORMANCE").ok(),
             settings: read(settings_path()).and_then(|s| serde_json::from_str(&s).ok()),
             gfx_tier: read(gfx_tier_path()),
             render_node: (128..=135).any(|n| std::path::Path::new(&format!("/dev/dri/renderD{n}")).exists()),
@@ -262,10 +270,17 @@ fn resolve(i: &Inputs) -> Look {
         _ => Backdrop::Absent,
     };
     let setting = |key: &str| i.settings.as_ref().and_then(|s| s.get(key));
+    let turbo = i
+        .env_perf
+        .as_deref()
+        .and_then(Performance::parse)
+        .unwrap_or_else(|| Performance::from_settings(i.settings.as_ref()))
+        == Performance::Turbo;
     let tier = i
         .env_look
         .as_deref()
         .and_then(parse_tier)
+        .or(turbo.then_some(Tier::Lean))
         .or_else(|| setting("look").and_then(|v| v.as_str()).and_then(parse_tier))
         .or(match backdrop {
             Backdrop::Gpu => Some(Tier::Full),
@@ -279,7 +294,8 @@ fn resolve(i: &Inputs) -> Look {
         .and_then(Theme::parse)
         .or_else(|| setting("theme").and_then(|v| v.as_str()).and_then(Theme::parse))
         .unwrap_or_default();
-    let reduce_motion = setting("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
+    let reduce_motion = turbo
+        || setting("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
         || i.env_motion.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("off"));
     let window_opacity = i
         .themes
@@ -287,7 +303,7 @@ fn resolve(i: &Inputs) -> Look {
         .rev()
         .find_map(|t| theme_int(t.as_deref()?, "window_opacity"))
         .map_or(WINDOW_OPACITY_DEFAULT, |v| v.clamp(WINDOW_OPACITY.0 as i64, WINDOW_OPACITY.1 as i64) as u8);
-    Look { tier, reduce_motion, backdrop, window_opacity, theme }
+    Look { tier, reduce_motion, backdrop, window_opacity, theme, turbo }
 }
 
 #[cfg(test)]
@@ -324,7 +340,7 @@ mod tests {
             ("still", Tier::Lean, Backdrop::Still),
         ] {
             let i = Inputs { gfx_tier: Some(file.into()), render_node: true, ..Default::default() };
-            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper }, "{file}");
+            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }, "{file}");
         }
     }
 
@@ -347,7 +363,7 @@ mod tests {
         };
         assert_eq!(
             resolve(&i),
-            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper }
+            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }
         );
     }
 
@@ -358,6 +374,31 @@ mod tests {
         let i = Inputs { env_motion: Some("OFF".into()), ..Default::default() };
         assert!(resolve(&i).reduce_motion);
         assert!(!resolve(&Inputs::default()).reduce_motion);
+    }
+
+    #[test]
+    fn turbo_forces_lean_and_reduce_motion() {
+        let mut i = Inputs {
+            settings: Some(json!({"performance": "turbo", "look": "full", "reduce_motion": false})),
+            gfx_tier: Some("gpu".into()),
+            render_node: true,
+            ..Default::default()
+        };
+        let l = resolve(&i);
+        assert_eq!((l.turbo, l.tier, l.reduce_motion, l.backdrop), (true, Tier::Lean, true, Backdrop::Gpu));
+        // The developer's tier override still wins; turbo keeps reduce motion.
+        i.env_look = Some("full".into());
+        assert_eq!((resolve(&i).tier, resolve(&i).reduce_motion), (Tier::Full, true));
+        // Balanced changes nothing; the env switches it either way.
+        i.env_look = None;
+        i.settings = Some(json!({"performance": "balanced", "look": "full"}));
+        let l = resolve(&i);
+        assert_eq!((l.turbo, l.tier, l.reduce_motion), (false, Tier::Full, false));
+        i.env_perf = Some("turbo".into());
+        assert!(resolve(&i).turbo);
+        i.settings = Some(json!({"performance": "turbo"}));
+        i.env_perf = Some("balanced".into());
+        assert!(!resolve(&i).turbo);
     }
 
     #[test]

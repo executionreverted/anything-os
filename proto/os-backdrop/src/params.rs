@@ -287,6 +287,20 @@ impl Field {
         f
     }
 
+    /// Draws as the still tier does (turbo, or the still tier itself): no parallax, the edge light as
+    /// it holds.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
+        if still {
+            self.last_pointer = f32::NEG_INFINITY;
+            self.shift.iter_mut().for_each(|s| {
+                s.target = 0.0;
+                s.x = 0.0;
+                s.v = 0.0;
+            });
+        }
+    }
+
     /// The field printed on paper (the light theme) or lit in the dark.
     pub fn with_paper(mut self, paper: bool) -> Self {
         self.paper = paper;
@@ -368,7 +382,7 @@ impl Field {
             }
             ClientMsg::Pointer { x, y } => {
                 // The spring carries it from here: Lean draws while it moves (`lean_fps`), Full anyway.
-                if self.full {
+                if self.full && !self.still {
                     let to = |v: Option<f32>| (0.5 - v.unwrap_or(0.5).clamp(0.0, 1.0)) * 2.0 * SHIFT_MAX;
                     self.shift[0].target = to(*x);
                     self.shift[1].target = to(*y);
@@ -704,6 +718,13 @@ mod tests {
             f.apply(&ClientMsg::Pointer { x: Some(1.0), y: Some(1.0) }, 0.0);
             assert_eq!((f.shift[0].target, f.lean_fps(0.0)), (0.0, 0.0), "{tier:?}");
         }
+        // Turbo on the GPU tier draws as the still tier does.
+        let mut turbo = Field::new(Tier::Gpu);
+        turbo.apply(&ClientMsg::Pointer { x: Some(1.0), y: Some(0.0) }, 0.0);
+        turbo.set_still(true);
+        assert_eq!(turbo.shift[0].target, 0.0, "turbo drops the parallax at once");
+        turbo.apply(&ClientMsg::Pointer { x: Some(1.0), y: Some(0.0) }, 1.0);
+        assert_eq!(turbo.shift[0].target, 0.0, "and takes no more");
         let mut still = Field::new(Tier::Still);
         still.apply(&ClientMsg::State { mode: Mode::Alert }, 0.0);
         assert!(still.uniforms(0.0, 1.0).edge[0] > 0.1, "the still tier draws the tone as it holds");

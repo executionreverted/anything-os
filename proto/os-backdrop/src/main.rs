@@ -103,6 +103,8 @@ struct App {
     /// A frame callback is outstanding: no drawing until it fires.
     frame_pending: bool,
     output_name: OutputName,
+    /// Turbo performance mode (settings.json): frames only for a change, as the still tier.
+    turbo: bool,
     exit: bool,
 }
 
@@ -164,6 +166,17 @@ impl App {
         (now - self.start).as_secs_f32()
     }
 
+    /// Turbo on or off: the field holds still (no parallax, no breathing edge, no idle frames).
+    fn set_turbo(&mut self, on: bool) {
+        log::info!("turbo {}", if on { "on" } else { "off" });
+        self.turbo = on;
+        self.pacer.turbo = on;
+        self.field.set_still(on || self.tier == Tier::Still);
+        if on {
+            self.field.clear_rings();
+        }
+    }
+
     fn lean(&self) -> bool {
         self.tier != Tier::Gpu
     }
@@ -184,7 +197,7 @@ impl App {
             }
             Event::Msg(msg, _) => {
                 if self.field.apply(&msg, t).redraw {
-                    if self.tier == Tier::Still {
+                    if self.tier == Tier::Still || self.turbo {
                         self.field.clear_rings();
                     }
                     self.pacer.changed(now);
@@ -227,6 +240,10 @@ impl App {
             self.pacer.changed(now);
         }
         let change = self.theme.poll(now);
+        if let Some(turbo) = change.turbo {
+            self.set_turbo(turbo);
+            self.pacer.changed(now);
+        }
         if let Some(paper) = change.paper {
             self.field.paper = paper;
             self.pacer.changed(now);
@@ -499,6 +516,7 @@ fn run() -> i32 {
         scaler,
         frame_pending: false,
         output_name: OutputName::default(),
+        turbo: false,
         exit: false,
     };
 
@@ -536,6 +554,9 @@ fn run() -> i32 {
         log::warn!("no settings watcher: the theme is checked every few seconds");
     }
     app.theme = theme::Watch::new(evented);
+    if app.theme.turbo() {
+        app.set_turbo(true);
+    }
     if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
         log::info!("not under Hyprland: no cover detection");
     }

@@ -2,7 +2,8 @@
 //! `"theme"`, default paper. Paper prints the field (light sheet, ink dots); graphite and signal keep
 //! the dark room. An inotify watcher (os-ui's fswatch.rs) says when settings.json changed, so a switch in
 //! Settings shows without a restart and nothing wakes at rest; without inotify the file is checked every
-//! few seconds (one stat). The same check notices the backdrop photo setting (photo.rs).
+//! few seconds (one stat). The same check notices the backdrop photo setting (photo.rs) and the
+//! performance mode (`"performance": "turbo"`, os-ui perf.rs; env `OS_PERFORMANCE` wins).
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -34,6 +35,19 @@ pub fn paper() -> bool {
     is_paper(settings().get("theme").and_then(|v| v.as_str()))
 }
 
+/// Whether a performance value (or none) is turbo.
+fn is_turbo(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.trim().eq_ignore_ascii_case("turbo"))
+}
+
+/// Turbo performance mode is on: the field draws only on changes.
+pub fn turbo() -> bool {
+    match std::env::var("OS_PERFORMANCE") {
+        Ok(p) if matches!(p.trim().to_ascii_lowercase().as_str(), "turbo" | "balanced") => is_turbo(Some(&p)),
+        _ => is_turbo(settings().get("performance").and_then(|v| v.as_str())),
+    }
+}
+
 /// The backdrop photo's path (`OS_BACKDROP_PHOTO`, then settings.json), if one is set.
 pub fn photo() -> Option<PathBuf> {
     match std::env::var("OS_BACKDROP_PHOTO") {
@@ -52,6 +66,7 @@ pub struct Watch {
     stamp: Option<SystemTime>,
     paper: bool,
     photo: Option<PathBuf>,
+    turbo: bool,
     /// The watcher runs: look only when it said the file changed (`mark`), never on a timer.
     evented: bool,
     dirty: bool,
@@ -63,11 +78,12 @@ pub struct Change {
     pub paper: Option<bool>,
     /// The photo setting changed: the new path, or None for no photo.
     pub photo: Option<Option<PathBuf>>,
+    pub turbo: Option<bool>,
 }
 
 impl Watch {
     pub fn new(evented: bool) -> Self {
-        Self { checked: Instant::now(), stamp: mtime(), paper: paper(), photo: photo(), evented, dirty: false }
+        Self { checked: Instant::now(), stamp: mtime(), paper: paper(), photo: photo(), turbo: turbo(), evented, dirty: false }
     }
 
     /// The watcher saw settings.json change.
@@ -85,6 +101,11 @@ impl Watch {
         self.photo.clone()
     }
 
+    /// Turbo as read at start.
+    pub fn turbo(&self) -> bool {
+        self.turbo
+    }
+
     /// What changed since the last check.
     pub fn poll(&mut self, now: Instant) -> Change {
         let mut change = Change::default();
@@ -98,7 +119,11 @@ impl Watch {
             return change;
         }
         self.stamp = stamp;
-        let (p, f) = (paper(), photo());
+        let (p, f, t) = (paper(), photo(), turbo());
+        if t != self.turbo {
+            self.turbo = t;
+            change.turbo = Some(t);
+        }
         if p != self.paper {
             self.paper = p;
             change.paper = Some(p);
@@ -138,5 +163,13 @@ mod tests {
         assert!(is_paper(Some("neon")));
         assert!(!is_paper(Some("Graphite")));
         assert!(!is_paper(Some("signal")));
+    }
+
+    #[test]
+    fn turbo_only_when_asked() {
+        assert!(!is_turbo(None));
+        assert!(!is_turbo(Some("balanced")));
+        assert!(!is_turbo(Some("fast")));
+        assert!(is_turbo(Some(" Turbo ")));
     }
 }
