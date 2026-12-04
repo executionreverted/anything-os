@@ -1,18 +1,21 @@
 //! First-run setup in the Island (the model is onboard.rs): a detached top segment that buds out of the
 //! dock a moment after the shell starts, one step at a time. Choices apply at once (the language and
 //! the theme switch live); the work that takes time (a key saved and tested by os-settings, the starter
-//! workspaces by starter.rs) runs on a thread and reports back. While setup is open the session's
+//! workspaces by starter.rs) runs on a thread and reports back. The workspaces step edits Home and the
+//! picked workspaces before anything is written (starter.rs `Draft`): ↑↓ picks a row, typing renames it,
+//! ←→ changes its logo, Tab its hue, Ctrl+N adds a workspace, Delete removes one; Enter writes them. While setup is open the session's
 //! first prompt is held; when it ends the orb greets once (a System turn, so the System messages model
 //! rule picks its model).
 use crate::fx::Fx;
 use crate::i18n::{self, Lang, Upper};
 use crate::island::Target;
 use crate::onboard::{self, Progress, Seen, Start, Step, PHASES, TOUR};
-use crate::starter::{self, INTENTS};
+use crate::bar::wstabs::pick_el;
+use crate::starter::{self, Draft, HomeNow, Origin, INTENTS};
 use crate::wake::{channel, Sender};
 use crate::{style, AgentState, PromptKind, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Rgba};
-use os_ui::icons::{icon, Icon};
+use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::Theme;
 use os_ui::perf::Performance;
 use std::sync::mpsc::Receiver;
@@ -32,6 +35,10 @@ const GAP: f32 = 18.0;
 const BODY_TOP: f32 = 16.0;
 /// Intent chips per row.
 const COLS: usize = 4;
+/// A row of the workspaces step, the gap between rows, and a cell of its logo grid.
+const WS_ROW: f32 = 34.0;
+const WS_GAP: f32 = 6.0;
+const LOGO_CELL: f32 = 28.0;
 /// The morning brief's time unless the user moves it (08:30), and the step of the arrows.
 const BRIEF_AT: u32 = 8 * 60 + 30;
 const BRIEF_STEP: u32 = 15;
@@ -78,6 +85,10 @@ pub(crate) struct Onboard {
     /// A provider whose key was saved in this run (the agent restarts to read it).
     key_saved: Option<String>,
     picked: Vec<usize>,
+    /// The workspaces step's rows (Home, the picked intents, the user's own).
+    drafts: Vec<Draft>,
+    /// The rows were written as they are now (an edit after that writes them again).
+    ws_applied: bool,
     applying: bool,
     /// The workspaces setup made (their labels).
     made: Vec<String>,
@@ -125,6 +136,8 @@ impl Onboard {
             key_ok: false,
             key_saved: None,
             picked: Vec::new(),
+            drafts: Vec::new(),
+            ws_applied: false,
             applying: false,
             made: Vec::new(),
             brief_at: BRIEF_AT,
@@ -245,11 +258,17 @@ impl Shell {
         o.made = p.made;
         o.key_saved = p.key;
         o.picked.clear();
+        o.drafts.clear();
+        o.ws_applied = false;
         o.note = None;
         o.hit = None;
         o.sel = o.default_sel(o.step);
         onboard::save(&onboard::state_dir(), &o.progress());
         log::info!("[onboard] open at {}", o.step.id());
+        if self.onboard.step == Step::Workspaces {
+            // Resumed here: Home's row (the picks of the interrupted run are not kept).
+            self.sync_ws_drafts();
+        }
     }
 
     /// A session's first prompt, written when it goes out (setup may have changed the language meanwhile).
@@ -343,7 +362,128 @@ impl Shell {
             o.pw = (crate::onboardpw::has_password(), false);
         }
         onboard::save(&onboard::state_dir(), &o.progress());
+        if step == Step::Workspaces {
+            self.sync_ws_drafts();
+        }
         self.fx(Fx::MenuSelect, None);
+    }
+
+    /// Home as defs.json has it now (None: os-ws has not listed it).
+    fn home_now(&self) -> Option<HomeNow> {
+        self.ws.defs.iter().find(|d| d.name == starter::HOME).map(|d| HomeNow { label: d.label().to_string(), icon: d.icon.clone(), hue: d.hue.map(|h| h.key().to_string()) })
+    }
+
+    /// The workspaces step's rows follow the picks (edits made before stay).
+    fn sync_ws_drafts(&mut self) {
+        let home = self.home_now();
+        let o = &mut self.onboard;
+        let before = o.drafts.clone();
+        starter::sync_drafts(&mut o.drafts, &o.picked, home.as_ref(), i18n::lang() == Lang::Tr);
+        if o.drafts != before {
+            o.ws_applied = false;
+        }
+        o.sel = o.sel.min(o.drafts.len().saturating_sub(1));
+    }
+
+    /// Writes the workspaces step's rows: Home's changes with `os-ws set`, the others as definitions with
+    /// their starter tiles (starter.rs). Nothing to write: on to the next step.
+    fn apply_workspaces(&mut self) {
+        if self.onboard.applying {
+            return;
+        }
+        let home = self.home_now();
+        let listed: Vec<(String, i64)> = os_wsfiles::listed().into_iter().map(|(n, i, _, _)| (n, i)).collect();
+        let o = &mut self.onboard;
+        let plan = starter::plan_drafts(&o.drafts, &listed, home.as_ref(), i18n::lang() == Lang::Tr);
+        if plan.is_empty() {
+            o.ws_applied = true;
+            let paid = o.paid;
+            return self.onboard_go(onboard::after(Step::Workspaces, paid));
+        }
+        o.applying = true;
+        o.note = Some((i18n::t("ob_making").to_string(), Tone::Muted));
+        let tx = o.tx.clone();
+        let (home, mcp) = (crate::home_dir(), crate::os_mcp_path());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Applied(starter::apply(&plan, &home, &mcp)));
+        });
+    }
+
+    /// An edit of the workspaces step's rows: they are written again on Enter.
+    fn ws_edit(&mut self, f: impl FnOnce(&mut Onboard)) {
+        let o = &mut self.onboard;
+        if o.applying {
+            return;
+        }
+        f(o);
+        o.ws_applied = false;
+        o.note = None;
+        o.sel = o.sel.min(o.drafts.len().saturating_sub(1));
+    }
+
+    fn ws_add(&mut self) {
+        self.ws_edit(|o| {
+            let n = o.drafts.iter().filter(|d| d.origin == Origin::Own).count() + 1;
+            match starter::add_own(&mut o.drafts, i18n::tf("ob_ws_new", n)) {
+                Some(i) => o.sel = i,
+                None => o.note = Some((i18n::t("ob_ws_full").to_string(), Tone::Muted)),
+            }
+        });
+    }
+
+    fn ws_remove(&mut self, i: usize) {
+        self.ws_edit(|o| {
+            if let Some(Origin::Intent(k)) = starter::remove(&mut o.drafts, i) {
+                o.picked.retain(|p| *p != k);
+            }
+        });
+    }
+
+    /// Keys of the workspaces step.
+    fn onboard_ws_key(&mut self, key: &str, typed: Option<&str>, ctrl: bool) {
+        let o = &mut self.onboard;
+        let n = o.drafts.len();
+        match key {
+            "up" => o.sel = o.sel.saturating_sub(1),
+            "down" => o.sel = (o.sel + 1).min(n.saturating_sub(1)),
+            "left" | "right" => {
+                let step = if key == "left" { -1 } else { 1 };
+                self.ws_edit(|o| {
+                    let sel = o.sel;
+                    if let Some(d) = o.drafts.get_mut(sel) {
+                        d.cycle_logo(step);
+                    }
+                });
+            }
+            "tab" => self.ws_edit(|o| {
+                let sel = o.sel;
+                if let Some(d) = o.drafts.get_mut(sel) {
+                    d.cycle_hue();
+                }
+            }),
+            "n" if ctrl => self.ws_add(),
+            "delete" => {
+                let sel = o.sel;
+                self.ws_remove(sel);
+            }
+            "backspace" => self.ws_edit(|o| {
+                let sel = o.sel;
+                if let Some(d) = o.drafts.get_mut(sel) {
+                    d.edit(if ctrl { Some("") } else { None });
+                }
+            }),
+            _ => {
+                if let Some(t) = typed.filter(|_| !ctrl) {
+                    let t = t.to_string();
+                    self.ws_edit(|o| {
+                        let sel = o.sel;
+                        if let Some(d) = o.drafts.get_mut(sel) {
+                            d.edit(Some(&t));
+                        }
+                    });
+                }
+            }
+        }
     }
 
     /// Enter: the step's own action, else on to the next step.
@@ -355,7 +495,7 @@ impl Shell {
             Step::Password if !self.onboard.pw.0 && !self.onboard.pw.1 => return self.open_password(),
             Step::Agent => self.onboard.paid = self.onboard.sel == 1,
             Step::Key if !self.onboard.key_ok => return self.save_key(),
-            Step::Intents if !self.onboard.picked.is_empty() && self.onboard.made.is_empty() => return self.apply_intents(),
+            Step::Workspaces if !self.onboard.ws_applied => return self.apply_workspaces(),
             Step::Brief if self.onboard.sel == 0 => self.make_brief(),
             Step::Tour(_) if self.onboard.hit.is_none() => return,
             _ => {}
@@ -490,22 +630,6 @@ impl Shell {
         });
     }
 
-    fn apply_intents(&mut self) {
-        let o = &mut self.onboard;
-        if o.applying {
-            return;
-        }
-        let listed: Vec<(String, i64)> = os_wsfiles::listed().into_iter().map(|(n, i, _, _)| (n, i)).collect();
-        let plan = starter::plan(&o.picked, &listed, i18n::lang() == Lang::Tr);
-        o.applying = true;
-        o.note = Some((i18n::t("ob_making").to_string(), Tone::Muted));
-        let tx = o.tx.clone();
-        let (home, mcp) = (crate::home_dir(), crate::os_mcp_path());
-        std::thread::spawn(move || {
-            let _ = tx.send(Msg::Applied(starter::apply(&plan, &home, &mcp)));
-        });
-    }
-
     /// The morning brief as a scheduled job (the user's, so it is on); one setup made before is moved
     /// to the new time and turned on.
     fn make_brief(&mut self) {
@@ -610,9 +734,18 @@ impl Shell {
                 }
                 Msg::Applied(Ok(made)) => {
                     o.applying = false;
+                    o.ws_applied = true;
                     let rule = made.rule.as_deref().map(|r| i18n::tf("ob_made_rule", r)).unwrap_or_default();
-                    o.note = Some((format!("{}{rule}", i18n::tf("ob_made", format!("{} · {}", made.workspaces.join(" + "), i18n::tf("ob_tiles", made.tiles)))), Tone::Ok));
-                    o.made = made.workspaces;
+                    o.note = Some(if made.workspaces.is_empty() {
+                        (i18n::t("ob_ws_saved").to_string(), Tone::Ok)
+                    } else {
+                        (format!("{}{rule}", i18n::tf("ob_made", format!("{} · {}", made.workspaces.join(" + "), i18n::tf("ob_tiles", made.tiles)))), Tone::Ok)
+                    });
+                    for w in made.workspaces {
+                        if !o.made.contains(&w) {
+                            o.made.push(w);
+                        }
+                    }
                     onboard::save(&onboard::state_dir(), &o.progress());
                 }
                 Msg::Applied(Err(e)) => {
@@ -657,6 +790,9 @@ impl Shell {
             "escape" => return self.onboard_skip(),
             "left" if alt => return self.onboard_back(),
             _ => {}
+        }
+        if step == Step::Workspaces {
+            return self.onboard_ws_key(key, typed, ctrl);
         }
         let o = &mut self.onboard;
         let n = match step {
@@ -724,6 +860,10 @@ impl Shell {
             Step::Agent => 146.0,
             Step::Key => 132.0,
             Step::Intents => 146.0,
+            Step::Workspaces => {
+                let n = self.onboard.drafts.len().max(1) as f32;
+                n * WS_ROW + (n - 1.0) * WS_GAP + 10.0 + LOGO_CELL + 10.0 + 36.0
+            }
             Step::Brief => 146.0,
             Step::Tour(_) => 74.0,
             Step::Finish => 72.0,
@@ -819,6 +959,7 @@ impl Shell {
             Step::Agent => (t("ob_agent_title"), t("ob_agent_text")),
             Step::Key => (t("ob_key_title"), t("ob_key_text")),
             Step::Intents => (t("ob_intents_title"), t("ob_intents_text")),
+            Step::Workspaces => (t("ob_ws_title"), t("ob_ws_text")),
             Step::Brief => (t("ob_brief_title"), t("ob_brief_text")),
             Step::Tour(i) => (t(TOUR[i].title), t(TOUR[i].text)),
             Step::Finish => match &o.name_saved {
@@ -1105,6 +1246,7 @@ impl Shell {
                 };
                 div().flex().flex_col().gap(px(8.0)).children(rows).child(div().h(px(4.0))).child(preview).into_any_element()
             }
+            Step::Workspaces => self.ws_body(cx),
             Step::Brief => {
                 let time = format!("{:02}:{:02}", o.brief_at / 60, o.brief_at % 60);
                 let nudge = |id: &'static str, glyph: Icon, later: bool| {
@@ -1237,6 +1379,159 @@ impl Shell {
         }
     }
 
+    /// The workspaces step: a row per workspace (its logo, its name being typed, its hue, remove), the
+    /// logo grid for the selected row, and the keys line with ADD. Flat keys like the other steps.
+    fn ws_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let o = &self.onboard;
+        let rows = o.drafts.iter().enumerate().map(|(i, d)| {
+            let sel = o.sel == i;
+            let plate = d.hue.as_deref().and_then(os_ui::style::Plate::parse);
+            let (logo_bg, logo_ink) = match plate {
+                Some(p) => (p.fill(), p.ink()),
+                None => (style::key_hover(), style::text()),
+            };
+            let name = if d.label.is_empty() && sel {
+                div().flex().items_center().gap(px(6.0)).child(caret().h(px(16.0))).child(sans(13.0, style::faint(), i18n::t("ob_ws_name_hint")))
+            } else {
+                div().flex().items_center().gap(px(1.0)).child(sans(13.0, style::text(), d.label.clone())).children(sel.then(|| caret().h(px(16.0))))
+            };
+            let hue_key = div()
+                .id(("ob-ws-hue", i))
+                .flex_none()
+                .size(px(22.0))
+                .rounded(px(style::RADIUS_KEY))
+                .bg(plate.map_or(style::key(), |p| p.fill()))
+                .border_1()
+                .border_color(style::edge())
+                .cursor_pointer()
+                .tooltip(tip(i18n::t("ob_ws_hue").upper()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.onboard.sel = i;
+                        this.onboard_ws_key("tab", None, false);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+            let remove = (d.origin != Origin::Home).then(|| {
+                div()
+                    .id(("ob-ws-remove", i))
+                    .flex_none()
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(style::RADIUS_KEY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::key_hover()))
+                    .tooltip(tip(i18n::t("ob_ws_remove").upper()))
+                    .child(icon(Icon::Close, 12.0, style::muted()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.ws_remove(i);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+            });
+            div()
+                .id(("ob-ws", i))
+                .h(px(WS_ROW))
+                .pl(px(6.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(style::RADIUS))
+                .bg(style::key())
+                .border_1()
+                .border_color(if sel { style::text() } else { style::edge() })
+                .cursor_pointer()
+                .child(div().flex_none().size(px(24.0)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).bg(logo_bg).child(pick_el(&d.logo, 14.0, logo_ink)))
+                .child(name.flex_1().min_w(px(0.0)))
+                .children((d.origin == Origin::Home).then(|| mono(10.0, style::faint(), i18n::t("ob_ws_home_tag").upper())))
+                .child(hue_key)
+                .children(remove)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.onboard.sel = i;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
+        let current = o.drafts.get(o.sel).map(|d| d.logo.clone()).unwrap_or_default();
+        let grid = div().flex().gap(px(4.0)).children(os_wsfiles::logo::LOGOS.iter().enumerate().map(|(k, l)| {
+            let on = *l == current;
+            let name = *l;
+            div()
+                .id(("ob-ws-logo", k))
+                .flex_none()
+                .size(px(LOGO_CELL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(style::RADIUS_KEY))
+                .bg(if on { style::key_hover() } else { style::key() })
+                .border_1()
+                .border_color(if on { style::text() } else { style::edge() })
+                .cursor_pointer()
+                .tooltip(tip(crate::wsmenu::logo_name(name).upper()))
+                .child(pick_el(name, 14.0, if on { style::text() } else { style::muted() }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.ws_edit(|o| {
+                            let sel = o.sel;
+                            if let Some(d) = o.drafts.get_mut(sel) {
+                                d.logo = name.to_string();
+                            }
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        }));
+        let add = (o.drafts.len() < starter::MAX_ROWS && !o.applying).then(|| {
+            div()
+                .id("ob-ws-add")
+                .flex_none()
+                .h(px(26.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(style::RADIUS_KEY))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .cursor_pointer()
+                .tooltip(tip(format!("{}  CTRL N", i18n::t("ob_ws_add").upper())))
+                .child(icon(Icon::Plus, 12.0, style::text()))
+                .child(mono(10.0, style::text(), i18n::t("ob_ws_add").upper()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        this.ws_add();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(div().flex().flex_col().gap(px(WS_GAP)).children(rows))
+            .child(div().h(px(10.0)))
+            .child(grid)
+            .child(div().h(px(10.0)))
+            .child(div().flex().items_start().gap(px(10.0)).child(self.note_line(i18n::t("ob_ws_keys")).flex_1().min_w(px(0.0))).children(add))
+            .into_any_element()
+    }
+
     /// The note of the step (what is under way or happened), else `idle`.
     fn note_line(&self, idle: &str) -> gpui::Div {
         let (text, tone) = match &self.onboard.note {
@@ -1263,8 +1558,8 @@ impl Shell {
             Step::Key if o.key_ok => Some("ob_continue"),
             Step::Key if !o.key.trim().is_empty() && !busy => Some("ob_test"),
             Step::Key => None,
-            Step::Intents if busy => None,
-            Step::Intents if !o.picked.is_empty() && o.made.is_empty() => Some("ob_make"),
+            Step::Workspaces if busy => None,
+            Step::Workspaces if !o.ws_applied && o.drafts.len() > 1 => Some("ob_make"),
             Step::Tour(_) => None,
             Step::Finish => Some("ob_done"),
             _ => Some("ob_continue"),

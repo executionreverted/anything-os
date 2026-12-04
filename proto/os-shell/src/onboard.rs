@@ -1,6 +1,7 @@
 //! First-run setup, shown once in the Island: language, theme, the performance mode (balanced or
 //! turbo, preselected from how slow the machine looks, os_ui perf.rs), the name to call the user, the agent's
-//! provider, what the user does (intent workspaces with a starter desktop, starter.rs), whether a
+//! provider, what the user does (intent workspaces with a starter desktop, starter.rs), the workspaces
+//! themselves (Home and the picked ones: names, logos, hues; added or removed), whether a
 //! morning brief should run on weekdays and when (a scheduled job, os-rules job.rs), a five-key tour
 //! and the orb's first greeting. Every step can be skipped (Esc), the whole setup too; it is resumable:
 //! the step reached is kept in ~/.local/state/os/onboarding.json and the marker
@@ -27,6 +28,8 @@ pub(crate) enum Step {
     /// Pasting and testing a key (only after choosing one's own key).
     Key,
     Intents,
+    /// Home and the picked workspaces: their names, logos and hues, more added or some removed.
+    Workspaces,
     /// The morning brief: yes at a time, or no.
     Brief,
     /// One of the tour's keys (an index into TOUR).
@@ -48,6 +51,7 @@ impl Step {
             Step::Agent => "agent".into(),
             Step::Key => "key".into(),
             Step::Intents => "intents".into(),
+            Step::Workspaces => "workspaces".into(),
             Step::Brief => "brief".into(),
             Step::Tour(i) => format!("tour-{i}"),
             Step::Finish => "finish".into(),
@@ -64,6 +68,7 @@ impl Step {
             "agent" => Step::Agent,
             "key" => Step::Key,
             "intents" => Step::Intents,
+            "workspaces" => Step::Workspaces,
             "brief" => Step::Brief,
             "finish" => Step::Finish,
             _ => Step::Tour(s.strip_prefix("tour-")?.parse().ok().filter(|i| *i < TOUR.len())?),
@@ -74,7 +79,7 @@ impl Step {
         match self {
             Step::Lang | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
             Step::Agent | Step::Key => 1,
-            Step::Intents | Step::Brief => 2,
+            Step::Intents | Step::Workspaces | Step::Brief => 2,
             Step::Tour(_) => 3,
             Step::Finish => 4,
         }
@@ -91,7 +96,8 @@ pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
         Step::Password => Step::Agent,
         Step::Agent if paid => Step::Key,
         Step::Agent | Step::Key => Step::Intents,
-        Step::Intents => Step::Brief,
+        Step::Intents => Step::Workspaces,
+        Step::Workspaces => Step::Brief,
         Step::Brief => Step::Tour(0),
         Step::Tour(i) if i + 1 < TOUR.len() => Step::Tour(i + 1),
         Step::Tour(_) => Step::Finish,
@@ -111,7 +117,8 @@ pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
         Step::Key => Step::Agent,
         Step::Intents if paid => Step::Key,
         Step::Intents => Step::Agent,
-        Step::Brief => Step::Intents,
+        Step::Workspaces => Step::Intents,
+        Step::Brief => Step::Workspaces,
         Step::Tour(0) => Step::Brief,
         Step::Tour(i) => Step::Tour(i - 1),
         Step::Finish => Step::Tour(TOUR.len() - 1),
@@ -317,16 +324,19 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 14);
+        assert_eq!(free.len(), 15);
         assert!(!free.contains(&Step::Key), "free models need no key step");
         assert_eq!(free[2], Step::Speed);
         assert_eq!(free[4], Step::Password);
         assert_eq!(free[6], Step::Intents);
-        assert_eq!(free[7], Step::Brief);
+        assert_eq!(free[7], Step::Workspaces, "the workspaces step follows the picks");
+        assert_eq!(free[8], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
         assert_eq!(paid[6], Step::Key);
-        assert_eq!(paid.len(), 15);
+        assert_eq!(paid[8], Step::Workspaces);
+        assert_eq!(paid.len(), 16);
+        assert_eq!(Step::Workspaces.phase(), Step::Intents.phase(), "one phase with the picks");
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
             for w in path.windows(2) {
@@ -424,7 +434,10 @@ mod tests {
     fn marker_and_progress() {
         let dir = scratch("marker");
         assert_eq!(start(&dir, false), Start::Fresh);
-        let p = Progress { step: Step::Tour(2), paid: true, made: vec!["work".into(), "code".into()], key: Some("anthropic".into()) };
+        let p = Progress { step: Step::Tour(2), paid: true, made: vec!["office".into(), "code".into()], key: Some("anthropic".into()) };
+        let ws = Progress { step: Step::Workspaces, ..Progress::new() };
+        save(&dir, &ws);
+        assert_eq!(start(&dir, false), Start::Resume(ws), "an interrupted workspaces step resumes there");
         save(&dir, &p);
         assert_eq!(start(&dir, true), Start::Resume(p.clone()), "an interrupted setup resumes even after the session exists");
         mark_done(&dir);
