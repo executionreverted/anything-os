@@ -1,0 +1,101 @@
+# OS releases. Pushing a tag v<semver> (v0.4.0, or v0.4.0-beta.1 for the beta channel) builds the Linux
+# programs in an Arch container the way image/build-shell-linux.sh does, packs them with the
+# updatable part of image/rootfs into os-<version>.tar.gz, writes manifest.json (version, channel,
+# min_compatible, per-file sha256 and size, changelog), signs it with minisign and attaches all three
+# to a GitHub Release. Machines accept a release only if manifest.json verifies against the public
+# key baked into their image (/etc/os/update.pub); see proto/os-update.
+#
+# One-time setup (owner): generate the key pair offline, commit the public key, store the secret key
+# as the repository secret MINISIGN_SECRET_KEY:
+#   minisign -G -W -p update.pub -s update.key        # -W: no password (the secret store protects it)
+#   cp update.pub image/rootfs/etc/os/update.pub      # commit this
+#   gh secret set MINISIGN_SECRET_KEY < update.key    # then move update.key to offline storage
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 120
+    steps:
+      - name: Toolchain and libraries
+        run: |
+          pacman -Syu --noconfirm --needed git rustup clang cmake pkgconf wayland libxkbcommon libxkbcommon-x11 \
+            fontconfig freetype2 alsa-lib dbus openssl vulkan-icd-loader vulkan-headers libxcb minisign github-cli
+          rustup default stable
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version and channel from the tag
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          V="${GITHUB_REF_NAME#v}"
+          case "$V" in
+            *[!0-9A-Za-z.-]*|'') echo "bad tag $GITHUB_REF_NAME" >&2; exit 1 ;;
+            *-*) CHANNEL=beta ;;
+            *) CHANNEL=stable ;;
+          esac
+          MIN=$(sed -n 's/^min_compatible=//p' image/release.conf)
+          { echo "VERSION=$V"; echo "CHANNEL=$CHANNEL"; echo "MIN_COMPATIBLE=${MIN:-0.0.0}"; } >> "$GITHUB_ENV"
+
+      - name: Refuse to release without the public key
+        run: test -s image/rootfs/etc/os/update.pub || { echo "commit image/rootfs/etc/os/update.pub first (see the header of this file)" >&2; exit 1; }
+
+      - name: Build (as image/build-shell-linux.sh)
+        run: |
+          MAXLINES=400 OS_ROOT="$GITHUB_WORKSPACE" OS_TARGET="$GITHUB_WORKSPACE/target" bash image/build-shell-linux.sh
+          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update; do
+            test -x "target/release/$p" || { echo "missing target/release/$p" >&2; exit 1; }
+          done
+
+      - name: Test the updater
+        run: cargo test --release --manifest-path proto/os-update/Cargo.toml --target-dir target
+
+      - name: Pack
+        run: |
+          PREV=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/^-----BEGIN PGP/,$d' > changelog.txt
+          [ -s changelog.txt ] || git log --no-merges --pretty='- %s' "${PREV:+$PREV..}$GITHUB_REF_NAME" | head -n 60 > changelog.txt
+          BINS=""
+          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof os-update; do
+            [ -x "target/release/$p" ] && BINS="$BINS target/release/$p"
+          done
+          # shellcheck disable=SC2086
+          target/release/os-update pack --version "$VERSION" --channel "$CHANNEL" --min-compatible "$MIN_COMPATIBLE" \
+            --changelog changelog.txt --released "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out dist --rootfs image/rootfs $BINS
+
+      - name: Sign, then verify with the committed public key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          test -n "$MINISIGN_SECRET_KEY" || { echo "repository secret MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
+          umask 077
+          KEY="$RUNNER_TEMP/update.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY"
+          minisign -S -s "$KEY" -m dist/manifest.json -t "llm-first-os $VERSION" < /dev/null
+          rm -f "$KEY"
+          # The same check a machine runs: a secret that does not match the image's key fails here.
+          target/release/os-update verify dist --key image/rootfs/etc/os/update.pub
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRE=""
+          [ "$CHANNEL" = beta ] && PRE="--prerelease"
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$VERSION" --notes-file changelog.txt $PRE \
+            dist/manifest.json dist/manifest.json.minisig "dist/os-$VERSION.tar.gz"

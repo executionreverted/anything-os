@@ -151,7 +151,7 @@ impl Settings {
             "display" => self.load_display(cx),
             "permissions" => self.load_grants(cx),
             "workspaces" => self.load_workspaces(cx),
-            "updates" if self.updates.is_none() => self.check_updates(cx),
+            "updates" => self.enter_updates(cx),
             _ => {}
         }
     }

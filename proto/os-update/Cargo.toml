@@ -1,0 +1,19 @@
+[package]
+name = "os-update"
+version = "0.1.0"
+edition = "2021"
+
+# Signed OS updates from GitHub Releases (versioned installs under /usr/lib/os, atomic switch, health
+# check, rollback) and a safe wrapper around pacman for system packages. See DESIGN in the crate docs.
+[dependencies]
+ureq = { version = "2", default-features = false, features = ["tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+minisign-verify = "0.2"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+
+[dev-dependencies]
+# Signs test manifests with throwaway keys (the client itself only verifies).
+minisign = "0.7"

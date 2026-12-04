@@ -37,7 +37,7 @@ pub const SECTIONS: [Section; 23] = [
     Section { id: "permissions", title: "sec_permissions", icon: Icon::Shield, words: "approvals grants allow security izin onay güvenlik" },
     Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
     Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk clipboard privacy desktop cleanup depolama çatı pano gizlilik masaüstü temizlik" },
-    Section { id: "updates", title: "sec_updates", icon: Icon::Refresh, words: "upgrade pacman packages güncelleme paket" },
+    Section { id: "updates", title: "sec_updates", icon: Icon::Refresh, words: "upgrade pacman packages os release version rollback güncelleme paket sürüm geri al" },
     Section { id: "about", title: "sec_about", icon: Icon::Info, words: "system info version hardware sistem bilgi donanım" },
 ];
 
@@ -167,6 +167,13 @@ pub const ITEMS: &[Item] = items![
     "snapshots", "data", "l_snapshots", "", "snapshot snapper backup restore rollback undo yedek geri yükle anlık görüntü";
     "updates_check", "updates", "l_updates_check", "h_updates_check", "check pending kontrol bekleyen";
     "updates_run", "updates", "l_updates_run", "h_updates_run", "upgrade install yükselt kur";
+    "upd_version", "updates", "l_upd_version", "h_upd_version", "os version release sürüm";
+    "upd_check", "updates", "l_upd_check", "h_upd_check", "check github release new kontrol yeni sürüm";
+    "upd_install", "updates", "l_upd_install", "h_upd_install", "install upgrade kur yükselt";
+    "upd_when", "updates", "l_upd_when", "", "restart now later yeniden başlat şimdi sonra";
+    "upd_channel", "updates", "l_upd_channel", "h_upd_channel", "beta stable channel kanal kararlı";
+    "upd_auto", "updates", "l_upd_auto", "h_upd_auto", "daily automatic check günlük otomatik denetim";
+    "upd_rollback", "updates", "l_upd_rollback", "h_upd_rollback", "rollback undo previous version geri al önceki sürüm";
     "hostname", "about", "l_hostname", "", "computer name makine adı";
     "kernel", "about", "l_kernel", "", "linux version sürüm";
     "cpu", "about", "l_cpu", "", "processor işlemci";

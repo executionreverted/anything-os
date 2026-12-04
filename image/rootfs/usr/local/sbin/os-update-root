@@ -1,0 +1,21 @@
+#!/bin/bash
+# os-update-root: the privileged half of os-update, run through pkexec (polkit action org.os.update,
+# /etc/polkit-1/rules.d/50-os-update.rules). Only these verbs exist; every release is verified again
+# here, as root, against /etc/os/update.pub before anything outside /usr/lib/os/versions changes.
+#   install DIR          verify the downloaded release in DIR, install it, switch to it
+#   stage DIR            verify and unpack it; os-update-boot.service switches at the next start
+#   rollback [REASON]    back to the previous version
+#   confirm VERSION      the session is healthy on VERSION: keep it, prune old versions
+#   boot                 early boot: finish an interrupted operation, apply a staged one, roll back
+#                        a version that never came up healthy
+#   system-upgrade       pacman: keyring first, then the full upgrade (asks for the password)
+set -eu
+[ "$(id -u)" = 0 ] || { echo "os-update-root: run it through pkexec" >&2; exit 1; }
+ok=
+case "${1:-}" in
+  install|stage|confirm) [ $# = 2 ] && ok=1 ;;
+  rollback) [ $# -le 2 ] && ok=1 ;;
+  boot|system-upgrade) [ $# = 1 ] && ok=1 ;;
+esac
+[ -n "$ok" ] || { echo "usage: os-update-root install DIR | stage DIR | rollback [REASON] | confirm VERSION | boot | system-upgrade" >&2; exit 2; }
+exec /usr/local/bin/os-update root "$@"

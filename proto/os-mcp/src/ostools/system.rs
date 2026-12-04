@@ -1,4 +1,5 @@
-//! The machine: system (info, volume, brightness, lock), suspend (asks), health, theme and theme_reset (asks).
+//! The machine: system (info, volume, brightness, lock), suspend (asks), health, update_status (read-only),
+//! theme and theme_reset (asks).
 use super::cmd::{run, spawn};
 use crate::registry::{arg, object, ok, Outcome, Tool};
 use serde_json::{json, Value};
@@ -38,6 +39,22 @@ pub const TOOLS: &[Tool] = &[
         run: |_| match run("os-health", &[]) {
             Ok(out) => ok(out),
             Err(e) if e.contains("not installed") => ok("os-health is not available on this system (probably a development machine)."),
+            Err(e) => Err(e),
+        },
+    },
+    Tool {
+        name: "update_status",
+        describe: || {
+            "OS update status (read-only, no network): the installed version and channel, a release on offer with its \
+             notes and what installing it restarts, whether one waits for the next restart or for its health check, \
+             the rollback target and the update history. Installing and rolling back are the user's click in \
+             Settings › Updates (os-settings updates); never try to do them yourself."
+                .into()
+        },
+        schema: || object(json!({}), &[]),
+        run: |_| match run("os-update", &["status", "--json"]) {
+            Ok(out) => ok(out),
+            Err(e) if e.contains("not installed") => ok("os-update is not available on this system (a development machine)."),
             Err(e) => Err(e),
         },
     },

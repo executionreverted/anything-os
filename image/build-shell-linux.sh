@@ -1,12 +1,12 @@
 #!/bin/bash
 # Builds the Linux binaries of the OS (shell, MCP server, core apps, the os-backdrop light field, the
-# os-proof renderer, the os-sound audition tool) from the single source folder on Windows (as cnr in
+# os-proof renderer, the os-sound audition tool, the os-update updater) from the single source folder on Windows (as cnr in
 # WSL). Build output is kept on the WSL disk (building on /mnt/c is slow). os-sound is also linked into os-shell as a library.
 # Usage: build-shell-linux.sh [crate...]   (default: every crate in APPS that exists)
 set -uo pipefail
 ROOT=${OS_ROOT:-/mnt/c/Users/Cnr/Desktop/os}
 TARGET=${OS_TARGET:-/home/cnr/os-proto/target-linux}
-APPS="os-shell os-mcp os-term os-files os-settings os-agents os-workspaces os-sound os-backdrop os-proof"
+APPS="os-shell os-mcp os-term os-files os-settings os-agents os-workspaces os-sound os-backdrop os-proof os-update"
 CRATES="${*:-$APPS}"
 for p in $CRATES; do
   [ -f "$ROOT/proto/$p/Cargo.toml" ] || continue

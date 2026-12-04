@@ -1,7 +1,7 @@
 sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
 [ -f /tmp/os-mcp.new ] && sudo install -m 755 /tmp/os-mcp.new /usr/local/bin/os-mcp
 backdrop=
-for b in os-term os-files os-settings os-agents os-ws os-backdrop os-proof; do
+for b in os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update; do
   if [ -f /tmp/$b.new ]; then
     [ "$b" = os-backdrop ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && backdrop=1
     sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new

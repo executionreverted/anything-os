@@ -1,0 +1,15 @@
+# Before anyone logs in: finish an OS update interrupted by a power loss, apply one staged for this
+# start ("install on next restart"), and roll back a version that never came up healthy (os-update).
+[Unit]
+Description=Finish, apply or roll back OS updates
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-user-sessions.service getty@tty1.service
+ConditionPathExists=/var/lib/os/update/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/os-update-root boot
+
+[Install]
+WantedBy=multi-user.target

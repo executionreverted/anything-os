@@ -23,6 +23,7 @@ mod grants;
 mod i18n;
 mod keyboard;
 mod notify;
+mod osupdate;
 mod power;
 mod prefs;
 mod providers;
@@ -256,6 +257,9 @@ pub struct Settings {
     pub user: Load<account::User>,
     /// None until checked.
     pub updates: Option<Load<usize>>,
+    /// os-update's status (sections/updates.rs) and the os-update verb running now.
+    pub osup: Option<Load<serde_json::Value>>,
+    pub osup_busy: Option<&'static str>,
     // data
     pub attic_days: u64,
     pub data: Load<(sys::DirInfo, sys::DirInfo)>,
@@ -374,6 +378,8 @@ impl Settings {
             coll: Default::default(),
             user: Load::Loading,
             updates: None,
+            osup: None,
+            osup_busy: None,
             attic_days: 7,
             data: Load::Loading,
             data_msg: None,

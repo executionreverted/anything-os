@@ -1,0 +1,12 @@
+# Daily OS update check (Settings › Updates › Check daily): downloads and verifies a new release in
+# the background and posts a notification; installing always takes the user's click.
+[Unit]
+Description=Check for OS updates
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/os-update auto-check
+# The notification's "Open" action outlives the check.
+KillMode=process
+Nice=10
+IOSchedulingClass=idle

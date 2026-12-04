@@ -116,7 +116,7 @@ cat "$MNT/etc/fstab"
 echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
-for app in os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof; do
+for app in os-term os-files os-settings os-agents os-ws os-sound os-backdrop os-proof os-update; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
 done
 
@@ -147,7 +147,9 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
 systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
-  os-grow-root.service os-drop.service os-health.timer snapper-cleanup.timer >/dev/null 2>&1
+  os-grow-root.service os-drop.service os-health.timer snapper-cleanup.timer os-update-boot.service >/dev/null 2>&1
+# OS releases: the daily check (os-update, Settings › Updates; installing always waits for the user).
+systemctl --global enable os-update-check.timer >/dev/null 2>&1
 # SSH agent for every user (gnome-keyring-daemon.socket is enabled globally by its package).
 systemctl --global enable gcr-ssh-agent.socket >/dev/null 2>&1
 # Snapshots of / before and after every pacman transaction (snap-pac); config: /etc/snapper/configs/root.

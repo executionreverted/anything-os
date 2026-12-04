@@ -45,7 +45,8 @@ pub fn passwd_script(u: &User) -> String {
     }
 }
 
-pub const UPDATE_SCRIPT: &str = "sudo pacman -Syu";
+/// os-update shows the Arch news, the list and asks first (keyring first, full upgrades only).
+pub const UPDATE_SCRIPT: &str = "if command -v os-update >/dev/null; then os-update system apply; else sudo pacman -Syu; fi";
 
 /// Pending updates from `checkupdates` (pacman-contrib), which syncs a private copy of the package
 /// databases (never the system's). Exit 2 means none.

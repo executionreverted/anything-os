@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- pkexec os-update-root (Settings › Updates). /etc/polkit-1/rules.d/50-os-update.rules lets the
+     active local session install, stage, confirm and roll back signed OS releases without a prompt;
+     system-upgrade (pacman) keeps the password prompt. -->
+<policyconfig>
+  <action id="org.os.update">
+    <description>Update the system</description>
+    <message>Authentication is required to update the system</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/os-update-root</annotate>
+  </action>
+</policyconfig>

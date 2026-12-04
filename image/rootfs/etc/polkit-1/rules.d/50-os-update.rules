@@ -1,0 +1,15 @@
+// OS releases (os-update): the person at the screen (an administrator in the active local session)
+// installs, stages, confirms and rolls back signed releases without a password prompt. The helper
+// verifies every release against the key baked into the image (/etc/os/update.pub), so this grants
+// "switch between signed OS versions", nothing more. Anything else through the helper
+// (system-upgrade: pacman) falls through to the action's default: the password.
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.os.update" || !subject.isInGroup("wheel") || !subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var cmd = action.lookup("command_line") || "";
+    if (/^\/usr\/local\/sbin\/os-update-root (install|stage|confirm|rollback)( .*)?$/.test(cmd)) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
