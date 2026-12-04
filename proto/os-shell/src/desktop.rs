@@ -531,7 +531,8 @@ impl Shell {
             }
             self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
             if held.is_some() {
-                // The cell rect the held tile will land on.
+                // The cell rect the held tile will land on; resized, the ghost of the layout it snaps to, named.
+                let resizing = dragging.as_ref().is_some_and(|(_, r, _)| *r);
                 out.push(
                     div()
                         .absolute()
@@ -541,8 +542,9 @@ impl Shell {
                         .h(px(th))
                         .rounded(px(style::RADIUS))
                         .border_1()
-                        .border_color(style::faint())
+                        .border_color(if resizing { style::cap() } else { style::faint() })
                         .bg(style::ink_alpha(0.03))
+                        .when(resizing, |e| e.child(crate::views::ghost_label((p.w, p.h))))
                         .into_any_element(),
                 );
                 on_top.push(self.render_tile(id, &d, cx));
@@ -777,10 +779,12 @@ impl Shell {
             if let Some(p) = self.desk.layout.placed().iter().find(|p| p.id == id) {
                 let (rx, ry) = (left + p.col as f32 * pitch.0, top + p.row as f32 * pitch.1 - self.desk.scroll);
                 let now = self.desk.resize_to.unwrap_or(p.size());
-                let size = (
-                    os_bento::snap((x - rx + GAP) / pitch.0, Some(now.0), 1, COLS - p.col),
-                    os_bento::snap((y - ry + GAP) / pitch.1, Some(now.1), 1, os_bento::MAX_H),
-                );
+                let raw = ((x - rx + GAP) / pitch.0, (y - ry + GAP) / pitch.1);
+                // A tile with layouts (views.rs) snaps between them; another between the sizes it still fits.
+                let size = match self.canvas.views.get(&id).filter(|v| !v.variants.is_empty()) {
+                    Some(v) => crate::views::snap_layout(raw, &crate::views::layouts(v.size, &v.variants, COLS - p.col), now),
+                    None => (os_bento::snap(raw.0, Some(now.0), 1, COLS - p.col), os_bento::snap(raw.1, Some(now.1), 1, os_bento::MAX_H)),
+                };
                 // A size the tile has no honest view for is passed over: the grip keeps the last one.
                 let size = if self.resizes_to(&id, size) { size } else { now };
                 if self.desk.resize_to != Some(size) {

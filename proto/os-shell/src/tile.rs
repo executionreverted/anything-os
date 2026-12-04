@@ -294,7 +294,8 @@ impl Shell {
             let fade = self.views.opacity(id);
             let content = self.render_staged(&spec, id, true, &pal, stage, cx);
             if fade < 1.0 {
-                div().size_full().opacity(fade).child(content).into_any_element()
+                let inset = self.views.inset(id);
+                div().size_full().p(px(inset)).opacity(fade).child(content).into_any_element()
             } else {
                 content
             }

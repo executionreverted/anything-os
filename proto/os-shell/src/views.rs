@@ -2,7 +2,8 @@
 //! `"views": {"1x1": spec, "4x2": spec}`; a recipe's `variants` are views too). Drawn at a size, the
 //! tile shows the view made for it, else the nearest smaller one (the most room it was designed for),
 //! else its spec. When the view changes (the tile was resized, the layout shrank it), the new content
-//! fades in over `FADE_SECS` on Full; Lean and reduce-motion swap it in one frame.
+//! fades in over `FADE_SECS` on Full, growing out of the tile's centre; Lean and reduce-motion swap it in one
+//! frame. A tile with layouts snaps between them while its resize grip is dragged (`snap_layout`).
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -46,6 +47,59 @@ pub(crate) fn designed_for(own: Size, views: &[(Size, Value)], designed: bool, s
     }
 }
 
+/// How much nearer (in cells) another layout must be before a held grip leaves the current one.
+const SNAP_HOLD: f32 = 0.35;
+/// How far in from each edge (px) a switched view starts: it grows out of the tile's centre.
+const MORPH_PX: f32 = 10.0;
+
+/// The sizes a tile has a layout for: its own and its views', those wider than `max_w` columns left out.
+pub(crate) fn layouts(own: Size, views: &[(Size, Value)], max_w: u32) -> Vec<Size> {
+    let mut out: Vec<Size> = std::iter::once(own).chain(views.iter().map(|(s, _)| *s)).filter(|s| s.0 <= max_w).collect();
+    out.sort_by_key(|s| (s.0 * s.1, s.0));
+    out.dedup();
+    out
+}
+
+/// The layout a resize grip dragged to `raw` (the tile's extent in cells, fractional) lands on: the
+/// nearest of `layouts`, the smaller one on a tie; `current` holds until another is `SNAP_HOLD` nearer, so
+/// a grip resting between two layouts does not flicker. No layouts: `current`.
+pub(crate) fn snap_layout(raw: (f32, f32), layouts: &[Size], current: Size) -> Size {
+    let dist = |s: Size| (raw.0 - s.0 as f32).powi(2) + (raw.1 - s.1 as f32).powi(2);
+    let Some(best) = layouts.iter().copied().min_by(|a, b| dist(*a).total_cmp(&dist(*b)).then((a.0 * a.1).cmp(&(b.0 * b.1)))) else {
+        return current;
+    };
+    if layouts.contains(&current) && dist(current).sqrt() <= dist(best).sqrt() + SNAP_HOLD {
+        return current;
+    }
+    best
+}
+
+/// The name of a layout as the resize ghost prints it: S, M, L, XL for the four sizes, else 3X2.
+pub(crate) fn layout_name(size: Size) -> String {
+    match size {
+        (1, 1) => "S".into(),
+        (2, 1) => "M".into(),
+        (2, 2) => "L".into(),
+        (4, 2) => "XL".into(),
+        (w, h) => format!("{w}X{h}"),
+    }
+}
+
+/// The ghost's name tag: the layout a resized tile will take (L 2X2), mono caps in its lower right corner.
+pub(crate) fn ghost_label(size: Size) -> gpui::Div {
+    use gpui::{div, px, ParentElement, Styled};
+    let name = layout_name(size);
+    let text = if name.contains('X') { name } else { format!("{name} {}X{}", size.0, size.1) };
+    div()
+        .absolute()
+        .right(px(10.0))
+        .bottom(px(8.0))
+        .font_family(crate::style::mono())
+        .text_size(px(crate::style::size::LABEL))
+        .text_color(crate::style::text())
+        .child(text)
+}
+
 /// The view each tile showed last, and when that changed.
 #[derive(Default)]
 pub(crate) struct Fades {
@@ -70,6 +124,15 @@ impl Fades {
         match self.shown.borrow().get(id).and_then(|e| e.1) {
             Some(at) => ramp(at.elapsed().as_secs_f32()),
             None => 1.0,
+        }
+    }
+
+    /// How far in (px) the content of `id` sits now: a switched view grows out of the tile's centre
+    /// while it fades in (0 when no fade runs).
+    pub(crate) fn inset(&self, id: &str) -> f32 {
+        match self.shown.borrow().get(id).and_then(|e| e.1) {
+            Some(at) => MORPH_PX * (1.0 - os_ui::motion::calm((at.elapsed().as_secs_f32() / FADE_SECS).clamp(0.0, 1.0))),
+            None => 0.0,
         }
     }
 
@@ -129,14 +192,37 @@ mod tests {
     }
 
     #[test]
+    fn a_grip_snaps_between_the_layouts() {
+        let four = vec![((1, 1), json!({})), ((2, 1), json!({})), ((4, 2), json!({}))];
+        let ls = layouts((2, 2), &four, 6);
+        assert_eq!(ls, vec![(1, 1), (2, 1), (2, 2), (4, 2)]);
+        assert_eq!(layouts((2, 2), &four, 3), vec![(1, 1), (2, 1), (2, 2)], "XL does not fit three columns");
+        // From L, pulled out to 3.9 x 2.1: XL; back to 2.2 x 1.9: L.
+        assert_eq!(snap_layout((3.9, 2.1), &ls, (2, 2)), (4, 2));
+        assert_eq!(snap_layout((2.2, 1.9), &ls, (4, 2)), (2, 2));
+        // Pushed in: M, then S.
+        assert_eq!(snap_layout((2.1, 1.0), &ls, (2, 2)), (2, 1));
+        assert_eq!(snap_layout((1.0, 1.0), &ls, (2, 1)), (1, 1));
+        // Halfway between L and XL the current layout holds, from either side.
+        assert_eq!(snap_layout((3.0, 2.0), &ls, (2, 2)), (2, 2));
+        assert_eq!(snap_layout((3.0, 2.0), &ls, (4, 2)), (4, 2));
+        // A size it has no layout for is never the answer; nothing to snap to keeps the size.
+        assert!(ls.contains(&snap_layout((6.0, 3.0), &ls, (2, 2))));
+        assert_eq!(snap_layout((3.0, 1.0), &[], (2, 2)), (2, 2));
+        assert_eq!((layout_name((4, 2)), layout_name((3, 2))), ("XL".to_string(), "3X2".to_string()));
+    }
+
+    #[test]
     fn a_switch_fades_in_once() {
         let f = Fades::default();
         f.note("a", None, false);
         assert_eq!(f.opacity("a"), 1.0, "the first view does not fade");
         f.note("a", Some((1, 1)), false);
         assert!(f.opacity("a") < 0.5 && f.animating());
+        assert!(f.inset("a") > 5.0, "it grows out of the centre");
         f.note("a", Some((2, 1)), true);
         assert_eq!(f.opacity("a"), 1.0, "Lean swaps in one frame");
+        assert_eq!(f.inset("a"), 0.0);
         assert!((ramp(FADE_SECS) - 1.0).abs() < 1e-6 && ramp(0.0) == FADE_FROM);
     }
 }

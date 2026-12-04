@@ -684,7 +684,8 @@ impl Shell {
                     cx.notify();
                 }),
             );
-        // Size keys: the grid size in cells (columns × rows), the picked one lit.
+        // Size keys, a strip of the widget's layouts: each its shape in cells and its name (S, M, L, XL or
+        // columns × rows), the picked one lit.
         let sizes = div().flex_none().flex().gap(px(4.0)).children(e.sizes.iter().map(|s| {
             let on = s == size;
             let (id, s2) = (e.id.clone(), s.clone());
@@ -703,7 +704,12 @@ impl Shell {
                 .font_family(style::mono())
                 .text_size(px(10.0))
                 .text_color(if on { style::text() } else { style::muted() })
-                .child(s.replace('x', "×"))
+                .gap(px(5.0))
+                .child(layout_glyph(s, on))
+                .child(match os_bento::parse_size(s).map(crate::views::layout_name) {
+                    Some(n) if !n.contains('X') => n,
+                    _ => s.replace('x', "×"),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, _w, cx| {
@@ -731,6 +737,13 @@ impl Shell {
             .child(div().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::muted()).child(e.about.clone()));
         div().flex_none().w(px(w.max(260.0))).flex().flex_col().gap(px(10.0)).child(frame).child(caption).into_any_element()
     }
+}
+
+/// A layout's shape for the size strip: its cells as 3 px squares, 1 px apart.
+fn layout_glyph(size: &str, on: bool) -> gpui::Div {
+    let (w, h) = os_bento::parse_size(size).unwrap_or((2, 1));
+    let cell = |_| div().size(px(3.0)).bg(if on { style::text() } else { style::muted() });
+    div().flex().flex_col().gap(px(1.0)).children((0..h).map(|_| div().flex().gap(px(1.0)).children((0..w).map(cell))))
 }
 
 #[cfg(test)]
