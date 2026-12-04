@@ -1,0 +1,14 @@
+[Unit]
+Description=Copy the OS health report and logs to OSDROP at shutdown
+# Ordered after the OSDROP mount, so at shutdown this stops (and copies) before it is unmounted.
+RequiresMountsFor=/mnt/drop
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/os-health --write --all
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

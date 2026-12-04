@@ -2,6 +2,12 @@
 # System health summary (JSON). Will later become the health_summary tool of the OS MCP server.
 # Usage: os-health            -> writes the JSON to stdout
 #           os-health --write     -> also copies the report and logs under OSDROP/logs
+#           os-health --write --all  -> copies every file even if unchanged (at shutdown)
+# OSDROP is FAT on the USB stick: rewriting a file also rewrites the FAT and the directory entry,
+# the same few sectors every time, which wears cheap sticks. So --write (every minute from
+# os-health.timer) only writes what changed: journal-errors.txt when there are new errors,
+# health.json when its contents other than the clock change, and a bounded tail of the shell log
+# together with either of them or at most every 15 minutes.
 set -u
 USER_HOME=/home/cnr
 SHELL_LOG=$USER_HOME/.local/state/os-shell.log
@@ -34,10 +40,31 @@ json=$(jq -n \
 
 echo "$json"
 
+# Replace $1 with stdin only if the contents differ. Returns 0 if it wrote.
+write_if_changed() {
+  local dst=$1 tmp
+  tmp=$(mktemp) || return 1
+  cat > "$tmp"
+  if [ "$all" = 1 ] || ! cmp -s "$tmp" "$dst"; then
+    cp "$tmp" "$dst"; rm -f "$tmp"; return 0
+  fi
+  rm -f "$tmp"; return 1
+}
+
 if [ "${1:-}" = "--write" ] && mountpoint -q /mnt/drop; then
+  all=0; [ "${2:-}" = "--all" ] && all=1
   L=/mnt/drop/logs
   mkdir -p "$L"
-  echo "$json" > "$L/health.json"
-  cp "$SHELL_LOG" "$L/os-shell.log" 2>/dev/null
-  journalctl -b -p err --no-pager -n 200 > "$L/journal-errors.txt" 2>/dev/null
+  changed=0
+  journalctl -b -p err --no-pager -n 200 2>/dev/null | write_if_changed "$L/journal-errors.txt" && changed=1
+  # The clock, uptime, disk use and log tail change every minute; the rest only when something happens.
+  stable() { jq -S 'del(.time, .uptime, .root_disk, .session.log_tail)' 2>/dev/null; }
+  if [ "$all" = 1 ] || [ "$(echo "$json" | stable)" != "$(stable < "$L/health.json" 2>/dev/null)" ]; then
+    echo "$json" > "$L/health.json"; changed=1
+  fi
+  if [ -f "$SHELL_LOG" ] && { [ "$changed" = 1 ] || [ ! -f "$L/os-shell.log" ] ||
+       [ -n "$(find "$L/os-shell.log" -mmin +15 2>/dev/null)" ]; }; then
+    tail -n 2000 "$SHELL_LOG" | write_if_changed "$L/os-shell.log"
+  fi
 fi
+exit 0
