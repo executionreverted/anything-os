@@ -18,6 +18,9 @@ use toml_edit::{value, Array, ArrayOfTables, DocumentMut, InlineTable, Item, Tab
 #[path = "../../os-ui/src/plates.rs"]
 mod plates;
 
+/// Workspace logos: the curated icon names and the custom SVG sanitiser.
+pub mod logo;
+
 /// Installed path of the workspace CLI (`OS_WS_BIN` overrides it for tests).
 pub const OS_WS: &str = "/usr/local/bin/os-ws";
 

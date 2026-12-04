@@ -194,6 +194,8 @@ icons! {
     Briefcase => "briefcase",
     Crosshair => "crosshair",
     Gamepad => "gamepad-2",
+    // The solid round dot (the dotOS mark, Home's logo): our own drawing in the Lucide frame, not Lucide's.
+    Dot => "dot",
 }
 
 thread_local! {
