@@ -142,11 +142,6 @@ pub(crate) fn card_ids(defined: &[i64], snap: &Snap, active: Option<i64>) -> Vec
     ids
 }
 
-/// Workspace numbers 1-9 that have no definition and no window (for a new workspace).
-pub(crate) fn free_numbers(defined: &[i64], snap: &Snap) -> Vec<i64> {
-    (1..=9).filter(|n| !defined.contains(n) && !snap.wins.iter().any(|w| w.ws == *n)).collect()
-}
-
 /// The window matches the filter (already lowercased): its title, class or app name contains it.
 pub(crate) fn matches(w: &Win, app: &str, query: &str) -> bool {
     query.is_empty() || [w.title.as_str(), w.class.as_str(), app].iter().any(|t| i18n::lower(t).contains(query))
@@ -1078,7 +1073,7 @@ impl Shell {
             .items_center()
             .justify_between()
             .child(line)
-            .child(mono(10.0, style::faint(), i18n::tf("overview_windows", count).upper()))
+            .child(crate::bar::ui::count_chip(os_ui::icons::Icon::AppWindow, count, style::faint()))
             .into_any_element()
     }
 
@@ -1147,7 +1142,7 @@ impl Shell {
                     .gap(px(8.0))
                     .child(mark)
                     .child(div().flex_1().min_w_0().truncate().child(mono(11.0, ink, label.upper())))
-                    .child(mono(10.0, style::faint(), if wins.is_empty() { String::new() } else { wins.len().to_string() })),
+                    .child(crate::bar::ui::count_chips(&[(os_ui::icons::Icon::AppWindow, wins.len())], style::faint())),
             )
             .child(body)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
@@ -1420,7 +1415,6 @@ mod tests {
         let snap = Snap { wins: vec![win("0x1", 5, "a"), win("0x2", 1, "b"), win("0x3", 5, "c")], ..Snap::default() };
         assert_eq!(card_ids(&[1, 2, 3], &snap, Some(7)), vec![1, 2, 3, 5, 7]);
         assert_eq!(card_ids(&[], &Snap::default(), None), Vec::<i64>::new());
-        assert_eq!(free_numbers(&[1, 2, 3], &snap), vec![4, 6, 7, 8, 9]);
     }
 
     #[test]

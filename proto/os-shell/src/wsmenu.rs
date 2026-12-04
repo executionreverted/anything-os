@@ -63,14 +63,16 @@ pub struct Row {
     pub icon: Option<Icon>,
     pub act: Option<WsAct>,
     pub danger: bool,
+    /// A logo's dot glyph at the row's end.
+    pub logo: Option<crate::bar::ui::Rows>,
 }
 
 fn row(label: impl Into<String>, icon: Option<Icon>, act: WsAct) -> Row {
-    Row { label: label.into(), icon, act: Some(act), danger: false }
+    Row { label: label.into(), icon, act: Some(act), danger: false, logo: None }
 }
 
 fn sep() -> Row {
-    Row { label: String::new(), icon: None, act: None, danger: false }
+    Row { label: String::new(), icon: None, act: None, danger: false, logo: None }
 }
 
 fn hue_name(h: &str) -> &'static str {
@@ -168,7 +170,7 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
         Page::Main => vec![
             row(i18n::t("wsm_rename"), Some(Icon::Rename), WsAct::Rename(ws.clone())),
             row(i18n::tf("wsm_colour", hue_name(hue)), Some(Icon::Palette), WsAct::Open(ws.clone(), Page::Hue)),
-            row(i18n::tf("wsm_logo", logo_name(canonical_logo(&d.icon))), Some(crate::bar::wstabs::line_icon(&d.icon).unwrap_or(Icon::Dot)), WsAct::Open(ws.clone(), Page::Logo)),
+            Row { logo: crate::bar::wstabs::mark_of(&d.icon, &d.name, d.index), ..row(i18n::tf("wsm_logo", logo_name(canonical_logo(&d.icon))), Some(Icon::Image), WsAct::Open(ws.clone(), Page::Logo)) },
             row(i18n::tf("wsm_type", d.kind.name()), Some(d.kind.icon()), WsAct::Open(ws.clone(), Page::Type)),
             row(i18n::tf("wsm_layout", mode_name(&d.mode)), Some(Icon::Grid), WsAct::Open(ws.clone(), Page::Layout)),
             sep(),
@@ -206,11 +208,11 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
             let current = canonical_logo(&d.icon);
             let mut out = vec![back(), sep()];
             if current == os_wsfiles::logo::CUSTOM {
-                out.push(row(logo_name(current), Some(Icon::Check), set("icon", current)));
+                out.push(Row { logo: crate::bar::wstabs::mark_of(&d.icon, &d.name, d.index), ..row(logo_name(current), Some(Icon::Check), set("icon", current)) });
             }
             out.extend(os_wsfiles::logo::LOGOS.iter().map(|l| {
-                let glyph = if *l == current { Icon::Check } else { crate::bar::wstabs::line_icon(l).unwrap_or(Icon::Dot) };
-                row(logo_name(l), Some(glyph), set("icon", l))
+                // The check on the current one; each logo's dot glyph at the row's end.
+                Row { logo: crate::bar::wstabs::logo_rows(l), ..row(logo_name(l), (*l == current).then_some(Icon::Check), set("icon", l)) }
             }));
             out
         }
@@ -302,6 +304,7 @@ impl Shell {
                 Some(act) => {
                     let mut it = Item::new(r.label, Action::Ws(act));
                     it.icon = r.icon;
+                    it.logo = r.logo;
                     if r.danger {
                         it = it.danger();
                     }
@@ -535,6 +538,16 @@ mod tests {
         // At most 32 characters.
         empty.key("a", Some(&"a".repeat(40)));
         assert_eq!(empty.text.chars().count(), 32);
+        // Nothing typed in rename mode ever reaches the agent: the field is the menu row's own (the dock
+        // input is never opened), and the only thing a key can produce is the label's `os-ws set`.
+        let mut e = MenuEdit { row: 0, ws: "work".into(), text: String::new() };
+        for (k, typed) in [("a", Some("ask the agent")), ("enter", None), ("tab", None), ("space", Some(" ")), ("ctrl-enter", None), ("enter", None)] {
+            match e.key(k, typed) {
+                EditKey::Typing | EditKey::Cancel => {}
+                EditKey::Save(WsAct::Set { ws, key, .. }) => assert!(ws == "work" && key.starts_with("label."), "{key}"),
+                EditKey::Save(other) => panic!("rename produced {other:?}"),
+            }
+        }
     }
 
     #[test]

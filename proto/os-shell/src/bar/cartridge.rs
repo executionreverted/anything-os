@@ -103,11 +103,11 @@ pub(crate) enum CardKey {
 pub(crate) struct Card {
     /// The workspace's name: `FOCUS`.
     pub title: String,
-    /// Tiles or apps, a small tag beside the sticker.
-    pub kind: crate::wstype::WsType,
-    /// The intent in plain sans (None: none written).
+    /// The intent in plain sans (None: none written; the card then has no brief line).
     pub brief: Option<String>,
-    /// (label key, text): AUTO, ON ENTRY, DO NOT DISTURB, APPS, PINNED; RULES "None" without any rule.
+    /// Pinned tiles, a count chip beside the window and tile chips.
+    pub pinned: usize,
+    /// (label key, text): AUTO, ON ENTRY, DO NOT DISTURB, APPS; RULES "None" without any rule.
     pub facts: Vec<(&'static str, String)>,
     pub keys: Vec<CardKey>,
 }
@@ -141,10 +141,6 @@ pub(crate) fn card(d: &WsDef, label: &str, rules: &WsRules, active: bool, free: 
     if !d.apps.is_empty() {
         facts.push(("card_apps", d.apps.join(", ")));
     }
-    if !d.pinned.is_empty() {
-        let n = d.pinned.len();
-        facts.push(("card_pinned", if n == 1 { i18n::t("card_one_pinned").to_string() } else { i18n::tf("card_n_pinned", n) }));
-    }
     let mut keys = Vec::new();
     if !active {
         keys.push(CardKey::Switch);
@@ -153,7 +149,7 @@ pub(crate) fn card(d: &WsDef, label: &str, rules: &WsRules, active: bool, free: 
     if free.is_some() {
         keys.push(CardKey::Duplicate);
     }
-    Card { title: label.upper(), kind: d.kind, brief, facts, keys }
+    Card { title: label.upper(), brief, pinned: d.pinned.len(), facts, keys }
 }
 
 /// The lowest number 1-9 no definition (in the bar or on the shelf) and no window uses.
@@ -516,15 +512,12 @@ mod tests {
         let r = ws_rules(&rules(), "focus", describe::Lang::En, &|_| None);
         let c = card(&def("Deep work on os-shell.\n  Silence everything."), "Focus", &r, false, Some(5));
         assert_eq!(c.title, "FOCUS");
-        assert_eq!(c.kind, crate::wstype::WsType::Tiles, "no type and the default policy: a tile board");
-        let mut apps = def("x");
-        apps.kind = crate::wstype::WsType::Apps;
-        assert_eq!(card(&apps, "Focus", &r, false, None).kind, crate::wstype::WsType::Apps);
         assert_eq!(c.brief.as_deref(), Some("Deep work on os-shell. Silence everything."), "plain text on one line");
         let labels: Vec<&str> = c.facts.iter().map(|(k, _)| *k).collect();
-        assert_eq!(labels, ["card_schedule", "card_dnd", "card_on_entry", "card_apps", "card_pinned"]);
+        assert_eq!(labels, ["card_schedule", "card_dnd", "card_on_entry", "card_apps"]);
         assert_eq!(c.facts[3].1, "zed, os-term");
-        assert_eq!(c.facts[4].1, i18n::t("card_one_pinned"));
+        assert_eq!(c.pinned, 1, "pinned tiles are a count (a pin chip), not a line of text");
+        assert!(c.facts.iter().all(|(k, _)| *k != "card_pinned"), "no count written out");
         assert_eq!(c.keys, [CardKey::Switch, CardKey::Edit, CardKey::Duplicate]);
         // Active: no switch; no free number: no duplicate; no rules and no brief.
         let mut bare = def("  ");

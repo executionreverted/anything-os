@@ -83,11 +83,13 @@ pub struct Item {
     pub danger: bool,
     /// A line icon before the label; when any row of a menu has one, every row keeps its slot.
     pub icon: Option<Icon>,
+    /// A workspace logo's dot glyph at the row's end (the workspace menu's logo rows).
+    pub logo: Option<crate::bar::ui::Rows>,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, action: Action) -> Self {
-        Self { label: label.into(), action: Some(action), danger: false, icon: None }
+        Self { label: label.into(), action: Some(action), danger: false, icon: None, logo: None }
     }
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -98,7 +100,7 @@ impl Item {
         self
     }
     pub fn sep() -> Self {
-        Self { label: String::new(), action: None, danger: false, icon: None }
+        Self { label: String::new(), action: None, danger: false, icon: None, logo: None }
     }
 }
 
@@ -676,6 +678,7 @@ impl Shell {
                         })
                     })
                     .child(text)
+                    .when_some(it.logo, |d, rows| d.child(crate::bar::ui::glyph(rows, rows, if hot { ink } else { style::muted() }, crate::bar::ui::dim())))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {

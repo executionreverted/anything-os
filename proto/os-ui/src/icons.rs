@@ -44,7 +44,8 @@ macro_rules! icons {
                 match self { $(Icon::$variant => $file,)* }
             }
 
-            fn source(self) -> &'static str {
+            /// The Lucide SVG as shipped (24×24, stroke 2).
+            pub fn source(self) -> &'static str {
                 match self { $(Icon::$variant => include_str!(concat!("../assets/icons/", $file, ".svg")),)* }
             }
         }

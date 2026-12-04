@@ -374,6 +374,31 @@ pub fn dim() -> Rgba {
 
 // ----- panel pieces --------------------------------------------------------------------------------
 
+/// A counter: its icon, the bare number to its right (no word). The card's type tag's icon size and gap,
+/// the label's mono; every count in the shell is one of these.
+pub fn count_chip(ic: os_ui::icons::Icon, n: usize, ink: Rgba) -> Div {
+    div().flex().flex_none().items_center().gap(px(CHIP_GAP)).child(os_ui::icons::icon(ic, CHIP_ICON, ink)).child(label(chip_text(n), ink))
+}
+
+/// A chip's text: the bare number, never a word.
+pub fn chip_text(n: usize) -> String {
+    n.to_string()
+}
+
+/// The chips a row of counts shows: those above 0, in order.
+pub fn shown_counts(counts: &[(os_ui::icons::Icon, usize)]) -> Vec<(os_ui::icons::Icon, usize)> {
+    counts.iter().copied().filter(|(_, n)| *n > 0).collect()
+}
+
+/// Several counters in a row, the chips a `line`'s right gap apart; none when every count is 0.
+pub fn count_chips(counts: &[(os_ui::icons::Icon, usize)], ink: Rgba) -> Div {
+    div().flex().items_center().gap(px(8.0)).children(shown_counts(counts).into_iter().map(|(i, n)| count_chip(i, n, ink)))
+}
+
+/// A count chip's icon size and the gap to its number (the type tag's).
+pub const CHIP_ICON: f32 = 11.0;
+pub const CHIP_GAP: f32 = 4.0;
+
 pub fn label(text: impl Into<SharedString>, color: Rgba) -> Div {
     div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text.into())
 }
@@ -462,6 +487,14 @@ pub fn segments(n: usize, lit: usize, on: Rgba) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_chip_is_an_icon_and_a_bare_number() {
+        use os_ui::icons::Icon;
+        assert_eq!(chip_text(12), "12");
+        assert!(chip_text(1).chars().all(|c| c.is_ascii_digit()), "no word beside the number");
+        assert_eq!(shown_counts(&[(Icon::AppWindow, 0), (Icon::Grid, 3), (Icon::Pin, 1)]), vec![(Icon::Grid, 3), (Icon::Pin, 1)]);
+    }
 
     #[test]
     fn signal_bars() {

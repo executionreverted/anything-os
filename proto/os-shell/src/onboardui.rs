@@ -1489,7 +1489,7 @@ impl Shell {
                 .border_1()
                 .border_color(if sel { style::text() } else { style::edge() })
                 .cursor_pointer()
-                .child(div().flex_none().size(px(24.0)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).bg(logo_bg).child(pick_el(&d.logo, 14.0, logo_ink)))
+                .child(div().flex_none().size(px(24.0)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).bg(logo_bg).child(pick_el(&d.logo, logo_ink)))
                 .child(name.flex_1().min_w(px(0.0)))
                 .children((d.origin == Origin::Home).then(|| mono(10.0, style::faint(), i18n::t("ob_ws_home_tag").upper())))
                 .child(type_key)
@@ -1521,7 +1521,7 @@ impl Shell {
                 .border_color(if on { style::text() } else { style::edge() })
                 .cursor_pointer()
                 .tooltip(tip(crate::wsmenu::logo_name(name).upper()))
-                .child(pick_el(name, 14.0, if on { style::text() } else { style::muted() }))
+                .child(pick_el(name, if on { style::text() } else { style::muted() }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, _w, cx| {

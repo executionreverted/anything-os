@@ -5,6 +5,7 @@
 pub mod agentkey;
 pub mod bell;
 pub mod cartridge;
+pub mod dotlogo;
 pub mod calendar;
 pub mod context;
 pub mod focus;

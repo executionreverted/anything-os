@@ -48,7 +48,8 @@ struct WsHint {
     dir: f32,
     index: i64,
     name: String,
-    counts: String,
+    /// Windows and tiles as count chips (bar/ui.rs `count_chip`).
+    counts: Vec<(Icon, usize)>,
 }
 
 /// One `/osd` line.
@@ -213,7 +214,13 @@ impl Shell {
             }
             Kind::Workspace => {
                 let h = o.hint.as_ref()?;
-                let text = (h.name.chars().count() as f32 * MONO_11 + h.counts.chars().count() as f32 * MONO_10).min(vw - 200.0);
+                // Each chip: its icon, the gap, its digits; the chips a gap apart (EMPTY without any).
+                let chips: f32 = if h.counts.is_empty() {
+                    i18n::t("ws_empty").chars().count() as f32 * MONO_10
+                } else {
+                    h.counts.iter().map(|(_, n)| crate::bar::ui::CHIP_ICON + crate::bar::ui::CHIP_GAP + n.to_string().len() as f32 * MONO_10 + 8.0).sum()
+                };
+                let text = (h.name.chars().count() as f32 * MONO_11 + chips).min(vw - 200.0);
                 // Padding, the glyph on its key, the chevron, three gaps and the text.
                 14.0 * 2.0 + crate::bar::ui::GLYPH + 8.0 + 14.0 + 12.0 * 3.0 + text
             }
@@ -297,7 +304,7 @@ impl Shell {
                 row.children(chevron(-1.0))
                     .child(mark)
                     .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(h.name.clone()))
-                    .child(mono(style::muted(), h.counts.clone()))
+                    .child(crate::bar::wstabs::counts_el(&h.counts, style::muted()))
                     .children(chevron(1.0))
                     .into_any_element()
             }

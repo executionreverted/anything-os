@@ -4060,6 +4060,7 @@ dependencies = [
  "os-timeline",
  "os-ui",
  "os-wsfiles",
+ "resvg",
  "serde_json",
  "ureq",
  "zbus 5.19.0",

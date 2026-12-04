@@ -29,7 +29,7 @@
 //! name, its number.
 use super::cartridge::{self as cart, CardKey, ROOMY};
 use super::panels::{Rows as PanelRows, HEAD, ROW};
-use super::ui::{dim, glyph, icon_key, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
+use super::ui::{count_chips, dim, glyph, icon_key, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
 use crate::i18n::Upper;
 use crate::topbar::{key_frame, key_text, short, Bar, Module, Snap, KEY_GAP, KEY_H, PAD};
@@ -175,19 +175,30 @@ fn dot_glyph(icon: &str) -> Option<Rows> {
     })
 }
 
+/// The dot glyph of a logo name: the bar's own (`dot_glyph`), else the line icon's (hand-drawn or
+/// rasterised, bar/dotlogo.rs); the disc for the dot.
+pub(crate) fn logo_rows(icon: &str) -> Option<Rows> {
+    if icon == os_wsfiles::logo::DOT {
+        return Some(DISC);
+    }
+    dot_glyph(icon).or_else(|| line_icon(icon).and_then(super::dotlogo::of_icon))
+}
+
 /// The logo of a workspace (`custom`: its own SVG, read only when the definition asks for it). The order
-/// is the module's: own SVG, dot, dot glyph, line icon, a built-in's glyph by name, its number.
+/// is the module's: own SVG, dot, dot glyph, line icon, a built-in's glyph by name, its number. Every
+/// logo is a dot glyph (an SVG rasterised into the grid, bar/dotlogo.rs); the SVG or the line icon
+/// themselves only when that fails.
 pub(crate) fn resolve(icon: &str, name: &str, index: i64, custom: impl FnOnce() -> Option<Arc<[u8]>>) -> Logo {
     if icon == os_wsfiles::logo::CUSTOM {
         if let Some(bytes) = custom() {
-            return Logo::Custom(bytes);
+            return super::dotlogo::cached(&bytes).map_or(Logo::Custom(bytes), Logo::Glyph);
         }
     } else if icon == os_wsfiles::logo::DOT {
         return Logo::Dot;
     } else if let Some(rows) = dot_glyph(icon) {
         return Logo::Glyph(rows);
     } else if let Some(i) = line_icon(icon) {
-        return Logo::Line(i);
+        return super::dotlogo::of_icon(i).map_or(Logo::Line(i), Logo::Glyph);
     }
     match name {
         // Home keeps the internal name of workspace 1 (image/rootfs/etc/os/workspaces/work.toml).
@@ -223,7 +234,7 @@ pub(crate) fn custom_logo(name: &str) -> Option<Arc<[u8]>> {
 /// A workspace's dot glyph for the dot-matrix places (the switch hint, the overview): its logo's glyph,
 /// the disc for the dot, else its number as a dot digit (1 to 9); None: it shows its number as text.
 pub(crate) fn mark_of(icon: &str, name: &str, index: i64) -> Option<Rows> {
-    match resolve(icon, name, index, || None) {
+    match resolve(icon, name, index, || custom_logo(name)) {
         Logo::Glyph(rows) => Some(rows),
         Logo::Dot => Some(DISC),
         _ => usize::try_from(index).ok().filter(|i| (1..=9).contains(i)).map(|i| DIGITS[i - 1]),
@@ -243,12 +254,11 @@ pub(crate) fn logo_el(logo: &Logo, ink: Rgba) -> AnyElement {
     }
 }
 
-/// A logo by its name in a pick list (setup, the tab menu): the dot, else the line icon.
-pub(crate) fn pick_el(name: &str, size: f32, ink: Rgba) -> AnyElement {
-    match line_icon(name) {
-        _ if name == os_wsfiles::logo::DOT => div().flex_none().size(px(size * 0.62)).rounded_full().bg(ink).into_any_element(),
-        Some(i) => icon(i, size, ink).into_any_element(),
-        None => div().flex_none().size(px(size)).into_any_element(),
+/// A logo by its name in a pick list (setup, the tab menu): its dot glyph.
+pub(crate) fn pick_el(name: &str, ink: Rgba) -> AnyElement {
+    match logo_rows(name) {
+        Some(rows) => glyph(rows, rows, ink, dim()).into_any_element(),
+        None => div().flex_none().size(px(GLYPH)).into_any_element(),
     }
 }
 
@@ -269,18 +279,26 @@ fn tooltip(t: &WsTab) -> String {
     format!("{} {}", t.label, i18n::t("workspace_composing"))
 }
 
-/// "3 WINDOWS · 2 TILES", "1 WINDOW", "EMPTY".
-pub(crate) fn counts(windows: usize, tiles: usize) -> String {
-    let n = |n: usize, one: &'static str, many: &'static str| match n {
-        0 => None,
-        1 => Some(i18n::t(one).to_string()),
-        n => Some(i18n::tf(many, n)),
-    };
-    let parts: Vec<String> = [n(windows, "ws_one_window", "ws_n_windows"), n(tiles, "ws_one_tile", "ws_n_tiles")].into_iter().flatten().collect();
-    if parts.is_empty() {
-        i18n::t("ws_empty").to_string()
+/// A workspace's counts as chips (bar/ui.rs `count_chip`): its windows, its tiles; only those above 0.
+pub(crate) fn counts(windows: usize, tiles: usize) -> Vec<(Icon, usize)> {
+    [(Icon::AppWindow, windows), (Icon::Grid, tiles)].into_iter().filter(|(_, n)| *n > 0).collect()
+}
+
+/// The card's counts: windows, tiles and pinned tiles (a pin), each a chip.
+pub(crate) fn card_counts(windows: usize, tiles: usize, pinned: usize) -> Vec<(Icon, usize)> {
+    let mut c = counts(windows, tiles);
+    if pinned > 0 {
+        c.push((Icon::Pin, pinned));
+    }
+    c
+}
+
+/// The counts' chips, or EMPTY (one short word) without any.
+pub(crate) fn counts_el(c: &[(Icon, usize)], ink: Rgba) -> AnyElement {
+    if c.is_empty() {
+        label(i18n::t("ws_empty"), ink).into_any_element()
     } else {
-        parts.join(" · ")
+        count_chips(c, ink).into_any_element()
     }
 }
 
@@ -636,23 +654,19 @@ impl Bar {
                     .into_any_element()
             })
             .collect();
-        // The type tag: its key glyph and TILES / APPS, in the quiet ink of the labels.
-        let kind = div().flex().items_center().gap(px(4.0)).child(icon(card.kind.icon(), 11.0, gpui::Hsla::from(style::muted()))).child(label(card.kind.tag(), style::muted()));
         let title = div()
             .flex()
             .items_center()
             .gap(px(10.0))
             .child(hue_mark(tab))
             .child(value(card.title.clone(), style::text()))
-            .child(kind)
-            .child(label(counts(windows.len(), tiles.len()), style::muted()));
+            .child(counts_el(&card_counts(windows.len(), tiles.len(), card.pinned), style::muted()));
         // The keys keep clear of the notch.
         r.add(HEAD, line(title, div().flex().items_center().gap(px(6.0)).children(keys)));
-        let (brief, ink) = match &card.brief {
-            Some(b) => (short(b, 150), style::text()),
-            None => (i18n::t("card_no_brief").to_string(), style::faint()),
-        };
-        r.add(BRIEF_H, div().size_full().px(px(10.0)).pt(px(4.0)).overflow_hidden().font_family(style::sans()).text_size(px(13.0)).line_height(px(18.0)).text_color(ink).child(brief));
+        // The brief, only when written: no explanation in its place.
+        if let Some(b) = &card.brief {
+            r.add(BRIEF_H, div().size_full().px(px(10.0)).pt(px(4.0)).overflow_hidden().font_family(style::sans()).text_size(px(13.0)).line_height(px(18.0)).text_color(style::text()).child(short(b, 150)));
+        }
         let facts = div().flex_none().w(px(FACTS_W)).h_full().overflow_hidden().flex().flex_col().gap(px(8.0)).children(card.facts.iter().map(|(k, v)| {
             div()
                 .flex()
@@ -669,7 +683,7 @@ impl Bar {
         let hovered = self.ws_tabs.peek_window.clone();
         let footer = match windows.iter().find(|w| Some(&w.address) == hovered.as_ref()) {
             Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).upper(), style::muted())),
-            None => line(label(i18n::t("ws_peek_hint"), style::faint()), div()),
+            None => line(div(), div()),
         };
         let lit = windows.iter().min_by_key(|w| w.focus).map(|w| w.address.clone());
         // Painted bottom to top: tiled windows under floating ones, the one focused last on top.
@@ -922,7 +936,7 @@ mod tests {
         assert_eq!(mark_of("", "notes", 4), Some(DIGITS[3]));
         assert_eq!(mark_of("", "notes", 12), None);
         assert_eq!(mark_of("dot", "work", 1), Some(DISC), "Home's dot in the dot-matrix places");
-        assert_eq!(mark_of("code", "dev", 5), Some(DIGITS[4]), "a line icon has no glyph: the number");
+        assert_eq!(mark_of("code", "dev", 5), crate::bar::dotlogo::hand("code"), "a line icon's glyph");
     }
 
     #[test]
@@ -930,7 +944,9 @@ mod tests {
         let bytes: Arc<[u8]> = Arc::from(b"<svg/>".to_vec());
         let some = || Some(bytes.clone());
         // 1. Its own SVG, only when the definition asks for it and the file is there.
-        assert_eq!(resolve("custom", "x", 4, some), Logo::Custom(bytes.clone()));
+        assert_eq!(resolve("custom", "x", 4, some), Logo::Custom(bytes.clone()), "nothing painted: the SVG itself");
+        let drawn: Arc<[u8]> = Arc::from(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7 7"><rect width="7" height="7"/></svg>"#.to_vec());
+        assert_eq!(resolve("custom", "x", 4, || Some(drawn.clone())), Logo::Glyph([0b1111111; 7]), "an own SVG in the dot grid");
         assert_eq!(resolve("dot", "x", 4, some), Logo::Dot, "a file alone does not win over the icon");
         assert_eq!(resolve("custom", "x", 4, || None), Logo::Glyph(DIGITS[3]), "custom without a file: its number");
         assert_eq!(resolve("custom", "work", 1, || None), Logo::Dot, "custom without a file: Home's dot");
@@ -938,8 +954,8 @@ mod tests {
         assert_eq!(resolve("dot", "fun", 3, || None), Logo::Dot);
         assert_eq!(resolve("target", "x", 4, || None), Logo::Glyph(TARGET));
         assert_eq!(resolve("house", "x", 4, || None), Logo::Glyph(HOUSE));
-        assert_eq!(resolve("code", "x", 4, || None), Logo::Line(Icon::Code));
-        assert_eq!(resolve("scroll-text", "x", 4, || None), Logo::Line(Icon::ScrollText));
+        assert_eq!(resolve("code", "x", 4, || None), Logo::Glyph(crate::bar::dotlogo::hand("code").unwrap()), "hand-drawn");
+        assert_eq!(resolve("film", "x", 4, || None), Logo::Glyph(crate::bar::dotlogo::cached(Icon::Film.source().as_bytes()).unwrap()), "rasterised");
         // 5. A built-in by name (no icon, or one this build does not know); 6. its number.
         assert_eq!(resolve("", "work", 1, || None), Logo::Dot, "workspace 1 is Home");
         assert_eq!(resolve("no-such-icon", "focus", 2, || None), Logo::Glyph(TARGET));
@@ -964,11 +980,14 @@ mod tests {
     }
 
     #[test]
-    fn counts_read_naturally() {
-        assert_eq!(counts(3, 2), "3 WINDOWS · 2 TILES");
-        assert_eq!(counts(1, 0), "1 WINDOW");
-        assert_eq!(counts(0, 1), "1 TILE");
-        assert_eq!(counts(0, 0), "EMPTY");
+    fn counts_are_chips_not_words() {
+        assert_eq!(card_counts(2, 3, 1), vec![(Icon::AppWindow, 2), (Icon::Grid, 3), (Icon::Pin, 1)]);
+        assert_eq!(card_counts(0, 0, 0), vec![]);
+        // Chips, not words: the window and the grid icon, each with its bare number.
+        assert_eq!(counts(3, 2), vec![(Icon::AppWindow, 3), (Icon::Grid, 2)]);
+        assert_eq!(counts(1, 0), vec![(Icon::AppWindow, 1)]);
+        assert_eq!(counts(0, 1), vec![(Icon::Grid, 1)]);
+        assert!(counts(0, 0).is_empty(), "EMPTY, one word");
     }
 
     #[test]

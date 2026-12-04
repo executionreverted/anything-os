@@ -749,25 +749,16 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "osd_mic_on" => ("MICROPHONE ON", "MİKROFON AÇIK"),
         "osd_mic_off" => ("MICROPHONE OFF", "MİKROFON KAPALI"),
         // Workspace window counts (bar/wstabs.rs peek, osd.rs switch hint)
-        "ws_n_windows" => ("{} WINDOWS", "{} PENCERE"),
-        "ws_one_window" => ("1 WINDOW", "1 PENCERE"),
-        "ws_n_tiles" => ("{} TILES", "{} KARO"),
-        "ws_one_tile" => ("1 TILE", "1 KARO"),
         "ws_empty" => ("EMPTY", "BOŞ"),
-        "ws_peek_hint" => ("CLICK A WINDOW TO GO THERE", "GİTMEK İÇİN BİR PENCEREYE TIKLA"),
         // Cartridges: the workspace card and the shelf (bar/cartridge.rs, bar/wstabs.rs)
         "card_switch" => ("Switch to it", "Buna geç"),
         "card_edit" => ("Edit", "Düzenle"),
         "card_duplicate" => ("Duplicate", "Çoğalt"),
-        "card_no_brief" => ("No intent written yet.", "Henüz bir amaç yazılmadı."),
         "card_schedule" => ("AUTO", "OTOMATİK"),
         "card_on_entry" => ("ON ENTRY", "GİRİŞTE"),
         "card_dnd" => ("DO NOT DISTURB", "RAHATSIZ ETME"),
         "card_dnd_on" => ("On when you switch here", "Buraya geçince açık"),
         "card_apps" => ("APPS", "UYGULAMALAR"),
-        "card_pinned" => ("PINNED", "SABİT"),
-        "card_n_pinned" => ("{} tiles", "{} karo"),
-        "card_one_pinned" => ("1 tile", "1 karo"),
         "card_rules" => ("RULES", "KURALLAR"),
         "card_no_rules" => ("None", "Yok"),
         "card_duplicated" => ("DUPLICATED", "ÇOĞALTILDI"),
@@ -810,7 +801,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "keys_none" => ("NO MATCHING SHORTCUT", "EŞLEŞEN KISAYOL YOK"),
         // The workspace overview (overview.rs)
         "overview_filter" => ("Type to filter windows", "Pencereleri süzmek için yaz"),
-        "overview_windows" => ("{} windows", "{} pencere"),
         "overview_ws" => ("Workspace {}", "Çalışma alanı {}"),
         "overview_hint" => (
             "Esc close   Enter go   Arrows move   Drag a window onto another workspace",
