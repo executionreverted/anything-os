@@ -9,9 +9,12 @@
 //! Hyprland's events (hyprws.rs `View`): the bar is woken when the windows change, never polled.
 //!
 //! Resting the pointer on another workspace's tab for a moment grows its peek out of the tab (the bar's
-//! dropdown morph, `Module::Peek`): a blueprint of that workspace, its windows as outlines at their
-//! real places and sizes with their app's glyph, its tiles as faint blocks. A click on a window goes
-//! there. Moving to another tab morphs the peek across; leaving the tab and the peek tucks it away.
+//! dropdown morph, `Module::Peek`): a small picture of that workspace over its plate hue's tint, its
+//! tiles as mini cards (title on their plate) where the desktop flows them, its windows at their real
+//! places and sizes as the picture last taken of them (bar/wsthumbs.rs) with their app's glyph on a
+//! corner, or, without a picture (Lean, never seen yet), a card with the glyph and title. A click on a
+//! window goes there. Moving to another tab morphs the peek across; leaving the tab and the peek
+//! tucks it away.
 use super::panels::{Rows as PanelRows, HEAD, ROW};
 use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
@@ -19,7 +22,7 @@ use crate::i18n::Upper;
 use crate::topbar::{short, Bar, Module, Snap, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
-use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton, Rgba, Window};
+use gpui::{canvas, div, fill, img, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
 use os_ui::icons::tip;
 use os_ui::look::look;
 use os_ui::style::Plate;
@@ -27,6 +30,7 @@ use os_ui::motion::{Animated, Clock, Preset, Spring};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const TAB_H: f32 = 24.0;
@@ -39,11 +43,11 @@ const STEP: f32 = 3.0;
 /// pointer left the tab and the peek (crossing the gap between them).
 const HOVER_DELAY: Duration = Duration::from_millis(250);
 const LEAVE_GRACE: Duration = Duration::from_millis(160);
-/// The peek's width, and its blueprint's (inside the panel padding and the row inset).
+/// The peek's width, and its picture's (inside the panel padding and the row inset).
 pub(crate) const PEEK_W: f32 = 320.0;
-const PLAN_W: f32 = PEEK_W - 2.0 * PAD - 20.0;
-/// Tile blocks drawn at most.
-const MAX_BLOCKS: usize = 12;
+pub(crate) const PLAN_W: f32 = PEEK_W - 2.0 * PAD - 20.0;
+/// Tiles drawn at most.
+const MAX_TILES: usize = 16;
 
 /// The tabs' state: the filled pill under the active tab, where each tab was laid out (window x and
 /// width), and the hover that opens a peek.
@@ -73,6 +77,8 @@ pub(crate) struct Tabs {
     hover_gen: u64,
     /// The peek's window under the pointer (its address).
     peek_window: Option<String>,
+    /// The windows' pictures (bar/wsthumbs.rs).
+    pub(crate) thumbs: super::wsthumbs::Thumbs,
 }
 
 impl Tabs {
@@ -98,6 +104,7 @@ impl Tabs {
             over_peek: false,
             hover_gen: 0,
             peek_window: None,
+            thumbs: super::wsthumbs::Thumbs::new(),
         }
     }
 }
@@ -243,7 +250,11 @@ impl Bar {
         let rx = self.shell.read(cx).ws.active.watch();
         cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let woke = this.update(cx, |bar, cx| {
+                    bar.thumbs_woken(cx);
+                    cx.notify();
+                });
+                if woke.is_err() {
                     break;
                 }
             }
@@ -269,6 +280,8 @@ impl Bar {
     /// one resized by hand sends no event.
     fn peek(&mut self, ws: i64, cx: &mut Context<Self>) {
         self.ws_tabs.peek_window = None;
+        // A picture pass in flight stops before the peek is in it.
+        self.ws_tabs.thumbs.hold.store(true, std::sync::atomic::Ordering::Release);
         self.shell.read(cx).ws.active.refresh();
         self.open(Module::Peek(ws), cx);
     }
@@ -286,6 +299,11 @@ impl Bar {
             t.hover = None;
         }
         t.hover_gen += 1;
+        if entered {
+            // The pointer on the tabs: the workspace on screen is pictured as it is now (a switch may
+            // follow), and so is a peeked one shown on another monitor.
+            self.thumbs_now(true, cx);
+        }
         match self.ws_tabs.hover {
             // From one peek to the next at once.
             Some(ws) if self.peeking() => self.peek(ws, cx),
@@ -328,6 +346,8 @@ impl Bar {
             return None;
         }
         self.watch_windows(cx);
+        self.ws_tabs.thumbs.dpr = window.scale_factor();
+        self.ws_tabs.thumbs.hold.store(self.dropdown_shown(), std::sync::atomic::Ordering::Release);
         let view = self.shell.read(cx).ws.active.view();
         let reduce = look().reduce_motion;
         let p = &mut self.ws_tabs;
@@ -441,68 +461,140 @@ impl Bar {
         p.pill.map(|fill| div().absolute().top(px(y)).left(px(x + p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(fill).into_any_element())
     }
 
-    /// The peek's rows: the workspace's glyph, name and counts; the blueprint; the window under the
+    /// The peek's rows: the workspace's glyph, name and counts; its picture; the window under the
     /// pointer (or how to use it). None when the workspace is gone.
     pub(super) fn peek_panel(&mut self, ws: i64, shell: &Snap, cx: &mut Context<Self>) -> Option<PanelRows> {
         let tab = shell.workspaces.iter().find(|t| t.index == ws)?;
         let (view, tiles) = {
             let s = self.shell.read(cx);
-            (s.ws.active.view(), s.shown_on(&s.canvas.order, Some(ws)).len())
+            let tiles: Vec<MiniTile> = s
+                .shown_on(&s.canvas.order, Some(ws))
+                .iter()
+                .filter_map(|id| s.canvas.views.get(id))
+                .map(|v| MiniTile { title: v.title.clone(), size: v.size, plate: v.plate })
+                .collect();
+            (s.ws.active.view(), tiles)
         };
         let windows = view.on(ws);
         let mut r = PanelRows::new();
         let title = div().flex().items_center().gap(px(10.0)).child(hue_mark(tab)).child(value(tab.label.upper(), style::text()));
-        r.add(HEAD, line(title, label(counts(windows.len(), tiles), style::muted())));
+        r.add(HEAD, line(title, label(counts(windows.len(), tiles.len()), style::muted())));
         let Some(plan) = Plan::new(&view, ws) else {
             r.add(ROW, line(value(i18n::t("ws_empty"), style::faint()), div()));
             return Some(r);
         };
-        let blocks = plan.blocks(tiles);
         let hovered = self.ws_tabs.peek_window.clone();
         let footer = match windows.iter().find(|w| Some(&w.address) == hovered.as_ref()) {
             Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).upper(), style::muted())),
             None => line(label(i18n::t("ws_peek_hint"), style::faint()), div()),
         };
-        let lit = view.dots(ws).lit;
-        let rects = windows.iter().enumerate().map(|(i, w)| self.peek_window(&plan, w, lit == Some(i), view.is_urgent(w), cx));
+        let lit = windows.iter().min_by_key(|w| w.focus).map(|w| w.address.clone());
+        // Painted bottom to top: tiled windows under floating ones, the one focused last on top.
+        let mut stack = windows.clone();
+        stack.sort_by_key(|w| (w.floating, std::cmp::Reverse(w.focus)));
+        let wins: Vec<AnyElement> = stack
+            .into_iter()
+            .map(|w| {
+                let thumb = self.thumb(&w.address);
+                self.peek_window(&plan, w, lit.as_deref() == Some(w.address.as_str()), view.is_urgent(w), thumb, tab.hue, cx)
+            })
+            .collect();
+        let sizes: Vec<(u32, u32)> = tiles.iter().map(|t| t.size).collect();
+        let minis = plan.tiles(&sizes).into_iter().zip(&tiles).map(|(rect, t)| mini_tile(rect, t));
+        // The desktop under it all, tinted with the workspace's plate.
+        let desk = match tab.hue {
+            Some(p) => style::blend(style::bg(), p.fill(), 0.16),
+            None => style::bg(),
+        };
         let board = div()
             .relative()
             .w(px(PLAN_W))
             .h(px(plan.h))
             .rounded(px(6.0))
+            .overflow_hidden()
+            .bg(desk)
             .border_1()
             .border_color(style::edge())
-            .children(blocks.into_iter().map(|(x, y, w, h)| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(3.0)).bg(style::dot_off_glass())))
-            .children(rects);
+            .children(minis)
+            .children(wins);
         r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).child(board));
         r.add(ROW, footer);
         Some(r)
     }
 
-    /// One window of the peek: its outline at its place, its app's glyph (or initial) when it fits; the
-    /// window focused there last is filled faintly. A click goes to it.
-    fn peek_window(&self, plan: &Plan, w: &Win, lit: bool, urgent: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// One window of the peek at its place: its picture with its app's glyph on a key in the corner, or
+    /// without one a card in the workspace's tint with the glyph (or initial) and its title. The window
+    /// focused there last has a lit edge, the one under the pointer an ink edge. A click goes to it.
+    #[allow(clippy::too_many_arguments)]
+    fn peek_window(&self, plan: &Plan, w: &Win, lit: bool, urgent: bool, thumb: Option<Arc<RenderImage>>, hue: Option<Plate>, cx: &mut Context<Self>) -> AnyElement {
         let (x, y, ww, hh) = plan.place(w.rect);
         let app = crate::apps::APPS.iter().find(|a| !a.class.is_empty() && w.class.to_lowercase().contains(a.class));
-        let fits = ww >= GLYPH + 6.0 && hh >= GLYPH + 6.0;
         let hovered = self.ws_tabs.peek_window.as_deref() == Some(w.address.as_str());
-        let ink = if hovered || lit { style::text() } else { style::muted() };
-        let inner = match app {
-            Some(a) if fits => glyph(a.icon, a.icon, ink, dim()).into_any_element(),
-            _ if ww >= 10.0 && hh >= 12.0 => div()
-                .font_family(style::mono())
-                .text_size(px(10.0))
-                .text_color(ink)
-                .child(w.class.chars().next().map(|c| c.to_string().upper()).unwrap_or_default())
+        let mark = |ink: Rgba| -> Option<AnyElement> {
+            match app {
+                Some(a) if ww >= GLYPH + 6.0 && hh >= GLYPH + 6.0 => Some(glyph(a.icon, a.icon, ink, dim()).into_any_element()),
+                _ if ww >= 10.0 && hh >= 12.0 => Some(
+                    div()
+                        .font_family(style::mono())
+                        .text_size(px(10.0))
+                        .text_color(ink)
+                        .child(w.class.chars().next().map(|c| c.to_string().upper()).unwrap_or_default())
+                        .into_any_element(),
+                ),
+                _ => None,
+            }
+        };
+        let inner = match thumb {
+            // The picture, the app's key in its corner.
+            Some(image) => div()
+                .size_full()
+                .relative()
+                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .when(ww >= 40.0 && hh >= 30.0, |d| {
+                    d.children(mark(style::text()).map(|m| div().absolute().left(px(3.0)).bottom(px(3.0)).p(px(2.0)).rounded(px(3.0)).bg(style::tile()).child(m)))
+                })
                 .into_any_element(),
-            _ => div().into_any_element(),
+            // A card: the glyph and, when there is room, the title.
+            None => {
+                let ink = if hovered || lit { style::text() } else { style::muted() };
+                let title = if w.title.trim().is_empty() { w.class.clone() } else { w.title.clone() };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .px(px(4.0))
+                    .children(mark(ink))
+                    .when(ww >= 48.0 && hh >= 34.0, |d| {
+                        d.child(
+                            div()
+                                .max_w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(style::mono())
+                                .text_size(px(8.0))
+                                .text_color(ink)
+                                .child(title.upper()),
+                        )
+                    })
+                    .into_any_element()
+            }
+        };
+        let card = match hue {
+            Some(p) => style::blend(style::tile(), p.fill(), 0.22),
+            None => style::tile(),
         };
         let edge = if urgent {
             style::red() // red: NEEDS-YOU (the window asks for attention)
         } else if hovered {
             style::text()
-        } else {
+        } else if lit {
             style::edge_lit()
+        } else {
+            style::edge()
         };
         let (addr, win) = (w.address.clone(), w.clone());
         div()
@@ -515,11 +607,8 @@ impl Bar {
             .rounded(px(3.0))
             .border_1()
             .border_color(edge)
-            .bg(if lit { Rgba { a: 0.08, ..style::text() } } else { style::bg() })
+            .bg(card)
             .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
             .overflow_hidden()
             .child(inner)
             .on_hover(cx.listener(move |bar, over: &bool, _, cx| {
@@ -543,12 +632,52 @@ impl Bar {
     }
 }
 
-/// The peek's blueprint: a workspace's monitor scaled to `PLAN_W` wide.
+/// A tile as the peek draws it.
+struct MiniTile {
+    title: String,
+    /// Grid units.
+    size: (u32, u32),
+    plate: Option<Plate>,
+}
+
+/// A tile in miniature: a card on its plate (the tile colour without one) with its title when it fits.
+fn mini_tile((x, y, w, h): (f32, f32, f32, f32), t: &MiniTile) -> AnyElement {
+    let (bg, ink) = match t.plate {
+        Some(p) => (p.fill(), p.ink2()),
+        None => (style::tile(), style::muted()),
+    };
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(2.0))
+        .bg(bg)
+        .overflow_hidden()
+        .when(w >= 22.0 && h >= 12.0 && !t.title.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .pt(px(2.0))
+                    .px(px(3.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(style::mono())
+                    .text_size(px(7.0))
+                    .line_height(px(8.0))
+                    .text_color(ink)
+                    .child(t.title.upper()),
+            )
+        })
+        .into_any_element()
+}
+
+/// The peek's picture: a workspace's monitor scaled to `PLAN_W` wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plan {
-    /// The monitor in layout coordinates, its reserved edges, the scale and the blueprint's height.
+    /// The monitor in layout coordinates, the scale and the picture's height.
     mon: (f32, f32, f32, f32),
-    reserved: [f32; 4],
     k: f32,
     h: f32,
 }
@@ -561,10 +690,10 @@ impl Plan {
             return None;
         }
         let k = PLAN_W / w;
-        Some(Self { mon: m.rect, reserved: m.reserved, k, h: (h * k).round() })
+        Some(Self { mon: m.rect, k, h: (h * k).round() })
     }
 
-    /// A window's rect in the blueprint, inset 1 px so neighbours keep a gap, clamped inside it.
+    /// A window's rect in the picture, inset 1 px so neighbours keep a gap, clamped inside it.
     fn place(&self, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
         let (mx, my, _, _) = self.mon;
         let x0 = ((x - mx) * self.k).round().clamp(0.0, PLAN_W - 4.0);
@@ -574,21 +703,14 @@ impl Plan {
         (x0 + 1.0, y0 + 1.0, x1 - x0 - 2.0, y1 - y0 - 2.0)
     }
 
-    /// The tiles as a grid of blocks over the desktop between the reserved edges (bar and dock).
-    fn blocks(&self, n: usize) -> Vec<(f32, f32, f32, f32)> {
-        let n = n.min(MAX_BLOCKS);
-        if n == 0 {
-            return Vec::new();
-        }
+    /// Tiles of these sizes (grid units) where the desktop flows them on this monitor (overview.rs
+    /// `tile_blocks`), scaled into the picture; as many as fit one screen, at most `MAX_TILES`.
+    fn tiles(&self, sizes: &[(u32, u32)]) -> Vec<(f32, f32, f32, f32)> {
         let (_, _, mw, mh) = self.mon;
-        let [l, t, r, b] = self.reserved;
-        let (ax, ay, aw, ah) = (l * self.k + 3.0, t * self.k + 3.0, ((mw - l - r) * self.k - 6.0).max(4.0), ((mh - t - b) * self.k - 6.0).max(4.0));
-        // Columns so the blocks come out about square.
-        let cols = ((n as f32 * aw / ah).sqrt().round() as usize).clamp(1, n);
-        let rows = n.div_ceil(cols);
-        let gap = 3.0;
-        let (cw, ch) = ((aw - gap * (cols - 1) as f32) / cols as f32, (ah - gap * (rows - 1) as f32) / rows as f32);
-        (0..n).map(|i| (ax + (i % cols) as f32 * (cw + gap), ay + (i / cols) as f32 * (ch + gap), cw, ch)).collect()
+        crate::overview::tile_blocks(&sizes[..sizes.len().min(MAX_TILES)], (mw, mh))
+            .into_iter()
+            .map(|(x, y, w, h)| ((x * self.k).round(), (y * self.k).round(), (w * self.k).round().max(2.0), (h * self.k).round().max(2.0)))
+            .collect()
     }
 }
 
@@ -641,9 +763,13 @@ mod tests {
         // A window off the monitor is clamped inside the blueprint.
         let (x, _, w, _) = plan.place((5000.0, 0.0, 800.0, 600.0));
         assert!(x + w <= PLAN_W);
-        let blocks = plan.blocks(4);
-        assert_eq!(blocks.len(), 4);
-        assert!(blocks.iter().all(|&(x, y, w, h)| x >= 0.0 && y >= 0.0 && x + w <= PLAN_W && y + h <= plan.h));
-        assert!(plan.blocks(40).len() == MAX_BLOCKS);
+        // Tiles land where the desktop flows them, scaled with the screen.
+        let tiles = plan.tiles(&[(2, 1), (1, 1), (4, 2)]);
+        assert_eq!(tiles.len(), 3);
+        assert!(tiles.iter().all(|&(x, y, w, h)| x >= 0.0 && y >= 0.0 && x + w <= PLAN_W && y + h <= plan.h), "{tiles:?}");
+        let full = crate::overview::tile_blocks(&[(2, 1)], (1920.0, 1080.0))[0];
+        assert!((tiles[0].0 - full.0 * plan.k).abs() <= 0.5 && (tiles[0].2 - full.2 * plan.k).abs() <= 0.5, "{:?} {full:?}", tiles[0]);
+        assert!(tiles[1].0 > tiles[0].0, "the second tile follows the first on its row");
+        assert!(plan.tiles(&[(1, 1); 40]).len() <= MAX_TILES);
     }
 }

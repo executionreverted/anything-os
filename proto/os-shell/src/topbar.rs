@@ -336,6 +336,11 @@ impl Bar {
         window.focus(&self.focus, cx);
     }
 
+    /// A dropdown is on screen (also while it tucks away).
+    pub(crate) fn dropdown_shown(&self) -> bool {
+        self.panel.is_some()
+    }
+
     /// The module whose dropdown is open (not tucking away).
     pub(crate) fn open_module(&self) -> Option<Module> {
         self.panel.as_ref().filter(|p| p.closing.is_none()).map(|p| p.module)

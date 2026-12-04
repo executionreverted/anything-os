@@ -16,6 +16,7 @@ pub mod ui;
 pub mod weather;
 pub mod wsdrop;
 pub mod wstabs;
+pub mod wsthumbs;
 
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
