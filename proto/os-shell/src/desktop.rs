@@ -1,7 +1,10 @@
 //! Desktop: the vertically scrolling bento grid (its crop marks are drawn by os-backdrop underneath, see
 //! backdrop_client.rs), the ghost of a tile being built (its skeleton, live.rs) and the edge light on
 //! what the agent works on (presence.rs),
-//! the empty-desktop placeholders, edit-mode dragging and scrolling. Tiles are drawn by tile.rs, the
+//! the empty-desktop placeholders, edit-mode dragging and scrolling. A desktop holds any number of
+//! tiles: all are laid out, but only those in the band (the viewport and a screen each way,
+//! deskmotion.rs `band`) have springs and fetch their data, and only those on screen are built as
+//! elements; tiles crossing the viewport's edges ease in and out (`scroll_morph`). Tiles are drawn by tile.rs, the
 //! focus view by expanded.rs, the dock layer by dock.rs; the status strip is its own view (topbar.rs).
 //! Under Hyprland the desktop and the dock live in separate layer-shell surfaces (os-desktop, os-dock);
 //! elsewhere (e.g. Windows during development) everything renders in one window.
@@ -236,11 +239,23 @@ impl Desktop {
     /// Tiles on screen at the last frame: their rect meets the viewport, or they are open in the
     /// focus view. Nothing is on screen while windows cover the desktop.
     pub fn on_screen(&self, covered: bool) -> std::collections::HashSet<String> {
+        self.within(covered, 0.0)
+    }
+
+    /// Tiles in the band at the last frame (the viewport and a screen above and below it, see
+    /// deskmotion.rs `band`): their data sources run at their own pace, the others' wait.
+    pub fn near(&self, covered: bool) -> std::collections::HashSet<String> {
+        self.within(covered, self.view_h * crate::deskmotion::BAND_SCREENS)
+    }
+
+    /// Tiles whose rect meets the viewport grown by `margin` px above and below (screen coordinates),
+    /// and the one open in the focus view.
+    fn within(&self, covered: bool, margin: f32) -> std::collections::HashSet<String> {
         if covered {
             return Default::default();
         }
         let mut ids: std::collections::HashSet<String> =
-            self.rects.iter().filter(|(_, _, y, _, h)| y + h > 0.0 && *y < self.view_h).map(|r| r.0.clone()).collect();
+            self.rects.iter().filter(|(_, _, y, _, h)| y + h > -margin && *y < self.view_h + margin).map(|r| r.0.clone()).collect();
         ids.extend(self.expanded.as_ref().map(|e| e.id.clone()));
         ids
     }
@@ -427,6 +442,11 @@ impl Shell {
         }
         let glowing: Vec<String> = self.desk.agent.tiles().map(String::from).collect();
         let glow_phase = self.desk.agent.since().map(|s| self.edge_phase(s));
+        // Virtualised: tiles outside the band are laid out (their rects stay known) but get no springs,
+        // no element and no data until they come near.
+        let band = crate::deskmotion::band(self.desk.scroll, vh);
+        let open = self.desk.expanded.as_ref().map(|e| e.id.clone());
+        let mode = self.desk.motion.mode;
         let held_lift = dragging.as_ref().and_then(|(d, _, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
         for p in placed.iter() {
             let id = &p.id;
@@ -452,6 +472,11 @@ impl Shell {
                     let (entry, size) = (l.entry.clone(), l.size.clone());
                     out.extend(self.render_preview(&entry, &size, false, cx).map(|f| f.absolute().left(px(x)).top(px(y)).opacity(0.6).into_any_element()));
                 }
+                continue;
+            }
+            if held.is_none() && id != GHOST && open.as_ref() != Some(id) && !crate::deskmotion::in_band(ty, th, band) {
+                self.desk.rects.push((id.clone(), tx, ty - self.desk.scroll, tw, th));
+                self.desk.motion.park(id);
                 continue;
             }
             let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
@@ -483,6 +508,13 @@ impl Shell {
                 continue;
             }
             self.motion_ambient(id, &mut d, held_lift);
+            if open.as_ref() != Some(id) {
+                // Easing in or out at the viewport's edges (a function of the scroll: no frames of its own).
+                let m = crate::deskmotion::scroll_morph(d.y, d.h, vh, mode);
+                d.grow -= m.inset;
+                d.y += m.dy;
+                d.opacity *= m.alpha;
+            }
             if d.opacity <= 0.001 || d.y > vh || d.y + d.h < 0.0 {
                 continue;
             }
@@ -517,7 +549,8 @@ impl Shell {
             }
         }
         // Full moves the edge light on vsync; Lean steps it on the shared ticker (agent_step).
-        if !self.desk.motion.mode.lean && (ghost_rect.is_some() || glowing.iter().any(|id| self.desk.rects.iter().any(|r| &r.0 == id))) {
+        let shown = |r: &(String, f32, f32, f32, f32)| r.2 + r.4 > 0.0 && r.2 < vh;
+        if !self.desk.motion.mode.lean && (ghost_rect.is_some() || glowing.iter().any(|id| self.desk.rects.iter().any(|r| &r.0 == id && shown(r)))) {
             self.desk.busy = true;
         }
         self.send_focus(ghost_rect, (vw, vh));

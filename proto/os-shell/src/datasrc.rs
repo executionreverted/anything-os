@@ -24,8 +24,11 @@
 //! operation, tileapps.rs), so nothing copied shows on the desktop by itself.
 //!
 //! Refresh intervals (`every`, seconds): urls 30..86400 (default 600); local sources (command, media)
-//! 1..86400 (defaults 600 and 1). A source faster than [`SLOW`] polls only while its tile is on
-//! screen and the desktop is not covered by windows, so a hidden media tile costs nothing. Runs
+//! 1..86400 (defaults 600 and 1). A tile is near when it is in the desktop's band (on screen or
+//! within a screen of it, see deskmotion.rs `band`) and the desktop is not covered by windows. A
+//! source faster than [`SLOW`] polls only while its tile is near, so a hidden media tile costs
+//! nothing; a slower one keeps polling while its tile is not near, [`FAR_FACTOR`] times less often,
+//! and catches up as soon as it comes near (a desktop of many tiles does not poll them all). Runs
 //! never overlap, and a command is killed after [`COMMAND_TIMEOUT`] (or its interval, if longer).
 use crate::media;
 use crate::wake::{channel, Sender};
@@ -36,6 +39,8 @@ use std::time::{Duration, Instant};
 
 /// Sources at least this slow keep polling while hidden (they are cheap and should not go stale).
 pub const SLOW: Duration = Duration::from_secs(30);
+/// A slow source whose tile is not near polls this many times less often.
+pub const FAR_FACTOR: u32 = 8;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct SourceState {
@@ -334,7 +339,8 @@ impl Sources {
     }
 
     /// Starts due fetches (each on its own thread) and collects finished ones. Fast sources start
-    /// only when their tile is in `visible`. Returns ids whose data changed (the tile redraws).
+    /// only when their tile is in `visible` (near), slow ones far less often when it is not. Returns
+    /// ids whose data changed (the tile redraws).
     pub fn tick(&mut self, sources: &BTreeMap<String, Value>, visible: &HashSet<String>) -> Vec<String> {
         let now = Instant::now();
         self.states.retain(|id, _| sources.contains_key(id));
@@ -389,14 +395,18 @@ impl Sources {
                 }
             }
         }
-        // What is due next (a fetch in flight wakes the loop when it ends); a fast source whose tile is
-        // not on screen waits for it to show.
+        // What is due next (a fetch in flight wakes the loop when it ends); a source whose tile is not
+        // near waits for it to come near (a fast one) or polls slowly until then.
         let mut waiting = false;
         self.next_due = None;
         for (id, st) in self.states.iter().filter(|(_, st)| !st.in_flight) {
             match sources.get(id) {
                 Some(source) if visible.contains(id) || every(source) >= SLOW => {
-                    self.next_due = Some(self.next_due.map_or(st.next_at, |t| t.min(st.next_at)));
+                    let near = visible.contains(id);
+                    let at = due_at(st, every(source), near);
+                    self.next_due = Some(self.next_due.map_or(at, |t| t.min(at)));
+                    // A slow source polling slowly catches up when its tile comes near.
+                    waiting |= !near;
                 }
                 _ => waiting = true,
             }
@@ -564,9 +574,21 @@ impl Waiter {
     fn wake(&self) {}
 }
 
-/// Should a fetch start now? Never while one runs; fast sources only while their tile is visible.
+/// Should a fetch start now? Never while one runs; fast sources only while their tile is near; slow
+/// ones at their pace while it is near, `FAR_FACTOR` times slower while it is not (a source that has
+/// never answered fetches at once either way).
 fn due(st: &SourceState, now: Instant, interval: Duration, visible: bool) -> bool {
-    !st.in_flight && now >= st.next_at && (visible || interval >= SLOW)
+    !st.in_flight && (visible || interval >= SLOW) && now >= due_at(st, interval, visible)
+}
+
+/// When a source's next fetch is due (for a fast one whose tile is not near: when it comes near).
+fn due_at(st: &SourceState, interval: Duration, near: bool) -> Instant {
+    let fresh = st.data.is_none() && st.error.is_none();
+    if near || fresh {
+        st.next_at
+    } else {
+        st.next_at + interval * (FAR_FACTOR - 1)
+    }
 }
 
 /// Returns the spec with {{...}} placeholders filled from `data` ("…" while there is no data yet), the
@@ -619,12 +641,29 @@ mod tests {
         let fast = Duration::from_secs(1);
         assert!(due(&st, now, fast, true));
         assert!(!due(&st, now, fast, false));
-        assert!(due(&st, now, SLOW, false), "slow sources keep polling while hidden");
+        assert!(due(&st, now, SLOW, false), "slow sources keep polling while hidden (the first fetch at once)");
         st.in_flight = true;
         assert!(!due(&st, now, fast, true));
         st.in_flight = false;
         st.next_at = now + fast;
         assert!(!due(&st, now, fast, true));
+    }
+
+    #[test]
+    fn slow_sources_far_from_the_viewport_poll_far_less_and_catch_up_when_near() {
+        let now = Instant::now();
+        let mut st = SourceState { data: Some(Value::Null), collection: None, last_ok: None, error: None, next_at: now, in_flight: false, signature: String::new() };
+        let url = Duration::from_secs(600);
+        assert!(due(&st, now, url, true), "near: at its own pace");
+        assert!(!due(&st, now, url, false), "not near: waits");
+        assert!(!due(&st, now + url * (FAR_FACTOR - 2), url, false));
+        assert!(due(&st, now + url * (FAR_FACTOR - 1), url, false), "{FAR_FACTOR} times less often");
+        // Scrolled near again after its interval: at once.
+        assert!(due(&st, now + url, url, true));
+        // An error is an answer too: it waits like data.
+        st.data = None;
+        st.error = Some("down".into());
+        assert!(!due(&st, now, url, false));
     }
 
     #[test]

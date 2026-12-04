@@ -222,8 +222,8 @@ impl Render for Shell {
             }
             Pace::Rest => {}
         }
-        // A fast data source waits for its tile to show, and the tiles on screen changed: it looks now.
-        if self.sources.waiting_on.as_ref().is_some_and(|shown| *shown != self.visible_tiles()) {
+        // A data source waits for its tile to come near, and the tiles near the viewport changed: it looks now.
+        if self.sources.waiting_on.as_ref().is_some_and(|shown| *shown != self.near_tiles()) {
             wake::poke();
         }
         // Input may have queued work (a message, a countdown on screen): the state loop looks in time.

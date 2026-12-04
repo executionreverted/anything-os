@@ -1199,8 +1199,8 @@ impl Shell {
         }
         let sources: std::collections::BTreeMap<String, serde_json::Value> =
             self.canvas.views.iter().filter_map(|(id, v)| v.source.clone().map(|s| (id.clone(), s))).collect();
-        let visible = self.visible_tiles();
-        for id in self.sources.tick(&sources, &visible) {
+        let near = self.near_tiles();
+        for id in self.sources.tick(&sources, &near) {
             if let Some(v) = self.canvas.views.get_mut(&id) {
                 v.changed_at = std::time::Instant::now();
                 changed = true;

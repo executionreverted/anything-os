@@ -25,6 +25,14 @@
 //! - **Press (Full).** Down sinks the tile 2 px (SNAP); release springs back with a PRESS kick.
 //! - **Detail.** expanded.rs: a shared-element morph from the tile's live rect; the rest of the
 //!   grid recedes (paper shrinks 5 px) under the scrim.
+//! - **Many tiles (virtualised).** Every tile is laid out, but only those in the band (the viewport
+//!   plus one screen above and below, `band`) have springs; the others are parked (`park`): no
+//!   springs, no element, no ticks. A parked tile that scrolls back into the band starts at rest in
+//!   its cell, with no arrival cascade.
+//! - **Scroll morph.** A tile crossing the top or bottom edge of the viewport eases in (or out) with a
+//!   small paper inset, a few px of lag and a fade (`scroll_morph`). It is a function of where the
+//!   tile is on screen, so it rides the SCROLL spring: no springs of its own and no frames when the
+//!   scroll rests. Reduce-motion (turbo forces it) draws tiles as they are.
 //!
 //! Frames: a step happens at the top of each desktop frame; Full asks for vsync frames while
 //! anything moves, Lean draws at `Keyframes` instants on a timer that refreshes only the desktop
@@ -63,6 +71,58 @@ pub(crate) fn lean_frame(turbo: bool) -> f32 {
         LEAN_FRAME
     }
 }
+/// Screens of margin above and below the viewport whose tiles keep their springs and data (`band`).
+pub(crate) const BAND_SCREENS: f32 = 1.0;
+/// Height of the zone at the viewport's top and bottom edge where a tile eases in or out (px).
+const MORPH_EDGE: f32 = 96.0;
+/// At the very edge: paper inset (px), lag (px) and opacity of a tile easing in or out.
+const MORPH_INSET: f32 = 8.0;
+const MORPH_LAG: f32 = 14.0;
+const MORPH_ALPHA: f32 = 0.3;
+
+/// The band of content y (before scroll) whose tiles are live: the viewport plus `BAND_SCREENS` of
+/// margin above and below.
+pub(crate) fn band(scroll: f32, view_h: f32) -> (f32, f32) {
+    let m = view_h.max(0.0) * BAND_SCREENS;
+    (scroll - m, scroll + view_h + m)
+}
+
+/// A rect `y`..`y + h` meets the band.
+pub(crate) fn in_band(y: f32, h: f32, band: (f32, f32)) -> bool {
+    y + h > band.0 && y < band.1
+}
+
+/// How a tile is eased at the viewport's edges: paper inset (px), y offset (px) and opacity factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollMorph {
+    pub inset: f32,
+    pub dy: f32,
+    pub alpha: f32,
+}
+
+impl ScrollMorph {
+    pub const NONE: ScrollMorph = ScrollMorph { inset: 0.0, dy: 0.0, alpha: 1.0 };
+}
+
+/// The scroll morph of a tile drawn at screen `y`..`y + h` in a viewport `view_h` tall: whole when
+/// it is more than `MORPH_EDGE` px inside both edges; toward an edge it insets, lags behind (lower
+/// at the bottom, higher at the top) and fades, on a smoothstep. Reduce-motion: none.
+pub(crate) fn scroll_morph(y: f32, h: f32, view_h: f32, mode: Mode) -> ScrollMorph {
+    if mode.reduce || view_h <= 0.0 {
+        return ScrollMorph::NONE;
+    }
+    // How far in from each edge the tile reaches, in edge zones (1 = all the way in).
+    let from_bottom = ((view_h - y) / MORPH_EDGE).clamp(0.0, 1.0);
+    let from_top = ((y + h) / MORPH_EDGE).clamp(0.0, 1.0);
+    let (t, dir) = if from_bottom <= from_top { (from_bottom, 1.0) } else { (from_top, -1.0) };
+    if t >= 1.0 {
+        return ScrollMorph::NONE;
+    }
+    let e = t * t * (3.0 - 2.0 * t);
+    let out = 1.0 - e;
+    ScrollMorph { inset: MORPH_INSET * out, dy: dir * MORPH_LAG * out, alpha: motion::mix(MORPH_ALPHA, 1.0, e) }
+}
+
 /// A workspace switch's crossfade: Hyprland's `workspaces` animation (speed 2.0 / 1.4 on os-calm).
 pub(crate) const SWITCH_SECS: f32 = 0.2;
 pub(crate) const SWITCH_SECS_LEAN: f32 = 0.14;
@@ -203,6 +263,8 @@ pub(crate) struct TileDraw {
 /// The desktop surface's motion state.
 pub(crate) struct DeskMotion {
     pub tiles: HashMap<String, TileMotion>,
+    /// Tiles laid out outside the band (`band`): no springs until they come back into it.
+    parked: std::collections::HashSet<String>,
     /// Removed tiles on their way out.
     pub leaving: Vec<TileMotion>,
     pub scroll: Spring,
@@ -238,6 +300,7 @@ impl DeskMotion {
     pub fn new() -> Self {
         DeskMotion {
             tiles: HashMap::new(),
+            parked: Default::default(),
             leaving: Vec::new(),
             scroll: Spring::px(Preset::Scroll, 0.0),
             edit: Spring::ratio(Preset::Snap, 0.0),
@@ -341,6 +404,7 @@ impl DeskMotion {
         }
         let fade = self.fade.filter(|_| self.swap);
         let p = self.fade_progress();
+        self.parked.retain(|id| targets.iter().any(|t| t.0 == id.as_str()));
         let gone: Vec<String> = self.tiles.keys().filter(|id| !targets.iter().any(|t| t.0 == id.as_str())).cloned().collect();
         let mut out = false;
         for id in gone {
@@ -368,6 +432,15 @@ impl DeskMotion {
             out = true;
         }
         out
+    }
+
+    /// Tile `id` is laid out outside the band: its springs go (it does not leave, it is just not
+    /// live) until it comes back.
+    pub fn park(&mut self, id: &str) {
+        self.tiles.remove(id);
+        if !self.parked.contains(id) {
+            self.parked.insert(id.to_string());
+        }
     }
 
     /// A tile that appears in this frame's switch: there at once, fading in from the side the scene
@@ -570,6 +643,7 @@ impl Shell {
         let expanded = self.desk.expanded.as_ref().filter(|e| e.id == id).map(|e| e.panel_alpha());
         let dm = &mut self.desk.motion;
         let mut fresh = false;
+        let mut unparked = false;
         if !dm.tiles.contains_key(id) {
             fresh = true;
             let mut m = TileMotion::new(target, 0.0);
@@ -583,6 +657,10 @@ impl Shell {
                 m.reveal = Some(r);
             } else if id.starts_with('~') {
                 m.presence.snap(1.0);
+            } else if dm.parked.remove(id) {
+                // Scrolled back into the band: there, at rest (the scroll morph eases it in).
+                m.presence.snap(1.0);
+                unparked = true;
             } else if dm.enter(&mut m) {
                 // The incoming set of a workspace switch fades in (or is simply there: one-frame swap).
             } else {
@@ -592,12 +670,14 @@ impl Shell {
             dm.tiles.insert(id.to_string(), m);
             if born {
                 dm.begin(Preset::Glide, 6, 0.5);
+            } else if unparked {
+                // Nothing moves.
             } else if dm.swap {
                 // Fades on vsync (Full) or on the switch's keys (Lean).
             } else if !id.starts_with('~') {
                 dm.begin(Preset::Settle, 3, 0.36);
             }
-            self.desk.moving |= !id.starts_with('~');
+            self.desk.moving |= !id.starts_with('~') && !unparked;
         }
         let (left_now, reflow_i, dm_reduce, swap, fading, fade_p) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.swap, dm.switching(), dm.fade_progress());
         let m = dm.tiles.get_mut(id).expect("placed above");
@@ -821,6 +901,67 @@ mod tests {
         let parts = dm.seam_parts();
         assert_eq!(parts.len(), 1, "a neutral workspace has no seam");
         assert!(parts[0].1 > 0.0 && parts[0].2 < 1.0);
+    }
+
+    const FULL: Mode = Mode { lean: false, reduce: false };
+
+    #[test]
+    fn the_band_is_the_viewport_and_a_screen_each_way() {
+        let b = band(1000.0, 800.0);
+        assert_eq!(b, (200.0, 2600.0));
+        assert!(in_band(1000.0, 168.0, b), "on screen");
+        assert!(in_band(150.0, 100.0, b), "reaches into the margin above");
+        assert!(!in_band(0.0, 168.0, b), "more than a screen above");
+        assert!(in_band(2500.0, 168.0, b), "within a screen below");
+        assert!(!in_band(2600.0, 168.0, b), "starts where the band ends");
+        // At the top the band starts above the content: nothing is lost there.
+        assert_eq!(band(0.0, 800.0).0, -800.0);
+        // A thousand tiles in 4 columns, rows 182 px apart: about a band's worth are live, not all.
+        let b = band(20_000.0, 900.0);
+        let live = (0..1000).filter(|i| in_band(76.0 + (i / 4) as f32 * 182.0, 168.0, b)).count();
+        assert!(live > 0 && live <= 4 * 17, "{live}");
+    }
+
+    #[test]
+    fn tiles_ease_in_and_out_at_the_edges_only() {
+        let vh = 900.0;
+        // Well inside: drawn as they are.
+        assert_eq!(scroll_morph(300.0, 168.0, vh, FULL), ScrollMorph::NONE);
+        // Just peeking in at the bottom: inset, lower and faint.
+        let enter = scroll_morph(vh - 10.0, 168.0, vh, FULL);
+        assert!(enter.inset > 6.0 && enter.dy > 10.0 && enter.alpha < 0.4, "{enter:?}");
+        // Leaving at the top: the lag points up.
+        let leave = scroll_morph(-160.0, 168.0, vh, FULL);
+        assert!(leave.dy < -10.0 && leave.alpha < 0.4, "{leave:?}");
+        // Halfway into the zone: halfway eased, and the ease is monotonic.
+        let mut last = 0.0;
+        for k in 0..=20 {
+            let y = vh - MORPH_EDGE * k as f32 / 20.0;
+            let m = scroll_morph(y, 168.0, vh, FULL);
+            assert!(m.alpha >= last, "monotonic");
+            last = m.alpha;
+        }
+        assert_eq!(last, 1.0);
+        // Reduce-motion (turbo forces it): never eased.
+        assert_eq!(scroll_morph(vh - 10.0, 168.0, vh, Mode { lean: false, reduce: true }), ScrollMorph::NONE);
+        // Lean: the same function (no frames of its own; it moves only with the scroll).
+        assert_eq!(scroll_morph(vh - 10.0, 168.0, vh, Mode { lean: true, reduce: false }), enter);
+    }
+
+    #[test]
+    fn a_parked_tile_does_not_leave_and_comes_back_at_rest() {
+        let mut dm = DeskMotion::new();
+        let mut a = TileMotion::new(SLOT_A, 1.0);
+        a.presence.settle();
+        dm.tiles.insert("a".into(), a);
+        dm.park("a");
+        assert!(dm.tiles.is_empty(), "no springs while out of the band");
+        assert!(!dm.prune(&[("a", SLOT_A)]) && dm.leaving.is_empty(), "still laid out: it does not leave");
+        assert!(!dm.step(1.0 / 60.0), "nothing moves");
+        assert!(dm.parked.contains("a"));
+        // Removed while parked: forgotten.
+        dm.prune(&[]);
+        assert!(!dm.parked.contains("a") && dm.leaving.is_empty());
     }
 
     #[test]

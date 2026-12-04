@@ -715,9 +715,14 @@ impl Canvas {
 }
 
 impl Shell {
-    /// Tiles whose fast data sources may poll now (see datasrc.rs).
+    /// Tiles on screen now (programs run only there, play.rs).
     pub(crate) fn visible_tiles(&self) -> HashSet<String> {
         self.desk.on_screen(self.running.desktop_covered())
+    }
+
+    /// Tiles near the viewport (the band): their data sources run at their pace (see datasrc.rs).
+    pub(crate) fn near_tiles(&self) -> HashSet<String> {
+        self.desk.near(self.running.desktop_covered())
     }
 
     /// The tile's spec with live data and the clock bound in. Every tile binds, so `{{clock|...}}`
