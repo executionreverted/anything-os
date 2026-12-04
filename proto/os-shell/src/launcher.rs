@@ -522,6 +522,7 @@ impl Shell {
         self.close_input();
         self.settings_open = false;
         self.island.keysheet.open = false;
+        self.island.sessions.close();
         self.desk.menu = None;
         self.desk.focus_input = Some(false);
         self.fx(Fx::MenuOpen, None);

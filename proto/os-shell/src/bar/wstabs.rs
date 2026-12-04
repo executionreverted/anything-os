@@ -1,25 +1,51 @@
-//! The intent workspaces as tabs on the left of the top bar: an icon each (the name as its tooltip),
-//! the active one a filled pill with its name that slides to the next active tab (SLAB) and a small
-//! dot on a workspace the composer is preparing. A click switches to it (Hyprland, which also sends the
-//! event the tabs follow); the active tab ignores clicks.
-use crate::hyprws;
+//! The intent workspaces as tabs on the left of the top bar: an icon each, the active one a filled
+//! pill with its name that slides to the next active tab (SLAB) and a small dot on a workspace the
+//! composer is preparing (its tooltip says so; the peek names the others). A click switches to it
+//! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview.
+//!
+//! Each tab carries one dot per window on its workspace (at most five, then a plus) on the glyph's
+//! bottom row, the one focused there last lit, a window that asks for attention red. They follow
+//! Hyprland's events (hyprws.rs `View`): the bar is woken when the windows change, never polled.
+//!
+//! Resting the pointer on another workspace's tab for a moment grows its peek out of the tab (the bar's
+//! dropdown morph, `Module::Peek`): a blueprint of that workspace, its windows as outlines at their
+//! real places and sizes with their app's glyph, its tiles as faint blocks. A click on a window goes
+//! there. Moving to another tab morphs the peek across; leaving the tab and the peek tucks it away.
+use super::panels::{Rows as PanelRows, HEAD, ROW};
+use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
+use crate::hyprws::{self, Dots, View, Win};
 use crate::i18n::Upper;
-use crate::topbar::Bar;
+use crate::topbar::{short, Bar, Module, Snap, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
-use crate::bar::ui::{dim, glyph, Rows, BRIEFCASE, DIGITS, GAMEPAD, SPARKLE, TARGET};
-use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, Window};
+use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton, Rgba, Window};
 use os_ui::icons::tip;
 use os_ui::look::look;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 const TAB_H: f32 = 24.0;
+/// Window dots: at most this many, then a plus.
+const MAX_DOTS: usize = 5;
+/// The glyphs' dot and pitch (bar/ui.rs), so the window dots sit on the same grid.
+const DOT: f32 = 2.0;
+const STEP: f32 = 3.0;
+/// How long the pointer rests on a tab before its peek grows, and how long the peek waits after the
+/// pointer left the tab and the peek (crossing the gap between them).
+const HOVER_DELAY: Duration = Duration::from_millis(250);
+const LEAVE_GRACE: Duration = Duration::from_millis(160);
+/// The peek's width, and its blueprint's (inside the panel padding and the row inset).
+pub(crate) const PEEK_W: f32 = 320.0;
+const PLAN_W: f32 = PEEK_W - 2.0 * PAD - 20.0;
+/// Tile blocks drawn at most.
+const MAX_BLOCKS: usize = 12;
 
-/// The filled pill under the active tab, and where each tab was laid out (window x and width).
-pub(crate) struct Pill {
+/// The tabs' state: the filled pill under the active tab, where each tab was laid out (window x and
+/// width), and the hover that opens a peek.
+pub(crate) struct Tabs {
     x: Spring,
     w: Spring,
     clock: Clock,
@@ -30,9 +56,18 @@ pub(crate) struct Pill {
     relaid: Rc<Cell<bool>>,
     tabs: Rc<RefCell<HashMap<i64, (f32, f32)>>>,
     origin: Rc<Cell<f32>>,
+    /// The bar follows Hyprland's window view (started at the first frame).
+    watching: bool,
+    /// The inactive tab under the pointer, and whether the pointer is over the open peek.
+    hover: Option<i64>,
+    over_peek: bool,
+    /// Bumped on every hover change: a pending open or close acts only if nothing changed since.
+    hover_gen: u64,
+    /// The peek's window under the pointer (its address).
+    peek_window: Option<String>,
 }
 
-impl Pill {
+impl Tabs {
     pub fn new() -> Self {
         Self {
             x: Spring::px(Preset::Slab, 0.0),
@@ -43,46 +78,224 @@ impl Pill {
             relaid: Rc::default(),
             tabs: Rc::default(),
             origin: Rc::default(),
+            watching: false,
+            hover: None,
+            over_peek: false,
+            hover_gen: 0,
+            peek_window: None,
         }
     }
 }
 
-/// A workspace's dot glyph: the one its definition names, else one for its name; None: it shows its
-/// number (as a dot digit when it is 1 to 9).
-fn mark_rows(t: &WsTab) -> Option<Rows> {
-    match t.icon.as_str() {
+/// A workspace's dot glyph: the one its definition names, else one for its name, else its number as a
+/// dot digit (1 to 9); None: it shows its number as text.
+pub(crate) fn mark_of(icon: &str, name: &str, index: i64) -> Option<Rows> {
+    match icon {
         "briefcase" => return Some(BRIEFCASE),
         "target" | "crosshair" => return Some(TARGET),
         "sparkle" | "sparkles" => return Some(SPARKLE),
         "gamepad" | "gamepad-2" => return Some(GAMEPAD),
         _ => {}
     }
-    match t.name.as_str() {
+    match name {
         "work" => Some(BRIEFCASE),
         "focus" => Some(TARGET),
         "fun" => Some(GAMEPAD),
-        _ => None,
+        _ => usize::try_from(index).ok().filter(|i| (1..=9).contains(i)).map(|i| DIGITS[i - 1]),
     }
 }
 
-/// The tab's tooltip: the name, and whether it is being prepared.
-fn tooltip(t: &WsTab) -> String {
-    if t.busy {
-        format!("{} {}", t.label, i18n::t("workspace_composing"))
-    } else {
-        t.label.clone()
+fn mark(t: &WsTab, ink: Rgba) -> AnyElement {
+    match mark_of(&t.icon, &t.name, t.index) {
+        Some(rows) => glyph(rows, rows, ink, dim()).into_any_element(),
+        None => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
     }
+}
+
+/// A tab's tooltip while its workspace is being prepared.
+fn tooltip(t: &WsTab) -> String {
+    format!("{} {}", t.label, i18n::t("workspace_composing"))
+}
+
+/// "3 WINDOWS · 2 TILES", "1 WINDOW", "EMPTY".
+pub(crate) fn counts(windows: usize, tiles: usize) -> String {
+    let n = |n: usize, one: &'static str, many: &'static str| match n {
+        0 => None,
+        1 => Some(i18n::t(one).to_string()),
+        n => Some(i18n::tf(many, n)),
+    };
+    let parts: Vec<String> = [n(windows, "ws_one_window", "ws_n_windows"), n(tiles, "ws_one_tile", "ws_n_tiles")].into_iter().flatten().collect();
+    if parts.is_empty() {
+        i18n::t("ws_empty").to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// What each window dot is: lit (focused there last), urgent, or a plain window; and whether a plus
+/// follows (more windows than dots; it is urgent when a window past the dots is).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dot {
+    Window,
+    Lit,
+    Urgent,
+}
+
+fn dot_row(d: &Dots) -> (Vec<Dot>, Option<bool>) {
+    let shown = d.n.min(MAX_DOTS);
+    // A lit window past the last dot lights the last one.
+    let lit = d.lit.map(|i| i.min(shown.saturating_sub(1)));
+    let dots = (0..shown)
+        .map(|i| match (d.urgent.get(i) == Some(&true), lit == Some(i)) {
+            (true, _) => Dot::Urgent,
+            (_, true) => Dot::Lit,
+            _ => Dot::Window,
+        })
+        .collect();
+    let more = (d.n > MAX_DOTS).then(|| d.urgent.iter().skip(MAX_DOTS).any(|u| *u));
+    (dots, more)
+}
+
+/// The window dots on the glyph's bottom row, in one canvas (whole pixels, like the glyphs).
+fn window_dots(d: &Dots, on_pill: bool) -> Option<AnyElement> {
+    let (dots, more) = dot_row(d);
+    if dots.is_empty() {
+        return None;
+    }
+    let (plain, lit) = if on_pill { (Rgba { a: 0.45, ..style::bg() }, style::bg()) } else { (style::faint(), style::text()) };
+    let urgent = style::red(); // red: NEEDS-YOU (a window asks for attention)
+    let color = move |d: Dot| match d {
+        Dot::Window => plain,
+        Dot::Lit => lit,
+        Dot::Urgent => urgent,
+    };
+    let w = dots.len() as f32 * STEP - (STEP - DOT) + more.map_or(0.0, |_| STEP + 3.0 * STEP - (STEP - DOT));
+    Some(
+        canvas(
+            |_, _, _| {},
+            move |b: Bounds<gpui::Pixels>, _, window, _| {
+                let s = window.scale_factor();
+                let snap = |v: gpui::Pixels| px((f32::from(v) * s).round() / s);
+                let (x0, y0) = (snap(b.origin.x), snap(b.origin.y));
+                let dot = |window: &mut Window, col: f32, row: f32, c: Rgba| {
+                    let o = point(x0 + px(col * STEP), y0 + px(row * STEP));
+                    window.paint_quad(fill(Bounds::new(o, size(px(DOT), px(DOT))), c).corner_radii(px(DOT / 2.0)));
+                };
+                for (i, d) in dots.iter().enumerate() {
+                    dot(window, i as f32, 6.0, color(*d));
+                }
+                if let Some(urgent_more) = more {
+                    let c = if urgent_more { urgent } else { plain };
+                    let x = dots.len() as f32 + 1.0;
+                    for (col, row) in [(1.0, 4.0), (0.0, 5.0), (1.0, 5.0), (2.0, 5.0), (1.0, 6.0)] {
+                        dot(window, x + col, row, c);
+                    }
+                }
+            },
+        )
+        .flex_none()
+        .w(px(w))
+        .h(px(GLYPH))
+        .into_any_element(),
+    )
 }
 
 impl Bar {
+    /// Wakes the bar whenever Hyprland's window view changes (the dots and the peek follow it).
+    fn watch_windows(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.ws_tabs.watching, true) {
+            return;
+        }
+        let rx = self.shell.read(cx).ws.active.watch();
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Runs `f` after `delay` unless the hover changed meanwhile.
+    fn after_hover(&mut self, delay: Duration, cx: &mut Context<Self>, f: impl FnOnce(&mut Bar, &mut Context<Bar>) + 'static) {
+        let gen = self.ws_tabs.hover_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |bar, cx| {
+                if bar.ws_tabs.hover_gen == gen {
+                    f(bar, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens (or morphs the open peek across to) a workspace's peek; its windows are read again, as
+    /// one resized by hand sends no event.
+    fn peek(&mut self, ws: i64, cx: &mut Context<Self>) {
+        self.ws_tabs.peek_window = None;
+        self.shell.read(cx).ws.active.refresh();
+        self.open(Module::Peek(ws), cx);
+    }
+
+    fn peeking(&self) -> bool {
+        matches!(self.open_module(), Some(Module::Peek(_)))
+    }
+
+    /// The pointer entered or left a tab.
+    fn hover_tab(&mut self, ws: i64, entered: bool, active: bool, cx: &mut Context<Self>) {
+        let t = &mut self.ws_tabs;
+        if entered {
+            t.hover = (!active).then_some(ws);
+        } else if t.hover == Some(ws) {
+            t.hover = None;
+        }
+        t.hover_gen += 1;
+        match self.ws_tabs.hover {
+            // From one peek to the next at once.
+            Some(ws) if self.peeking() => self.peek(ws, cx),
+            // Another dropdown is open: hovering a tab leaves it.
+            Some(_) if self.open_module().is_some() => {}
+            Some(ws) => self.after_hover(HOVER_DELAY, cx, move |bar, cx| {
+                if bar.open_module().is_none() {
+                    bar.peek(ws, cx);
+                }
+            }),
+            None if self.peeking() => self.after_hover(LEAVE_GRACE, cx, |bar, cx| bar.peek_left(cx)),
+            None => {}
+        }
+    }
+
+    /// The pointer entered or left the open dropdown (only a peek cares).
+    pub(crate) fn hover_panel(&mut self, over: bool, cx: &mut Context<Self>) {
+        if !self.peeking() {
+            return;
+        }
+        self.ws_tabs.over_peek = over;
+        self.ws_tabs.hover_gen += 1;
+        if !over {
+            self.after_hover(LEAVE_GRACE, cx, |bar, cx| bar.peek_left(cx));
+        }
+    }
+
+    /// Tucks the peek away once the pointer is on neither a tab nor the peek.
+    fn peek_left(&mut self, cx: &mut Context<Self>) {
+        if self.peeking() && self.ws_tabs.hover.is_none() && !self.ws_tabs.over_peek {
+            self.close(cx);
+        }
+    }
+
     /// The tabs, or None without intent workspaces.
     pub(crate) fn render_ws_tabs(&mut self, tabs: &[WsTab], window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if tabs.is_empty() {
-            self.ws_pill.shown = false;
+            self.ws_tabs.shown = false;
             return None;
         }
+        self.watch_windows(cx);
+        let view = self.shell.read(cx).ws.active.view();
         let reduce = look().reduce_motion;
-        let p = &mut self.ws_pill;
+        let p = &mut self.ws_tabs;
         let dt = p.clock.tick();
         let active = tabs.iter().find(|t| t.active).and_then(|t| p.tabs.borrow().get(&t.index).copied());
         let relaid = p.relaid.replace(false);
@@ -112,14 +325,10 @@ impl Bar {
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
         let relaid = p.relaid.clone();
+        let modules = self.rects.clone();
         let items = tabs.iter().map(|t| {
             let ink = if t.active { style::bg() } else { style::muted() };
-            let mark = match (mark_rows(t), usize::try_from(t.index).ok().filter(|i| (1..=9).contains(i))) {
-                (Some(rows), _) => glyph(rows, rows, ink, dim()).into_any_element(),
-                (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], ink, dim()).into_any_element(),
-                (None, None) => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
-            };
-            let (index, active, rects, relaid) = (t.index, t.active, measured.clone(), relaid.clone());
+            let (index, active, rects, relaid, modules) = (t.index, t.active, measured.clone(), relaid.clone(), modules.clone());
             div()
                 .id(("ws-tab", t.index as usize))
                 .relative()
@@ -130,13 +339,16 @@ impl Bar {
                 .gap(px(6.0))
                 .rounded(px(TAB_H / 2.0))
                 .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-                .tooltip(tip(tooltip(t)))
-                .child(mark)
+                .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
+                .child(mark(t, ink))
                 .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
+                .children(window_dots(&view.dots(t.index), active))
                 .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { style::bg() } else { style::text() })))
                 .child(
                     canvas(
                         move |b, window, _| {
+                            // The peek grows out of the tab it belongs to.
+                            modules.borrow_mut().insert(Module::Peek(index), b);
                             let r = (f32::from(b.origin.x), f32::from(b.size.width));
                             if rects.borrow_mut().insert(index, r) != Some(r) {
                                 relaid.set(true);
@@ -150,12 +362,19 @@ impl Bar {
                     .left_0()
                     .size_full(),
                 )
+                .on_hover(cx.listener(move |bar, entered: &bool, _, cx| bar.hover_tab(index, *entered, active, cx)))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, _, _, cx| {
+                    cx.listener(move |bar, _, _, cx| {
                         cx.stop_propagation();
+                        if bar.peeking() {
+                            bar.close(cx);
+                        }
                         if !active {
                             hyprws::focus(index);
+                        } else {
+                            // The active tab opens the workspace overview (overview.rs).
+                            bar.shell.update(cx, |shell, cx| shell.toggle_overview(cx));
                         }
                     }),
                 )
@@ -171,5 +390,219 @@ impl Bar {
                 .child(canvas(move |b, _, _| origin.set(f32::from(b.origin.x)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .into_any_element(),
         )
+    }
+
+    /// The peek's rows: the workspace's glyph, name and counts; the blueprint; the window under the
+    /// pointer (or how to use it). None when the workspace is gone.
+    pub(super) fn peek_panel(&mut self, ws: i64, shell: &Snap, cx: &mut Context<Self>) -> Option<PanelRows> {
+        let tab = shell.workspaces.iter().find(|t| t.index == ws)?;
+        let (view, tiles, region, docked) = {
+            let s = self.shell.read(cx);
+            let view = s.ws.active.view();
+            let tiles = s.shown_on(&s.canvas.order, Some(ws)).len();
+            let region = s.ws.defs.iter().find(|d| d.index == ws).and_then(|d| d.region);
+            (view, tiles, region, s.ws.active.has_tiled(ws))
+        };
+        let windows = view.on(ws);
+        let mut r = PanelRows::new();
+        let title = div().flex().items_center().gap(px(10.0)).child(mark(tab, style::text())).child(value(tab.label.upper(), style::text()));
+        r.add(HEAD, line(title, label(counts(windows.len(), tiles), style::muted())));
+        let Some(plan) = Plan::new(&view, ws) else {
+            r.add(ROW, line(value(i18n::t("ws_empty"), style::faint()), div()));
+            return Some(r);
+        };
+        let blocks = plan.blocks(tiles, if docked { region } else { None });
+        let hovered = self.ws_tabs.peek_window.clone();
+        let footer = match windows.iter().find(|w| Some(&w.address) == hovered.as_ref()) {
+            Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).upper(), style::muted())),
+            None => line(label(i18n::t("ws_peek_hint"), style::faint()), div()),
+        };
+        let lit = view.dots(ws).lit;
+        let rects = windows.iter().enumerate().map(|(i, w)| self.peek_window(&plan, w, lit == Some(i), view.is_urgent(w), cx));
+        let board = div()
+            .relative()
+            .w(px(PLAN_W))
+            .h(px(plan.h))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(style::edge())
+            .children(blocks.into_iter().map(|(x, y, w, h)| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(3.0)).bg(style::dot_off_glass())))
+            .children(rects);
+        r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).child(board));
+        r.add(ROW, footer);
+        Some(r)
+    }
+
+    /// One window of the peek: its outline at its place, its app's glyph (or initial) when it fits; the
+    /// window focused there last is filled faintly. A click goes to it.
+    fn peek_window(&self, plan: &Plan, w: &Win, lit: bool, urgent: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (x, y, ww, hh) = plan.place(w.rect);
+        let app = crate::apps::APPS.iter().find(|a| !a.class.is_empty() && w.class.to_lowercase().contains(a.class));
+        let fits = ww >= GLYPH + 6.0 && hh >= GLYPH + 6.0;
+        let hovered = self.ws_tabs.peek_window.as_deref() == Some(w.address.as_str());
+        let ink = if hovered || lit { style::text() } else { style::muted() };
+        let inner = match app {
+            Some(a) if fits => glyph(a.icon, a.icon, ink, dim()).into_any_element(),
+            _ if ww >= 10.0 && hh >= 12.0 => div()
+                .font_family(style::mono())
+                .text_size(px(10.0))
+                .text_color(ink)
+                .child(w.class.chars().next().map(|c| c.to_string().upper()).unwrap_or_default())
+                .into_any_element(),
+            _ => div().into_any_element(),
+        };
+        let edge = if urgent {
+            style::red() // red: NEEDS-YOU (the window asks for attention)
+        } else if hovered {
+            style::text()
+        } else {
+            style::edge_lit()
+        };
+        let (addr, win) = (w.address.clone(), w.clone());
+        div()
+            .id(gpui::ElementId::Name(format!("peek-{}", w.address).into()))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(ww))
+            .h(px(hh))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(edge)
+            .bg(if lit { Rgba { a: 0.08, ..style::text() } } else { style::bg() })
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .child(inner)
+            .on_hover(cx.listener(move |bar, over: &bool, _, cx| {
+                let t = &mut bar.ws_tabs;
+                if *over {
+                    t.peek_window = Some(addr.clone());
+                } else if t.peek_window.as_deref() == Some(addr.as_str()) {
+                    t.peek_window = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |bar, _, _, cx| {
+                    cx.stop_propagation();
+                    hyprws::focus_window(&win);
+                    bar.close(cx);
+                }),
+            )
+            .into_any_element()
+    }
+}
+
+/// The peek's blueprint: a workspace's monitor scaled to `PLAN_W` wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    /// The monitor in layout coordinates, its reserved edges, the scale and the blueprint's height.
+    mon: (f32, f32, f32, f32),
+    reserved: [f32; 4],
+    k: f32,
+    h: f32,
+}
+
+impl Plan {
+    fn new(view: &View, ws: i64) -> Option<Self> {
+        let m = view.monitor_of(ws)?;
+        let (_, _, w, h) = m.rect;
+        if w < 1.0 || h < 1.0 {
+            return None;
+        }
+        let k = PLAN_W / w;
+        Some(Self { mon: m.rect, reserved: m.reserved, k, h: (h * k).round() })
+    }
+
+    /// A window's rect in the blueprint, inset 1 px so neighbours keep a gap, clamped inside it.
+    fn place(&self, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        let (mx, my, _, _) = self.mon;
+        let x0 = ((x - mx) * self.k).round().clamp(0.0, PLAN_W - 4.0);
+        let y0 = ((y - my) * self.k).round().clamp(0.0, self.h - 4.0);
+        let x1 = ((x - mx + w) * self.k).round().clamp(x0 + 4.0, PLAN_W);
+        let y1 = ((y - my + h) * self.k).round().clamp(y0 + 4.0, self.h);
+        (x0 + 1.0, y0 + 1.0, x1 - x0 - 2.0, y1 - y0 - 2.0)
+    }
+
+    /// The tiles as a grid of blocks: in the workspace's tile column while it has tiled windows, else
+    /// over the desktop between the reserved edges (bar and dock).
+    fn blocks(&self, n: usize, region: Option<crate::workspaces::Region>) -> Vec<(f32, f32, f32, f32)> {
+        let n = n.min(MAX_BLOCKS);
+        if n == 0 {
+            return Vec::new();
+        }
+        let (_, _, mw, mh) = self.mon;
+        let [l, t, r, b] = self.reserved;
+        let (ax, ay, aw, ah) = match region {
+            Some(g) => (g.x, g.y, g.w, g.h),
+            None => (l, t, mw - l - r, mh - t - b),
+        };
+        let (ax, ay, aw, ah) = (ax * self.k + 3.0, ay * self.k + 3.0, (aw * self.k - 6.0).max(4.0), (ah * self.k - 6.0).max(4.0));
+        // Columns so the blocks come out about square.
+        let cols = ((n as f32 * aw / ah).sqrt().round() as usize).clamp(1, n);
+        let rows = n.div_ceil(cols);
+        let gap = 3.0;
+        let (cw, ch) = ((aw - gap * (cols - 1) as f32) / cols as f32, (ah - gap * (rows - 1) as f32) / rows as f32);
+        (0..n).map(|i| (ax + (i % cols) as f32 * (cw + gap), ay + (i / cols) as f32 * (ch + gap), cw, ch)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hyprws::Monitor;
+
+    #[test]
+    fn dots_cap_at_five_and_keep_the_lit_and_urgent_ones() {
+        let d = |n: usize, lit: Option<usize>, urgent: &[usize]| Dots { n, lit, urgent: (0..n).map(|i| urgent.contains(&i)).collect() };
+        assert_eq!(dot_row(&d(0, None, &[])), (vec![], None));
+        assert_eq!(dot_row(&d(3, Some(1), &[])), (vec![Dot::Window, Dot::Lit, Dot::Window], None));
+        assert_eq!(dot_row(&d(2, Some(0), &[0])), (vec![Dot::Urgent, Dot::Window], None), "attention wins over focus");
+        let (dots, more) = dot_row(&d(7, Some(6), &[]));
+        assert_eq!(dots.len(), 5);
+        assert_eq!(dots[4], Dot::Lit, "a lit window past the dots lights the last one");
+        assert_eq!(more, Some(false));
+        assert_eq!(dot_row(&d(7, None, &[6])).1, Some(true), "the plus turns red for an urgent window past the dots");
+    }
+
+    #[test]
+    fn marks() {
+        assert_eq!(mark_of("briefcase", "x", 4), Some(BRIEFCASE));
+        assert_eq!(mark_of("", "fun", 3), Some(GAMEPAD));
+        assert_eq!(mark_of("", "notes", 4), Some(DIGITS[3]));
+        assert_eq!(mark_of("", "notes", 12), None);
+    }
+
+    #[test]
+    fn counts_read_naturally() {
+        assert_eq!(counts(3, 2), "3 WINDOWS · 2 TILES");
+        assert_eq!(counts(1, 0), "1 WINDOW");
+        assert_eq!(counts(0, 1), "1 TILE");
+        assert_eq!(counts(0, 0), "EMPTY");
+    }
+
+    #[test]
+    fn plan_keeps_proportions() {
+        let view = View {
+            monitors: vec![Monitor { id: 0, rect: (0.0, 0.0, 1920.0, 1080.0), reserved: [0.0, 56.0, 0.0, 112.0], focused: true, active_ws: 1 }],
+            ..View::default()
+        };
+        let plan = Plan::new(&view, 2).expect("plan");
+        assert_eq!(plan.h, (1080.0 * PLAN_W / 1920.0).round());
+        // The right half of the screen below the bar.
+        let (x, y, w, h) = plan.place((960.0, 56.0, 960.0, 1024.0));
+        assert!((x - PLAN_W / 2.0 - 1.0).abs() <= 1.0 && (w - PLAN_W / 2.0 + 2.0).abs() <= 1.0, "{x} {w}");
+        assert!(y > 0.0 && y + h <= plan.h);
+        // A window off the monitor is clamped inside the blueprint.
+        let (x, _, w, _) = plan.place((5000.0, 0.0, 800.0, 600.0));
+        assert!(x + w <= PLAN_W);
+        let blocks = plan.blocks(4, None);
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks.iter().all(|&(x, y, w, h)| x >= 0.0 && y >= 0.0 && x + w <= PLAN_W && y + h <= plan.h));
+        assert!(plan.blocks(40, None).len() == MAX_BLOCKS);
     }
 }

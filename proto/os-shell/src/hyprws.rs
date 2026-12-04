@@ -4,14 +4,19 @@
 //! again (the window read in apps.rs then runs at once). On each such event the thread also asks
 //! `j/clients` which workspaces have tiled windows (their tiles dock, desktop.rs): one socket request, so
 //! the tiles move in the same beat as the window. The socket error path retries every 2 s.
+//!
+//! The same thread keeps a `View` of every window (its workspace, place and focus order), the monitors
+//! and the windows that asked for attention (`urgent>>`). A focus change re-reads the windows too (their
+//! focus order moved) but does not flag them. Watchers (the top bar's window dots and workspace peek) are
+//! woken when the view changes; nothing is polled.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// This instance's socket folder (`$XDG_RUNTIME_DIR/hypr/<signature>`), if we run under Hyprland.
-fn instance_dir() -> Option<PathBuf> {
+pub(crate) fn instance_dir() -> Option<PathBuf> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     if sig.is_empty() || sig.len() > 128 || !sig.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
         return None;
@@ -19,8 +24,9 @@ fn instance_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("hypr").join(sig))
 }
 
+/// One request on Hyprland's command socket; None without Hyprland or when it does not answer.
 #[cfg(unix)]
-fn request(cmd: &str) -> Option<String> {
+pub(crate) fn request(cmd: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut s = std::os::unix::net::UnixStream::connect(instance_dir()?.join(".socket.sock")).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
@@ -31,7 +37,7 @@ fn request(cmd: &str) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn request(_cmd: &str) -> Option<String> {
+pub(crate) fn request(_cmd: &str) -> Option<String> {
     None
 }
 
@@ -63,10 +69,137 @@ fn tiled(clients: &serde_json::Value) -> Vec<i64> {
     ids
 }
 
-/// Asks Hyprland which workspaces have tiled windows (None when it does not answer).
-#[cfg(unix)]
-fn read_tiled() -> Option<Vec<i64>> {
-    request("j/clients").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| tiled(&v))
+/// One window as the view keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Win {
+    /// "0x55d0…", as `j/clients` writes it.
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub ws: i64,
+    pub monitor: i64,
+    /// x, y, width, height in Hyprland's layout coordinates (logical px).
+    pub rect: (f32, f32, f32, f32),
+    pub floating: bool,
+    /// Hyprland's focus history: 0 is the focused window.
+    pub focus: i64,
+}
+
+/// One monitor: its rect in layout coordinates (logical px) and its reserved edges [left, top, right, bottom].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub id: i64,
+    pub rect: (f32, f32, f32, f32),
+    pub reserved: [f32; 4],
+    pub focused: bool,
+    pub active_ws: i64,
+}
+
+/// The windows of a workspace as its tab shows them: how many, which one was focused last there, and
+/// which ask for attention, in the order they sit on screen (left to right, then top to bottom).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dots {
+    pub n: usize,
+    pub lit: Option<usize>,
+    pub urgent: Vec<bool>,
+}
+
+/// Every window, the monitors and the windows that asked for attention.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub windows: Vec<Win>,
+    pub monitors: Vec<Monitor>,
+    /// Addresses of windows that asked for attention and have not been focused since.
+    pub urgent: Vec<String>,
+}
+
+impl View {
+    /// The windows on a workspace, in screen order (left to right, then top to bottom).
+    pub fn on(&self, ws: i64) -> Vec<&Win> {
+        let mut out: Vec<&Win> = self.windows.iter().filter(|w| w.ws == ws).collect();
+        out.sort_by(|a, b| a.rect.0.total_cmp(&b.rect.0).then(a.rect.1.total_cmp(&b.rect.1)));
+        out
+    }
+
+    pub fn dots(&self, ws: i64) -> Dots {
+        let on = self.on(ws);
+        let lit = on.iter().enumerate().min_by_key(|(_, w)| w.focus).map(|(i, _)| i);
+        Dots { n: on.len(), lit, urgent: on.iter().map(|w| self.is_urgent(w)).collect() }
+    }
+
+    /// The window asked for attention and was not focused since.
+    pub fn is_urgent(&self, w: &Win) -> bool {
+        self.urgent.iter().any(|u| same_address(u, &w.address))
+    }
+
+    /// The monitor a workspace is on: the one showing it, else the one its windows are on, else the
+    /// focused one.
+    pub fn monitor_of(&self, ws: i64) -> Option<&Monitor> {
+        let by_window = self.windows.iter().find(|w| w.ws == ws).map(|w| w.monitor);
+        self.monitors
+            .iter()
+            .find(|m| m.active_ws == ws)
+            .or_else(|| by_window.and_then(|id| self.monitors.iter().find(|m| m.id == id)))
+            .or_else(|| self.monitors.iter().find(|m| m.focused))
+            .or(self.monitors.first())
+    }
+}
+
+/// Event addresses come without the "0x" that `j/clients` writes.
+fn same_address(a: &str, b: &str) -> bool {
+    a.trim_start_matches("0x").eq_ignore_ascii_case(b.trim_start_matches("0x"))
+}
+
+/// The mapped, visible windows on regular workspaces (special ones, such as the minimized windows', are
+/// left out).
+#[cfg(any(unix, test))]
+fn windows(clients: &serde_json::Value) -> Vec<Win> {
+    let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    clients
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .filter_map(|c| {
+            let ws = c["workspace"]["id"].as_i64().filter(|id| *id > 0)?;
+            Some(Win {
+                address: s(&c["address"]),
+                class: s(&c["class"]),
+                title: s(&c["title"]),
+                ws,
+                monitor: c["monitor"].as_i64().unwrap_or(0),
+                rect: (f(&c["at"][0]), f(&c["at"][1]), f(&c["size"][0]), f(&c["size"][1])),
+                floating: c["floating"].as_bool() == Some(true),
+                focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
+            })
+        })
+        .collect()
+}
+
+/// The monitors in layout coordinates: a scaled monitor is its pixels over its scale, a rotated one
+/// (odd transform) swaps width and height.
+#[cfg(any(unix, test))]
+fn monitors(v: &serde_json::Value) -> Vec<Monitor> {
+    let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    v.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .map(|m| {
+            let scale = f(&m["scale"]).max(0.1);
+            let (w, h) = (f(&m["width"]) / scale, f(&m["height"]) / scale);
+            let (w, h) = if m["transform"].as_i64().unwrap_or(0) % 2 == 1 { (h, w) } else { (w, h) };
+            Monitor {
+                id: m["id"].as_i64().unwrap_or(0),
+                rect: (f(&m["x"]), f(&m["y"]), w, h),
+                reserved: std::array::from_fn(|i| f(&m["reserved"][i])),
+                focused: m["focused"].as_bool() == Some(true),
+                active_ws: m["activeWorkspace"]["id"].as_i64().unwrap_or(0),
+            }
+        })
+        .collect()
 }
 
 /// What the event thread shares with the UI.
@@ -76,6 +209,39 @@ struct Shared {
     windows: AtomicBool,
     /// The workspaces with tiled windows, as of the last window event.
     tiled: Mutex<Vec<i64>>,
+    view: Mutex<View>,
+    /// Woken when the view changes (one pending wake is enough: watchers read the whole view).
+    watchers: Mutex<Vec<async_channel::Sender<()>>>,
+}
+
+impl Shared {
+    /// Changes the view; wakes the watchers when it really changed.
+    fn set_view(&self, f: impl FnOnce(&mut View)) {
+        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        let before = view.clone();
+        f(&mut view);
+        let v = &mut *view;
+        v.urgent.retain(|u| v.windows.iter().any(|w| same_address(u, &w.address)));
+        if *view != before {
+            drop(view);
+            self.watchers.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| !matches!(w.try_send(()), Err(async_channel::TrySendError::Closed(_))));
+        }
+    }
+}
+
+/// Reads the windows (and, with `monitors`, the monitors) into the shared state.
+#[cfg(unix)]
+fn read_view(shared: &Shared, with_monitors: bool) {
+    let json = |cmd: &str| request(cmd).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let monitors = if with_monitors { json("j/monitors").map(|v| monitors(&v)) } else { None };
+    let Some(clients) = json("j/clients") else { return };
+    *shared.tiled.lock().unwrap_or_else(|e| e.into_inner()) = tiled(&clients);
+    shared.set_view(|v| {
+        v.windows = windows(&clients);
+        if let Some(m) = monitors {
+            v.monitors = m;
+        }
+    });
 }
 
 pub struct ActiveWs {
@@ -108,6 +274,28 @@ impl ActiveWs {
         self.shared.tiled.lock().unwrap_or_else(|e| e.into_inner()).contains(&ws)
     }
 
+    /// The windows and monitors as of the last event.
+    pub fn view(&self) -> View {
+        self.shared.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Fires whenever the view changes.
+    pub fn watch(&self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.shared.watchers.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+        rx
+    }
+
+    /// Reads the windows and monitors again off the UI thread (a window resized by hand sends no event);
+    /// watchers are woken if anything moved.
+    pub fn refresh(&self) {
+        #[cfg(unix)]
+        if self.rx.is_some() {
+            let shared = self.shared.clone();
+            std::thread::spawn(move || read_view(&shared, true));
+        }
+    }
+
     /// Takes queued switches; true when the active workspace changed.
     pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
@@ -122,25 +310,65 @@ impl ActiveWs {
     }
 }
 
+/// What an event line asks the view to do.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// Read the windows again and flag them (tiles may dock or spread out).
+    Windows,
+    /// The focus moved: read the windows again (their focus order) and forget that this one asked for
+    /// attention.
+    Focus(String),
+    Urgent(String),
+    Monitors,
+}
+
+fn change(line: &str) -> Option<Change> {
+    if window_event(line) {
+        return Some(Change::Windows);
+    }
+    if let Some(addr) = line.strip_prefix("activewindowv2>>") {
+        return Some(Change::Focus(addr.trim().to_string()));
+    }
+    if let Some(addr) = line.strip_prefix("urgent>>") {
+        return Some(Change::Urgent(addr.trim().to_string()));
+    }
+    ["monitoradded", "monitorremoved", "configreloaded"].iter().any(|p| line.starts_with(p)).then_some(Change::Monitors)
+}
+
 #[cfg(unix)]
 fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) {
     use std::io::{BufRead, BufReader};
-    let note_windows = || {
-        if let Some(t) = read_tiled() {
-            *shared.tiled.lock().unwrap_or_else(|e| e.into_inner()) = t;
-        }
-        shared.windows.store(true, Ordering::Release);
-    };
     loop {
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
             // Connected (at start, or after the compositor came back): the windows as they are now.
-            note_windows();
+            read_view(&shared, true);
+            shared.windows.store(true, Ordering::Release);
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
-                if window_event(&line) {
-                    note_windows();
+                match change(&line) {
+                    Some(Change::Windows) => {
+                        read_view(&shared, false);
+                        shared.windows.store(true, Ordering::Release);
+                    }
+                    Some(Change::Focus(addr)) => {
+                        shared.set_view(|v| v.urgent.retain(|u| !same_address(u, &addr)));
+                        read_view(&shared, false);
+                    }
+                    Some(Change::Urgent(addr)) => shared.set_view(|v| {
+                        if !v.urgent.iter().any(|u| same_address(u, &addr)) {
+                            v.urgent.push(addr);
+                        }
+                    }),
+                    Some(Change::Monitors) => read_view(&shared, true),
+                    None => {}
                 }
                 if let Some(id) = parse_event(&line) {
+                    // The monitor shows another workspace now.
+                    shared.set_view(|v| {
+                        if let Some(m) = v.monitors.iter_mut().find(|m| m.focused) {
+                            m.active_ws = id;
+                        }
+                    });
                     if tx.send(id).is_err() {
                         return;
                     }
@@ -155,11 +383,31 @@ fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) 
 #[cfg(not(unix))]
 fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<i64>, _shared: Arc<Shared>) {}
 
+/// The workspace a click in the top bar switched to, and when: that switch needs no Island hint.
+static CLICKED: Mutex<Option<(i64, Instant)>> = Mutex::new(None);
+
+fn mark_click(ws: i64) {
+    *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((ws, Instant::now()));
+}
+
+/// The switch to `ws` came from a click in the top bar in the last 2 s (asked once per click).
+pub fn clicked(ws: i64) -> bool {
+    let mut c = CLICKED.lock().unwrap_or_else(|e| e.into_inner());
+    match *c {
+        Some((id, at)) if id == ws && at.elapsed() < Duration::from_secs(2) => {
+            *c = None;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Switches to an intent workspace by id (names would create a second workspace, section 2.3).
 pub fn focus(index: i64) {
     if !(1..=9).contains(&index) {
         return;
     }
+    mark_click(index);
     std::thread::spawn(move || {
         if request(&format!("dispatch hl.dsp.focus({{ workspace = {index} }})")).map(|r| r.trim() == "ok") != Some(true) {
             log::warn!("[ws] focus workspace {index} failed");
@@ -167,9 +415,23 @@ pub fn focus(index: i64) {
     });
 }
 
+/// Focuses a window (Hyprland switches to its workspace), from a click in the top bar.
+pub fn focus_window(w: &Win) {
+    if !w.address.trim_start_matches("0x").bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    mark_click(w.ws);
+    let cmd = format!("dispatch hl.dsp.focus({{ window = \"address:{}\" }})", w.address);
+    std::thread::spawn(move || {
+        if request(&cmd).map(|r| r.trim() == "ok") != Some(true) {
+            log::warn!("[ws] focus window failed");
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_event, tiled, window_event};
+    use super::{change, monitors, parse_event, tiled, window_event, windows, Change, Dots, View};
     use serde_json::json;
 
     #[test]
@@ -195,5 +457,47 @@ mod tests {
             { "workspace": { "id": 5 }, "mapped": true, "floating": true }]);
         assert_eq!(tiled(&clients), vec![1, 3], "a floating window leaves the tiles undocked");
         assert!(tiled(&json!([])).is_empty());
+    }
+
+    #[test]
+    fn view_events() {
+        assert_eq!(change("openwindow>>55d0,1,foot,foot"), Some(Change::Windows));
+        assert_eq!(change("activewindowv2>>55d0"), Some(Change::Focus("55d0".into())));
+        assert_eq!(change("urgent>>77a0"), Some(Change::Urgent("77a0".into())));
+        assert_eq!(change("monitoraddedv2>>1,DP-1,desc"), Some(Change::Monitors));
+        assert_eq!(change("workspacev2>>2,focus"), None);
+        assert_eq!(change("activewindow>>foot,title"), None, "only the v2 event carries the address");
+    }
+
+    #[test]
+    fn window_dots_follow_screen_order_focus_and_attention() {
+        let clients = json!([
+            { "address": "0x30", "class": "firefox", "workspace": { "id": 1 }, "at": [960, 60], "size": [950, 1010], "focusHistoryID": 2 },
+            { "address": "0x10", "class": "foot", "workspace": { "id": 1 }, "at": [10, 60], "size": [940, 500], "focusHistoryID": 4 },
+            { "address": "0x20", "class": "foot", "workspace": { "id": 1 }, "at": [10, 570], "size": [940, 500], "focusHistoryID": 3 },
+            { "address": "0x40", "class": "mpv", "workspace": { "id": 2 }, "at": [0, 0], "size": [1920, 1080], "focusHistoryID": 0 },
+            { "address": "0x50", "class": "os-files", "workspace": { "id": -99, "name": "special:minimized" }, "at": [0, 0], "size": [9, 9] },
+            { "address": "0x60", "class": "ghost", "workspace": { "id": 1 }, "mapped": false, "at": [0, 0], "size": [9, 9] }]);
+        let mut view = View { windows: windows(&clients), ..View::default() };
+        assert_eq!(view.windows.len(), 4, "unmapped windows and special workspaces are left out");
+        let order: Vec<&str> = view.on(1).iter().map(|w| w.address.as_str()).collect();
+        assert_eq!(order, ["0x10", "0x20", "0x30"], "left to right, then top to bottom");
+        assert_eq!(view.dots(1), Dots { n: 3, lit: Some(2), urgent: vec![false; 3] }, "the window focused last there is lit");
+        view.urgent.push("20".into());
+        assert_eq!(view.dots(1).urgent, [false, true, false], "event addresses have no 0x");
+        assert_eq!(view.dots(3), Dots::default());
+    }
+
+    #[test]
+    fn monitors_in_layout_coordinates() {
+        let m = monitors(&json!([
+            { "id": 0, "x": 0, "y": 0, "width": 2880, "height": 1800, "scale": 2.0, "transform": 0, "focused": true, "activeWorkspace": { "id": 1 }, "reserved": [0, 56, 0, 0] },
+            { "id": 1, "x": 1440, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": 1, "activeWorkspace": { "id": 2 } }]));
+        assert_eq!(m[0].rect, (0.0, 0.0, 1440.0, 900.0));
+        assert_eq!(m[0].reserved, [0.0, 56.0, 0.0, 0.0]);
+        assert_eq!(m[1].rect, (1440.0, 0.0, 1080.0, 1920.0), "a rotated monitor swaps its sides");
+        let view = View { monitors: m, ..View::default() };
+        assert_eq!(view.monitor_of(2).map(|m| m.id), Some(1));
+        assert_eq!(view.monitor_of(5).map(|m| m.id), Some(0), "an empty workspace opens on the focused monitor");
     }
 }

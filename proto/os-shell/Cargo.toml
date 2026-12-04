@@ -13,6 +13,8 @@ log = "0.4"
 serde_json = "1"
 chrono = "0.4"
 ureq = "2"
+# The media module dithers cover art into dots (bar/media.rs); same version as os-genui's.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # Wakes the top bar from its status threads (bar/).
 async-channel = "2"
 os-ui = { path = "../os-ui" }
@@ -21,6 +23,8 @@ os-wsfiles = { path = "../os-wsfiles" }
 # Shortcut labels and keycaps for the shortcuts sheet (keysheet.rs).
 os-keybinds = { path = "../os-keybinds" }
 os-bento = { path = "../os-bento" }
+# The agent's memory: the [Memory] block of each turn and the ledger's undo of a save (memory.rs, ledger.rs).
+os-memory = { path = "../os-memory" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"

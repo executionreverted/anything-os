@@ -90,6 +90,8 @@ hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_
 -- The bar's surface has a fixed height (dropdowns included, only its input region changes) and the shell
 -- animates the dropdowns itself, so the compositor must not animate the surface.
 hl.layer_rule({ name = "os-bar", match = { namespace = "^os-bar$" }, no_anim = true })
+-- The workspace overview (Overlay layer, only while it is shown) morphs its own panel out of the bar.
+hl.layer_rule({ name = "os-overview", match = { namespace = "^os-overview$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- ---- Session services (system baseline) ----
@@ -185,6 +187,9 @@ hl.animation({ leaf = "layersIn", enabled = true, speed = 4, spring = "os-pop", 
 hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close", style = "popin 96%" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-glide", style = "slidefade 10%" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
+-- The scratchpad drops down from the top edge and goes back up (special:scratch, binds.lua Super+S).
+hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 4, spring = "os-glide", style = "slidevert" })
+hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 4, spring = "os-close", style = "slidevert" })
 
 -- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
 -- their direction (Super+J toggles it); Super+P pseudotiles.
@@ -247,6 +252,17 @@ hl.window_rule({
     keep_aspect_ratio = true,
     size = { 600, 338 },
     move = { "(monitor_w-window_w-40)", "(monitor_h*0.04)" },
+})
+
+-- The scratchpad (Super+S, binds.lua): os-term started with class os-scratch lives on the special workspace
+-- "scratch", floating, 70% of the screen wide, centred under the bar (56 px) like a panel dropping from it.
+hl.window_rule({
+    name = "os-scratch",
+    match = { class = "^os-scratch$" },
+    float = true,
+    workspace = "special:scratch",
+    size = { "(monitor_w*0.7)", "(monitor_h*0.55)" },
+    move = { "(monitor_w*0.15)", "64" },
 })
 
 -- Dragging a tiled window (Super+drag or the app's own title bar) lifts it out of the layout and drops

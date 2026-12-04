@@ -74,6 +74,33 @@ local function toggle_float()
     hl.dispatch(hl.dsp.window.center())
 end
 
+-- Super+O (Omarchy's "pop out"): pins the active window to every workspace; a tiled one floats first, at
+-- its size, centred (Hyprland pins floating windows only). Again: unpinned, it stays floating.
+local function pin()
+    local w = hl.get_active_window()
+    if not w then
+        return
+    end
+    if not w.pinned and not w.floating then
+        toggle_float()
+    end
+    hl.dispatch(hl.dsp.window.pin({ action = "toggle" }))
+end
+
+-- Super+S (Omarchy's scratchpad key): a drop-down terminal on the special workspace "scratch". The first press
+-- starts it; the os-scratch rule in hyprland.lua puts it there, floating under the bar, and the special
+-- workspace animation slides it down. Later presses show or hide it over any workspace.
+local SCRATCH = "os-scratch"
+local function scratch()
+    for _, w in ipairs(hl.get_windows()) do
+        if w.class == SCRATCH then
+            hl.dispatch(hl.dsp.workspace.toggle_special("scratch"))
+            return
+        end
+    end
+    hl.dispatch(hl.dsp.exec_cmd("os-term --class " .. SCRATCH))
+end
+
 -- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
 -- Always address workspaces by id: focus({ workspace = "name:x" }) creates a second workspace.
 local ACTIONS = {
@@ -88,6 +115,7 @@ local ACTIONS = {
     { id = "window.pseudo", keys = { "SUPER + P" }, run = function() return hl.dsp.window.pseudo({ action = "toggle" }) end },
     { id = "apps.launcher", keys = { "SUPER + Space" }, run = osctl("launcher") },
     { id = "capture.ask", keys = { "SUPER + A" }, run = osctl("ask") },
+    { id = "apps.conversations", keys = { "SUPER + SHIFT + A" }, run = osctl("sessions") },
     { id = "apps.settings", keys = { "SUPER + comma" }, run = osctl("settings") },
     { id = "system.lock", keys = { "SUPER + L" }, run = exec("/usr/local/bin/os-lock") },
     { id = "window.focus", keys = { "SUPER" }, each = "arrows", run = function(k) return hl.dsp.focus({ direction = k }) end },
@@ -106,6 +134,10 @@ local ACTIONS = {
     { id = "window.shorter", keys = { "SUPER + SHIFT + code:20" }, repeating = true, run = size_by(0, -SIZE) },
     { id = "window.taller", keys = { "SUPER + SHIFT + code:21" }, repeating = true, run = size_by(0, SIZE) },
     { id = "window.minimize", keys = { "SUPER + M" }, run = osctl("minimize") },
+    { id = "window.pin", keys = { "SUPER + O" }, run = function() return pin end },
+    { id = "window.to_scratchpad", keys = { "SUPER + ALT + S" }, run = function() return hl.dsp.window.move({ workspace = "special:scratch", follow = false }) end },
+    { id = "apps.scratchpad", keys = { "SUPER + S" }, run = function() return scratch end },
+    { id = "workspace.overview", keys = { "SUPER + code:49" }, run = osctl("overview") },
     { id = "window.switch", keys = { "ALT + Tab" }, switch = true },
     { id = "media.volume_up", keys = { "XF86AudioRaiseVolume" }, locked = true, repeating = true, run = osctl("volume up") },
     { id = "media.volume_down", keys = { "XF86AudioLowerVolume" }, locked = true, repeating = true, run = osctl("volume down") },

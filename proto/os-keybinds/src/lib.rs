@@ -231,6 +231,8 @@ pub fn cap(key: &str) -> String {
         // The two keys right of 0, bound by key code (Omarchy's resize keys); US legends.
         "code:20" => "-",
         "code:21" => "=",
+        // The key left of 1 (` on US, " on Turkish Q), by key code like Omarchy's resize keys.
+        "code:49" => "`",
         "mouse:272" => "LMB",
         "mouse:273" => "RMB",
         "mouse:274" => "MMB",
@@ -706,6 +708,7 @@ fn pair(id: &str) -> Option<(&'static str, &'static str)> {
         "apps.launcher" => ("App launcher", "Uygulama başlatıcı"),
         "apps.settings" => ("Shell settings", "Kabuk ayarları"),
         "apps.keys" => ("Keyboard shortcuts", "Klavye kısayolları"),
+        "apps.conversations" => ("Recent conversations with the agent", "Ajanla son konuşmalar"),
         "capture.ask" => ("Ask about the selection or a region", "Seçimi ya da bir alanı sor"),
         "capture.shot_region" => ("Screenshot of a region", "Bir alanın ekran görüntüsü"),
         "capture.shot_full" => ("Screenshot of the screen", "Ekranın görüntüsü"),
@@ -727,6 +730,10 @@ fn pair(id: &str) -> Option<(&'static str, &'static str)> {
         "window.shorter" => ("Shorter", "Kısalt"),
         "window.taller" => ("Taller", "Uzat"),
         "window.minimize" => ("Minimize to the shelf", "Rafa küçült"),
+        "window.pin" => ("Pin to all workspaces", "Tüm çalışma alanlarına sabitle"),
+        "window.to_scratchpad" => ("Move window to the scratchpad", "Pencereyi karalama alanına taşı"),
+        "apps.scratchpad" => ("Drop-down terminal (scratchpad)", "Açılır terminal (karalama alanı)"),
+        "workspace.overview" => ("Overview of workspaces", "Çalışma alanlarına genel bakış"),
         "window.switch" => ("Switch windows", "Pencereler arasında geç"),
         "window.drag" => ("Drag window", "Pencereyi sürükle"),
         "window.drag_resize" => ("Resize with the mouse", "Fareyle boyutlandır"),
@@ -801,6 +808,8 @@ pub const VERBS: &[(&str, &str, &str)] = &[
     ("launcher emoji", "Emoji and symbols", "Emoji ve semboller"),
     ("ask", "Ask about the selection or a region", "Seçimi ya da bir alanı sor"),
     ("keys", "Keyboard shortcuts sheet", "Klavye kısayolları sayfası"),
+    ("sessions", "Recent conversations with the agent", "Ajanla son konuşmalar"),
+    ("overview", "Overview of workspaces", "Çalışma alanlarına genel bakış"),
     ("settings", "Shell settings", "Kabuk ayarları"),
     ("heartbeat", "Run the agent's heartbeat now", "Ajanın nabzını şimdi çalıştır"),
     ("minimize", "Minimize the active window", "Etkin pencereyi küçült"),
@@ -953,6 +962,7 @@ mod tests {
         assert_eq!(label("capture.screen_region", false), "Screen region");
         assert_eq!(cap("comma"), ",");
         assert_eq!(cap("code:20"), "-");
+        assert_eq!(cap("code:49"), "`");
         assert_eq!(cap("XF86Calculator"), "CALCULATOR");
         assert_eq!(group_title("custom", false), "YOUR SHORTCUTS");
         assert_eq!(verb_label("launcher clipboard", true), "Pano geçmişi");

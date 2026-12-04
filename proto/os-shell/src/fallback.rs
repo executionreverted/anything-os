@@ -8,6 +8,14 @@
 //! turn, so the chain ends; when it is exhausted the agent is offline (offline.rs) and the bar lists
 //! every provider tried. Before a new prompt, a preferred model whose cool-down ended takes over again.
 //! A model the user picked by hand that is not in the list stays until it is refused.
+//! Models by task (`"tasks"` in the same file, Settings > Agent > MODELS BY TASK): each kind of turn
+//! (the user's conversation, the shell's own messages, background reviews, the workspace composer) has
+//! a rule: a model of its own or the provider list, and "free only". A free model is one marked
+//! `"free"` in the list (Settings writes it), else a local model or an id ending in "-free" / ":free".
+//! Before each turn the session moves to the model its rule wants (only when it differs); a turn that
+//! is not the user's moves back before the next user turn. With "free only", the fallback for that
+//! turn only goes through free models, and a turn other than the user's with no free model left is
+//! skipped.
 //! Cool-downs survive restarts (~/.local/state/os-shell/providers.json) and Settings shows them.
 //! A local OpenAI-compatible endpoint (Ollama, llama.cpp) in the list is declared to OpenCode as the
 //! `ollama` provider through OPENCODE_CONFIG_CONTENT when the agent starts.
@@ -49,17 +57,102 @@ pub(crate) struct Chain {
     pub models: Vec<String>,
     /// The models the user turned off (one in use moves to the list's choice).
     pub off: Vec<String>,
+    /// The listed models (on or off) that cost nothing.
+    pub free: Vec<String>,
     pub local_url: Option<String>,
+    /// Rules saved per task id; a task without one has its default.
+    pub tasks: BTreeMap<String, Rule>,
+}
+
+/// The kinds of turn a rule can be set for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Task {
+    /// The user's messages.
+    Chat,
+    /// The shell's own messages (the greeting at boot and after a restart).
+    System,
+    /// Heartbeat and the new-day review.
+    Background,
+    /// The workspace composer's sessions.
+    Composer,
+}
+
+impl Task {
+    pub fn of(kind: crate::PromptKind) -> Task {
+        match kind {
+            crate::PromptKind::User => Task::Chat,
+            crate::PromptKind::Os => Task::System,
+            crate::PromptKind::Heartbeat => Task::Background,
+        }
+    }
+
+    /// How the history names a skipped turn of this task.
+    fn title(self) -> &'static str {
+        i18n::t(match self {
+            Task::Chat => "task_name_chat",
+            Task::System => "task_name_system",
+            Task::Background => "task_name_background",
+            Task::Composer => "task_name_composer",
+        })
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Task::Chat => "chat",
+            Task::System => "system",
+            Task::Background => "background",
+            Task::Composer => "composer",
+        }
+    }
+}
+
+/// Which model a kind of turn uses: its own (None: the provider list), and whether only free models.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rule {
+    pub model: Option<String>,
+    pub free_only: bool,
+}
+
+/// Free by its name when the list doesn't say: a local model, or a free tier id.
+fn free_by_name(model: &str) -> bool {
+    provider(model) == LOCAL || model.ends_with("-free") || model.ends_with(":free")
+}
+
+impl Chain {
+    pub fn is_free(&self, model: &str) -> bool {
+        let listed = self.models.iter().chain(&self.off).any(|m| m == model);
+        if listed { self.free.iter().any(|m| m == model) } else { free_by_name(model) }
+    }
+
+    /// The list a background prompt falls back through: the free models that are on.
+    fn free_only(&self) -> Chain {
+        let (models, paid): (Vec<String>, Vec<String>) = self.models.iter().cloned().partition(|m| self.is_free(m));
+        Chain { models, off: self.off.iter().cloned().chain(paid).collect(), free: self.free.clone(), local_url: self.local_url.clone(), tasks: BTreeMap::new() }
+    }
+
+    /// The rule of a task: saved, else the provider list, free only for everything but the user's turns.
+    pub fn rule(&self, task: Task) -> Rule {
+        self.tasks.get(task.id()).cloned().unwrap_or(Rule { model: None, free_only: task != Task::Chat })
+    }
 }
 
 pub(crate) fn parse_chain(v: &Value) -> Chain {
-    let (mut models, mut off) = (Vec::new(), Vec::new());
+    let (mut models, mut off, mut free) = (Vec::new(), Vec::new(), Vec::new());
     for e in v["chain"].as_array().into_iter().flatten() {
         if let Some(m) = e["model"].as_str().filter(|m| m.contains('/')) {
+            if e["free"].as_bool().unwrap_or_else(|| free_by_name(m)) {
+                free.push(m.to_string());
+            }
             if e["on"].as_bool().unwrap_or(true) { &mut models } else { &mut off }.push(m.to_string());
         }
     }
-    Chain { models, off, local_url: v["local_url"].as_str().map(str::to_string) }
+    let tasks = v["tasks"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, r)| (id.clone(), Rule { model: r["model"].as_str().filter(|m| m.contains('/')).map(str::to_string), free_only: r["free_only"].as_bool().unwrap_or(false) }))
+        .collect();
+    Chain { models, off, free, local_url: v["local_url"].as_str().map(str::to_string), tasks }
 }
 
 pub(crate) fn load_chain() -> Chain {
@@ -133,6 +226,8 @@ pub(crate) struct Fallback {
     /// The model last switched to before that prompt: a harness that keeps its old model is not asked
     /// again for the same prompt.
     preferred: Option<String>,
+    /// The model a turn other than the user's moved away from, back before the next user turn.
+    restore: Option<String>,
 }
 
 /// How long a provider rests after a refusal: until the reset the error names, else an hour; five
@@ -150,6 +245,42 @@ pub(crate) fn pick(chain: &Chain, offered: &[String], current: &str, blocked: &d
         return None;
     }
     chain.models.iter().find(|m| offered.contains(m) && !blocked(provider(m))).filter(|m| *m != current).cloned()
+}
+
+/// The model a turn under `rule` runs on: Ok(None) keeps `current`, Ok(Some) switches, Err: "free
+/// only" and no free model is available. The rule's own model when the harness offers it, it is not
+/// resting and it fits "free only"; else the provider list (only its free models with "free only",
+/// where a free `current` that is not resting stays).
+pub(crate) fn route(chain: &Chain, rule: &Rule, offered: &[String], current: &str, blocked: &dyn Fn(&str) -> bool) -> Result<Option<String>, ()> {
+    let usable = |m: &str| offered.iter().any(|o| o == m) && !blocked(provider(m)) && (!rule.free_only || chain.is_free(m));
+    if let Some(m) = rule.model.as_deref().filter(|m| usable(m)) {
+        return Ok((m != current).then(|| m.to_string()));
+    }
+    if !rule.free_only {
+        return Ok(pick(chain, offered, current, blocked));
+    }
+    if usable(current) {
+        return Ok(None);
+    }
+    chain.free_only().models.into_iter().find(|m| usable(m)).map(Some).ok_or(())
+}
+
+/// The history's line for a skipped turn: why, and when the first free model is back (local time).
+pub(crate) fn skipped_line(task: Task, rest: Option<(&str, &str)>) -> String {
+    match rest {
+        Some((detail, at)) => i18n::t("skipped_resting").replacen("{}", task.title(), 1).replacen("{}", detail, 1).replacen("{}", at, 1),
+        None => i18n::tf("skipped_none", task.title()),
+    }
+}
+
+/// What the queue does with its next prompt.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Next {
+    Send,
+    /// The model is changing; the prompt waits for it.
+    Wait,
+    /// A turn other than the user's with no free model while its rule says free only: dropped.
+    Skip,
 }
 
 impl Fallback {
@@ -232,31 +363,95 @@ impl Shell {
         self.model_option().and_then(|o| o.options.iter().find(|(v, _)| v == value)).map_or_else(|| value.to_string(), |(_, n)| n.clone())
     }
 
-    /// The model the chain wants instead of `current` for the prompt `text` (None: keep it).
-    pub(crate) fn chain_model(&self, current: &str, text: Option<&str>) -> Option<String> {
-        let offered: Vec<String> = self.model_option()?.options.iter().map(|(v, _)| v.clone()).collect();
-        let at = now();
-        pick(&load_chain(), &offered, current, &|p| self.fallback.blocked(p, text, at))
+    fn offered(&self) -> Vec<String> {
+        self.model_option().map(|o| o.options.iter().map(|(v, _)| v.clone()).collect()).unwrap_or_default()
     }
 
-    /// Before the next queued prompt: a preferred provider whose cool-down ended takes over again, and a
-    /// cooling one hands over. True when the model is changing (the prompt waits for it).
-    pub(crate) fn prefer_model(&mut self, text: &str) -> bool {
-        let Some(current) = self.model_option().map(|o| o.current.clone()) else { return false };
-        let Some(next) = self.chain_model(&current, Some(text)) else { return false };
+    /// The model a refused turn falls back to instead of `current` (None: none left); with "free only"
+    /// through free models alone.
+    pub(crate) fn chain_model(&self, current: &str, text: Option<&str>, free_only: bool) -> Option<String> {
+        let at = now();
+        let chain = if free_only { load_chain().free_only() } else { load_chain() };
+        pick(&chain, &self.offered(), current, &|p| self.fallback.blocked(p, text, at))
+    }
+
+    /// The model a new session starts on (None: keep `current`). Its first turn is the shell's greeting,
+    /// so the system messages' rule applies; the model the user's turns want comes back before the
+    /// first of them.
+    pub(crate) fn session_model(&mut self, current: &str) -> Option<String> {
+        let chain = load_chain();
+        let at = now();
+        let offered = self.offered();
+        let blocked = |p: &str| self.fallback.cooling(p, at);
+        let chat = route(&chain, &chain.rule(Task::Chat), &offered, current, &blocked).ok().flatten().unwrap_or_else(|| current.to_string());
+        let system = route(&chain, &chain.rule(Task::System), &offered, &chat, &blocked).ok().flatten();
+        self.fallback.restore = system.is_some().then(|| chat.clone());
+        let start = system.unwrap_or(chat);
+        (start != current).then_some(start)
+    }
+
+    /// Before the next queued prompt: the session moves to the model the turn's task wants (a user turn
+    /// first gets back the model another task moved away from); a turn other than the user's with no
+    /// free model allowed is skipped.
+    pub(crate) fn prefer_model(&mut self, text: &str, kind: crate::PromptKind) -> Next {
+        let Some(current) = self.model_option().map(|o| o.current.clone()) else { return Next::Send };
+        let task = Task::of(kind);
+        let chain = load_chain();
+        let rule = chain.rule(task);
+        let at = now();
+        let offered = self.offered();
+        let back = match task {
+            Task::Chat if rule.model.is_none() => self.fallback.restore.take().filter(|m| *m != current && offered.contains(m) && !self.fallback.cooling(provider(m), at)),
+            Task::Chat => {
+                self.fallback.restore = None;
+                None
+            }
+            _ => None,
+        };
+        // Moving back after other work is silent; a preferred model whose rest ended is announced.
+        let announce = task == Task::Chat && back.is_none();
+        let next = match back.map(|m| Ok(Some(m))).unwrap_or_else(|| route(&chain, &rule, &offered, &current, &|p| self.fallback.blocked(p, Some(text), at))) {
+            Ok(next) => next,
+            Err(()) if task == Task::Chat => None,
+            Err(()) => {
+                log::info!("[fallback] {:?} turn skipped: free only and no free model available (on {current})", task);
+                self.turn_skipped(task);
+                return Next::Skip;
+            }
+        };
+        let Some(next) = next else { return Next::Send };
         self.fallback.begin(text);
         if self.fallback.preferred.as_deref() == Some(next.as_str()) {
-            return false;
+            return Next::Send;
         }
         self.fallback.preferred = Some(next.clone());
-        log::info!("[fallback] {current} -> {next} before the prompt");
+        if task != Task::Chat && self.fallback.restore.is_none() {
+            self.fallback.restore = Some(current.clone());
+        }
+        log::info!("[fallback] {current} -> {next} before a {:?} turn", task);
         self.set_config("model", &next, false);
-        self.quiet_notice(&i18n::tf("fallback_back", self.model_display(&next)));
-        true
+        if announce {
+            self.quiet_notice(&i18n::tf("fallback_back", self.model_display(&next)));
+        }
+        Next::Wait
+    }
+
+    /// The model a workspace composer session uses under its rule, starting from `want` (the user's
+    /// model); None: free only and no free model, the turn does not run.
+    pub(crate) fn composer_model(&self, options: &[crate::settings::ConfigOption], want: Option<&str>) -> Option<String> {
+        let model = options.iter().find(|o| o.id == "model")?;
+        let offered: Vec<String> = model.options.iter().map(|(v, _)| v.clone()).collect();
+        let current = want.filter(|w| offered.iter().any(|o| o == w)).unwrap_or(&model.current);
+        let chain = load_chain();
+        let at = now();
+        match route(&chain, &chain.rule(Task::Composer), &offered, current, &|p| self.fallback.cooling(p, at)) {
+            Ok(next) => Some(next.unwrap_or_else(|| current.to_string())),
+            Err(()) => None,
+        }
     }
 
     /// The provider refused the turn: the next one in the list takes the same prompt, or, with none
-    /// left, the agent goes offline with what each provider said.
+    /// left, a user turn leaves the agent offline with what each provider said.
     pub(crate) fn refused(&mut self, mut off: Offline) {
         let text = self.last_prompt.as_ref().map(|(_, t)| t.clone());
         if let Some(t) = &text {
@@ -267,7 +462,9 @@ impl Shell {
             let name = self.model_display(&current);
             self.fallback.refused(&current, &name, &off);
         }
-        let next = (!current.is_empty()).then(|| self.chain_model(&current, text.as_deref())).flatten();
+        let task = self.last_prompt.as_ref().map_or(Task::Chat, |(k, _)| Task::of(*k));
+        let free_only = load_chain().rule(task).free_only;
+        let next = (!current.is_empty()).then(|| self.chain_model(&current, text.as_deref(), free_only)).flatten();
         match (next, self.last_prompt.clone()) {
             (Some(next), Some((kind, text))) => {
                 log::warn!("[fallback] {current} refused ({:?}: {}), switching to {next}", off.cause, off.detail);
@@ -285,11 +482,33 @@ impl Shell {
                 let line = verb.replacen("{}", &self.model_display(&next), 1).replacen("{}", &self.model_display(&current), 1);
                 self.quiet_notice(&line);
             }
+            // Work other than the user's that found no model ends quietly: the user's model may still work.
+            _ if task != Task::Chat => {
+                log::warn!("[fallback] {task:?} turn dropped: {current} refused ({:?}: {}) and no other model is allowed", off.cause, off.detail);
+                self.end_refused_turn();
+                self.turn_skipped(task);
+            }
             _ => {
                 off.tried = self.fallback.failures(now());
                 self.go_offline(off);
             }
         }
+    }
+
+    /// A turn other than the user's did not run for want of a free model: a quiet line in the history,
+    /// with the reason of the free provider back first and when.
+    pub(crate) fn turn_skipped(&mut self, task: Task) {
+        let chain = load_chain();
+        let at = now();
+        let rest = self
+            .fallback
+            .cool
+            .iter()
+            .filter(|(p, c)| c.until > at && chain.free.iter().any(|m| provider(m) == p.as_str()))
+            .min_by_key(|(_, c)| c.until)
+            .map(|(_, c)| (c.detail.clone(), chrono::DateTime::from_timestamp(c.until as i64, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()));
+        let line = skipped_line(task, rest.as_ref().map(|(d, t)| (d.as_str(), t.as_str())));
+        self.file_quiet(line);
     }
 
     /// A low notification: a toast without a sound, kept in the history.
@@ -328,6 +547,7 @@ mod tests {
         let c = parse_chain(&v);
         assert_eq!(c.models, s(&["opencode/a-free", "ollama/llama3.2:3b"]));
         assert_eq!(c.off, s(&["openrouter/x/y"]));
+        assert_eq!(c.free, s(&["opencode/a-free", "ollama/llama3.2:3b"]));
         let cfg: Value = serde_json::from_str(&local_config(&c).unwrap()).unwrap();
         assert_eq!(cfg["provider"]["ollama"]["options"]["baseURL"], "http://127.0.0.1:8080/v1");
         assert!(cfg["provider"]["ollama"]["models"]["llama3.2:3b"].is_object());
@@ -337,7 +557,7 @@ mod tests {
 
     #[test]
     fn picks_next_unblocked() {
-        let chain = Chain { models: s(&["opencode/a", "opencode-go/b", "openrouter/c", "ollama/d"]), off: s(&["anthropic/off"]), local_url: None };
+        let chain = Chain { models: s(&["opencode/a", "opencode-go/b", "openrouter/c", "ollama/d"]), off: s(&["anthropic/off"]), ..Default::default() };
         let offered = s(&["opencode/a", "opencode-go/b", "ollama/d", "anthropic/manual", "anthropic/off"]);
         let none = |_: &str| false;
         // Healthy and first: stay.
@@ -356,6 +576,53 @@ mod tests {
         assert_eq!(pick(&chain, &offered, "anthropic/off", &none), Some("opencode/a".into()));
         // No list: nothing to fall back to.
         assert_eq!(pick(&Chain::default(), &offered, "opencode/a", &|_| true), None);
+    }
+
+    #[test]
+    fn routes_by_task() {
+        let v: Value = serde_json::from_str(
+            r#"{"chain":[{"model":"anthropic/sonnet","on":true},{"model":"opencode/big-pickle","on":true,"free":true},{"model":"opencode-go/b-free","on":true,"free":false},{"model":"ollama/d","on":true}],
+                "tasks":{"chat":{"model":"openai/gpt","free_only":false},"composer":{"model":null,"free_only":false}}}"#,
+        )
+        .unwrap();
+        let chain = parse_chain(&v);
+        // The file's mark wins over the name; unlisted models go by their name.
+        assert!(chain.is_free("opencode/big-pickle") && !chain.is_free("opencode-go/b-free") && !chain.is_free("anthropic/sonnet"));
+        assert!(chain.is_free("openrouter/x:free") && !chain.is_free("openai/gpt"));
+        // Saved rules, and the defaults: the list, free only for everything but the user's turns.
+        assert_eq!(chain.rule(Task::Chat), Rule { model: Some("openai/gpt".into()), free_only: false });
+        assert_eq!(chain.rule(Task::Composer), Rule { model: None, free_only: false });
+        assert_eq!(chain.rule(Task::Background), Rule { model: None, free_only: true });
+        assert_eq!(parse_chain(&Value::Null).rule(Task::Chat), Rule { model: None, free_only: false });
+        let offered = s(&["anthropic/sonnet", "opencode/big-pickle", "opencode-go/b-free", "ollama/d", "openai/gpt"]);
+        let none = |_: &str| false;
+        let free = Rule { model: None, free_only: true };
+        // Free only on a paid model (listed or picked by hand): the first free one; a free one stays.
+        assert_eq!(route(&chain, &free, &offered, "anthropic/sonnet", &none), Ok(Some("opencode/big-pickle".into())));
+        assert_eq!(route(&chain, &free, &offered, "openai/gpt", &none), Ok(Some("opencode/big-pickle".into())));
+        assert_eq!(route(&chain, &free, &offered, "ollama/d", &none), Ok(None));
+        assert_eq!(route(&chain, &free, &offered, "opencode/big-pickle", &|p| p == "opencode"), Ok(Some("ollama/d".into())));
+        assert_eq!(route(&chain, &free, &offered, "anthropic/sonnet", &|p| p != "anthropic"), Err(()));
+        // A rule's own model, unless it rests (then the list) or is paid under free only.
+        let chat = chain.rule(Task::Chat);
+        assert_eq!(route(&chain, &chat, &offered, "anthropic/sonnet", &none), Ok(Some("openai/gpt".into())));
+        assert_eq!(route(&chain, &chat, &offered, "openai/gpt", &none), Ok(None));
+        assert_eq!(route(&chain, &chat, &offered, "openai/gpt", &|p| p == "openai"), Ok(Some("anthropic/sonnet".into())));
+        let paid_free_only = Rule { model: Some("openai/gpt".into()), free_only: true };
+        assert_eq!(route(&chain, &paid_free_only, &offered, "openai/gpt", &none), Ok(Some("opencode/big-pickle".into())));
+        // The list without free only keeps a hand-picked model that works.
+        assert_eq!(route(&chain, &Rule { model: None, free_only: false }, &offered, "openai/gpt", &none), Ok(None));
+        // A refused free-only turn falls back through free models only.
+        assert_eq!(pick(&chain.free_only(), &offered, "opencode/big-pickle", &|p| p == "opencode"), Some("ollama/d".into()));
+        assert_eq!(pick(&chain.free_only(), &offered, "ollama/d", &|p| p == "ollama" || p == "opencode"), None);
+    }
+
+    #[test]
+    fn skipped_lines() {
+        let t = i18n::t;
+        assert_eq!(skipped_line(Task::Background, None), t("skipped_none").replacen("{}", t("task_name_background"), 1));
+        let line = skipped_line(Task::Composer, Some(("Free usage limit reached", "06:17")));
+        assert!(line.contains(t("task_name_composer")) && line.contains("Free usage limit reached") && line.contains("06:17"), "{line}");
     }
 
     #[test]

@@ -54,6 +54,9 @@ impl Bar {
             Module::Agent => (self.agent_panel(shell, cx), 320.0),
             Module::Bell => (self.bell_panel(&shell.bell, cx), super::bell::PANEL_W),
             Module::Power => (self.power_panel(cx), 260.0),
+            Module::Calendar => (self.calendar_panel(&st.calendar, cx), super::calendar::PANEL_W),
+            Module::Media => (self.media_panel(st.media.as_ref()?, st.sound.as_ref(), cx), super::media::PANEL_W),
+            Module::Peek(ws) => (self.peek_panel(ws, shell, cx)?, super::wstabs::PEEK_W),
         };
         Some((rows.items, w, rows.h))
     }
@@ -461,7 +464,7 @@ impl Bar {
     /// press arms it in place (red, PRESS AGAIN); the second runs it.
     fn power_panel(&mut self, cx: &mut Context<Self>) -> Rows {
         let mut r = Rows::new();
-        r.add(HEAD, line(label(t("power"), style::muted()), nothing()));
+        r.add(HEAD, line(label(t("power"), style::muted()), self.caffeine_key(cx)));
         for (i, (action, glyph, destructive)) in POWER_ROWS.into_iter().enumerate() {
             if i == 2 {
                 r.add(SEP, rule());

@@ -41,8 +41,12 @@ fn with<R>(f: impl FnOnce(&mut Turn) -> R) -> R {
 const READ_ONLY: &[&str] = &["list_ui", "render_ui", "render_many", "preview", "get_design_guide", "select", "history", "get_deck"];
 
 /// Counts a tool call; returns the nudge to append to its result once the turn is over budget. Any other
-/// tool may change the desktop, so list_ui answers in full after it.
+/// tool may change the desktop, so list_ui answers in full after it. Memory tools (memory.rs) are
+/// bookkeeping beside the turn's work: they neither count nor touch the desktop.
 pub fn note_call(name: &str) -> Option<String> {
+    if name.starts_with("memory_") {
+        return None;
+    }
     with(|t| {
         t.calls += 1;
         if !READ_ONLY.contains(&name) {

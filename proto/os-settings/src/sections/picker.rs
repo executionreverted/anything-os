@@ -15,6 +15,8 @@ pub enum PickKind {
     Layout,
     /// The model of a provider row (its CATALOG index).
     Model(usize),
+    /// The model of a task row (its TASKS index).
+    Task(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,12 @@ impl Settings {
                     Ok(list) => Load::Ready(list.into_iter().map(|m| (m.clone(), m)).collect()),
                     Err(_) => Load::Failed(i18n::t("local_none").to_string()),
                 };
+            }
+            PickKind::Task(_) => {
+                self.models = Load::Loading;
+                if let Some(p) = self.agent.ready().map(|a| a.providers.clone()) {
+                    self.bg(cx, move || providers::task_models(&p), |this, list, _| this.models = Load::Ready(list));
+                }
             }
             PickKind::Model(i) => {
                 self.models = Load::Loading;
@@ -75,7 +83,7 @@ impl Settings {
                 .take(LIMIT)
                 .map(|(code, name)| (code.clone(), format!("{name} ({})", code.to_uppercase())))
                 .collect(),
-            PickKind::Model(_) => match &self.models {
+            PickKind::Model(_) | PickKind::Task(_) => match &self.models {
                 Load::Ready(list) => list.iter().filter(|(_, label)| hit(label)).take(LIMIT).cloned().collect(),
                 _ => Vec::new(),
             },
@@ -89,6 +97,7 @@ impl Settings {
             PickKind::Zone => self.set_zone(value, cx),
             PickKind::Layout => self.add_layout(value, cx),
             PickKind::Model(i) => self.set_provider_model(i, value, cx),
+            PickKind::Task(i) => self.set_task_model(i, value, cx),
         }
     }
 
@@ -100,6 +109,7 @@ impl Settings {
             PickKind::Zone => i18n::t("l_timezone"),
             PickKind::Layout => i18n::t("add_layout"),
             PickKind::Model(i) => providers::CATALOG[i].name,
+            PickKind::Task(i) => i18n::t(providers::TASKS[i].name),
         };
         let typing = self.field == Some(Field::Picker);
         let field = div()
@@ -147,7 +157,7 @@ impl Settings {
                     cx.notify();
                 }))))
                 .child(field)
-                .when(matches!(p.kind, PickKind::Model(_)), |d| match &self.models {
+                .when(matches!(p.kind, PickKind::Model(_) | PickKind::Task(_)), |d| match &self.models {
                     Load::Loading => d.child(ui::status(i18n::t("loading"))),
                     Load::Failed(e) => d.child(ui::error(e)),
                     Load::Ready(_) => d,

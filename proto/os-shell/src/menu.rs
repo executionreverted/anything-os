@@ -314,7 +314,7 @@ impl Shell {
     }
 
     pub(crate) fn orb_menu(&mut self, x: f32, y: f32) {
-        let mut items = vec![Item::new(i18n::t("m_talk"), Action::Ask(String::new()))];
+        let mut items = vec![Item::new(i18n::t("m_talk"), Action::Ask(String::new())), Item::new(i18n::t("m_sessions"), Action::Slash("/sessions"))];
         if let Some(effort) = self.effort_label() {
             items.push(Item::new(format!("{} {effort}", i18n::t("m_effort")), Action::Slash("/effort")));
         }

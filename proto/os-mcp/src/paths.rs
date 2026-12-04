@@ -65,7 +65,7 @@ pub fn expand_home(p: &str) -> PathBuf {
 }
 
 /// Files the agent must never write through os-mcp: its own config, the OS config, the user's grants and
-/// settings, keys, and the shell's state (inbox, reminders).
+/// settings, keys, the shell's state (inbox, reminders) and the memory store (only the memory tools write it).
 pub fn is_protected(path: &Path) -> bool {
     let home = home_dir();
     let dirs = [
@@ -73,6 +73,7 @@ pub fn is_protected(path: &Path) -> bool {
         home.join(".ssh"),
         home.join(".gnupg"),
         home.join(".local/state/os-shell"),
+        home.join(".local/share/os/memory"),
         PathBuf::from("/etc/os"),
     ];
     let files = [home.join(".config/os/settings.json"), home.join(".config/os/grants.json")];

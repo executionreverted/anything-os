@@ -14,7 +14,13 @@ fn scratch(name: &str) -> PathBuf {
 
 /// Runs a fixture; returns the replies by request id, and the scratch HOME.
 fn run(fixture: &str) -> (Vec<Value>, PathBuf) {
+    run_with(fixture, |_| {})
+}
+
+/// `run`, after `setup` prepared the scratch HOME.
+fn run_with(fixture: &str, setup: impl FnOnce(&Path)) -> (Vec<Value>, PathBuf) {
     let home = scratch(fixture);
+    setup(&home);
     let input = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_os-mcp"))
         .env("HOME", &home)
@@ -85,4 +91,51 @@ fn bulk_retire_then_restore_batch() {
         .filter(|entry| entry.path().join(".batch.json").exists())
         .count();
     assert_eq!(leftovers, 0);
+}
+
+/// The text of reply `id`, and whether it is an error.
+fn reply(replies: &[Value], id: i64) -> (String, bool) {
+    let r = replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("a reply to request {id}"));
+    (r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string(), r["result"]["isError"] == Value::Bool(true))
+}
+
+#[test]
+fn memory_tools_round_trip() {
+    let (replies, home) = run("memory.jsonl");
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    assert_eq!(text(2), "Remembered as m1.");
+    assert!(text(3).starts_with("m1 said nearly the same"), "{}", text(3));
+    assert_eq!(text(4), "Remembered as m2.");
+    let (refused, err) = reply(&replies, 5);
+    assert!(err && refused.starts_with("Refused"), "{refused}");
+    assert!(text(6).starts_with("- m1 preference: User prefers dark themes and short replies [ui]"), "{}", text(6));
+    assert_eq!(text(7), "- m2 plan, due 2026-12-05 10:30: Dentist appointment at the clinic.");
+    assert_eq!(text(8), "Updated: m2 plan, pinned: Dentist appointment at the clinic.");
+    assert!(text(9).starts_with("Forgot m1"));
+    assert!(reply(&replies, 10).1, "forgetting twice is an error");
+    let names: Vec<&str> = replies.iter().find(|r| r["id"] == 11).unwrap()["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for name in ["memory_save", "memory_search", "memory_update", "memory_forget"] {
+        assert!(names.contains(&name), "{name} listed");
+    }
+    let store = std::fs::read_to_string(home.join(".local/share/os/memory/memories.jsonl")).unwrap();
+    let lines: Vec<Value> = store.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!((lines[0]["id"].as_str(), lines[0]["pinned"].as_bool(), lines[0].get("due")), (Some("m2"), Some(true), None));
+}
+
+#[test]
+fn memory_off_refuses() {
+    let (replies, home) = run_with("memory-off.jsonl", |home| {
+        std::fs::create_dir_all(home.join(".config/os")).unwrap();
+        std::fs::write(home.join(".config/os/settings.json"), r#"{"agent_memory": false}"#).unwrap();
+    });
+    for id in [2, 3] {
+        let (text, err) = reply(&replies, id);
+        assert!(err && text.starts_with("Memory is off"), "request {id}: {text}");
+    }
+    assert!(!home.join(".local/share/os/memory").exists());
 }

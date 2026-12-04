@@ -76,6 +76,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 // Composes wait while the dock input is open or holds a draft.
                 let input_busy = shell.desk.typing || !shell.input.read(cx).text().is_empty();
                 let changed = shell.tick_workspaces(input_busy) || changed;
+                let changed = shell.sync_overview(cx) || changed;
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);

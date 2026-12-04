@@ -1,6 +1,6 @@
 //! os-mcp: the LLM-first OS's MCP server (stdio, newline-delimited JSON-RPC).
 //! Tools are registered per module (registry.rs): tiles, bulk chores, decks, history, desktop editing,
-//! preview, the design guide, OS tools and the attic. When settings.json `lang` changes, the server sends
+//! preview, the design guide, OS tools, memory and the attic. When settings.json `lang` changes, the server sends
 //! notifications/tools/list_changed, because descriptions and results name the UI language.
 //!
 //! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it);
@@ -21,6 +21,7 @@ mod history;
 mod inbox;
 mod lang;
 mod layout;
+mod memory;
 mod ostools;
 mod paths;
 mod preview;

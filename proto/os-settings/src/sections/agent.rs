@@ -4,7 +4,7 @@
 use super::picker::PickKind;
 use super::{list_row, loading, text_box, Body, Ctl, Val};
 use crate::agent::{self, AgentCfg, HARNESSES};
-use crate::providers::{self, Entry, CATALOG, LOCAL};
+use crate::providers::{self, Entry, Providers, CATALOG, LOCAL, TASKS};
 use crate::{i18n, ui, Field, Load, Settings};
 use os_ui::icons::Icon;
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
@@ -59,20 +59,26 @@ impl Settings {
         self.agent_write(cx, at, i18n::tf("key_saved", &name), move || agent::write_key(&name, Some(value)));
     }
 
-    /// Changes the provider list and saves it; the shell reads it at its next switch.
-    fn edit_providers(&mut self, cx: &mut Context<Self>, ok: String, change: impl FnOnce(&mut Vec<Entry>)) {
+    /// Changes the provider list or the models by task and saves them; the shell reads them before
+    /// every turn. `at` is the module that shows the outcome.
+    fn edit_providers(&mut self, cx: &mut Context<Self>, at: usize, ok: String, change: impl FnOnce(&mut Providers)) {
         let Load::Ready(cfg) = &mut self.agent else { return };
-        change(&mut cfg.providers.entries);
-        let (entries, url) = (cfg.providers.entries.clone(), cfg.providers.local_url.clone());
-        self.agent_write(cx, 7, ok, move || providers::save(&entries, &url));
+        change(&mut cfg.providers);
+        let p = cfg.providers.clone();
+        self.agent_write(cx, at, ok, move || providers::save(&p.entries, &p.local_url, &p.tasks));
+    }
+
+    /// The model picked for a task row ("": follow the provider list).
+    pub(crate) fn set_task_model(&mut self, task: usize, model: String, cx: &mut Context<Self>) {
+        self.edit_providers(cx, 8, i18n::t("saved").to_string(), move |p| p.tasks[task].model = model);
     }
 
     /// The model picked for a provider row; picking one turns the provider on.
     pub(crate) fn set_provider_model(&mut self, provider: usize, model: String, cx: &mut Context<Self>) {
         let ok = i18n::t(if CATALOG[provider].id == LOCAL { "saved_reconnect" } else { "saved" }).to_string();
         self.provider_tests.remove(&provider);
-        self.edit_providers(cx, ok, move |list| {
-            if let Some(e) = list.iter_mut().find(|e| e.provider == provider) {
+        self.edit_providers(cx, 7, ok, move |p| {
+            if let Some(e) = p.entries.iter_mut().find(|e| e.provider == provider) {
                 e.model = model;
                 e.on = true;
             }
@@ -121,10 +127,11 @@ impl Settings {
         b.push(self.harness_module(&cfg, cx));
         b.push(self.cmd_module(&cfg, cx));
         self.rows(b, None, &["heartbeat", "restart_agent", "restart_shell"], cx);
-        if let Some(p) = self.picker.as_ref().is_some_and(|p| matches!(p.kind, PickKind::Model(_))).then(|| self.picker_module(cx)).flatten() {
+        if let Some(p) = self.picker.as_ref().is_some_and(|p| matches!(p.kind, PickKind::Model(_) | PickKind::Task(_))).then(|| self.picker_module(cx)).flatten() {
             b.push(p);
         }
         b.push(self.providers_module(&cfg, cx));
+        b.push(self.tasks_module(&cfg, cx));
         b.push(self.prefs_module(&cfg, cx));
         b.push(self.keys_module(&cfg, cx));
     }
@@ -149,6 +156,7 @@ impl Settings {
             "model_prefs" => Ctl::Open(c.prefs.iter().map(|(_, v)| v.clone()).next().unwrap_or_default()),
             "api_keys" => Ctl::Open(i18n::tf("count_set", c.keys.iter().filter(|k| k.set).count())),
             "providers" => Ctl::Open(i18n::tf("count_on", c.providers.entries.iter().filter(|e| e.on).count())),
+            "task_models" => Ctl::Open(i18n::tf("count_own", c.providers.tasks.iter().filter(|t| !t.model.is_empty()).count())),
             "restart_agent" if !c.shell_running => Ctl::Off(i18n::t("restart_none").to_string()),
             "restart_agent" => Ctl::Action { label: i18n::t("reconnect").to_string(), value: String::new(), danger: false },
             _ => Ctl::Hidden,
@@ -273,6 +281,39 @@ impl Settings {
         m.when_some(self.agent_msg_for(6), |d, msg| d.child(msg)).child(ui::note(i18n::t("keys_note")))
     }
 
+    /// Models by task: per kind of turn, its own model or the provider list, and FREE ONLY.
+    fn tasks_module(&self, cfg: &AgentCfg, cx: &mut Context<Self>) -> Div {
+        let mut m = ui::module().child(ui::head(i18n::t("task_models")));
+        for (i, (t, rule)) in TASKS.iter().zip(&cfg.providers.tasks).enumerate() {
+            let model = if rule.model.is_empty() { i18n::t("follow_list").to_string() } else { rule.model.clone() };
+            let pick = ui::key(SharedString::from(format!("task-model-{i}")), i18n::t("model"), false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_picker(PickKind::Task(i), cx);
+                cx.notify();
+            }));
+            let free = rule.free_only;
+            let toggle = ui::switch(SharedString::from(format!("task-free-{i}")), free).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.edit_providers(cx, 8, i18n::t("saved").to_string(), move |p| p.tasks[i].free_only = !free);
+                cx.notify();
+            }));
+            m = m.child(
+                list_row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(ui::mono(i18n::t(t.name)))
+                            .child(ui::label(model).text_color(if rule.model.is_empty() { style::faint() } else { style::text() }).truncate())
+                            .child(ui::label(i18n::t(t.note)).text_color(style::faint())),
+                    )
+                    .child(div().flex().flex_none().items_center().gap(px(8.0)).child(pick).child(ui::label(i18n::t("free_only"))).child(toggle)),
+            );
+        }
+        m.when_some(self.agent_msg_for(8), |d, msg| d.child(msg)).child(ui::note(i18n::t("task_models_note")))
+    }
+
     /// The masked key field (Enter saves, Esc cancels).
     fn secret_box(&self, cx: &mut Context<Self>) -> Div {
         div()
@@ -316,7 +357,7 @@ impl Settings {
                 slot()
             } else {
                 ui::icon_key(SharedString::from(format!("prov-up-{i}")), Icon::ChevronUp, i18n::t("move_up")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l.swap(row - 1, row));
+                    this.edit_providers(cx, 7, i18n::t("saved").to_string(), |p| p.entries.swap(row - 1, row));
                     cx.notify();
                 }))
                 .into_any_element()
@@ -325,7 +366,7 @@ impl Settings {
                 slot()
             } else {
                 ui::icon_key(SharedString::from(format!("prov-down-{i}")), Icon::ChevronDown, i18n::t("move_down")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l.swap(row, row + 1));
+                    this.edit_providers(cx, 7, i18n::t("saved").to_string(), |p| p.entries.swap(row, row + 1));
                     cx.notify();
                 }))
                 .into_any_element()
@@ -333,7 +374,7 @@ impl Settings {
             let has_model = !e.model.is_empty();
             let toggle = ui::switch(SharedString::from(format!("prov-on-{i}")), e.on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if has_model {
-                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l[row].on = !l[row].on);
+                    this.edit_providers(cx, 7, i18n::t("saved").to_string(), |p| p.entries[row].on = !p.entries[row].on);
                 } else {
                     this.open_picker(PickKind::Model(i), cx);
                 }
@@ -366,7 +407,14 @@ impl Settings {
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(div().flex().gap(px(10.0)).child(ui::mono(info.name)).child(ui::label(format!("{}", row + 1)).text_color(style::faint())))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(ui::mono(info.name))
+                        .child(ui::label(format!("{}", row + 1)).text_color(style::faint()))
+                        .when(has_model, |d| d.child(ui::label(i18n::t(if p.free[row] { "free" } else { "paid" })).text_color(if p.free[row] { style::text() } else { style::faint() }))),
+                )
                 .child(ui::label(model).text_color(if e.on { style::text() } else { style::faint() }).truncate())
                 .when(!state.is_empty(), |d| d.child(if bad { ui::error(state) } else { ui::status(state) }.truncate()));
             m = m.child(

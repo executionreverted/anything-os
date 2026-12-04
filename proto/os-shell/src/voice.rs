@@ -39,9 +39,10 @@ const GUTTER: f32 = 12.0;
 const PAD_X: f32 = 18.0;
 const PAD_Y: f32 = 14.0;
 const ROW_GAP: f32 = 12.0;
-/// The close key in the top-right corner, and the room kept for it right of the text.
+/// The keys in the top-right corner (recent conversations, close), and the room kept for them right of the text.
 const CLOSE: f32 = 22.0;
-const CLOSE_ROOM: f32 = CLOSE + 4.0;
+const KEY_GAP: f32 = 6.0;
+const CLOSE_ROOM: f32 = 2.0 * CLOSE + KEY_GAP + 4.0;
 /// The visible text area: seven lines.
 const VIEW_H: f32 = 7.0 * LINE;
 /// The panel's height in full at most (seven lines).
@@ -440,7 +441,7 @@ impl Shell {
         if self.desk.typing {
             return Some(Shape::Full);
         }
-        if matches!(self.island.top(), Some(Top::Launcher | Top::Settings | Top::Menu)) || v.dismissed == Some(self.conversation_end()) {
+        if matches!(self.island.top(), Some(Top::Launcher | Top::Settings | Top::Menu | Top::Sessions)) || v.dismissed == Some(self.conversation_end()) {
             return None;
         }
         // The pointer on the panel, or on the dock while the panel is up (it never pops up on its own).
@@ -621,6 +622,14 @@ impl Shell {
             .child(column(rows, shape, v.anchor, scroll, measure, Some(cx)))
             .when(above, |d| d.child(fade(true)))
             .when(below, |d| d.child(fade(false)))
+            .child(round_key("voice-sessions", Icon::Clock, "m_sessions").top(px(PAD_Y)).right(px(10.0 + CLOSE + KEY_GAP)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.toggle_sessions();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ))
             .child(round_key("voice-close", Icon::Close, "esc_close").top(px(PAD_Y)).right(px(10.0)).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {

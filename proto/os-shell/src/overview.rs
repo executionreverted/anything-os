@@ -1,0 +1,1375 @@
+//! The workspace overview (Super+`, `os-ctl overview`, or the active workspace tab in the top bar): one
+//! card per workspace, the intent workspaces with their dot glyph and the plain numbered ones in use, the
+//! current one lit. A card shows a blueprint of its workspace: its windows as outlined rects with the app's
+//! glyph and title, where Hyprland put them, over its tiles as faint blocks. No screenshots: the overview
+//! costs a few rects, also on Lean.
+//!
+//! - Typing filters windows by title, class or app name across every workspace; the arrows move between
+//!   the windows that match (left / right through all of them, up / down to the previous / next card);
+//!   Enter focuses the highlighted window (Hyprland switches workspace with it).
+//! - A click on a window focuses it; a click on a card goes to that workspace; dragging a window onto
+//!   another card moves it there (it stays where you are); a right click opens its menu (pin to every
+//!   workspace, close).
+//! - The last card, "Describe a new workspace…", takes a sentence and hands it to the agent, which
+//!   proposes the workspace with `workspace_create` (the user accepts it in the shell as usual).
+//!
+//! It is its own layer surface (`os-overview`, Overlay layer, exclusive keyboard), opened only while the
+//! overview is shown and removed when it has folded away, so it costs nothing at rest. Motion follows the
+//! morphing-container model (os_ui::motion): the panel grows out of a pill under the bar (MORPH), its
+//! content is laid out at its final size and revealed from 40% of the growth; closing tucks it back
+//! (TUCK) with the content gone by a third of the way. Lean draws the same springs at `Keyframes`
+//! instants; reduce-motion snaps. Hyprland is read off the UI thread (`hyprctl -j clients / monitors`)
+//! when it opens, every second while it is open, and after each move; dispatches go through
+//! `hyprctl dispatch` with the Lua `hl.dsp` API, off the UI thread.
+use crate::apps::APPS;
+use crate::bar::ui::{dim, glyph, Rows, BRIEFCASE, DIGITS, GAMEPAD, SPARKLE, TARGET};
+use crate::desktop::{pixels, BOTTOM_RESERVE, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
+use crate::i18n::{self, Upper};
+use crate::workspaces::{region_cols, visible, Region};
+use crate::{style, Shell};
+use gpui::{
+    div, prelude::*, px, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Rgba, Window,
+};
+use os_ui::look::look;
+use os_ui::motion::{self, conceal, melt, reveal, Animated, Beat, Clock, Keyframes, Preset, RectSpring, REVEAL_SHIFT};
+use serde_json::Value;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A rect `(x, y, w, h)` in logical px.
+pub(crate) type Rect = (f32, f32, f32, f32);
+
+/// Free space around the panel, its padding and the gap between cards.
+const MARGIN: f32 = 56.0;
+const PAD: f32 = 20.0;
+const GAP: f32 = 16.0;
+/// The filter line above the cards and the key hints under them.
+const TOP: f32 = 44.0;
+const FOOT: f32 = 30.0;
+/// A card's head (glyph, name, number), the inset of its blueprint and its widest size.
+const HEAD: f32 = 30.0;
+const INSET: f32 = 8.0;
+const CARD_MAX: f32 = 400.0;
+/// The pill under the bar the panel grows out of.
+const SEED: (f32, f32) = (132.0, 30.0);
+const SEED_TOP: f32 = 6.0;
+/// A press that travels this far is a drag.
+const DRAG_PX: f32 = 6.0;
+/// Hyprland is read again this often while the overview is open.
+const REREAD: Duration = Duration::from_secs(1);
+/// Lean: keyframes for opening and closing, within this time.
+const LEAN_CAP: f32 = 0.3;
+
+/// One window as the overview draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Win {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    /// Its workspace's id (normal workspaces only; special ones are left out).
+    pub ws: i64,
+    /// Where it is on its monitor, in logical px.
+    pub rect: Rect,
+    pub floating: bool,
+    pub pinned: bool,
+    /// Hyprland's focus history: 0 is the focused window.
+    pub focus: i64,
+}
+
+/// What Hyprland reported: the windows of normal workspaces and the monitor size they are drawn against.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Snap {
+    pub wins: Vec<Win>,
+    pub screen: (f32, f32),
+}
+
+impl Default for Snap {
+    fn default() -> Self {
+        Self { wins: Vec::new(), screen: (1920.0, 1080.0) }
+    }
+}
+
+/// Reads `hyprctl -j clients` and `-j monitors`: mapped, visible windows on normal workspaces (special
+/// ones such as the scratchpad and the minimized shelf are left out), relative to their monitor, in
+/// workspace order, top to bottom, left to right.
+pub(crate) fn parse(clients: &Value, monitors: &Value) -> Snap {
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+    let monitors = monitors.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let origin = |id: Option<i64>| monitors.iter().find(|m| m["id"].as_i64() == id).map_or((0.0, 0.0), |m| (f(&m["x"]), f(&m["y"])));
+    let main = monitors.iter().find(|m| m["focused"].as_bool() == Some(true)).or(monitors.first());
+    let screen = main.map_or(Snap::default().screen, |m| {
+        let scale = f(&m["scale"]).max(0.1);
+        (f(&m["width"]) / scale, f(&m["height"]) / scale)
+    });
+    let mut wins: Vec<Win> = clients
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .filter_map(|c| {
+            let ws = c["workspace"]["id"].as_i64().filter(|id| *id >= 1)?;
+            let (ox, oy) = origin(c["monitor"].as_i64());
+            let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            Some(Win {
+                address: s(&c["address"]),
+                class: s(&c["class"]),
+                title: s(&c["title"]),
+                ws,
+                rect: (f(&c["at"][0]) - ox, f(&c["at"][1]) - oy, f(&c["size"][0]), f(&c["size"][1])),
+                floating: c["floating"].as_bool() == Some(true),
+                pinned: c["pinned"].as_bool() == Some(true),
+                focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
+            })
+        })
+        .collect();
+    wins.sort_by(|a, b| (a.ws, a.rect.1 as i64, a.rect.0 as i64).cmp(&(b.ws, b.rect.1 as i64, b.rect.0 as i64)));
+    Snap { wins, screen }
+}
+
+/// The workspaces that get a card: every intent workspace, every workspace with a window and the active
+/// one, by id.
+pub(crate) fn card_ids(defined: &[i64], snap: &Snap, active: Option<i64>) -> Vec<i64> {
+    let mut ids: Vec<i64> = defined.iter().copied().chain(snap.wins.iter().map(|w| w.ws)).chain(active).filter(|id| *id >= 1).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Workspace numbers 1-9 that have no definition and no window (for a new workspace).
+pub(crate) fn free_numbers(defined: &[i64], snap: &Snap) -> Vec<i64> {
+    (1..=9).filter(|n| !defined.contains(n) && !snap.wins.iter().any(|w| w.ws == *n)).collect()
+}
+
+/// The window matches the filter (already lowercased): its title, class or app name contains it.
+pub(crate) fn matches(w: &Win, app: &str, query: &str) -> bool {
+    query.is_empty() || [w.title.as_str(), w.class.as_str(), app].iter().any(|t| i18n::lower(t).contains(query))
+}
+
+/// A Hyprland window address as it may go into a dispatch string: `0x` and hex digits only.
+pub(crate) fn address_ok(a: &str) -> bool {
+    a.len() > 2 && a.len() <= 20 && a.starts_with("0x") && a[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Where everything goes: the panel, each card (the new-workspace card last) and each card's blueprint.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Layout {
+    pub panel: Rect,
+    pub cards: Vec<Rect>,
+    pub minis: Vec<Rect>,
+}
+
+/// Lays out `n` cards (the new-workspace card included) whose blueprints have the monitor's `aspect`
+/// (height / width): up to 5 in one row, 4 per row up to 8 cards, 5 past that, as wide as fits, centred.
+pub(crate) fn layout(vw: f32, vh: f32, n: usize, aspect: f32) -> Layout {
+    let n = n.max(1);
+    let cols = if n <= 5 { n } else if n <= 8 { 4 } else { 5 };
+    let rows = n.div_ceil(cols);
+    let (cf, rf) = (cols as f32, rows as f32);
+    let avail_w = (vw - 2.0 * MARGIN - 2.0 * PAD).max(120.0);
+    let avail_h = (vh - 2.0 * MARGIN - 2.0 * PAD - TOP - FOOT).max(120.0);
+    let by_w = ((avail_w - GAP * (cf - 1.0)) / cf).min(CARD_MAX);
+    // The card height for a width, and the widest card whose rows still fit the height.
+    let card_h = |w: f32| HEAD + (w - 2.0 * INSET) * aspect + INSET;
+    let by_h = ((avail_h - GAP * (rf - 1.0)) / rf - HEAD - INSET) / aspect + 2.0 * INSET;
+    let cw = by_w.min(by_h).max(2.0 * INSET + 40.0);
+    let ch = card_h(cw);
+    let pw = cf * cw + (cf - 1.0) * GAP + 2.0 * PAD;
+    let ph = TOP + rf * ch + (rf - 1.0) * GAP + FOOT + 2.0 * PAD;
+    let (px0, py0) = ((vw - pw) / 2.0, ((vh - ph) / 2.0).max(MARGIN / 2.0));
+    let mut cards = Vec::with_capacity(n);
+    let mut minis = Vec::with_capacity(n);
+    for i in 0..n {
+        let (c, r) = ((i % cols) as f32, (i / cols) as f32);
+        // A last row with fewer cards is centred.
+        let in_row = if i / cols == rows - 1 { n - (rows - 1) * cols } else { cols } as f32;
+        let row_x = px0 + PAD + (cf - in_row) * (cw + GAP) / 2.0;
+        let x = row_x + c * (cw + GAP);
+        let y = py0 + PAD + TOP + r * (ch + GAP);
+        cards.push((x, y, cw, ch));
+        minis.push((x + INSET, y + HEAD, cw - 2.0 * INSET, ch - HEAD - INSET));
+    }
+    Layout { panel: (px0, py0, pw, ph), cards, minis }
+}
+
+/// Where a window of a `screen`-sized monitor lands in a blueprint (at least a few px each way).
+pub(crate) fn scale_rect((x, y, w, h): Rect, screen: (f32, f32), (mx, my, mw, mh): Rect) -> Rect {
+    let (sx, sy) = (mw / screen.0.max(1.0), mh / screen.1.max(1.0));
+    let (rx, ry) = ((x * sx).clamp(0.0, mw - 6.0), (y * sy).clamp(0.0, mh - 6.0));
+    (mx + rx, my + ry, (w * sx).max(6.0).min(mw - rx), (h * sy).max(6.0).min(mh - ry))
+}
+
+/// The faint blocks for tiles of these sizes (grid units) in a tile region (desktop px): the desktop's
+/// flow, row by row over the region's columns, as far as the region reaches.
+pub(crate) fn tile_blocks(sizes: &[(u32, u32)], region: Region) -> Vec<Rect> {
+    let cols = region_cols(region.w).max(1);
+    let cell = (region.w + GAP_DESK) / cols as f32;
+    let (mut col, mut y, mut row_h) = (0, region.y, 0.0f32);
+    let mut out = Vec::new();
+    for &(w, h) in sizes {
+        let w = w.clamp(1, cols);
+        if col + w > cols {
+            col = 0;
+            y += row_h + GAP_DESK;
+            row_h = 0.0;
+        }
+        let bh = h.max(1) as f32 * (ROW_H + GAP_DESK) - GAP_DESK;
+        if y + bh > region.y + region.h + 0.5 {
+            break;
+        }
+        out.push((region.x + col as f32 * cell, y, w as f32 * cell - GAP_DESK, bh));
+        col += w;
+        row_h = row_h.max(bh);
+    }
+    out
+}
+
+/// The full desktop's tile grid on a `screen`-sized monitor (desktop.rs): where tiles sit on a workspace
+/// without a tile column.
+fn desktop_region(screen: (f32, f32)) -> Region {
+    let w = (screen.0 - 96.0).min(1320.0).max(600.0);
+    Region { x: (screen.0 - w) / 2.0, y: DESK_TOP, w, h: screen.1 - BOTTOM_RESERVE - DESK_TOP }
+}
+
+/// A workspace's dot glyph: the one its definition names, else one for its name; None: its number.
+fn mark_rows(icon: &str, name: &str) -> Option<Rows> {
+    match icon {
+        "briefcase" => return Some(BRIEFCASE),
+        "target" | "crosshair" => return Some(TARGET),
+        "sparkle" | "sparkles" => return Some(SPARKLE),
+        "gamepad" | "gamepad-2" => return Some(GAMEPAD),
+        _ => {}
+    }
+    match name {
+        "work" => Some(BRIEFCASE),
+        "focus" => Some(TARGET),
+        "fun" => Some(GAMEPAD),
+        _ => None,
+    }
+}
+
+/// What the keyboard highlights.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Sel {
+    None,
+    Win(String),
+    New,
+}
+
+/// A window being dragged: its address and workspace, where the press was, where the pointer is, and its
+/// blueprint rect when the press began.
+struct Drag {
+    address: String,
+    from: i64,
+    start: (f32, f32),
+    at: (f32, f32),
+    moved: bool,
+    rect: Rect,
+}
+
+/// Where the overview is drawn: its own layer surface, or inside the single dev window (no layer-shell).
+#[derive(Clone, Copy, PartialEq)]
+enum Surface {
+    Closed,
+    Opening,
+    Open(AnyWindowHandle),
+    Inline,
+}
+
+pub(crate) struct Overview {
+    /// Wanted shown (the panel grows or tucks toward it).
+    pub open: bool,
+    /// `/overview` asked to toggle it (handled on the next tick, which can open windows).
+    requested: bool,
+    surface: Surface,
+    snap: Snap,
+    read: Arc<Mutex<Option<Snap>>>,
+    last_read: Instant,
+    query: String,
+    sel: Sel,
+    /// The new-workspace card takes a sentence.
+    describing: Option<String>,
+    /// A window's menu: its address and where it opened.
+    menu: Option<(String, f32, f32)>,
+    drag: Option<Drag>,
+    panel: RectSpring,
+    clock: Clock,
+    keys: Option<Keyframes>,
+    /// The surface's size at the last frame.
+    view: (f32, f32),
+}
+
+/// What the overview's surface does after a frame.
+pub(crate) enum Frame {
+    Idle,
+    /// Another frame at vsync (Full).
+    Now,
+    /// The next Lean keyframe, this many seconds from now.
+    In(f32),
+    /// It has folded away: remove the surface.
+    Done,
+}
+
+impl Overview {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            requested: false,
+            surface: Surface::Closed,
+            snap: Snap::default(),
+            read: Arc::default(),
+            last_read: Instant::now(),
+            query: String::new(),
+            sel: Sel::None,
+            describing: None,
+            menu: None,
+            drag: None,
+            panel: RectSpring::at(Preset::Morph, (0.0, 0.0, 0.0, 0.0), style::RADIUS_PANEL),
+            clock: Clock::new(),
+            keys: None,
+            view: (0.0, 0.0),
+        }
+    }
+
+    /// `/overview`: open it or close it on the next tick.
+    pub fn request(&mut self) {
+        self.requested = true;
+    }
+
+    fn seed(&self) -> Rect {
+        ((self.view.0 - SEED.0) / 2.0, SEED_TOP, SEED.0, SEED.1)
+    }
+
+    /// How far the panel has grown from the seed toward `full`: 0 at the pill, 1 at its full size.
+    fn progress(&self, full: Rect) -> f32 {
+        let span = full.2 - SEED.0;
+        if span <= 0.0 {
+            return 1.0;
+        }
+        ((self.panel.w.get() - SEED.0) / span).clamp(0.0, 1.0)
+    }
+
+    fn aspect(&self) -> f32 {
+        (self.snap.screen.1 / self.snap.screen.0.max(1.0)).clamp(0.3, 2.0)
+    }
+
+    /// Where everything goes for `ids` workspace cards (the new-workspace card is added).
+    fn layout(&self, ids: usize) -> Layout {
+        layout(self.view.0, self.view.1, ids + 1, self.aspect())
+    }
+
+    /// Starts a stepped (Lean) transition of `p`.
+    fn begin(&mut self, p: Preset, keys: usize) {
+        let m = motion::mode();
+        if m.lean {
+            self.keys = Some(Keyframes::new(p, keys, m.reduce).capped(LEAN_CAP));
+        }
+    }
+
+    /// Reads Hyprland on a worker thread; `dispatch` runs first (a move), so the read sees its result.
+    fn reread(&mut self, dispatch: Vec<String>) {
+        self.last_read = Instant::now();
+        let slot = self.read.clone();
+        std::thread::spawn(move || {
+            for d in &dispatch {
+                hyprctl(&["dispatch", d]);
+            }
+            let read = |what: &str| {
+                Command::new("hyprctl")
+                    .args(["-j", what])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            };
+            if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(parse(&clients, &monitors));
+            }
+        });
+    }
+}
+
+/// Runs hyprctl and waits for it (worker threads only).
+fn hyprctl(args: &[&str]) {
+    let _ = Command::new("hyprctl").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// One dispatch off the UI thread.
+fn dispatch(expr: String) {
+    std::thread::spawn(move || hyprctl(&["dispatch", &expr]));
+}
+
+fn focus_window(address: &str) -> Option<String> {
+    address_ok(address).then(|| format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))
+}
+
+fn focus_workspace(id: i64) -> String {
+    format!("hl.dsp.focus({{ workspace = {id} }})")
+}
+
+fn move_window(address: &str, ws: i64) -> Option<String> {
+    address_ok(address).then(|| format!("hl.dsp.window.move({{ window = \"address:{address}\", workspace = {ws}, follow = false }})"))
+}
+
+/// Pinning needs a floating window: a tiled one floats first (where it is, at its size).
+fn pin_window(address: &str, floating: bool) -> Vec<String> {
+    if !address_ok(address) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !floating {
+        out.push(format!("hl.dsp.window.float({{ window = \"address:{address}\", action = \"set\" }})"));
+    }
+    out.push(format!("hl.dsp.window.pin({{ window = \"address:{address}\", action = \"toggle\" }})"));
+    out
+}
+
+fn close_window(address: &str) -> Option<String> {
+    address_ok(address).then(|| format!("hl.dsp.window.close({{ window = \"address:{address}\" }})"))
+}
+
+/// The overview's surface: it draws the shell's overview and gives it the keyboard.
+pub(crate) struct OverviewView {
+    shell: Entity<Shell>,
+    focus: FocusHandle,
+    wake: Option<Instant>,
+}
+
+impl Render for OverviewView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        let vp = window.viewport_size();
+        let (vw, vh) = (pixels(vp.width), pixels(vp.height));
+        let (root, frame) = self.shell.update(cx, |shell, cx| {
+            let frame = shell.overview_step(vw, vh);
+            (shell.render_overview(cx), frame)
+        });
+        match frame {
+            Frame::Idle => {}
+            Frame::Now => window.request_animation_frame(),
+            Frame::In(secs) => {
+                let at = Instant::now() + Duration::from_secs_f32(secs.max(0.0));
+                self.wake = Some(at);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.wake == Some(at) {
+                            view.wake = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Frame::Done => window.remove_window(),
+        }
+        div()
+            .id("os-overview")
+            .size_full()
+            .track_focus(&self.focus)
+            .font_family(style::sans())
+            .text_color(style::text())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| {
+                this.shell.update(cx, |shell, cx| {
+                    if shell.overview_key(ev) {
+                        cx.notify();
+                    }
+                });
+                cx.stop_propagation();
+            }))
+            .child(root)
+    }
+}
+
+/// Opens the overview's layer surface (deferred by the caller: it draws at once, which reads the shell).
+fn open_surface(cx: &mut App, shell: Entity<Shell>) {
+    #[cfg(target_os = "linux")]
+    {
+        use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+        use gpui::{point, size, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
+        let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), screen))),
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "os-overview".into(),
+                layer: Layer::Overlay,
+                anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                exclusive_zone: Some(px(-1.0)),
+                keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                ..Default::default()
+            }),
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let s = shell.clone();
+        let opened = cx.open_window(options, move |_, cx| cx.new(|cx| OverviewView { shell: s, focus: cx.focus_handle(), wake: None }));
+        shell.update(cx, |shell, _| match opened {
+            Ok(handle) => shell.overview.surface = Surface::Open(handle.into()),
+            Err(e) => {
+                log::warn!("[overview] no surface: {e}");
+                shell.overview.surface = Surface::Closed;
+                shell.overview.open = false;
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (cx, shell);
+    }
+}
+
+impl Shell {
+    /// Opens or closes the overview (the bar's active workspace tab, the inbox through the ticker).
+    pub(crate) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
+        if self.overview.open {
+            self.close_overview();
+        } else {
+            self.open_overview(cx);
+        }
+    }
+
+    fn open_overview(&mut self, cx: &mut Context<Self>) {
+        let o = &mut self.overview;
+        o.open = true;
+        o.query.clear();
+        o.describing = None;
+        o.menu = None;
+        o.drag = None;
+        // The focused window is highlighted (from the last read until the fresh one lands).
+        o.sel = o.snap.wins.iter().find(|w| w.focus == 0).map_or(Sel::None, |w| Sel::Win(w.address.clone()));
+        o.reread(Vec::new());
+        o.begin(Preset::Morph, 3);
+        self.island.switcher.open = false;
+        self.island.keysheet.open = false;
+        self.close_launcher();
+        self.desk.menu = None;
+        if self.overview.surface == Surface::Closed {
+            if self.dock_window.is_none() {
+                self.overview.surface = Surface::Inline;
+            } else {
+                self.overview.surface = Surface::Opening;
+                let shell = cx.entity();
+                cx.defer(move |cx| open_surface(cx, shell));
+            }
+        }
+    }
+
+    pub(crate) fn close_overview(&mut self) {
+        let o = &mut self.overview;
+        if !o.open {
+            return;
+        }
+        o.open = false;
+        o.menu = None;
+        o.drag = None;
+        o.begin(Preset::Tuck, 2);
+    }
+
+    /// The shared ticker: a toggle asked through the inbox, and Hyprland's answers while it is open.
+    /// True when something it shows changed.
+    pub(crate) fn sync_overview(&mut self, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.overview.requested) {
+            self.toggle_overview(cx);
+        }
+        let o = &mut self.overview;
+        if !o.open {
+            return false;
+        }
+        let landed = o.read.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if o.last_read.elapsed() >= REREAD {
+            o.reread(Vec::new());
+        }
+        let Some(snap) = landed.filter(|s| *s != o.snap) else { return false };
+        // Nothing highlighted and no filter (just opened): the focused window.
+        if o.sel == Sel::None && o.query.is_empty() {
+            if let Some(w) = snap.wins.iter().find(|w| w.focus == 0) {
+                o.sel = Sel::Win(w.address.clone());
+            }
+        }
+        o.snap = snap;
+        true
+    }
+
+    /// Steps the panel at the top of a frame; says when to draw next.
+    fn overview_step(&mut self, vw: f32, vh: f32) -> Frame {
+        let m = motion::mode();
+        let cards = self.overview_order().0.len();
+        let o = &mut self.overview;
+        let first = o.view == (0.0, 0.0);
+        o.view = (vw, vh);
+        if first {
+            let seed = o.seed();
+            o.panel.snap_rect(seed, SEED.1 / 2.0);
+        }
+        let (target, r) = if o.open { (o.layout(cards).panel, style::RADIUS_PANEL) } else { (o.seed(), SEED.1 / 2.0) };
+        if o.panel.target_rect() != target {
+            o.panel.to_rect(target, r, if o.open { Preset::Morph } else { Preset::Tuck });
+        }
+        let dt = o.clock.tick();
+        let moving = o.panel.step(dt, m.reduce);
+        let frame = if let Some(keys) = o.keys.as_mut() {
+            match keys.advance(dt) {
+                Beat::In(secs) => Frame::In(secs),
+                Beat::Last => {
+                    o.keys = None;
+                    o.panel.settle();
+                    Frame::Idle
+                }
+            }
+        } else if moving && !m.lean {
+            Frame::Now
+        } else {
+            if moving {
+                o.panel.settle();
+            }
+            Frame::Idle
+        };
+        if matches!(frame, Frame::Idle) {
+            o.clock.rest();
+            if !o.open {
+                o.surface = Surface::Closed;
+                o.view = (0.0, 0.0);
+                return Frame::Done;
+            }
+        }
+        frame
+    }
+
+    /// The overview inside the single dev window (it draws every frame): the top layer, or nothing.
+    pub(crate) fn render_overview_inline(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.overview.surface != Surface::Inline {
+            return None;
+        }
+        if matches!(self.overview_step(vw, vh), Frame::Done) {
+            return None;
+        }
+        Some(self.render_overview(cx))
+    }
+
+    /// In the single dev window the overview has the keyboard while it is open. True when it took the key.
+    pub(crate) fn overview_inline_key(&mut self, ev: &KeyDownEvent) -> bool {
+        if self.overview.surface != Surface::Inline || !self.overview.open {
+            return false;
+        }
+        self.overview_key(ev);
+        true
+    }
+
+    /// The app's name for a window: the launcher's entry, else the class's last part.
+    fn overview_app(&self, class: &str) -> String {
+        self.island.launcher.app_for_class(class).map_or_else(|| class.rsplit('.').next().unwrap_or(class).to_string(), |e| e.name.clone())
+    }
+
+    /// The cards' workspace ids and the windows that match the filter, in keyboard order.
+    fn overview_order(&self) -> (Vec<i64>, Vec<&Win>) {
+        let o = &self.overview;
+        let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
+        let ids = card_ids(&defined, &o.snap, self.ws.active.id);
+        let q = i18n::lower(o.query.trim());
+        let shown = ids
+            .iter()
+            .flat_map(|id| o.snap.wins.iter().filter(move |w| w.ws == *id))
+            .filter(|w| matches(w, &self.overview_app(&w.class), &q))
+            .collect();
+        (ids, shown)
+    }
+
+    /// A key on the overview's surface. True when something changed.
+    fn overview_key(&mut self, ev: &KeyDownEvent) -> bool {
+        let ks = &ev.keystroke;
+        let m = &ks.modifiers;
+        let key = ks.key.as_str();
+        let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
+        if !self.overview.open {
+            return false;
+        }
+        if self.overview.menu.take().is_some() && key == "escape" {
+            return true;
+        }
+        if let Some(draft) = self.overview.describing.as_mut() {
+            match key {
+                "escape" => self.overview.describing = None,
+                "backspace" => {
+                    draft.pop();
+                }
+                "enter" => {
+                    let text = draft.trim().to_string();
+                    if !text.is_empty() {
+                        self.describe_workspace(&text);
+                        self.close_overview();
+                    }
+                }
+                _ => match typed {
+                    Some(ch) => draft.push_str(&ch),
+                    None => return false,
+                },
+            }
+            return true;
+        }
+        match key {
+            "escape" if !self.overview.query.is_empty() => self.overview.query.clear(),
+            "escape" => self.close_overview(),
+            "backspace" => {
+                self.overview.query.pop();
+                self.overview_first_match();
+            }
+            "enter" => self.overview_enter(),
+            "left" | "right" | "tab" => {
+                let back = key == "left" || (key == "tab" && m.shift);
+                self.overview_step_sel(if back { -1 } else { 1 });
+            }
+            "up" | "down" => self.overview_card_sel(if key == "up" { -1 } else { 1 }),
+            _ => match typed {
+                Some(ch) => {
+                    self.overview.query.push_str(&ch);
+                    self.overview_first_match();
+                }
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// Typing highlights the first window that matches (or nothing).
+    fn overview_first_match(&mut self) {
+        let first = self.overview_order().1.first().map(|w| w.address.clone());
+        self.overview.sel = first.map_or(Sel::None, Sel::Win);
+    }
+
+    /// Moves the highlight through the matching windows and the new-workspace card, wrapping.
+    fn overview_step_sel(&mut self, by: isize) {
+        let mut items: Vec<Sel> = self.overview_order().1.iter().map(|w| Sel::Win(w.address.clone())).collect();
+        items.push(Sel::New);
+        let n = items.len() as isize;
+        let cur = items.iter().position(|s| *s == self.overview.sel).map_or(if by > 0 { -1 } else { n }, |i| i as isize);
+        self.overview.sel = items.swap_remove((cur + by).rem_euclid(n) as usize);
+    }
+
+    /// Moves the highlight to the first matching window of the previous / next card that has one (the
+    /// new-workspace card is the last).
+    fn overview_card_sel(&mut self, by: isize) {
+        let (ids, shown) = self.overview_order();
+        let card_of = |s: &Sel| match s {
+            Sel::Win(a) => shown.iter().find(|w| w.address == *a).and_then(|w| ids.iter().position(|id| *id == w.ws)),
+            Sel::New => Some(ids.len()),
+            Sel::None => None,
+        };
+        let cur = card_of(&self.overview.sel).map_or(-1, |c| c as isize);
+        let mut c = cur + by;
+        let next = loop {
+            if c < 0 || c > ids.len() as isize {
+                break None;
+            }
+            if c == ids.len() as isize {
+                break Some(Sel::New);
+            }
+            if let Some(w) = shown.iter().find(|w| w.ws == ids[c as usize]) {
+                break Some(Sel::Win(w.address.clone()));
+            }
+            c += by;
+        };
+        if let Some(s) = next {
+            self.overview.sel = s;
+        }
+    }
+
+    /// Enter: focus the highlighted window, or start describing a new workspace.
+    fn overview_enter(&mut self) {
+        match self.overview.sel.clone() {
+            Sel::Win(a) => {
+                if let Some(d) = focus_window(&a) {
+                    dispatch(d);
+                }
+                self.close_overview();
+            }
+            Sel::New => self.overview.describing = Some(String::new()),
+            Sel::None => {}
+        }
+    }
+
+    /// Hands the sentence to the agent: it proposes the workspace (the user accepts it in the shell).
+    fn describe_workspace(&mut self, text: &str) {
+        let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
+        let free: Vec<String> = free_numbers(&defined, &self.overview.snap).iter().map(i64::to_string).collect();
+        let free = if free.is_empty() { "none; say that every number 1-9 is taken".to_string() } else { free.join(", ") };
+        self.user_prompt(format!(
+            "{}: {text}\n\n[OS: the user described a new workspace in the overview. Propose it with workspace_create: a short \
+             lowercase name, a free number ({free}), the brief in the user's words and the layout mode that fits. The user \
+             accepts the proposal in the shell; say in one sentence what you proposed.]",
+            i18n::t("overview_new_prefix")
+        ));
+    }
+
+    /// The press on a window ends: a drag drops it on the card under the pointer, a click focuses it.
+    fn overview_release(&mut self) -> bool {
+        let Some(d) = self.overview.drag.take() else { return false };
+        if !d.moved {
+            if let Some(e) = focus_window(&d.address) {
+                dispatch(e);
+            }
+            self.close_overview();
+            return true;
+        }
+        let o = &self.overview;
+        let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
+        let ids = card_ids(&defined, &o.snap, self.ws.active.id);
+        let lay = o.layout(ids.len());
+        let (x, y) = d.at;
+        let hit = lay.cards.iter().position(|&(cx, cy, cw, ch)| x >= cx && x < cx + cw && y >= cy && y < cy + ch);
+        if let Some(to) = hit.and_then(|i| ids.get(i).copied()).filter(|to| *to != d.from) {
+            if let Some(e) = move_window(&d.address, to) {
+                let o = &mut self.overview;
+                // Moved here at once; the read after the dispatch puts it where Hyprland laid it out.
+                if let Some(w) = o.snap.wins.iter_mut().find(|w| w.address == d.address) {
+                    w.ws = to;
+                }
+                o.reread(vec![e]);
+            }
+        }
+        true
+    }
+
+    /// The overview: the dimmed screen, the panel growing from under the bar, the filter line, the cards
+    /// and the key hints; a dragged window and a window's menu on top.
+    fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (ids, shown) = self.overview_order();
+        let shown: Vec<String> = shown.iter().map(|w| w.address.clone()).collect();
+        let o = &self.overview;
+        let lay = o.layout(ids.len());
+        let p = o.progress(lay.panel);
+        // Opening: the content appears from 40% of the growth; closing: gone by a third of the collapse.
+        let alpha = if self.overview.open { reveal(p) } else { conceal(1.0 - p) };
+        let shape = if self.overview.open { 1.0 } else { melt(1.0 - p) };
+        let shift = (1.0 - alpha) * REVEAL_SHIFT;
+        let (x, y, w, h) = self.overview.panel.rect();
+        let (tx, ty, _, _) = lay.panel;
+        let glass = style::surface(style::Level::Panel, look().tier);
+
+        let mut content = div().absolute().left(px(tx - x)).top(px(ty - y + shift)).size_full().opacity(alpha);
+        content = content.child(self.overview_filter_line(lay.panel, shown.len()));
+        for (i, id) in ids.iter().enumerate() {
+            content = content.child(self.overview_card(*id, lay.cards[i], lay.minis[i], lay.panel, &shown, cx));
+        }
+        if let Some(&card) = lay.cards.last() {
+            content = content.child(self.overview_new_card(rel(card, lay.panel), cx));
+        }
+        content = content.child(
+            div()
+                .absolute()
+                .left(px(PAD))
+                .right(px(PAD))
+                .bottom(px(PAD - 6.0))
+                .h(px(FOOT - 6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mono(10.0, style::faint(), i18n::t("overview_hint").upper())),
+        );
+
+        let panel = div()
+            .id("ov-panel")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(self.overview.panel.radius()))
+            .bg(glass.fill_dense)
+            .border_1()
+            .border_color(glass.edge)
+            .overflow_hidden()
+            .opacity(shape)
+            .child(div().absolute().top_0().left(px(16.0)).right(px(16.0)).h(px(1.0)).bg(glass.bevel_l))
+            .when(alpha > 0.0, |d| d.child(content))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                if this.overview.menu.take().is_some() {
+                    cx.notify();
+                }
+            }));
+
+        let scrim = div()
+            .id("ov-scrim")
+            .absolute()
+            .size_full()
+            .bg(with_alpha(style::scrim(), p))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                this.close_overview();
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                this.close_overview();
+                cx.notify();
+            }));
+
+        let mut root = div()
+            .size_full()
+            .relative()
+            .child(scrim)
+            .child(panel)
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
+                let (x, y) = (pixels(e.position.x), pixels(e.position.y));
+                let Some(d) = this.overview.drag.as_mut() else { return };
+                if e.pressed_button != Some(MouseButton::Left) {
+                    if this.overview_release() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                d.at = (x, y);
+                d.moved |= (x - d.start.0).hypot(y - d.start.1) >= DRAG_PX;
+                if d.moved {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _e: &MouseUpEvent, _w, cx| {
+                if this.overview_release() {
+                    cx.notify();
+                }
+            }));
+        if let Some(ghost) = self.overview_ghost() {
+            root = root.child(ghost);
+        }
+        if let Some(menu) = self.overview_menu(cx) {
+            root = root.child(menu);
+        }
+        root.into_any_element()
+    }
+
+    /// The filter: the query with a caret (or its placeholder) and how many windows match.
+    fn overview_filter_line(&self, panel: Rect, matching: usize) -> AnyElement {
+        let o = &self.overview;
+        let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
+        let line = if o.query.is_empty() {
+            div().flex().items_center().gap(px(8.0)).child(caret()).child(mono(11.0, style::faint(), i18n::t("overview_filter").upper()))
+        } else {
+            div().flex().items_center().gap(px(2.0)).child(div().text_size(px(15.0)).child(o.query.clone())).child(caret())
+        };
+        let count = if o.query.is_empty() { o.snap.wins.len() } else { matching };
+        div()
+            .absolute()
+            .left(px(PAD + 4.0))
+            .top(px(PAD))
+            .w(px(panel.2 - 2.0 * PAD - 8.0))
+            .h(px(TOP - 12.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(line)
+            .child(mono(10.0, style::faint(), i18n::tf("overview_windows", count).upper()))
+            .into_any_element()
+    }
+
+    /// A workspace's card: its glyph, name and number over the blueprint of its tiles and windows.
+    /// `card` and `mini` are on the surface; the card is drawn inside the panel at `panel`.
+    fn overview_card(&self, id: i64, card: Rect, mini: Rect, panel: Rect, shown: &[String], cx: &mut Context<Self>) -> AnyElement {
+        let o = &self.overview;
+        let def = self.ws.defs.iter().find(|d| d.index == id);
+        let active = self.ws.active.id == Some(id);
+        let filtering = !o.query.trim().is_empty();
+        let wins: Vec<&Win> = o.snap.wins.iter().filter(|w| w.ws == id).collect();
+        let lit = !filtering || wins.iter().any(|w| shown.contains(&w.address));
+        let ink = if active { style::text() } else { style::muted() };
+        let mark = match (def.and_then(|d| mark_rows(&d.icon, &d.name)), usize::try_from(id).ok().filter(|i| (1..=9).contains(i))) {
+            (Some(rows), _) => glyph(rows, rows, ink, dim()).into_any_element(),
+            (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], ink, dim()).into_any_element(),
+            (None, None) => mono(11.0, ink, id.to_string()).into_any_element(),
+        };
+        let label = def.map_or_else(|| i18n::tf("overview_ws", id), |d| d.label().to_string());
+        let (mx, my, mw, mh) = (mini.0 - card.0, mini.1 - card.1, mini.2, mini.3);
+        let (cx0, cy0, cw, ch) = rel(card, panel);
+
+        let mut body = div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).rounded(px(8.0)).bg(gpui::rgba(0x00000059)).overflow_hidden();
+        // The workspace's tiles as faint blocks where they sit (its tile column, or the whole desktop).
+        let order: Vec<String> = self.canvas.order.iter().filter(|t| self.canvas.views.contains_key(*t)).cloned().collect();
+        let sizes: Vec<(u32, u32)> = visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t)).map(|v| v.size).collect();
+        let screen = o.snap.screen;
+        let region = def.and_then(|d| d.region).unwrap_or_else(|| desktop_region(screen));
+        for b in tile_blocks(&sizes, region) {
+            let (bx, by, bw, bh) = scale_rect(b, screen, (0.0, 0.0, mw, mh));
+            body = body.child(div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh)).rounded(px(3.0)).bg(gpui::rgba(0xffffff0f)));
+        }
+        for w in &wins {
+            let r = scale_rect(w.rect, screen, (0.0, 0.0, mw, mh));
+            let dimmed = filtering && !shown.contains(&w.address);
+            let dragging = o.drag.as_ref().is_some_and(|d| d.moved && d.address == w.address);
+            body = body.child(self.overview_window(w, r, (mini.0, mini.1), dimmed, dragging, cx));
+        }
+
+        div()
+            .id(("ov-card", id as usize))
+            .absolute()
+            .left(px(cx0))
+            .top(px(cy0))
+            .w(px(cw))
+            .h(px(ch))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(if active { style::text() } else { style::edge_lit() })
+            .bg(style::card())
+            .hover(|s| s.bg(style::card_hover()))
+            .cursor_pointer()
+            .when(!lit, |d| d.opacity(0.35))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .top_0()
+                    .h(px(HEAD))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(mark)
+                    .child(div().flex_1().min_w_0().truncate().child(mono(11.0, ink, label.upper())))
+                    .child(mono(10.0, style::faint(), if wins.is_empty() { String::new() } else { wins.len().to_string() })),
+            )
+            .child(body)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                if this.overview.menu.take().is_none() {
+                    dispatch(focus_workspace(id));
+                    this.close_overview();
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+}
+
+/// `r` relative to the panel's origin.
+fn rel((x, y, w, h): Rect, (px0, py0, _, _): Rect) -> Rect {
+    (x - px0, y - py0, w, h)
+}
+
+fn mono(size: f32, color: Rgba, text: String) -> gpui::Div {
+    div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(size)).text_color(color).child(text)
+}
+
+fn with_alpha(c: Rgba, f: f32) -> Rgba {
+    Rgba { a: c.a * f.clamp(0.0, 1.0), ..c }
+}
+
+/// A dock app's 7×7 dot icon at blueprint size (2 px dots).
+fn mini_icon(bits: [u8; 7], on: Rgba) -> gpui::Div {
+    div().flex_none().flex().flex_col().gap(px(1.0)).children(bits.into_iter().map(move |row| {
+        div().flex().gap(px(1.0)).children((0..7).rev().map(move |b| div().size(px(2.0)).rounded_full().when(row & (1 << b) != 0, |d| d.bg(on))))
+    }))
+}
+
+impl Shell {
+    /// A window in a blueprint at `r` (inside the blueprint whose surface origin is `origin`): an outlined
+    /// rect with the app's glyph and its title when there is room, and a 4-dot corner mark when pinned.
+    fn overview_window(&self, w: &Win, r: Rect, origin: (f32, f32), dimmed: bool, dragging: bool, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.overview.sel == Sel::Win(w.address.clone());
+        let ink = if selected { style::text() } else { style::muted() };
+        let (x, y, rw, rh) = r;
+        let app = self.overview_app(&w.class);
+        let icon = match APPS.iter().find(|a| !a.class.is_empty() && w.class.to_lowercase().contains(a.class)) {
+            Some(a) => mini_icon(a.icon, ink).into_any_element(),
+            None => mono(9.0, ink, app.chars().next().map(|c| c.to_string()).unwrap_or_default().upper()).into_any_element(),
+        };
+        let title = if w.title.trim().is_empty() { app } else { w.title.clone() };
+        let pin_mark = div()
+            .absolute()
+            .top(px(4.0))
+            .right(px(4.0))
+            .w(px(5.0))
+            .flex()
+            .flex_wrap()
+            .gap(px(1.0))
+            .children((0..4).map(|_| div().size(px(2.0)).rounded_full().bg(style::text())));
+        let (address, from) = (w.address.clone(), w.ws);
+        let abs = (origin.0 + x, origin.1 + y, rw, rh);
+        div()
+            .id(gpui::SharedString::from(format!("ov-win-{}", w.address)))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(rw))
+            .h(px(rh))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if selected { style::text() } else { with_alpha(style::muted(), 0.55) })
+            .bg(if selected { style::key_hover() } else { style::key() })
+            .hover(|s| s.bg(style::key_hover()))
+            .overflow_hidden()
+            .when(dimmed, |d| d.opacity(0.25))
+            .when(dragging, |d| d.opacity(0.3))
+            .when(rw >= 26.0 && rh >= 18.0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(5.0))
+                        .top(px(5.0))
+                        .right(px(5.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(icon)
+                        .when(rw >= 64.0, |d| d.child(div().flex_1().min_w_0().truncate().text_size(px(10.0)).text_color(ink).child(title))),
+                )
+            })
+            .when(w.pinned, |d| d.child(pin_mark))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                if this.overview.menu.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                let at = (pixels(e.position.x), pixels(e.position.y));
+                this.overview.drag = Some(Drag { address: address.clone(), from, start: at, at, moved: false, rect: abs });
+                this.overview.sel = Sel::Win(address.clone());
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, {
+                let address = w.address.clone();
+                cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                    cx.stop_propagation();
+                    this.overview.menu = Some((address.clone(), pixels(e.position.x), pixels(e.position.y)));
+                    this.overview.sel = Sel::Win(address.clone());
+                    cx.notify();
+                })
+            })
+            .into_any_element()
+    }
+
+    /// The last card: a sentence for the agent, which builds a new workspace from it.
+    fn overview_new_card(&self, (x, y, w, h): Rect, cx: &mut Context<Self>) -> AnyElement {
+        let o = &self.overview;
+        let selected = o.sel == Sel::New || o.describing.is_some();
+        let ink = if selected { style::text() } else { style::muted() };
+        let plus: Rows = [0b0001000, 0b0001000, 0b0001000, 0b1111111, 0b0001000, 0b0001000, 0b0001000];
+        let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
+        let body = match &o.describing {
+            Some(draft) => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .text_size(px(14.0))
+                        .text_color(style::text())
+                        .when(draft.is_empty(), |d| d.child(caret()).child(div().pl(px(6.0)).text_color(style::faint()).child(i18n::t("overview_new_example"))))
+                        .when(!draft.is_empty(), |d| d.child(draft.clone()).child(caret())),
+                )
+                .child(mono(10.0, style::faint(), i18n::t("overview_new_keys").upper())),
+            None => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(glyph(plus, plus, ink, dim()))
+                .child(div().text_size(px(13.0)).text_color(ink).child(i18n::t("overview_new"))),
+        };
+        div()
+            .id("ov-new")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .p(px(16.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_dashed()
+            .border_color(if selected { style::text() } else { style::edge_lit() })
+            .hover(|s| s.bg(style::card()))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(body)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                this.overview.menu = None;
+                this.overview.sel = Sel::New;
+                if this.overview.describing.is_none() {
+                    this.overview.describing = Some(String::new());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The window being dragged, under the pointer.
+    fn overview_ghost(&self) -> Option<AnyElement> {
+        let d = self.overview.drag.as_ref().filter(|d| d.moved)?;
+        let (x, y, w, h) = d.rect;
+        let (gx, gy) = (x + d.at.0 - d.start.0, y + d.at.1 - d.start.1);
+        Some(div().absolute().left(px(gx)).top(px(gy)).w(px(w)).h(px(h)).rounded(px(4.0)).border_1().border_color(style::text()).bg(style::key_hover()).into_any_element())
+    }
+
+    /// A window's menu: pin it to every workspace (or unpin it), close it.
+    fn overview_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (address, x, y) = self.overview.menu.clone()?;
+        let w = self.overview.snap.wins.iter().find(|w| w.address == address)?;
+        let (pinned, floating) = (w.pinned, w.floating);
+        let glass = style::surface(style::Level::Popover, look().tier);
+        let row = |id: &'static str, label: &'static str| {
+            div().id(id).h(px(30.0)).px(px(12.0)).flex().items_center().rounded(px(8.0)).text_size(px(13.0)).cursor_pointer().hover(|s| s.bg(style::key_hover())).child(label)
+        };
+        let (a1, a2) = (address.clone(), address);
+        let (vw, vh) = self.overview.view;
+        let (mw, mh) = (240.0, 76.0);
+        Some(
+            div()
+                .id("ov-menu")
+                .absolute()
+                .left(px(x.min(vw - mw - 8.0)))
+                .top(px(y.min(vh - mh - 8.0)))
+                .w(px(mw))
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .rounded(px(12.0))
+                .bg(glass.fill_dense)
+                .border_1()
+                .border_color(glass.edge)
+                .child(row("ov-pin", i18n::t(if pinned { "overview_unpin" } else { "overview_pin" })).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.overview.menu = None;
+                        if let Some(w) = this.overview.snap.wins.iter_mut().find(|w| w.address == a1) {
+                            w.pinned = !w.pinned;
+                        }
+                        let d = pin_window(&a1, floating);
+                        this.overview.reread(d);
+                        cx.notify();
+                    }),
+                ))
+                .child(row("ov-close", i18n::t("overview_close_window")).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.overview.menu = None;
+                        if let Some(d) = close_window(&a2) {
+                            this.overview.reread(vec![d]);
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn win(address: &str, ws: i64, title: &str) -> Win {
+        Win { address: address.into(), class: "os-terminal".into(), title: title.into(), ws, rect: (0.0, 0.0, 100.0, 100.0), floating: false, pinned: false, focus: 1 }
+    }
+
+    #[test]
+    fn reads_windows_of_normal_workspaces_relative_to_their_monitor() {
+        let monitors = json!([
+            { "id": 0, "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "focused": true },
+            { "id": 1, "x": 1920, "y": 0, "width": 2560, "height": 1440, "scale": 2.0 }]);
+        let clients = json!([
+            { "address": "0xb", "class": "firefox", "title": "Docs", "workspace": { "id": 2 }, "monitor": 0, "at": [500, 80], "size": [900, 800], "floating": true, "pinned": true, "focusHistoryID": 0 },
+            { "address": "0xa", "class": "os-terminal", "title": "sh", "workspace": { "id": 1 }, "monitor": 1, "at": [1940, 60], "size": [600, 400] },
+            { "address": "0xc", "class": "os-scratch", "title": "sh", "workspace": { "id": -98, "name": "special:scratch" }, "monitor": 0, "at": [0, 0], "size": [1, 1] },
+            { "address": "0xd", "class": "x", "title": "", "workspace": { "id": 1 }, "monitor": 0, "at": [0, 0], "size": [1, 1], "hidden": true },
+            { "address": "0xe", "class": "x", "title": "", "workspace": { "id": 3 }, "monitor": 0, "at": [0, 0], "size": [1, 1], "mapped": false }]);
+        let snap = parse(&clients, &monitors);
+        assert_eq!(snap.screen, (1920.0, 1080.0));
+        let addrs: Vec<&str> = snap.wins.iter().map(|w| w.address.as_str()).collect();
+        assert_eq!(addrs, ["0xa", "0xb"], "special, hidden and unmapped windows are left out; by workspace");
+        assert_eq!(snap.wins[0].rect, (20.0, 60.0, 600.0, 400.0), "relative to its own monitor");
+        assert!(snap.wins[1].floating && snap.wins[1].pinned && snap.wins[1].focus == 0);
+        assert_eq!(parse(&json!([]), &json!([])), Snap::default());
+    }
+
+    #[test]
+    fn cards_are_intent_workspaces_and_those_in_use() {
+        let snap = Snap { wins: vec![win("0x1", 5, "a"), win("0x2", 1, "b"), win("0x3", 5, "c")], ..Snap::default() };
+        assert_eq!(card_ids(&[1, 2, 3], &snap, Some(7)), vec![1, 2, 3, 5, 7]);
+        assert_eq!(card_ids(&[], &Snap::default(), None), Vec::<i64>::new());
+        assert_eq!(free_numbers(&[1, 2, 3], &snap), vec![4, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn filter_matches_title_class_or_app() {
+        let w = win("0x1", 1, "Grant proposal — Firefox");
+        assert!(matches(&w, "Terminal", ""));
+        assert!(matches(&w, "Terminal", "grant"));
+        assert!(matches(&w, "Terminal", "os-term"));
+        assert!(matches(&w, "Terminal", "termi"));
+        assert!(!matches(&w, "Terminal", "music"));
+    }
+
+    #[test]
+    fn only_plain_addresses_go_into_dispatches() {
+        assert!(address_ok("0x55d0a1b2c3d4"));
+        assert!(!address_ok("0x"));
+        assert!(!address_ok("55d0"));
+        assert!(!address_ok("0x55\" }) hl.exec_cmd(\"rm"));
+        assert_eq!(move_window("0x1f", 4).as_deref(), Some("hl.dsp.window.move({ window = \"address:0x1f\", workspace = 4, follow = false })"));
+        assert_eq!(move_window("bad", 4), None);
+        assert_eq!(pin_window("0x1f", true).len(), 1, "a floating window pins at once");
+        assert!(pin_window("0x1f", false)[0].contains("window.float"), "a tiled one floats first");
+        assert!(pin_window("0x\"", false).is_empty());
+    }
+
+    #[test]
+    fn layout_fits_the_screen_and_keeps_the_monitor_aspect() {
+        for (vw, vh, n) in [(1920.0, 1080.0, 4), (1280.0, 800.0, 7), (3840.0, 2160.0, 2), (1024.0, 600.0, 12), (1920.0, 1080.0, 1)] {
+            let l = layout(vw, vh, n, 1080.0 / 1920.0);
+            assert_eq!((l.cards.len(), l.minis.len()), (n, n));
+            let (px0, py0, pw, ph) = l.panel;
+            assert!(px0 >= 0.0 && py0 >= 0.0 && px0 + pw <= vw + 0.5 && py0 + ph <= vh + 0.5, "{vw}x{vh} n={n}: panel {:?}", l.panel);
+            for (c, m) in l.cards.iter().zip(&l.minis) {
+                assert!(c.0 >= px0 && c.0 + c.2 <= px0 + pw + 0.5 && c.1 + c.3 <= py0 + ph + 0.5, "card inside the panel");
+                assert!(c.2 <= CARD_MAX + 0.01);
+                assert!((m.3 / m.2 - 1080.0 / 1920.0).abs() < 0.01, "blueprint keeps the monitor's shape");
+            }
+            for (a, b) in l.cards.iter().zip(l.cards.iter().skip(1)) {
+                let apart = a.0 + a.2 <= b.0 + 0.01 || a.1 + a.3 <= b.1 + 0.01 || b.1 + b.3 <= a.1 + 0.01;
+                assert!(apart, "cards never overlap");
+            }
+        }
+        // Five cards share one row; six make rows of four and two, the short one centred.
+        let l = layout(1920.0, 1080.0, 5, 0.5625);
+        assert!(l.cards.iter().all(|c| c.1 == l.cards[0].1));
+        let l = layout(1920.0, 1080.0, 6, 0.5625);
+        assert!(l.cards[..4].iter().all(|c| c.1 == l.cards[0].1));
+        assert!(l.cards[4].1 > l.cards[0].1 && l.cards[4].1 == l.cards[5].1);
+        let mid = (l.cards[4].0 + l.cards[5].0 + l.cards[5].2) / 2.0;
+        assert!((mid - (l.panel.0 + l.panel.2 / 2.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn windows_and_tiles_scale_into_the_blueprint() {
+        let mini = (100.0, 50.0, 192.0, 108.0);
+        assert_eq!(scale_rect((960.0, 540.0, 960.0, 540.0), (1920.0, 1080.0), mini), (196.0, 104.0, 96.0, 54.0));
+        // Tiny or off-screen windows stay visible inside the blueprint.
+        let r = scale_rect((5000.0, -40.0, 1.0, 1.0), (1920.0, 1080.0), mini);
+        assert!(r.0 + r.2 <= 292.01 && r.1 >= 50.0 && r.2 >= 6.0 && r.3 >= 6.0);
+        // A 564 px tile column has 2 columns: a 2x1 tile spans it, two 1x1 tiles share a row.
+        let region = Region { x: 20.0, y: 20.0, w: 564.0, h: 928.0 };
+        let blocks = tile_blocks(&[(2, 1), (1, 1), (1, 1), (4, 2)], region);
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0], (20.0, 20.0, 564.0, ROW_H));
+        assert_eq!((blocks[1].1, blocks[2].1), (blocks[0].1 + ROW_H + GAP_DESK, blocks[0].1 + ROW_H + GAP_DESK));
+        assert!(blocks[2].0 > blocks[1].0);
+        assert!(blocks.iter().all(|b| b.0 >= 20.0 && b.0 + b.2 <= 584.01 && b.1 + b.3 <= 948.0));
+        assert!(tile_blocks(&[(1, 1); 200], region).len() < 200, "blocks past the region are left out");
+        let full = desktop_region((1920.0, 1080.0));
+        assert!(full.x > 0.0 && full.x + full.w <= 1920.0 && full.y + full.h <= 1080.0);
+    }
+}

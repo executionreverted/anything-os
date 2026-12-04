@@ -1,6 +1,6 @@
 //! The Island: the dock, the OSD (volume, brightness, media), caption tab, whisper, choice chips, the
 //! capture toast, chip tray and one top segment (permission, dock menu, launcher, settings, the @/$ picker, the window
-//! switcher or the keyboard shortcuts) as one stack of touching segments with a single
+//! switcher, the keyboard shortcuts or the recent conversations) as one stack of touching segments with a single
 //! silhouette (design §6.3).
 //!
 //! Every segment has a width and a height spring, a gap below it (0 attached, 8 detached) and a content
@@ -50,6 +50,8 @@ pub(crate) enum Top {
     Picker,
     Switcher,
     Keys,
+    /// The recent conversations (sessions.rs).
+    Sessions,
 }
 
 /// A segment's wanted size, corner radius and gap below it.
@@ -379,6 +381,7 @@ pub struct Island {
     pub(crate) osd: crate::osd::Osd,
     pub(crate) switcher: crate::switcher::Switcher,
     pub(crate) keysheet: crate::keysheet::KeySheet,
+    pub(crate) sessions: crate::sessions::Sessions,
 }
 
 impl Island {
@@ -401,6 +404,7 @@ impl Island {
             osd: crate::osd::Osd::new(),
             switcher: crate::switcher::Switcher::new(),
             keysheet: crate::keysheet::KeySheet::new(),
+            sessions: crate::sessions::Sessions::new(),
         }
     }
 
@@ -519,7 +523,7 @@ impl Island {
             p.alpha = p.from_alpha * conceal(top.travel());
             (p.alpha > 0.0).then_some(p)
         });
-        moving |= self.keys.step(dt, reduce) | self.breath.step(dt, reduce) | self.launcher.slab.step(dt, reduce);
+        moving |= self.keys.step(dt, reduce) | self.breath.step(dt, reduce) | self.launcher.slab.step(dt, reduce) | self.sessions.slab.step(dt, reduce);
         moving |= self.osd.step(dt, reduce) | self.switcher.step(dt, reduce);
         if !self.segs[Slot::Top as usize].live {
             self.top = None;

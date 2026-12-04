@@ -13,6 +13,7 @@ mod datetime;
 pub mod display;
 mod input;
 mod language;
+pub mod memory;
 mod network;
 mod night;
 mod notifications;
@@ -123,6 +124,7 @@ impl Settings {
             "apps" => self.apps_section(&mut b, cx),
             "workspaces" => b.out.extend(self.workspaces_section(cx)),
             "agent" => self.agent_section(&mut b, cx),
+            "memory" => self.memory_section(&mut b, cx),
             "permissions" => self.permissions(&mut b, cx),
             "user" => self.user_section(&mut b, cx),
             "data" => self.data_section(&mut b, cx),
@@ -136,6 +138,7 @@ impl Settings {
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
         match self.section_id() {
             "agent" => self.load_agent(cx),
+            "memory" => self.load_memory(cx),
             "shortcuts" => self.load_shortcuts(cx),
             "data" => self.load_data(cx),
             "display" => self.load_display(cx),
@@ -164,6 +167,7 @@ impl Settings {
             "apps" => self.apps_ctl(id),
             "workspaces" => Ctl::Open(String::new()),
             "agent" => self.agent_ctl(id),
+            "memory" => self.memory_ctl(id),
             "permissions" => self.permissions_ctl(id),
             "user" => self.user_ctl(id),
             "data" => self.data_ctl(id),
@@ -190,6 +194,7 @@ impl Settings {
             "language" => self.language_set(id, v, cx),
             "apps" => self.apps_set(id, v, cx),
             "agent" => self.agent_set(id, v, cx),
+            "memory" => self.memory_set(id, v, cx),
             "permissions" => self.permissions_set(id, v, cx),
             "user" => self.user_set(id, v, cx),
             "data" => self.data_set(id, v, cx),

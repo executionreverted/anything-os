@@ -413,8 +413,22 @@ impl Shell {
                     self.finish_turn("error");
                     return;
                 }
-                let model = crate::settings::load_prefs().get("model").and_then(Value::as_str).map(String::from);
-                turn.setup = session_setup(&crate::settings::parse(&result["configOptions"]), turn.web, model.as_deref());
+                // A background turn: the user's model when it is free, else a free one (fallback.rs).
+                let want = crate::settings::load_prefs().get("model").and_then(Value::as_str).map(String::from);
+                let options = crate::settings::parse(&result["configOptions"]);
+                let model = if options.iter().any(|o| o.id == "model") {
+                    let Some(m) = self.composer_model(&options, want.as_deref()) else {
+                        log::info!("[composer] skipped: no free model available");
+                        self.turn_skipped(crate::fallback::Task::Composer);
+                        self.finish_turn("no_free_model");
+                        return;
+                    };
+                    Some(m)
+                } else {
+                    want
+                };
+                let Some(turn) = self.composer.turn.as_mut() else { return };
+                turn.setup = session_setup(&options, turn.web, model.as_deref());
                 self.composer_next_setup();
             }
             Req::SetConfig => self.composer_next_setup(),

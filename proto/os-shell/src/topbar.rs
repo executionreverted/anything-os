@@ -55,6 +55,12 @@ pub enum Module {
     Power,
     /// The notification center (bar/bell.rs).
     Bell,
+    /// The clock and date: the month and the day's agenda (bar/calendar.rs).
+    Calendar,
+    /// A player's track, only while one plays or is paused (bar/media.rs).
+    Media,
+    /// A workspace's layout, grown from its tab while the tab is hovered (bar/wstabs.rs).
+    Peek(i64),
 }
 
 /// What the agent dropdown opens on when the shell asks for it.
@@ -177,8 +183,12 @@ pub struct Bar {
     /// The volume track's bounds, and whether it is being dragged.
     pub(crate) track: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) dragging: bool,
-    /// The workspace tabs' sliding pill (bar/wstabs.rs).
-    pub(crate) ws_pill: crate::bar::wstabs::Pill,
+    /// The workspace tabs: their sliding pill and hover peek (bar/wstabs.rs).
+    pub(crate) ws_tabs: crate::bar::wstabs::Tabs,
+    /// The calendar dropdown's month and picked day (bar/calendar.rs).
+    pub(crate) cal: crate::bar::calendar::Cal,
+    /// The media module's marquee, wake-ups and progress (bar/media.rs).
+    pub(crate) media: crate::bar::media::MediaView,
     /// A wake-up is scheduled for the recording's next second.
     rec_tick: bool,
     /// A module the shell asked to open (Super+Escape), opened at the next frame.
@@ -290,7 +300,9 @@ impl Bar {
             focus_password: false,
             track: Rc::new(Cell::new(None)),
             dragging: false,
-            ws_pill: crate::bar::wstabs::Pill::new(),
+            ws_tabs: crate::bar::wstabs::Tabs::new(),
+            cal: Default::default(),
+            media: crate::bar::media::MediaView::new(),
             rec_tick: false,
             request: None,
             power_sel: None,
@@ -306,8 +318,23 @@ impl Bar {
 
     /// Opens a module's dropdown, morphs the open one across to it, or closes it (same module).
     pub(crate) fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_module() == Some(m) {
+            return self.close(cx);
+        }
+        self.open(m, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// The module whose dropdown is open (not tucking away).
+    pub(crate) fn open_module(&self) -> Option<Module> {
+        self.panel.as_ref().filter(|p| p.closing.is_none()).map(|p| p.module)
+    }
+
+    /// Opens a module's dropdown, or morphs the open one across to it, without taking the keyboard (a
+    /// hover opens the workspace peek).
+    pub(crate) fn open(&mut self, m: Module, cx: &mut Context<Self>) {
         match self.panel.as_mut() {
-            Some(p) if p.closing.is_none() && p.module == m => return self.close(cx),
+            Some(p) if p.closing.is_none() && p.module == m => return,
             // Morph across from wherever the panel is (also from mid-collapse).
             Some(p) => {
                 if p.module == Module::Bell && p.closing.is_none() {
@@ -332,7 +359,9 @@ impl Bar {
         if m == Module::Net {
             net::scan(&self.hub);
         }
-        window.focus(&self.focus, cx);
+        if m == Module::Calendar {
+            self.calendar_opened();
+        }
         cx.notify();
     }
 
@@ -361,6 +390,11 @@ impl Bar {
         let key = ev.keystroke.key.as_str();
         if key == "escape" {
             self.close(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // The calendar's keys: arrows, Page Up/Down, Home, Enter (bar/calendar.rs).
+        if self.panel.as_ref().map_or(false, |p| p.module == Module::Calendar && p.closing.is_none()) && self.calendar_key_down(key, cx) {
             cx.stop_propagation();
             return;
         }
@@ -432,8 +466,8 @@ impl Bar {
             .flex()
             .items_center()
             .gap(px(18.0))
-            .child(div().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(clock))
-            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(date))
+            // The clock and the date open the calendar (bar/calendar.rs).
+            .child(self.calendar_key(clock, date, cx))
             // The intent workspaces (bar/wstabs.rs).
             .when_some(tabs, |d, tabs| d.child(rule()).child(tabs))
             .child(rule())
@@ -498,6 +532,12 @@ impl Bar {
         if let Some(rec) = shell.recording {
             row = row.child(self.render_recording(rec));
         }
+        // A player's track, only while one plays or is paused (bar/media.rs).
+        if let Some(m) = &st.media {
+            row = row.child(self.media_module(m, cx));
+        }
+        // Mic, camera, screen share, keyboard layout, keep awake: only while in use (bar/context.rs).
+        row = row.children(self.context_modules(st, shell.recording.is_some(), cx));
         if let Some(n) = &st.net {
             let (icon, text) = match &n.link {
                 net::Link::Wifi { ssid, signal } => {
@@ -661,6 +701,8 @@ impl Bar {
             .border_1()
             .border_color(glass.edge)
             .when(glass_alpha < 1.0, |d| d.opacity(glass_alpha))
+            // The workspace peek stays while the pointer is on it (bar/wstabs.rs).
+            .on_hover(cx.listener(|bar, over: &bool, _, cx| bar.hover_panel(*over, cx)))
             // Clicks inside the panel never reach the catcher behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -791,7 +833,8 @@ impl Render for Bar {
         let left = self.render_left(&shell, window, cx);
         let right = self.render_right(&shell, &st, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
-        if moving {
+        // The media dropdown's progress eases on its own spring.
+        if moving || std::mem::take(&mut self.media.moving) {
             window.request_animation_frame();
         } else {
             self.clock.rest();
@@ -817,8 +860,14 @@ impl Render for Bar {
         // Closed, and from the moment it starts tucking away: only the strip.
         let open = self.panel.as_ref().map_or(false, |p| p.closing.is_none());
         if self.own_surface {
-            let strip = [Bounds::new(point(px(0.0), px(0.0)), size(px(vw), px(BAR_H)))];
-            window.set_input_region(if open { None } else { Some(&strip) });
+            let strip = Bounds::new(point(px(0.0), px(0.0)), size(px(vw), px(BAR_H)));
+            // A hover peek takes only its own rect too: the pointer leaving it (onto a window) closes it.
+            let peek = self.panel.as_ref().filter(|p| open && matches!(p.module, Module::Peek(_))).map(|p| [strip, p.rect.target_bounds()]);
+            window.set_input_region(match (&peek, open) {
+                (Some(both), _) => Some(&both[..]),
+                (None, true) => None,
+                (None, false) => Some(std::slice::from_ref(&strip)),
+            });
         }
         let strip = div()
             .absolute()

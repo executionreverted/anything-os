@@ -5,6 +5,9 @@
 //!
 //! `/osd volume <percent> <muted 0|1>`, `/osd mic <muted 0|1>`, `/osd brightness <percent>`,
 //! `/osd media`: the player is read off the UI thread a moment later (the next track lands late).
+//!
+//! A workspace switch that did not come from the bar's tabs (keys, a window raised elsewhere) shows the
+//! workspace's glyph, name and counts for `HINT` (the tab already says it after a click).
 use crate::i18n::{self, Upper};
 use crate::island::Target;
 use crate::{style, Shell};
@@ -14,14 +17,16 @@ use os_ui::motion::{Animated, Preset, Spring};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long the OSD stays after the last key press.
+/// How long the OSD stays after the last key press, and a workspace hint after its switch.
 const SHOW: Duration = Duration::from_millis(1600);
+const HINT: Duration = Duration::from_millis(900);
 /// The player is read this long after a media key.
 const MEDIA_DELAY: Duration = Duration::from_millis(250);
 const OSD_H: f32 = 36.0;
 const LEVEL_W: f32 = 300.0;
-/// Advance of a mono 10 px character and a sans 13 px one (estimates the media segment's width).
+/// Advance of a mono 10 and 11 px character and a sans 13 px one (estimates a segment's width).
 const MONO_10: f32 = 6.2;
+const MONO_11: f32 = 6.8;
 const SANS_13: f32 = 7.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,6 +35,16 @@ enum Kind {
     Mic,
     Brightness,
     Media,
+    Workspace,
+}
+
+/// The workspace a hint shows: its glyph (None: its number as text), name and counts.
+#[derive(Clone, PartialEq, Debug)]
+struct WsHint {
+    mark: Option<crate::bar::ui::Rows>,
+    index: i64,
+    name: String,
+    counts: String,
 }
 
 /// One `/osd` line.
@@ -69,6 +84,7 @@ pub(crate) struct Osd {
     pct: u32,
     muted: bool,
     track: Option<Track>,
+    hint: Option<WsHint>,
     until: Option<Instant>,
     /// A media read finished on its thread.
     read: Arc<Mutex<Option<Track>>>,
@@ -82,6 +98,7 @@ impl Osd {
             pct: 0,
             muted: false,
             track: None,
+            hint: None,
             until: None,
             read: Arc::default(),
         }
@@ -189,8 +206,32 @@ impl Shell {
                 let text = t.title.chars().count() as f32 * SANS_13 + t.artist.chars().count().min(32) as f32 * MONO_10;
                 (14.0 * 2.0 + 14.0 + 12.0 * 2.0 + text).clamp(LEVEL_W, (vw - 120.0).min(520.0))
             }
+            Kind::Workspace => {
+                let h = o.hint.as_ref()?;
+                let text = (h.name.chars().count() as f32 * MONO_11 + h.counts.chars().count() as f32 * MONO_10).min(vw - 200.0);
+                14.0 * 2.0 + crate::bar::ui::GLYPH + 12.0 * 2.0 + text
+            }
         };
         Some(Target::new(w, OSD_H, style::RADIUS_KEY))
+    }
+
+    /// Shows the workspace just switched to, unless a click in the bar's tabs switched to it.
+    pub(crate) fn workspace_hint(&mut self) {
+        let Some(id) = self.ws.active.id.filter(|id| *id > 0) else { return };
+        if crate::hyprws::clicked(id) {
+            return;
+        }
+        let tab = self.ws_tabs().into_iter().find(|t| t.index == id);
+        let (mark, name) = match &tab {
+            Some(t) => (crate::bar::wstabs::mark_of(&t.icon, &t.name, id), t.label.upper()),
+            None => (crate::bar::wstabs::mark_of("", "", id), format!("{} {id}", i18n::t("workspace"))),
+        };
+        let windows = self.ws.active.view().on(id).len();
+        let tiles = self.shown_on(&self.canvas.order, Some(id)).len();
+        let o = &mut self.island.osd;
+        o.hint = Some(WsHint { mark, index: id, name, counts: crate::bar::wstabs::counts(windows, tiles) });
+        o.kind = Kind::Workspace;
+        o.until = Some(Instant::now() + HINT);
     }
 
     fn mic_word(&self) -> String {
@@ -234,6 +275,17 @@ impl Shell {
                 row.child(icon(if t.playing { Icon::Play } else { Icon::Pause }, 14.0, style::text()))
                     .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t.title.clone()))
                     .when(!t.artist.is_empty(), |r| r.child(mono(style::muted(), t.artist.upper()).max_w(px(32.0 * MONO_10)).truncate()))
+                    .into_any_element()
+            }
+            Kind::Workspace => {
+                let Some(h) = o.hint.as_ref() else { return div().into_any_element() };
+                let mark = match h.mark {
+                    Some(rows) => crate::bar::ui::glyph(rows, rows, style::text(), crate::bar::ui::dim()).into_any_element(),
+                    None => mono(style::text(), h.index.to_string()).into_any_element(),
+                };
+                row.child(mark)
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(h.name.clone()))
+                    .child(mono(style::muted(), h.counts.clone()))
                     .into_any_element()
             }
         }

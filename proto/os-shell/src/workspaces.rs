@@ -283,8 +283,13 @@ impl Shell {
 
     /// The tiles of `order` that the active workspace shows.
     pub(crate) fn ws_shown(&self, order: &[String]) -> Vec<String> {
+        self.shown_on(order, self.ws.active.id)
+    }
+
+    /// The tiles of `order` that workspace `ws` shows (None: no workspace, every tile).
+    pub(crate) fn shown_on(&self, order: &[String], ws: Option<i64>) -> Vec<String> {
         let order: Vec<String> = order.iter().filter(|id| self.canvas.views.contains_key(*id)).cloned().collect();
-        visible(&order, |id| self.tile_ws(id), self.ws.active.id, &self.ws.defs).into_iter().cloned().collect()
+        visible(&order, |id| self.tile_ws(id), ws, &self.ws.defs).into_iter().cloned().collect()
     }
 
     /// The active workspace is being composed (tiles shimmer, the orb thinks).
@@ -319,6 +324,8 @@ impl Shell {
         }
         if self.ws.active.poll() {
             self.desk.motion.scene_change(before, self.ws.active.id);
+            // The Island names the workspace (osd.rs), unless the bar's tabs switched to it.
+            self.workspace_hint();
             changed = true;
         }
         changed |= self.ws.reload_defs();

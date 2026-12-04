@@ -4,6 +4,8 @@
 //! (`{"chain": [{"model", "on"}], "local_url"}`); /etc/os/providers.json is the default. The shell
 //! (fallback.rs) reads it before every switch, and writes each provider's cool-down to
 //! ~/.local/state/os-shell/providers.json, shown here.
+//! The same file keeps the models by task (`"tasks": {"chat": {"model", "free_only"}, …}`): which
+//! model each kind of turn uses (none: the provider list) and whether only free ones.
 //! Keys go where OpenCode reads them: the provider's environment variable in secrets.env (agent.rs),
 //! loaded every time the agent starts. A key value is only ever read for TEST, inside the request
 //! below; it is never shown, kept or logged.
@@ -37,6 +39,41 @@ pub const CATALOG: [Provider; 7] = [
     Provider { id: "google", name: "GOOGLE GEMINI", env: Some("GOOGLE_GENERATIVE_AI_API_KEY") },
     Provider { id: LOCAL, name: "LOCAL", env: None },
 ];
+
+/// A kind of turn with a model rule (the shell's fallback.rs `Task`): id, i18n name and note keys, and
+/// whether it runs on free models only by default.
+pub struct TaskKind {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+    pub free_only: bool,
+}
+
+pub const TASKS: [TaskKind; 4] = [
+    TaskKind { id: "chat", name: "task_chat", note: "task_chat_note", free_only: false },
+    TaskKind { id: "system", name: "task_system", note: "task_system_note", free_only: true },
+    TaskKind { id: "background", name: "task_background", note: "task_background_note", free_only: true },
+    TaskKind { id: "composer", name: "task_composer", note: "task_composer_note", free_only: true },
+];
+
+/// The model rule of one task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskRule {
+    /// "provider/model"; empty: follow the provider list.
+    pub model: String,
+    pub free_only: bool,
+}
+
+/// The saved rule of every TASKS entry, else its default.
+pub fn task_rules(v: &Value) -> Vec<TaskRule> {
+    TASKS
+        .iter()
+        .map(|t| {
+            let r = &v["tasks"][t.id];
+            TaskRule { model: r["model"].as_str().unwrap_or("").to_string(), free_only: r["free_only"].as_bool().unwrap_or(t.free_only) }
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -75,10 +112,14 @@ pub struct Providers {
     pub local_url: String,
     /// Per entry: its key is in secrets.env (always true without a key).
     pub keyed: Vec<bool>,
+    /// Per entry: its model costs nothing (background prompts only run on these).
+    pub free: Vec<bool>,
     /// Per entry: its cool-down, if it rests.
     pub cool: Vec<Option<Cool>>,
     /// The local endpoint's models, or why there are none.
     pub local: Result<Vec<String>, String>,
+    /// Per TASKS entry: its model rule.
+    pub tasks: Vec<TaskRule>,
 }
 
 fn user_path() -> PathBuf {
@@ -123,6 +164,8 @@ pub fn load() -> Providers {
     let entries = entries(&v);
     let names = std::fs::read_to_string(secrets_path()).map(|t| key_names(&t)).unwrap_or_default();
     let keyed = entries.iter().map(|e| e.info().env.map_or(true, |n| names.iter().any(|(k, set)| k == n && *set))).collect();
+    let models = cache();
+    let free = entries.iter().map(|e| is_free(&models, e.info().id, &e.model)).collect();
     let state = read_json(&state_path()).unwrap_or(Value::Null);
     let at = now();
     let cool = entries
@@ -134,13 +177,24 @@ pub fn load() -> Providers {
         })
         .collect();
     let (local_url, local) = detect_local(v["local_url"].as_str());
-    Providers { entries, local_url, keyed, cool, local }
+    Providers { entries, local_url, keyed, free, cool, local, tasks: task_rules(&v) }
 }
 
-/// Writes the chain (entries without a model are left out) and the local endpoint.
-pub fn save(entries: &[Entry], local_url: &str) -> Result<(), String> {
-    let chain: Vec<Value> = entries.iter().filter(|e| !e.model.is_empty()).map(|e| json!({ "model": e.value(), "on": e.on })).collect();
-    let text = serde_json::to_string_pretty(&json!({ "chain": chain, "local_url": local_url })).unwrap_or_default();
+/// Writes the chain (entries without a model are left out, each marked free or not for the shell's
+/// "free only" turns), the local endpoint and the models by task.
+pub fn save(entries: &[Entry], local_url: &str, rules: &[TaskRule]) -> Result<(), String> {
+    let models = cache();
+    let chain: Vec<Value> = entries
+        .iter()
+        .filter(|e| !e.model.is_empty())
+        .map(|e| json!({ "model": e.value(), "on": e.on, "free": is_free(&models, e.info().id, &e.model) }))
+        .collect();
+    let tasks: serde_json::Map<String, Value> = TASKS
+        .iter()
+        .zip(rules)
+        .map(|(t, r)| (t.id.to_string(), json!({ "model": (!r.model.is_empty()).then_some(&r.model), "free_only": r.free_only })))
+        .collect();
+    let text = serde_json::to_string_pretty(&json!({ "chain": chain, "local_url": local_url, "tasks": tasks })).unwrap_or_default();
     write_atomic(&user_path(), &(text + "\n"))
 }
 
@@ -173,6 +227,17 @@ fn cache_path() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cache")).join("opencode/models.json")
 }
 
+/// OpenCode's models.dev cache (Null when missing).
+fn cache() -> Value {
+    std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
+/// Free: a local model, one the cache prices at zero, or a free tier id ("-free", ":free").
+pub fn is_free(cache: &Value, provider: &str, model: &str) -> bool {
+    let cost = &cache[provider]["models"][model]["cost"];
+    provider == LOCAL || model.ends_with("-free") || model.ends_with(":free") || (cost["input"].as_f64() == Some(0.0) && cost["output"].as_f64() == Some(0.0))
+}
+
 /// A provider's models from OpenCode's models.dev cache that can drive the agent (tool calls, text
 /// out), free ones first: (model id, label).
 pub fn models(provider: &str) -> Result<Vec<(String, String)>, String> {
@@ -180,6 +245,22 @@ pub fn models(provider: &str) -> Result<Vec<(String, String)>, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(models_of(&v, provider))
+}
+
+/// Every model a task can be set to: those of the providers with a key (and the local endpoint's),
+/// as (provider/model, label), after "follow the provider list" (an empty value).
+pub fn task_models(p: &Providers) -> Vec<(String, String)> {
+    let cache = cache();
+    let mut out = vec![(String::new(), crate::i18n::t("follow_list").to_string())];
+    for (e, keyed) in p.entries.iter().zip(&p.keyed) {
+        let info = e.info();
+        if info.id == LOCAL {
+            out.extend(p.local.iter().flatten().map(|m| (format!("{LOCAL}/{m}"), format!("{} · {m}", info.name))));
+        } else if *keyed {
+            out.extend(models_of(&cache, info.id).into_iter().map(|(id, label)| (format!("{}/{id}", info.id), format!("{} · {label}", info.name))));
+        }
+    }
+    out
 }
 
 pub fn models_of(v: &Value, provider: &str) -> Vec<(String, String)> {
@@ -258,8 +339,7 @@ pub fn test(entry: &Entry, local_url: &str) -> Result<u64, String> {
     let (wire, base) = if p.id == LOCAL {
         (Wire::Chat, local_url.trim_end_matches('/').to_string())
     } else {
-        let cache: Value = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        route(&cache, p.id, &entry.model).ok_or_else(|| crate::i18n::t("test_no_route").to_string())?
+        route(&cache(), p.id, &entry.model).ok_or_else(|| crate::i18n::t("test_no_route").to_string())?
     };
     let key = match p.env {
         Some(env) => Some(key_for(env).ok_or_else(|| crate::i18n::tf("test_no_key", env))?),
@@ -321,6 +401,16 @@ mod tests {
     }
 
     #[test]
+    fn task_rules_and_defaults() {
+        let v: Value = serde_json::from_str(r#"{"tasks":{"chat":{"model":"anthropic/x","free_only":false},"background":{"model":null,"free_only":false}}}"#).unwrap();
+        let r = task_rules(&v);
+        assert_eq!(r[0], TaskRule { model: "anthropic/x".into(), free_only: false });
+        assert_eq!(r[1], TaskRule { model: String::new(), free_only: true });
+        assert_eq!(r[2], TaskRule { model: String::new(), free_only: false });
+        assert_eq!(task_rules(&Value::Null).iter().map(|t| t.free_only).collect::<Vec<_>>(), vec![false, true, true, true]);
+    }
+
+    #[test]
     fn models_and_routes() {
         let cache: Value = serde_json::from_str(
             r#"{"opencode":{"npm":"@ai-sdk/openai-compatible","api":"https://opencode.ai/inference/openai/v1","models":{
@@ -338,6 +428,8 @@ mod tests {
         assert_eq!(route(&cache, "anthropic", "claude-x"), Some((Wire::Anthropic, "https://api.anthropic.com/v1".to_string())));
         assert_eq!(route(&Value::Null, "google", "g"), Some((Wire::Google, "https://generativelanguage.googleapis.com/v1beta".to_string())));
         assert_eq!(route(&Value::Null, "opencode-go", "g"), None);
+        assert!(is_free(&cache, "opencode", "b-free") && !is_free(&cache, "opencode", "a-paid"));
+        assert!(is_free(&Value::Null, LOCAL, "llama3.2") && is_free(&Value::Null, "openrouter", "x/y:free") && !is_free(&Value::Null, "openai", "gpt"));
     }
 
     #[test]

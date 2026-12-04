@@ -3657,14 +3657,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
  "log",
  "os-keybinds",
+ "os-memory",
  "os-ui",
  "os-wsfiles",
  "serde_json",

@@ -16,8 +16,8 @@ use std::time::Instant;
 pub const COLS: u32 = os_bento::COLS;
 pub const ROW_H: f32 = 168.0;
 pub const GAP: f32 = 14.0;
-const TOP: f32 = 76.0;
-const BOTTOM_RESERVE: f32 = 150.0;
+pub(crate) const TOP: f32 = 76.0;
+pub(crate) const BOTTOM_RESERVE: f32 = 150.0;
 /// Ghost module holding the place of a tile the agent is building.
 pub(crate) const GHOST: &str = "~building";
 /// Crop marks start below the top bar.
@@ -256,6 +256,10 @@ impl Shell {
             out.push(menu);
         }
         out.extend(self.render_menu_trail(part));
+        // Without layer-shell the workspace overview is the single window's top layer (overview.rs).
+        if part == Part::All {
+            out.extend(self.render_overview_inline(vw, vh, cx));
+        }
         out
     }
 

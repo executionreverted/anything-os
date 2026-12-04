@@ -78,6 +78,10 @@ impl Shell {
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
             // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).
             "/keys" => self.toggle_keysheet(),
+            // "/sessions": opens or closes the recent conversations (Super+Shift+A, sessions.rs).
+            "/sessions" => self.toggle_sessions(),
+            // "/overview": opens or closes the workspace overview (Super+`, overview.rs).
+            "/overview" => self.overview.request(),
             // "/power": opens or closes the top bar's power menu (Super+Escape).
             "/power" => self.open_bar_module(crate::topbar::Module::Power),
             // "/launcher [clipboard|emoji]": opens the launcher in a mode or closes it (the catalog key,
@@ -143,6 +147,9 @@ impl Shell {
             "/agent-models" => self.open_model_list(),
             // "/bell": opens or closes the notification center; "/ledger": the agent dropdown's TODAY tab.
             "/bell" => self.open_bar_module(crate::topbar::Module::Bell),
+            // "/calendar", "/media": the clock's calendar and the media player's dropdown.
+            "/calendar" => self.open_bar_module(crate::topbar::Module::Calendar),
+            "/media" => self.open_bar_module(crate::topbar::Module::Media),
             "/ledger" => self.bar_agent = Some(crate::topbar::AgentView::Ledger),
             // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices) in the Island.
             _ if text.starts_with("/choices ") => self.offer_choices(text["/choices ".len()..].trim()),

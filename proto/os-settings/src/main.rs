@@ -111,9 +111,12 @@ pub enum Field {
     /// The name and the command or prompt of a new keyboard shortcut.
     KeyName,
     KeyText,
+    /// The memory search and the text of the memory being edited.
+    MemQuery,
+    MemEdit,
 }
 
-const FIELDS: [Field; 12] = {
+const FIELDS: [Field; 14] = {
     use sections::workspaces::WsText;
     [
         Field::Password,
@@ -128,6 +131,8 @@ const FIELDS: [Field; 12] = {
         Field::Ws(WsText::Urls),
         Field::KeyName,
         Field::KeyText,
+        Field::MemQuery,
+        Field::MemEdit,
     ]
 };
 
@@ -240,6 +245,8 @@ pub struct Settings {
     pub ws: sections::workspaces::WsPage,
     // keyboard shortcuts
     pub keys: sections::shortcuts::KeysPage,
+    // the agent's memory
+    pub mem: sections::memory::MemPage,
     // user, updates
     pub user: Load<account::User>,
     /// None until checked.
@@ -355,6 +362,7 @@ impl Settings {
             grants: Load::Loading,
             ws: Default::default(),
             keys: Default::default(),
+            mem: Default::default(),
             user: Load::Loading,
             updates: None,
             attic_days: 7,
@@ -378,6 +386,7 @@ impl Settings {
         s.load_grants(cx);
         s.load_workspaces(cx);
         s.load_shortcuts(cx);
+        s.load_memory(cx);
         s.load_user(cx);
         s.load_data(cx);
         s.load_about(cx);
@@ -474,6 +483,8 @@ impl Settings {
             // The password is set in a terminal; the row follows when it is done.
             "user" => 4,
             "power" => 15,
+            // The agent saves memories while the section is open.
+            "memory" => 4,
             _ => return,
         };
         self.poll = Some(cx.spawn(async move |this, cx| loop {
@@ -492,6 +503,7 @@ impl Settings {
             "notifications" => self.load_notify(cx),
             "power" => self.load_power(cx),
             "user" => self.load_user(cx),
+            "memory" => self.load_memory(cx),
             _ => {}
         }
     }
@@ -560,6 +572,7 @@ impl Settings {
         self.armed = None;
         self.row_msg = None;
         self.picker = None;
+        self.mem.editing = None;
     }
 
     /// Arms a destructive key; returns true on the second press (then disarms).
@@ -625,6 +638,8 @@ impl Settings {
             Field::Ws(t) => Some(&mut self.ws.texts[t as usize]),
             Field::KeyName => self.keys.form.as_mut().map(|f| &mut f.name),
             Field::KeyText => self.keys.form.as_mut().map(|f| &mut f.text),
+            Field::MemQuery => Some(&mut self.mem.query),
+            Field::MemEdit => self.mem.editing.is_some().then_some(&mut self.mem.edit),
         }
     }
 
@@ -653,6 +668,8 @@ impl Settings {
                 Field::Secret => self.save_secret(cx),
                 Field::Ws(_) => self.save_ws(cx),
                 Field::KeyName | Field::KeyText => self.add_custom(cx),
+                Field::MemQuery => self.field = None,
+                Field::MemEdit => self.save_memory_edit(cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -670,6 +687,11 @@ impl Settings {
                 }
                 Field::Secret => self.close_secret(),
                 Field::KeyName | Field::KeyText => self.close_form(),
+                Field::MemQuery => {
+                    self.mem.query.clear();
+                    self.field = None;
+                }
+                Field::MemEdit => self.close_memory_edit(),
                 Field::Picker => self.close_picker(),
                 Field::Ws(_) => self.field = None,
             },
@@ -771,7 +793,7 @@ impl Settings {
             let placeholder = i18n::t(match p.kind {
                 sections::picker::PickKind::Zone => "zone_search",
                 sections::picker::PickKind::Layout => "layout_search",
-                sections::picker::PickKind::Model(_) => "model_search",
+                sections::picker::PickKind::Model(_) | sections::picker::PickKind::Task(_) => "model_search",
             });
             self.inputs[&Field::Picker].update(cx, |i, cx| i.set_placeholder(placeholder, cx));
         }

@@ -295,13 +295,7 @@ impl Shell {
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
         let (id, urgency) = (n.id, n.urgency);
-        let note = Note::from_incoming(n, held);
-        // replaces_id: the old one gives way, the new one is the newest.
-        self.notices.list.retain(|x| x.id != id);
-        self.notices.list.push(note);
-        let excess = self.notices.list.len().saturating_sub(KEPT);
-        self.notices.list.drain(..excess);
-        self.notices.save();
+        self.keep_note(Note::from_incoming(n, held));
         // A critical toast on screen is not pushed away by a lesser one (that one waits in the history).
         let critical_up = self.notices.toast_note().map_or(false, |t| t.urgency == Urgency::Critical && t.id != id);
         if held || (critical_up && urgency != Urgency::Critical) {
@@ -311,6 +305,25 @@ impl Shell {
         if urgency != Urgency::Low {
             self.fx(Fx::Notify, None);
         }
+    }
+
+    /// Files a note in the history (newest last, at most KEPT); one with the same id gives way.
+    fn keep_note(&mut self, note: Note) {
+        self.notices.list.retain(|x| x.id != note.id);
+        self.notices.list.push(note);
+        let excess = self.notices.list.len().saturating_sub(KEPT);
+        self.notices.list.drain(..excess);
+        self.notices.save();
+    }
+
+    /// One of the shell's own lines in the history only: no toast, no sound (the bell counts it).
+    pub(crate) fn file_quiet(&mut self, summary: String) {
+        let id = self.notices.list.iter().map(|n| n.id).max().unwrap_or(0).max(1 << 30) + 1;
+        let n = Incoming { id, app: i18n::t("agent_app").to_string(), icon: None, summary, body: String::new(), actions: Vec::new(), urgency: Urgency::Low, expire_ms: -1 };
+        log::info!("[notify] filed quietly: {}", n.summary);
+        let mut note = Note::from_incoming(n, false);
+        note.live = false;
+        self.keep_note(note);
     }
 
     /// `/notify {"title"?, "text", "level"}` from os-mcp: the agent's own notification, filed like any other.

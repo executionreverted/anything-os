@@ -3904,6 +3904,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [
@@ -3912,11 +3920,13 @@ dependencies = [
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "libc",
  "log",
  "os-bento",
  "os-genui",
  "os-keybinds",
+ "os-memory",
  "os-sound",
  "os-ui",
  "os-wsfiles",

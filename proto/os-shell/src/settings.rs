@@ -118,12 +118,12 @@ impl Shell {
                 }
             }
         }
-        // The provider list (fallback.rs) moves a cooling or less preferred model to the one it wants.
-        if let Some(o) = self.config.iter().find(|o| o.id == "model") {
-            let model = to_apply.iter().find(|(id, _)| id == "model").map_or(o.current.clone(), |(_, v)| v.clone());
-            if let Some(better) = self.chain_model(&model, None) {
+        // The models by task (fallback.rs) pick the model the session starts on.
+        if let Some(current) = self.config.iter().find(|o| o.id == "model").map(|o| o.current.clone()) {
+            let model = to_apply.iter().find(|(id, _)| id == "model").map_or(current.clone(), |(_, v)| v.clone());
+            if let Some(better) = self.session_model(&model) {
                 to_apply.retain(|(id, _)| id != "model");
-                if better != o.current {
+                if better != current {
                     to_apply.push(("model".to_string(), better));
                 }
             }

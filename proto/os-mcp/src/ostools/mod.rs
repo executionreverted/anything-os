@@ -2,6 +2,7 @@
 //! keys): see_screen, clipboard_read, save_anywhere, window_close, theme_reset, suspend, open_any and
 //! shortcut_set ask.
 pub(crate) mod cmd;
+mod daynotes;
 mod files;
 mod reminders;
 mod screen;
@@ -12,4 +13,4 @@ mod windows;
 
 use crate::registry::Tool;
 
-pub const GROUPS: &[&[Tool]] = &[shell::TOOLS, reminders::TOOLS, windows::TOOLS, screen::TOOLS, files::TOOLS, system::TOOLS, shortcuts::TOOLS];
+pub const GROUPS: &[&[Tool]] = &[shell::TOOLS, reminders::TOOLS, daynotes::TOOLS, windows::TOOLS, screen::TOOLS, files::TOOLS, system::TOOLS, shortcuts::TOOLS];

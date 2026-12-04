@@ -95,6 +95,8 @@ pub struct Hub {
     pub copy_menu: os_ui::textmenu::CopyMenu,
     /// A session the in-app chat just opened, shown at the next frame.
     pub pending_open: Option<Session>,
+    /// `--session <id>`: the OS agent session to open once the first scan is in (the shell's recent conversations).
+    open_at_start: Option<(Harness, String)>,
     /// Selected live card (Live view).
     pub live_sel: usize,
     /// Pressed-key feedback on a live card: (pid, i18n key, bad, token).
@@ -286,6 +288,7 @@ impl Hub {
             perm_wants_focus: false,
             copy_menu: os_ui::textmenu::CopyMenu::new(),
             pending_open: None,
+            open_at_start: start_session(std::env::args()),
             live_sel: 0,
             card_flash: None,
             flash_tok: 0,
@@ -661,6 +664,9 @@ impl Render for Hub {
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         self.main_w = vw - SIDE_W;
         self.main_h = vh - HEADER_H;
+        if let Some(key) = self.open_at_start.take_if(|_| self.loaded) {
+            self.open_session(key, window, cx);
+        }
         if let Some(s) = self.pending_open.take() {
             self.open_new_session(s, window, cx);
         }
@@ -720,9 +726,15 @@ impl Render for Hub {
     }
 }
 
+/// `--session <id>`: an OS agent session to open at start (a valid id only).
+fn start_session(mut args: impl Iterator<Item = String>) -> Option<(Harness, String)> {
+    args.find(|a| a == "--session")?;
+    args.next().filter(|id| valid_id(Harness::Os, id)).map(|id| (Harness::Os, id))
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("usage: os-agents\n  The agent app: accounts and usage, sessions and live agents of Claude Code, Codex, OpenCode and the OS agent.");
+        println!("usage: os-agents [--session <OS agent session id>]\n  The agent app: accounts and usage, sessions and live agents of Claude Code, Codex, OpenCode and the OS agent.");
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();

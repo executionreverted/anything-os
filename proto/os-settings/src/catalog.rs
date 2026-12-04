@@ -15,7 +15,7 @@ pub struct Section {
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
-pub const SECTIONS: [Section; 20] = [
+pub const SECTIONS: [Section; 21] = [
     Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
     Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
@@ -31,6 +31,7 @@ pub const SECTIONS: [Section; 20] = [
     Section { id: "apps", title: "sec_apps", icon: Icon::AppWindow, words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
     Section { id: "workspaces", title: "sec_workspaces", icon: Icon::Grid, words: "intent work focus fun çalışma alanları" },
     Section { id: "agent", title: "sec_agent", icon: Icon::Sparkles, words: "ai assistant model harness llm yapay zeka asistan" },
+    Section { id: "memory", title: "sec_memory", icon: Icon::ScrollText, words: "remember recall forget facts preferences plans reminders people projects hatırla hafıza unut bilgi tercih plan hatırlatma kişi proje" },
     Section { id: "permissions", title: "sec_permissions", icon: Icon::Shield, words: "approvals grants allow security izin onay güvenlik" },
     Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
     Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk clipboard privacy desktop cleanup depolama çatı pano gizlilik masaüstü temizlik" },
@@ -134,7 +135,11 @@ pub const ITEMS: &[Item] = items![
     "model_prefs", "agent", "l_model_prefs", "", "model thinking effort düşünme";
     "api_keys", "agent", "l_api_keys", "", "key token secret anthropic openai anahtar gizli";
     "providers", "agent", "l_providers", "", "provider fallback quota openrouter anthropic openai gemini ollama local llama sağlayıcı kota yedek yerel";
+    "task_models", "agent", "l_task_models", "", "model task background heartbeat composer free görev arka plan ücretsiz";
     "restart_agent", "agent", "l_restart_agent", "", "reconnect yeniden bağlan";
+    "memory_on", "memory", "l_memory_on", "h_memory_on", "remember agent memory on off hatırla ajan hafıza aç kapat";
+    "memory_list", "memory", "l_memory_list", "", "memories facts preferences plans reminders pin edit forget search bilgiler tercihler planlar sabitle düzenle unut ara";
+    "memory_clear", "memory", "l_memory_clear", "h_memory_clear", "forget everything delete all clear memories her şeyi unut hepsini sil temizle";
     "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
     "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";
     "grants", "permissions", "l_grants", "", "always allowed revoke her zaman geri al";

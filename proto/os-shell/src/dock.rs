@@ -40,6 +40,8 @@ const MONO_10_CH: f32 = 6.2;
 /// The picker's rows and its hint line.
 const PICK_ROW: f32 = 36.0;
 const PICK_HEAD: f32 = 30.0;
+/// The recent conversations' key on the orb's rim.
+const SESSIONS_KEY: f32 = 20.0;
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
 
@@ -97,6 +99,7 @@ impl Shell {
             self.desk.typing = true;
             self.island.launcher.open = false;
             self.island.keysheet.open = false;
+            self.island.sessions.close();
             self.fx(Fx::DockOpen, None);
         }
         self.desk.focus_input = Some(true);
@@ -145,7 +148,7 @@ impl Shell {
     }
 
     /// The top segment this frame: a pending permission first, then the window switcher, the
-    /// keyboard shortcuts, a dock menu, the launcher, settings, and the @/$ picker.
+    /// keyboard shortcuts, a dock menu, the recent conversations, the launcher, settings, and the @/$ picker.
     fn top_target(&mut self, vw: f32) -> Option<(Top, Target)> {
         if let Some(t) = self.permission_target(vw) {
             return Some((Top::Permission, t));
@@ -158,6 +161,9 @@ impl Shell {
         }
         if let Some(t) = self.dock_menu_target() {
             return Some((Top::Menu, t));
+        }
+        if let Some(t) = self.sessions_target(vw) {
+            return Some((Top::Sessions, t));
         }
         if self.island.launcher.open {
             return Some((Top::Launcher, self.launcher_target(vw)));
@@ -322,6 +328,7 @@ impl Shell {
             Top::Picker => self.render_picker(cx),
             Top::Switcher => self.render_switcher(cx),
             Top::Keys => self.render_keysheet(w + 120.0),
+            Top::Sessions => self.render_sessions(cx),
         }
     }
 
@@ -663,6 +670,40 @@ impl Shell {
             }
         }
         dock = dock.child(orb_el);
+        // The recent conversations' key, set into the orb's rim at the lower right: it shows while the
+        // closed dock is hovered or the list is open, and toggles the list.
+        let sessions_open = self.island.sessions.open;
+        if openness < 0.05 && (self.desk.dock_hover || sessions_open) {
+            let (cx0, cy0) = (orb_x + well / 2.0, h / 2.0);
+            let at = well / 2.0 * 0.76;
+            dock = dock.child(
+                div()
+                    .id("orb-sessions")
+                    .absolute()
+                    .left(px(cx0 + at - SESSIONS_KEY / 2.0))
+                    .top(px(cy0 + at - SESSIONS_KEY / 2.0))
+                    .size(px(SESSIONS_KEY))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if sessions_open { style::key_hover() } else { style::key() })
+                    .border_1()
+                    .border_color(if sessions_open { style::edge_lit() } else { style::edge() })
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(style::edge_lit()))
+                    .tooltip(os_ui::icons::tip(i18n::t("m_sessions").to_string()))
+                    .child(os_ui::icons::icon(if sessions_open { os_ui::icons::Icon::ChevronDown } else { os_ui::icons::Icon::ChevronUp }, 11.0, style::text()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.toggle_sessions();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         // The input only once the width has travelled 70% (it takes the keyboard when drawn).
         self.desk.input_shown = self.desk.typing && openness >= 0.7;
         let text_box = || div().absolute().left(px(INPUT_X)).right(px(18.0)).top_0().bottom_0().flex().items_center();

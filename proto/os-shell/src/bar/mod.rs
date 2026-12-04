@@ -1,9 +1,12 @@
-//! The top bar's status sources: network, sound, power and weather. Each one lives on its own
-//! threads and prefers an event stream to polling (`nmcli monitor`, `pactl subscribe`, the power
-//! file's mtime); when its data changes it writes into the shared `Status` and wakes the bar, and
+//! The top bar's status sources: network, sound, power, weather and the contextual modules
+//! (bar/context.rs). Each one lives on its own threads and prefers an event stream to polling
+//! (`nmcli monitor`, `pactl subscribe`, the power file's mtime); when its data changes it writes into the shared `Status` and wakes the bar, and
 //! only the bar redraws. Nothing here runs on the UI thread.
 pub mod bell;
+pub mod calendar;
+pub mod context;
 pub mod ledger;
+pub mod media;
 pub mod net;
 pub mod panels;
 pub mod power;
@@ -21,6 +24,12 @@ pub struct Status {
     pub sound: Option<sound::Sound>,
     pub power: Option<power::Power>,
     pub weather: Option<weather::Weather>,
+    /// What a player plays (bar/media.rs); None when nothing plays or is paused.
+    pub media: Option<media::Media>,
+    /// The calendar dropdown's days, read when it opens (bar/calendar.rs).
+    pub calendar: calendar::Agenda,
+    /// Mic, camera, screen share, keyboard layout, keep awake (bar/context.rs).
+    pub signals: context::Signals,
 }
 
 /// The shared status and the bar's wake-up line (one pending wake is enough: the bar reads everything).
@@ -39,6 +48,8 @@ impl Hub {
         sound::start(hub.clone());
         power::start(hub.clone());
         weather::start(hub.clone());
+        media::start(hub.clone());
+        context::start(hub.clone());
         (hub, rx)
     }
 

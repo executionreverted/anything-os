@@ -24,6 +24,12 @@ impl Shell {
         let key = ks.key.as_str();
         let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
 
+        // The overview inside the single dev window has the keyboard while it is open (overview.rs).
+        if self.overview_inline_key(ev) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "q" && m.control && m.shift {
             cx.quit();
             return;
@@ -91,6 +97,13 @@ impl Shell {
         // The shortcuts sheet takes every key while it is open: typing filters it, Esc closes it.
         if self.island.keysheet.open {
             self.keysheet_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // The recent conversations take every key while they are open: typing filters, Enter opens one.
+        if self.island.sessions.open {
+            self.sessions_key(key, typed.as_deref());
             cx.stop_propagation();
             cx.notify();
             return;

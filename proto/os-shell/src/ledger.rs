@@ -1,12 +1,13 @@
 //! The activity ledger: what the agent did today. Every finished tool call that changed something
-//! (tiles, the attic, files, commands, apps, settings, windows, reminders, workspaces) becomes one
+//! (tiles, the attic, files, commands, apps, settings, windows, reminders, workspaces, memories) becomes one
 //! entry with a human label, from the ACP tool_call updates the shell already reads (main.rs). Entries
 //! are appended to a daily JSONL file, `activity/<YYYY-MM-DD>.jsonl` next to the session file; an undo
 //! appends `{"undone": <call id>}`. Files older than KEEP_DAYS are removed at start.
 //!
 //! Undo paths: a tile the call changed goes back to the version it replaced (os-mcp tile-revert), a tile
 //! it created goes to the attic, something it moved to the attic comes back; a command that changed the
-//! system or a changed setting is handed to the agent (snapper snapshots, theme_reset).
+//! system or a changed setting is handed to the agent (snapper snapshots, theme_reset), a memory the
+//! call saved is forgotten again.
 use crate::{i18n, Shell};
 use os_ui::icons::Icon;
 use serde_json::{json, Value};
@@ -38,9 +39,12 @@ pub(crate) enum Act {
     Clipboard,
     /// A workspace the composer prepared (composer.rs), not an OS agent tool call.
     Prepared,
+    /// The agent saved or changed a memory (os-memory).
+    Remembered,
+    Forgot,
 }
 
-const ACTS: [(Act, &str); 16] = [
+const ACTS: [(Act, &str); 18] = [
     (Act::TileCreated, "tile_created"),
     (Act::TileUpdated, "tile_updated"),
     (Act::TileRemoved, "tile_removed"),
@@ -57,6 +61,8 @@ const ACTS: [(Act, &str); 16] = [
     (Act::Workspace, "workspace"),
     (Act::Clipboard, "clipboard"),
     (Act::Prepared, "prepared"),
+    (Act::Remembered, "remembered"),
+    (Act::Forgot, "forgot"),
 ];
 
 impl Act {
@@ -84,6 +90,8 @@ impl Act {
             Act::Workspace => Icon::Briefcase,
             Act::Prepared => Icon::Wand,
             Act::Clipboard => Icon::Copy,
+            Act::Remembered => Icon::ScrollText,
+            Act::Forgot => Icon::Erase,
         }
     }
 
@@ -105,6 +113,8 @@ impl Act {
             Act::Workspace => "act_workspace",
             Act::Prepared => "act_prepared",
             Act::Clipboard => "act_clipboard",
+            Act::Remembered => "act_remembered",
+            Act::Forgot => "act_forgot",
         })
     }
 }
@@ -122,6 +132,8 @@ pub(crate) enum Undo {
     Truncate { path: String, from: u64, to: u64 },
     /// A system change or a setting: the agent undoes it.
     Ask,
+    /// The call saved this memory: it is forgotten.
+    Forget { id: String },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -143,6 +155,7 @@ impl Entry {
             Undo::Restore { path } => json!({ "restore": path }),
             Undo::Truncate { path, from, to } => json!({ "truncate": path, "from": from, "to": to }),
             Undo::Ask => json!("ask"),
+            Undo::Forget { id } => json!({ "forget": id }),
         };
         json!({ "call": self.call, "at": self.at, "act": self.act.name(), "target": self.target, "undo": undo })
     }
@@ -156,6 +169,8 @@ impl Entry {
             Undo::Version { id, version }
         } else if let Some(id) = s("retire") {
             Undo::Retire { id }
+        } else if let Some(id) = s("forget") {
+            Undo::Forget { id }
         } else if let Some(path) = s("restore") {
             Undo::Restore { path }
         } else if let (Some(path), Some(from), Some(to)) = (s("truncate"), u["from"].as_u64(), u["to"].as_u64()) {
@@ -413,8 +428,15 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
         "window_close" => (Act::Window, "close".into(), Undo::None),
         "remind" => (Act::Reminder, short(&s("text"), 60), Undo::None),
         "cancel_reminder" => (Act::Reminder, s("id"), Undo::None),
+        "day_note" => (Act::Reminder, short(&format!("{} {}", s("date"), s("text")), 60), Undo::None),
         "workspace_create" | "workspace_update" => (Act::Workspace, s("name"), Undo::None),
         "clipboard_write" => (Act::Clipboard, short(&s("text"), 60), Undo::None),
+        // A save's undo is settled when it finishes: only a memory the call created is forgotten.
+        "memory_save" | "memory_update" => {
+            let text = short(&s("text"), 60);
+            (Act::Remembered, if text.is_empty() { s("id") } else { text }, Undo::None)
+        }
+        "memory_forget" => (Act::Forgot, s("id"), Undo::None),
         _ => return None,
     })
 }
@@ -469,6 +491,11 @@ impl Shell {
                     undo
                 }
             };
+        }
+        if tool_name(&r.title) == "memory_save" {
+            if let Some(id) = r.input["text"].as_str().and_then(|t| os_memory::Store::open().created_since(t, r.at)) {
+                undo = Undo::Forget { id };
+            }
         }
         let entry = Entry { call, at: crate::keep::now_secs(), act, target, undo, undone: false };
         self.ledger.roll();
@@ -537,6 +564,13 @@ impl Shell {
                     false
                 }
             },
+            Undo::Forget { id } => match os_memory::Store::open().forget(id) {
+                Ok(_) => true,
+                Err(err) => {
+                    log::warn!("[ledger] forget memory {id}: {err}");
+                    false
+                }
+            },
             Undo::Ask => {
                 let time = self.ledger.rows().into_iter().find(|r| r.call == e.call).map(|r| r.time).unwrap_or_default();
                 self.user_prompt(format!(
@@ -578,6 +612,10 @@ mod tests {
         assert_eq!(c("x", "execute", json!({ "command": "echo hi > ~/note.txt" })).map(|x| (x.0, x.2)), Some((Act::Command, Undo::None)));
         assert_eq!(c("write", "edit", json!({ "filePath": "/home/u/notes/a.md" })).map(|x| x.1), Some("~/notes/a.md".into()));
         assert_eq!(c("os_render_many", "other", json!({ "tiles": [{ "id": "a" }, { "id": "b" }] })).map(|x| x.1), Some("a, b".into()));
+        assert_eq!(c("os_memory_save", "other", json!({ "text": "Prefers dark themes.", "kind": "preference" })), Some((Act::Remembered, "Prefers dark themes.".into(), Undo::None)));
+        assert_eq!(c("os_memory_update", "other", json!({ "id": "m4", "pinned": true })).map(|x| x.1), Some("m4".into()));
+        assert_eq!(c("os_memory_forget", "other", json!({ "id": "m4" })).map(|x| (x.0, x.1)), Some((Act::Forgot, "m4".into())));
+        assert_eq!(c("os_memory_search", "other", json!({ "query": "x" })), None);
     }
 
     #[test]
@@ -593,7 +631,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip() {
-        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }] {
+        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }] {
             let e = Entry { call: "c1".into(), at: 9, act: Act::TileCreated, target: "T".into(), undo, undone: false };
             assert_eq!(Entry::from_json(&e.to_json()), Some(e));
         }

@@ -1,7 +1,13 @@
 {
   "chain": [
-    { "model": "opencode/deepseek-v4.1-flash-free", "on": true },
-    { "model": "opencode-go/deepseek-v4.1-flash", "on": true }
+    { "model": "opencode/deepseek-v4.1-flash-free", "on": true, "free": true },
+    { "model": "opencode-go/deepseek-v4.1-flash", "on": true, "free": false }
   ],
-  "local_url": "http://localhost:11434/v1"
+  "local_url": "http://localhost:11434/v1",
+  "tasks": {
+    "chat": { "model": null, "free_only": false },
+    "system": { "model": null, "free_only": true },
+    "background": { "model": null, "free_only": true },
+    "composer": { "model": null, "free_only": true }
+  }
 }

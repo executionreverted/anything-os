@@ -41,6 +41,7 @@ mod layout;
 mod ledger;
 mod live;
 mod media;
+mod memory;
 mod mention;
 mod menu;
 mod notices;
@@ -48,9 +49,11 @@ mod notifyd;
 mod offline;
 mod orb;
 mod osd;
+mod overview;
 mod present;
 mod presence;
 mod segments;
+mod sessions;
 mod settings;
 mod sfx;
 mod skills;
@@ -94,12 +97,15 @@ pub(crate) enum Pending {
     Initialize,
     NewSession,
     LoadSession,
+    /// Another of the OS agent's sessions picked from the recent conversations (sessions.rs).
+    SwitchSession,
+    ListSessions,
     Prompt,
     SetConfig,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum PromptKind {
+pub(crate) enum PromptKind {
     User,
     Os,
     Heartbeat,
@@ -323,6 +329,8 @@ pub struct Shell {
     fallback: fallback::Fallback,
     /// The bar's agent dropdown should open on its model list or its TODAY tab.
     bar_agent: Option<topbar::AgentView>,
+    /// The workspace overview (overview.rs).
+    overview: overview::Overview,
 }
 
 impl Shell {
@@ -405,6 +413,7 @@ impl Shell {
             last_prompt: None,
             fallback: fallback::Fallback::load(),
             bar_agent: None,
+            overview: overview::Overview::new(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -478,7 +487,7 @@ impl Shell {
         self.fallback.begin(text);
         self.watch.start();
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
-        let text = format!("{text}\n\n{}", self.desktop_context(kind));
+        let text = format!("{text}\n\n{}{}", self.desktop_context(kind), memory::context(kind, text));
         self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
         self.state = AgentState::Thinking;
         self.last_activity = Instant::now();
@@ -499,12 +508,13 @@ impl Shell {
              leave it empty until the user asks for something. The top bar already shows the time and date, so never \
              add a clock or date tile unless the user asks for one. A question or a request for ideas gets a proposal \
              (offer_choices), never tiles nobody asked for. Replies are plain sentences without — or · chains. Greet \
-             the user in one short sentence. Render results are already linted: never preview tiles or take screenshots.\
+             the user in one short sentence. Render results are already linted: never preview tiles or take screenshots. \
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
-             (it is purged automatically after a few days).",
+             (it is purged automatically after a few days).{memory}",
             lang = i18n::lang_name(),
-            host = host_name()
+            host = host_name(),
+            memory = memory::boot_lines()
         )
     }
 
@@ -524,11 +534,24 @@ impl Shell {
     }
 
     /// The first heartbeat of a new local day: a morning review of what the user planned or asked to be
-    /// reminded of, told through tiles and one short message.
+    /// reminded of, told through tiles and one short message. The memories due today or overdue come with it.
     fn new_day_prompt() -> String {
+        let memories = if os_memory::enabled() { "the memories due now (listed below; memory_search finds more), " } else { "" };
         format!(
-            "[OS heartbeat: new day] The local date changed (see [OS context] below). Before anything else, look              for what the user planned or wanted to remember: your memory and notes from earlier sessions,              reminders and plans the user gave you, tiles that hold records or tasks (todo lists, habit logs,              notes; their state is bound as state.*), files the user keeps for this (for example ~/todo.md or              notes the tiles write to) and dated items in calendars or feeds already on the desktop. Then: if              something is due today, overdue, or worth knowing this morning, show it: update the tile that              already holds it, or add one small tile for today (2x1 or smaller, one per topic, never one that              repeats a listed tile or the top bar), and roll over yesterday's tiles that only made sense              yesterday (update or remove_ui; pinned tiles stay; tiles with ids starting ws- belong to their              workspace). If you need the user to do or decide something, say it. If nothing needs attention,              change nothing. Finish with one or two short sentences, in {}, telling the user what today holds              or what you changed; no greeting padding.",
-            i18n::lang_name()
+            "[OS heartbeat: new day] The local date changed (see [OS context] below). Before anything else, look \
+             for what the user planned or wanted to remember: {memories}reminders and plans the user gave you, \
+             tiles that hold records or tasks (todo lists, habit logs, notes; their state is bound as state.*), \
+             files the user keeps for this (for example ~/todo.md or notes the tiles write to) and dated items in \
+             calendars or feeds already on the desktop. Then: if something is due today, overdue, or worth knowing \
+             this morning, show it: update the tile that already holds it, or add one small tile for today (2x1 or \
+             smaller, one per topic, never one that repeats a listed tile or the top bar), and roll over \
+             yesterday's tiles that only made sense yesterday (update or remove_ui; pinned tiles stay; tiles with \
+             ids starting ws- belong to their workspace). A note that belongs to one date goes on the top bar's \
+             calendar with day_note; memories are for what lasts. If you need the user to do or decide something, \
+             say it. If nothing needs attention, change nothing. Finish with one or two short sentences, in {lang}, \
+             telling the user what today holds or what you changed; no greeting padding.{due}",
+            lang = i18n::lang_name(),
+            due = memory::due_list()
         )
     }
 
@@ -608,6 +631,9 @@ impl Shell {
                     self.loading = false;
                     self.new_session();
                 }
+                Pending::SwitchSession => self.switch_failed(&msg),
+                // No list from this harness: the shell's own digests make it.
+                Pending::ListSessions => self.on_session_list(None),
                 Pending::Prompt if offline::classify(&msg).is_some() => {
                     self.sys(format!("agent error: {msg}"));
                     self.refused(offline::classify(&msg).expect("a refusal"));
@@ -660,18 +686,7 @@ impl Shell {
                 self.send_prompt(PromptKind::Os, &boot);
             }
             Pending::LoadSession => {
-                record_session(self.session_id.as_deref().unwrap_or_default());
-                self.on_config_options(&result["configOptions"]);
-                self.loading = false;
-                self.replay_user = None;
-                self.streaming = None;
-                // Every prompt the shell sends carries [OS context]: a replayed user message without it was
-                // written by the harness, and the shell's own prompts ([OS], [OS heartbeat]…) are not the user's.
-                for (role, text) in self.messages.iter_mut().filter(|(r, _)| matches!(r, Role::User)) {
-                    if !text.contains("[OS context]") || os_ui::turns::by_shell(text) {
-                        *role = Role::System;
-                    }
-                }
+                self.loaded_replay(&result);
                 self.sys("session loaded");
                 let text = format!(
                     "[OS event] The system restarted. The data on the desktop tiles may be stale; update what needs it. \
@@ -680,6 +695,8 @@ impl Shell {
                 );
                 self.send_prompt(PromptKind::Os, &text);
             }
+            Pending::SwitchSession => self.on_switched(&result),
+            Pending::ListSessions => self.on_session_list(Some(&result)),
             Pending::Prompt => {
                 let reply = self.streaming.map(|i| self.messages[i].1.trim().to_string()).unwrap_or_default();
                 log::info!("[agent] {reply}");
@@ -703,6 +720,7 @@ impl Shell {
                 self.state = AgentState::Idle;
                 self.streaming = None;
                 self.end_building();
+                self.save_digest();
                 if reply.is_empty() {
                     self.check_empty_turn();
                 }
@@ -1008,10 +1026,13 @@ impl Shell {
         }
         // A prompt waits while the model changes; before it goes out, the provider list may change the model.
         let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
-        let front = self.queue.front().map(|(_, t)| t.clone()).filter(|_| ready);
-        let switching = front.is_some_and(|t| self.prefer_model(&t));
-        changed |= switching;
-        if ready && !switching {
+        let front = self.queue.front().map(|(k, t)| (*k, t.clone())).filter(|_| ready);
+        let next = front.map_or(fallback::Next::Send, |(k, t)| self.prefer_model(&t, k));
+        if next == fallback::Next::Skip {
+            self.queue.pop_front();
+        }
+        changed |= next == fallback::Next::Wait;
+        if ready && next == fallback::Next::Send {
             if let Some((kind, next)) = self.queue.pop_front() {
                 if kind == PromptKind::User {
                     log::info!("[user] {next}");
@@ -1038,7 +1059,7 @@ impl Shell {
             self.sync_switcher();
             changed = true;
         }
-        changed |= self.island.osd.tick() | self.island.keysheet.tick();
+        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_sessions();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         changed |= self.tick_live();
         let added = self.scan_tiles();
