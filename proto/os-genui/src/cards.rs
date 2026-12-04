@@ -132,17 +132,23 @@ impl<H: GenuiHost> Ren<'_, H> {
         let art = self.picture(props::s(el, "art"), Look::of(el), h, h, 10.0);
         let player = props::s(el, "player");
         let lang = self.sc.lang;
-        let mut key = |cmd: &str, label: Word| {
+        // Icon first: each key is the icon alone, its word the tooltip.
+        let mut key = |cmd: &str, label: Word, icon: &str| {
             let mut argv = vec!["playerctl".to_string()];
             if !player.is_empty() {
                 argv.extend(["-p".to_string(), player.to_string()]);
             }
             argv.push(cmd.to_string());
             let act = action::check(&argv).map_or(Act::Refused, Act::Run);
-            self.chip(format!("np-{path}-{cmd}"), word(label, lang), "", act, cx).into_any_element()
+            self.chip(format!("np-{path}-{cmd}"), word(label, lang), icon, act, cx).into_any_element()
         };
-        let toggle = if is_playing(el) { Word::Pause } else { Word::Play };
-        let keys = div().flex().gap(px(6.0)).child(key("previous", Word::Previous)).child(key("play-pause", toggle)).child(key("next", Word::Next));
+        let toggle = if is_playing(el) { (Word::Pause, "pause") } else { (Word::Play, "play") };
+        let keys = div()
+            .flex()
+            .gap(px(6.0))
+            .child(key("previous", Word::Previous, "skip-back"))
+            .child(key("play-pause", toggle.0, toggle.1))
+            .child(key("next", Word::Next, "skip-forward"));
         let progress = props::num(el, "progress").unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
         let bar = div().relative().h(px(2.0)).w_full().rounded_full().bg(pal.off).child(
             div().absolute().left_0().top_0().h_full().w(relative(progress)).rounded_full().bg(pal.fg),

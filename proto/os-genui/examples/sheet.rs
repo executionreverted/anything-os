@@ -38,6 +38,7 @@ const MARGIN: f32 = 16.0;
 /// One fixture rendered as a tile. It is also the renderer's host.
 struct Tile {
     name: String,
+    title: String,
     spec: Value,
     state: Value,
     tile: (f32, f32),
@@ -115,7 +116,7 @@ impl Render for Tile {
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
             .text_color(pal.muted)
-            .child(os_genui::upper(&self.name, self.lang));
+            .child(os_genui::upper(&self.title, self.lang));
         div().size_full().bg(style::bg()).p(px(MARGIN)).child(
             div()
                 .w(px(w))
@@ -134,7 +135,7 @@ impl Render for Tile {
     }
 }
 
-/// Inter and JetBrains Mono when they are installed (as in the image), else the system fonts.
+/// Geist, or Inter and JetBrains Mono, when they are installed (as in the image), else the system fonts.
 fn text_system() -> (Arc<dyn PlatformTextSystem>, bool) {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -144,7 +145,7 @@ fn text_system() -> (Arc<dyn PlatformTextSystem>, bool) {
                 walk(&p, out);
             } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 let n = n.replace([' ', '_'], "");
-                (n.starts_with("Inter") || n.starts_with("JetBrainsMono")) && (n.ends_with(".ttf") || n.ends_with(".otf"))
+                (n.starts_with("Inter") || n.starts_with("JetBrainsMono") || n.starts_with("Geist")) && (n.ends_with(".ttf") || n.ends_with(".otf"))
             }) {
                 out.push(p);
             }
@@ -152,6 +153,9 @@ fn text_system() -> (Arc<dyn PlatformTextSystem>, bool) {
     }
     let mut files = Vec::new();
     walk(Path::new("/usr/share/fonts"), &mut files);
+    if let Some(home) = std::env::var_os("HOME") {
+        walk(&Path::new(&home).join(".local/share/fonts"), &mut files);
+    }
     let ts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_wgpu::CosmicTextSystem::new(style::sans()));
     let bytes: Vec<Cow<'static, [u8]>> = files.iter().filter_map(|p| std::fs::read(p).ok()).map(Cow::Owned).collect();
     let found = !bytes.is_empty();
@@ -251,9 +255,9 @@ fn render(cx: &mut HeadlessAppContext, tile: Tile) -> anyhow::Result<RgbaImage> 
     Ok(image)
 }
 
-/// All tiles on one page, three per row, for review.
+/// All tiles on one page, three per row (GENUI_SHEET_COLS for more), for review.
 fn contact_sheet(shots: &[RgbaImage]) -> RgbaImage {
-    let cols = 3;
+    let cols = std::env::var("GENUI_SHEET_COLS").ok().and_then(|c| c.parse().ok()).unwrap_or(3usize).max(1);
     let cell_w = shots.iter().map(RgbaImage::width).max().unwrap_or(1);
     let rows: Vec<&[RgbaImage]> = shots.chunks(cols).collect();
     let heights: Vec<u32> = rows.iter().map(|r| r.iter().map(RgbaImage::height).max().unwrap_or(0)).collect();
@@ -299,7 +303,8 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
     let out = args.first().map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("os-genui-sheet"));
     let filter = args.get(1).cloned().unwrap_or_default();
     let tier = if std::env::var("GENUI_TIER").as_deref() == Ok("lean") { Tier::Lean } else { Tier::Full };
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/components");
+    // GENUI_FIXTURES: another folder of fixtures (the catalog's previews, written by a script).
+    let fixtures = std::env::var("GENUI_FIXTURES").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/components"));
     let artifacts = out.join("artifacts");
     std::fs::create_dir_all(&out)?;
 
@@ -329,6 +334,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let lints = Rc::new(RefCell::new(Vec::new()));
         let tile = Tile {
             name: name.clone(),
+            title: fixture["title"].as_str().unwrap_or(&name).to_string(),
             spec: spec.clone(),
             state,
             tile: tile_px(grid),
