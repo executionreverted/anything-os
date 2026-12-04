@@ -162,7 +162,7 @@ fn window_dots(d: &Dots, on_pill: bool) -> Option<AnyElement> {
     if dots.is_empty() {
         return None;
     }
-    let (plain, lit) = if on_pill { (Rgba { a: 0.45, ..style::bg() }, style::bg()) } else { (style::faint(), style::text()) };
+    let (plain, lit) = if on_pill { (Rgba { a: 0.45, ..style::accent_ink() }, style::accent_ink()) } else { (style::faint(), style::text()) };
     let urgent = style::red(); // red: NEEDS-YOU (a window asks for attention)
     let color = move |d: Dot| match d {
         Dot::Window => plain,
@@ -321,13 +321,14 @@ impl Bar {
         } else {
             p.clock.rest();
         }
-        let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(style::text()));
+        // The active workspace is the active thing on screen: the action colour.
+        let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(style::accent()));
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
         let relaid = p.relaid.clone();
         let modules = self.rects.clone();
         let items = tabs.iter().map(|t| {
-            let ink = if t.active { style::bg() } else { style::muted() };
+            let ink = if t.active { style::accent_ink() } else { style::muted() };
             let (index, active, rects, relaid, modules) = (t.index, t.active, measured.clone(), relaid.clone(), modules.clone());
             div()
                 .id(("ws-tab", t.index as usize))
@@ -343,7 +344,7 @@ impl Bar {
                 .child(mark(t, ink))
                 .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
                 .children(window_dots(&view.dots(t.index), active))
-                .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { style::bg() } else { style::text() })))
+                .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { style::accent_ink() } else { style::text() })))
                 .child(
                     canvas(
                         move |b, window, _| {

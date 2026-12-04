@@ -16,7 +16,7 @@ struct U {
     grid: vec4f,    // crop marks: first mark x, y, column step, row step
     marks: vec4f,   // columns (0: none), top limit y, edit mode, focus glow
     focus: vec4f,   // focus tile rect x0, y0, x1, y1
-    edge: vec4f,    // edge light colour × strength (premultiplied); w unused
+    edge: vec4f,    // edge light colour × strength (premultiplied); w: 1 on paper (the light theme)
     shift: vec4f,   // parallax: light layer x, y, grille and marks x, y (logical px)
 }
 
@@ -27,10 +27,18 @@ struct U {
 const CELL: f32 = 6.0;
 const PITCH: f32 = 24.0;
 const L_MAX: f32 = 0.28;
-const TOP: vec3f = vec3f(11.0, 12.0, 14.0) / 255.0;    // #0b0c0e
-const BOTTOM: vec3f = vec3f(4.0, 4.0, 5.0) / 255.0;    // #040405
+// The dark themes: a graphite room, never black.
+const TOP: vec3f = vec3f(30.0, 30.0, 28.0) / 255.0;    // #1e1e1c
+const BOTTOM: vec3f = vec3f(20.0, 20.0, 19.0) / 255.0; // #141413
 const POOL: vec3f = vec3f(180.0) / 255.0;              // #b4b4b4
 const ICE: vec3f = vec3f(148.0, 158.0, 168.0) / 255.0; // #949ea8
+// Paper (the light theme): a warm sheet a touch lighter at the top, light pools lift it toward the
+// raised paper, the grille and marks are printed ink, the edge light tints like ink on paper.
+const PAPER_TOP: vec3f = vec3f(230.0, 228.0, 222.0) / 255.0;    // #e6e4de
+const PAPER_BOTTOM: vec3f = vec3f(222.0, 219.0, 212.0) / 255.0; // #dedbd4
+const PAPER_LIGHT: vec3f = vec3f(244.0, 242.0, 237.0) / 255.0;  // #f4f2ed
+const PAPER_INK: vec3f = vec3f(21.0, 21.0, 19.0) / 255.0;       // #151513
+const PAPER_AGENT: vec3f = vec3f(47.0, 91.0, 255.0) / 255.0;    // #2f5bff
 const RIPPLE_WAVE: f32 = 180.0;
 const RIPPLE_HZ: f32 = 0.8;
 const RING_PEAK: f32 = 0.12;
@@ -177,8 +185,16 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let f = textureSampleLevel(field_tex, field_samp, pl / span, 0.0);
     let l = min(f.x, L_MAX);
     let dim = u.misc.y;
-    var col = mix(TOP, BOTTOM, clamp(p.y / u.res.y, 0.0, 1.0));
-    col += dim * (l * POOL + f.y * l * u.misc.z * (ICE - POOL));
+    let paper = u.edge.w > 0.5;
+    let ty = clamp(p.y / u.res.y, 0.0, 1.0);
+    var col = mix(TOP, BOTTOM, ty);
+    if (paper) {
+        col = mix(PAPER_TOP, PAPER_BOTTOM, ty);
+        col = mix(col, PAPER_LIGHT, clamp(dim * l * 2.2, 0.0, 1.0));
+        col = mix(col, PAPER_AGENT, clamp(f.y * l * u.misc.z * 0.5, 0.0, 1.0));
+    } else {
+        col += dim * (l * POOL + f.y * l * u.misc.z * (ICE - POOL));
+    }
 
     // Grille: each dot takes the field at its own centre, so it reads as one discrete element.
     let c = (floor(pg / PITCH) + 0.5) * PITCH;
@@ -192,9 +208,19 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let radius = 0.5 * (1.5 + sqrt(ld));
     let cover = 1.0 - smoothstep(radius - 0.375, radius + 0.375, distance(pg, c));
     let a = clamp((0.035 + 0.10 * ld + fd.z) * dim * show, 0.0, 1.0) * cover;
-    col += (vec3f(1.0) - col) * a;
-    col += (vec3f(1.0) - col) * marks(pg, span) * dim;
-    col += u.edge.xyz * f.w;
+    if (paper) {
+        // Printed: the dots and marks are ink, a little stronger than the light they stand for.
+        col = mix(col, PAPER_INK, clamp(a * 2.4, 0.0, 1.0));
+        col = mix(col, PAPER_INK, clamp(marks(pg, span) * dim * 0.9, 0.0, 1.0));
+        // The edge light tints like ink: multiply toward its hue.
+        let e = u.edge.xyz;
+        let s = max(max(e.x, e.y), e.z);
+        col *= vec3f(1.0) - clamp(f.w * (vec3f(s) - e) * 1.4, vec3f(0.0), vec3f(0.6));
+    } else {
+        col += (vec3f(1.0) - col) * a;
+        col += (vec3f(1.0) - col) * marks(pg, span) * dim;
+        col += u.edge.xyz * f.w;
+    }
 
     // ±0.5 LSB ordered dither, the same offset on every channel so grey stays grey.
     col += ((bayer4(vec2u(pos.xy)) + 0.5) / 16.0 - 0.5) / 255.0;

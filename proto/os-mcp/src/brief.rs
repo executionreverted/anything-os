@@ -14,12 +14,13 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
   size. A 1x1 or 2x1 tile needs no hero: never add a Pattern, Glyph or a Display of the title to have one.
 3 Numbers are heroes or rows, never inside sentences: \"Humidity 75%\" is a KeyValue row.
 4 NEVER invent numbers: every value comes from a `source`, a file the user named, or est:true.
-5 Ink is grayscale; red at most once per tile/slide, for the key datum or a warning. Icons come from the OS line
+5 Ink is neutral; one key datum per tile/slide: tone accent (orange) or warn/bad (red). Icons come from the OS line
   set (Icon, icon props): never pictures of icons, never emoji.
 6 Type: at most 3 styles per tile (hero, body, muted). Labels are short nouns.
 7 Banned: separators \"·\" \"—\" \"//\" \"|\", numbering ornaments (\"01\", \"02/04\"), exclamation marks, filler, the
   current time or date typed as text ({{clock|time}}, {{clock|date}} are live).
-8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
+8 Glass for data, ceramic only for today's most important fact; `plate` gives one or two tiles per scene
+  their own colour. Prefer a live `source`; give elements stable keys.
 9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
   steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
 10 Write in the language the last result names (LANG). Motion is opt-in: marquee:true (Text, Heading, List,

@@ -453,8 +453,8 @@ impl Shell {
             .opacity(openness)
             .bg(gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(style::scrim_at(0.0), 0.0),
-                gpui::linear_color_stop(style::scrim_at(if style::is_light() { 0.9 } else { 1.0 }), 1.0),
+                gpui::linear_color_stop(input_veil(0.0), 0.0),
+                gpui::linear_color_stop(input_veil(1.0), 1.0),
             ));
         // Light: a hairline under the text whose glow falls towards the bottom of the screen.
         // A soft pool of cold light below the line: a blurred shadow cast downwards by an invisible bar, so
@@ -778,4 +778,14 @@ fn agent_light(alpha: f32) -> gpui::Hsla {
     let mut c = gpui::Hsla::from(style::agent());
     c.a = if style::is_light() { alpha * 0.6 } else { alpha };
     c
+}
+
+/// The veil under the open input: a dark fade on the dark themes; on paper the desk itself, so the
+/// caption reads on clean paper instead of a grey smudge.
+fn input_veil(t: f32) -> gpui::Rgba {
+    if style::is_light() {
+        gpui::Rgba { a: 0.92 * t, ..style::bg() }
+    } else {
+        gpui::Rgba { a: 0.72 * t, ..gpui::rgb(0x000000) }
+    }
 }

@@ -247,6 +247,8 @@ pub struct Field {
     last_pointer: f32,
     /// The still tier draws only on changes: no parallax, and the edge light as it holds.
     still: bool,
+    /// The light theme (os-ui Paper): the field is printed on paper instead of lit in a dark room.
+    pub paper: bool,
 }
 
 impl Field {
@@ -278,10 +280,17 @@ impl Field {
             shift: [Spring::new(SHIFT, 0.0); 2],
             last_pointer: f32::NEG_INFINITY,
             still: tier == Tier::Still,
+            paper: false,
         };
         f.retarget(0.0);
         f.snap();
         f
+    }
+
+    /// The field printed on paper (the light theme) or lit in the dark.
+    pub fn with_paper(mut self, paper: bool) -> Self {
+        self.paper = paper;
+        self
     }
 
     /// Sets the output size in logical px; pools are re-placed without animation.
@@ -594,7 +603,7 @@ impl Field {
         u.grid = [g.x, g.y, g.dx, g.dy];
         u.marks = [g.cols as f32, g.top, if g.edit { 1.0 } else { 0.0 }, self.glow.x.clamp(0.0, 1.0)];
         let [r, gr, b] = if self.still { self.edge.held() } else { self.edge.light(now) };
-        u.edge = [r, gr, b, 0.0];
+        u.edge = [r, gr, b, if self.paper { 1.0 } else { 0.0 }];
         let (sx, sy) = (self.shift[0].x, self.shift[1].x);
         u.shift = [sx, sy, sx * SHIFT_MARKS, sy * SHIFT_MARKS];
         if let Some(f) = self.focus {
@@ -638,7 +647,7 @@ pub struct Uniforms {
     pub marks: [f32; 4],
     /// the focus tile's rect: x0, y0, x1, y1 (logical px)
     pub focus: [f32; 4],
-    /// the edge light: colour × strength (premultiplied, 0..1); w unused
+    /// the edge light: colour × strength (premultiplied, 0..1); w: 1 on paper (the light theme)
     pub edge: [f32; 4],
     /// parallax: light layer x, y, then grille and marks x, y (logical px)
     pub shift: [f32; 4],

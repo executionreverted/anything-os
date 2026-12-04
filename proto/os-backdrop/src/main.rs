@@ -15,6 +15,7 @@ mod render;
 mod scale;
 mod shot;
 mod still;
+mod theme;
 mod tier;
 
 use hypr_events::{Cover, OutputName};
@@ -83,6 +84,8 @@ struct App {
     start: Instant,
     last_step: Instant,
     battery_checked: Option<Instant>,
+    /// The colour theme (settings.json), re-read when the file changes.
+    theme: theme::Watch,
     /// Logical size from the last configure; 0 until the first one.
     size: (u32, u32),
     /// Physical px per logical px (Full only; Lean renders at logical size).
@@ -208,13 +211,18 @@ impl App {
         let battery = (self.tier == Tier::Gpu).then(|| {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
-        [deadline, frame, battery].into_iter().flatten().min()
+        let theme = self.theme.due(now);
+        [deadline, frame, battery, Some(theme)].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
     fn pump(&mut self, qh: &QueueHandle<Self>) {
         let now = Instant::now();
         if self.field.tick(self.now_s(now)) {
+            self.pacer.changed(now);
+        }
+        if let Some(paper) = self.theme.poll(now) {
+            self.field.paper = paper;
             self.pacer.changed(now);
         }
         if self.tier == Tier::Gpu && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
@@ -445,11 +453,12 @@ fn run() -> i32 {
         painter,
         layer,
         tier,
-        field: Field::new(tier),
+        field: Field::new(tier).with_paper(theme::paper()),
         pacer: Pacer::new(tier, lean_idle_fps),
         start,
         last_step: start,
         battery_checked: None,
+        theme: theme::Watch::new(),
         size: (0, 0),
         scale: 1.0,
         scaler,

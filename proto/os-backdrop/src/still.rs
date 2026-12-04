@@ -5,9 +5,15 @@
 
 use crate::params::{Uniforms, CELL, PITCH};
 
-const TOP: [f32; 3] = [11.0, 12.0, 14.0];
-const BOTTOM: [f32; 3] = [4.0, 4.0, 5.0];
+const TOP: [f32; 3] = [30.0, 30.0, 28.0];
+const BOTTOM: [f32; 3] = [20.0, 20.0, 19.0];
 const POOL: f32 = 180.0;
+/// Paper (the light theme), as in field.wgsl.
+const PAPER_TOP: [f32; 3] = [230.0, 228.0, 222.0];
+const PAPER_BOTTOM: [f32; 3] = [222.0, 219.0, 212.0];
+const PAPER_LIGHT: [f32; 3] = [244.0, 242.0, 237.0];
+const PAPER_INK: [f32; 3] = [21.0, 21.0, 19.0];
+const PAPER_AGENT: [f32; 3] = [47.0, 91.0, 255.0];
 const ICE: [f32; 3] = [148.0, 158.0, 168.0];
 /// Crop marks, as in field.wgsl.
 const MARK_REST: f32 = 0.098;
@@ -57,6 +63,7 @@ impl Grid {
 pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
     let grid = Grid::new(u);
     let (dim, ice) = (u.misc[1], u.misc[2]);
+    let paper = paper(u);
     // Colour in 0..255 floats per pixel, before dithering.
     let mut rgb = vec![[0f32; 3]; w * h];
     for y in 0..h {
@@ -65,8 +72,14 @@ pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
             let (l, share) = grid.sample(x as f32 + 0.5, y as f32 + 0.5);
             let px = &mut rgb[y * w + x];
             for c in 0..3 {
-                let base = TOP[c] + (BOTTOM[c] - TOP[c]) * t;
-                px[c] = base + dim * (l * POOL + share * l * ice * (ICE[c] - POOL));
+                if paper {
+                    let base = PAPER_TOP[c] + (PAPER_BOTTOM[c] - PAPER_TOP[c]) * t;
+                    let lit = base + (PAPER_LIGHT[c] - base) * (dim * l * 2.2).clamp(0.0, 1.0);
+                    px[c] = lit + (PAPER_AGENT[c] - lit) * (share * l * ice * 0.5).clamp(0.0, 1.0);
+                } else {
+                    let base = TOP[c] + (BOTTOM[c] - TOP[c]) * t;
+                    px[c] = base + dim * (l * POOL + share * l * ice * (ICE[c] - POOL));
+                }
             }
         }
     }
@@ -104,10 +117,7 @@ fn dots(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
                     let d = ((x as f32 + 0.5 - c.0).powi(2) + (y as f32 + 0.5 - c.1).powi(2)).sqrt();
                     let cover = 1.0 - smoothstep(r - 0.375, r + 0.375, d);
                     if cover > 0.0 {
-                        let px = &mut rgb[y * w + x];
-                        for v in px.iter_mut() {
-                            *v += (255.0 - *v) * a * cover;
-                        }
+                        print(&mut rgb[y * w + x], paper(u), a * cover, 2.4);
                     }
                 }
             }
@@ -141,9 +151,7 @@ fn marks(u: &Uniforms, grid: &Grid, rgb: &mut [[f32; 3]], w: usize, h: usize) {
             let vertical = (-arm..=arm).filter(|d| *d != 0).map(|d| (cx, cy + d));
             for (x, y) in horizontal.chain(vertical) {
                 if (0..w as i64).contains(&x) && (0..h as i64).contains(&y) {
-                    for v in rgb[y as usize * w + x as usize].iter_mut() {
-                        *v += (255.0 - *v) * a;
-                    }
+                    print(&mut rgb[y as usize * w + x as usize], paper(u), a, 0.9);
                 }
             }
         }
@@ -168,9 +176,37 @@ fn edge(u: &Uniforms, rgb: &mut [[f32; 3]], w: usize, h: usize) {
                 continue;
             }
             let g = gx[x] + gy[y];
-            for (v, c) in rgb[y * w + x].iter_mut().zip(light) {
-                *v += 255.0 * c * g;
+            if paper(u) {
+                // Ink on paper: multiply toward the light's hue.
+                let s = light.iter().copied().fold(0.0, f32::max);
+                for (v, c) in rgb[y * w + x].iter_mut().zip(light) {
+                    *v *= 1.0 - (g * (s - c) * 1.4).clamp(0.0, 0.6);
+                }
+            } else {
+                for (v, c) in rgb[y * w + x].iter_mut().zip(light) {
+                    *v += 255.0 * c * g;
+                }
             }
+        }
+    }
+}
+
+/// The light theme (Uniforms.edge[3], as in field.wgsl).
+fn paper(u: &Uniforms) -> bool {
+    u.edge[3] > 0.5
+}
+
+/// One dot or mark pixel at strength `a`: light added on the dark field, ink printed on paper (`ink`
+/// scales it there, as in field.wgsl).
+fn print(px: &mut [f32; 3], paper: bool, a: f32, ink: f32) {
+    if paper {
+        let k = (a * ink).clamp(0.0, 1.0);
+        for (v, i) in px.iter_mut().zip(PAPER_INK) {
+            *v += (i - *v) * k;
+        }
+    } else {
+        for v in px.iter_mut() {
+            *v += (255.0 - *v) * a;
         }
     }
 }

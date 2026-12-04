@@ -82,7 +82,7 @@ fn shot(args: &[String]) -> Result<(), String> {
     passes.resize((w as f32, h as f32));
 
     // The field, run up to the shot as its tier would (Lean snaps its springs).
-    let mut field = Field::new(tier);
+    let mut field = Field::new(tier).with_paper(crate::theme::paper());
     field.resize(w as f32, h as f32);
     let dt = 1.0 / STEP_HZ;
     let mut pending = a.msgs.iter().peekable();

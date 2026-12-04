@@ -214,8 +214,12 @@ impl Shell {
             .when(lean && !self.desk.edit, |e| e.active(move |s| s.top(px(y - grow + 2.0))))
             // Lifted: a faint sheen over the paper.
             .when(d.lift > 0.01, |e| e.child(div().absolute().top_0().left_0().size_full().bg(lift_sheen(d.lift))))
-            // Lit top edge: light catching a machined surface.
+            // Lit top edge: light catching a machined surface (dark themes; paper has none).
             .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
+            // The label strip: a seam under the header, edge to edge, as on a panel module.
+            .when(whole > 0.0, |e| {
+                e.child(div().absolute().top(px(20.0 + grow + HEADER_H + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule).when(whole < 1.0, |d| d.opacity(whole)))
+            })
             // Referenced in chat: a 2 px bar on the top edge.
             .when(referenced, |d| d.child(div().absolute().top_0().left(px(20.0)).w(px(14.0)).h(px(2.0)).bg(pal.fg)))
             // A broken source dims the body; the footer says why and offers RETRY.

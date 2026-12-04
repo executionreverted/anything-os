@@ -37,14 +37,14 @@ when restarted; the bash prompt in new shells.
 | `text` | color | primary text; also GTK "accent" (switches, suggested buttons are white, not coloured) |
 | `muted` | color | secondary text, notification app name, GRUB menu items, prompt user |
 | `faint` | color | tertiary text, separators, unlit dots |
-| `accent` | color | the ONE colour: errors, critical notifications, lock failure, failed-command prompt arrow, GRUB selection |
+| `accent` | color | the alarm red: errors, critical notifications, lock failure, failed-command prompt arrow, GRUB selection |
 | `font_sans` / `font_mono` | font | UI text / labels, terminal, lock clock (must be installed: `fc-list : family`) |
 | `font_size` / `font_mono_size` | int 6-24 | base sizes in pt |
-| `radius` | int 0-32 | window, notification, lock field corner radius (GPUI apps use 16) |
+| `radius` | int 0-32 | window, notification, lock field corner radius (GPUI apps use 6) |
 | `border` | int 0-4 | window border width |
 | `gaps_in` / `gaps_out` | int 0-40 / 0-80 | tiling gaps |
 | `window_opacity` | int 50-100 | percent; the glass of our app windows (terminal, files, settings, agents) and shell panels; lower lets the desktop light show through (Lean stays a little more opaque, Full blurs behind windows) |
-| `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3-dark`) |
+| `gtk_theme` | installed GTK theme | base GTK3 theme (default `adw-gtk3`; `adw-gtk3-dark` for the dark themes) |
 | `icon_theme` | installed icon theme | default `OS-Mono` (gray folders and key-plate app icons over Adwaita) |
 | `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |
 | `idle_dim` / `idle_lock` / `idle_screen_off` / `idle_suspend` | int seconds, 0 = never | hypridle: dim the backlight, lock (without an account password the lock opens with Enter and says so), screen off, suspend (on battery only) |
@@ -52,15 +52,15 @@ when restarted; the bash prompt in new shells.
 | `night_start` / `night_end` | `sunset` / `sunrise` or HH:MM | night light schedule; sun times come from the system time zone |
 | `ansi_0` ... `ansi_15` | color | 16-colour terminal palette (Linux console, CLI tools). 1 and 9 = accent |
 
-## Rules of the aesthetic (Teenage Engineering + Nothing OS)
+## Rules of the aesthetic (Paper Instrument: Teenage Engineering + Nothing dots)
 
-- Black and grays. Exactly ONE accent colour, used only with meaning (error, critical, failure,
-  destructive, the single "live" dot). If the user asks for another accent (e.g. "make it orange"),
-  change `accent` and also `ansi_1`/`ansi_9` to the same value; never add a second colour.
-- Keep every other colour (including `ansi_2..8`, `ansi_10..15`) a neutral gray (r = g = b).
-  A user asking for a "light" look: invert the grays (`bg` light, `text` dark) consistently; keep one accent.
-- No gradients, glow, blur, shadows, transparency or wallpapers. Flat surfaces, 1px edges.
-- Mono uppercase labels, Inter for reading text. One radius everywhere.
+- The colour theme is a whole palette, picked in Settings > Appearance (Paper, Graphite, Signal: settings.json
+  `"theme"`); picking one writes `bg tile edge edge_lit key text muted faint accent gtk_theme` here together.
+  A user asking for "light" or "dark" gets a theme switch, not hand-edited greys.
+- Surfaces and inks stay neutral (warm paper greys or graphite). Colour has roles: the action orange, the
+  agent blue, the alarm red (`accent`). Never add decorative colour to these keys.
+- No gradients, glow or wallpapers. Flat surfaces, 1 px seams; paper lifts with a soft shadow, not blur.
+- Mono uppercase labels (Geist Mono), Geist for reading text. One small radius everywhere.
 - Prefer small, reversible changes; tell the user what changed in one line.
 - App icons follow the theme on their own: `os-icons` redraws every app's icon (also apps installed later)
   in grays from `edge_lit` to `text` on a `key` plate whenever the theme or the installed apps change.
@@ -68,8 +68,8 @@ when restarted; the bash prompt in new shells.
 ## Examples
 
 ```sh
-os-theme get accent radius                 # accent=#ff2a1a  radius=16
-os-theme set accent=#ff7a00 ansi_1=#ff7a00 ansi_9=#ff7a00   # "make the accent orange"
+os-theme get accent radius                 # accent=#c21d15  radius=6
+os-theme set accent=#a8180f ansi_1=#a8180f ansi_9=#a8180f   # "a deeper alarm red"
 os-theme set radius=8 gaps_out=12          # "tighter, less rounded windows"
 os-theme set font_mono="IBM Plex Mono"     # fails with exit 2 unless the font is installed
 os-theme diff                              # what differs from the shipped look

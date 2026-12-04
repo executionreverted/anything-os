@@ -1102,7 +1102,7 @@ impl Settings {
                 _ => ctl_text("volume"),
             },
             "uisounds" => ctl_text("ui_sounds"),
-            "appearance" => ctl_text("look"),
+            "appearance" => ctl_text("theme"),
             "input" => ctl_text("kb_layouts"),
             "power" => match self.ctl("battery") {
                 Ctl::Info(s) => s,
