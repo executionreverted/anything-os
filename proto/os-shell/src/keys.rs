@@ -100,6 +100,15 @@ impl Shell {
                 return;
             }
         }
+        // The open Queue takes its keys: 1 to 4 act, the arrows walk, Esc closes (queue.rs).
+        if self.island.queue.open {
+            if let Some(k) = crate::queue::key(key).filter(|_| !(m.control || m.alt || m.platform)) {
+                self.queue_key(k);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         // While a permission ask is pending the keyboard belongs to it: nothing is typed into the input
         // (the input waits, locked, and continues after the decision).
         if self.permission.is_some() {

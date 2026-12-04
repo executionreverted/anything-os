@@ -70,6 +70,8 @@ pub(crate) enum Top {
     Timeline,
     /// The desktop time scrubber (scrub.rs).
     Scrub,
+    /// Everything the agent needs from the user, as tickets (queue.rs).
+    Queue,
 }
 
 /// A segment's wanted size, corner radius and gap below it.
@@ -408,6 +410,8 @@ pub struct Island {
     pub(crate) activities: crate::activity::Activities,
     /// The running turn's steps and the last one's receipt (plan.rs).
     pub(crate) plan: crate::plan::Plan,
+    /// The Queue's state: open, selection, snoozes, finished jobs (queue.rs).
+    pub(crate) queue: crate::queue::Queue,
 }
 
 impl Island {
@@ -436,6 +440,7 @@ impl Island {
             scrub: crate::scrub::Scrub::new(),
             activities: crate::activity::Activities::default(),
             plan: crate::plan::Plan::default(),
+            queue: crate::queue::Queue::default(),
         }
     }
 

@@ -413,6 +413,29 @@ impl Shell {
         self.notices.save();
     }
 
+    /// A notification was seen in the Queue: read, and its toast leaves.
+    pub(crate) fn note_read(&mut self, id: u32) {
+        if let Some(n) = self.notices.find(id) {
+            n.read = true;
+        }
+        if self.notices.toast.as_ref().map_or(false, |t| t.id == id) {
+            self.notices.toast = None;
+        }
+        self.notices.save();
+    }
+
+    /// ✓ on a notification's ticket: its first action (else its default one) runs while the sender
+    /// listens; otherwise it is only read.
+    pub(crate) fn note_accept(&mut self, id: u32) {
+        let action = self.notices.list.iter().find(|n| n.id == id && n.live).and_then(|n| {
+            n.actions.iter().find(|(k, l)| k != "default" && !l.is_empty()).or_else(|| n.actions.iter().find(|(k, _)| k == "default")).map(|(k, _)| k.clone())
+        });
+        match action {
+            Some(key) => self.note_action(id, &key),
+            None => self.note_read(id),
+        }
+    }
+
     /// Removes one notification from the history.
     pub(crate) fn note_remove(&mut self, id: u32) {
         self.notices.close(id, Closed::Dismissed);
@@ -484,6 +507,10 @@ impl Shell {
     }
 
     pub(crate) fn note_toast_target(&self) -> Option<Target> {
+        // The open Queue lists it as a ticket.
+        if self.island.queue.open {
+            return None;
+        }
         let n = self.notices.toast_note()?;
         let keys = n.keys().len().min(TOAST_ACTIONS) as f32 * 90.0;
         Some(Target::new(TOAST_W + keys, crate::capture::TOAST_H, style::RADIUS))

@@ -181,6 +181,9 @@ impl Shell {
     pub(crate) fn job_finished(&mut self, reply: &str) -> bool {
         let Some(turn) = self.jobs.current.take() else { return false };
         let reply = reply.replace("**", "");
+        // Every finished job is a DONE ticket in the Queue (queue.rs).
+        let first = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        self.island.queue.push_done(turn.name.clone(), first, !reply.trim().is_empty());
         let home = crate::home_dir();
         if !reply.trim().is_empty() {
             let (h, id, r) = (home.clone(), turn.id.clone(), reply.clone());

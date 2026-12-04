@@ -164,6 +164,10 @@ impl Shell {
     /// keyboard shortcuts, a dock menu, the recent conversations, the launcher, settings, the @/$ picker
     /// and the away card.
     fn top_target(&mut self, vw: f32) -> Option<(Top, Target)> {
+        // The Queue lists the open ask with everything else (queue.rs).
+        if let Some(t) = self.queue_target(vw) {
+            return Some((Top::Queue, t));
+        }
         if let Some(t) = self.permission_target(vw) {
             return Some((Top::Permission, t));
         }
@@ -330,7 +334,7 @@ impl Shell {
             Slot::Dock => return self.render_dock(p, t, cx),
             Slot::Activity => self.render_activity(cx),
             Slot::Osd => self.render_osd(),
-            Slot::Caption => self.render_caption_tab(),
+            Slot::Caption => self.render_caption_tab(cx),
             Slot::Whisper => self.render_whisper(cx),
             Slot::Choices => self.render_choices(cx),
             Slot::Toast => self.render_toast(cx),
@@ -406,6 +410,7 @@ impl Shell {
             Top::Catalog => self.render_catalog(cx),
             Top::Timeline => self.render_timeline(cx),
             Top::Scrub => self.render_scrub(cx),
+            Top::Queue => self.render_queue(w, cx),
         }
     }
 

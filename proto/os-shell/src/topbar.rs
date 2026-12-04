@@ -528,9 +528,27 @@ impl Bar {
                 MouseButton::Left,
                 cx.listener(move |bar, _, window, cx| {
                     cx.stop_propagation();
+                    // The bell opens the Queue above the dock (queue.rs); its right click, the history.
+                    if m == Module::Bell {
+                        bar.close(cx);
+                        bar.shell.update(cx, |shell, cx| {
+                            shell.toggle_queue();
+                            cx.notify();
+                        });
+                        return;
+                    }
                     bar.toggle(m, window, cx);
                 }),
             )
+            .when(m == Module::Bell, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |bar, _, window, cx| {
+                        cx.stop_propagation();
+                        bar.toggle(m, window, cx);
+                    }),
+                )
+            })
     }
 
     /// The agent key: the agent's dial at frame `n` (bar/agentkey.rs), the token count or the offline

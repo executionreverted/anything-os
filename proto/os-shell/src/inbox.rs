@@ -174,6 +174,8 @@ impl Shell {
             "/agent-models" => self.open_model_list(),
             // "/bell": opens or closes the notification center; "/ledger": the agent dropdown's TODAY tab.
             "/bell" => self.open_bar_module(crate::topbar::Module::Bell),
+            // "/queue": opens or closes the Queue above the dock (queue.rs).
+            "/queue" => self.toggle_queue(),
             // "/calendar", "/media": the clock's calendar and the media player's dropdown.
             "/calendar" => self.open_bar_module(crate::topbar::Module::Calendar),
             "/media" => self.open_bar_module(crate::topbar::Module::Media),

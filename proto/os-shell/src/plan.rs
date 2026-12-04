@@ -18,7 +18,8 @@
 //! only key is stop (`session/cancel`).
 //!
 //! When the turn ends the strip folds back into a one-line receipt above the dock that tucks away after
-//! `RECEIPT_TTL`.
+//! `RECEIPT_TTL`, and the turn becomes a DONE ticket in the Queue (queue.rs). While the Queue is open the
+//! strip stands aside: the Queue takes the room above the dock.
 use crate::i18n;
 use crate::island::{Slot, Target};
 use crate::{style, AgentState, Shell};
@@ -29,7 +30,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub(crate) const CELL_W: f32 = 140.0;
-const CELL_H: f32 = 58.0;
+const CELL_H: f32 = 62.0;
 const CELL_GAP: f32 = 6.0;
 const PAD_X: f32 = 14.0;
 const PAD_Y: f32 = 12.0;
@@ -39,7 +40,10 @@ const HEAD_H: f32 = 20.0;
 const OUT_LINE: f32 = 15.0;
 const OUT_LINES: usize = 3;
 const OPEN_LINES: usize = 12;
-/// The strip's width at most (it never comes closer than 60 px to the screen's edges).
+/// The strip's width: as wide as its cells (at least the open input's 640 px, so the conversation
+/// panel standing on it meets it on a straight seam), at most 1100 px and never closer than 60 px to
+/// the screen's edges.
+const STRIP_MIN_W: f32 = 640.0;
 const STRIP_MAX_W: f32 = 1100.0;
 /// The stop key and the step count, right of the request.
 const KEY: f32 = 26.0;
@@ -685,9 +689,11 @@ pub(crate) fn progress(elapsed: Duration, cells: &[Cell]) -> f32 {
     (1.0 - (-elapsed.as_secs_f32() / usual).exp()).clamp(0.0, 0.95)
 }
 
-/// The strip's width on a screen `vw` wide.
-fn strip_w(vw: f32) -> f32 {
-    (vw - 120.0).min(STRIP_MAX_W).max(CELL_W * 2.0 + 2.0 * PAD_X)
+/// The strip's width for `cells` cells on a screen `vw` wide.
+fn strip_w(cells: usize, vw: f32) -> f32 {
+    let fit = cells as f32 * (CELL_W + CELL_GAP) - CELL_GAP + 2.0 * PAD_X;
+    let max = (vw - 120.0).min(STRIP_MAX_W);
+    fit.max(STRIP_MIN_W).min(max).max(CELL_W + 2.0 * PAD_X)
 }
 
 /// The strip's height with `lines` output lines.
@@ -702,18 +708,21 @@ fn mono(size: f32, color: gpui::Rgba, text: impl Into<gpui::SharedString>) -> gp
 impl Shell {
     /// The strip is up (the Queue takes the room above the dock while it is open).
     pub(crate) fn plan_up(&self) -> bool {
-        self.island.plan.shows()
+        self.island.plan.shows() && !self.island.queue.open
     }
 
     /// The Plan segment: the strip while a multi-step turn runs, then its receipt for a moment.
     pub(crate) fn plan_target(&self, vw: f32) -> Option<Target> {
+        if self.island.queue.open {
+            return None;
+        }
         let plan = &self.island.plan;
         if plan.shows() {
             let lines = match plan.open {
                 Some(i) => 1 + plan.full_output(i).len().clamp(1, OPEN_LINES),
                 None => OUT_LINES,
             };
-            return Some(Target::new(strip_w(vw), strip_h(lines), style::RADIUS_BODY));
+            return Some(Target::new(strip_w(plan.cells().len(), vw), strip_h(lines), style::RADIUS_BODY));
         }
         let r = plan.receipt_now(Instant::now())?;
         let chars = r.text().chars().count() + r.request.chars().count().min(48) + 3;
@@ -745,6 +754,13 @@ impl Shell {
             return Some(now + Duration::from_millis(1000 - ms % 1000));
         }
         plan.receipt_now(now).map(|r| r.at + RECEIPT_TTL)
+    }
+
+    /// A finished multi-step turn as a DONE ticket: its request, and the outcome with the reply's first line.
+    pub(crate) fn queue_receipt(&mut self, r: &Receipt, reply: &str) {
+        let first = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let detail = if first.is_empty() { r.text() } else { format!("{} · {}", r.text(), first.replace("**", "")) };
+        self.island.queue.push_done(r.request.clone(), detail, r.ok);
     }
 
     /// The stop key: the turn is cancelled (ACP `session/cancel`; asks waiting for an answer are
@@ -1149,6 +1165,11 @@ mod tests {
         assert_eq!(fill("{} of {}", &["1", "3"]), "1 of 3");
         let p = progress(Duration::from_secs(1000), &[]);
         assert!(p <= 0.95 && p > 0.9);
+        // The strip fits its cells between the input's width and 1100 px.
+        assert_eq!(strip_w(3, 1920.0), STRIP_MIN_W);
+        assert_eq!(strip_w(6, 1920.0), 6.0 * (CELL_W + CELL_GAP) - CELL_GAP + 2.0 * PAD_X);
+        assert_eq!(strip_w(20, 1920.0), STRIP_MAX_W);
+        assert_eq!(strip_w(20, 1000.0), 880.0);
     }
 
     #[test]

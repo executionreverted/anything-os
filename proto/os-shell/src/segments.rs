@@ -88,7 +88,8 @@ impl Shell {
     }
 
     /// The agent's sparkles, "THINKING" (or the tool's verb) and the turn's dot-matrix timer.
-    pub(crate) fn render_caption_tab(&self) -> AnyElement {
+    /// The tab; while an ask waits a click on it opens the Queue.
+    pub(crate) fn render_caption_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.island.turn.as_ref() else { return div().into_any_element() };
         let secs = turn.since.elapsed().as_secs();
         let timer = format!("{:02}:{:02}", (secs / 60).min(99), secs % 60);
@@ -97,7 +98,9 @@ impl Shell {
         } else {
             mono(10.0, style::text(), timer).into_any_element()
         };
+        let asking = self.permission.is_some();
         div()
+            .id("caption-tab")
             .size_full()
             .px(px(14.0))
             .flex()
@@ -107,6 +110,16 @@ impl Shell {
             .child(mono(10.0, style::text(), self.tab_word()))
             .child(div().flex_1())
             .child(timer)
+            .when(asking, |d| {
+                d.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        this.toggle_queue();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
             .into_any_element()
     }
 
@@ -184,7 +197,7 @@ impl Shell {
     }
 
     /// A chip was picked: its message goes to the agent, or its command runs; the offer closes.
-    fn pick_choice(&mut self, i: usize) {
+    pub(crate) fn pick_choice(&mut self, i: usize) {
         let Some(choice) = self.island.choices.take().and_then(|c| c.items.into_iter().nth(i)) else { return };
         self.fx(Fx::MenuSelect, None);
         match choice.action {
@@ -204,6 +217,10 @@ impl Shell {
     }
 
     pub(crate) fn choices_target(&self, vw: f32) -> Option<Target> {
+        // The open Queue lists the offer as a DECIDE ticket.
+        if self.island.queue.open {
+            return None;
+        }
         let c = self.island.choices.as_ref()?;
         let title = if c.title.is_empty() { 0.0 } else { c.title.chars().count().min(28) as f32 * MONO_10 + 12.0 };
         let chips: f32 = c.items.iter().map(|it| Self::choice_text(&it.label).chars().count() as f32 * MONO_10 + 26.0 + 6.0).sum();
@@ -366,7 +383,9 @@ impl Shell {
 
     /// The ask ("ALLOW?" and what the agent wants to do) and its keys: Enter, S, A, Esc.
     pub(crate) fn render_permission(&self, cx: &mut Context<Self>) -> AnyElement {
-        let title = self.caption.as_ref().filter(|c| c.alert).map(|c| c.text.clone()).unwrap_or_default();
+        let title = self.permission.as_ref().map(|a| a.title.clone()).unwrap_or_default();
+        // More asks wait behind this one: the count, and a key that opens them all in the Queue.
+        let waiting = self.asks_waiting.len();
         let keys = [
             ("ENTER", "perm_allow", PermissionAnswer::Once),
             ("S", "perm_command", PermissionAnswer::Command),
@@ -410,7 +429,33 @@ impl Shell {
                     .gap(px(12.0))
                     // The ask reads in ink; the orb and the strip carry the red.
                     .child(mono(10.0, style::text(), i18n::t("allow_prompt")))
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(title)),
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(title))
+                    .when(waiting > 0, |d| {
+                        d.child(
+                            div()
+                                .id("perm-queue")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(style::key_hover()))
+                                .tooltip(tip(i18n::t("q_waiting_tip")))
+                                .child(mono(10.0, style::muted(), format!("+{waiting}")))
+                                .child(icon(Icon::List, 12.0, style::muted()))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _e, _w, cx| {
+                                        this.toggle_queue();
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
+                    }),
             )
             .child(div().flex().items_center().gap(px(10.0)).children(keys))
             .into_any_element()

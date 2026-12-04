@@ -63,6 +63,7 @@ mod onboardpw;
 mod orb;
 mod osd;
 mod plan;
+mod queue;
 mod overview;
 mod portable;
 mod present;
@@ -153,6 +154,14 @@ struct PermissionAsk {
     since: Instant,
     /// The tool call it asks for (its step in the Plan Strip, plan.rs).
     call: Option<String>,
+    /// Its number, for the Queue's tickets (queue.rs).
+    seq: u64,
+    title: String,
+    /// The tool's kind (ACP ToolKind) and the path it works on: asks bundle by them in the Queue.
+    kind: String,
+    path: Option<String>,
+    /// A privileged command: no session grant covers it.
+    must: bool,
 }
 
 /// Keys pressed this soon after an ask appears are swallowed.
@@ -310,6 +319,9 @@ pub struct Shell {
     replay_user: Option<usize>,
     loading: bool,
     permission: Option<PermissionAsk>,
+    /// Asks that arrived while `permission` was open, oldest first.
+    asks_waiting: std::collections::VecDeque<PermissionAsk>,
+    ask_seq: u64,
     /// The agent takes image blocks in a prompt (ACP `promptCapabilities.image`).
     agent_images: bool,
     /// Approvals granted for this agent session (keys from `approval_key`), and "allow all" for it.
@@ -440,6 +452,8 @@ impl Shell {
             replay_user: None,
             loading: false,
             permission: None,
+            asks_waiting: std::collections::VecDeque::new(),
+            ask_seq: 0,
             session_grants: std::collections::HashSet::new(),
             allow_all_session: false,
             agent_images: false,
@@ -812,8 +826,10 @@ impl Shell {
                     self.usage.on_turn(usage);
                     self.write_usage();
                 }
-                // The Plan Strip folds into its receipt.
-                self.island.plan.finish(reason == "end_turn", Instant::now());
+                // The Plan Strip folds into its receipt; the turn is a DONE ticket in the Queue.
+                if let Some(r) = self.island.plan.finish(reason == "end_turn", Instant::now()) {
+                    self.queue_receipt(&r, &reply);
+                }
                 let label = self.caption_label();
                 if self.current_kind == PromptKind::Heartbeat {
                     self.last_heartbeat_done = Some(Instant::now());
@@ -966,50 +982,97 @@ impl Shell {
                         .and_then(|o| o.get("optionId").and_then(|i| i.as_str()).map(str::to_string))
                 })
             };
+            let tool = params.get("toolCall").cloned().unwrap_or(Value::Null);
+            self.ask_seq += 1;
             let ask = PermissionAsk {
                 id,
                 allow: find(&["allow_once", "allow_always"]),
                 reject: find(&["reject_once", "reject_always"]),
                 key,
                 since: Instant::now(),
-                call: params.pointer("/toolCall/toolCallId").and_then(|c| c.as_str()).map(str::to_string),
+                call: tool.get("toolCallId").and_then(|c| c.as_str()).map(str::to_string),
+                seq: self.ask_seq,
+                title: title.clone(),
+                kind: tool.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string(),
+                path: plan::call_path(&tool),
+                must: must_ask,
             };
-            let auto = !must_ask && match approvals_pref() {
-                Approvals::All => true,
-                Approvals::Session => self.allow_all_session || self.session_grants.contains(&ask.key),
-                Approvals::Ask => self.allow_all_session,
-            };
+            let auto = !must_ask && self.granted(&ask.key);
             if auto {
                 self.sys(format!("permission auto-allowed ({}): {title}", ask.key));
-                self.permission = Some(ask);
-                self.answer_permission(true);
+                self.respond_ask(ask, Some(true));
                 self.show_caption(i18n::t("auto_allowed"), &title, false, 2.0);
                 return;
             }
-            if let Some(tool) = params.get("toolCall") {
-                self.island.plan.on_permission(tool, Instant::now());
+            self.island.plan.on_permission(&tool, Instant::now());
+            // An ask that arrives while another is open waits its turn (the Queue lists them all).
+            if self.permission.is_some() {
+                self.sys(format!("permission waiting: {title}"));
+                self.asks_waiting.push_back(ask);
+                return;
             }
-            self.permission = Some(ask);
-            self.sys(format!("permission requested: {title}"));
-            // The ask and its keys are the Island's permission segment (segments.rs).
-            let label = i18n::t("allow_prompt").to_string();
-            self.show_caption(&label, &title, true, 0.0);
-            self.fx(Fx::Permission, None);
-            self.state = AgentState::Permission;
+            self.present_ask(ask);
         } else if let Some(agent) = self.agent.as_mut() {
             // Client capabilities we don't offer (fs, terminal): empty reply.
             agent.respond(id, Value::Null);
         }
     }
 
+    /// Whether an approval already covers asks with `key` (the policy, or a grant for this session).
+    fn granted(&self, key: &str) -> bool {
+        match approvals_pref() {
+            Approvals::All => true,
+            Approvals::Session => self.allow_all_session || self.session_grants.contains(key),
+            Approvals::Ask => self.allow_all_session,
+        }
+    }
+
+    /// An ask becomes the open one: the Island's permission segment and its keys (segments.rs).
+    fn present_ask(&mut self, ask: PermissionAsk) {
+        let title = ask.title.clone();
+        self.permission = Some(PermissionAsk { since: Instant::now(), ..ask });
+        self.sys(format!("permission requested: {title}"));
+        let label = i18n::t("allow_prompt").to_string();
+        self.show_caption(&label, &title, true, 0.0);
+        self.fx(Fx::Permission, None);
+        self.state = AgentState::Permission;
+    }
+
+    /// Answers an ask: `Some(allow)` with its one-shot option, None as cancelled.
+    fn respond_ask(&mut self, ask: PermissionAsk, allow: Option<bool>) {
+        if let Some(call) = ask.call.as_deref() {
+            self.island.plan.answered(call);
+        }
+        let option = match allow {
+            Some(true) => ask.allow,
+            Some(false) => ask.reject,
+            None => None,
+        };
+        let outcome = match option {
+            Some(opt) => json!({ "outcome": { "outcome": "selected", "optionId": opt } }),
+            None => json!({ "outcome": { "outcome": "cancelled" } }),
+        };
+        if let Some(agent) = self.agent.as_mut() {
+            agent.respond(ask.id, outcome);
+        }
+    }
+
     /// Allows the pending request and every later one with the same command for this agent session
-    /// (`all`: every request of any kind).
+    /// (`all`: every request of any kind); waiting asks the grant now covers are allowed too.
     fn allow_for_session(&mut self, all: bool) {
         let Some(ask) = self.permission.as_ref() else { return };
         if all {
             self.allow_all_session = true;
         } else {
             self.session_grants.insert(ask.key.clone());
+        }
+        let waiting = std::mem::take(&mut self.asks_waiting);
+        for ask in waiting {
+            if !ask.must && self.granted(&ask.key) {
+                self.respond_ask(ask, Some(true));
+            } else {
+                self.asks_waiting.push_back(ask);
+            }
         }
         self.answer_permission(true);
     }
@@ -1020,32 +1083,37 @@ impl Shell {
         self.allow_all_session = false;
     }
 
+    /// Answers the open ask; the next waiting one (if any) takes its place.
     fn answer_permission(&mut self, allow: bool) {
         let Some(ask) = self.permission.take() else { return };
-        if let Some(call) = ask.call.as_deref() {
-            self.island.plan.answered(call);
-        }
-        let option = if allow { ask.allow } else { ask.reject };
-        let outcome = match option {
-            Some(opt) => json!({ "outcome": { "outcome": "selected", "optionId": opt } }),
-            None => json!({ "outcome": { "outcome": "cancelled" } }),
-        };
-        if let Some(agent) = self.agent.as_mut() {
-            agent.respond(ask.id, outcome);
-        }
+        self.respond_ask(ask, Some(allow));
         self.show_caption(if allow { i18n::t("allowed") } else { i18n::t("denied") }, "", !allow, 0.0);
-        self.state = AgentState::Thinking;
+        match self.asks_waiting.pop_front() {
+            Some(next) => self.present_ask(next),
+            None => self.state = AgentState::Thinking,
+        }
     }
 
-    /// The turn is being cancelled: a pending ask is answered as cancelled (ACP wants every open
-    /// permission request answered so; the harness then ends the turn with stopReason cancelled).
-    pub(crate) fn cancel_asks(&mut self) {
-        let Some(ask) = self.permission.take() else { return };
-        if let Some(call) = ask.call.as_deref() {
-            self.island.plan.answered(call);
+    /// Answers the ask with sequence number `seq`, open or waiting (the Queue, queue.rs).
+    pub(crate) fn answer_ask(&mut self, seq: u64, allow: bool) {
+        if self.permission.as_ref().is_some_and(|a| a.seq == seq) {
+            self.answer_permission(allow);
+        } else if let Some(i) = self.asks_waiting.iter().position(|a| a.seq == seq) {
+            if let Some(ask) = self.asks_waiting.remove(i) {
+                self.respond_ask(ask, Some(allow));
+            }
         }
-        if let Some(agent) = self.agent.as_mut() {
-            agent.respond(ask.id, json!({ "outcome": { "outcome": "cancelled" } }));
+    }
+
+    /// The turn is being cancelled: every open ask is answered as cancelled (ACP wants each permission
+    /// request answered so; the harness then ends the turn with stopReason cancelled).
+    pub(crate) fn cancel_asks(&mut self) {
+        let asks: Vec<PermissionAsk> = self.permission.take().into_iter().chain(std::mem::take(&mut self.asks_waiting)).collect();
+        if asks.is_empty() {
+            return;
+        }
+        for ask in asks {
+            self.respond_ask(ask, None);
         }
         self.state = AgentState::Thinking;
     }
@@ -1071,6 +1139,9 @@ impl Shell {
                 acp::Event::Request { id, method, params } => self.on_request(id, &method, &params),
                 acp::Event::Exited => {
                     self.agent = None;
+                    // Nobody waits for these answers any more.
+                    self.permission = None;
+                    self.asks_waiting.clear();
                     self.state = AgentState::Offline;
                     self.end_building();
                     self.sys("agent process exited");
