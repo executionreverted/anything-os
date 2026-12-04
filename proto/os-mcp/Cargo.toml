@@ -27,4 +27,6 @@ chrono = "0.4"
 base64 = "0.22"
 # Tile logic (Luau): a tile's `logic` is loaded and run once within its limits when it is rendered.
 os-logic = { path = "../os-logic" }
+# Bays: isolated copies of a repo per coding task (bays.rs).
+os-bay = { path = "../os-bay" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

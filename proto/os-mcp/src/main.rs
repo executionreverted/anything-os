@@ -15,6 +15,7 @@ mod agentstate;
 mod artifact;
 mod attic;
 mod autofix;
+mod bays;
 mod brief;
 mod bulk;
 mod catalog;
