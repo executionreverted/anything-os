@@ -323,6 +323,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             Est { h: interact::CHIP_H, cut: compact && w - 6.0 > width }
         }
         "Icon" => Est::fixed(crate::icon::size(el)),
+        "Form" if apps::inline_field(el).is_some() => Est::fixed(interact::INPUT_H),
         "Form" => {
             let body = stacked(kids.iter().map(|k| estimate(k, width, compact, m)), gap);
             Est { h: body.h + gap + interact::CHIP_H, cut: body.cut }

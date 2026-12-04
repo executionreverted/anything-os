@@ -1060,17 +1060,21 @@ impl Settings {
             .when(fade < 1.0, |d| d.border_1().border_color(style::edge()))
             .child(
                 div().absolute().left(px(-x)).top(px(-y)).w(px(pw)).h(px(ph)).opacity(fade).child(
+                    // A centred column: on a wide screen the page reads as a sheet, not a strip on the left.
                     div().id("content").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.0))
-                            .px(px(28.0))
-                            .pt(px(22.0))
-                            .pb(px(28.0))
-                            .max_w(px(900.0))
-                            .child(div().font_family(style::sans()).text_size(px(style::size::TITLE)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title)))
-                            .children(body),
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(900.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .px(px(28.0))
+                                .pt(px(22.0))
+                                .pb(px(28.0))
+                                .child(div().font_family(style::sans()).text_size(px(style::size::TITLE)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title)))
+                                .children(body),
+                        ),
                     ),
                 ),
             )

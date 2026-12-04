@@ -507,6 +507,11 @@ impl<H: GenuiHost> Ren<'_, H> {
 
     /// A single-line field; Enter submits. Without a keyboard host it shows the last value read-only.
     pub(crate) fn input(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        self.input_with(el, path, None, cx)
+    }
+
+    /// The field, with an optional key inset at its right edge (a one-field Form's save).
+    pub(crate) fn input_with(&self, el: &Value, path: &str, key: Option<AnyElement>, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
         let form = self.form.borrow().clone();
         let own = props::get(el, "do").map(ops::parse);
@@ -544,15 +549,18 @@ impl<H: GenuiHost> Ren<'_, H> {
         let frame = div()
             .id(SharedString::from(format!("inp-{path}")))
             .h(px(INPUT_H))
-            .px(px(10.0))
+            .pl(px(10.0))
+            .pr(px(if key.is_some() { 3.0 } else { 10.0 }))
             .flex()
             .items_center()
+            .gap(px(8.0))
             .rounded(px(10.0))
             .border_1()
             .border_color(pal.edge)
             .bg(pal.key)
             .overflow_hidden()
             .child(div().flex_1().min_w_0().child(body))
+            .children(key)
             // The field takes its own presses: the tile under it does not open.
             .on_mouse_down(MouseButton::Left, cx.listener(|_this: &mut H, _e, _w, cx| cx.stop_propagation()));
         self.with_label(el, frame.into_any_element())

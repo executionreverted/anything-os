@@ -19,7 +19,7 @@
 //!   {"type":"Records","props":{"collection":"expenses","items":"{{records}}","fields":["note","amount"],"load":"entry","delete":true}}
 //! A Timer keeps {start, acc} (unix seconds) under its key: no frames while it is stopped, one a second
 //! while it runs (Lean draws whole minutes until the last one).
-use crate::interact::{Act, CHIP_H};
+use crate::interact::{Act, CHIP_H, INPUT_H};
 use crate::ops::{self, Arg, Op};
 use crate::props;
 use crate::render::Ren;
@@ -164,6 +164,14 @@ fn shown(name: &str, v: &Value, now: f64, lang: crate::Lang) -> String {
     }
 }
 
+/// A Form whose only child is an unlabelled Input draws as one field with the save key inside it.
+pub(crate) fn inline_field(el: &Value) -> Option<&Value> {
+    match props::children(el) {
+        [only] if props::ty(only) == "Input" && props::text(only, "label").is_empty() => Some(only),
+        _ => None,
+    }
+}
+
 impl<H: GenuiHost> Ren<'_, H> {
     /// The tile state at a key path ("log", "entry.note").
     pub(crate) fn state_at(&self, key: &str) -> Option<&Value> {
@@ -229,6 +237,13 @@ impl<H: GenuiHost> Ren<'_, H> {
             _ => word(if editing { Word::Update } else { Word::Save }, self.sc.lang).to_string(),
         };
         let outer = self.form.replace(Some(FormCx { key, submit: submit.clone() }));
+        if let Some(field) = inline_field(el) {
+            // One field: the save key sits inside it, at the right edge, instead of on a row below.
+            let save = self.op_key(format!("form-{path}"), label, true, submit, cx).h(px(INPUT_H - 8.0)).rounded(px(7.0)).flex_none();
+            let out = self.input_with(field, &format!("{path}.0"), Some(save.into_any_element()), cx);
+            self.form.replace(outer);
+            return out;
+        }
         let saved = self.host.body();
         let gap = props::gap(el);
         self.host.set_body((saved.0, (saved.1 - CHIP_H - gap).max(0.0)));

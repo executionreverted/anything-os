@@ -144,46 +144,76 @@ fn swatch(t: Theme, on: bool) -> gpui::Stateful<gpui::Div> {
         Theme::Graphite => ("theme_graphite", "theme_graphite_h"),
         Theme::Signal => ("theme_signal", "theme_signal_h"),
     };
-    // A tile on the desk: a mono label, a row of lit and unlit dots, a short secondary line.
-    let dots = div().flex().gap(px(3.0)).children((0..9).map(move |i| {
-        let lit = matches!(i, 0 | 1 | 2 | 4 | 6 | 7);
-        div().size(px(4.0)).rounded_full().bg(rgb(if lit { k.ink } else { k.dot_off }))
-    }));
+    // A small print of the desktop in this theme, laid out with flex so it fills any card width:
+    // the top bar with the workspace pill, two tiles (one on the panel, one on a plate) and the dock.
+    let bar_line = |w: f32, c: u32| div().w(px(w)).h(px(2.0)).rounded_full().bg(rgb(c));
+    let dot = move |lit: bool| div().size(px(3.0)).rounded_full().bg(rgb(if lit { k.ink } else { k.dot_off }));
+    let matrix = div().flex().flex_col().gap(px(2.0)).children(
+        ["1110111", "1010101", "1110111"].map(|r| div().flex().gap(px(2.0)).children(r.chars().map(move |c| dot(c == '1')))),
+    );
+    let (sky, sky_ink) = style::Plate::Sky.colors();
+    let bar = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(bar_line(10.0, k.ink2))
+        .child(div().w(px(16.0)).h(px(6.0)).rounded_full().bg(rgb(sky)).child(div().ml(px(4.0)).mt(px(2.0)).w(px(6.0)).h(px(2.0)).bg(rgb(sky_ink))))
+        .child(div().size(px(4.0)).rounded_full().border_1().border_color(rgb(k.ink3)))
+        .child(div().flex_1())
+        .child(bar_line(8.0, k.ink3))
+        .child(div().size(px(4.0)).rounded_full().bg(rgb(k.ink3)));
     let tile = div()
-        .absolute()
-        .left(px(12.0))
-        .top(px(12.0))
-        .w(px(96.0))
-        .h(px(56.0))
-        .p(px(8.0))
+        .flex_1()
+        .p(px(6.0))
         .flex()
         .flex_col()
-        .gap(px(7.0))
-        .rounded(px(3.0))
+        .justify_between()
+        .rounded(px(4.0))
         .bg(rgb(k.panel))
         .border_1()
         .border_color(rgb(k.seam))
-        .child(div().w(px(30.0)).h(px(3.0)).bg(rgb(k.ink3)))
-        .child(dots)
-        .child(div().w(px(52.0)).h(px(3.0)).bg(rgb(k.ink2)));
-    // A plate tile beside it (the plate ring is shared by every theme), and the action key.
-    let plate = div().absolute().left(px(116.0)).top(px(12.0)).w(px(44.0)).h(px(56.0)).rounded(px(3.0)).bg(rgb(style::Plate::Yellow.colors().0)).child(
-        div().absolute().left(px(7.0)).top(px(8.0)).w(px(16.0)).h(px(3.0)).bg(rgb(style::Plate::Yellow.colors().1)),
+        .child(bar_line(22.0, k.ink3))
+        .child(matrix)
+        .child(div().flex().items_center().gap(px(4.0)).child(bar_line(18.0, k.ink2)).child(div().flex_1()).child(div().w(px(16.0)).h(px(6.0)).rounded_full().bg(rgb(k.action))));
+    let (yellow, yellow_ink) = style::Plate::Yellow.colors();
+    let plate = div()
+        .w(px(46.0))
+        .flex_none()
+        .p(px(6.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .rounded(px(4.0))
+        .bg(rgb(yellow))
+        .child(bar_line(16.0, yellow_ink))
+        .child(div().text_size(px(13.0)).font_family(style::mono()).font_weight(FontWeight::MEDIUM).text_color(rgb(yellow_ink)).child("24"));
+    let dock = div().flex().justify_center().child(
+        div()
+            .h(px(12.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .rounded_full()
+            .bg(rgb(k.raised))
+            .border_1()
+            .border_color(rgb(k.seam))
+            .children((0..2).map(move |_| div().size(px(4.0)).rounded(px(1.0)).bg(rgb(k.ink3))))
+            .child(div().size(px(7.0)).rounded_full().bg(rgb(k.agent)))
+            .children((0..2).map(move |_| div().size(px(4.0)).rounded(px(1.0)).bg(rgb(k.ink3)))),
     );
-    let action = div().absolute().right(px(12.0)).top(px(12.0)).w(px(22.0)).h(px(12.0)).rounded(px(2.0)).bg(rgb(k.action));
-    let agent = div().absolute().right(px(16.0)).top(px(32.0)).size(px(6.0)).rounded_full().bg(rgb(k.agent));
-    // The Island: a pill on the raised surface.
-    let island = div()
-        .absolute()
-        .bottom(px(8.0))
-        .left(px(60.0))
-        .right(px(60.0))
-        .h(px(14.0))
-        .rounded_full()
-        .bg(rgb(k.raised))
-        .border_1()
-        .border_color(rgb(k.seam));
-    let print = div().relative().h(px(100.0)).rounded(px(4.0)).overflow_hidden().bg(rgb(k.desk)).child(tile).child(plate).child(action).child(agent).child(island);
+    let print = div()
+        .h(px(112.0))
+        .p(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(rgb(k.desk))
+        .child(bar)
+        .child(div().flex_1().flex().gap(px(5.0)).child(tile).child(plate))
+        .child(dock);
     let mark = div().flex().items_center().gap(px(6.0)).child(div().size(px(6.0)).rounded_full().bg(style::accent())).child(ui::label(i18n::t("theme_active")).text_color(style::text()));
     div()
         .id(SharedString::from(format!("theme-{}", t.key())))
