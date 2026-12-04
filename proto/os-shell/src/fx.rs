@@ -36,6 +36,8 @@ pub enum Fx {
     KeyBack,
     /// A presentation moved to another slide.
     Slide,
+    /// A focus session's time ran out (focus.rs): a short chime.
+    FocusEnd,
 }
 
 /// One event on the bus; `at` is where it happened in surface pixels (for panning and rings).

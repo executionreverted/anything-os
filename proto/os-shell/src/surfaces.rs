@@ -281,6 +281,7 @@ impl Shell {
                 self.sources.wake_at(),
                 self.island.scrub.wake_at(),
                 self.play_wake(),
+                self.focus_wake(),
             ]
             .into_iter()
             .flatten(),

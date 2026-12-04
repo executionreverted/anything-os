@@ -125,6 +125,8 @@ pub const ITEMS: &[Item] = items![
     "lock_now", "power", "l_lock_now", "", "lock screen kilitle";
     "dnd", "notifications", "l_dnd", "h_dnd", "do not disturb quiet focus rahatsız etme sessiz odak";
     "notif_dismiss", "notifications", "l_notif_dismiss", "", "clear dismiss history temizle kapat geçmiş";
+    "focus_minutes", "notifications", "l_focus_minutes", "h_focus_minutes", "focus session timer deep work pomodoro length odak oturum zamanlayıcı süre";
+    "focus_workspace", "notifications", "l_focus_workspace", "h_focus_workspace", "focus workspace switch odak çalışma alanı geç";
     "timezone", "datetime", "l_timezone", "", "zone region city bölge şehir";
     "ntp", "datetime", "l_ntp", "h_ntp", "automatic sync network time otomatik eşitle";
     "lang", "language", "l_lang", "h_lang", "english turkish türkçe ingilizce";

@@ -172,6 +172,10 @@ impl Shell {
             // (os-settings, scripts); the digest sends what was held to the agent.
             _ if text.starts_with("/notify-dnd") => self.dnd_command(&text["/notify-dnd".len()..]),
             "/notify-clear" => self.notes_clear(),
+            // "/focus <minutes> [intent]|stop|+<minutes>" or "/focus {json}" (os-mcp focus_start / focus_stop):
+            // a focus session (focus.rs).
+            "/focus" => self.focus_command(""),
+            _ if text.starts_with("/focus ") => self.focus_command(&text["/focus ".len()..]),
             "/notify-digest" => self.notes_digest(),
             // "/retry": the last prompt again after the provider refused it; "/agent-models": the bar's
             // model list (the offline chips, offline.rs).

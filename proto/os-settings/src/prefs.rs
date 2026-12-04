@@ -4,7 +4,8 @@
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
 //! "desktop_cleanup_days" for custom, and the dock's dictation (os-shell dictation.rs): "dictation"
-//! (on | off; the older auto / local / cloud read as on) and "dictation_model" (an os_stt::catalog id).
+//! (on | off; the older auto / local / cloud read as on) and "dictation_model" (an os_stt::catalog id), and
+//! the shell's focus sessions (focus.rs): "focus_minutes" (the default length) and "focus_workspace".
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -17,6 +18,9 @@ pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
 pub const CLEANUPS: [&str; 4] = ["off", "daily", "weekly", "custom"];
 /// Custom cleanup: idle days, its bounds and the default.
 pub const CLEANUP_DAYS: (u64, u64, u64) = (1, 90, 14);
+/// Focus session lengths offered (minutes) and the default (os-shell focus.rs).
+pub const FOCUS_LENGTHS: [&str; 3] = ["25", "50", "90"];
+pub const FOCUS_DEFAULT: &str = "50";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -32,6 +36,8 @@ pub struct Prefs {
     pub cleanup_days: u64,
     pub dictation: bool,
     pub dictation_model: String,
+    pub focus_minutes: String,
+    pub focus_workspace: bool,
 }
 
 pub fn load() -> Prefs {
@@ -53,6 +59,12 @@ pub fn from_value(v: &Value) -> Prefs {
         cleanup_days: v["desktop_cleanup_days"].as_u64().unwrap_or(CLEANUP_DAYS.2).clamp(CLEANUP_DAYS.0, CLEANUP_DAYS.1),
         dictation: v["dictation"].as_str() != Some("off"),
         dictation_model: os_stt::catalog::chosen(v["dictation_model"].as_str()).id.to_string(),
+        focus_minutes: v["focus_minutes"]
+            .as_u64()
+            .map(|m| m.to_string())
+            .filter(|m| FOCUS_LENGTHS.contains(&m.as_str()))
+            .unwrap_or_else(|| FOCUS_DEFAULT.to_string()),
+        focus_workspace: v["focus_workspace"].as_bool().unwrap_or(false),
     }
 }
 
@@ -84,6 +96,10 @@ mod tests {
         assert_eq!((p.desktop_cleanup.as_str(), p.cleanup_days), ("custom", 90));
         assert_eq!(from_value(&json!({"desktop_cleanup": "hourly"})).desktop_cleanup, "weekly");
         assert!(p.dictation);
+        assert_eq!((p.focus_minutes.as_str(), p.focus_workspace), ("50", false));
+        let f = from_value(&json!({"focus_minutes": 25, "focus_workspace": true}));
+        assert_eq!((f.focus_minutes.as_str(), f.focus_workspace), ("25", true));
+        assert_eq!(from_value(&json!({"focus_minutes": 33})).focus_minutes, "50");
         assert_eq!(p.dictation_model, "small-q5_1");
         assert!(!from_value(&json!({"dictation": "off"})).dictation);
         for legacy in ["auto", "local", "cloud", "on"] {

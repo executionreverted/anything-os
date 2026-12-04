@@ -170,6 +170,8 @@ pub(crate) struct Snap {
     pub(crate) hist_rev: u64,
     /// The tool calls of the agent's current (or last) turn: the dial's orange ticks.
     pub(crate) tools: usize,
+    /// A focus session's time left and progress (focus.rs, bar/focus.rs).
+    pub(crate) focus: Option<crate::focus::View>,
 }
 
 pub struct Bar {
@@ -216,7 +218,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view() }
 }
 
 /// The harness's current model, by its display name.
@@ -617,6 +619,9 @@ impl Bar {
         if let Some(w) = &st.weather {
             let icon = sky_glyph(w.code, w.day);
             row = row.child(self.module(Module::Weather, g(icon, icon, on), Some((format!("{:.0}°", w.temp), style::muted())), cx));
+        }
+        if let Some(f) = &shell.focus {
+            row = row.child(self.focus_module(f, cx));
         }
         row = row.child(self.bell_module(&shell.bell, cx));
         row = row.child(self.agent_key(shell, agent_frame, cx));

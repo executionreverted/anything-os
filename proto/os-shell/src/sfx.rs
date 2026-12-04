@@ -39,6 +39,9 @@ fn cue(fx: Fx, n: usize) -> Cue {
         Fx::KeySpace => Cue::KeySpace,
         Fx::KeyBack => Cue::KeyBack,
         Fx::Slide => Cue::Slide,
+        // The end of a focus session: the notification chime (it is something for the user, and it
+        // plays in quiet mode too).
+        Fx::FocusEnd => Cue::Notify,
     }
 }
 

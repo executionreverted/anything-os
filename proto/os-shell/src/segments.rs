@@ -128,6 +128,8 @@ impl Shell {
     /// `/whisper <text>` (or JSON with "text" and "prompt"): a suggestion line in the Island.
     pub(crate) fn whisper(&mut self, arg: &str) {
         match Whisper::parse(arg) {
+            // A focus session is not interrupted by a suggestion (focus.rs).
+            Some(_) if self.focus_session.holds() => log::info!("[focus] whisper dropped"),
             Some(w) => self.island.whisper = Some(w),
             None => log::warn!("[inbox] /whisper needs text"),
         }

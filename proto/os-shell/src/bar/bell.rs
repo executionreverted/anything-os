@@ -51,6 +51,7 @@ impl Bar {
                     });
                 }),
             ))
+            .child(self.focus_key(v.focus, v.focus_min, cx))
             .when(!v.groups.is_empty(), |d| {
                 d.child(key("bell-clear", i18n::t("notif_clear"), false).on_mouse_down(
                     MouseButton::Left,

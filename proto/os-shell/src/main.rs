@@ -39,6 +39,7 @@ mod emoji;
 mod expanded;
 mod fallback;
 mod fence;
+mod focus;
 mod fx;
 mod grab;
 mod recdot;
@@ -422,6 +423,8 @@ pub struct Shell {
     /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
     away: away::Away,
     ambient: ambient::Ambient,
+    /// The focus session (focus.rs).
+    focus_session: focus::Focus,
     /// When the state loop and the single window wake next (surfaces.rs, wake.rs).
     pacing: surfaces::Pacing,
 }
@@ -522,6 +525,7 @@ impl Shell {
             onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
             ambient: ambient::Ambient::default(),
+            focus_session: focus::Focus::load(),
             pacing: surfaces::Pacing::default(),
         };
         attic::purge();
@@ -744,6 +748,9 @@ impl Shell {
                  is one render_many call, then a one-line reply. Never add a tile that shows what a listed tile \
                  shows; update that tile. Replies are plain sentences without — or · chains.",
             );
+        }
+        if let Some(focus) = self.focus_context() {
+            out.push_str(&focus);
         }
         out
     }
@@ -1228,6 +1235,7 @@ impl Shell {
         changed |= self.tick_rules();
         changed |= self.tick_reminders();
         changed |= self.tick_away();
+        changed |= self.tick_focus();
         // A silent turn whose provider refused ends at once (offline.rs).
         changed |= self.check_silent_turn();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.
@@ -1258,7 +1266,8 @@ impl Shell {
         if self.last_heartbeat.elapsed() >= self.heartbeat_every {
             self.last_heartbeat = Instant::now();
             // An all-live desktop has nothing to review: no agent turn, and the session does not grow.
-            if self.heartbeat_has_work() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
+            // During a focus session the review waits for the next beat after it (focus.rs).
+            if self.heartbeat_has_work() && !self.focus_session.holds() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
                 self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt()));
             }
         }

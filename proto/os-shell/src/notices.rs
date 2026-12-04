@@ -231,6 +231,9 @@ pub(crate) struct BellView {
     pub critical: bool,
     pub dnd: bool,
     pub held: usize,
+    /// A focus session runs (its key ends it); otherwise the key starts one of `focus_min` minutes.
+    pub focus: bool,
+    pub focus_min: u32,
     pub groups: Vec<BellGroup>,
 }
 
@@ -336,7 +339,8 @@ impl Shell {
 
     pub(crate) fn on_notification(&mut self, n: Incoming) {
         // Under the ambient face nobody reads a toast: it waits like during do not disturb (away.rs counts it).
-        let held = held(n.urgency, self.notices.dnd || self.ambient.want, self.running.fullscreen());
+        // A focus session is do not disturb too (focus.rs).
+        let held = held(n.urgency, self.notices.dnd || self.ambient.want || self.focus_session.holds(), self.running.fullscreen());
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
         let (id, urgency) = (n.id, n.urgency);
@@ -528,6 +532,8 @@ impl Shell {
             critical: list.iter().any(|n| !n.read && n.urgency == Urgency::Critical),
             dnd: self.notices.dnd,
             held: list.iter().filter(|n| n.held).count(),
+            focus: self.focus_session.holds(),
+            focus_min: self.focus_session.default_minutes(),
             groups: group(list, chrono::Local::now()),
         }
     }
