@@ -39,14 +39,18 @@ pub const TOOLS: &[Tool] = &[
         name: "memory_search",
         describe: || {
             "Finds memories by words and tags, best and newest first; with no query lists them pinned and due \
-             first. kind and due_before (YYYY-MM-DD) filter. Each turn's [Memory] block already lists the \
-             pinned, due and most related ones."
+             first. A query of several words finds memories with ANY of them, so search a topic in one call \
+             with its synonyms and both languages (\"meeting meet appointment toplantı görüşme buluşma\"). \
+             pattern is a case-insensitive regex over the text and tags for exact shapes (\"ahmet|mehmet\", \
+             \"\\d{1,2}:\\d{2}\"). kind and due_before (YYYY-MM-DD) filter. Each turn's [Memory] block \
+             already lists the pinned, due and most related ones."
                 .into()
         },
         schema: || {
             object(
                 json!({
-                    "query": { "type": "string" },
+                    "query": { "type": "string", "description": "words; a memory matching any of them is found" },
+                    "pattern": { "type": "string", "description": "case-insensitive regex over text and tags" },
                     "kind": { "type": "string", "enum": kind_names() },
                     "due_before": { "type": "string", "description": "YYYY-MM-DD: only memories due on or before it" },
                     "limit": { "type": "integer", "description": "default 20, at most 50" }
@@ -159,7 +163,16 @@ fn search(args: &Value) -> Outcome {
         d => Some(os_memory::parse_day(d).ok_or("due_before is a date: YYYY-MM-DD")?),
     };
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
-    let list = Store::open().load();
+    let mut list = Store::open().load();
+    let pattern = arg(args, "pattern");
+    if !pattern.is_empty() {
+        let re = regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .size_limit(1 << 20)
+            .build()
+            .map_err(|e| format!("pattern is not a valid regex: {e}"))?;
+        list.retain(|m| re.is_match(&m.text) || m.tags.iter().any(|t| re.is_match(t)));
+    }
     let found = os_memory::search(&list, arg(args, "query"), kind, due_before, os_memory::now_secs());
     if found.is_empty() {
         return ok(if list.is_empty() { "No memories yet." } else { "No memory matches." });
