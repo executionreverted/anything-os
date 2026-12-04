@@ -310,8 +310,69 @@ fn list_text(args: &Value, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The largest logo SVG taken (os-ws checks it again, with the rest of its rules).
+const LOGO_MAX: usize = 16 * 1024;
+
+/// Logos offered by name: the built-in dot, then Lucide names of the OS icon set (os-wsfiles logo.rs).
+const LOGO_NAMES: &[&str] = &[
+    "dot", "house", "briefcase", "code", "terminal", "palette", "music", "gamepad-2", "scroll-text", "file-text", "sparkles", "crosshair", "image", "film", "star",
+    "mail", "calendar",
+];
+
+/// The logo arguments: `icon` (a name) or `logo_svg` (a drawing). Returns the os-ws flag and its value.
+fn logo_arg(args: &Value) -> Result<Option<(&'static str, String)>, String> {
+    let svg = arg(args, "logo_svg").trim();
+    let icon = arg(args, "icon").trim();
+    if !svg.is_empty() {
+        if svg.len() > LOGO_MAX {
+            return Err(format!("logo_svg is larger than {} KB", LOGO_MAX / 1024));
+        }
+        if !svg.contains("<svg") {
+            return Err("logo_svg must be an SVG document (<svg viewBox=\"0 0 24 24\">...</svg>)".into());
+        }
+        return Ok(Some(("logo", svg.to_string())));
+    }
+    if icon.is_empty() {
+        return Ok(None);
+    }
+    if icon.len() > 24 || !icon.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || icon == "custom" {
+        return Err(format!("icon must be dot or a Lucide icon name such as {}", LOGO_NAMES[1..].join(", ")));
+    }
+    Ok(Some(("icon", icon.to_string())))
+}
+
+/// Writes a logo SVG to a private scratch file for os-ws (which sanitises it and keeps its own copy).
+fn svg_file(svg: &str) -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("os-mcp-logo-{}-{}.svg", std::process::id(), now_secs()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    use std::io::Write;
+    o.open(&path).and_then(|mut f| f.write_all(svg.as_bytes())).map_err(|e| format!("logo: {e}"))?;
+    Ok(path)
+}
+
+/// Sets a workspace's logo at once (`os-ws set`): a cosmetic setting the user asked for, like a tab
+/// menu choice, so it is not a proposal. os-ws refuses an SVG with scripts, links or styles.
+fn set_logo(name: &str, logo: (&str, String)) -> Result<(), String> {
+    match logo {
+        ("logo", svg) => {
+            let file = svg_file(&svg)?;
+            let r = os_ws(&["set", name, "logo", &file.to_string_lossy()]);
+            let _ = std::fs::remove_file(&file);
+            r.map(|_| ())
+        }
+        (_, icon) => os_ws(&["set", name, "icon", &icon]).map(|_| ()),
+    }
+}
+
 fn workspace_update(args: &Value) -> Outcome {
     let name = name_arg(args)?;
+    let logo = logo_arg(args)?;
     let mut changes: Vec<(String, String)> = Vec::new();
     for key in ["brief", "refresh_ttl", "hue"] {
         if let Some(v) = opt(args, key).and_then(Value::as_str) {
@@ -333,16 +394,24 @@ fn workspace_update(args: &Value) -> Outcome {
     if let Some(e) = opt(args, "enabled").and_then(Value::as_bool) {
         changes.push(("enabled".into(), e.to_string()));
     }
-    if changes.is_empty() {
-        return Err("nothing to change: give brief, label, hue, hints, urls, refresh_ttl or enabled".into());
+    if changes.is_empty() && logo.is_none() {
+        return Err("nothing to change: give brief, label, hue, hints, urls, refresh_ttl, enabled, icon or logo_svg".into());
+    }
+    let mut said = Vec::new();
+    if let Some(l) = logo {
+        set_logo(name, l)?;
+        said.push(format!("The logo of {name} is set (its tab shows it now; the tab's menu > Logo changes it back)."));
     }
     for (key, value) in &changes {
         os_ws(&["propose", name, key, value])?;
     }
-    ok(format!(
-        "Proposed a change to {name} ({}). The user decides in the shell; nothing changes until they accept it.",
-        changes.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
-    ))
+    if !changes.is_empty() {
+        said.push(format!(
+            "Proposed a change to {name} ({}). The user decides in the shell; nothing changes until they accept it.",
+            changes.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    ok(said.join(" "))
 }
 
 fn workspace_create(args: &Value) -> Outcome {
@@ -360,8 +429,22 @@ fn workspace_create(args: &Value) -> Outcome {
     if !hue.is_empty() {
         argv.extend(["--hue".into(), hue.to_string()]);
     }
+    let mut scratch = None;
+    match logo_arg(args)? {
+        Some(("logo", svg)) => {
+            let file = svg_file(&svg)?;
+            argv.extend(["--logo".into(), file.to_string_lossy().into_owned()]);
+            scratch = Some(file);
+        }
+        Some((_, icon)) => argv.extend(["--icon".into(), icon]),
+        None => {}
+    }
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    os_ws(&refs)?;
+    let r = os_ws(&refs);
+    if let Some(f) = scratch {
+        let _ = std::fs::remove_file(f);
+    }
+    r?;
     ok(format!("Proposed a new workspace {name} on {index}. The user decides in the shell."))
 }
 
@@ -369,6 +452,17 @@ fn workspace_create(args: &Value) -> Outcome {
 fn hue_schema() -> Value {
     json!({ "type": "string", "enum": crate::plates::PLATES,
             "description": "plate colour of its tab and cards; pick one the other workspaces do not use (omit: one is picked)" })
+}
+
+/// A workspace's logo: a name, or a drawing the agent makes.
+fn icon_schema() -> Value {
+    json!({ "type": "string", "description": format!("its logo: dot (the round dot) or a Lucide icon name: {}", LOGO_NAMES[1..].join(", ")) })
+}
+
+fn logo_svg_schema() -> Value {
+    json!({ "type": "string", "description": "a logo you draw instead of an icon: one small monochrome SVG (viewBox 0 0 24 24, max 16 KB) of \
+        path, circle, ellipse, rect, line, polyline, polygon and g with presentation attributes (fill, stroke, stroke-width, transform). \
+        No style, script, text, image, links or url(); colours are ignored (it is drawn in the tab's ink). Strokes ~2 wide read best." })
 }
 
 fn name_schema() -> Value {
@@ -405,8 +499,9 @@ pub const TOOLS: &[Tool] = &[
         name: "workspace_update",
         describe: || {
             "Proposes a change to a workspace definition (what it is for, its label, tile hints, browser URLs, refresh \
-             interval, enabled). It only writes a proposal: the user sees the difference in the shell and accepts or \
-             rejects it. Apps, web access and local data are set by the user in Settings."
+             interval, enabled) as a proposal: the user sees the difference in the shell and accepts or rejects it. \
+             Its logo (icon or logo_svg, a drawing of your own) is set at once, as the user asked. Apps, web access \
+             and local data are set by the user in Settings."
                 .into()
         },
         schema: || {
@@ -419,7 +514,9 @@ pub const TOOLS: &[Tool] = &[
                     "hints": { "type": "array", "items": { "type": "string" }, "description": "what tiles fit, each naming a data source (max 6)" },
                     "urls": { "type": "array", "items": { "type": "string" }, "description": "https URLs opened on entry (max 8)" },
                     "refresh_ttl": { "type": "string", "description": "4h, 12h, daily or never" },
-                    "enabled": { "type": "boolean" }
+                    "enabled": { "type": "boolean" },
+                    "icon": icon_schema(),
+                    "logo_svg": logo_svg_schema()
                 }),
                 &["name"],
             )
@@ -428,7 +525,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "workspace_create",
-        describe: || "Proposes a new workspace on a free number 1-9. The user accepts it in the shell.".into(),
+        describe: || "Proposes a new workspace on a free number 1-9, with a logo (an icon name or an SVG you draw). The user accepts it in the shell.".into(),
         schema: || {
             object(
                 json!({
@@ -436,7 +533,9 @@ pub const TOOLS: &[Tool] = &[
                     "index": { "type": "integer", "description": "workspace number 1-9" },
                     "brief": { "type": "string", "description": "what it is for, in the user's words" },
                     "mode": { "type": "string", "enum": ["floating", "tiled", "monocle"] },
-                    "hue": hue_schema()
+                    "hue": hue_schema(),
+                    "icon": icon_schema(),
+                    "logo_svg": logo_svg_schema()
                 }),
                 &["name", "index", "brief"],
             )
@@ -554,6 +653,29 @@ mod tests {
         assert!(fixed_view("work", "", &json!({ "id": "ws-work-x", "kind": "file", "path": "/etc/passwd" })).is_none());
         assert!(fixed_view("work", "", &json!({ "id": "ws-work-x", "kind": "file", "path": "~/../x" })).is_none());
         assert!(fixed_view("work", "", &json!({ "id": "ws-work-x", "kind": "command", "path": "~/a" })).is_none());
+    }
+
+    #[test]
+    fn logo_arguments() {
+        assert_eq!(logo_arg(&json!({})).unwrap(), None);
+        assert_eq!(logo_arg(&json!({ "icon": "gamepad-2" })).unwrap(), Some(("icon", "gamepad-2".into())));
+        assert_eq!(logo_arg(&json!({ "icon": "dot" })).unwrap(), Some(("icon", "dot".into())));
+        for bad in ["custom", "House", "../x", "a b"] {
+            assert!(logo_arg(&json!({ "icon": bad })).is_err(), "{bad}");
+        }
+        // A drawing wins over a name; os-ws sanitises it.
+        let svg = "<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"6\"/></svg>";
+        assert_eq!(logo_arg(&json!({ "icon": "code", "logo_svg": svg })).unwrap(), Some(("logo", svg.into())));
+        assert!(logo_arg(&json!({ "logo_svg": "hello" })).is_err());
+        assert!(logo_arg(&json!({ "logo_svg": format!("<svg>{}</svg>", "x".repeat(LOGO_MAX)) })).is_err());
+        // The same names the shell offers (os-wsfiles LOGOS).
+        let shared = include_str!("../../os-wsfiles/src/logo.rs");
+        for n in LOGO_NAMES.iter().skip(1) {
+            assert!(shared.contains(&format!("\"{n}\"")), "{n}");
+        }
+        let f = svg_file(svg).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), svg);
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]
