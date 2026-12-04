@@ -417,4 +417,12 @@ fn tile_act_adds_a_todo() {
     let remind = tools.iter().find(|t| t["name"] == "remind").unwrap();
     assert!(remind["description"].as_str().unwrap().contains("It shows on the Today tile if one is on the desktop."));
     assert!(tools.iter().any(|t| t["name"] == "tile_act"));
+    // An agent's tile declares its actions and its user text in render_ui.
+    let (t, err) = reply(&replies, 8);
+    assert!(!err, "{t}");
+    let memo: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/memo/view.json")).unwrap()).unwrap();
+    assert_eq!((memo["user_text"].clone(), memo["acts"]["set"]["args"].clone()), (serde_json::json!(["memo"]), serde_json::json!({ "text": "text" })));
+    assert!(text(9).contains("ran set"), "{}", text(9));
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/memo/state.json")).unwrap()).unwrap();
+    assert_eq!(state["memo"], "Postgres 16 for X");
 }

@@ -194,6 +194,10 @@ pub(crate) fn schema_render_ui() -> Value {
                 "type": "boolean",
                 "description": "with every: the tile ticks by itself whenever it is on screen (an ambient simulation, a clock face), not only while open or focused; leave it out for games that wait for keys. The user can turn it off in the tile's menu"
             },
+            "user_text": {
+                "description": "the state key (or keys) where the user writes free text on this tile (a note or journal field): the heartbeat reads new lines there",
+                "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+            },
             "acts": {
                 "type": "object",
                 "description": "the tile's actions for tile_act, so you can change its state later as its keys do: {name: {about, list: \"tasks\", op: add|toggle|remove|clear_done, field?, check?} | {about, args: {name: text|number|bool}, do: state ops reading data.args.<name>} | {about, key: one of keys (logic)}}"
@@ -539,6 +543,16 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let state = tile_state(id, &spec, detail.as_ref(), opt(args, "state"))?;
     let program_lints = check_program(args, state.as_ref())?;
     let (views, view_lints) = check_views(args, &size, &mut fixed)?;
+    fn user_text(args: &Value) -> Option<Value> {
+        let ok = |k: &str| !k.is_empty() && k.len() <= 32 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let keys: Vec<&str> = match opt(args, "user_text")? {
+            Value::String(k) => vec![k.as_str()],
+            Value::Array(ks) => ks.iter().filter_map(Value::as_str).collect(),
+            _ => return None,
+        };
+        let keys: Vec<&str> = keys.into_iter().filter(|k| ok(k)).take(4).collect();
+        (!keys.is_empty()).then(|| json!(keys))
+    }
     let acts = match opt(args, "acts").filter(|a| !a.is_null()) {
         Some(a) => {
             let keys: Vec<String> = spec::program::parse(args).map(|p| p.keys.iter().map(|(k, _)| k.to_string()).collect()).unwrap_or_default();
@@ -584,6 +598,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("views", views.map(Value::Object)),
         ("every", opt(args, "every").cloned()),
         ("acts", acts),
+        ("user_text", user_text(args)),
         ("autoplay", opt(args, "autoplay").filter(|v| v.is_boolean()).cloned()),
         ("keys", opt(args, "keys").cloned()),
         ("logic", opt(args, "logic").cloned()),

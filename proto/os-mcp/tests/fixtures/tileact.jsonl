@@ -5,3 +5,5 @@
 {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tile_act", "arguments": {"id": "todo-1", "action": "drop_tile"}}}
 {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "revert", "arguments": {"id": "todo-1", "version": 2}}}
 {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "memo", "title": "Memo", "size": "2x1", "user_text": "memo", "state": {"memo": ""}, "acts": {"set": {"about": "write the memo", "args": {"text": "text"}, "do": {"set": {"memo": "=data.args.text"}}}}, "spec": {"type": "Text", "props": {"key": "memo", "text": "{{state.memo}}"}}}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "tile_act", "arguments": {"id": "memo", "action": "set", "args": {"text": "Postgres 16 for X"}}}}
