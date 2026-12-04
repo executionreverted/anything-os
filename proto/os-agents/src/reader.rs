@@ -201,7 +201,15 @@ impl Reader {
 
 /// Docked reader width for a main-area width.
 pub fn reader_w(mw: f32) -> f32 {
+    if overlays(mw) {
+        return (mw - PAD * 2.0).max(1.0);
+    }
     (mw * 0.58).clamp(380.0, 800.0).min((mw - PAD * 2.0 - 300.0).max(320.0))
+}
+
+/// Too narrow for the list and the reader side by side: the reader covers the list.
+pub fn overlays(mw: f32) -> bool {
+    mw < 640.0
 }
 
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -1521,6 +1529,22 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_window_reads_over_the_list() {
+        // 420 px window: a rail, then the reader covers the main area.
+        let mw = 420.0 - crate::side_w(420.0);
+        assert_eq!(crate::side_w(420.0), crate::RAIL_W);
+        assert!(overlays(mw));
+        assert_eq!(reader_w(mw), mw - PAD * 2.0);
+        // A full window keeps the list beside the reader, which is never narrower than 320.
+        let mw = 1180.0 - crate::side_w(1180.0);
+        assert_eq!(crate::side_w(1180.0), crate::SIDE_W);
+        assert!(!overlays(mw));
+        assert!(reader_w(mw) >= 320.0 && reader_w(mw) < mw - 300.0);
+        assert_eq!(crate::side_w(600.0), crate::SIDE_W);
+        assert_eq!(crate::side_w(599.0), crate::RAIL_W);
+    }
 
     #[test]
     fn inline_markdown() {

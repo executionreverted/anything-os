@@ -300,7 +300,14 @@ impl Hub {
 
     pub fn render_overview(&self, cx: &mut Context<Self>) -> Div {
         let w = self.main_w - PAD * 2.0;
-        let per_row = if w >= 4.0 * 230.0 + 3.0 * GAP { 4 } else { 2 };
+        // A card needs about 230 px for its meters: four, two or one a row.
+        let per_row = if w >= 4.0 * 230.0 + 3.0 * GAP {
+            4
+        } else if w >= 2.0 * 230.0 + GAP {
+            2
+        } else {
+            1
+        };
         let card_w = (w - (per_row - 1) as f32 * GAP) / per_row as f32;
         let cards: Vec<AnyElement> = ORDER.iter().filter_map(|h| self.account(*h)).map(|a| self.account_card(a, card_w, cx)).collect();
         let cards: Vec<AnyElement> = if cards.is_empty() {

@@ -41,6 +41,17 @@ use std::time::{Duration, Instant};
 
 pub const HEADER_H: f32 = 44.0;
 pub const SIDE_W: f32 = 196.0;
+/// The sidebar as an icon rail: a window of a quarter of a screen or less.
+pub const RAIL_W: f32 = 48.0;
+
+/// The sidebar's width in a window `vw` wide (names in a full window, icons in a narrow one).
+pub fn side_w(vw: f32) -> f32 {
+    if os_ui::fit::Width::of(vw) <= os_ui::fit::Width::Narrow {
+        RAIL_W
+    } else {
+        SIDE_W
+    }
+}
 pub const PAD: f32 = 14.0;
 pub const GAP: f32 = 10.0;
 pub const INNER: f32 = 8.0;
@@ -110,6 +121,8 @@ pub struct Hub {
     /// Main area size (right of the sidebar, below the header) at the last frame.
     pub main_w: f32,
     pub main_h: f32,
+    /// The sidebar's width at the last frame (SIDE_W, or RAIL_W in a narrow window).
+    pub side_w: f32,
     /// Width of a list row right now (narrows while the reader is open).
     pub row_w: f32,
     /// Main-area y of the first list row (below the strip and the bar), at the last frame.
@@ -297,6 +310,7 @@ impl Hub {
             status_tok: 0,
             ctl,
             main_w: 900.0,
+            side_w: SIDE_W,
             main_h: 600.0,
             row_w: 900.0,
             list_top: PAD + BAR_H,
@@ -518,10 +532,11 @@ impl Hub {
             Some(s) => label(s.text.clone(), if s.bad { style::red() } else { style::muted() }),
             None => label(if self.loaded { String::new() } else { t("scanning").to_string() }, style::faint()),
         };
+        let narrow = self.side_w < SIDE_W;
         div()
             .h(px(HEADER_H))
             .flex_none()
-            .px(px(PAD + 2.0))
+            .px(px(if narrow { PAD - 4.0 } else { PAD + 2.0 }))
             .flex()
             .items_center()
             .justify_between()
@@ -534,7 +549,7 @@ impl Hub {
                     .items_center()
                     .gap(px(12.0))
                     .child(div().flex_none().size(px(6.0)).rounded_full().bg(if focused { style::text() } else { style::faint() }))
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(t("agents")))
+                    .when(!narrow, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(t("agents"))))
                     .when(working > 0, |d| {
                         d.child(
                             div()
@@ -551,7 +566,7 @@ impl Hub {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(right.mr(px(6.0)))
+                    .child(right.mr(px(6.0)).min_w_0().max_w(px(if narrow { 90.0 } else { 360.0 })).truncate())
                     .child(icon_key("tb-refresh", Icon::Refresh, t("refresh_tip"), true).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _e, _w, cx| {
@@ -569,7 +584,7 @@ impl Hub {
                             cx.notify();
                         }),
                     ))
-                    .child(word_key("tb-new", Icon::Plus, t("new_session"), true).on_mouse_down(
+                    .child(if narrow { icon_key("tb-new", Icon::Plus, t("new_session"), true) } else { word_key("tb-new", Icon::Plus, t("new_session"), true) }.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _e, w, cx| {
                             this.open_new_sheet(None, w, cx);
@@ -586,6 +601,9 @@ impl Hub {
         let live_n = self.snap.live.len() + self.chats.iter().filter(|c| !self.snap.live.iter().any(|l| l.pid == c.pid() as i32)).count();
         let count = |h: Option<Harness>| self.snap.sessions.iter().filter(|s| h.map_or(true, |h| s.harness == h)).count();
         let current = self.side_index();
+        let rail = self.side_w < SIDE_W;
+        // The key hints leave when the rows need their room (a short window).
+        let hints = !rail && side_y(SIDE.len()) + 48.0 + PAD <= self.main_h;
         let rows = SIDE.iter().enumerate().map(|(i, &(v, h))| {
             let on = i == current;
             let (lead, name, n): (AnyElement, String, String) = match (v, h) {
@@ -612,16 +630,19 @@ impl Hub {
                 .right(px(INNER))
                 .top(px(side_y(i)))
                 .h(px(SIDE_ROW_H - 2.0))
-                .px(px(10.0))
+                .px(px(if rail { 0.0 } else { 10.0 }))
                 .flex()
                 .items_center()
+                .when(rail, |d| d.justify_center().tooltip(tip(if n.is_empty() { name.clone() } else { format!("{name}  {n}") })))
                 .gap(px(10.0))
                 .rounded(px(9.0))
                 .cursor_pointer()
                 .when(!on, |d| d.hover(|s| s.bg(style::key())))
                 .child(lead)
-                .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(if on { style::text() } else { style::muted() }).child(name))
-                .child(label(n, style::faint()))
+                .when(!rail, |d| {
+                    d.child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(if on { style::text() } else { style::muted() }).child(name))
+                        .child(label(n, style::faint()))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, w, cx| {
@@ -636,14 +657,15 @@ impl Hub {
             .left_0()
             .top_0()
             .bottom_0()
-            .w(px(SIDE_W))
+            .w(px(self.side_w))
             .border_r_1()
             .border_color(style::edge())
             // The slab slides between entries (SLAB spring); hover and press stay instant.
             .child(div().absolute().left(px(INNER)).right(px(INNER)).top(px(self.side_y.get())).h(px(SIDE_ROW_H - 2.0)).rounded(px(9.0)).bg(style::key_hover()).border_1().border_color(style::edge_lit()))
-            .child(div().absolute().left(px(INNER + 10.0)).top(px(side_y(3) - 26.0)).child(label(t("harnesses"), style::faint())))
+            .when(!rail, |d| d.child(div().absolute().left(px(INNER + 10.0)).top(px(side_y(3) - 26.0)).child(label(t("harnesses"), style::faint()))))
+            .when(rail, |d| d.child(div().absolute().left(px(INNER + 8.0)).right(px(INNER + 8.0)).top(px(side_y(3) - 18.0)).h(px(1.0)).bg(style::edge())))
             .children(rows)
-            .child(
+            .when(hints, |d| d.child(
                 div()
                     .absolute()
                     .left(px(INNER + 10.0))
@@ -654,7 +676,7 @@ impl Hub {
                     .gap(px(4.0))
                     .child(label(t("keys_hint_1"), style::faint()))
                     .child(label(t("keys_hint_2"), style::faint())),
-            )
+            ))
     }
 }
 
@@ -662,7 +684,8 @@ impl Render for Hub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        self.main_w = vw - SIDE_W;
+        self.side_w = side_w(vw);
+        self.main_w = vw - self.side_w;
         self.main_h = vh - HEADER_H;
         if let Some(key) = self.open_at_start.take_if(|_| self.loaded) {
             self.open_session(key, window, cx);
@@ -682,8 +705,9 @@ impl Render for Hub {
             View::Overview => (self.render_overview(cx).into_any_element(), None),
             View::Live => (self.render_live(cx).into_any_element(), None),
             View::Sessions => {
-                let shift = self.reader.progress() * (reader::reader_w(self.main_w) + GAP);
-                self.row_w = self.main_w - PAD * 2.0 - shift - 2.0 - INNER * 2.0;
+                // A narrow window opens the reader over the list instead of beside it.
+                let shift = if reader::overlays(self.main_w) { 0.0 } else { self.reader.progress() * (reader::reader_w(self.main_w) + GAP) };
+                self.row_w = (self.main_w - PAD * 2.0 - shift - 2.0 - INNER * 2.0).max(0.0);
                 let list = self.render_sessions(shift, window, cx);
                 (list.into_any_element(), self.render_reader(self.main_w, self.main_h, window, cx))
             }
@@ -713,7 +737,7 @@ impl Render for Hub {
                     .child(
                         div()
                             .absolute()
-                            .left(px(SIDE_W))
+                            .left(px(self.side_w))
                             .top_0()
                             .right_0()
                             .bottom_0()
