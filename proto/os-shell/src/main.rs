@@ -567,6 +567,8 @@ impl Shell {
              add a clock or date tile unless the user asks for one. A question or a request for ideas gets a proposal \
              (offer_choices), never tiles nobody asked for. Replies are plain sentences without — or · chains. Greet \
              the user in one short sentence. Render results are already linted: never preview tiles or take screenshots. \
+             Tiles are a layer under the windows: a kit first (tile_kit), sized to their content, icon-first keys; \
+             the OS floats a window a tile opens and follows it to its workspace. \
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
              (it is purged automatically after a few days). Anything that should happen again or on an event \
@@ -585,8 +587,6 @@ impl Shell {
              Greet the user again in one short sentence, in {}.",
             i18n::lang_name()
         )
-             Tiles are a layer under the windows: a kit first (tile_kit), sized to their content, icon-first keys; \
-             the OS floats a window a tile opens and follows it to its workspace. \
     }
 
     fn heartbeat_prompt() -> String {
