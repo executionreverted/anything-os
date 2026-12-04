@@ -1,6 +1,7 @@
 //! Ephemeral tiles: a tile stays while someone uses it or the agent keeps it up to date; the user pins
 //! the ones that stay regardless. ~/artifacts/.keep.json {"pinned": [id], "used": {id: unix secs}}
 //! (os-mcp reads `pinned` for list_ui). Opening, clicking, referring a tile or acting through it is use.
+//! `"autoplay": {id: bool}` keeps what the user chose in a running tile's menu (play.rs).
 //!
 //! The desktop cleanup (settings.json "desktop_cleanup": off | daily | weekly | custom, with
 //! "desktop_cleanup_days" for custom; default weekly) runs hourly: unpinned global tiles neither updated
@@ -30,6 +31,8 @@ pub struct Keep {
     path: PathBuf,
     pub pinned: BTreeSet<String>,
     used: BTreeMap<String, u64>,
+    /// Autoplay the user set per tile (else the tile's own default; play.rs).
+    autoplay: BTreeMap<String, bool>,
     /// The last cleanup pass (None: not yet in this session).
     checked: Option<Instant>,
 }
@@ -40,11 +43,12 @@ impl Keep {
         let v: Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         let pinned = v["pinned"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         let used = v["used"].as_object().into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.as_u64()?))).collect();
-        Self { path, pinned, used, checked: None }
+        let autoplay = v["autoplay"].as_object().into_iter().flatten().filter_map(|(k, on)| Some((k.clone(), on.as_bool()?))).collect();
+        Self { path, pinned, used, autoplay, checked: None }
     }
 
     fn save(&self) {
-        let v = json!({ "pinned": self.pinned, "used": self.used });
+        let v = json!({ "pinned": self.pinned, "used": self.used, "autoplay": self.autoplay });
         let tmp = self.path.with_extension("json.tmp");
         if std::fs::write(&tmp, v.to_string()).and_then(|_| std::fs::rename(&tmp, &self.path)).is_err() {
             log::warn!("[keep] could not write {}", self.path.display());
@@ -60,6 +64,16 @@ impl Keep {
             self.pinned.insert(id.to_string());
         }
         self.used.insert(id.to_string(), now_secs());
+        self.save();
+    }
+
+    /// Autoplay as the user set it for the tile (None: never set, the tile's default holds).
+    pub fn autoplay(&self, id: &str) -> Option<bool> {
+        self.autoplay.get(id).copied()
+    }
+
+    pub fn set_autoplay(&mut self, id: &str, on: bool) {
+        self.autoplay.insert(id.to_string(), on);
         self.save();
     }
 
@@ -79,10 +93,11 @@ impl Keep {
 
     /// Drops what is kept for tiles that are gone.
     fn forget_missing(&mut self, exists: impl Fn(&str) -> bool) -> bool {
-        let before = (self.pinned.len(), self.used.len());
+        let before = (self.pinned.len(), self.used.len(), self.autoplay.len());
         self.pinned.retain(|id| exists(id));
         self.used.retain(|id, _| exists(id));
-        before != (self.pinned.len(), self.used.len())
+        self.autoplay.retain(|id, _| exists(id));
+        before != (self.pinned.len(), self.used.len(), self.autoplay.len())
     }
 }
 
@@ -215,6 +230,23 @@ mod tests {
         let mut k3 = Keep::load(&dir);
         k3.toggle_pin("notes");
         assert!(!Keep::load(&dir).is_pinned("notes"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autoplay_is_kept_per_tile() {
+        let dir = std::env::temp_dir().join(format!("keep-autoplay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut k = Keep::load(&dir);
+        assert_eq!(k.autoplay("life"), None, "never set: the tile's default holds");
+        k.set_autoplay("life", false);
+        k.set_autoplay("snake", true);
+        let k2 = Keep::load(&dir);
+        assert_eq!((k2.autoplay("life"), k2.autoplay("snake")), (Some(false), Some(true)));
+        // A tile that is gone takes its choice with it.
+        let mut k3 = Keep::load(&dir);
+        assert!(k3.forget_missing(|id| id == "life"));
+        assert_eq!((k3.autoplay("life"), k3.autoplay("snake")), (Some(false), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

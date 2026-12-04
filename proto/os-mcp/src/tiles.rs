@@ -190,6 +190,10 @@ pub(crate) fn schema_render_ui() -> Value {
                 "type": "object",
                 "description": "ticks while the tile is open or focused: {ms (>= 67), do: state operations, while: \"=expr\"}"
             },
+            "autoplay": {
+                "type": "boolean",
+                "description": "with every: the tile ticks by itself whenever it is on screen (an ambient simulation, a clock face), not only while open or focused; leave it out for games that wait for keys. The user can turn it off in the tile's menu"
+            },
             "keys": {
                 "description": "keys while the tile is open or focused: {\"left\": ops, \"space\": true (to logic)} or [names] (to logic); up down left right space enter backspace tab a-z 0-9"
             },
@@ -567,6 +571,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("variants", variants.map(Value::Object)),
         ("views", views.map(Value::Object)),
         ("every", opt(args, "every").cloned()),
+        ("autoplay", opt(args, "autoplay").filter(|v| v.is_boolean()).cloned()),
         ("keys", opt(args, "keys").cloned()),
         ("logic", opt(args, "logic").cloned()),
     ] {

@@ -1,8 +1,11 @@
 //! Tiles that run (os-genui program.rs): `every` ticks, `keys` and `logic` (os-logic, Luau).
 //!
 //! A tile runs only while it is on screen and the user is with it: open in the focus view, or focused
-//! (the last tile clicked; a press anywhere else, Escape or windows covering the desktop let it go). A
-//! tile at rest costs nothing: no ticks, no frames. Ticks are deadlines of the state loop (wake.rs), at
+//! (the last tile clicked; a press anywhere else, Escape or windows covering the desktop let it go),
+//! or while it autoplays: a menu toggle per tile (kept in keep.rs; on by default for ambient kits such as
+//! life, off for games that wait for keys). An autoplaying tile ticks only while it is on screen (its
+//! workspace up, not scrolled away, not under a window), at half its rate on Lean and not at all on Turbo;
+//! keys still go only to the tile the user is with. A tile at rest costs nothing: no ticks, no frames. Ticks are deadlines of the state loop (wake.rs), at
 //! most 15 a second; each applies `every.do` and logic's `tick` to the state in memory, which is written
 //! to state.json at most every few seconds and when the tile stops running.
 //!
@@ -18,6 +21,27 @@ use os_genui::program::Program;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+/// Kits that play by themselves unless the user turns it off (an ambient simulation; a game that waits
+/// for keys does not).
+pub(crate) const AMBIENT_KITS: &[&str] = &["life"];
+/// On Lean, an autoplaying tile the user is not with ticks at most this often.
+const LEAN_MIN_MS: u64 = 250;
+
+/// Does a tile tick by itself now: autoplay on, on screen, not on Turbo.
+pub(crate) fn autoplays(on: bool, visible: bool, turbo: bool) -> bool {
+    on && visible && !turbo
+}
+
+/// A tile's tick interval: its own while the user is with it; an autoplaying tile at half its rate on
+/// Lean (at least LEAN_MIN_MS).
+pub(crate) fn pace(ms: u64, with_user: bool, lean: bool) -> u64 {
+    if with_user || !lean {
+        ms
+    } else {
+        (ms * 2).max(LEAN_MIN_MS)
+    }
+}
 
 /// How often a running tile's state is written to disk.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -69,6 +93,33 @@ impl Shell {
         ids.dedup();
         ids.retain(|id| visible.contains(id) && self.program(id).is_some() && self.stopped(id).is_none());
         ids
+    }
+
+    /// The tile has ticks (`every`): its menu offers autoplay.
+    pub(crate) fn ticks(&self, id: &str) -> bool {
+        self.program(id).is_some_and(|p| p.every.is_some())
+    }
+
+    /// Autoplay as the user set it, else the tile's default.
+    pub(crate) fn autoplay_on(&self, id: &str) -> bool {
+        self.canvas.keep.autoplay(id).unwrap_or_else(|| self.canvas.views.get(id).is_some_and(|v| v.autoplay))
+    }
+
+    /// Tiles that tick now, and whether the user is with each: the running ones, then those that
+    /// autoplay (on screen, not on Turbo).
+    fn ticking_tiles(&self) -> Vec<(String, bool)> {
+        let running = self.running_tiles();
+        let turbo = os_ui::look::look().turbo;
+        let visible = self.visible_tiles();
+        let mut auto: Vec<String> = self
+            .canvas
+            .views
+            .keys()
+            .filter(|id| !running.contains(id) && self.ticks(id) && self.stopped(id).is_none() && autoplays(self.autoplay_on(id), visible.contains(*id), turbo))
+            .cloned()
+            .collect();
+        auto.sort();
+        running.into_iter().map(|id| (id, true)).chain(auto.into_iter().map(|id| (id, false))).collect()
     }
 
     /// Why the tile stopped, while it is the version that failed.
@@ -161,7 +212,7 @@ impl Shell {
     /// When the next tick is due (a deadline of the state loop).
     pub(crate) fn play_wake(&self) -> Option<Instant> {
         let opening = self.play.opening.as_ref().map(|o| o.at + OPEN_WINDOW);
-        let ticks = self.running_tiles().into_iter().filter_map(|id| {
+        let ticks = self.ticking_tiles().into_iter().filter_map(|(id, _)| {
             let p = self.program(&id)?;
             let data = self.source_data(&id).cloned().unwrap_or(Value::Null);
             p.ticking(&self.canvas.views[&id].state, &data, os_genui::apps::clock_now()).then(|| self.play.next.get(&id).copied().unwrap_or_else(Instant::now))
@@ -172,15 +223,17 @@ impl Shell {
     /// Runs the ticks that are due and follows a window a tile opened. True when a tile changed.
     pub(crate) fn tick_play(&mut self) -> bool {
         self.follow_open();
-        let running = self.running_tiles();
-        // Tiles that stopped running forget their clock, and their state is written.
-        self.play.next.retain(|id, _| running.contains(id));
-        if !self.play.unsaved.iter().all(|id| running.contains(id)) {
+        let ticking = self.ticking_tiles();
+        let lean = os_ui::look::look().tier == os_ui::look::Tier::Lean;
+        let has = |id: &str| ticking.iter().any(|(t, _)| t == id);
+        // Tiles that stopped ticking forget their clock, and their state is written.
+        self.play.next.retain(|id, _| has(id));
+        if !self.play.unsaved.iter().all(|id| has(id)) {
             self.save_played(true);
         }
         let now = Instant::now();
         let mut changed = false;
-        for id in running {
+        for (id, with_user) in ticking {
             let Some(p) = self.program(&id).cloned() else { continue };
             let Some(every) = &p.every else { continue };
             let data = self.source_data(&id).cloned().unwrap_or(Value::Null);
@@ -191,7 +244,7 @@ impl Shell {
             let dt = self.play.last.get(&id).map_or(every.ms as f32 / 1000.0, |t| now.duration_since(*t).as_secs_f32().min(1.0));
             self.play.last.insert(id.clone(), now);
             // Late ticks are not caught up: the next one is a whole interval from now.
-            self.play.next.insert(id.clone(), now + Duration::from_millis(every.ms));
+            self.play.next.insert(id.clone(), now + Duration::from_millis(pace(every.ms, with_user, lean)));
             if !every.ops.is_empty() {
                 let Some(view) = self.canvas.views.get_mut(&id) else { continue };
                 let before = view.state.clone();
@@ -293,6 +346,20 @@ mod tests {
 
     fn win(address: &str, ws: i64, floating: bool) -> crate::hyprws::Win {
         crate::hyprws::Win { address: address.into(), class: "foot".into(), title: String::new(), ws, monitor: 0, rect: (0.0, 0.0, 0.0, 0.0), floating, focus: 0 }
+    }
+
+    #[test]
+    fn autoplay_keeps_to_the_screen_and_the_pace() {
+        assert!(autoplays(true, true, false));
+        assert!(!autoplays(true, false, false), "offscreen, under a window or on another workspace: paused");
+        assert!(!autoplays(true, true, true), "Turbo stops it");
+        assert!(!autoplays(false, true, false), "turned off in its menu");
+        // Full keeps the tile's own rate; Lean halves an autoplaying tile's (at least 250 ms), not the one in use.
+        assert_eq!(pace(120, false, false), 120);
+        assert_eq!(pace(120, false, true), 250);
+        assert_eq!(pace(400, false, true), 800);
+        assert_eq!(pace(120, true, true), 120);
+        assert!(AMBIENT_KITS.contains(&"life") && !AMBIENT_KITS.contains(&"snake"));
     }
 
     #[test]

@@ -187,6 +187,8 @@ pub(super) fn life(cx: &Cx) -> Result<Value, String> {
         "spec": col(vec![grid, line(status)]),
         "state": { "w": w, "h": h, "grid": life_seed(w, h), "gen": 0, "running": true },
         "every": { "ms": 120, "while": "=state.running" },
+        // An ambient simulation: it plays on the desktop by itself (the menu turns it off).
+        "autoplay": true,
         "keys": ["space", "n", "r", "c"],
         "logic": LIFE.trim(),
     }))
@@ -250,6 +252,10 @@ mod tests {
         }
         s["grid"] = json!(g);
         let n = logic.tick(&s, 0.12, 1).unwrap();
+        // Steps, not the wall clock, decide (os-logic): a tick of this board stays well inside the
+        // budget on any machine, and under the floor where the clock counts at all.
+        let used = logic.steps_used();
+        assert!(used < os_logic::TIME_MIN_STEPS, "a life tick took {used} steps");
         let cell = |v: &Value, x: usize, y: usize| v["grid"][y][x].as_i64().unwrap();
         assert_eq!((cell(&n, 5, 4), cell(&n, 5, 5), cell(&n, 5, 6), cell(&n, 4, 5)), (1, 1, 1, 0));
         assert_eq!((cell(&n, 20, 10), cell(&n, 21, 11)), (1, 1));
@@ -262,5 +268,8 @@ mod tests {
         // A whole run of the seeded world stays inside the limits.
         let s = run(&a, &[], 60);
         assert_eq!(s["gen"], 60);
+        // An ambient simulation plays on the desktop by itself; snake waits for keys.
+        assert_eq!(a["autoplay"], true);
+        assert!(args("snake", "2x2").get("autoplay").is_none());
     }
 }

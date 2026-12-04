@@ -116,6 +116,9 @@ pub struct ArtifactView {
     /// Made from a designed kit (`"kit"` in view.json; the catalog's widgets): it is drawn only at the
     /// sizes it has a design for, its own and its views.
     pub designed: bool,
+    /// The tile plays by itself by default (view.json `autoplay`, or an ambient kit such as life); the
+    /// user's choice in its menu wins (keep.rs).
+    pub autoplay: bool,
     /// The kit it was made from and its parameters (`"kit": {id, params}`; Null for a hand-written
     /// spec): Gravity matches the focused window against them (gravity.rs).
     pub kit: Value,
@@ -344,6 +347,7 @@ pub(crate) fn view_from(v: &Value, id: &str, modified: SystemTime, state: Value)
             .filter_map(|(s, spec)| Some((os_bento::parse_size(s)?, spec.clone())))
             .collect(),
         designed: v["kit"].is_object(),
+        autoplay: v["autoplay"].as_bool().unwrap_or_else(|| crate::play::AMBIENT_KITS.contains(&v["kit"]["id"].as_str().unwrap_or(""))),
         kit: v.get("kit").filter(|k| k.is_object()).cloned().unwrap_or(Value::Null),
         priority: match (v["salience"].as_str(), v["material"].as_str(), v["tone"].as_str()) {
             (Some("ambient"), _, _) => -1,

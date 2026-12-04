@@ -465,6 +465,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_copy" => ("Copy", "Kopyala"),
         "m_info" => ("Info", "Bilgi"),
         "m_pin" => ("Pin", "Sabitle"),
+        "m_autoplay_on" => ("Autoplay", "Kendi oynasın"),
+        "m_autoplay_off" => ("Stop autoplay", "Kendi oynamasın"),
         "m_unpin" => ("Unpin", "Sabitlemeyi kaldır"),
         "pinned" => ("PINNED", "SABİT"),
         // Gravity: the rail of tiles beside the focused window (rail.rs)

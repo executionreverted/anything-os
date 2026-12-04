@@ -61,6 +61,8 @@ pub enum Action {
     Info(String),
     /// Pin or unpin a tile (pinned tiles stay; keep.rs).
     Pin(String),
+    /// Turn a running tile's autoplay on or off (play.rs).
+    Autoplay(String, bool),
     /// Open a file or folder with its default app.
     OpenFile(String),
     /// A prompt about a tile (an agent item of its menu): the tile is referenced, `confirm` asked first.
@@ -289,6 +291,11 @@ impl Shell {
             let (label, glyph) = if pinned { (i18n::t("m_unpin"), Icon::PinOff) } else { (i18n::t("m_pin"), Icon::Pin) };
             items.push(Item::new(label, Action::Pin(id.to_string())).icon(glyph));
         }
+        if self.ticks(id) {
+            let on = self.autoplay_on(id);
+            let (label, glyph) = if on { (i18n::t("m_autoplay_off"), Icon::Pause) } else { (i18n::t("m_autoplay_on"), Icon::Play) };
+            items.push(Item::new(label, Action::Autoplay(id.to_string(), !on)).icon(glyph));
+        }
         items.push(Item::new(i18n::t("m_refer"), Action::Refer(id.to_string())).icon(Icon::Paperclip));
         if !view.deck {
             items.push(Item::new(i18n::t("m_export"), Action::Export(id.to_string())).icon(Icon::Share));
@@ -404,6 +411,7 @@ impl Shell {
             Action::Catalog => self.open_catalog(),
             Action::Info(id) => self.open_info(&id),
             Action::Pin(id) => self.canvas.keep.toggle_pin(&id),
+            Action::Autoplay(id, on) => self.canvas.keep.set_autoplay(&id, on),
             Action::OpenFile(path) => crate::info::open_file(&path),
             Action::TilePrompt { id, prompt, confirm } => self.tile_prompt(&id, prompt, confirm),
             Action::Export(id) => self.export_tile(&id),
