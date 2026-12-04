@@ -2,8 +2,10 @@
 //! warm paper surfaces, graphite ink, 1 px seams between modules, mono labels that carry real data, and
 //! colour only where it has a job: orange is the action / the active thing, blue is the agent (its
 //! presence and the text it wrote), red is only NEEDS-YOU (plus the key datum and destructive keys, the
-//! red ledger). Nothing's 7×7 dot glyphs stay the display voice, printed as ink on paper or on a plate.
-//! Tiles and workspaces may own one hue from the plate ring (`Plate`), at most two plates per scene.
+//! red ledger). Instrument Grid: tiles sit on a visible column grid, share one panel colour (`cell`, tinted
+//! only by state), and print their figures in tabular sans (`tabular`); the 7×7 dot glyphs are kept for
+//! live timer and counter readouts. Tiles and workspaces may own one hue from the plate ring (`Plate`):
+//! on a tile it is only the square hue chip in its header.
 //!
 //! Three themes share one token table (`Tokens`): Paper (default, light), Graphite (its dark variant,
 //! never black) and Signal (graphite with acid poster blocks). The theme comes from settings.json
@@ -496,6 +498,11 @@ pub fn mono() -> &'static str {
     }
 }
 
+/// Tabular figures: digits of one width, so a changing number does not jitter (hero numbers).
+pub fn tabular() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 pub fn sans() -> &'static str {
     if cfg!(windows) {
         "Segoe UI"
@@ -518,8 +525,63 @@ pub fn tone(t: &str) -> Rgba {
     }
 }
 
-/// The plate ring: a tile or a workspace may own one hue (at most two plates per scene). Ink on a
-/// plate is dark, except on blue where it is paper. Red is not a plate: it stays the alarm.
+/// What a tile's cell reports (Instrument Grid): every tile is printed on the one panel colour of the
+/// theme, and colour reaches the cell only when its state calls for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CellState {
+    /// Ink on the panel.
+    #[default]
+    Rest,
+    /// Something wants a look or a press (a warning, a command waiting for the user's yes): the action hue.
+    Attention,
+    /// Something is failing (a broken source, a red CI run): the needs-you red.
+    Failing,
+}
+
+impl CellState {
+    /// The stronger of two states.
+    pub fn max(self, other: CellState) -> CellState {
+        let rank = |s: CellState| match s {
+            CellState::Rest => 0,
+            CellState::Attention => 1,
+            CellState::Failing => 2,
+        };
+        if rank(other) > rank(self) { other } else { self }
+    }
+}
+
+/// How far a state pulls the panel toward its hue: a tint, never a fill (ink stays readable on it, tested).
+fn cell_tint(state: CellState, light: bool) -> f32 {
+    match (state, light) {
+        (CellState::Rest, _) => 0.0,
+        (CellState::Attention, true) => 0.10,
+        (CellState::Attention, false) => 0.07,
+        (CellState::Failing, true) => 0.10,
+        (CellState::Failing, false) => 0.09,
+    }
+}
+
+/// A cell's (fill, seam) as 0xRRGGBB for a theme: the panel and its seam at rest, both pulled toward
+/// the state's hue otherwise.
+pub fn cell_of(t: &Tokens, light: bool, state: CellState) -> (u32, u32) {
+    let hue = match state {
+        CellState::Rest => return (t.panel, t.seam),
+        CellState::Attention => t.action,
+        CellState::Failing => t.needs,
+    };
+    let k = cell_tint(state, light);
+    (mix_u32(t.panel, hue, k), mix_u32(t.seam, hue, (k * 4.0).min(0.6)))
+}
+
+/// The current theme's cell (fill, seam) for a state.
+pub fn cell(state: CellState) -> (Rgba, Rgba) {
+    let (fill, seam) = cell_of(tokens(), is_light(), state);
+    (rgb(fill), rgb(seam))
+}
+
+/// The plate ring: a tile or a workspace may own one hue. On a tile it is only the square hue chip in
+/// its header (the cell stays the panel colour); a workspace shows it as the seam under the bar and on its
+/// tab. Ink on a plate is dark, except on blue where it is paper. Red is not a plate: it stays the alarm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Plate {
     Yellow,
@@ -778,6 +840,31 @@ mod tests {
                 assert!((r - g).abs() <= 12 && (r - b).abs() <= 24 && (g - b).abs() <= 24, "{name}: {c:06x} is not a neutral");
             }
         }
+    }
+
+    #[test]
+    fn cells_share_one_panel_and_tint_only_by_state() {
+        for (name, t) in THEMES {
+            let light = name == "paper";
+            assert_eq!(cell_of(&t, light, CellState::Rest), (t.panel, t.seam), "{name}: one panel colour at rest");
+            let (fail, fail_seam) = cell_of(&t, light, CellState::Failing);
+            let (warn, _) = cell_of(&t, light, CellState::Attention);
+            assert_ne!(fail, t.panel, "{name}: failing tints the cell");
+            assert_ne!(warn, t.panel, "{name}: attention tints the cell");
+            assert_ne!(fail, warn);
+            // The tint leans toward its hue: red's channel grows against the panel's for a failing cell.
+            let ch = |c: u32, s: u32| ((c >> s) & 0xff) as i32;
+            assert!(ch(fail, 16) - ch(fail, 0) > ch(t.panel, 16) - ch(t.panel, 0), "{name}: failing leans red");
+            assert!(ch(fail_seam, 16) - ch(fail_seam, 0) > ch(t.seam, 16) - ch(t.seam, 0));
+            for (what, bg) in [("failing", fail), ("attention", warn)] {
+                check(name, &format!("ink on a {what} cell"), t.ink, bg, 4.5);
+                check(name, &format!("ink2 on a {what} cell"), t.ink2, bg, 4.5);
+                check(name, &format!("ink3 on a {what} cell"), t.ink3, bg, 3.0);
+            }
+        }
+        assert_eq!(CellState::Rest.max(CellState::Failing), CellState::Failing);
+        assert_eq!(CellState::Failing.max(CellState::Attention), CellState::Failing);
+        assert_eq!(CellState::Attention.max(CellState::Rest), CellState::Attention);
     }
 
     #[test]
