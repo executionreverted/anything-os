@@ -34,6 +34,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod bellwatch;
+
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 32.0;
@@ -501,6 +503,8 @@ struct TermView {
     was_focused: Option<bool>,
     /// Fractional wheel lines carried between trackpad events.
     scroll_acc: f32,
+    /// What the Doorbell's watcher sees of the output (bellwatch.rs).
+    seen: Arc<bellwatch::Seen>,
 }
 
 impl TermView {
@@ -522,6 +526,18 @@ impl TermView {
         };
         let ws = WindowSize { num_lines: rows, num_cols: cols, cell_width: 8, cell_height: 18 };
         let pty = match tty::new(&options, ws, 0) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("os-term: could not start the command: {e}");
+                std::process::exit(1);
+            }
+        };
+        // The Doorbell watches the output and the foreground program (bellwatch.rs).
+        let seen = Arc::new(bellwatch::Seen::default());
+        if let Ok(master) = pty.file().try_clone() {
+            bellwatch::spawn(seen.clone(), master);
+        }
+        let pty = match bellwatch::Tee::new(pty, seen.clone()) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("os-term: could not start the command: {e}");
@@ -563,6 +579,7 @@ impl TermView {
             bell_until: None,
             was_focused: None,
             scroll_acc: 0.0,
+            seen,
         }
     }
 
@@ -654,6 +671,7 @@ impl TermView {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let body = if bracketed { format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")) } else { text.replace("\r\n", "\r").replace('\n', "\r") };
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.seen.input();
         self.write(body.into_bytes());
     }
 
@@ -777,6 +795,7 @@ impl TermView {
         };
         if let Some(seq) = seq {
             self.term.lock().scroll_display(Scroll::Bottom);
+            self.seen.input();
             self.write(seq.into_bytes());
             cx.stop_propagation();
         }

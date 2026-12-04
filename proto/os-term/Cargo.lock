@@ -3702,6 +3702,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-bell"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-term"
 version = "0.1.0"
 dependencies = [
@@ -3709,8 +3716,11 @@ dependencies = [
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
+ "libc",
  "log",
+ "os-bell",
  "os-ui",
+ "polling",
 ]
 
 [[package]]

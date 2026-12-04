@@ -11,3 +11,8 @@ alacritty_terminal = "0.25"
 os-ui = { path = "../os-ui" }
 env_logger = "0.11"
 log = "0.4"
+# The Doorbell (bellwatch.rs): OSC 9 / 777 and the idle guess ring os-bell's bus; polling's types are the
+# PTY wrapper's (the same major as alacritty_terminal's), libc reads the foreground group.
+os-bell = { path = "../os-bell" }
+polling = "3"
+libc = "0.2"
