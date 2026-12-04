@@ -10,6 +10,7 @@
 //! workspace compose turns (workspaces.rs).
 mod artifact;
 mod attic;
+mod autofix;
 mod brief;
 mod bulk;
 mod collections;
@@ -19,11 +20,14 @@ mod desktop;
 mod draft;
 mod fsops;
 mod history;
+mod intents;
 mod inbox;
+mod kits;
 mod lang;
 mod layout;
 mod memory;
 mod ostools;
+mod patch;
 mod paths;
 mod preview;
 mod probe;

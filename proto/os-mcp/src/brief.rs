@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 pub const DESIGN_BRIEF: &str = "\
 DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing). Make it beautiful unless told otherwise.
-1 Use a recipe when one fits (render_ui RECIPES): it is designed for every size. Write a spec only when none fits.
+1 Tiles: a kit first (tile_kit), tile_patch to change one, a spec last (MAKE in render_ui). Kits fit every size.
 2 Compose: one hero, large (Display, Metric, Ring), from real data; supporting facts in a structured grid (KeyValue
   rows, a Metric row); a visual when the data allows (Chart, Sparkline, Ring, Calendar). Align left edges, one gap
   size. A 1x1 or 2x1 tile needs no hero: never add a Pattern, Glyph or a Display of the title to have one.
@@ -22,22 +22,29 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
 9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
   steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
-10 Write in the language the last result names (LANG). Sound and motion are automatic; opt in only where it helps:
-  marquee:true (Text, Heading, List, NowPlaying) scrolls a line too long for its tile; List rotate:6 shows one item at a
-  time (a feed or quotes in a 2x1); typewriter:true types a short text in once; pulse:true lights a changed value. At most
-  two marquee/rotate per tile, none in a 1x1: {\"type\":\"List\",\"props\":{\"items\":\"{{hits|take:8|pluck:title}}\",\"rotate\":6}}";
+10 Write in the language the last result names (LANG). Motion is opt-in: marquee:true (Text, Heading, List,
+  NowPlaying) scrolls a long line; List rotate:6 shows one item at a time; typewriter:true types a short text once;
+  pulse:true lights a changed value. At most two marquee/rotate per tile, none in a 1x1.";
+
+/// How a tile is made, fastest first (render_ui): kits, patches, recall, then the recipes no kit covers.
+pub fn make_order() -> String {
+    format!(
+        "MAKE, fastest first: tile_kit; tile_patch to change a tile (never render it again); tile_recall for one \
+         made before; recipe + fields (+ source) for:\n{}",
+        crate::recipes::catalog_text_of(&["calendar", "agenda", "ticker", "quote", "note", "contact"])
+    )
+}
 
 /// How a set of tiles is built (render_ui and render_many only).
 pub const DASHBOARD: &str = "\
 DASHBOARD (several tiles, \"make me a dashboard\"): ONE render_many call with every tile is the whole job; its result is
 the review (FIXED, LINT, source check, desktop map). Then reply in one line. No list_ui, preview, get_design_guide or
 curl before or after: [OS context] lists the desktop and render probes each source.
-- One tile per interest the user names, with live data or something to do. Software: feed of
-  https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=8 (items hits, key title). Memes: an Image of
-  https://meme-api.com/gimme/ProgrammerHumor ({{url}}, caption {{title}}). A hobby community (eurorack, synths,
-  photography): feed of https://meme-api.com/gimme/<subreddit>/5 (items memes, key title). Music: recipe media only
-  when a player runs, else a feed or links. \"Tools\": small apps the user acts in: todo, a note Input, countdown,
-  quick links (Buttons with run xdg-open https://...). Never one tile that merely lists the interests.
+- Tiles may be kit calls {kit, params, id}. One per interest the user names, with live data or something to do.
+  Software: kit feed {url: https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=8, items: hits, key:
+  title}. Memes: an Image of https://meme-api.com/gimme/ProgrammerHumor ({{url}}, caption {{title}}). A hobby
+  (synths): kit feed of https://meme-api.com/gimme/<subreddit>/5 (items memes, key title). Music: kit nowplaying
+  only when a player runs. Tools: kits. Never one tile that merely lists the interests.
 - Minimal, small, \"az yer\": 1x1 and 2x1 (2x2 for one picture); 3x2 or larger only when asked. 4 to 6 tiles.
 - An empty state is never a hero: no player, no data, no tile.";
 

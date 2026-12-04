@@ -26,6 +26,11 @@ fn versions(id: &str) -> Vec<u32> {
     v
 }
 
+/// The newest saved version's number.
+pub fn latest(id: &str) -> Option<u32> {
+    versions(id).last().copied()
+}
+
 /// Saves the current version of an artifact (view.json and deck.json) before it changes.
 pub fn push(id: &str, note: &str) -> Result<(), String> {
     let Some(view) = read_view(id) else { return Ok(()) };

@@ -108,9 +108,36 @@ pub fn touch(view: &mut Value) {
     }
 }
 
+/// How the tile was generated this time, in `provenance.gen` (the Info view shows it in one line):
+/// {"via": "kit habits" | "recipe weather" | "spec" | "patch", "ms": since the turn began, "calls": tool
+/// calls of the turn so far, "bytes": the size of spec and detail as JSON}.
+pub fn gen(view: &mut Value, via: &str) {
+    let bytes = view["spec"].to_string().len() + view.get("detail").map_or(0, |d| d.to_string().len());
+    let mut g = json!({ "via": via, "bytes": bytes, "calls": crate::turnlog::calls() });
+    if let Some(at) = turn().and_then(|t| t["at"].as_u64()) {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        g["ms"] = json!(now_ms.saturating_sub(at * 1000));
+    }
+    if !view["provenance"].is_object() {
+        view["provenance"] = json!({});
+    }
+    view["provenance"]["gen"] = g;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gen_records_how_a_tile_was_made() {
+        let mut v = json!({ "spec": { "type": "Text", "props": { "text": "hi" } }, "provenance": { "created": {} } });
+        gen(&mut v, "kit notes");
+        let g = &v["provenance"]["gen"];
+        assert_eq!(g["via"], "kit notes");
+        assert_eq!(g["bytes"].as_u64(), Some(v["spec"].to_string().len() as u64));
+        assert!(g["calls"].is_u64());
+        assert!(v["provenance"]["created"].is_object(), "the rest of provenance stays");
+    }
 
     #[test]
     fn sources_put_the_live_source_first_and_keep_earlier_reads() {

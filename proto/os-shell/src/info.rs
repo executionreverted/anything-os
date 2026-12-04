@@ -123,6 +123,31 @@ fn section(name: &str, body: impl IntoElement, pal: &Palette) -> AnyElement {
     div().flex().items_start().gap(px(16.0)).child(label(name, pal)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.0)).child(body)).into_any_element()
 }
 
+/// "KIT HABITS  1.4 S  2 CALLS  0.9 KB": how the tile was last generated (via, time since the turn
+/// began, tool calls of the turn, spec size). None for tiles from before it was recorded.
+pub(crate) fn gen_line(g: &Value) -> Option<String> {
+    let via = g["via"].as_str()?;
+    let (kind, name) = via.split_once(' ').unwrap_or((via, ""));
+    let mut parts = vec![match kind {
+        "kit" => i18n::tf("gen_kit", name),
+        "recipe" => i18n::tf("info_recipe", name),
+        "patch" => i18n::t("gen_patch").to_string(),
+        _ => i18n::t("gen_spec").to_string(),
+    }];
+    if let Some(ms) = g["ms"].as_u64() {
+        let secs = format!("{:.1}", ms as f64 / 1000.0);
+        let secs = if matches!(i18n::lang(), i18n::Lang::Tr) { secs.replace('.', ",") } else { secs };
+        parts.push(i18n::tf("gen_secs", secs));
+    }
+    if let Some(n) = g["calls"].as_u64().filter(|n| *n > 0) {
+        parts.push(i18n::tf("gen_calls", n));
+    }
+    if let Some(b) = g["bytes"].as_u64() {
+        parts.push(format!("{:.1} KB", b as f64 / 1024.0));
+    }
+    Some(parts.join("  "))
+}
+
 fn sub(text: String, pal: &Palette) -> gpui::Div {
     div().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.upper())
 }
@@ -312,6 +337,11 @@ impl Shell {
             h += 6.0 + 14.0;
             let recipe = i18n::tf("info_recipe", r);
             own = own.child(Self::copyable(sub(recipe.clone(), &pal), recipe, id, cx));
+        }
+        // How it was generated: one mono line (os-mcp provenance.rs `gen`).
+        if let Some(line) = gen_line(&p["gen"]) {
+            h += 6.0 + 14.0;
+            own = own.child(Self::copyable(sub(line.clone(), &pal), line, id, cx));
         }
         sections.push(section(i18n::t("info_agent"), own, &pal));
 

@@ -180,3 +180,83 @@ fn collection_tools_and_tiles_share_one_store() {
     let journal = std::fs::read_to_string(dir.join(".journal.jsonl")).unwrap();
     assert_eq!(journal.lines().count(), 4, "create, two inserts and a delete: {journal}");
 }
+
+/// Fast generation end to end: a kit, a param patch, recall, AutoFix, a spec patch with undo, kits in
+/// render_many, a refused patch, and a copy of a kit tile.
+#[test]
+fn kits_patch_recall_and_autofix() {
+    let (replies, home) = run_with("kits.jsonl", |home| {
+        let state = home.join(".local/state/os-shell");
+        std::fs::create_dir_all(&state).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let turn = serde_json::json!({ "kind": "user", "prompt": "make me a habit tracker", "at": now, "agent": "fixture" });
+        std::fs::write(state.join("turn.json"), turn.to_string()).unwrap();
+    });
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    let view = |id: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(home.join(format!("artifacts/{id}/view.json"))).unwrap()).unwrap() };
+
+    let t = text(2);
+    assert!(t.contains("Tile \"habits\" placed") && t.contains("FIXED: kit habits"), "{t}");
+    // The replies come first; the files show where the whole fixture left them.
+    let first: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/habits/history/001.json")).unwrap()).unwrap();
+    assert_eq!(first["view"]["provenance"]["gen"]["via"], "kit habits");
+    assert!(first["view"]["provenance"]["gen"]["ms"].is_u64() && first["view"]["provenance"]["gen"]["bytes"].as_u64().unwrap() > 100);
+
+    let t = text(3);
+    assert!(t.starts_with("Patched \"habits\": replace /params/habits, replace /title. Undo: revert {\"id\":\"habits\",\"version\":1}"), "{t}");
+    let v = view("habits");
+    assert_eq!(v["title"], "Daily");
+    assert_eq!(v["kit"]["params"]["habits"], serde_json::json!(["Run", "Read", "Swim"]));
+    assert!(v["spec"].to_string().contains("Swim"));
+    assert_eq!(v["provenance"]["gen"]["via"], "patch");
+
+    let t = text(4);
+    assert!(t.starts_with("- habits \"Daily\" asked \"make me a habit tracker\": {\"kit\":\"habits\""), "{t}");
+
+    let t = text(5);
+    assert!(t.contains("FIXED: autofix") && t.contains("Row->Stack") && t.contains("Metrc->Metric"), "{t}");
+    let t = text(6);
+    assert!(t.contains("Patched \"load\"") && t.contains("\"version\":1"), "{t}");
+    let t = text(7);
+    assert!(t.contains("back at version"), "{t}");
+    // Reverted to the first version (AutoFixed); the patched one is in history.
+    let v = view("load");
+    assert_eq!(v["size"], "2x1");
+    assert_eq!(v["source"]["every"], 10);
+    assert_eq!(v["spec"]["children"][1]["props"]["label"], "Memory");
+    let patched: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/load/history/002.json")).unwrap()).unwrap();
+    assert_eq!(patched["view"]["spec"]["children"][1]["props"]["label"], "RAM");
+
+    let t = text(8);
+    assert!(t.contains("Rendered 2 tiles") && t.contains("kit counter") && t.contains("kit converter"), "{t}");
+    assert_eq!(view("water")["kit"]["params"]["goal"], 8.0);
+    let st: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/water/state.json")).unwrap()).unwrap();
+    assert_eq!(st["n"], 0);
+
+    let (t, err) = reply(&replies, 9);
+    assert!(err && t.contains("no such place"), "{t}");
+
+    let t = text(10);
+    assert!(t.contains("copy of \"water\""), "{t}");
+    assert_eq!(view("water-2")["kit"]["params"]["label"], "Coffee");
+    assert_eq!(view("water")["kit"]["params"]["label"], "Water");
+
+    // A data kit on a collection makes the collection and binds to it.
+    let t = text(11);
+    assert!(t.contains("Tile \"spend\" placed"), "{t}");
+    let v = view("spend");
+    assert_eq!(v["source"]["collection"], "expenses");
+    assert!(v["spec"].to_string().contains("\"to\":\"@expenses\""));
+    assert!(home.join(".local/share/os/collections/expenses.schema.json").exists());
+
+    // A recipe kit's param patch expands the recipe again.
+    let t = text(13);
+    assert!(t.contains("Patched \"checklist\": add /params/items/-"), "{t}");
+    let v = view("checklist");
+    assert_eq!(v["kit"]["params"]["items"], serde_json::json!(["Milk", "Bread", "Eggs"]));
+    assert!(v["spec"].to_string().contains("Eggs"));
+}

@@ -59,35 +59,33 @@ pub const TOOLS: &[Tool] = &[
 fn describe_render_ui() -> String {
     if workspaces::composer() {
         // Composing a workspace: no render_many, no shell to try URLs with; workspace rules instead.
-        return describe_render_ui_full("")
+        return describe_render_ui_full("", &format!("RECIPES: recipe + fields (+ source), no spec. A field is a path into the source's JSON (current.temp) or, with no source, the value itself.\n{}", recipes::catalog_text()))
             + "\nWORKSPACE: always pass workspace (the workspace you are composing) and ids starting with ws-<workspace>-. \
                Sources: url only (https, public hosts, no ${SECRET} headers); command sources are not available.";
     }
-    describe_render_ui_full(brief::DASHBOARD)
+    describe_render_ui_full(brief::DASHBOARD, &brief::make_order())
 }
 
-fn describe_render_ui_full(dashboard: &str) -> String {
+fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
     format!(
         "{}\n{dashboard}\n\nPuts a tile on the OS desktop (a 6-column bento grid; the OS draws the frame and title) when \
          the user asks to see, monitor or use something. A question or a request for ideas gets offer_choices, not \
          tiles. The same id again updates the tile; a new tile showing what a tile of that desktop shows is refused.\n\
-         RECIPES (preferred: designed for every size): recipe + fields (+ source), no spec. A field is a path into the \
-         source's JSON (\"current.temp\") or, with no source, the value itself.\n{}\n\
-         SPEC (when no recipe fits): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
+         {make}\n\
+         SPEC (last): an element tree {{\"type\", \"props\", \"children\"}}; every element also takes \
          key, min, span, grow and menu; no colour props, never a Card at the root.\nComponents (* = required):\n{}tone: {}. \
          Red only from tone accent/warn/bad, a Gauge, Ring or Progress past warn, a Chart highlight, a Timeline now or \
          a Shape accent: at most one per tile.\nsize (columns x rows): {}. material: glass (default), ceramic (only \
          today's single most important fact). salience ambient|normal|notable.\n\
          LAYOUT: the OS places, shrinks and grows tiles itself; the result ends with the desktop map. arrange only \
          when the user asks for another order or size.\n\
-         LIVE DATA: anything that changes gets a `source` the OS polls: {{\"url\": \"https://...\", \"every\": 600, \
-         \"headers\": {{...}}}} (JSON, every >= 30), {{\"command\": \"shell command printing JSON\", \"every\": 60}} or \
-         {{\"media\": true, \"player\": \"spotify\"}}. Non-JSON output becomes {{\"text\": ...}}. The render probes the \
-         source once and answers SOURCE OK (its keys) or UNBOUND paths: never curl or bash it first. Bind with \
-         {{{{path|filter}}}} (dots and [index]); filters: round fixed:N pct take:N tail:N pluck:key last max min sum abs \
-         sign upper time day date ago weather weather_icon (scalar filters map over arrays). A string that is exactly \
-         \"{{{{path}}}}\" takes the raw value (a List's items). {{{{clock|time}}}}, {{{{clock|day}}}}, {{{{clock|date}}}} \
-         are live; never type the current time or date. Secrets: ${{NAME}} from secrets.env. Prefer keyless APIs.\n\
+         LIVE DATA: a `source` the OS polls: {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, \
+         every >= 30), {{\"command\": \"shell command printing JSON\", \"every\": 60}} or {{\"media\": true}}; other \
+         output becomes {{\"text\"}}. The render probes it once (SOURCE OK with its keys, or UNBOUND): never curl it \
+         first. Bind {{{{path|filter}}}} (dots, [index]); filters: round fixed:N pct take:N tail:N pluck:key last max \
+         min sum abs sign upper time day date ago weather weather_icon. Exactly \"{{{{path}}}}\" is the raw value (a \
+         List's items). {{{{clock|time}}}}, {{{{clock|day}}}}, {{{{clock|date}}}} are live. Secrets: ${{NAME}} from \
+         secrets.env. Prefer keyless APIs.\n\
          NEXT STEPS: `actions`: one row of 1-3 chips; `menu`: up to 6 right-click items. Items: {{\"label\": a short \
          verb, \"icon\"?, one of \"prompt\" (runs through you), \"url\", \"file\", \"copy\", \"refresh\": true, \"run\" \
          (chips) or \"ask\" (menu)}}; destructive: \"danger\": true with \"confirm\".\n\
@@ -100,12 +98,10 @@ fn describe_render_ui_full(dashboard: &str) -> String {
          toggle, clear, append (value), remove (at), submit and load (Form records); and bridges: copy, paste \
          ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
          never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
-         under ~, asked once), run (an allowed argv) and ask (a prompt to you). The calculator, tasks, quicknote and \
-         pomodoro recipes are built this way.\n{}\n\
-         The result lists FIXED (applied for you) and LINT, and ends with LANG: the language to write in. A refusal \
-         says exactly what to change.",
+         under ~, asked once), run (an allowed argv) and ask (a prompt to you).\n{}\n\
+         The result lists FIXED (applied for you, AutoFix included) and LINT, and ends with LANG. A refusal says \
+         what to change; fix it with tile_patch.",
         brief::DESIGN_BRIEF,
-        recipes::catalog_text(),
         spec::catalog_text(),
         spec::tones().join(", "),
         SIZES.join(", "),
@@ -120,15 +116,12 @@ pub(crate) fn schema_render_ui() -> Value {
             "id": { "type": "string", "description": "short, stable id (lowercase, dashes). E.g. server-status" },
             "title": { "type": "string", "description": "short tile label (e.g. Istanbul, Servers)" },
             "size": { "type": "string", "enum": SIZES, "description": "tile size (default 2x1)" },
-            "recipe": { "type": "string", "enum": recipes::RECIPES.iter().map(|r| r.name).collect::<Vec<_>>(), "description": "a designed tile (see RECIPES); instead of spec" },
+            "recipe": { "type": "string", "description": "instead of spec (MAKE)" },
             "fields": { "type": "object", "description": "recipe fields: paths into the source's JSON, or values when there is no source" },
             "spec": { "type": "object", "description": "element tree (when no recipe fits)" },
             "detail": {
                 "type": "object",
-                "description": "optional focus view shown when the user opens the tile: an element tree with the same \
-                    components as spec (bindings and source data apply too). Give it when the tile summarizes something \
-                    bigger: the full list or table, extra metrics, explanations, sources, buttons. Omit it when the tile \
-                    already shows everything (such tiles then simply don't open)."
+                "description": "optional focus view when the user opens the tile (same components and bindings): the full list, more metrics, sources. Omit it when the tile shows everything."
             },
             "material": { "type": "string", "enum": MATERIALS },
             "motion": {
@@ -170,7 +163,7 @@ pub(crate) fn schema_render_ui() -> Value {
             "replace_kind": { "type": "boolean", "description": "true to replace a deck with this tile" },
             "state": {
                 "type": "object",
-                "description": "optional values for interactive elements by key (Toggle true/false, Slider number, Segmented value, Checklist {item id: done}); overrides what the user set. Omit it to keep the user's values."
+                "description": "values by element key; overrides what the user set (omit to keep them)"
             }
         }),
         &["id", "title"],
@@ -179,7 +172,7 @@ pub(crate) fn schema_render_ui() -> Value {
 
 /// A usable id from what the agent wrote ("Server Status" -> server-status), with a FIXED line when it
 /// had to change.
-fn normalize_id(raw: &str) -> (String, Option<String>) {
+pub(crate) fn normalize_id(raw: &str) -> (String, Option<String>) {
     let mut id = String::new();
     for c in raw.trim().chars().flat_map(char::to_lowercase) {
         let c = match c {
@@ -328,6 +321,11 @@ pub(crate) struct Prepared {
 }
 
 pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
+    // AutoFix (autofix.rs) repairs what has one obvious fix before anything is checked.
+    let mut autofixes = crate::autofix::Fixes::default();
+    let mut owned = args.clone();
+    crate::autofix::args(&mut owned, &mut autofixes);
+    let args = &owned;
     let (id, id_fixed) = normalize_id(arg(args, "id"));
     let id = id.as_str();
     writable_id(id)?;
@@ -380,6 +378,11 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         + actions.as_mut().map_or(0, spec::strip_emoji)
         + spec::strip_emoji(&mut title);
 
+    crate::autofix::tree(&mut spec, "spec", &mut autofixes);
+    if let Some(d) = detail.as_mut() {
+        crate::autofix::tree(d, "detail", &mut autofixes);
+    }
+    fixed.extend(autofixes.line());
     taste::repair(&mut spec, "spec", &mut fixed);
     if let Some(d) = detail.as_mut() {
         taste::repair(d, "detail", &mut fixed);
@@ -478,6 +481,8 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         lints.extend(shown_elsewhere(id, &view));
     }
     provenance::stamp(&mut view, old.as_ref());
+    let via = recipe.map_or("spec".to_string(), |r| format!("recipe {}", r.name));
+    provenance::gen(&mut view, &via);
     Ok(Prepared { id: id.to_string(), view, state, fixed, lints })
 }
 
@@ -615,12 +620,42 @@ impl Prepared {
     pub(crate) fn view(&self) -> &Value {
         &self.view
     }
+
+    /// A tile made by a kit: the view keeps the kit and its params (tile_patch re-expands it, tile_recall
+    /// offers it again); what the kit adjusted is reported first.
+    pub(crate) fn mark_kit(&mut self, tag: Value, notes: Vec<String>) {
+        let name = tag["id"].as_str().unwrap_or("").to_string();
+        self.view["kit"] = tag;
+        provenance::gen(&mut self.view, &format!("kit {name}"));
+        let mut line = format!("kit {name}");
+        if !notes.is_empty() {
+            line.push_str(&format!(": {}", notes.join("; ")));
+        }
+        self.fixed.retain(|f| !f.starts_with("recipe "));
+        self.fixed.insert(0, line);
+    }
+
+    /// A tile that tile_patch changed: what it was made from stays, the generation line says patch.
+    pub(crate) fn mark_patch(&mut self, keep: &[(&str, Value)]) {
+        for (k, v) in keep {
+            if !v.is_null() && self.view.get(*k).is_none() {
+                self.view[*k] = v.clone();
+            }
+        }
+        provenance::gen(&mut self.view, "patch");
+    }
 }
 
 /// Writes a validated tile; the replaced version (a deck's deck.json too) goes to history first.
 pub(crate) fn write(p: &Prepared) -> Result<(), String> {
+    write_noted(p, "replaced by render_ui").map(|_| ())
+}
+
+/// `write` with the note history keeps for the version it replaces; returns that version's number.
+pub(crate) fn write_noted(p: &Prepared, note: &str) -> Result<Option<u32>, String> {
     let Prepared { id, view, state, .. } = p;
-    history::push(id, "replaced by render_ui")?;
+    history::push(id, note)?;
+    let saved = history::latest(id);
     // State first: the shell reloads both when it sees view.json change.
     if let Some(st) = state {
         crate::fsops::write_json(&artifact::state_path(id), st)?;
@@ -628,16 +663,33 @@ pub(crate) fn write(p: &Prepared) -> Result<(), String> {
     if artifact::deck_path(id).exists() {
         std::fs::remove_file(artifact::deck_path(id)).map_err(|e| format!("could not replace the deck: {e}"))?;
     }
-    artifact::write_view(id, view)
+    artifact::write_view(id, view)?;
+    crate::intents::remember(id, view);
+    Ok(saved)
 }
 
 /// Writes a validated tile and says what happened.
 pub(crate) fn place(p: Prepared) -> Result<String, String> {
-    write(&p)?;
+    place_noted(p, "replaced by render_ui", None)
+}
+
+/// `place`, then the desktop map (tile_kit).
+pub(crate) fn place_with_map(p: Prepared) -> Result<String, String> {
+    let (id, view) = (p.id.clone(), p.view.clone());
+    Ok(with_map(place(p)?, &id, Some(&view)))
+}
+
+/// Writes a validated tile with the history note `note`; `head` replaces the first line of the result
+/// (it may name the saved version as {version}).
+pub(crate) fn place_noted(p: Prepared, note: &str, head: Option<&str>) -> Result<String, String> {
+    let saved = write_noted(&p, note)?;
     let Prepared { id, view, fixed, lints, .. } = p;
     let size = view["size"].as_str().unwrap_or("2x1");
     let live = if view.get("source").is_some() { " The OS keeps it updated from its source; no need to refresh it yourself." } else { "" };
-    let mut text = format!("Tile \"{id}\" placed on the desktop ({size}).{live} Call again with the same id to update it.");
+    let mut text = match head {
+        Some(h) => h.replace("{version}", &saved.map_or("-".into(), |n| n.to_string())),
+        None => format!("Tile \"{id}\" placed on the desktop ({size}).{live} Call again with the same id to update it."),
+    };
     for f in &fixed {
         text.push_str(&format!("\nFIXED: {f}"));
     }
@@ -669,7 +721,7 @@ fn recipe_variants(r: &recipes::Recipe, args: &Value, has_source: bool, data: Op
 }
 
 /// The result line with the desktop map after the change, when the shell has drawn the desktop.
-fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
+pub(crate) fn with_map(text: String, id: &str, view: Option<&Value>) -> String {
     match layout::map_after(id, view) {
         Some(map) => format!("{text}\n{map}"),
         None => text,

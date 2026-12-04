@@ -96,6 +96,12 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// Makes a collection with these fields unless it has them already (kits.rs: a data kit on a collection).
+pub fn ensure(name: &str, fields: &Value) -> Result<(), String> {
+    let fields = parse_fields_value(fields)?;
+    Store::open().create(name, &fields).map(|_| ())
+}
+
 fn create(args: &Value) -> Outcome {
     let name = arg(args, "name");
     let fields = parse_fields_value(opt(args, "fields").unwrap_or(&Value::Null))?;
