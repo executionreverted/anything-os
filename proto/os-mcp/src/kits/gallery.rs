@@ -136,8 +136,8 @@ fn moon(cx: &Cx) -> Result<Value, String> {
 
 fn ring_command(metric: &str) -> String {
     match metric {
-        "memory" => r#"free | awk '/^Mem:/{printf "{\"v\":%.0f}", $3/$2*100}'"#.to_string(),
-        "disk" => r#"df -P / | awk 'NR==2{printf "{\"v\":%d}", $5+0}'"#.to_string(),
+        "memory" => r#"free -m | awk '/^Mem:/{printf "{\"v\":%.0f,\"used\":\"%.1f\",\"free\":\"%.1f\"}", $3/$2*100, $3/1024, $7/1024}'"#.to_string(),
+        "disk" => r#"df -P -k / | awk 'NR==2{printf "{\"v\":%d,\"used\":\"%.0f\",\"free\":\"%.0f\"}", $5+0, $3/1048576, $4/1048576}'"#.to_string(),
         "battery" => r#"b=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1); if [ -n "$b" ]; then printf '{"v":%s,"status":"%s"}' "$(cat "$b/capacity")" "$(cat "$b/status")"; else printf '{"v":null,"status":"none"}'; fi"#.to_string(),
         _ => r#"c=$(top -bn1 | awk '/^%Cpu/{printf "%.0f", 100-$8; exit}'); h=${XDG_RUNTIME_DIR:-/tmp}/os-ring-cpu; echo "$c" >> "$h"; tail -n 40 "$h" > "$h.new" && mv "$h.new" "$h"; printf '{"v":%s,"history":[%s]}' "$c" "$(paste -sd, "$h")""#.to_string(),
     }
@@ -161,6 +161,10 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     let mut kids = vec![el("Ring", ring)];
     if cx.rows() > 1 && metric == "cpu" {
         kids.push(el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "height": 40 })));
+    }
+    if cx.rows() > 1 && (metric == "memory" || metric == "disk") {
+        let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
+        kids.push(el("KeyValue", json!({ "key": "sizes", "items": [{ "key": used, "value": "{{used}} GB" }, { "key": free, "value": "{{free}} GB" }] })));
     }
     let spec = if kids.len() == 1 { kids.remove(0) } else { col(kids) };
     let every = if metric == "cpu" { 5 } else { 60 };
