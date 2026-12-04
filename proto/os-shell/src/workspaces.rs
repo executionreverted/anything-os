@@ -508,6 +508,33 @@ mod tests {
     }
 
     #[test]
+    fn home_is_workspace_one_and_keeps_the_work_tiles() {
+        // The image's Home: workspace 1 under its old name, with the dot, showing the global tiles.
+        let root = include_str!("../../../image/rootfs/etc/os/workspaces/work.toml");
+        for line in ["name = \"work\"", "index = 1", "icon = \"dot\"", "label = { en = \"Home\", tr = \"Ev\" }"] {
+            assert!(root.contains(line), "{line}");
+        }
+        assert!(root.contains("show_global = true"));
+        // defs.json as os-ws writes it from that file.
+        let d = parse_defs(&json!({ "workspaces": [
+            { "name": "work", "index": 1, "label": { "en": "Home", "tr": "Ev" }, "icon": "dot", "hue": "stone",
+              "tiles": { "policy": "agent", "compose_hint": 4, "show_global": true } },
+            { "name": "fun", "index": 3, "label": { "en": "Fun" }, "tiles": { "show_global": false } }
+        ] }));
+        // Tiles made for "work" before the rename (by id, or by their workspace field) stay on Home, with
+        // the global desktop; Fun's never show there.
+        let order = ids(&["notes", "ws-work-todo", "old-work-tile", "ws-fun-news"]);
+        let owner_of = |id: &str| match id {
+            "old-work-tile" => Some("work".to_string()),
+            _ => owner(id, None, &d).map(String::from),
+        };
+        let on_home: Vec<String> = visible(&order, owner_of, Some(1), &d).into_iter().cloned().collect();
+        assert_eq!(on_home, ids(&["notes", "ws-work-todo", "old-work-tile"]));
+        assert_eq!(d[0].label_en, "Home");
+        assert_eq!(crate::bar::wstabs::resolve(&d[0].icon, &d[0].name, d[0].index, || None), crate::bar::wstabs::Logo::Dot);
+    }
+
+    #[test]
     fn hidden_globals_stay_hidden_without_own_tiles() {
         let d = defs();
         let order = ids(&["notes", "weather", "ws-fun-news"]);

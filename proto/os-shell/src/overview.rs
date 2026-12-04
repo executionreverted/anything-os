@@ -26,7 +26,7 @@
 //! when it opens, every second while it is open, and after each move; dispatches go through
 //! `hyprctl dispatch` with the Lua `hl.dsp` API, off the UI thread.
 use crate::apps::APPS;
-use crate::bar::ui::{dim, glyph, Rows, BRIEFCASE, DIGITS, GAMEPAD, SPARKLE, TARGET};
+use crate::bar::ui::{dim, glyph, Rows, DIGITS};
 use crate::desktop::{pixels, BOTTOM_RESERVE, COLS, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
 use crate::i18n::{self, Upper};
 use crate::workspaces::visible;
@@ -236,21 +236,9 @@ fn desktop_area(screen: (f32, f32)) -> Rect {
     ((screen.0 - w) / 2.0, DESK_TOP, w, screen.1 - BOTTOM_RESERVE - DESK_TOP)
 }
 
-/// A workspace's dot glyph: the one its definition names, else one for its name; None: its number.
+/// A workspace's dot glyph (the tabs' logo in the dot-matrix set, bar/wstabs.rs); None: its number.
 fn mark_rows(icon: &str, name: &str) -> Option<Rows> {
-    match icon {
-        "briefcase" => return Some(BRIEFCASE),
-        "target" | "crosshair" => return Some(TARGET),
-        "sparkle" | "sparkles" => return Some(SPARKLE),
-        "gamepad" | "gamepad-2" => return Some(GAMEPAD),
-        _ => {}
-    }
-    match name {
-        "work" => Some(BRIEFCASE),
-        "focus" => Some(TARGET),
-        "fun" => Some(GAMEPAD),
-        _ => None,
-    }
+    crate::bar::wstabs::mark_of(icon, name, 0)
 }
 
 /// What the keyboard highlights.

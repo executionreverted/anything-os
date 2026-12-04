@@ -1,5 +1,5 @@
 //! A workspace tab's settings menu (right click on a tab in the top bar, bar/wstabs.rs): its name, colour,
-//! window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
+//! logo (the dot or one of the curated icons, os-wsfiles logo.rs; an agent-drawn SVG shows as "own"), window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
 //! by itself, and "reset to default". It is a context menu (menu.rs): under the tab on a bare desktop,
 //! the Island's top segment when windows cover the desktop layer; a row with choices opens its page
 //! in its place.
@@ -22,6 +22,7 @@ const POLICIES: &[&str] = &["agent", "fixed", "none"];
 pub enum Page {
     Main,
     Hue,
+    Logo,
     Layout,
     Tiles,
     Hint,
@@ -84,6 +85,42 @@ fn hue_name(h: &str) -> &'static str {
     })
 }
 
+/// A logo's name in the menu (the icon shows beside it).
+pub(crate) fn logo_name(l: &str) -> &'static str {
+    i18n::t(match l {
+        "dot" => "logo_dot",
+        "house" | "home" => "logo_house",
+        "briefcase" => "logo_briefcase",
+        "code" => "logo_code",
+        "terminal" => "logo_terminal",
+        "palette" => "logo_palette",
+        "music" => "logo_music",
+        "gamepad-2" | "gamepad" => "logo_gamepad",
+        "scroll-text" => "logo_scroll",
+        "file-text" => "logo_file",
+        "sparkles" | "sparkle" => "logo_sparkles",
+        "crosshair" | "target" => "logo_target",
+        "image" => "logo_image",
+        "film" => "logo_film",
+        "star" => "logo_star",
+        "mail" => "logo_mail",
+        "calendar" => "logo_calendar",
+        "custom" => "logo_custom",
+        _ => "logo_other",
+    })
+}
+
+/// The pick list's name for an icon a definition holds ("target" is the crosshair).
+fn canonical_logo(icon: &str) -> &str {
+    match icon {
+        "target" => "crosshair",
+        "sparkle" => "sparkles",
+        "gamepad" => "gamepad-2",
+        "home" => "house",
+        i => i,
+    }
+}
+
 fn mode_name(m: &str) -> &'static str {
     i18n::t(match m {
         "monocle" => "mode_monocle",
@@ -127,6 +164,7 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
         Page::Main => vec![
             row(i18n::t("wsm_rename"), Some(Icon::Rename), WsAct::Rename(ws.clone())),
             row(i18n::tf("wsm_colour", hue_name(hue)), Some(Icon::Palette), WsAct::Open(ws.clone(), Page::Hue)),
+            row(i18n::tf("wsm_logo", logo_name(canonical_logo(&d.icon))), Some(crate::bar::wstabs::line_icon(&d.icon).unwrap_or(Icon::Dot)), WsAct::Open(ws.clone(), Page::Logo)),
             row(i18n::tf("wsm_layout", mode_name(&d.mode)), Some(Icon::Grid), WsAct::Open(ws.clone(), Page::Layout)),
             sep(),
             row(i18n::t("wsm_history"), Some(Icon::Clock), WsAct::History(ws.clone())),
@@ -143,6 +181,19 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
         Page::Hue => {
             let mut out = vec![back(), sep(), row(hue_name(""), check(hue.is_empty()), set("hue", ""))];
             out.extend(os_wsfiles::HUES.iter().map(|h| row(hue_name(h), check(*h == hue), set("hue", h))));
+            out
+        }
+        Page::Logo => {
+            // The dot, then the curated icons; an agent's drawing stays checked at the top while it is the logo.
+            let current = canonical_logo(&d.icon);
+            let mut out = vec![back(), sep()];
+            if current == os_wsfiles::logo::CUSTOM {
+                out.push(row(logo_name(current), Some(Icon::Check), set("icon", current)));
+            }
+            out.extend(os_wsfiles::logo::LOGOS.iter().map(|l| {
+                let glyph = if *l == current { Icon::Check } else { crate::bar::wstabs::line_icon(l).unwrap_or(Icon::Dot) };
+                row(logo_name(l), Some(glyph), set("icon", l))
+            }));
             out
         }
         Page::Layout => {
@@ -261,7 +312,7 @@ mod tests {
         let main = rows(&d, Page::Main);
         let a = acts(&main);
         assert_eq!(a[0], WsAct::Rename("work".into()));
-        for p in [Page::Hue, Page::Layout, Page::Tiles, Page::Hint] {
+        for p in [Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
             assert!(a.contains(&WsAct::Open("work".into(), p)), "{p:?}");
         }
         assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])]);
@@ -298,9 +349,13 @@ mod tests {
         let hints = sets(&rows(&d, Page::Hint));
         assert_eq!(hints.len(), HINTS.len());
         assert_eq!(hints[2], v(&["set", "work", "tiles.compose_hint", "4"]));
+        let logos = sets(&rows(&d, Page::Logo));
+        assert_eq!(logos.len(), os_wsfiles::logo::LOGOS.len(), "the dot and the curated icons");
+        assert_eq!(logos[0], v(&["set", "work", "icon", "dot"]));
+        assert!(logos.contains(&v(&["set", "work", "icon", "gamepad-2"])));
         // Only keys `os-ws set` takes (os-workspaces userset.rs SET_KEYS).
-        let keys = ["label.en", "label.tr", "hue", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
-        for p in [Page::Main, Page::Hue, Page::Layout, Page::Tiles, Page::Hint] {
+        let keys = ["label.en", "label.tr", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
+        for p in [Page::Main, Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
             for a in acts(&rows(&d, p)) {
                 if let WsAct::Set { key, .. } = a {
                     assert!(keys.contains(&key), "{key}");
@@ -319,6 +374,25 @@ mod tests {
             assert_eq!(checked.len(), 1, "{page:?}");
             assert_eq!(checked[0].label, i18n::t(current));
         }
+    }
+
+    #[test]
+    fn the_logo_page_checks_the_current_logo() {
+        let mut d = def();
+        d.icon = "target".into();
+        let r = rows(&d, Page::Logo);
+        let checked: Vec<&Row> = r.iter().filter(|r| r.icon == Some(Icon::Check)).collect();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].act, Some(WsAct::Set { ws: "work".into(), key: "icon", value: "crosshair".into() }), "an older name is its icon");
+        // An agent's drawing: its own row, checked, on top.
+        d.icon = "custom".into();
+        let r = rows(&d, Page::Logo);
+        assert_eq!(r[2].icon, Some(Icon::Check));
+        assert_eq!(r[2].label, logo_name("custom"));
+        assert_eq!(r.len(), 3 + os_wsfiles::logo::LOGOS.len());
+        // Home's dot.
+        d.icon = "dot".into();
+        assert_eq!(rows(&d, Page::Logo)[2].icon, Some(Icon::Check));
     }
 
     #[test]

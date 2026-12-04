@@ -16,6 +16,11 @@
 //! corner, or, without a picture (Lean, never seen yet), a card with the glyph and title. A click on a
 //! window goes there. Moving to another tab morphs the peek across; leaving the tab and the peek
 //! tucks it away.
+//!
+//! A tab's logo (`Logo`) is, in this order: the workspace's own SVG (`icon = "custom"` and a clean file
+//! in ~/.local/share/os/workspaces/logos, os-wsfiles logo.rs), the solid round dot (`dot`, Home's), a
+//! glyph of the bar's dot-matrix set, a line icon of the OS set, a glyph for a built-in workspace's
+//! name, its number.
 use super::panels::{Rows as PanelRows, HEAD, ROW};
 use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
@@ -23,8 +28,8 @@ use crate::i18n::Upper;
 use crate::topbar::{short, Bar, Module, Snap, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
-use gpui::{canvas, div, fill, img, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
-use os_ui::icons::tip;
+use gpui::{canvas, div, fill, img, point, prelude::*, px, size, svg, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
+use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
 use os_ui::style::Plate;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
@@ -110,29 +115,145 @@ impl Tabs {
     }
 }
 
-/// A workspace's dot glyph: the one its definition names, else one for its name, else its number as a
-/// dot digit (1 to 9); None: it shows its number as text.
-pub(crate) fn mark_of(icon: &str, name: &str, index: i64) -> Option<Rows> {
-    match icon {
-        "briefcase" => return Some(BRIEFCASE),
-        "target" | "crosshair" => return Some(TARGET),
-        "sparkle" | "sparkles" => return Some(SPARKLE),
-        "gamepad" | "gamepad-2" => return Some(GAMEPAD),
-        _ => {}
+/// The round dot as a 7×7 glyph, for the dot-matrix places (the switch hint, the overview).
+///
+/// . . # # # . .
+/// . # # # # # .
+/// # # # # # # #
+/// # # # # # # #
+/// # # # # # # #
+/// . # # # # # .
+/// . . # # # . .
+pub(crate) const DISC: Rows = [0b0011100, 0b0111110, 0b1111111, 0b1111111, 0b1111111, 0b0111110, 0b0011100];
+/// A house: a roof, the walls and a door.
+///
+/// . . . # . . .
+/// . . # . # . .
+/// . # . . . # .
+/// # # # # # # #
+/// . # . . . # .
+/// . # . # . # .
+/// . # # # # # .
+pub(crate) const HOUSE: Rows = [0b0001000, 0b0010100, 0b0100010, 0b1111111, 0b0100010, 0b0101010, 0b0111110];
+
+/// A workspace's logo as the tabs draw it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Logo {
+    /// Its own SVG (sanitised), drawn as a mask in the tab's ink.
+    Custom(Arc<[u8]>),
+    /// The solid round dot.
+    Dot,
+    /// A glyph of the bar's dot-matrix set (a digit for a workspace without a logo).
+    Glyph(Rows),
+    /// A line icon of the OS set.
+    Line(Icon),
+    /// Its number as text (no digit glyph past 9).
+    Number(i64),
+}
+
+/// A Lucide name of the OS icon set (older definitions say "target", "sparkle", "gamepad", "home").
+pub(crate) fn line_icon(name: &str) -> Option<Icon> {
+    let name = match name {
+        "target" => "crosshair",
+        "sparkle" => "sparkles",
+        "gamepad" => "gamepad-2",
+        "home" => "house",
+        n => n,
+    };
+    Icon::ALL.iter().copied().find(|i| i.name() == name && *i != Icon::Dot)
+}
+
+/// The bar's own dot-matrix glyph for an icon name.
+fn dot_glyph(icon: &str) -> Option<Rows> {
+    Some(match icon {
+        "briefcase" => BRIEFCASE,
+        "target" | "crosshair" => TARGET,
+        "sparkle" | "sparkles" => SPARKLE,
+        "gamepad" | "gamepad-2" => GAMEPAD,
+        "house" | "home" => HOUSE,
+        _ => return None,
+    })
+}
+
+/// The logo of a workspace (`custom`: its own SVG, read only when the definition asks for it). The order
+/// is the module's: own SVG, dot, dot glyph, line icon, a built-in's glyph by name, its number.
+pub(crate) fn resolve(icon: &str, name: &str, index: i64, custom: impl FnOnce() -> Option<Arc<[u8]>>) -> Logo {
+    if icon == os_wsfiles::logo::CUSTOM {
+        if let Some(bytes) = custom() {
+            return Logo::Custom(bytes);
+        }
+    } else if icon == os_wsfiles::logo::DOT {
+        return Logo::Dot;
+    } else if let Some(rows) = dot_glyph(icon) {
+        return Logo::Glyph(rows);
+    } else if let Some(i) = line_icon(icon) {
+        return Logo::Line(i);
     }
     match name {
-        "work" => Some(BRIEFCASE),
-        "focus" => Some(TARGET),
-        "fun" => Some(GAMEPAD),
+        // Home keeps the internal name of workspace 1 (image/rootfs/etc/os/workspaces/work.toml).
+        "work" => Logo::Dot,
+        "focus" => Logo::Glyph(TARGET),
+        "fun" => Logo::Glyph(GAMEPAD),
+        _ => match usize::try_from(index).ok().filter(|i| (1..=9).contains(i)) {
+            Some(i) => Logo::Glyph(DIGITS[i - 1]),
+            None => Logo::Number(index),
+        },
+    }
+}
+
+thread_local! {
+    /// Custom logos by workspace: the file's modification time when read, and its sanitised bytes.
+    static CUSTOM: std::cell::RefCell<HashMap<String, (Option<std::time::SystemTime>, Option<Arc<[u8]>>)>> = Default::default();
+}
+
+/// Workspace `name`'s own SVG, read again only when the file changed.
+pub(crate) fn custom_logo(name: &str) -> Option<Arc<[u8]>> {
+    let mtime = std::fs::metadata(os_wsfiles::logo::logo_path(name)).and_then(|m| m.modified()).ok();
+    CUSTOM.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, bytes)) = c.get(name).filter(|(t, _)| *t == mtime) {
+            return bytes.clone();
+        }
+        let bytes: Option<Arc<[u8]>> = mtime.and_then(|_| os_wsfiles::logo::read_logo(name)).map(|s| Arc::from(s.into_bytes()));
+        c.insert(name.to_string(), (mtime, bytes.clone()));
+        bytes
+    })
+}
+
+/// A workspace's dot glyph for the dot-matrix places (the switch hint, the overview): its logo's glyph,
+/// the disc for the dot, else its number as a dot digit (1 to 9); None: it shows its number as text.
+pub(crate) fn mark_of(icon: &str, name: &str, index: i64) -> Option<Rows> {
+    match resolve(icon, name, index, || None) {
+        Logo::Glyph(rows) => Some(rows),
+        Logo::Dot => Some(DISC),
         _ => usize::try_from(index).ok().filter(|i| (1..=9).contains(i)).map(|i| DIGITS[i - 1]),
     }
 }
 
-fn mark(t: &WsTab, ink: Rgba) -> AnyElement {
-    match mark_of(&t.icon, &t.name, t.index) {
-        Some(rows) => glyph(rows, rows, ink, dim()).into_any_element(),
-        None => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
+/// A logo in a glyph-sized box, in `ink`.
+pub(crate) fn logo_el(logo: &Logo, ink: Rgba) -> AnyElement {
+    let boxed = |child: AnyElement| div().flex_none().size(px(GLYPH)).flex().items_center().justify_center().child(child).into_any_element();
+    match logo {
+        Logo::Custom(bytes) => boxed(svg().data(bytes).flex_none().size(px(15.0)).text_color(ink).into_any_element()),
+        // The dotOS mark: one solid round dot.
+        Logo::Dot => boxed(div().flex_none().size(px(10.0)).rounded_full().bg(ink).into_any_element()),
+        Logo::Glyph(rows) => glyph(*rows, *rows, ink, dim()).into_any_element(),
+        Logo::Line(i) => boxed(icon(*i, 15.0, ink).into_any_element()),
+        Logo::Number(n) => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(n.to_string()).into_any_element(),
     }
+}
+
+/// A logo by its name in a pick list (setup, the tab menu): the dot, else the line icon.
+pub(crate) fn pick_el(name: &str, size: f32, ink: Rgba) -> AnyElement {
+    match line_icon(name) {
+        _ if name == os_wsfiles::logo::DOT => div().flex_none().size(px(size * 0.62)).rounded_full().bg(ink).into_any_element(),
+        Some(i) => icon(i, size, ink).into_any_element(),
+        None => div().flex_none().size(px(size)).into_any_element(),
+    }
+}
+
+fn mark(t: &WsTab, ink: Rgba) -> AnyElement {
+    logo_el(&resolve(&t.icon, &t.name, t.index, || custom_logo(&t.name)), ink)
 }
 
 /// The workspace's glyph on a small key of its plate hue (peek, Island hint); plain ink without a hue.
@@ -756,6 +877,46 @@ mod tests {
         assert_eq!(mark_of("", "fun", 3), Some(GAMEPAD));
         assert_eq!(mark_of("", "notes", 4), Some(DIGITS[3]));
         assert_eq!(mark_of("", "notes", 12), None);
+        assert_eq!(mark_of("dot", "work", 1), Some(DISC), "Home's dot in the dot-matrix places");
+        assert_eq!(mark_of("code", "dev", 5), Some(DIGITS[4]), "a line icon has no glyph: the number");
+    }
+
+    #[test]
+    fn logo_resolution_order() {
+        let bytes: Arc<[u8]> = Arc::from(b"<svg/>".to_vec());
+        let some = || Some(bytes.clone());
+        // 1. Its own SVG, only when the definition asks for it and the file is there.
+        assert_eq!(resolve("custom", "x", 4, some), Logo::Custom(bytes.clone()));
+        assert_eq!(resolve("dot", "x", 4, some), Logo::Dot, "a file alone does not win over the icon");
+        assert_eq!(resolve("custom", "x", 4, || None), Logo::Glyph(DIGITS[3]), "custom without a file: its number");
+        assert_eq!(resolve("custom", "work", 1, || None), Logo::Dot, "custom without a file: Home's dot");
+        // 2. The dot; 3. the bar's dot glyphs (old names too); 4. line icons.
+        assert_eq!(resolve("dot", "fun", 3, || None), Logo::Dot);
+        assert_eq!(resolve("target", "x", 4, || None), Logo::Glyph(TARGET));
+        assert_eq!(resolve("house", "x", 4, || None), Logo::Glyph(HOUSE));
+        assert_eq!(resolve("code", "x", 4, || None), Logo::Line(Icon::Code));
+        assert_eq!(resolve("scroll-text", "x", 4, || None), Logo::Line(Icon::ScrollText));
+        // 5. A built-in by name (no icon, or one this build does not know); 6. its number.
+        assert_eq!(resolve("", "work", 1, || None), Logo::Dot, "workspace 1 is Home");
+        assert_eq!(resolve("no-such-icon", "focus", 2, || None), Logo::Glyph(TARGET));
+        assert_eq!(resolve("", "notes", 7, || None), Logo::Glyph(DIGITS[6]));
+        assert_eq!(resolve("", "notes", 12, || None), Logo::Number(12));
+        // The custom file is read only for a custom icon.
+        let read = std::cell::Cell::new(false);
+        resolve("code", "x", 4, || {
+            read.set(true);
+            None
+        });
+        assert!(!read.get());
+    }
+
+    #[test]
+    fn every_curated_logo_draws() {
+        for name in os_wsfiles::logo::LOGOS {
+            let l = resolve(name, "x", 4, || None);
+            assert!(matches!(l, Logo::Dot | Logo::Glyph(_) | Logo::Line(_)), "{name}: {l:?}");
+            assert!(*name == "dot" || line_icon(name).is_some(), "{name} is in the OS icon set");
+        }
     }
 
     #[test]
