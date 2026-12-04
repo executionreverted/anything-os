@@ -44,3 +44,27 @@
 
 Suggest changes in words and send the user to Settings > Agent; do not hand-edit providers.json or
 agent.json while the shell runs.
+
+## The Doorbell (outside coding agents)
+
+Any coding agent on the machine can ring the shell when it finishes or waits for the user: the ring
+becomes a Queue ticket (NEEDS for blocked, DONE for done or failed), the dial shows how many wait, and
+↗ on the ticket focuses the agent's window. `os-bell` sends it (one line to
+`$XDG_RUNTIME_DIR/os-bell.sock`; it always exits 0 and prints nothing). With `OS_BELL_OFF=1` it stays
+quiet (the shell's own agent runs that way: it reports over ACP).
+
+- Claude Code: built in. Root-owned hooks in `/etc/claude-code/managed-settings.d/50-os-bell.json`
+  (UserPromptSubmit, PermissionRequest, Notification, Stop, StopFailure) run `os-bell --harness claude`;
+  the user's own hooks keep working alongside them.
+- Codex CLI: the user adds to `~/.codex/config.toml` (never write it for them; show the line):
+  `notify = ["/usr/local/bin/os-bell", "--harness", "codex"]` (done after each turn; it is the only
+  event `notify` sends). Approvals ring through os-term (below) when Codex's TUI notifications
+  (`[tui] notifications`) come out as OSC 9, or through the idle guess.
+- OpenCode in a terminal: opt in with
+  `mkdir -p ~/.config/opencode/plugins && ln -s /etc/os/opencode/os-bell.js ~/.config/opencode/plugins/`
+  (session idle and permission asks).
+- Anything else in os-term: OSC 9 / OSC 777 notifications ring, and a claude, codex, aider or gemini
+  in the foreground that goes quiet after a burst of output rings once per turn. Where a harness's hooks
+  already report from a folder, the terminal's guesses there stay quiet.
+- By hand or from scripts: `os-bell --harness <a-z0-9-> --state start|done|blocked|error
+  [--title T] [--detail D] [--cwd DIR] [--session ID]`. Text is capped and shown as data.

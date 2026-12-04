@@ -73,3 +73,4 @@ Full list with arguments: [reference/verbs.md](reference/verbs.md).
 - `hyprctl -j clients|monitors|activeworkspace|workspaces`, `hyprctl configerrors`: read-only.
   `hyprctl dispatch` and `hyprctl keyword` change the live session: ask first, prefer the tools.
 - `os-health`: one JSON health report (the `health` tool).
+- `os-bell --harness <name> --state done|blocked|error [--title ..] [--cwd ..]`: ring the Doorbell (a Queue ticket for an outside coding agent; harness setup in reference/agent.md).
