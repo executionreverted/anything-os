@@ -1,14 +1,18 @@
 sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
 [ -f /tmp/os-mcp.new ] && sudo install -m 755 /tmp/os-mcp.new /usr/local/bin/os-mcp
 backdrop=
+ws=
 for b in os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update; do
   if [ -f /tmp/$b.new ]; then
     [ "$b" = os-backdrop ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && backdrop=1
+    [ "$b" = os-ws ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && ws=1
     sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new
   fi
 done
 # A new light field: its supervisor (os-backdrop-start) starts the new binary a second later.
 [ -n "$backdrop" ] && pkill -x os-backdrop && echo "os-backdrop restarted"
+# A new workspace daemon: its supervisor (os-ws daemon --supervise) starts the new binary again.
+[ -n "$ws" ] && pkill -f '^/usr/local/bin/os-ws daemon$' && echo "os-ws daemon restarted"
 # Hyprland reloads its config by itself when the file changes.
 # Copy next to it, then rename (atomic), so Hyprland's file watcher never sees a missing config; then reload.
 # binds.lua (the shortcut table hyprland.lua loads) goes in first.
