@@ -101,7 +101,7 @@ impl Query {
             .map(Record::flat)
             .filter(|flat| match &filter {
                 None => true,
-                Some(e) => expr::eval(e, &Env { state: &Value::Null, data: flat, now: env_now, today }).is_ok_and(|v| expr::truthy(&v)),
+                Some(e) => expr::eval(e, &Env::new(&Value::Null, flat, env_now, today)).is_ok_and(|v| expr::truthy(&v)),
             })
             .collect();
         let (field, desc) = self.sort_key();

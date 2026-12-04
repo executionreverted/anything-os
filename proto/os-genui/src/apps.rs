@@ -422,6 +422,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
             let failed = matches!(self.host.run_state(&id), RunState::Failed(_));
             let label = props::display(&k["label"]);
+            // Icon first: a key with an icon shows it alone, its label is the tooltip.
+            let glyph = self.named_icon(k["icon"].as_str().unwrap_or(""), if key_h < 32.0 { 14.0 } else { 18.0 }, pal.fg);
             let (artifact, key_id) = (artifact.clone(), id.clone());
             div()
                 .id(SharedString::from(id))
@@ -440,7 +442,11 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .hover(move |s| s.bg(pal.key_hover).border_color(pal.faint))
                 .active(move |s| s.bg(pal.faint))
                 .when(failed, |d| d.child(div().absolute().top(px(6.0)).right(px(6.0)).size(px(5.0)).rounded_full().bg(style::red()))) // red: NEEDS-YOU
-                .child(div().font_family(style::mono()).text_size(px(if key_h < 32.0 { 12.0 } else { 14.0 })).text_color(pal.fg).child(label))
+                .map(|d| match glyph {
+                    Some(g) if label.is_empty() => d.child(g),
+                    Some(g) => d.tooltip(os_ui::icons::tip(label.clone())).child(g),
+                    None => d.child(div().font_family(style::mono()).text_size(px(if key_h < 32.0 { 12.0 } else { 14.0 })).text_color(pal.fg).child(label)),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this: &mut H, _e, _w, cx| {

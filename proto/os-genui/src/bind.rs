@@ -99,12 +99,12 @@ impl Cx<'_> {
     fn compute(&self, src: &str) -> Result<Value, String> {
         let local = |t: NaiveDateTime| t.and_local_timezone(chrono::Local).earliest().map_or(0.0, |t| t.timestamp() as f64);
         let (empty_state, empty_data) = (Value::Null, Value::Null);
-        let env = expr::Env {
-            state: self.state.unwrap_or(&empty_state),
-            data: self.data.unwrap_or(&empty_data),
-            now: local(self.now),
-            today: local(self.now.date().and_hms_opt(0, 0, 0).unwrap_or(self.now)),
-        };
+        let env = expr::Env::new(
+            self.state.unwrap_or(&empty_state),
+            self.data.unwrap_or(&empty_data),
+            local(self.now),
+            local(self.now.date().and_hms_opt(0, 0, 0).unwrap_or(self.now)),
+        );
         expr::eval_str(src, &env)
     }
 

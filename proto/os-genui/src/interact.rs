@@ -260,7 +260,13 @@ impl<H: GenuiHost> Ren<'_, H> {
             chip = chip.child(div().size(px(5.0)).rounded_full().bg(style::red())); // red: NEEDS-YOU
         }
         let artifact = self.sc.artifact.to_string();
-        chip.children(self.named_icon(icon, CHIP_ICON, pal.fg)).child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.fg).child(self.upper(label))).on_mouse_down(
+        // Icon first: a chip with an icon is a round key with the icon alone; its label is the tooltip.
+        let chip = match self.named_icon(icon, CHIP_ICON, pal.fg) {
+            Some(g) if label.is_empty() => chip.w(px(CHIP_H)).px_0().justify_center().child(g),
+            Some(g) => chip.w(px(CHIP_H)).px_0().justify_center().tooltip(os_ui::icons::tip(label.to_string())).child(g),
+            None => chip.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.fg).child(self.upper(label))),
+        };
+        chip.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut H, _e, _w, cx| {
                 cx.stop_propagation();

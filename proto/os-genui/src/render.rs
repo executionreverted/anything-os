@@ -165,6 +165,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Chart" => self.chart(el),
             "Image" => self.image(el),
             "Pattern" => self.pattern(el),
+            "Cells" => self.cells(el),
             "Glyph" => self.glyph(el),
             "Shape" => self.shape(el),
             "Sparkline" => self.sparkline(el),
@@ -344,11 +345,16 @@ impl<H: GenuiHost> Ren<'_, H> {
             self.host.lint(Lint::Action(why.clone()));
         }
         let artifact = self.sc.artifact.to_string();
+        // Icon first: a key with an icon shows the icon alone, its label is the tooltip.
+        let label = props::text(el, "label");
+        let glyph = self.prop_icon(el, 14.0, pal.fg);
+        let icon_only = glyph.is_some() && !label.is_empty();
         div()
             .id(SharedString::from(key.clone()))
             .flex()
             .items_center()
             .gap(px(8.0))
+            .when(icon_only, |d| d.tooltip(os_ui::icons::tip(label.clone())))
             .px(px(12.0))
             .py(px(7.0))
             .rounded(px(10.0))
@@ -359,8 +365,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             .hover(move |st| st.bg(pal.key_hover).border_color(pal.faint))
             .active(move |st| st.bg(pal.faint))
             .child(div().size(px(6.0)).rounded_full().bg(dot))
-            .children(self.prop_icon(el, 14.0, pal.fg))
-            .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&props::text(el, "label"))))
+            .children(glyph)
+            .when(!icon_only, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&label))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this: &mut H, _e, _w, cx| {

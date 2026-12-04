@@ -228,7 +228,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
                 None => Est::fixed(260.0 + caption),
             }
         }
-        "Pattern" | "Shape" => Est::fixed(props::num(el, "height").map_or(if compact { VISUAL_MIN } else { 200.0 }, |h| h as f32)),
+        "Pattern" | "Shape" | "Cells" => Est::fixed(props::num(el, "height").map_or(if compact { VISUAL_MIN } else { 200.0 }, |h| h as f32)),
         "Glyph" => {
             let bitmap = props::strings(el, "bitmap");
             let rows = bitmap.len().clamp(1, MAX_SIDE) as f32;
@@ -391,7 +391,7 @@ pub(crate) fn gauge_beside(body_h: f32) -> bool {
 fn stretch(el: &Value) -> f32 {
     match ty(el) {
         "Display" | "Timer" | "Gauge" => 2.0,
-        "Metric" | "Delta" | "Records" | "Chart" | "Pattern" | "Image" | "Ring" | "Sparkline" | "Heatmap" => 1.0,
+        "Metric" | "Delta" | "Records" | "Chart" | "Pattern" | "Cells" | "Image" | "Ring" | "Sparkline" | "Heatmap" => 1.0,
         "Stack" | "Grid" | "Card" if children(el).iter().any(|c| stretch(c) > 0.0) => 1.0,
         _ => 0.0,
     }
@@ -584,6 +584,7 @@ mod tests {
             json!({ "type": "Image", "props": { "src": "assets/a.png", "caption": "ramp" } }),
             json!({ "type": "Pattern", "props": { "kind": "rings" } }),
             json!({ "type": "Shape", "props": {} }),
+            json!({ "type": "Cells", "props": { "cols": 20, "rows": 12, "points": [[1, 2]] } }),
             json!({ "type": "Glyph", "props": { "bitmap": ["0110", "1001", "1001", "0110", "0110", "1001", "1001", "0110"] } }),
             json!({ "type": "Ring", "props": { "label": "disk", "value": 72, "unit": "%" } }),
             json!({ "type": "Heatmap", "props": { "label": "commits", "data": vec![1; 120], "labels": ["Aug", "Dec"] } }),

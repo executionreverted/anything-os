@@ -1,0 +1,10 @@
+[package]
+name = "os-logic"
+version = "0.1.0"
+edition = "2021"
+description = "Tile logic: a sandboxed Luau runtime for tile apps (tick(state, dt) and key(state, k) return the new state)"
+
+[dependencies]
+serde_json = "1"
+# Luau is built from source (luau0-src): no system Lua library is linked.
+mlua = { version = "0.11", features = ["luau", "vendored"] }

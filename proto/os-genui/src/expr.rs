@@ -2,13 +2,18 @@
 //! what shows (`when`) and what its keys write (ops.rs `"=expr"` values) with it; nothing in it can
 //! run a program, touch a file or loop.
 //!
-//!   literals     12  3.5  'text'  "text"  true  false  null
+//!   literals     12  3.5  'text'  "text"  true  false  null  [1, state.n, 'a'] (a list)
 //!   references   state.a.b  state.list[0]  state['my-key']  data.current.temp  now (unix seconds)
 //!   operators    + - * / %  (+ joins text when either side is text)  == != < <= > >=  && || !
 //!                cond ? a : b  (parentheses group)
 //!   functions    eval(text) (arithmetic in a string: 12×(3+4)/2, 50% = 0.5), len, num, str, round(x, n?),
 //!                floor, abs, min, max, sum(list, field?), fixed(x, n), slice(x, start, end?), last,
-//!                join(list, sep?), upper, today(list) (the items, or records by `ts`, of the local day)
+//!                join(list, sep?), upper, today(list) (the items, or records by `ts`, of the local day),
+//!                if(c, a, b) (only the branch taken is evaluated), mod(a, b) (never negative: wraps a
+//!                grid), includes(list or text, x), keys(object), values(object), random() (0..1),
+//!                random(n) (a whole 0..n-1), random(a, b) (a whole a..b; seeded per tick, so a test can
+//!                replay it), map(list, x => expr), filter(list, x => expr) (`x` names each item; at
+//!                most 2048 items)
 //!
 //! A missing value is null: null counts as 0 in arithmetic and as "" when joined to text. `&&` and
 //! `||` return one of their sides (`state.name || 'Anon'`). Numbers come out rounded to 12
@@ -25,6 +30,9 @@ const EVAL_MAX: usize = 200;
 const TEXT_MAX: usize = 4000;
 const DEPTH_MAX: usize = 32;
 
+/// Items `map` and `filter` go through at most.
+const EACH_MAX: usize = 2048;
+
 /// What an expression reads.
 pub struct Env<'a> {
     /// The tile's state (state.json).
@@ -35,6 +43,26 @@ pub struct Env<'a> {
     pub now: f64,
     /// The start of the local day, in unix seconds (for `today`).
     pub today: f64,
+    /// `random`'s generator (seeded from `now`, so one moment draws the same numbers).
+    rng: std::cell::Cell<u64>,
+    /// The names `map` and `filter` bind, innermost last.
+    locals: std::cell::RefCell<Vec<(String, Value)>>,
+}
+
+impl<'a> Env<'a> {
+    pub fn new(state: &'a Value, data: &'a Value, now: f64, today: f64) -> Self {
+        Env { state, data, now, today, rng: std::cell::Cell::new(now.to_bits() ^ 0x9E37_79B9_7F4A_7C15), locals: Default::default() }
+    }
+
+    /// The next random number in 0..1 (xorshift64*).
+    fn random(&self) -> f64 {
+        let mut x = self.rng.get() | 1;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng.set(x);
+        (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +79,12 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(Func, Vec<Expr>),
+    /// A name `map` or `filter` binds.
+    Var(String),
+    /// A list written out: [a, b, ...].
+    List(Vec<Expr>),
+    /// map / filter: the list, the item's name and the body.
+    Each(Func, Box<Expr>, String, Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,9 +120,17 @@ pub enum Func {
     Join,
     Upper,
     Today,
+    If,
+    Mod,
+    Includes,
+    Keys,
+    Values,
+    Random,
+    Map,
+    Filter,
 }
 
-const FUNCS: [(&str, Func, usize, usize); 16] = [
+const FUNCS: [(&str, Func, usize, usize); 24] = [
     ("eval", Func::Eval, 1, 1),
     ("len", Func::Len, 1, 1),
     ("num", Func::Num, 1, 1),
@@ -105,6 +147,14 @@ const FUNCS: [(&str, Func, usize, usize); 16] = [
     ("join", Func::Join, 1, 2),
     ("upper", Func::Upper, 1, 1),
     ("today", Func::Today, 1, 1),
+    ("if", Func::If, 3, 3),
+    ("mod", Func::Mod, 2, 2),
+    ("includes", Func::Includes, 2, 2),
+    ("keys", Func::Keys, 1, 1),
+    ("values", Func::Values, 1, 1),
+    ("random", Func::Random, 0, 2),
+    ("map", Func::Map, 2, 2),
+    ("filter", Func::Filter, 2, 2),
 ];
 
 /// The function names, for error messages and the brief.
@@ -120,7 +170,7 @@ enum Tok {
     Op(&'static str),
 }
 
-const OPS: [&str; 22] = ["==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">", "!", "(", ")", "[", "]", ",", ".", "?", ":"];
+const OPS: [&str; 23] = ["=>", "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">", "!", "(", ")", "[", "]", ",", ".", "?", ":"];
 
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
     let mut out = Vec::new();
@@ -180,6 +230,8 @@ struct Parser {
     toks: Vec<Tok>,
     at: usize,
     depth: usize,
+    /// Names bound by the map / filter bodies being parsed.
+    scope: Vec<String>,
 }
 
 /// Parses an expression (a leading `=` is allowed and ignored).
@@ -192,7 +244,7 @@ pub fn parse(src: &str) -> Result<Expr, String> {
     if src.trim().is_empty() {
         return Err("empty expression".into());
     }
-    let mut p = Parser { toks: lex(src)?, at: 0, depth: 0 };
+    let mut p = Parser { toks: lex(src)?, at: 0, depth: 0, scope: Vec::new() };
     let e = p.cond()?;
     match p.toks.get(p.at) {
         None => Ok(e),
@@ -351,6 +403,19 @@ impl Parser {
                 self.expect(")")?;
                 Ok(e)
             }
+            Tok::Op("[") => {
+                let mut items = Vec::new();
+                if !self.eat("]") {
+                    loop {
+                        items.push(self.cond()?);
+                        if self.eat("]") {
+                            break;
+                        }
+                        self.expect(",")?;
+                    }
+                }
+                Ok(Expr::List(items))
+            }
             Tok::Ident(name) => match name.as_str() {
                 "true" => Ok(Expr::Lit(Value::Bool(true))),
                 "false" => Ok(Expr::Lit(Value::Bool(false))),
@@ -358,6 +423,7 @@ impl Parser {
                 "state" => Ok(Expr::State),
                 "data" => Ok(Expr::Data),
                 "now" => Ok(Expr::Now),
+                _ if self.scope.contains(&name) => Ok(Expr::Var(name)),
                 _ => {
                     let Some(&(_, f, lo, hi)) = FUNCS.iter().find(|f| f.0 == name) else {
                         return Err(format!(
@@ -366,6 +432,9 @@ impl Parser {
                         ));
                     };
                     self.expect("(")?;
+                    if matches!(f, Func::Map | Func::Filter) {
+                        return self.each(f, &name);
+                    }
                     let mut args = Vec::new();
                     if !self.eat(")") {
                         loop {
@@ -384,6 +453,25 @@ impl Parser {
             },
             other => Err(format!("unexpected {}", show(&other))),
         }
+    }
+}
+
+impl Parser {
+    /// `map(list, x => body)` after its "(": the list, the item's name and the body.
+    fn each(&mut self, f: Func, name: &str) -> Result<Expr, String> {
+        let list = self.cond()?;
+        self.expect(",")?;
+        let item = match (self.toks.get(self.at).cloned(), self.toks.get(self.at + 1)) {
+            (Some(Tok::Ident(x)), Some(Tok::Op("=>"))) if !["state", "data", "now", "true", "false", "null"].contains(&x.as_str()) => x,
+            _ => return Err(format!("{name}(list, x => expression): name each item, then =>")),
+        };
+        self.at += 2;
+        self.scope.push(item.clone());
+        let body = self.cond();
+        self.scope.pop();
+        let body = body?;
+        self.expect(")")?;
+        Ok(Expr::Each(f, Box::new(list), item, Box::new(body)))
     }
 }
 
@@ -430,6 +518,38 @@ pub fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             }
         }
         Expr::Bin(op, a, b) => binary(*op, &eval(a, env)?, &eval(b, env)?)?,
+        Expr::Call(Func::If, args) => {
+            if truthy(&eval(&args[0], env)?) {
+                eval(&args[1], env)?
+            } else {
+                eval(&args[2], env)?
+            }
+        }
+        Expr::List(items) => Value::Array(items.iter().map(|x| eval(x, env)).collect::<Result<_, _>>()?),
+        Expr::Var(name) => env.locals.borrow().iter().rev().find(|(n, _)| n == name).map_or(Value::Null, |(_, v)| v.clone()),
+        Expr::Each(f, list, item, body) => {
+            let items = eval(list, env)?;
+            let items = match &items {
+                Value::Object(m) => m.values().cloned().collect(),
+                other => self::list(other, if *f == Func::Map { "map" } else { "filter" })?.to_vec(),
+            };
+            if items.len() > EACH_MAX {
+                return Err(format!("map/filter: more than {EACH_MAX} items"));
+            }
+            let mut out = Vec::new();
+            for x in items {
+                env.locals.borrow_mut().push((item.clone(), x.clone()));
+                let r = eval(body, env);
+                env.locals.borrow_mut().pop();
+                let r = r?;
+                match f {
+                    Func::Map => out.push(r),
+                    _ if truthy(&r) => out.push(x),
+                    _ => {}
+                }
+            }
+            Value::Array(out)
+        }
         Expr::Call(f, args) => {
             let args = args.iter().map(|a| eval(a, env)).collect::<Result<Vec<_>, _>>()?;
             call(*f, &args, env)?
@@ -567,6 +687,17 @@ fn moment(v: &Value) -> Option<f64> {
 }
 
 fn call(f: Func, args: &[Value], env: &Env) -> Result<Value, String> {
+    if f == Func::Random {
+        let r = env.random();
+        return match args {
+            [] => number(r),
+            [n] => number((r * arith(n)?.floor().max(0.0)).floor()),
+            [lo, hi, ..] => {
+                let (lo, hi) = (arith(lo)?.floor(), arith(hi)?.floor());
+                number(lo + (r * (hi - lo + 1.0).max(0.0)).floor())
+            }
+        };
+    }
     let a = &args[0];
     let arg = |i: usize| args.get(i);
     Ok(match f {
@@ -643,6 +774,19 @@ fn call(f: Func, args: &[Value], env: &Env) -> Result<Value, String> {
             checked_text(list(a, "join")?.iter().map(text).collect::<Vec<_>>().join(&sep))?
         }
         Func::Upper => Value::String(text(a).to_uppercase()),
+        Func::Mod => {
+            let (x, m) = (arith(a)?, arith(&args[1])?);
+            number(((x % m) + m) % m)?
+        }
+        Func::Includes => match a {
+            Value::Array(items) => Value::Bool(items.iter().any(|x| binary(Bin::Eq, x, &args[1]).is_ok_and(|v| v == Value::Bool(true)))),
+            Value::Null => Value::Bool(false),
+            other => Value::Bool(text(other).contains(&text(&args[1]))),
+        },
+        Func::Keys => Value::Array(a.as_object().map_or_else(Vec::new, |m| m.keys().map(|k| Value::String(k.clone())).collect())),
+        Func::Values => Value::Array(a.as_object().map_or_else(Vec::new, |m| m.values().cloned().collect())),
+        // Evaluated before the call (lazily, or with a body).
+        Func::If | Func::Random | Func::Map | Func::Filter => Value::Null,
         Func::Today => {
             let end = env.today + 86_400.0;
             Value::Array(list(a, "today")?.iter().filter(|x| moment(x).is_some_and(|t| t >= env.today && t < end)).cloned().collect())
@@ -767,7 +911,7 @@ mod tests {
 
     fn run(src: &str, state: Value) -> Result<Value, String> {
         let data = json!({ "temp": 21.6, "items": ["a", "b"] });
-        eval_str(src, &Env { state: &state, data: &data, now: 1000.0, today: 900.0 })
+        eval_str(src, &Env::new(&state, &data, 1000.0, 900.0))
     }
 
     fn v(src: &str) -> Value {
@@ -826,6 +970,41 @@ mod tests {
         assert_eq!(v("upper('abc') + str(5) + num('4')"), json!("ABC54"));
         assert_eq!(v("len(today(state.rec))"), json!(1));
         assert_eq!(v("floor(abs(-2.5))"), json!(2));
+    }
+
+    #[test]
+    fn conditions_lists_and_objects() {
+        assert_eq!(v("if(state.n > 2, 'big', 1 / 0)"), json!("big"), "only the branch taken runs");
+        assert_eq!(v("if(state.none, 1, 2)"), json!(2));
+        assert_eq!(v("mod(-1, 20) + mod(21, 20)"), json!(20));
+        assert_eq!(v("includes(state.list, 2) && includes('snake', 'na') && !includes(state.list, 9)"), json!(true));
+        assert_eq!(v("includes(state.rec, state.rec[0])"), json!(true));
+        assert_eq!(v("keys(state.rec[0])"), json!(["a", "ts"]));
+        assert_eq!(v("sum(values(state.rec[0]))"), json!(952));
+        assert_eq!(v("map(state.list, x => x * 2)"), json!([2, 4, 6]));
+        assert_eq!(v("filter(state.list, x => x != 2)"), json!([1, 3]));
+        assert_eq!(v("map(filter(state.rec, r => r.a > 3), r => r.ts)"), json!([10]));
+        assert_eq!(v("map(state.list, x => map([10, 20], y => x + y))"), json!([[11, 21], [12, 22], [13, 23]]), "nested names");
+        assert_eq!(v("len(filter(state.list, x => x > state.n - 2))"), json!(2), "the body reads the state");
+        assert!(parse("map(state.list, 2)").unwrap_err().contains("=>"));
+        assert!(parse("x").is_err(), "a name exists only inside its body");
+    }
+
+    #[test]
+    fn random_is_seeded_by_the_moment() {
+        let (st, data) = (json!({}), Value::Null);
+        let one = |now: f64, src: &str| eval_str(src, &Env::new(&st, &data, now, 0.0)).unwrap();
+        assert_eq!(one(1000.0, "random(1000000)"), one(1000.0, "random(1000000)"));
+        assert_ne!(one(1000.0, "random(1000000)"), one(1000.5, "random(1000000)"));
+        for i in 0..50 {
+            let r = one(i as f64, "random()").as_f64().unwrap();
+            assert!((0.0..1.0).contains(&r));
+            let n = one(i as f64, "random(3)").as_i64().unwrap();
+            assert!((0..3).contains(&n));
+            let n = one(i as f64, "random(5, 6)").as_i64().unwrap();
+            assert!((5..=6).contains(&n));
+        }
+        assert_ne!(one(1.0, "random() == random()"), json!(true), "each call draws anew");
     }
 
     #[test]

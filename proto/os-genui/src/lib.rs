@@ -6,6 +6,7 @@
 //! [`Measure`], so it runs without a window in tests.
 pub mod action;
 pub mod bind;
+pub mod cells;
 pub mod chart;
 pub mod check;
 pub mod expr;
@@ -18,6 +19,7 @@ pub mod notice;
 pub mod ops;
 pub mod palette;
 pub mod pattern;
+pub mod program;
 pub mod render;
 pub mod shape;
 pub mod text;
@@ -47,12 +49,12 @@ use gpui::{AnyElement, Context};
 use serde_json::Value;
 
 /// The components of the render_ui catalog (`Markdown` is an alias of `Text`).
-pub const COMPONENTS: [&str; 49] = [
+pub const COMPONENTS: [&str; 50] = [
     "Stack", "Card", "Heading", "Text", "Badge", "Progress", "List", "KeyValue", "Table", "Divider", "Button", "Metric",
     "Markdown", "Grid", "Chart", "Gauge", "Display", "Image", "Quote", "Code", "Timeline", "Steps", "Callout", "Pattern",
     "Glyph", "Shape", "Sparkline", "Ring", "Heatmap", "Delta", "Countdown", "Agenda", "Calendar", "Rating", "Avatar",
     "NowPlaying", "LinkCard", "Checklist", "Toggle", "Slider", "Segmented", "Input", "Actions", "Skeleton", "Icon",
-    "Form", "Records", "Timer", "Keypad",
+    "Form", "Records", "Timer", "Keypad", "Cells",
 ];
 
 /// The components that write the tile's state (state.json) when the user changes them. Each needs a `key`.

@@ -263,6 +263,27 @@ pub fn file_data(rel: &str, text: &str) -> Value {
     serde_json::json!({ "text": text.trim(), "lines": &lines[..lines.len().min(FILE_LINES)], "tail": tail, "count": lines.len() })
 }
 
+/// Entries a folder `watch` lists at most.
+const DIR_ENTRIES: usize = 100;
+
+/// One entry of a watched folder: name, is it a folder, size in bytes, modified (unix seconds).
+pub type DirEntry = (String, bool, u64, u64);
+
+/// What a folder `watch` yields: {entries: [{name, dir, size, modified}] newest first (no hidden
+/// ones, at most 100), count (all visible entries), files, folders}.
+pub fn dir_data(mut entries: Vec<DirEntry>) -> Value {
+    entries.retain(|e| !e.0.starts_with('.'));
+    entries.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+    let folders = entries.iter().filter(|e| e.1).count();
+    let count = entries.len();
+    let list: Vec<Value> = entries
+        .into_iter()
+        .take(DIR_ENTRIES)
+        .map(|(name, dir, size, modified)| serde_json::json!({ "name": name, "dir": dir, "size": size, "modified": modified }))
+        .collect();
+    serde_json::json!({ "entries": list, "count": count, "files": count - folders, "folders": folders })
+}
+
 /// The value at a path.
 pub fn get<'a>(v: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(v, |cur, k| match cur {
@@ -343,7 +364,7 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
     let mut effects = Vec::new();
     for op in ops {
         let before = next.clone();
-        let env = Env { state: &before, data, now: clock.now, today: clock.today };
+        let env = Env::new(&before, data, clock.now, clock.today);
         let value = |a: &Arg| match a {
             Arg::Lit(v) => Ok(v.clone()),
             Arg::Expr(e) => expr::eval(e, &env),
@@ -677,6 +698,17 @@ c", "lines": ["a", "b", "c"], "tail": ["a", "b", "c"], "count": 3 }));
         assert_eq!((d["lines"][0].clone(), d["tail"][0].clone(), d["tail"][39].clone()), (json!("0"), json!("10"), json!("49")));
         assert_eq!(file_data("plan.json", "{\"a\": 1}"), json!({ "a": 1 }));
         assert_eq!(file_data("bad.json", "{")["text"], "{");
+    }
+
+    #[test]
+    fn folders_list_newest_first_without_hidden_entries() {
+        let d = dir_data(vec![("a.txt".into(), false, 3, 10), (".git".into(), true, 0, 99), ("b".into(), true, 0, 20), ("c.md".into(), false, 7, 10)]);
+        assert_eq!(d["count"], 3);
+        assert_eq!((d["files"].clone(), d["folders"].clone()), (json!(2), json!(1)));
+        let names: Vec<&str> = d["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["b", "a.txt", "c.md"]);
+        let many = dir_data((0..150).map(|i| (format!("f{i}"), false, 1, i)).collect());
+        assert_eq!((many["count"].clone(), many["entries"].as_array().unwrap().len()), (json!(150), 100));
     }
 
     #[test]

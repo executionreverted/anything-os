@@ -114,6 +114,69 @@ pub fn check(argv: &[String]) -> Result<Run, String> {
     verdict.map(|()| Run { argv: argv.to_vec(), detach })
 }
 
+/// The programs a `watch` source may read (their output is the tile's data).
+pub const READERS: [&str; 9] = ["playerctl", "wpctl", "pactl", "brightnessctl", "date", "uptime", "df", "free", "uname"];
+
+/// Checks a `watch` source's argv: a read-only command whose output the tile shows, refreshed on its
+/// interval. The same argv rules as [`check`] (no shell, no bindings); each program only with the
+/// arguments that read: playerctl [-p NAME] status|metadata [--format FMT]|position|volume, wpctl
+/// get-volume ID|status, pactl get-sink-volume|get-sink-mute|get-source-volume|get-source-mute NAME or
+/// get-default-sink|get-default-source, brightnessctl [-m] [-d NAME] get|info|max, date [-u] [+FMT],
+/// uptime [-p], df [-h] [-P] [~/…|/…], free [-h|-m|-g], uname [-r|-n|-m|-a].
+pub fn check_read(argv: &[String]) -> Result<Run, String> {
+    let Some((program, args)) = argv.split_first() else { return Err("watch: an argv, e.g. [\"df\", \"-h\", \"/\"]".into()) };
+    if argv.len() > MAX_ARGS || argv.iter().any(|a| a.contains("{{") || a.chars().count() > MAX_ARG_LEN || a.chars().any(char::is_control)) {
+        return Err("watch: at most 16 plain arguments (no bindings, no control characters)".into());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let path_ok = |p: &str| (p.starts_with("~/") || p.starts_with('/') || p == "~") && !p.split('/').any(|c| c == "..");
+    let ok = match program.as_str() {
+        "playerctl" => {
+            let rest = match args.as_slice() {
+                ["-p" | "--player", n, rest @ ..] if name_ok(n) => rest,
+                rest => rest,
+            };
+            matches!(rest, ["status" | "position" | "volume"] | ["metadata"] | ["metadata", "--format", _] | ["metadata", "title" | "artist" | "album"])
+        }
+        "wpctl" => match args.as_slice() {
+            ["status"] => true,
+            ["get-volume", id] => value_ok(id),
+            _ => false,
+        },
+        "pactl" => match args.as_slice() {
+            ["get-sink-volume" | "get-sink-mute" | "get-source-volume" | "get-source-mute", name] => value_ok(name),
+            ["get-default-sink" | "get-default-source"] => true,
+            _ => false,
+        },
+        "brightnessctl" => {
+            let mut rest = args.as_slice();
+            if let ["-m", tail @ ..] = rest {
+                rest = tail;
+            }
+            if let ["-d", dev, tail @ ..] = rest {
+                if !name_ok(dev) {
+                    return Err("watch: brightnessctl -d needs a device name".into());
+                }
+                rest = tail;
+            }
+            matches!(rest, ["get" | "info" | "max"])
+        }
+        "date" => args.iter().all(|a| *a == "-u" || a.starts_with('+')) && args.len() <= 2,
+        "uptime" => matches!(args.as_slice(), [] | ["-p"]),
+        "df" => args.iter().all(|a| ["-h", "-P"].contains(a) || path_ok(a)),
+        "free" => matches!(args.as_slice(), [] | ["-h" | "-m" | "-g"]),
+        "uname" => matches!(args.as_slice(), [] | ["-r" | "-n" | "-m" | "-a"]),
+        other => {
+            return Err(format!("watch: \"{other}\" is not a program a tile may read (allowed: {}); a `command` source runs anything else", READERS.join(", ")))
+        }
+    };
+    if ok {
+        Ok(Run { argv: argv.to_vec(), detach: false })
+    } else {
+        Err(format!("watch: {program} {} only reads with its read arguments (see the brief)", args.join(" ")))
+    }
+}
+
 fn allowed_list() -> String {
     PROGRAMS.join(", ")
 }
@@ -256,6 +319,23 @@ fn hyprctl(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_commands_only_read() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for ok in [&["df", "-h", "/"][..], &["date", "+%H:%M"], &["playerctl", "-p", "spotify", "metadata", "--format", "{{title}}"], &["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], &["free", "-m"], &["brightnessctl", "-m", "info"], &["uptime", "-p"]] {
+            let r = check_read(&argv(ok));
+            // A --format with {{…}} is playerctl's own template, but bindings are refused: it must fail.
+            if ok.iter().any(|a| a.contains("{{")) {
+                assert!(r.is_err(), "{ok:?}");
+            } else {
+                assert!(r.is_ok_and(|r| !r.detach), "{ok:?}");
+            }
+        }
+        for bad in [&["sh", "-c", "x"][..], &["playerctl", "next"], &["wpctl", "set-volume", "1", "5%"], &["df", "../etc"], &["date", "-s", "2020-01-01"], &[]] {
+            assert!(check_read(&argv(bad)).is_err(), "{bad:?}");
+        }
+    }
     use serde_json::json;
 
     fn ok(v: Value) -> bool {
