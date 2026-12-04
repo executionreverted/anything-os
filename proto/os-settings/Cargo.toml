@@ -20,6 +20,10 @@ os-timeline = { path = "../os-timeline" }
 os-collections = { path = "../os-collections" }
 # Sections installed apps (and the agent) add in settings.d: model, checks, backends (ext.rs).
 os-setext = { path = "../os-setext" }
+# Dictation (sections/sound.rs, sttmodel.rs): the speech model catalog (the library only, not whisper.cpp)
+# and sha2 to verify a downloaded model.
+os-stt = { path = "../os-stt", default-features = false }
+sha2 = "0.10"
 chrono = "0.4"
 serde_json = "1"
 # Provider tests and the local model endpoint (providers.rs).

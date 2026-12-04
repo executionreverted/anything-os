@@ -1,10 +1,37 @@
 //! Sound: default output and input with their levels, a picker for the default device, per-device
-//! volume and mute, and the applications that are playing or recording.
-use super::{list_row, loading, missing, opts, Body, Ctl, Val};
+//! volume and mute, and the applications that are playing or recording; and dictation (the dock's
+//! microphone key): on / off, the speech model, and its download (sttmodel.rs).
+use super::{list_row, loading, missing, Body, Ctl, Val};
 use crate::audio::{self, Audio, Kind, Node};
-use crate::{i18n, prefs, ui, Load, Settings};
+use crate::sttmodel::{self, Download, Failure, State};
+use crate::{i18n, prefs, sys, ui, Load, Settings};
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
+use os_stt::catalog::{self, mb};
 use os_ui::style;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The model's label in the picker: its name and size.
+fn model_label(m: &catalog::Model) -> String {
+    let name = if m.id.starts_with("large") { i18n::t("dict_model_large") } else { i18n::t("dict_model_small") };
+    format!("{name} · {} MB", mb(m.size))
+}
+
+/// The download row: its key and the state beside it.
+pub(crate) fn download_ctl(m: &catalog::Model, st: State) -> Ctl {
+    let size = format!("{} MB", mb(m.size));
+    match st {
+        State::Installed => Ctl::Action { label: i18n::t("dict_remove").into(), value: format!("{} · {size}", i18n::t("dict_ready")), danger: true },
+        State::Missing => Ctl::Action { label: i18n::t("dict_download").into(), value: format!("{} · {size}", i18n::t("dict_missing")), danger: false },
+        State::Downloading { done, total } => Ctl::Action {
+            label: i18n::t("cancel").into(),
+            value: format!("{}% · {} / {} MB", sttmodel::percent(done, total), mb(done), mb(total)),
+            danger: false,
+        },
+        State::Verifying => Ctl::Action { label: i18n::t("cancel").into(), value: i18n::t("dict_verifying").into(), danger: false },
+    }
+}
 
 impl Settings {
     pub(crate) fn load_sound(&mut self, cx: &mut Context<Self>) {
@@ -58,8 +85,19 @@ impl Settings {
     }
 
     pub(super) fn sound_ctl(&self, id: &str) -> Ctl {
-        if id == "dictation" {
-            return Ctl::Choice(opts(&[("auto", "dict_auto"), ("local", "dict_local"), ("cloud", "dict_cloud"), ("off", "dict_off")]), self.prefs.dictation.clone());
+        match id {
+            "dictation" => return Ctl::Toggle(self.prefs.dictation),
+            "dictation_model" | "dictation_download" if !self.prefs.dictation => return Ctl::Hidden,
+            "dictation_model" => {
+                return Ctl::Choice(catalog::MODELS.iter().map(|m| (m.id.to_string(), model_label(m))).collect(), self.prefs.dictation_model.clone());
+            }
+            "dictation_download" => {
+                // A download in progress shows (and cancels) even after another model was picked.
+                let m = self.stt_dl.as_ref().map_or_else(|| catalog::chosen(Some(&self.prefs.dictation_model)), |d| d.model);
+                let installed = m.installed(&sys::home_dir());
+                return download_ctl(m, sttmodel::state(m, installed, self.stt_dl.as_deref()));
+            }
+            _ => {}
         }
         let a = match &self.sound {
             Load::Loading => return Ctl::Loading,
@@ -81,11 +119,22 @@ impl Settings {
     }
 
     pub(super) fn sound_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
-        if let ("dictation", Val::Pick(m)) = (id, &v) {
-            self.prefs.dictation = m.clone();
-            let value = serde_json::json!(m);
-            self.row_work(id, None, cx, move || prefs::set("dictation", value), |_, _| {});
-            return;
+        match (id, &v) {
+            ("dictation", Val::Bool(on)) => {
+                self.prefs.dictation = *on;
+                let value = serde_json::json!(if *on { "on" } else { "off" });
+                self.row_work(id, None, cx, move || prefs::set("dictation", value), |_, _| {});
+                return;
+            }
+            ("dictation_model", Val::Pick(m)) => {
+                self.prefs.dictation_model = m.clone();
+                let value = serde_json::json!(m);
+                self.row_work(id, None, cx, move || prefs::set("dictation_model", value), |_, _| {});
+                return;
+            }
+            ("dictation_download", Val::Press) => return self.model_key(cx),
+            ("dictation" | "dictation_model" | "dictation_download", _) => return,
+            _ => {}
         }
         let kind = if matches!(id, "mic" | "mic_mute") { Kind::Input } else { Kind::Output };
         let Some(dev) = (match &self.sound {
@@ -118,7 +167,56 @@ impl Settings {
             Err(module) => b.push(module),
         }
         // Dictation is a setting of its own: it shows even without an audio server.
-        self.rows(b, Some(i18n::t("grp_dictation")), &["dictation"], cx);
+        self.rows(b, Some(i18n::t("grp_dictation")), &["dictation", "dictation_model", "dictation_download"], cx);
+    }
+
+    /// The model key: cancels the download in progress, removes the installed model, or downloads it.
+    fn model_key(&mut self, cx: &mut Context<Self>) {
+        const ID: &str = "dictation_download";
+        if let Some(dl) = &self.stt_dl {
+            dl.cancel.store(true, Ordering::Relaxed);
+            return;
+        }
+        let m = catalog::chosen(Some(&self.prefs.dictation_model));
+        let home = sys::home_dir();
+        if m.installed(&home) {
+            self.row_work(ID, Some(i18n::t("dict_removed").to_string()), cx, move || sttmodel::remove(&home, m), |_, _| {});
+            return;
+        }
+        let dl = Arc::new(Download::new(m));
+        self.stt_dl = Some(dl.clone());
+        self.row_msg = None;
+        // Redraw the progress while it runs.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let going = this
+                .update(cx, |view, cx| {
+                    cx.notify();
+                    view.stt_dl.is_some()
+                })
+                .unwrap_or(false);
+            if !going {
+                break;
+            }
+        })
+        .detach();
+        let worker = dl.clone();
+        self.bg(cx, move || sttmodel::download(&home, &worker), move |this, r, _| {
+            if this.stt_dl.as_ref().is_some_and(|d| Arc::ptr_eq(d, &dl)) {
+                this.stt_dl = None;
+            }
+            this.row_msg = Some((
+                ID,
+                match r {
+                    Ok(()) => Ok(i18n::t("dict_downloaded").to_string()),
+                    Err(Failure::Cancelled) => Ok(i18n::t("dict_cancelled").to_string()),
+                    Err(Failure::Failed(e)) => {
+                        log::warn!("[dictation] model download: {e}");
+                        Err(format!("{}: {e}", i18n::t("dict_dl_failed")))
+                    }
+                },
+            ));
+        });
     }
 
     /// Every output and input device: click a name to make it the default; level and mute per device.
@@ -212,4 +310,28 @@ fn level_bar(key: String, kind: Kind, id: String, vol: u32, muted: bool, cells: 
                 cx.notify();
             }))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_row_says_what_its_key_does() {
+        let m = catalog::chosen(None);
+        let row = |st| match download_ctl(m, st) {
+            Ctl::Action { label, value, danger } => (label, value, danger),
+            _ => unreachable!(),
+        };
+        let (label, value, danger) = row(State::Missing);
+        assert_eq!((label.as_str(), danger), (i18n::t("dict_download"), false));
+        assert!(value.ends_with("· 190 MB"), "{value}");
+        // Removing a model is destructive: the key arms first.
+        assert!(row(State::Installed).2);
+        let (label, value, _) = row(State::Downloading { done: 95_000_000, total: m.size });
+        assert_eq!(label, i18n::t("cancel"));
+        assert_eq!(value, "49% · 95 / 190 MB");
+        assert_eq!(row(State::Verifying).1, i18n::t("dict_verifying"));
+        assert!(model_label(catalog::by_id("large-v3-turbo-q5_0").unwrap()).ends_with("· 574 MB"));
+    }
 }

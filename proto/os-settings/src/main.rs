@@ -30,6 +30,7 @@ mod prefs;
 mod providers;
 mod sections;
 mod snapshots;
+mod sttmodel;
 mod sys;
 mod theme;
 mod timedate;
@@ -218,6 +219,8 @@ pub struct Settings {
     // sound
     pub sound: Load<Result<audio::Audio, audio::Missing>>,
     pub sound_msg: Msg,
+    /// The speech model download in progress (sound.rs).
+    pub stt_dl: Option<std::sync::Arc<sttmodel::Download>>,
     // network
     pub net: Load<wifi::Net>,
     pub net_scanning: bool,
@@ -360,6 +363,7 @@ impl Settings {
             revert_task: None,
             sound: Load::Loading,
             sound_msg: None,
+            stt_dl: None,
             net: Load::Loading,
             net_scanning: false,
             wifi_sel: None,

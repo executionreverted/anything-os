@@ -3709,12 +3709,18 @@ dependencies = [
  "os-memory",
  "os-rules",
  "os-setext",
+ "os-stt",
  "os-timeline",
  "os-ui",
  "os-wsfiles",
  "serde_json",
+ "sha2",
  "ureq",
 ]
+
+[[package]]
+name = "os-stt"
+version = "0.1.0"
 
 [[package]]
 name = "os-timeline"
