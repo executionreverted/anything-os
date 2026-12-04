@@ -246,6 +246,7 @@ impl Shell {
         if part == Part::All {
             out.extend(self.render_overview_inline(vw, vh, cx));
             out.extend(self.render_ambient_inline(vw, vh, cx));
+            out.extend(self.render_grab_inline(cx));
         }
         out
     }

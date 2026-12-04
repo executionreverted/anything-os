@@ -32,6 +32,7 @@ mod emoji;
 mod expanded;
 mod fallback;
 mod fx;
+mod grab;
 mod hyprws;
 mod i18n;
 mod inbox;
@@ -285,6 +286,8 @@ pub struct Shell {
     replay_user: Option<usize>,
     loading: bool,
     permission: Option<PermissionAsk>,
+    /// The agent takes image blocks in a prompt (ACP `promptCapabilities.image`).
+    agent_images: bool,
     /// Approvals granted for this agent session (keys from `approval_key`), and "allow all" for it.
     session_grants: std::collections::HashSet<String>,
     allow_all_session: bool,
@@ -297,6 +300,8 @@ pub struct Shell {
     backdrop: backdrop_client::Backdrop,
     queue: VecDeque<(PromptKind, String)>,
     current_kind: PromptKind,
+    /// The capture picker (grab.rs).
+    grab: grab::Grab,
     caption: Option<Caption>,
     heartbeat_every: Duration,
     last_heartbeat: Instant,
@@ -408,10 +413,12 @@ impl Shell {
             permission: None,
             session_grants: std::collections::HashSet::new(),
             allow_all_session: false,
+            agent_images: false,
             canvas: canvas::Canvas::new(artifacts_dir()),
             desk: desktop::Desktop::new(),
             island: island::Island::new(),
-            capture: capture::Capture { toast: None, recording: capture::read_recording() },
+            capture: capture::Capture::new(),
+            grab: grab::Grab::new(),
             present: present::Present,
             backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),
@@ -535,7 +542,9 @@ impl Shell {
         self.watch.start();
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
         let text = format!("{text}\n\n{}{}", self.desktop_context(kind), memory::context(kind, text));
-        self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Pending::Prompt);
+        // Attached images go as image blocks (mention.rs); an agent without images gets their paths.
+        let (blocks, no_images) = mention::prompt_blocks(&text, self.agent_images);
+        self.request("session/prompt", json!({ "sessionId": sid, "prompt": blocks }), Pending::Prompt);
         self.state = AgentState::Thinking;
         self.last_activity = Instant::now();
         match kind {
@@ -548,6 +557,7 @@ impl Shell {
 
     fn boot_prompt(&self) -> String {
         format!(
+            PromptKind::User if no_images => self.show_caption(i18n::t("agent"), i18n::t("agent_no_images"), false, 0.0),
             "[OS] You are the agent of this computer's operating system (an LLM-first OS). This is not a chat app: \
              the user sees you as a desktop. Your replies appear on screen as a one-line caption, so always keep them \
              short (1-2 sentences) and reply in {lang}. Put longer content, lists and data on the desktop as tiles with \
@@ -722,6 +732,7 @@ impl Shell {
                             json!({ "sessionId": sid, "cwd": Self::cwd(), "mcpServers": mcp_servers() }),
                             Pending::LoadSession,
                         );
+                self.agent_images = result.pointer("/agentCapabilities/promptCapabilities/image").and_then(|v| v.as_bool()).unwrap_or(false);
                     }
                     _ => self.new_session(),
                 }

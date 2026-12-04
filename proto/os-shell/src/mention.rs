@@ -1,14 +1,75 @@
 //! The composer's attachments: the `@` picker (tiles, files and folders) and the `$` picker (skills),
-//! the chips they leave above the input, and the blocks those chips add to the next prompt.
+//! the chips they leave above the input, and the blocks those chips add to the next prompt. Attached
+//! images (a screenshot's ASK, `os-ctl ask`'s region) also go to the agent as ACP image blocks when it
+//! takes images (`promptCapabilities.image`); without that it gets the paths only.
 use crate::fx::Fx;
 use crate::skills::{self, Skill};
 use crate::{home_dir, i18n, Shell};
+use base64::Engine;
 use gpui::{App, Context, Window};
 use os_ui::input::{TextInput, TextInputEvent};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// Rows the `@` picker lists.
 const MAX_PICKS: usize = 8;
+
+const FILES_HEAD: &str = "[Files the user attached; read them with your tools if needed]";
+/// The block that lists attached images: `prompt_blocks` sends each one as an image too.
+const IMAGES_HEAD: &str = "[Images the user attached; they come with this message as images, and the files are at these paths]";
+/// An image is sent at most this long on its long edge (larger costs tokens, not detail).
+const IMAGE_EDGE: u32 = 1568;
+/// Larger image files are not read (the path still goes).
+const IMAGE_MAX_BYTES: u64 = 20 << 20;
+
+fn is_image(p: &Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// The paths in a prompt's image block.
+fn image_paths(text: &str) -> Vec<PathBuf> {
+    let Some(at) = text.find(IMAGES_HEAD) else { return Vec::new() };
+    text[at + IMAGES_HEAD.len()..].lines().skip(1).take_while(|l| !l.trim().is_empty()).map(|l| PathBuf::from(l.trim())).filter(|p| p.is_absolute()).collect()
+}
+
+/// An image file as an ACP image block: PNG, at most IMAGE_EDGE on its long edge (a small PNG or JPEG
+/// goes as it is). None when it cannot be read.
+fn image_block(path: &Path) -> Option<Value> {
+    if std::fs::metadata(path).ok()?.len() > IMAGE_MAX_BYTES {
+        return None;
+    }
+    let (w, h) = image::image_dimensions(path).ok()?;
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let (bytes, mime) = match ext.as_deref() {
+        Some("png") if w.max(h) <= IMAGE_EDGE => (std::fs::read(path).ok()?, "image/png"),
+        Some("jpg" | "jpeg") if w.max(h) <= IMAGE_EDGE => (std::fs::read(path).ok()?, "image/jpeg"),
+        _ => {
+            let img = image::open(path).ok()?;
+            let img = if w.max(h) > IMAGE_EDGE { img.resize(IMAGE_EDGE, IMAGE_EDGE, image::imageops::FilterType::Triangle) } else { img };
+            let mut png = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+            (png, "image/png")
+        }
+    };
+    let uri = format!("file://{}", path.to_string_lossy());
+    Some(json!({ "type": "image", "mimeType": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "uri": uri }))
+}
+
+/// A prompt's ACP content: its text, then each attached image as an image block when the agent takes
+/// images. Without that the image block reads as a list of files to open, and the second value is true
+/// (the user is told).
+pub(crate) fn prompt_blocks(text: &str, images: bool) -> (Vec<Value>, bool) {
+    let paths = image_paths(text);
+    if paths.is_empty() {
+        return (vec![json!({ "type": "text", "text": text })], false);
+    }
+    if !images {
+        return (vec![json!({ "type": "text", "text": text.replacen(IMAGES_HEAD, FILES_HEAD, 1) })], true);
+    }
+    let mut out = vec![json!({ "type": "text", "text": text })];
+    out.extend(paths.iter().filter_map(|p| image_block(p)));
+    (out, false)
+}
 
 /// A file or folder attached to the next message.
 #[derive(Clone, PartialEq, Debug)]
@@ -311,11 +372,19 @@ impl Shell {
             }
             blocks.push(out);
         }
-        if !self.files.is_empty() {
-            let mut out = String::from("[Files the user attached; read them with your tools if needed]");
-            for f in &self.files {
+        let (images, files): (Vec<&FileRef>, Vec<&FileRef>) = self.files.iter().partition(|f| !f.dir && is_image(&f.path));
+        if !files.is_empty() {
+            let mut out = String::from(FILES_HEAD);
+            for f in files {
                 let path = f.path.to_string_lossy();
                 out.push_str(&format!("\n{}{}", path, if f.dir && !path.ends_with('/') { "/" } else { "" }));
+            }
+            blocks.push(out);
+        }
+        if !images.is_empty() {
+            let mut out = String::from(IMAGES_HEAD);
+            for f in images {
+                out.push_str(&format!("\n{}", f.path.to_string_lossy()));
             }
             blocks.push(out);
         }
@@ -333,6 +402,33 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_images_become_image_blocks_or_paths() {
+        let dir = std::env::temp_dir().join(format!("os-mention-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (small, big) = (dir.join("region.png"), dir.join("big.png"));
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([1, 2, 3, 255])).save(&small).unwrap();
+        image::RgbaImage::from_pixel(3200, 100, image::Rgba([1, 2, 3, 255])).save(&big).unwrap();
+        let text = format!("what is this?\n\n{IMAGES_HEAD}\n{}\n{}\n/missing.png\n\n[Skills the user asked to use]", small.display(), big.display());
+        assert_eq!(image_paths(&text), vec![small.clone(), big.clone(), PathBuf::from("/missing.png")]);
+        let (blocks, told) = prompt_blocks(&text, true);
+        assert!(!told);
+        // The text, then the two images that exist; the big one is scaled to the long edge.
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1]["mimeType"], "image/png");
+        let data = base64::engine::general_purpose::STANDARD.decode(blocks[2]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(image::load_from_memory(&data).unwrap().width(), IMAGE_EDGE);
+        // An agent without images gets the paths as files to open, and the user is told.
+        let (blocks, told) = prompt_blocks(&text, false);
+        assert!(told && blocks.len() == 1 && blocks[0]["text"].as_str().unwrap().contains(FILES_HEAD));
+        assert_eq!(prompt_blocks("hi", false), (vec![json!({ "type": "text", "text": "hi" })], false));
+        assert!(is_image(Path::new("/a/B.JPG")) && !is_image(Path::new("/a/b.txt")));
+        for p in [small, big] {
+            std::fs::remove_file(p).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn queries_split_into_a_folder_and_a_filter() {

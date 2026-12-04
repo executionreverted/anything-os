@@ -36,7 +36,17 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// The screen is locked: this user's hyprlock runs.
+fn locked() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").map(|m| m.uid().to_string()).unwrap_or_default();
+    !uid.is_empty() && run("pgrep", &["-u", &uid, "-x", "hyprlock"]).is_ok()
+}
+
 fn see_screen(_: &Value) -> Outcome {
+    if locked() {
+        return Err("The screen is locked; nothing is captured while it is.".into());
+    }
     let path = runtime_dir().join("see-screen.png");
     run("grim", &[&path.to_string_lossy()])?;
     let img = image::open(&path).map_err(|e| format!("could not read the capture: {e}"))?;

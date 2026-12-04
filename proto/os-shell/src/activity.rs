@@ -148,6 +148,8 @@ pub(crate) struct Activity {
     pub started: f64,
     pub updated: f64,
     pub source: Source,
+    /// A frozen count of seconds (a paused recording): no clock ticks.
+    pub held: Option<u64>,
 }
 
 /// What an activity reads now.
@@ -165,7 +167,7 @@ pub(crate) enum Reading {
 
 impl Activity {
     pub fn new(id: &str, kind: Kind, title: &str, now: f64, source: Source) -> Self {
-        Self { id: id.to_string(), kind, title: title.to_string(), progress: None, ends_at: None, glyph: None, plate: None, actions: Vec::new(), started: now, updated: now, source }
+        Self { id: id.to_string(), kind, title: title.to_string(), progress: None, ends_at: None, glyph: None, plate: None, actions: Vec::new(), started: now, updated: now, source, held: None }
     }
 
     fn left(&self, now: f64) -> Option<f64> {
@@ -204,7 +206,7 @@ impl Activity {
         } else if let Some(p) = self.progress {
             Reading::Percent(p)
         } else if self.kind == Kind::Recording {
-            Reading::Elapsed((now - self.started).max(0.0) as u64)
+            Reading::Elapsed(self.held.unwrap_or_else(|| (now - self.started).max(0.0) as u64))
         } else {
             Reading::Live
         }
@@ -237,7 +239,7 @@ impl Activity {
         if self.done(now) {
             return None;
         }
-        self.ends_at.or((self.kind == Kind::Recording).then_some(self.started))
+        self.ends_at.or((self.kind == Kind::Recording && self.held.is_none()).then_some(self.started))
     }
 
     fn icon(&self) -> Icon {
@@ -679,11 +681,15 @@ impl Shell {
         self.island.activities.sync(Source::Tile, fresh, now)
     }
 
-    /// Before the Island lays out: the recording's activity, and what expired goes.
+    /// Before the Island lays out: the recording's activity (PAUSE or RESUME, and STOP), and what
+    /// expired goes.
     fn sync_activities(&mut self, now: f64) {
         let rec = self.capture.recording.map(|r| {
-            let mut a = Activity::new("recording", Kind::Recording, i18n::t("act_screen"), r.since as f64, Source::Recording);
-            a.actions = vec![Action { label: i18n::t("act_stop").to_string(), run: Run::Ctl(vec!["rec".into(), "stop".into()]) }];
+            let paused = r.paused.is_some();
+            let mut a = Activity::new("recording", Kind::Recording, i18n::t(if paused { "act_screen_paused" } else { "act_screen" }), r.since as f64, Source::Recording);
+            a.held = r.paused;
+            let ctl = |label: &'static str, verb: &str| Action { label: i18n::t(label).to_string(), run: Run::Ctl(vec!["rec".into(), verb.into()]) };
+            a.actions = vec![if paused { ctl("act_resume", "resume") } else { ctl("act_pause", "pause") }, ctl("act_stop", "stop")];
             a
         });
         self.island.activities.sync(Source::Recording, rec.into_iter().collect(), now);
@@ -999,6 +1005,17 @@ mod tests {
         let rec = Activity::new("recording", Kind::Recording, "Screen", T0, Source::Recording);
         assert!(acts.sync(Source::Recording, vec![rec], T0));
         assert_eq!(order(&acts, T0)[..2], ["recording", "mom"]);
+    }
+
+    #[test]
+    fn a_paused_recording_holds_its_time_and_never_ticks() {
+        let mut rec = Activity::new("recording", Kind::Recording, "Screen", T0, Source::Recording);
+        assert_eq!(rec.reading(T0 + 75.5), Reading::Elapsed(75));
+        assert_eq!(rec.tick_anchor(T0 + 1.0), Some(T0));
+        rec.held = Some(75);
+        assert_eq!(rec.reading(T0 + 500.0), Reading::Elapsed(75));
+        assert_eq!(rec.tick_anchor(T0 + 1.0), None);
+        assert!(!rec.expired(T0 + 86_400.0));
     }
 
     #[test]

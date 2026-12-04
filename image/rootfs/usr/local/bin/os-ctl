@@ -26,10 +26,111 @@ user_dir() {
   mkdir -p "$d/$3" && echo "$d/$3"
 }
 focused_output() { hyprctl monitors -j | jq -r '.[] | select(.focused) | .name'; }
-# The running recording: "<pid> <unix start> <path>" while the recorder lives.
+# Nothing is captured while the screen is locked.
+locked() { pgrep -u "$(id -u)" -x hyprlock > /dev/null; }
+# The shell runs: it draws the capture picker and saves (os-shell grab.rs); without it slurp picks.
+shell_up() { pgrep -u "$(id -u)" -x os-shell > /dev/null; }
+# A capture failed: the shell says why in the Island (capture.rs `/capture-error <key>`), stderr too.
+cap_fail() { send "/capture-error $1"; echo "os-ctl: $2" >&2; exit 1; }
+# A name not taken yet: DIR/STEM.EXT, else DIR/STEM_2.EXT, _3, ...
+free_name() {
+  local f="$1/$2.$3" n=2
+  while [ -e "$f" ]; do f="$1/$2_$n.$3"; n=$((n + 1)); done
+  echo "$f"
+}
+# Free KiB on the file system holding a folder.
+free_kib() { df --output=avail -k "$1" 2>/dev/null | tail -1 | tr -d ' '; }
+# A recording needs this much free space to start (KiB).
+REC_MIN_FREE=1048576
+
+# ---- screen recording ----
+# State ($RUN_DIR/recording, one line the shell reads, capture.rs): "<recorder pid> <unix start> <file>"
+# while a segment records (the start is shifted by the paused time), "paused <seconds so far> <file>"
+# between segments, "stopping <seconds> <file>" while it is finished. The settings of the recording
+# ($RUN_DIR/recording.meta: geo, audio, parts) let a resume record the same region. Each segment is a
+# Matroska file (playable even when the recorder dies) in a hidden folder next to the final file; stop
+# joins them into one MP4 without re-encoding. Every change runs under $RUN_DIR/recording.lock.
+REC=$RUN_DIR/recording
 rec_state() {
-  local pid since file
-  read -r pid since file 2>/dev/null < "$RUN_DIR/recording" && kill -0 "$pid" 2>/dev/null && echo "$pid $since $file"
+  local a b file
+  read -r a b file 2>/dev/null < "$REC" || return 0
+  case $a in
+    paused) echo "paused $b $file" ;;
+    *[!0-9]*|"") ;;
+    *) kill -0 "$a" 2>/dev/null && echo "$a $b $file" ;;
+  esac
+}
+rec_meta() { sed -n "s/^$1=//p" "$REC.meta" 2>/dev/null | head -1; }
+# Starts the next segment under its supervisor (`rec _run`, which keeps the state file and notices a
+# recorder that ends by itself). Args: SINCE FILE.
+rec_segment() {
+  local since=$1 file=$2 parts n seg
+  parts=$(rec_meta parts)
+  n=$(find "$parts" -maxdepth 1 -name 'part-*.mkv' 2>/dev/null | wc -l)
+  seg=$(printf '%s/part-%03d.mkv' "$parts" $((n + 1)))
+  rm -f "$RUN_DIR/recording.started"
+  setsid "$0" rec _run "$seg" "$since" "$file" > /dev/null 2>&1 < /dev/null 8>&- &
+  for _ in $(seq 30); do [ -f "$RUN_DIR/recording.started" ] && break; sleep 0.1; done
+  # A recorder that cannot record (a bad region, no screencopy) quits at once.
+  sleep 0.4
+  case $(rec_state) in paused*|"") return 1 ;; esac
+  send /rec
+}
+# A new recording of GEO ("X,Y WxH" in layout px) with AUDIO (off, mic or system).
+rec_start() {
+  local geo=$1 audio=$2 dir file stem parts
+  locked && cap_fail locked "the screen is locked"
+  command -v wf-recorder > /dev/null || cap_fail no_recorder "wf-recorder is not installed"
+  dir=$(user_dir VIDEOS Videos Recordings) && [ -w "$dir" ] || cap_fail no_folder "cannot write to the Recordings folder"
+  [ "$(free_kib "$dir")" -ge $REC_MIN_FREE ] 2>/dev/null || cap_fail disk_full "less than 1 GiB free for a recording"
+  file=$(free_name "$dir" "Recording_$(date +%Y-%m-%d_%H-%M-%S)" mp4)
+  stem=${file##*/}
+  parts="$dir/.${stem%.mp4}.parts"
+  mkdir -p "$parts" || cap_fail no_folder "cannot write to the Recordings folder"
+  printf 'geo=%s\naudio=%s\nparts=%s\n' "$geo" "$audio" "$parts" > "$REC.meta"
+  if ! rec_segment "$(date +%s)" "$file"; then
+    rm -f "$REC" "$REC.meta" "$parts"/part-*.mkv
+    rmdir "$parts" 2>/dev/null
+    send /rec
+    cap_fail rec_failed "the recorder did not start (see $RUN_DIR/recorder.log)"
+  fi
+}
+# Stops a recorder: SIGINT lets it close the segment; a recorder that hangs is killed after 10 s.
+rec_halt() {
+  kill -INT "$1" 2>/dev/null
+  for _ in $(seq 100); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
+  kill -KILL "$1" 2>/dev/null
+}
+# Joins the segments into FILE (an MP4; a single segment is remuxed), writes the thumbnail, cleans up
+# and shows the toast. Called under the lock with the state file saying "stopping".
+rec_finish() {
+  local file=$1 parts list out base
+  parts=$(rec_meta parts)
+  rm -f "$REC" "$REC.meta"
+  send /rec
+  mapfile -t list < <(find "$parts" -maxdepth 1 -name 'part-*.mkv' -size +0 2>/dev/null | sort)
+  if [ ${#list[@]} -eq 0 ]; then
+    rm -f "$parts"/part-*.mkv "$parts/join.txt"; rmdir "$parts" 2>/dev/null
+    # A recorder that died already said so.
+    [ -n "${REC_DIED:-}" ] && exit 1
+    cap_fail rec_empty "the recording is empty"
+  fi
+  printf "file '%s'\n" "${list[@]}" > "$parts/join.txt"
+  if ffmpeg -loglevel error -y -f concat -safe 0 -i "$parts/join.txt" -c copy -movflags +faststart "$file" < /dev/null; then
+    out=$file
+    rm -f "$parts"/part-*.mkv "$parts/join.txt"; rmdir "$parts" 2>/dev/null
+  else
+    # The join failed (the disk filled up?): the segments stay; the first one is the result.
+    rm -f "$file"
+    out=${file%.*}.mkv
+    mv "${list[0]}" "$out" 2>/dev/null || out=""
+    send "/capture-error rec_join"
+  fi
+  [ -n "$out" ] || exit 1
+  mkdir -p "$CACHE/capture"
+  base=${out##*/}
+  ffmpeg -loglevel error -y -i "$out" -frames:v 1 -vf scale=320:-2 "$CACHE/capture/${base%.*}.png" < /dev/null
+  send "/captured $out"
 }
 
 case "${1:-}" in
@@ -54,24 +155,30 @@ case "${1:-}" in
     hyprctl dispatch "hl.dsp.window.move({ workspace = \"$ws\", window = \"address:$addr\" })" >/dev/null
     hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null ;;
   shot)
-    # region (slurp), full (the focused monitor) or window (the active window): saved to
-    # ~/Pictures/Screenshots, copied to the clipboard, shown by the shell's toast.
-    case "${2:-region}" in
+    # region (the picker), full (the focused monitor) or window (the active window): saved to
+    # ~/Pictures/Screenshots, copied to the clipboard, shown in the Island. The shell does it (grab.rs);
+    # without the shell slurp picks and grim saves.
+    mode=${2:-region}
+    case $mode in region|full|window) ;; *) echo "usage: os-ctl shot region|full|window"; exit 1 ;; esac
+    locked && cap_fail locked "the screen is locked"
+    if shell_up; then send "/capture shot $mode"; exit 0; fi
+    case $mode in
       region) geo=$(slurp_ -d) || exit 0; args=(-g "$geo") ;;
       full) args=(-o "$(focused_output)") ;;
       window)
         geo=$(hyprctl activewindow -j | jq -r 'select(.at != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')
         [ -n "$geo" ] || exit 1
         args=(-g "$geo") ;;
-      *) echo "usage: os-ctl shot region|full|window"; exit 1 ;;
     esac
-    file="$(user_dir PICTURES Pictures Screenshots)/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png"
-    grim "${args[@]}" "$file" || exit 1
-    wl-copy --type image/png < "$file"
-    send "/captured $file" ;;
+    dir=$(user_dir PICTURES Pictures Screenshots) || { echo "os-ctl: cannot create the Screenshots folder" >&2; exit 1; }
+    file=$(free_name "$dir" "Screenshot_$(date +%Y-%m-%d_%H-%M-%S)" png)
+    grim "${args[@]}" "$file" || { rm -f "$file"; echo "os-ctl: grim failed" >&2; exit 1; }
+    wl-copy --type image/png < "$file" ;;
   ask)
     # "Ask about this": selected text (the primary selection, if it changed since the last ask) or a
-    # screen region goes to the composer as an attachment; Esc in the region picker just opens the input.
+    # screen region goes to the composer as an attachment (the region as an image the agent sees). The
+    # shell's picker takes the region; Esc there cancels. Without the shell slurp picks (Esc opens the input).
+    locked && cap_fail locked "the screen is locked"
     dir=$CACHE/ask
     mkdir -p "$dir" "$RUN_DIR"
     find "$dir" -type f -mtime +7 -delete
@@ -84,46 +191,91 @@ case "${1:-}" in
       send "/attach $file"
       exit 0
     fi
+    if shell_up; then send "/capture ask region"; exit 0; fi
     geo=$(slurp_ -d) || { send /prompt; exit 0; }
-    file="$dir/region-$(date +%Y%m%d-%H%M%S).png"
+    file=$(free_name "$dir" "region-$(date +%Y%m%d-%H%M%S)" png)
     grim -g "$geo" "$file" && send "/attach $file" ;;
   rec)
-    # toggle (default), start or stop a screen recording: a region, or a whole monitor (click it) in
-    # slurp; gpu-screen-recorder when installed, else wf-recorder. Saved to ~/Videos/Recordings; the top
-    # bar shows the time while it runs, the toast shows the file after.
+    # toggle (default: stop a recording, else pick what to record), start --geo "X,Y WxH" [--audio
+    # off|mic|system] (the shell's picker runs this), pause, resume, stop. wf-recorder records; saved to
+    # ~/Videos/Recordings. The Island and the top bar show the time while it runs, the toast the file after.
     mkdir -p "$RUN_DIR"
+    op=${2:-toggle}
+    # Every change but a segment's supervisor (its starter holds the lock while it waits for it).
+    if [ "$op" != _run ]; then
+      exec 8>> "$REC.lock"
+      flock -w 30 8 || cap_fail rec_busy "another recording command is still running"
+    fi
     state=$(rec_state)
-    if [ -n "$state" ]; then
-      [ "${2:-toggle}" = start ] && exit 0
-      read -r pid _ file <<< "$state"
-      kill -INT "$pid"
-      for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-      rm -f "$RUN_DIR/recording"
-      send /rec
-      mkdir -p "$CACHE/capture"
-      base=${file##*/}
-      ffmpeg -loglevel error -y -i "$file" -frames:v 1 -vf scale=320:-2 "$CACHE/capture/${base%.*}.png" < /dev/null
-      [ -s "$file" ] && send "/captured $file"
-      exit 0
-    fi
-    # Nothing records (or the recorder died): clear a stale state.
-    if [ -f "$RUN_DIR/recording" ]; then rm -f "$RUN_DIR/recording"; send /rec; fi
-    [ "${2:-toggle}" = stop ] && exit 0
-    read -r x y w h <<< "$(slurp_ -o -f '%x %y %w %h')" || exit 0
-    [ -n "$h" ] || exit 0
-    file="$(user_dir VIDEOS Videos Recordings)/Recording_$(date +%Y-%m-%d_%H-%M-%S).mp4"
-    if command -v gpu-screen-recorder > /dev/null; then
-      setsid gpu-screen-recorder -w region -region "${w}x${h}+${x}+${y}" -f 60 -o "$file" > /dev/null 2>&1 < /dev/null &
-    elif command -v wf-recorder > /dev/null; then
-      setsid wf-recorder -g "$x,$y ${w}x$h" -f "$file" > /dev/null 2>&1 < /dev/null &
-    else
-      echo "os-ctl rec: no screen recorder (gpu-screen-recorder or wf-recorder)" >&2; exit 1
-    fi
-    pid=$!
-    sleep 0.3
-    kill -0 "$pid" 2>/dev/null || exit 1
-    echo "$pid $(date +%s) $file" > "$RUN_DIR/recording"
-    send /rec ;;
+    if [ "$op" = toggle ]; then if [ -n "$state" ]; then op=stop; else op=pick; fi; fi
+    read -r a b file <<< "$state"
+    case $op in
+      pick)
+        locked && cap_fail locked "the screen is locked"
+        if shell_up; then send "/capture rec region"; exit 0; fi
+        read -r x y w h <<< "$(slurp_ -o -f '%x %y %w %h')" || exit 0
+        [ -n "$h" ] || exit 0
+        rec_start "$x,$y ${w}x$h" off ;;
+      start)
+        shift 2
+        geo="" audio=off
+        while [ $# -ge 2 ]; do
+          case $1 in --geo) geo=$2 ;; --audio) audio=$2 ;; *) break ;; esac
+          shift 2
+        done
+        if [ $# -ne 0 ] || ! [[ "$geo" =~ ^-?[0-9]+,-?[0-9]+\ [0-9]+x[0-9]+$ ]] || ! [[ "$audio" =~ ^(off|mic|system)$ ]]; then
+          echo "usage: os-ctl rec start --geo 'X,Y WxH' [--audio off|mic|system]"; exit 1
+        fi
+        [ -n "$state" ] && exit 0
+        rec_start "$geo" "$audio" ;;
+      pause)
+        [ -n "$a" ] && [ "$a" != paused ] || exit 0
+        echo "paused $(( $(date +%s) - b )) $file" > "$REC"
+        rec_halt "$a"
+        send /rec ;;
+      resume)
+        [ "$a" = paused ] || exit 0
+        locked && cap_fail locked "the screen is locked"
+        rec_segment "$(( $(date +%s) - b ))" "$file" || { echo "paused $b $file" > "$REC"; send /rec; cap_fail rec_failed "the recorder did not start again"; } ;;
+      stop)
+        if [ -z "$a" ]; then
+          # Nothing records: a state left by a recorder that is gone goes too.
+          if [ -f "$REC" ]; then rm -f "$REC"; send /rec; fi
+          exit 0
+        fi
+        if [ "$a" = paused ]; then secs=$b; else secs=$(( $(date +%s) - b )); fi
+        echo "stopping $secs $file" > "$REC"
+        send /rec
+        [ "$a" = paused ] || rec_halt "$a"
+        rec_finish "$file" ;;
+      _run)
+        # Internal (rec_segment): one segment, supervised. Args: SEGMENT SINCE FILE.
+        seg=$3 since=$4 file=$5
+        args=(-g "$(rec_meta geo)" -f "$seg")
+        case $(rec_meta audio) in
+          mic) args+=(--audio) ;;
+          system) sink=$(pactl get-default-sink 2>/dev/null) && [ -n "$sink" ] && args+=("--audio=$sink.monitor") ;;
+        esac
+        wf-recorder "${args[@]}" > /dev/null 2> "$RUN_DIR/recorder.log" < /dev/null &
+        rpid=$!
+        echo "$rpid $since $file" > "$REC"
+        touch "$RUN_DIR/recording.started"
+        wait "$rpid"
+        # A pause or a stop rewrites the state before it stops the recorder. Still this recorder's line:
+        # it ended by itself (the disk filled up, its output went away, it crashed).
+        read -r a _ _ 2>/dev/null < "$REC" || exit 0
+        [ "$a" = "$rpid" ] && exec "$0" rec _died
+        exit 0 ;;
+      _died)
+        # Internal: the recorder ended by itself. What it recorded is kept and shown, with the reason.
+        read -r a b file 2>/dev/null < "$REC" || exit 0
+        [[ "$a" =~ ^[0-9]+$ ]] && ! kill -0 "$a" 2>/dev/null || exit 0
+        echo "stopping $(( $(date +%s) - b )) $file" > "$REC"
+        send /rec
+        if [ "$(free_kib "${file%/*}")" -lt 65536 ] 2>/dev/null; then send "/capture-error disk_full"; else send "/capture-error rec_died"; fi
+        REC_DIED=1 rec_finish "$file" ;;
+      *) echo "usage: os-ctl rec [toggle|start --geo 'X,Y WxH' [--audio off|mic|system]|pause|resume|stop]"; exit 1 ;;
+    esac ;;
   clip)
     case "${2:-}" in
       # Runs for the session (Hyprland starts it): every new clipboard entry runs "clip store".

@@ -619,9 +619,12 @@ impl Bar {
             .into_any_element()
     }
 
-    /// The running recording: a red dot and its time; a click stops it (os-ctl saves it and shows the
-    /// toast).
+    /// The running recording: a red dot and its time (paused: a hollow dot, the time held); a click stops
+    /// it (os-ctl saves it and shows the card).
     fn render_recording(&self, rec: crate::capture::Recording) -> AnyElement {
+        let dot = div().size(px(8.0)).rounded_full();
+        // red: RECORDING; paused it is an outline (nothing is being recorded).
+        let dot = if rec.paused.is_some() { dot.border_1().border_color(style::red()) } else { dot.bg(style::red()) };
         div()
             .id("bar-rec")
             .h(px(30.0))
@@ -633,7 +636,7 @@ impl Bar {
             .cursor_pointer()
             .hover(|s| s.bg(style::key_hover()))
             .tooltip(os_ui::icons::tip(i18n::t("rec_stop")))
-            .child(div().size(px(8.0)).rounded_full().bg(style::red())) // red: RECORDING
+            .child(dot)
             .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(crate::capture::elapsed(rec)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -846,7 +849,7 @@ impl Render for Bar {
             self.clock.rest();
         }
         // A recording's time: one redraw when its second turns (nothing in between).
-        if shell.recording.is_some() && !self.rec_tick {
+        if shell.recording.is_some_and(|r| r.paused.is_none()) && !self.rec_tick {
             self.rec_tick = true;
             let ms = 1000 - (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64) + 10;
             cx.spawn(async move |this, cx| {

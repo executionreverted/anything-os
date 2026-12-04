@@ -102,6 +102,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let input_busy = shell.desk.typing || !shell.input.read(cx).text().is_empty();
                 let changed = shell.tick_workspaces(input_busy) || changed;
                 let changed = shell.sync_overview(cx) || changed;
+                let changed = shell.sync_grab(cx) || changed;
                 shell.sync_ambient(cx);
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
