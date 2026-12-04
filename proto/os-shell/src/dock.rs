@@ -352,7 +352,27 @@ impl Shell {
                 div()
                     .w(px(w))
                     .child(panel)
-                    .when(measure, |d| d.child(canvas(move |b, _, _| measured.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()))
+                    // A new height needs one more frame for the Island to follow it: the loop wakes on
+                    // demand, so without the refresh the segment kept the old height and clipped the
+                    // panel's top (the model filter was cut in half).
+                    .when(measure, |d| {
+                        d.child(
+                            canvas(
+                                move |b, window, _| {
+                                    let h = f32::from(b.size.height);
+                                    if (measured.get() - h).abs() > 0.5 {
+                                        measured.set(h);
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                    })
                     .into_any_element()
             }
             Top::Picker => self.render_picker(cx),
