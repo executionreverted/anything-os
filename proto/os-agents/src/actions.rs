@@ -89,9 +89,19 @@ pub fn new_argv(h: Harness, bin: String, model: Option<&str>) -> Option<Vec<Stri
 
 /// Opens os-term in `cwd` running `argv`.
 fn in_terminal(cwd: &str, argv: Vec<String>) -> std::io::Result<()> {
-    let mut args = vec!["--working-directory".to_string(), cwd.to_string(), "-e".to_string()];
+    spawn_detached("os-term", &term_args(cwd, None, argv))
+}
+
+/// os-term's arguments; `popup` gives the window the class Hyprland floats and centres (os-popup), so a
+/// short step such as signing in doesn't squeeze the tiled windows beside it.
+fn term_args(cwd: &str, popup: Option<&str>, argv: Vec<String>) -> Vec<String> {
+    let mut args = vec!["--working-directory".to_string(), cwd.to_string()];
+    if let Some(title) = popup {
+        args.extend(["--class".to_string(), "os-popup".to_string(), "--title".to_string(), title.to_string()]);
+    }
+    args.push("-e".to_string());
     args.extend(argv);
-    spawn_detached("os-term", &args)
+    args
 }
 
 /// Starts a new session of `h` in a terminal in `cwd`.
@@ -118,7 +128,8 @@ pub fn login_argv(h: Harness, bin: String) -> Vec<String> {
 pub fn sign_in(h: Harness) -> std::io::Result<()> {
     let bin = which(program(h)).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
     log::info!("[sign in] {}", h.slug());
-    in_terminal(&home().to_string_lossy(), login_argv(h, bin.to_string_lossy().into_owned()))
+    let title = format!("Sign in · {}", h.slug());
+    spawn_detached("os-term", &term_args(&home().to_string_lossy(), Some(&title), login_argv(h, bin.to_string_lossy().into_owned())))
 }
 
 /// Whether the session can be continued in this app's chat (an ACP agent for the harness, its folder
@@ -346,6 +357,14 @@ pub fn message_os_agent(line: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_terminal_is_a_floating_popup() {
+        let a = term_args("/home/u", Some("Sign in · claude"), vec!["claude".into(), "auth".into()]);
+        assert_eq!(a, ["--working-directory", "/home/u", "--class", "os-popup", "--title", "Sign in · claude", "-e", "claude", "auth"]);
+        let b = term_args("/p", None, vec!["codex".into()]);
+        assert_eq!(b, ["--working-directory", "/p", "-e", "codex"]);
+    }
     use std::path::PathBuf;
 
     fn session(h: Harness, id: &str, cwd: &str, source: &str) -> Session {

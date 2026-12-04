@@ -276,6 +276,15 @@ hl.window_rule({
     center = true,
     size = { 875, 600 },
 })
+-- Short steps the OS opens in a terminal (signing in to an agent, …) float centred instead of
+-- squeezing the tiled windows: os-term --class os-popup.
+hl.window_rule({
+    name = "os-float-popup",
+    match = { class = "^(os-popup)$" },
+    float = true,
+    center = true,
+    size = { 860, 540 },
+})
 -- Settings floats over the tiled windows like a panel (the desktop tiles stay under every window).
 hl.window_rule({
     name = "os-float-settings",
