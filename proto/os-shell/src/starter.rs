@@ -11,6 +11,10 @@ use std::path::Path;
 /// At most this many intents become workspaces (the first ones picked).
 pub(crate) const MAX_WORKSPACES: usize = 2;
 
+/// Room an intent workspace keeps above its starter tiles: the user's first requests add tiles there
+/// (os-mcp refuses a new tile on a full workspace).
+const ROOM: usize = 2;
+
 /// A starter tile: a kit, its title and its params (`tr`: the UI is Turkish).
 pub(crate) struct Starter {
     pub kit: &'static str,
@@ -214,7 +218,7 @@ pub(crate) fn definition(it: &Intent, index: i64) -> String {
          name = {name}\nindex = {index}\nlabel = {{ en = {en}, tr = {tr} }}\nicon = {glyph}\nhue = {hue}\nbrief = {brief}\n\
          compose = \"manual\"\nrefresh_ttl = \"daily\"\nbackground_refresh = false\n\n\
          [layout]\nmode = \"tiled\"\ncolumns = [\"tiles:0.3\", \"main:0.7\"]\ndefault_slot = \"main\"\n\n\
-         [tiles]\npolicy = \"agent\"\nmax = 4\nregion = \"tiles\"\nshow_global = false\nweb = false\nhints = [{hints}]\n\n\
+         [tiles]\npolicy = \"agent\"\nmax = {max}\nregion = \"tiles\"\nshow_global = false\nweb = false\nhints = [{hints}]\n\n\
          [habits]\nlearn = false\n",
         label = it.label.0,
         name = q(it.id),
@@ -224,6 +228,7 @@ pub(crate) fn definition(it: &Intent, index: i64) -> String {
         hue = q(it.hue),
         brief = q(it.brief),
         hints = hints.join(", "),
+        max = it.tiles.len() + ROOM,
     )
 }
 
@@ -355,6 +360,7 @@ mod tests {
             assert_eq!(form.hue, it.hue);
             assert_eq!(form.brief, it.brief);
             assert!(p.workspaces[0].toml.contains("compose = \"manual\""));
+            assert!(p.workspaces[0].toml.contains(&format!("max = {}", it.tiles.len() + ROOM)), "{}: room for the user's tiles", it.id);
             // Turkish titles and params when the UI is Turkish.
             let first = &p.tiles.unwrap()["tiles"][0];
             assert_eq!(first["title"].as_str(), Some(it.tiles[0].title.1));
