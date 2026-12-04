@@ -3,18 +3,20 @@
 // - A vertically scrolling bento-grid desktop; tiles are agent-made artifacts (~/artifacts)
 // - A dot-sphere orb in the dock; pressing any key morphs the dock into a text input
 // - Agent replies type out in a slim ticker strip above the dock and fade (no chat list)
-// - Heartbeat: every OS_HEARTBEAT_SECS (default 600) seconds the agent reviews the desktop
+// - Heartbeat: every OS_HEARTBEAT_SECS (default 600) seconds one turn works the beat's agenda (agenda.rs); none when it is empty
 // - Slash commands and the OS inbox: inbox.rs; keyboard: keys.rs; windows and frame pacing: surfaces.rs
 // - Under Hyprland (Wayland): two layer-shell surfaces, os-desktop (background) and os-dock (top);
 //   elsewhere a single normal window.
 // This file holds the shell state and the agent (ACP) session.
 mod acp;
 mod agentpolicy;
+mod agenda;
 mod activity;
 mod actions;
 mod apps;
 mod artifacts;
 mod ambient;
+mod notes;
 mod attic;
 mod away;
 mod backdrop_client;
@@ -366,8 +368,14 @@ pub struct Shell {
     caption: Option<Caption>,
     heartbeat_every: Duration,
     last_heartbeat: Instant,
-    /// The last workspace scout (a heartbeat that may propose one new workspace, `WS_SCOUT_EVERY`).
+    /// The last workspace suggestion a beat carried (agenda.rs `WS_SCOUT_EVERY`).
     last_ws_scout: Instant,
+    /// A new local day waits for the next beat (the agenda's NEW DAY item).
+    new_day: bool,
+    /// What the heartbeat saw of the note tiles (notes.rs).
+    notes: notes::Notes,
+    /// The agent's tags on note tiles: what it did from a note's line, tap to undo (ledger.rs).
+    note_tags: Vec<ledger::NoteTag>,
     last_heartbeat_done: Option<Instant>,
     running: apps::Running,
     sources: datasrc::Sources,
@@ -505,6 +513,9 @@ impl Shell {
             heartbeat_every: Duration::from_secs(heartbeat_secs),
             last_heartbeat: Instant::now(),
             last_ws_scout: Instant::now(),
+            new_day: false,
+            notes: notes::Notes::load(),
+            note_tags: Vec::new(),
             last_heartbeat_done: None,
             running: apps::Running::new(),
             sources: datasrc::Sources::new(),
@@ -667,7 +678,7 @@ impl Shell {
              rule: rule_create, never a reminder or a script. Work the user wants you to do on a schedule (\"every \
              morning brief me\", \"each Friday summarise my week into a note\") is a scheduled job: a rule with a \
              time trigger, an agent action and a job block (model class, where the result goes, quiet hours); \
-             messages that start with [OS scheduled job] are those runs.{memory}",
+             messages that start with [OS scheduled job] are those runs. When the user mentions a plan with a time              (\"I'm meeting Ahmet at 6 pm\"), put it on the tile that holds such things (remind for the Today tile) and              say where you put it. When the user says something that belongs on a tile they have (a task, a plan, a              number to track), prefer that tile's action (tile_act; [OS context] lists each tile's actions) over a              reply or a new tile, and say briefly what was done.{memory}",
             lang = i18n::lang_name(),
             host = host_name(),
             memory = memory::boot_lines()
@@ -683,63 +694,99 @@ impl Shell {
         )
     }
 
-    fn heartbeat_prompt() -> String {
-        format!(
-            "[OS heartbeat] Review the desktop listed in [OS context] below. Update tiles whose data is stale \
-             (render_ui with the same id; tiles marked live refresh themselves, leave them alone; if a static tile \
-             shows data that changes over time, convert it to a live tile with a source; if a tile shows the current \
-             time, weekday or date as fixed text, re-render it with the live bindings {{{{clock|time}}}}, {{{{clock|day}}}}, \
-             {{{{clock|date}}}} or {{{{ts|ago}}}}), remove ones that no longer make sense with remove_ui (pinned tiles stay), and add a new tile if \
-             something would be useful for the current time of day (never one that repeats a listed tile or the top \
-             bar). Tiles with ids starting ws- belong to a workspace \
-             and are managed there; leave them alone. If nothing needs to change, do nothing. Finish \
-             with one short sentence, in {}, saying what you did.",
-            i18n::lang_name()
-        )
+    /// The beat's agenda (agenda.rs): only the checks that have something to look at. `force` (the
+    /// /heartbeat command) reviews the static tiles even when the timer would not.
+    fn agenda(&mut self, force: bool) -> Vec<agenda::Item> {
+        let now = Instant::now();
+        let mut items = Vec::new();
+        if let Some(lines) = self.notes_due(now) {
+            items.push(agenda::notes(&lines));
+        }
+        let stale = self.stale_tiles();
+        if !stale.is_empty() && (force || self.last_heartbeat.elapsed() >= self.heartbeat_every) {
+            items.push(agenda::stale(&stale));
+        }
+        if std::mem::take(&mut self.new_day) {
+            items.push(agenda::new_day(os_memory::enabled(), &memory::due_list()));
+        }
+        if let Some(ws) = self.scout_item() {
+            self.last_ws_scout = now;
+            items.push(ws);
+        }
+        items
     }
 
-    /// Now and then (`WS_SCOUT_EVERY`), the heartbeat looks for one workspace the user would use, and leaves
-    /// it as a suggestion on the cartridge shelf's `+` (workspace_create is a proposal the user accepts).
-    fn ws_scout_prompt(&self) -> Option<String> {
-        // The OS agent has no workspace_list: the shell tells it what exists and what is already proposed.
+    /// The NOTES item's lines: note tiles saved, then still for a while, with lines the agent has not
+    /// seen (notes.rs). Taken tiles are marked handled; a small edit waits for more.
+    fn notes_due(&mut self, now: Instant) -> Option<Vec<String>> {
+        if self.away.presence.since().is_some() {
+            return None;
+        }
+        let saved: Vec<(String, Instant)> = self.canvas.saved.borrow().iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut reviews = Vec::new();
+        for (id, at) in saved {
+            let Some(v) = self.canvas.views.get(&id) else {
+                self.canvas.saved.borrow_mut().remove(&id);
+                continue;
+            };
+            if !notes::due(at, self.notes.reviewed.get(&id).copied(), now) {
+                continue;
+            }
+            self.canvas.saved.borrow_mut().remove(&id);
+            let keys = notes::text_keys(v.kit["id"].as_str().unwrap_or(""), &v.user_text, &v.state);
+            if keys.is_empty() {
+                continue;
+            }
+            let lines = notes::lines(&v.state, &keys);
+            let d = notes::diff(&lines, &self.notes.seen(&id));
+            if !notes::worth(&d) {
+                continue;
+            }
+            reviews.push(notes::Review { id: id.clone(), title: v.title.clone(), new: d.new, note: lines.clone() });
+            self.notes.handled(&id, &lines, now);
+        }
+        let ids: Vec<&String> = self.canvas.views.keys().collect();
+        self.notes.keep_only(&ids);
+        (!reviews.is_empty()).then(|| notes::body(&reviews))
+    }
+
+    /// Global tiles that show static data: live tiles refresh themselves and workspace tiles are managed
+    /// by their workspace.
+    fn stale_tiles(&self) -> Vec<String> {
+        self.canvas
+            .views
+            .iter()
+            .filter(|(_, v)| v.source.is_none() && v.workspace.is_none() && !v.deck)
+            .take(40)
+            .map(|(id, v)| format!("{id} {} static, {} min old", fence::quote(&v.title), v.modified.elapsed().map_or(0, |d| d.as_secs() / 60)))
+            .collect()
+    }
+
+    /// The WORKSPACE SUGGESTION item, when one is due (agenda.rs `scout_due`). The OS agent has no
+    /// workspace_list: the shell tells it what exists.
+    fn scout_item(&self) -> Option<agenda::Item> {
         let defs = &self.ws.defs;
         let names: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
-        let pending: Vec<_> = os_wsfiles::proposals().into_iter().filter(|p| !names.contains(&p.name)).collect();
-        if !pending.is_empty() || defs.len() >= 6 {
+        let pending = os_wsfiles::proposals().into_iter().filter(|p| !names.contains(&p.name)).count();
+        if !agenda::scout_due(self.last_ws_scout.elapsed(), pending, defs.len()) {
             return None;
         }
         let free = (1..=9).find(|i| !defs.iter().any(|d| d.index == *i))?;
-        let list: Vec<String> = defs.iter().map(|d| format!("- {} ({}): {}", d.label_en, d.name, d.brief)).collect();
-        Some(format!(
-            "[OS heartbeat: workspace suggestions] Check whether one new workspace would help the user. The              workspaces they have now:
-{}
-
-Look at what the user has been doing lately (timeline_search over the              last few days, recent conversations and memories, the apps, files and sites they keep coming back to,              recurring projects or routines). Propose a workspace only when there is a clear, recurring activity that              none of the workspaces above covers (for example a project they open every day, a study or writing              routine, a hobby with its own apps or sites). Never propose one that duplicates or only renames an              existing workspace, and never more than one. If you propose one, call workspace_create with index {free},              a short name, a brief in the user's own words saying what it is for, a fitting mode and hue, and a logo              (an icon name, or a simple SVG you draw); it appears as a suggestion on the + of the workspace bar, and              the user accepts or dismisses it. Do not message the user about it and do not touch tiles in this review.              If nothing qualifies, do nothing and reply with one word: none.",
-            list.join("
-")
-        ))
+        let have: Vec<String> = defs.iter().map(|d| format!("- {} ({}): {}", fence::quote(&d.label_en), d.name, fence::quote(&d.brief))).collect();
+        Some(agenda::workspace(&have, free))
     }
 
-    /// The first heartbeat of a new local day: a morning review of what the user planned or asked to be
-    /// reminded of, told through tiles and one short message. The memories due today or overdue come with it.
-    fn new_day_prompt() -> String {
-        let memories = if os_memory::enabled() { "the memories due now (listed below; memory_search finds more), " } else { "" };
-        format!(
-            "[OS heartbeat: new day] The local date changed (see [OS context] below). Before anything else, look \
-             for what the user planned or wanted to remember: {memories}reminders and plans the user gave you, \
-             tiles that hold records or tasks (todo lists, habit logs, notes; their state is bound as state.*), \
-             files the user keeps for this (for example ~/todo.md or notes the tiles write to) and dated items in \
-             calendars or feeds already on the desktop. Then: if something is due today, overdue, or worth knowing \
-             this morning, show it: update the tile that already holds it, or add one small tile for today (2x1 or \
-             smaller, one per topic, never one that repeats a listed tile or the top bar), and roll over \
-             yesterday's tiles that only made sense yesterday (update or remove_ui; pinned tiles stay; tiles with \
-             ids starting ws- belong to their workspace). A note that belongs to one date goes on the top bar's \
-             calendar with day_note; memories are for what lasts. If you need the user to do or decide something, \
-             say it. If nothing needs attention, change nothing. Finish with one or two short sentences, in {lang}, \
-             telling the user what today holds or what you changed; no greeting padding.{due}",
-            lang = i18n::lang_name(),
-            due = memory::due_list()
-        )
+    /// A beat: the agenda becomes one heartbeat turn, or nothing when it is empty. A focus session holds
+    /// it (the new day and the marked notes wait for the next beat after it).
+    fn beat(&mut self, force: bool) {
+        if self.session_id.is_none() || self.focus_session.holds() || self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
+            return;
+        }
+        let items = self.agenda(force);
+        self.last_heartbeat = Instant::now();
+        if let Some(p) = agenda::prompt(&items, i18n::lang_name()) {
+            self.queue.push_back((PromptKind::Heartbeat, p));
+        }
     }
 
     /// What the agent would otherwise ask list_ui and `date` for: the local time, what the top bar shows,
@@ -764,7 +811,8 @@ Look at what the user has been doing lately (timeline_search over the           
                 };
                 let ws = v.workspace.as_deref().map(|w| format!(", workspace {w}")).unwrap_or_default();
                 let pin = if self.canvas.keep.is_pinned(id) { ", pinned" } else { "" };
-                format!("{id} \"{}\" {w}x{h} {what}, {state}{ws}{pin}", v.title)
+                let extra = tile_extra(v.kit["id"].as_str().unwrap_or(""), &v.acts);
+                format!("{id} \"{}\" {w}x{h} {what}, {state}{ws}{pin}{extra}", v.title)
             })
             .collect();
         let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
@@ -798,19 +846,13 @@ Look at what the user has been doing lately (timeline_search over the           
                  propose 2-4 things that are not on screen or in the top bar with offer_choices and build only \
                  the one the user picks. A command (\"add a clock\") is done directly; several tiles or a dashboard \
                  is one render_many call, then a one-line reply. Never add a tile that shows what a listed tile \
-                 shows; update that tile. Replies are plain sentences without — or · chains.",
+                 shows; update that tile. Something that belongs on a tile the user has (a task, a plan, a number)                  goes there with its action (tile_act). Replies are plain sentences without — or · chains.",
             );
         }
         if let Some(focus) = self.focus_context() {
             out.push_str(&focus);
         }
         out
-    }
-
-    /// A timed heartbeat only has work when a global agent tile shows static data: live tiles refresh
-    /// themselves and workspace tiles are managed by their workspace.
-    fn heartbeat_has_work(&self) -> bool {
-        self.canvas.views.values().any(|v| v.source.is_none() && v.workspace.is_none())
     }
 
     fn caption_label(&self) -> &'static str {
@@ -1302,27 +1344,13 @@ Look at what the user has been doing lately (timeline_search over the           
             self.last_purge = Instant::now();
             attic::purge();
         }
-        // A new local day gets one review of plans and reminders, whatever the desktop holds, unless the
-        // morning brief job does that.
+        // A new local day is on the next beat's agenda (unless the morning brief job does that), and that
+        // beat comes now. Otherwise a beat every heartbeat_every; a note the user saved only waits for it.
         if self.session_id.is_some() && day_changed(&chrono::Local::now().format("%Y-%m-%d").to_string()) && !jobs::brief_on() {
-            self.queue.retain(|(k, _)| *k != PromptKind::Heartbeat);
-            self.queue.push_back((PromptKind::Heartbeat, Self::new_day_prompt()));
-            self.last_heartbeat = Instant::now();
+            self.new_day = true;
         }
-        if self.last_heartbeat.elapsed() >= self.heartbeat_every {
-            self.last_heartbeat = Instant::now();
-            // An all-live desktop has nothing to review: no agent turn, and the session does not grow.
-            // During a focus session the review waits for the next beat after it (focus.rs).
-            if self.heartbeat_has_work() && !self.focus_session.holds() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
-                self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt()));
-            }
-        }
-        // Now and then a quiet review proposes one workspace for the shelf; never during a focus session.
-        if self.session_id.is_some() && self.last_ws_scout.elapsed() >= WS_SCOUT_EVERY && !self.focus_session.holds() && !self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
-            self.last_ws_scout = Instant::now();
-            if let Some(p) = self.ws_scout_prompt() {
-                self.queue.push_back((PromptKind::Heartbeat, p));
-            }
+        if self.new_day || self.last_heartbeat.elapsed() >= self.heartbeat_every {
+            self.beat(false);
         }
         // A prompt waits while the model changes; before it goes out, the provider list may change the model.
         let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
@@ -1412,9 +1440,6 @@ Look at what the user has been doing lately (timeline_search over the           
     }
 }
 
-/// How often the heartbeat looks for a workspace to suggest (a few times a day at most).
-const WS_SCOUT_EVERY: Duration = Duration::from_secs(6 * 3600);
-
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     timeline::start();
@@ -1425,6 +1450,46 @@ fn main() {
         let shell = cx.new(Shell::new);
         surfaces::open_windows(cx, shell);
     });
+}
+
+/// What a tile line in [OS context] adds about a tile the agent can act on: the Today tile's reminders,
+/// a tile's actions for tile_act ("actions: add(text), toggle(item)").
+fn tile_extra(kit: &str, acts: &Value) -> String {
+    let mut out = String::new();
+    if kit == "today" {
+        out.push_str(", lists the user's reminders (remind adds one, list_reminders and cancel_reminder manage them)");
+    }
+    let names: Vec<String> = acts
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, a)| {
+            let args: Vec<&str> = a["args"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+            if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) }
+        })
+        .collect();
+    if !names.is_empty() {
+        out.push_str(&format!(", actions: {}", names.join(", ")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::tile_extra;
+    use serde_json::json;
+
+    #[test]
+    fn a_tile_line_names_its_actions_and_the_today_tile_its_reminders() {
+        let acts = json!({ "add": { "about": "add a task", "args": { "text": "text" } }, "toggle": { "args": { "item": "text" } }, "clear_done": { "args": {} } });
+        let line = tile_extra("tasks", &acts);
+        let mut names: Vec<&str> = line.strip_prefix(", actions: ").unwrap().split(", ").collect();
+        names.sort();
+        assert_eq!(names, vec!["add(text)", "clear_done", "toggle(item)"]);
+        assert_eq!(tile_extra("counter", &serde_json::Value::Null), "");
+        let today = tile_extra("today", &serde_json::Value::Null);
+        assert!(today.contains("lists the user's reminders") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
+    }
 }
 
 #[cfg(test)]

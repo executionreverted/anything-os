@@ -159,6 +159,8 @@ pub(crate) enum Undo {
     FileBack { from: String, to: String },
     /// An automation copied a file: the copy goes to the attic.
     Discard { path: String },
+    /// The call set this reminder: it is cancelled (os-mcp cancel_reminder).
+    Cancel { id: String },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -184,6 +186,7 @@ impl Entry {
             Undo::Record { name, id, before, seq } => json!({ "collection": name, "id": id, "before": before, "seq": seq }),
             Undo::FileBack { from, to } => json!({ "file_back": to, "from": from }),
             Undo::Discard { path } => json!({ "discard": path }),
+            Undo::Cancel { id } => json!({ "cancel": id }),
         };
         json!({ "call": self.call, "at": self.at, "act": self.act.name(), "target": self.target, "undo": undo })
     }
@@ -203,6 +206,8 @@ impl Entry {
             Undo::Record { name, id, before: Some(u["before"].clone()).filter(|b| !b.is_null()), seq: u["seq"].as_u64() }
         } else if let (Some(to), Some(from)) = (s("file_back"), s("from")) {
             Undo::FileBack { from, to }
+        } else if let Some(id) = s("cancel") {
+            Undo::Cancel { id }
         } else if let Some(path) = s("discard") {
             Undo::Discard { path }
         } else if let Some(path) = s("restore") {
@@ -440,7 +445,7 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
     };
     Some(match tool_name(title) {
         // Created or updated: settled against the tile's history when the call finishes.
-        "render_ui" | "tile_kit" | "tile_patch" | "create_deck" | "update_slide" | "revert" => (Act::TileUpdated, named(&id), Undo::Retire { id }),
+        "render_ui" | "tile_kit" | "tile_patch" | "create_deck" | "update_slide" | "revert" | "tile_act" => (Act::TileUpdated, named(&id), Undo::Retire { id }),
         "render_many" | "edit_many" | "append_item" | "arrange" | "desktop_revert" | "retire" | "restore_batch" => {
             let mut ids = Vec::new();
             ids_in(input, &mut ids);
@@ -492,6 +497,55 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
         "rule_update" | "rule_delete" => (Act::Automation, s("id"), Undo::None),
         _ => return None,
     })
+}
+
+/// The reminder a remind call set, from its reply ("Reminder r3 set for 18:00 (in 40 min).").
+fn reminder_id(output: &str) -> Option<String> {
+    let id = output.trim_start().strip_prefix("Reminder ")?.split_whitespace().next()?;
+    output.contains(" set for ").then(|| id.to_string())
+}
+
+/// The agent's tag on a note tile: what it did from one of the note's lines. A tap undoes the call (and
+/// the tag goes); a tag that was not tapped fades after TAG_TTL.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NoteTag {
+    pub tile: String,
+    pub call: String,
+    pub text: String,
+    pub at: u64,
+}
+
+/// How long a tag stays on its note.
+pub(crate) const TAG_TTL: u64 = 12 * 3600;
+/// Tags one note wears at most (the newest).
+pub(crate) const TAGS_PER_NOTE: usize = 2;
+
+/// The tag's words for a call: "reminder 18:00", "day note 2026-12-24", "todo-1 add".
+pub(crate) fn tag_text(tool: &str, input: &Value, output: &str) -> Option<String> {
+    let s = |k: &str| input[k].as_str().unwrap_or("").trim().to_string();
+    let text = match tool {
+        "remind" => {
+            let when = output.split(" set for ").nth(1).and_then(|r| r.split(" (").next()).map(str::to_string).unwrap_or_else(|| s("at"));
+            format!("reminder {when}")
+        }
+        "day_note" => format!("day note {}", s("date")),
+        "tile_act" => format!("{} {}", s("id"), s("action")),
+        _ => return None,
+    };
+    Some(short(text.trim(), 32))
+}
+
+/// Adds a tag; a note keeps its newest TAGS_PER_NOTE, and old tags go.
+pub(crate) fn push_tag(tags: &mut Vec<NoteTag>, tag: NoteTag) {
+    let now = tag.at;
+    tags.retain(|t| now.saturating_sub(t.at) < TAG_TTL);
+    tags.push(tag);
+    let tile = tags.last().map(|t| t.tile.clone()).unwrap_or_default();
+    while tags.iter().filter(|t| t.tile == tile).count() > TAGS_PER_NOTE {
+        if let Some(i) = tags.iter().position(|t| t.tile == tile) {
+            tags.remove(i);
+        }
+    }
 }
 
 /// The record a collection write names: the call's id, else the one its reply names ("Added record
@@ -585,10 +639,21 @@ impl Shell {
                 undo = Undo::Forget { id };
             }
         }
+        if tool_name(&r.title) == "remind" {
+            if let Some(id) = reminder_id(&r.output) {
+                undo = Undo::Cancel { id };
+            }
+        }
         if matches!(tool_name(&r.title), "collection_upsert" | "collection_delete") {
             undo = record_undo(&os_collections::Store::open().journal(), &r.input, &r.output, r.at).unwrap_or(Undo::None);
         }
         let entry = Entry { call, at: crate::keep::now_secs(), act, target, undo, undone: false };
+        // Done from a note's line (the heartbeat's NOTES item): the note tile wears a tag of it.
+        if let Some(note) = r.input["note"].as_str().filter(|n| self.canvas.views.contains_key(*n)) {
+            if let Some(text) = tag_text(tool_name(&r.title), &r.input, &r.output) {
+                push_tag(&mut self.note_tags, NoteTag { tile: note.to_string(), call: entry.call.clone(), text, at: entry.at });
+            }
+        }
         self.ledger.roll();
         append(&self.ledger.day, &entry.to_json());
         // A tile it made, changed or removed is an event of its workspace's tile history (tilehist.rs).
@@ -711,6 +776,15 @@ impl Shell {
                     false
                 }
             },
+            Undo::Cancel { id } => {
+                let (exe, args) = (crate::os_mcp_path(), json!({ "id": id }).to_string());
+                std::thread::spawn(move || match std::process::Command::new(&exe).args(["tool", "cancel_reminder", &args]).output() {
+                    Ok(o) if o.status.success() => log::info!("[ledger] {}", String::from_utf8_lossy(&o.stdout).trim()),
+                    Ok(o) => log::warn!("[ledger] cancel_reminder: {}", String::from_utf8_lossy(&o.stderr).trim()),
+                    Err(e) => log::warn!("[ledger] {}: {e}", exe.display()),
+                });
+                true
+            }
             Undo::Discard { path } => match crate::rules::undo_copy(path) {
                 Ok(()) => true,
                 Err(err) => {
@@ -742,6 +816,7 @@ impl Shell {
         if let Some(x) = self.ledger.today.iter_mut().find(|x| x.call == e.call) {
             x.undone = true;
         }
+        self.note_tags.retain(|t| t.call != e.call);
         append(&self.ledger.day, &json!({ "undone": e.call, "at": crate::keep::now_secs() }));
         self.show_caption(i18n::t("act_undone"), &format!("{} {}", e.act.label(), e.target), false, 3.0);
     }
@@ -791,6 +866,30 @@ mod tests {
         assert_eq!(c("os_memory_update", "other", json!({ "id": "m4", "pinned": true })).map(|x| x.1), Some("m4".into()));
         assert_eq!(c("os_memory_forget", "other", json!({ "id": "m4" })).map(|x| (x.0, x.1)), Some((Act::Forgot, "m4".into())));
         assert_eq!(c("os_memory_search", "other", json!({ "query": "x" })), None);
+    }
+
+    #[test]
+    fn a_note_tag_undoes_its_call() {
+        let home = Path::new("/home/u");
+        let c = |title: &str, input: Value| classify(title, "other", &input, home, &home.join("artifacts"));
+        // tile_act is a tile change: its undo settles to the history version it pushed.
+        assert_eq!(c("os_tile_act", json!({ "id": "todo-1", "action": "add", "args": { "text": "x" } })).map(|x| (x.0, x.2)), Some((Act::TileUpdated, Undo::Retire { id: "todo-1".into() })));
+        assert_eq!(reminder_id("Reminder r3 set for 18:00 (in 40 min)."), Some("r3".into()));
+        assert_eq!(reminder_id("Reminder r3 cancelled."), None);
+        let e = Entry { call: "c1".into(), at: 1, act: Act::Reminder, target: "Call Ahmet".into(), undo: Undo::Cancel { id: "r3".into() }, undone: false };
+        assert_eq!(Entry::from_json(&e.to_json()), Some(e));
+        assert_eq!(tag_text("remind", &json!({ "at": "18:00", "text": "Call Ahmet", "note": "sticky" }), "Reminder r3 set for Thu 18:00 (in 40 min)."), Some("reminder Thu 18:00".into()));
+        assert_eq!(tag_text("tile_act", &json!({ "id": "todo-1", "action": "add" }), "Done"), Some("todo-1 add".into()));
+        assert_eq!(tag_text("day_note", &json!({ "date": "2026-12-24", "text": "gift" }), ""), Some("day note 2026-12-24".into()));
+        assert_eq!(tag_text("memory_save", &json!({ "text": "x" }), ""), None, "learning leaves no tag");
+        let mut tags = Vec::new();
+        let tag = |call: &str, at: u64| NoteTag { tile: "sticky".into(), call: call.into(), text: "reminder 18:00".into(), at };
+        for (i, call) in ["a", "b", "c"].iter().enumerate() {
+            push_tag(&mut tags, tag(call, 100 + i as u64));
+        }
+        assert_eq!(tags.iter().map(|t| t.call.as_str()).collect::<Vec<_>>(), vec!["b", "c"], "a note keeps its newest two");
+        push_tag(&mut tags, tag("d", 100 + TAG_TTL + 5));
+        assert_eq!(tags.len(), 1, "old tags fade");
     }
 
     #[test]

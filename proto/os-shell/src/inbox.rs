@@ -4,7 +4,7 @@
 use crate::backdrop_client::Msg;
 use crate::fx::Fx;
 use crate::launcher::Mode;
-use crate::{i18n, session_file, sfx, PromptKind, Shell};
+use crate::{i18n, session_file, sfx, Shell};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -77,8 +77,11 @@ impl Shell {
             }
             // "/effort": the agent's thinking effort, one step round (Shift+Tab, the orb menu).
             "/effort" => self.cycle_effort(),
-            "/heartbeat" => self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt())),
-            "/newday" => self.queue.push_back((PromptKind::Heartbeat, Self::new_day_prompt())),
+            "/heartbeat" => self.beat(true),
+            "/newday" => {
+                self.new_day = true;
+                self.beat(true);
+            }
             "/settings" => {
                 self.settings_open = !self.settings_open;
                 self.settings_filter.clear();
@@ -193,6 +196,15 @@ impl Shell {
             "/ledger" => self.bar_agent = Some(crate::topbar::AgentView::Ledger),
             // "/choices <json>": choice chips offered by the agent (os-mcp offer_choices) in the Island.
             _ if text.starts_with("/choices ") => self.offer_choices(text["/choices ".len()..].trim()),
+            // "/suggest <json>": one suggestion of the agent's for the Queue's DECIDE lane (os-mcp suggest).
+            _ if text.starts_with("/suggest ") => match serde_json::from_str::<serde_json::Value>(text["/suggest ".len()..].trim()) {
+                Ok(v) => {
+                    if let Some(s) = crate::queue::Suggestion::parse(&v) {
+                        self.island.queue.suggest(s);
+                    }
+                }
+                Err(e) => log::warn!("[inbox] /suggest: {e}"),
+            },
             // "/whisper <text>" or "/whisper <json with text, prompt>": a one-line suggestion in the Island
             // (Tab sends it to the agent, Esc dismisses, it hides by itself after 20 s).
             _ if text.starts_with("/whisper ") => self.whisper(&text["/whisper ".len()..]),

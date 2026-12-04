@@ -238,6 +238,30 @@ impl Shell {
                     .child(text),
             );
         }
+        // What the agent did from this note's lines: a small tag in the agent's colour; a tap undoes it.
+        let now_s = crate::keep::now_secs();
+        for tag in self.note_tags.iter().filter(|t| t.tile == id && now_s.saturating_sub(t.at) < crate::ledger::TAG_TTL) {
+            let call = tag.call.clone();
+            footer = footer.child(
+                div()
+                    .id(gpui::SharedString::from(format!("tag-{id}-{}", tag.call)))
+                    .flex_none()
+                    .text_color(style::agent_text())
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(pal.fg))
+                    .tooltip(tip(i18n::t("act_undo")))
+                    .child(format!("→ {}", tag.text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.ledger_undo(&call);
+                            this.note_tags.retain(|t| t.call != call);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         // A broken source with no earlier data: the body is the designed error state, which carries the
         // retry key; with older data the body dims and the footer offers it.
         // A command waiting for the user's yes shows its ALLOW key even over older data.

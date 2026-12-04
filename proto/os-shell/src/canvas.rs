@@ -128,6 +128,10 @@ pub struct ArtifactView {
     pub modified: SystemTime,
     /// What the user set with the tile's interactive components (state.json, by element key).
     pub state: Value,
+    /// The tile's actions for the agent's tile_act (view.json `acts`: name -> {about, args, ...}).
+    pub acts: Value,
+    /// The state keys that hold what the user writes (view.json `user_text`): a note tile (notes.rs).
+    pub user_text: Vec<String>,
     /// What its changed values do (`"motion": {"update": "roll|flash|none"}`).
     pub update: os_genui::Update,
     /// What it does by itself and from the keyboard (`every`, `keys`, `logic`; play.rs). A program
@@ -178,6 +182,8 @@ pub struct Canvas {
     drafts: HashSet<String>,
     /// The time scrubber shows a snapshot (scrub.rs): no scans, and the layout is not written.
     pub(crate) frozen: bool,
+    /// Tiles whose state the user saved, and when (the heartbeat's NOTES item takes them, notes.rs).
+    pub(crate) saved: RefCell<HashMap<String, Instant>>,
 }
 
 pub fn parse_size(s: &str) -> (u32, u32) {
@@ -212,6 +218,7 @@ impl Canvas {
             keep,
             inputs: RefCell::new(HashMap::new()),
             drafts: HashSet::new(),
+            saved: RefCell::new(HashMap::new()),
             frozen: false,
         };
         c.load_layout();
@@ -360,6 +367,12 @@ pub(crate) fn view_from(v: &Value, id: &str, modified: SystemTime, state: Value)
             log::warn!("[canvas] {id}: program: {e}");
             Default::default()
         }),
+        acts: v.get("acts").filter(|a| a.is_object()).cloned().unwrap_or(Value::Null),
+        user_text: match &v["user_text"] {
+            Value::String(k) => vec![k.clone()],
+            Value::Array(ks) => ks.iter().filter_map(Value::as_str).map(String::from).take(4).collect(),
+            _ => Vec::new(),
+        },
         state,
     }
 }
@@ -797,6 +810,8 @@ impl Canvas {
         if let Err(e) = std::fs::write(&tmp, view.state.to_string()).and_then(|()| std::fs::rename(&tmp, &path)) {
             log::warn!("[state] {artifact}: {e}");
         }
+        // A note the user saved waits for the heartbeat's NOTES item (notes.rs).
+        self.saved.borrow_mut().insert(artifact.to_string(), Instant::now());
     }
 
     /// The Input fields of these tiles: (field, artifact, key).

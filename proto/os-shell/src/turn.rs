@@ -55,7 +55,7 @@ fn words(text: &str) -> String {
 }
 
 /// The fenced blocks of outside text (fence.rs, os-rules) a prompt carries.
-const OUTSIDE_TAGS: [&str; 4] = ["notifications", "away-events", "event-data", "job-context"];
+pub(crate) const OUTSIDE_TAGS: [&str; 4] = ["notifications", "away-events", "event-data", "job-context"];
 
 fn outside(text: &str) -> Vec<&'static str> {
     OUTSIDE_TAGS.into_iter().filter(|t| text.contains(&format!("<{t}>"))).collect()

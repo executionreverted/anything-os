@@ -6,7 +6,8 @@
 //! Four lanes, each with its count in large numerals on the left rail:
 //! - NEEDS (red rail): the agent's permission asks (main.rs keeps every ask that arrives while one is
 //!   answered, in order) and critical notifications;
-//! - DECIDE: the agent's choice chips (offer_choices) and notifications that ask for an action;
+//! - DECIDE: the agent's choice chips (offer_choices), its suggestions (os-mcp suggest: ✓ runs the action,
+//!   ✕ lets it go) and notifications that ask for an action;
 //! - DONE: finished scheduled jobs (jobs.rs) and multi-step turns (the Plan Strip's receipt, plan.rs);
 //! - FYI: the other unread notifications, one line each.
 //!
@@ -90,6 +91,8 @@ pub(crate) enum Source {
     Bell(u64),
     /// A turn a model or its provider failed (modelerr.rs), by its id.
     Model(u64),
+    /// A suggestion of the agent's (`Queue::suggestions`).
+    Suggest(u64),
 }
 
 /// What decides a ticket's lane.
@@ -99,6 +102,7 @@ pub(crate) enum Raw {
     Choices,
     Note { critical: bool, actions: bool },
     Done,
+    Suggest,
 }
 
 /// The lane a ticket goes to.
@@ -106,7 +110,7 @@ pub(crate) fn classify(r: Raw) -> Lane {
     match r {
         Raw::Ask => Lane::Needs,
         Raw::Note { critical: true, .. } => Lane::Needs,
-        Raw::Choices | Raw::Note { actions: true, .. } => Lane::Decide,
+        Raw::Choices | Raw::Suggest | Raw::Note { actions: true, .. } => Lane::Decide,
         Raw::Done => Lane::Done,
         Raw::Note { .. } => Lane::Fyi,
     }
@@ -247,6 +251,7 @@ pub(crate) fn offers(item: &Item, act: Act) -> bool {
     match item.first().source {
         Source::Ask(_) => act != Act::Snooze,
         Source::Bell(_) => act != Act::Yes,
+        Source::Suggest(_) => act != Act::Open,
         _ => true,
     }
 }
@@ -334,6 +339,46 @@ struct Leaving {
     since: Instant,
 }
 
+/// Suggestions kept at once (the newest).
+const SUGGESTIONS_MAX: usize = 5;
+
+/// A suggestion the agent left instead of acting (os-mcp suggest): a question, and the tool call ✓ runs.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Suggestion {
+    pub id: u64,
+    pub text: String,
+    pub tool: String,
+    pub args: serde_json::Value,
+}
+
+impl Suggestion {
+    /// From the `/suggest` line; only the tools os-mcp allows a suggestion to run.
+    pub(crate) fn parse(v: &serde_json::Value) -> Option<Suggestion> {
+        let tool = v["tool"].as_str().filter(|t| ["remind", "day_note", "tile_act"].contains(t))?;
+        let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty())?;
+        let args = v.get("args").filter(|a| a.is_object())?.clone();
+        Some(Suggestion { id: 0, text: text.chars().take(120).collect(), tool: tool.to_string(), args })
+    }
+
+    /// What ✓ would do, in a few words: "remind 18:00: Call Ahmet".
+    pub(crate) fn detail(&self) -> String {
+        let s = |k: &str| self.args[k].as_str().unwrap_or("").to_string();
+        let what = match self.tool.as_str() {
+            "remind" => format!("remind {}: {}", s("at"), s("text")),
+            "day_note" => format!("day note {}: {}", s("date"), s("text")),
+            _ => {
+                let args: Vec<String> = self.args["args"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_str().map(String::from)).collect();
+                format!("{} {} {}", s("id"), s("action"), args.join(" "))
+            }
+        };
+        what.trim().chars().take(80).collect()
+    }
+
+    pub(crate) fn ticket(&self) -> Ticket {
+        Ticket { source: Source::Suggest(self.id), lane: classify(Raw::Suggest), title: self.text.clone(), detail: self.detail(), tool: String::new(), path: None }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
     pub open: bool,
@@ -346,9 +391,22 @@ pub(crate) struct Queue {
     /// Where each visible row was drawn (source of its first ticket, top, height): an answered one
     /// leaves from there.
     rows: Vec<(Source, f32, f32)>,
+    /// The agent's suggestions, oldest first.
+    pub suggestions: Vec<Suggestion>,
+    next_suggest: u64,
 }
 
 impl Queue {
+    /// Keeps a suggestion (one with the same question replaces it; the oldest go past SUGGESTIONS_MAX).
+    pub(crate) fn suggest(&mut self, mut s: Suggestion) {
+        self.next_suggest += 1;
+        s.id = self.next_suggest;
+        self.suggestions.retain(|x| x.text != s.text);
+        self.suggestions.push(s);
+        let over = self.suggestions.len().saturating_sub(SUGGESTIONS_MAX);
+        self.suggestions.drain(..over);
+    }
+
     pub(crate) fn push_done(&mut self, title: String, detail: String, ok: bool) {
         self.next_done += 1;
         self.done.insert(0, DoneRec { id: self.next_done, title, detail, ok });
@@ -368,6 +426,17 @@ impl Queue {
     pub(crate) fn moving(&self, now: Instant) -> bool {
         self.leaving.iter().any(|l| now < l.since + LEAVE) || self.rolls.iter().any(|r| r.since.is_some_and(|s| now < s + LEAVE))
     }
+}
+
+/// Runs an accepted suggestion's tool call (os-mcp, off the UI thread). Its change shows by itself: the
+/// tile reloads, the Today tile reads the reminders.
+fn run_suggestion(s: Suggestion) {
+    let exe = crate::os_mcp_path();
+    std::thread::spawn(move || match std::process::Command::new(&exe).args(["tool", &s.tool, &s.args.to_string()]).output() {
+        Ok(o) if o.status.success() => log::info!("[queue] {}: {}", s.tool, String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => log::warn!("[queue] {}: {}", s.tool, String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => log::warn!("[queue] {}: {e}", exe.display()),
+    });
 }
 
 /// Ease out over a slide's time: 0 at the start, 1 at the end.
@@ -432,6 +501,7 @@ impl Shell {
                 path: None,
             });
         }
+        out.extend(q.suggestions.iter().map(Suggestion::ticket));
         for d in &q.done {
             out.push(Ticket { source: Source::Done(d.id), lane: classify(Raw::Done), title: d.title.clone(), detail: d.detail.clone(), tool: String::new(), path: None });
         }
@@ -565,6 +635,12 @@ impl Shell {
                     self.model_err.open = Some(*id);
                     self.model_err.details = false;
                     leaves = false;
+                }
+                (Source::Suggest(id), act) => {
+                    let s = self.island.queue.suggestions.iter().position(|s| s.id == *id).map(|i| self.island.queue.suggestions.remove(i));
+                    if let (Some(s), Act::Yes) = (s, act) {
+                        run_suggestion(s);
+                    }
                 }
             }
         }
@@ -840,6 +916,27 @@ fn lanes_h(items: &[Item], per_lane: [usize; 4]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_suggestion_is_a_decide_ticket() {
+        let v = serde_json::json!({ "text": "Add 'call Ahmet 18:00' as a reminder?", "tool": "remind", "args": { "at": "18:00", "text": "Call Ahmet", "note": "sticky" } });
+        let mut q = Queue::default();
+        q.suggest(Suggestion::parse(&v).unwrap());
+        q.suggest(Suggestion::parse(&v).unwrap());
+        assert_eq!(q.suggestions.len(), 1, "the same question once");
+        let t = q.suggestions[0].ticket();
+        assert_eq!((t.lane, t.source.clone(), t.title.as_str(), t.detail.as_str()), (Lane::Decide, Source::Suggest(2), "Add 'call Ahmet 18:00' as a reminder?", "remind 18:00: Call Ahmet"));
+        let item = Item { lane: t.lane, tickets: vec![t], dir: None };
+        assert!(offers(&item, Act::Yes) && offers(&item, Act::No) && offers(&item, Act::Snooze) && !offers(&item, Act::Open));
+        let act = Suggestion::parse(&serde_json::json!({ "text": "Add milk?", "tool": "tile_act", "args": { "id": "todo-1", "action": "add", "args": { "text": "Milk" } } })).unwrap();
+        assert_eq!(act.detail(), "todo-1 add Milk");
+        assert!(Suggestion::parse(&serde_json::json!({ "text": "x", "tool": "run", "args": {} })).is_none(), "only the allowed tools");
+        for i in 0..8 {
+            q.suggest(Suggestion { id: 0, text: format!("q{i}"), tool: "remind".into(), args: serde_json::json!({}) });
+        }
+        assert_eq!(q.suggestions.len(), SUGGESTIONS_MAX);
+        assert_eq!(q.suggestions.last().unwrap().text, "q7");
+    }
 
     fn ask(seq: u64, tool: &str, path: Option<&str>) -> Ticket {
         Ticket { source: Source::Ask(seq), lane: Lane::Needs, title: format!("ask {seq}"), detail: String::new(), tool: tool.into(), path: path.map(String::from) }
