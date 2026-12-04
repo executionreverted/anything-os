@@ -36,10 +36,6 @@ fn with(mut list: Vec<String>, cmd: &str) -> Vec<String> {
     list
 }
 
-pub fn is_approved(cmd: &str) -> bool {
-    approved_in(&store(), cmd)
-}
-
 fn approved_in(path: &Path, cmd: &str) -> bool {
     !cmd.trim().is_empty() && read(path).iter().any(|c| c == cmd)
 }
