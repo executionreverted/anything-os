@@ -40,7 +40,13 @@ pub(crate) fn pick(own: Size, views: &[(Size, Value)], drawn: Size) -> Option<Si
 pub(crate) fn designed_for(own: Size, views: &[(Size, Value)], designed: bool, size: Size) -> Option<bool> {
     if own == size || views.iter().any(|(s, _)| *s == size) {
         Some(true)
-    } else if designed || !views.is_empty() {
+    } else if designed {
+        Some(false)
+    } else if size.0 >= own.0 && size.1 >= own.1 && views.iter().all(|(s, _)| s.0 <= own.0 && s.1 <= own.1) {
+        // An agent's spec whose views only shrink it (often derived): growing past its own size is
+        // still measured, as for a single spec, so a 2x2 can still widen where its content fits.
+        None
+    } else if !views.is_empty() {
         Some(false)
     } else {
         None
@@ -173,7 +179,10 @@ mod tests {
         assert_eq!(designed_for((3, 2), &views, true, (3, 2)), Some(true));
         assert_eq!(designed_for((3, 2), &views, true, (2, 1)), Some(false), "no view: refused, not squeezed");
         assert_eq!(designed_for((3, 2), &[], true, (2, 1)), Some(false), "a kit tile with one design keeps it");
-        assert_eq!(designed_for((3, 2), &views, false, (4, 2)), Some(false), "views make it designed");
+        assert_eq!(designed_for((3, 2), &views, false, (4, 2)), None, "views that only shrink it: growing is measured");
+        assert_eq!(designed_for((3, 2), &views, false, (2, 1)), Some(false), "a smaller size without a view is refused");
+        let grows = vec![((4, 2), json!({}))];
+        assert_eq!(designed_for((2, 2), &grows, false, (3, 2)), Some(false), "a tile designed larger takes only its views");
         assert_eq!(designed_for((2, 1), &[], false, (1, 1)), None, "an agent's spec is measured");
     }
 
