@@ -1,70 +1,40 @@
-//! The agent key at the bar's right end carries the agent's state as a 7×7 dot glyph; the state word
-//! is in its tooltip and the agent dropdown.
+//! The agent key at the bar's right end carries the agent's dial at 16 px (orb.rs, 12 ticks); the
+//! state word is in its tooltip and the agent dropdown.
 //!
-//! - Idle: the agent ring, still. No frames.
-//! - Connecting: one dot sweeps slowly round the dim ring.
-//! - Thinking: two opposite dots orbit the dim ring round the lit core.
-//! - Permission: the ring, still, with a steady red badge (red: needs you).
-//! - Offline: the dim ring crossed by a red slash; the cause is in the tooltip and the key's text.
+//! - Idle: one blue tick at twelve, and the last turn's tool calls in orange. No frames.
+//! - Connecting, Thinking: a short blue comet sweeps round, a turn in 12 frames.
+//! - Permission: the red wedge from eleven to one, held (red: needs you).
+//! - Offline: dashed, half-dim ticks; the cause is in the tooltip and the key's text.
 //!
 //! Frames fall on a fixed grid from the bar's epoch, one timer per frame (`wake::pace`): at most 8 fps
 //! on Full and 4 fps on Lean; with reduced motion the first frame stays still. A still state arms no
 //! timer, so at idle the key costs nothing.
-use super::ui::{Rows, AGENT};
+use crate::orb::{self, Motion, Phase, Reading};
 use crate::AgentState;
 use os_ui::look::Tier;
 use std::time::{Duration, Instant};
 
-/// The ring's dots, clockwise from the top centre.
-const RING: [(usize, usize); 16] =
-    [(0, 3), (0, 4), (1, 5), (2, 6), (3, 6), (4, 6), (5, 5), (6, 4), (6, 3), (6, 2), (5, 1), (4, 0), (3, 0), (2, 0), (1, 1), (0, 2)];
-const CORE: Rows = [0, 0, 0, 0b0001000, 0, 0, 0];
-/// Bottom left to top right.
-const SLASH: Rows = [0b0000001, 0b0000010, 0b0000100, 0b0001000, 0b0010000, 0b0100000, 0b1000000];
+/// The key's dial, in px.
+pub(crate) const SIZE: f32 = 16.0;
 /// A frame drawn this early is already the next one (timers fire a little late or early).
 const SLACK: Duration = Duration::from_millis(4);
 
-/// The ink of the key's lit dots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ink {
-    Muted,
-    Text,
-    Agent,
-    Red,
+/// The dial's reading for a state, with the tool calls of the current (or last) turn.
+pub(crate) fn reading(state: AgentState, tools: usize) -> Reading {
+    let phase = match state {
+        AgentState::Idle => Phase::Idle,
+        AgentState::Connecting | AgentState::Thinking => Phase::Thinking,
+        AgentState::Permission => Phase::Alert,
+        AgentState::Offline => Phase::Offline,
+    };
+    Reading { phase, tools, secs: None }
 }
 
-/// One frame of the key: the lit dots, the glyph's shape (the rest of it is dim), the lit ink, and
-/// whether the needs-you badge shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Key {
-    pub lit: Rows,
-    pub shape: Rows,
-    pub ink: Ink,
-    pub badge: bool,
-}
-
-fn or(a: Rows, b: Rows) -> Rows {
-    std::array::from_fn(|r| a[r] | b[r])
-}
-
-/// The ring's dot `i` (wrapping) alone.
-fn ring_dot(i: usize) -> Rows {
-    let (r, c) = RING[i % RING.len()];
-    let mut rows = [0; 7];
-    rows[r] = 1 << (6 - c);
-    rows
-}
-
-/// The key of a state at frame `n` (still states ignore `n`).
-pub(crate) fn key(state: AgentState, n: usize) -> Key {
-    let still = |ink, badge| Key { lit: AGENT, shape: AGENT, ink, badge };
-    match state {
-        AgentState::Idle => still(Ink::Muted, false),
-        AgentState::Permission => still(Ink::Text, true),
-        AgentState::Connecting => Key { lit: ring_dot(n), shape: AGENT, ink: Ink::Text, badge: false },
-        AgentState::Thinking => Key { lit: or(CORE, or(ring_dot(n), ring_dot(n + RING.len() / 2))), shape: AGENT, ink: Ink::Agent, badge: false },
-        AgentState::Offline => Key { lit: SLASH, shape: or(AGENT, SLASH), ink: Ink::Red, badge: false },
-    }
+/// The dial's motion at frame `n` (a still state ignores `n`; the wedge holds).
+pub(crate) fn motion(state: AgentState, n: usize) -> Motion {
+    let turn = orb::geometry(SIZE).n;
+    let head = if matches!(state, AgentState::Connecting | AgentState::Thinking) { (n % turn) as f32 / turn as f32 } else { 0.0 };
+    Motion { head, still: true, ..Motion::default() }
 }
 
 /// How long a frame of the state shows; None: the state is still.
@@ -90,19 +60,14 @@ pub(crate) fn tick(state: AgentState, tier: Tier, reduce_motion: bool, epoch: In
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orb::{ticks, Ink};
     use crate::wake::{pace, Pace};
 
     const ALL: [AgentState; 5] = [AgentState::Idle, AgentState::Connecting, AgentState::Thinking, AgentState::Permission, AgentState::Offline];
 
-    fn dots(r: Rows) -> u32 {
-        r.iter().map(|b| b.count_ones()).sum()
-    }
-
-    #[test]
-    fn the_ring_is_the_agent_glyph() {
-        let ring = (0..RING.len()).fold([0; 7], |acc, i| or(acc, ring_dot(i)));
-        assert_eq!(or(ring, CORE), AGENT);
-        assert_eq!(dots(ring), 16);
+    fn lit(state: AgentState, tools: usize, n: usize) -> Vec<(usize, Ink)> {
+        let g = orb::geometry(SIZE);
+        ticks(&reading(state, tools), &motion(state, n), g.n).iter().enumerate().filter(|(_, t)| t.ink != Ink::Base && t.alpha > 0.0).map(|(i, t)| (i, t.ink)).collect()
     }
 
     #[test]
@@ -118,7 +83,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(key(AgentState::Idle, 0), key(AgentState::Idle, 7));
+        assert_eq!(lit(AgentState::Idle, 0, 0), lit(AgentState::Idle, 0, 7));
+        assert_eq!(lit(AgentState::Idle, 0, 0), vec![(0, Ink::Agent)]);
     }
 
     #[test]
@@ -136,7 +102,7 @@ mod tests {
     fn frame_rates_stay_low() {
         for (i, s) in ALL.into_iter().enumerate() {
             if let Some(p) = period(s, Tier::Full, false) {
-                assert!(p >= Duration::from_millis(1000 / 12), "state {i}: Full ≤ 12 fps");
+                assert!(p >= Duration::from_millis(1000 / 8), "state {i}: Full ≤ 8 fps");
             }
             if let Some(p) = period(s, Tier::Lean, false) {
                 assert!(p >= Duration::from_millis(250), "state {i}: Lean ≤ 4 fps");
@@ -162,29 +128,22 @@ mod tests {
     }
 
     #[test]
-    fn state_glyphs() {
-        // Connecting: one dot travels round the ring, the full turn in 16 frames.
-        assert_eq!(dots(key(AgentState::Connecting, 0).lit), 1);
-        assert_ne!(key(AgentState::Connecting, 0), key(AgentState::Connecting, 1));
-        assert_eq!(key(AgentState::Connecting, 3), key(AgentState::Connecting, 19));
-        // Thinking: the core and two opposite ring dots, in the agent's blue.
-        let t = key(AgentState::Thinking, 0);
-        assert_eq!(t.lit, or(CORE, or(ring_dot(0), ring_dot(8))));
-        assert_eq!(t.ink, Ink::Agent);
-        // Red only for needs-you: the permission badge and the offline slash.
+    fn state_dials() {
+        // Thinking: a blue comet that goes round in 12 frames.
+        let t0 = lit(AgentState::Thinking, 0, 0);
+        assert!(!t0.is_empty() && t0.iter().all(|(_, ink)| *ink == Ink::Agent));
+        assert_ne!(t0, lit(AgentState::Thinking, 0, 1));
+        assert_eq!(lit(AgentState::Thinking, 0, 3), lit(AgentState::Thinking, 0, 15));
+        assert_eq!(lit(AgentState::Connecting, 0, 5), lit(AgentState::Thinking, 0, 5));
+        // Tool calls: orange ticks after twelve, kept at idle.
+        assert_eq!(lit(AgentState::Idle, 2, 0), vec![(0, Ink::Agent), (1, Ink::Action), (2, Ink::Action)]);
+        // Red only for needs-you: the permission wedge, held from the first frame.
         for (i, s) in ALL.into_iter().enumerate() {
-            let k = key(s, 0);
-            let red = k.badge || k.ink == Ink::Red;
-            assert_eq!(red, matches!(s, AgentState::Permission | AgentState::Offline), "state {i}");
+            let red = lit(s, 0, 0).iter().any(|(_, ink)| *ink == Ink::Alert);
+            assert_eq!(red, s == AgentState::Permission, "state {i}");
         }
-        let off = key(AgentState::Offline, 0);
-        assert_eq!(off.lit, SLASH);
-        // Every lit dot is part of the glyph's shape.
-        for (i, s) in ALL.into_iter().enumerate() {
-            for n in 0..16 {
-                let k = key(s, n);
-                assert!(k.lit.iter().zip(k.shape).all(|(l, s)| l & !s == 0), "state {i}, frame {n}");
-            }
-        }
+        assert_eq!(ticks(&reading(AgentState::Permission, 0), &motion(AgentState::Permission, 0), 12)[0].alpha, 1.0);
+        // Offline: no lit tick, dashed.
+        assert!(lit(AgentState::Offline, 3, 0).is_empty());
     }
 }

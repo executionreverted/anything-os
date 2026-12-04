@@ -42,6 +42,8 @@ const PICK_ROW: f32 = 36.0;
 const PICK_HEAD: f32 = 30.0;
 /// The recent conversations' key on the orb's rim.
 const SESSIONS_KEY: f32 = 20.0;
+/// The strip's alert steps on a new permission ask (island.rs `Strip::alert`: 6 of 300 ms).
+const ALERT_STEPS: Duration = Duration::from_millis(1800);
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
 
@@ -651,7 +653,8 @@ impl Shell {
     fn render_dock(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
         let (w, h) = (p.w, p.h);
         let openness = self.input_openness();
-        let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
+        // The dial listens while the voice does or dictation records.
+        let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u) || self.dictation.recording();
         let tool = self.tool_until.map_or(false, |u| Instant::now() < u);
         let mode = if listening {
             orb::Mode::Listening
@@ -664,13 +667,16 @@ impl Shell {
                 AgentState::Idle => orb::Mode::Idle,
             }
         };
+        self.desk.orb.track(mode);
         let (mode, orb_face) = self.orb_face(mode);
         let orb_size = (ORB - (ORB - ORB_OPEN) * openness + self.island.breath.get()).max(24.0);
         let well = orb_size + 6.0;
         let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
 
         // The orb is a round key: the keys' face and edge, its lit top edge a hairline crescent (the
-        // face over the bevel, 1 px lower), the dot sphere set into it.
+        // face over the bevel, 1 px lower), the agent's dial set into it (orb.rs); hovering reads it.
+        let dial = self.desk.orb.dial(mode, orb_size, orb_face);
+        let reading = self.desk.orb.reading().words();
         let face = |top: f32, color| div().absolute().top(px(top)).left_0().size(px(well - 2.0)).rounded_full().bg(color);
         let orb_el = div()
             .id("orb")
@@ -687,7 +693,8 @@ impl Shell {
             .justify_center()
             .child(face(0.0, style::bevel()))
             .child(face(1.0, style::key()))
-            .child(self.desk.orb.sphere(t, mode, orb_size, orb_face))
+            .child(dial)
+            .tooltip(os_ui::icons::tip(reading))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -831,7 +838,13 @@ impl Shell {
     pub(crate) fn dock_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake()].into_iter().flatten().filter(|t| *t > now).min()
+        // The strip's late dark step on a waiting ask (island.rs `Strip::alert`).
+        let ask = self.permission.as_ref().and_then(|a| [a.since + Duration::from_millis(20_000), a.since + Duration::from_millis(20_300)].into_iter().find(|t| *t > now));
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), ask]
+            .into_iter()
+            .flatten()
+            .filter(|t| *t > now)
+            .min()
     }
 
     pub(crate) fn dock_busy(&self) -> bool {
@@ -843,7 +856,9 @@ impl Shell {
             || self.desk.shelf.moving()
             || self.ws.ui.moving()
             // The orb turns while the agent works; turbo holds it still (orb.rs), so no frames for it.
-            || (!os_ui::look::look().turbo && matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission))
+            // The strip's tool segment and its alert steps (island.rs `Strip`); the orb's dial keeps
+            // its own capped pace (`dock_wake`).
+            || (!os_ui::look::look().turbo && (self.tool_until.map_or(false, |u| Instant::now() < u) || self.permission.as_ref().map_or(false, |a| a.since.elapsed() < ALERT_STEPS)))
     }
 }
 

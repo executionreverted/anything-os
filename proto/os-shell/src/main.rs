@@ -891,6 +891,10 @@ impl Shell {
                     // First words of the answer: the orb sends out one ring.
                     self.desk.orb.pulse_ring();
                 }
+                if !self.loading {
+                    // The dial's comet follows the stream.
+                    self.desk.orb.note_chunk(text.chars().count());
+                }
                 self.tool_until = None;
                 self.append_agent(text)
             }
@@ -917,6 +921,8 @@ impl Shell {
                 self.tool_until = Some(Instant::now() + Duration::from_secs(4));
                 if !self.loading {
                     self.fx(Fx::Tool, None);
+                    // One more orange tick on the dial.
+                    self.desk.orb.note_tool();
                 }
                 if !self.loading && self.streaming.is_none() {
                     let label = self.caption_label();

@@ -167,6 +167,8 @@ pub(crate) struct Snap {
     pub(crate) offline: Option<crate::offline::Offline>,
     /// The tile history changed (the history dropdown reads it again).
     pub(crate) hist_rev: u64,
+    /// The tool calls of the agent's current (or last) turn: the dial's orange ticks.
+    pub(crate) tools: usize,
 }
 
 pub struct Bar {
@@ -213,7 +215,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools() }
 }
 
 /// The harness's current model, by its display name.
@@ -531,24 +533,12 @@ impl Bar {
             )
     }
 
-    /// The agent key: its state glyph at frame `n` (bar/agentkey.rs), the token count or the offline
+    /// The agent key: the agent's dial at frame `n` (bar/agentkey.rs), the token count or the offline
     /// cause, and the state word in its tooltip.
     fn agent_key(&self, shell: &Snap, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        use bar::agentkey::Ink;
-        let k = bar::agentkey::key(agent_state(shell), n);
-        let ink = match k.ink {
-            Ink::Muted => style::muted(),
-            Ink::Text => style::text(),
-            Ink::Agent => style::agent(),
-            Ink::Red => style::red(), // red: NEEDS-YOU (the provider refused)
-        };
-        let icon = div()
-            .relative()
-            .flex_none()
-            .child(bar::ui::glyph(k.lit, k.shape, ink, bar::ui::dim()))
-            // red: NEEDS-YOU (a permission ask waits); steady, never blinking.
-            .when(k.badge, |d| d.child(div().absolute().top(px(-2.0)).right(px(-2.0)).size(px(6.0)).rounded_full().bg(style::red())))
-            .into_any_element();
+        use bar::agentkey::{motion, reading, SIZE};
+        let state = agent_state(shell);
+        let icon = crate::orb::dial_canvas(reading(state, shell.tools), motion(state, n), SIZE).into_any_element();
         let used = match &shell.offline {
             Some(off) => Some((off.cause.word().to_string(), style::red())), // red: NEEDS-YOU (the provider refused)
             None => (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted())),

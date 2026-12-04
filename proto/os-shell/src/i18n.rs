@@ -791,6 +791,15 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "face_waiting" => ("WAITING", "BEKLEYEN"),
         "face_one" => ("1 NOTIFICATION", "1 BİLDİRİM"),
         "face_many" => ("{} NOTIFICATIONS", "{} BİLDİRİM"),
+        // The orb's dial, read in words on hover (orb.rs)
+        "dial_idle" => ("Idle", "Boşta"),
+        "dial_listening" => ("Listening", "Dinliyor"),
+        "dial_thinking" => ("Thinking", "Düşünüyor"),
+        "dial_needs_you" => ("Needs you", "Seni bekliyor"),
+        "dial_offline" => ("Offline", "Çevrimdışı"),
+        "dial_secs" => ("{} s", "{} sn"),
+        "dial_tool" => ("1 tool", "1 araç"),
+        "dial_tools" => ("{} tools", "{} araç"),
         _ => return None,
     })
 }
