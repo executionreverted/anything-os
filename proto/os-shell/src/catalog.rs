@@ -8,9 +8,18 @@
 //! preview data standing in for their sources. A preview is bound and drawn like a tile; nothing in it
 //! runs or ticks, so an open catalog asks for no frames of its own.
 //!
-//! Pressing a widget (or Enter) adds it: a `tile_kit` call to os-mcp with the entry's kit, params and
+//! Clicking a widget (or Enter) adds it: a `tile_kit` call to os-mcp with the entry's kit, params and
 //! the size picked, off the UI thread. It expands locally, so no model is involved; the desktop places
 //! the new tile where its layout has room, on the workspace the user is on.
+//!
+//! Dragging a widget places it: past a few px the panel closes and the desktop shows the widget's preview
+//! under the pointer, with the tiles making room on the cell it would land on (desktop.rs `Placing`);
+//! letting go adds it there, over the dock adds nothing, Esc puts it back. The panel lives on the dock's
+//! layer surface and the grid on the desktop's, and a drag cannot move between Wayland surfaces: the
+//! press gives the dock surface the pointer until the button is let go (the compositor's implicit grab),
+//! so the dock surface reads the whole drag through window-level listeners (they see the pointer above
+//! the surface too, at negative y) and hands it to the shared desktop state in desktop coordinates. Should
+//! the desktop get the pointer instead, it moves the preview itself, and its release or a click places it.
 //!
 //! Keys: typing searches, Up/Down pick the category, Left/Right the widget, Tab its size, Enter adds
 //! it (with nothing found, Enter asks the agent to make what was typed), Esc closes.
@@ -18,10 +27,16 @@ use crate::island::Target;
 use crate::segments::keycap;
 use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
 use os_ui::icons::{icon, Icon};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// How far (px) a pressed widget moves before the press is a drag.
+const DRAG_START: f32 = 5.0;
 
 const PAD: f32 = 18.0;
 const SIDE_W: f32 = 200.0;
@@ -127,6 +142,15 @@ pub(crate) fn parse(v: &Value) -> (Vec<(String, String)>, Vec<Entry>) {
     (categories, entries)
 }
 
+/// A widget pressed in the panel: a click adds it, a drag places it (see the module comment).
+struct Press {
+    id: String,
+    size: String,
+    /// Where it was pressed (window coordinates) and the pointer's offset inside the preview.
+    start: (f32, f32),
+    grab: (f32, f32),
+}
+
 /// A worker's answer: the catalog read, or a widget added.
 enum Done {
     Loaded(Result<Value, String>, i18n::Lang),
@@ -152,6 +176,9 @@ pub(crate) struct Catalog {
     pub error: Option<String>,
     done: Arc<Mutex<Vec<Done>>>,
     scroll: ScrollHandle,
+    press: Option<Press>,
+    /// Each preview's top-left corner (window coordinates) at the last frame, by entry id.
+    origins: Rc<RefCell<HashMap<String, (f32, f32)>>>,
 }
 
 impl Catalog {
@@ -170,6 +197,8 @@ impl Catalog {
             error: None,
             done: Arc::default(),
             scroll: ScrollHandle::new(),
+            press: None,
+            origins: Rc::default(),
         }
     }
 
@@ -252,10 +281,11 @@ impl Catalog {
         });
     }
 
-    /// Adds `e` at `size` through os-mcp's tile_kit, on a worker thread.
-    fn add(&mut self, e: &Entry, size: &str, ws: Option<String>) {
+    /// Adds `e` at `size` through os-mcp's tile_kit, on a worker thread. False when another one is
+    /// being added (nothing started).
+    pub(crate) fn add(&mut self, e: &Entry, size: &str, ws: Option<String>) -> bool {
         if self.adding.is_some() {
-            return;
+            return false;
         }
         self.adding = Some(e.id.clone());
         self.error = None;
@@ -271,7 +301,13 @@ impl Catalog {
             done.lock().unwrap_or_else(|e| e.into_inner()).push(Done::Added(added));
             crate::wake::poke();
         });
+        true
     }
+}
+
+/// The press at `start` has moved far enough to `at` to be a drag.
+fn dragged(start: (f32, f32), at: (f32, f32)) -> bool {
+    (at.0 - start.0).abs() + (at.1 - start.1).abs() > DRAG_START
 }
 
 impl Shell {
@@ -303,6 +339,49 @@ impl Shell {
 
     pub(crate) fn close_catalog(&mut self) {
         self.island.catalog.open = false;
+        self.island.catalog.press = None;
+    }
+
+    /// The pointer moved on the catalog's surface (`x`, `y` in its coordinates; `dy` takes them to the
+    /// desktop's) with the left button `held`: a pressed widget that moved far enough is picked up (the
+    /// panel closes, the desktop shows it under the pointer), a held one follows. True when that changed
+    /// anything.
+    pub(crate) fn catalog_pointer_move(&mut self, x: f32, y: f32, dy: f32, held: bool) -> bool {
+        if let Some(press) = self.island.catalog.press.as_ref() {
+            if !held || !self.island.catalog.open {
+                self.island.catalog.press = None;
+                return false;
+            }
+            if !dragged(press.start, (x, y)) {
+                return false;
+            }
+            let Some(press) = self.island.catalog.press.take() else { return false };
+            let c = &mut self.island.catalog;
+            let Some(entry) = c.entries.iter().find(|e| e.id == press.id).cloned() else { return false };
+            let cells = os_bento::parse_size(&press.size).unwrap_or((2, 1));
+            c.open = false;
+            self.desk.placing = Some(crate::desktop::Placing { entry, size: press.size, cells, grab: press.grab, cell: None });
+            self.fx(crate::fx::Fx::DragLift, Some((x, y + dy)));
+        }
+        self.place_move(x, y + dy)
+    }
+
+    /// The left button was let go on the catalog's surface: a press that did not move adds its widget
+    /// (to the first free hole), a held widget lands on its cell. True when that changed anything.
+    pub(crate) fn catalog_pointer_up(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        if let Some(press) = self.island.catalog.press.take() {
+            let ws = self.ws.current().map(|d| d.name.clone());
+            let c = &mut self.island.catalog;
+            if let Some(entry) = c.entries.iter().find(|e| e.id == press.id).cloned() {
+                c.add(&entry, &press.size, ws);
+            }
+            return true;
+        }
+        if self.desk.placing.is_none() {
+            return false;
+        }
+        self.place_move(x, y + dy);
+        self.place_drop()
     }
 
     /// Takes the workers' answers. True when the catalog changed.
@@ -333,7 +412,13 @@ impl Shell {
                             c.open = false;
                             self.fx(crate::fx::Fx::MenuOpen, None);
                         }
-                        Err(why) => c.error = Some(why),
+                        Err(why) => {
+                            c.error = Some(why);
+                            // A widget dropped on the desktop: the panel comes back to say why it is not there.
+                            if self.desk.landing.take().is_some() {
+                                c.open = true;
+                            }
+                        }
                     }
                 }
             }
@@ -347,7 +432,10 @@ impl Shell {
         let ws = self.ws.current().map(|d| d.name.clone());
         let c = &mut self.island.catalog;
         match key {
-            "escape" => c.open = false,
+            "escape" => {
+                c.open = false;
+                c.press = None;
+            }
             "backspace" => {
                 c.query.pop();
                 c.sel = 0;
@@ -361,7 +449,9 @@ impl Shell {
             "enter" => {
                 let picked = c.shown().get(c.sel).map(|e| ((*e).clone(), c.size_of(e).to_string()));
                 match picked {
-                    Some((e, size)) => c.add(&e, &size, ws),
+                    Some((e, size)) => {
+                        c.add(&e, &size, ws);
+                    }
                     // Nothing in the catalog: the agent makes what was typed.
                     None if !c.query.trim().is_empty() => {
                         let ask = format!("{}{}", i18n::t("m_new_tile_prefill"), c.query.trim());
@@ -493,7 +583,8 @@ impl Shell {
             .child(hint(&["←", "→"], "cat_k_pick"))
             .child(hint(&["TAB"], "cat_k_size"))
             .child(hint(&["ENTER"], "cat_k_add"))
-            .child(hint(&["ESC"], "cat_k_close"));
+            .child(hint(&["ESC"], "cat_k_close"))
+            .child(mono(9.0, style::faint(), i18n::t("cat_k_drag").to_string()));
         if let Some(err) = self.island.catalog.error.clone() {
             // red: NEEDS-YOU (the widget was not added, or the catalog could not be read).
             foot = foot.child(div().flex_1()).child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::red()).child(err));
@@ -508,11 +599,12 @@ impl Shell {
             .into_any_element()
     }
 
-    /// One widget: its preview drawn as the tile it adds (real size, real renderer, preview data), its
-    /// name and line, and its size keys. Pressing the preview adds it.
-    fn render_card(&self, e: &Entry, size: &str, selected: bool, adding: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A widget's preview at `size`: the tile it adds, drawn by the real renderer at its real size with
+    /// the preview data (a picture: its keys and fields are not live). The catalog's cards and the widget
+    /// held over the desktop draw it; `selected` lights its ring.
+    pub(crate) fn render_preview(&self, e: &Entry, size: &str, selected: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (w, h) = self.tile_px(size);
-        let Some(p) = e.preview(size) else { return div().into_any_element() };
+        let p = e.preview(size)?;
         let pal = os_genui::Palette::for_view(false, p.plate);
         let path = format!("catalog-{}-{size}", e.id);
         // The body box as render_tile gives it: padding, header, footer and the gaps come off.
@@ -524,43 +616,63 @@ impl Shell {
         if p.data.is_some() {
             footer = footer.child(div().size(px(5.0)).rounded_full().bg(pal.muted)).child(label(i18n::t("cat_live")).text_color(pal.faint));
         }
-        let ring = if selected { style::text() } else { pal.edge };
+        Some(
+            div()
+                .w(px(w))
+                .h(px(h))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .p(px(20.0))
+                .rounded(px(style::RADIUS))
+                .bg(pal.bg)
+                .border_1()
+                .border_color(if selected { style::text() } else { pal.edge })
+                .overflow_hidden()
+                .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
+                .child(div().absolute().top(px(20.0 + 14.0 + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule))
+                .child(div().flex_none().h(px(14.0)).flex().items_center().justify_between().child(label(&p.title)).child(div().size(px(6.0)).rounded_full().bg(pal.off)))
+                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                .child(footer),
+        )
+    }
+
+    /// One widget: its preview, its name and line, and its size keys. Clicking the preview adds the
+    /// widget, dragging it places it on the desktop (`catalog_pointer_move`).
+    fn render_card(&self, e: &Entry, size: &str, selected: bool, adding: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(preview) = self.render_preview(e, size, selected, cx) else { return div().into_any_element() };
+        let (w, _) = self.tile_px(size);
+        let edge_lit = os_genui::Palette::for_view(false, e.preview(size).and_then(|p| p.plate)).edge_lit;
         let (id, call_size) = (e.id.clone(), size.to_string());
-        let frame = div()
+        let origins = self.island.catalog.origins.clone();
+        let origin_id = e.id.clone();
+        let frame = preview
             .id(SharedString::from(format!("cat-tile-{}", e.id)))
             .relative()
-            .w(px(w))
-            .h(px(h))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(style::RADIUS))
-            .bg(pal.bg)
-            .border_1()
-            .border_color(ring)
-            .overflow_hidden()
             .cursor_pointer()
-            .hover(move |s| s.border_color(pal.edge_lit))
+            .hover(move |s| s.border_color(edge_lit))
             .when(adding, |d| d.opacity(0.5))
-            .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
-            .child(div().absolute().top(px(20.0 + 14.0 + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule))
-            .child(div().flex_none().h(px(14.0)).flex().items_center().justify_between().child(label(&p.title)).child(div().size(px(6.0)).rounded_full().bg(pal.off)))
-            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
-            .child(footer)
-            // A cover over the body: the preview is a picture of the tile, pressing it adds the tile
-            // (its keys and fields are not live here).
-            .child(div().absolute().top_0().left_0().size_full())
+            // A cover over the body: it notes where the preview is (a drag keeps the pointer's place in it).
+            .child(
+                canvas(
+                    move |b, _, _| {
+                        origins.borrow_mut().insert(origin_id.clone(), (f32::from(b.origin.x), f32::from(b.origin.y)));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _e, _w, cx| {
-                    let ws = this.ws.current().map(|d| d.name.clone());
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _w, cx| {
+                    let at = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let c = &mut this.island.catalog;
-                    let picked = c.entries.iter().find(|x| x.id == id).cloned();
-                    if let Some(entry) = picked {
-                        c.sel = c.shown().iter().position(|x| x.id == id).unwrap_or(0);
-                        c.add(&entry, &call_size, ws);
-                    }
+                    c.sel = c.shown().iter().position(|x| x.id == id).unwrap_or(0);
+                    let origin = c.origins.borrow().get(&id).copied().unwrap_or(at);
+                    c.press = Some(Press { id: id.clone(), size: call_size.clone(), start: at, grab: (at.0 - origin.0, at.1 - origin.1) });
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -625,6 +737,13 @@ mod tests {
             assert!(h + DOCK_RESERVE <= crate::surfaces::DOCK_H, "{vh}: {h}");
             assert!(h >= 360.0 || vh < 510.0);
         }
+    }
+
+    #[test]
+    fn a_press_is_a_drag_past_a_few_px() {
+        assert!(!dragged((100.0, 100.0), (103.0, 102.0)), "a click that trembles still adds");
+        assert!(dragged((100.0, 100.0), (104.0, 102.0)));
+        assert!(dragged((100.0, 100.0), (100.0, -40.0)), "above the dock surface (negative y) too");
     }
 
     fn sample() -> Value {

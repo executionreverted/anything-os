@@ -550,6 +550,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "cat_k_size" => ("SIZE", "BOYUT"),
         "cat_k_add" => ("ADD", "EKLE"),
         "cat_k_close" => ("CLOSE", "KAPAT"),
+        "cat_k_drag" => ("DRAG ONTO THE DESKTOP TO PLACE", "YERLEŞTİRMEK İÇİN MASAÜSTÜNE SÜRÜKLE"),
         // The keyboard shortcuts sheet (keysheet.rs): its groups and the binds of hyprland.lua
         "keys_title" => ("SHORTCUTS", "KISAYOLLAR"),
         "keys_filter" => ("TYPE TO FILTER", "SÜZMEK İÇİN YAZ"),

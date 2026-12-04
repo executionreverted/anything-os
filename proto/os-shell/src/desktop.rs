@@ -20,6 +20,11 @@ pub(crate) const TOP: f32 = 76.0;
 pub(crate) const BOTTOM_RESERVE: f32 = 150.0;
 /// Ghost module holding the place of a tile the agent is building.
 pub(crate) const GHOST: &str = "~building";
+/// The place a widget dragged out of the catalog would take (its preview follows the pointer).
+pub(crate) const PLACING: &str = "~placing";
+/// How long a widget dropped from the catalog waits for its tile to show before the drop is forgotten
+/// (the tile then goes to the first free hole like any new one).
+pub(crate) const LANDING_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Crop marks start below the top bar.
 const MARKS_TOP: f32 = 60.0;
 /// The workspace seam (deskmotion.rs `Seam`): its top and thickness.
@@ -111,6 +116,35 @@ pub struct Desktop {
     pub(crate) shelf: os_ui::motion::Presence,
     /// The fx bus (fx.rs): events that visuals and sounds read, drained by the shared ticker.
     pub fx_queue: Vec<FxEvent>,
+    /// A widget dragged out of the catalog onto the desktop, and one dropped there whose tile is on its way.
+    pub(crate) placing: Option<Placing>,
+    pub(crate) landing: Option<Landing>,
+}
+
+/// A widget dragged out of the catalog (catalog.rs): its preview follows the pointer over the desktop and
+/// the tiles make room on the cell it would land on.
+pub(crate) struct Placing {
+    pub entry: crate::catalog::Entry,
+    /// The size picked ("2x1") and in cells.
+    pub size: String,
+    pub cells: os_bento::Size,
+    /// Pointer offset inside the preview when it was picked up.
+    pub grab: (f32, f32),
+    /// The cell it would land on (None: over the dock, where letting go adds nothing).
+    pub cell: Option<(u32, u32)>,
+}
+
+/// A widget dropped on the desktop: tile_kit is adding it. Its preview holds its cell until the tile shows;
+/// the layout pass then stores the tile there (layout.rs `land_new_tile`). The new tile is the first one
+/// shown on `ws` that was not `known` when it was dropped.
+pub(crate) struct Landing {
+    pub entry: crate::catalog::Entry,
+    pub size: String,
+    pub cells: os_bento::Size,
+    pub cell: (u32, u32),
+    pub ws: String,
+    pub known: std::collections::HashSet<String>,
+    pub since: Instant,
 }
 
 /// A tile the agent is building (live.rs): what its render_ui call and os-mcp's draft said so far.
@@ -184,6 +218,8 @@ impl Desktop {
             shelf_hover: false,
             shelf: os_ui::motion::Presence::new(os_ui::motion::Preset::Pop),
             fx_queue: Vec::new(),
+            placing: None,
+            landing: None,
         }
     }
 
@@ -233,7 +269,7 @@ impl Shell {
             return self.render_dock_layer(vw, vh, t, cx);
         }
 
-        self.desk.busy = self.desk.drag.is_some();
+        self.desk.busy = self.desk.drag.is_some() || self.desk.placing.is_some();
         self.desk.motion.surface = Some(window.window_handle());
         self.motion_begin_frame();
         let mut out = self.render_grid(vw, vh, cx);
@@ -291,6 +327,16 @@ impl Shell {
                 placed = os_bento::resize(&placed, &d.id, size, COLS);
             }
         }
+        // A widget held over the desktop, or dropped and on its way: the tiles make room on its cell.
+        let ws_key = self.ws_key();
+        let placing = match (self.desk.placing.as_ref(), self.desk.landing.as_ref()) {
+            (Some(p), _) => p.cell.map(|c| (c, p.cells)),
+            (None, Some(l)) if l.ws == ws_key => Some((l.cell, l.cells)),
+            _ => None,
+        };
+        if let Some((cell, size)) = placing {
+            placed = crate::layout::put_new(&placed, PLACING, cell, size);
+        }
         // Nothing on this desktop: one quiet invitation at its center.
         let empty = placed.is_empty();
         self.desk.layout.drawn = placed.iter().map(|p| (p.id.clone(), p.size())).collect();
@@ -340,7 +386,8 @@ impl Shell {
             let (col, row, w, h) = (col as f32, row as f32, w as f32, h as f32);
             (left + col * (col_w + GAP), top + row * (ROW_H + GAP), w * col_w + (w - 1.0) * GAP, h * ROW_H + (h - 1.0) * GAP)
         };
-        let targets: Vec<(&str, (f32, f32, f32, f32))> = placed.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
+        let targets: Vec<(&str, (f32, f32, f32, f32))> =
+            placed.iter().filter(|p| p.id != PLACING).map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
         self.motion_prune(&targets);
         // The seam: the active workspace's plate hue as a rule under the bar, crossfading with its scene (at
         // rest it follows the definition, a hue changed in Settings included).
@@ -381,6 +428,28 @@ impl Shell {
             let id = &p.id;
             let (tx, ty, tw, th) = slot(p.col, p.row, p.w, p.h);
             let held = dragging.as_ref().filter(|(d, _, _)| d == id).map(|(_, resize, grab)| held_rect((tx, ty, tw, th), (tw, th), *resize, *grab, self.desk.scroll));
+            if id == PLACING {
+                // The cell it lands on, and (once dropped) its preview there until the tile shows.
+                let (x, y) = (tx, ty - self.desk.scroll);
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(tw))
+                        .h(px(th))
+                        .rounded(px(style::RADIUS))
+                        .border_1()
+                        .border_color(style::faint())
+                        .bg(style::ink_alpha(0.03))
+                        .into_any_element(),
+                );
+                if let Some(l) = self.desk.landing.as_ref().filter(|_| self.desk.placing.is_none()) {
+                    let (entry, size) = (l.entry.clone(), l.size.clone());
+                    out.extend(self.render_preview(&entry, &size, false, cx).map(|f| f.absolute().left(px(x)).top(px(y)).opacity(0.6).into_any_element()));
+                }
+                continue;
+            }
             let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
                 ghost_rect = Some((tx, ty - self.desk.scroll, tw, th));
@@ -435,6 +504,14 @@ impl Shell {
             }
         }
         out.extend(on_top);
+        // The widget held out of the catalog: its preview under the pointer, over everything.
+        if let Some(p) = self.desk.placing.as_ref() {
+            let (entry, size, grab, over) = (p.entry.clone(), p.size.clone(), p.grab, p.cell.is_some());
+            let (x, y) = (pointer.0 - grab.0, pointer.1 - grab.1);
+            if let Some(frame) = self.render_preview(&entry, &size, true, cx) {
+                out.push(frame.absolute().left(px(x)).top(px(y)).when(!over, |f| f.opacity(0.5)).shadow_lg().into_any_element());
+            }
+        }
         // Full moves the edge light on vsync; Lean steps it on the shared ticker (agent_step).
         if !self.desk.motion.mode.lean && (ghost_rect.is_some() || glowing.iter().any(|id| self.desk.rects.iter().any(|r| &r.0 == id))) {
             self.desk.busy = true;
@@ -592,10 +669,7 @@ impl Shell {
         } else {
             // The cell under the held tile's top-left corner: the others make room there (render_grid).
             let w = self.desk.layout.placed().iter().find(|p| p.id == id).map_or(1, |p| p.w);
-            let now = self.desk.drop_cell;
-            let col = os_bento::snap((x - grab.0 - left) / pitch.0, now.map(|c| c.0), 0, COLS - w);
-            let row = os_bento::snap((y - grab.1 + self.desk.scroll - top) / pitch.1, now.map(|c| c.1), 0, u32::MAX / 2);
-            let cell = Some((col, row));
+            let cell = Some(crate::layout::cell_under((x, y), grab, (left, top), self.desk.scroll, pitch, w, self.desk.drop_cell));
             if cell != self.desk.drop_cell {
                 if self.desk.drop_cell.is_some() {
                     self.fx(Fx::DragSnap, Some((x, y)));
@@ -635,6 +709,46 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// The pointer moved while a widget from the catalog is held (desktop coordinates): its preview
+    /// follows, and the cell under its top-left corner is where the others make room. Over the dock it
+    /// has no cell. False when nothing is held.
+    pub(crate) fn place_move(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.desk.placing.as_ref() else { return false };
+        self.desk.pointer = (x, y);
+        let over_dock = self.desk.view_h > 0.0 && y > self.desk.view_h - crate::surfaces::DOCK_ZONE;
+        let pitch = (self.desk.full.col_w + GAP, ROW_H + GAP);
+        let cell = (!over_dock).then(|| crate::layout::cell_under((x, y), p.grab, self.desk.grid, self.desk.scroll, pitch, p.cells.0, p.cell));
+        if cell != p.cell {
+            if cell.is_some() && p.cell.is_some() {
+                self.fx(Fx::DragSnap, Some((x, y)));
+            }
+            if let Some(p) = self.desk.placing.as_mut() {
+                p.cell = cell;
+            }
+        }
+        true
+    }
+
+    /// The held widget is let go: on a cell it is added there (on the workspace the user is on), over the
+    /// dock nothing is added. False when nothing was held.
+    pub(crate) fn place_drop(&mut self) -> bool {
+        let Some(p) = self.desk.placing.take() else { return false };
+        let Some(cell) = p.cell else { return true };
+        let ws = self.ws.current().map(|d| d.name.clone());
+        if self.island.catalog.add(&p.entry, &p.size, ws) {
+            let known = self.canvas.views.keys().chain(self.canvas.order.iter()).cloned().collect();
+            let ws = self.ws_key();
+            self.desk.landing = Some(Landing { entry: p.entry, size: p.size, cells: p.cells, cell, ws, known, since: Instant::now() });
+        }
+        self.fx(Fx::DragDrop, Some(self.desk.pointer));
+        true
+    }
+
+    /// Esc while a widget from the catalog is held: it is put back, nothing is added.
+    pub(crate) fn place_cancel(&mut self) -> bool {
+        self.desk.placing.take().is_some()
     }
 
     /// Super+Alt+arrows: the tile selected in edit mode, else the one pressed last, moves one cell (a tile

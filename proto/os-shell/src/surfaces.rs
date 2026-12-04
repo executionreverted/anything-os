@@ -364,6 +364,60 @@ impl Shell {
                 }
             }));
         }
+        // A widget pressed in the catalog (catalog.rs): the surface that drew the press has the pointer
+        // until the button is let go, above its own edge too, which only window-level listeners see.
+        if part != Part::Desktop {
+            let shell = cx.entity().downgrade();
+            // The dock surface is anchored to the screen's bottom edge: its y plus this is the desktop's.
+            let dy = if part == Part::Dock { self.desk.view_h - DOCK_H } else { 0.0 };
+            root = root.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let s = shell.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _w, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            let (x, y, held) = (pixels(e.position.x), pixels(e.position.y), e.pressed_button == Some(MouseButton::Left));
+                            let _ = s.update(cx, |this, cx| {
+                                if this.catalog_pointer_move(x, y, dy, held) {
+                                    cx.notify();
+                                }
+                            });
+                        });
+                        let s = shell.clone();
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _w, cx| {
+                            if phase != gpui::DispatchPhase::Bubble || e.button != MouseButton::Left {
+                                return;
+                            }
+                            let (x, y) = (pixels(e.position.x), pixels(e.position.y));
+                            let _ = s.update(cx, |this, cx| {
+                                if this.catalog_pointer_up(x, y, dy) {
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
+        // The desktop's own surface got the pointer while a catalog widget is held (the compositor moved it
+        // there): the preview follows, and letting go or a click places it.
+        if part == Part::Desktop {
+            root = root.capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _w, cx| {
+                if e.button == MouseButton::Left && this.desk.placing.is_some() {
+                    this.place_move(pixels(e.position.x), pixels(e.position.y));
+                    this.place_drop();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+        }
         // A left click that nothing else took closes an open context menu.
         root = root.on_mouse_down(
             MouseButton::Left,
@@ -380,10 +434,12 @@ impl Shell {
             root = root
                 .when(!see_through, |r| r.bg(style::bg()))
                 .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| this.on_scroll(ev, cx)))
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, w, cx| {
                     let size = w.viewport_size();
                     this.backdrop.pointer(pixels(e.position.x), pixels(e.position.y), (pixels(size.width), pixels(size.height)));
-                    let changed = if e.pressed_button == Some(MouseButton::Left) {
+                    let changed = if part == Part::Desktop && this.desk.placing.is_some() {
+                        this.place_move(pixels(e.position.x), pixels(e.position.y))
+                    } else if e.pressed_button == Some(MouseButton::Left) {
                         this.drag_move(pixels(e.position.x), pixels(e.position.y))
                     } else {
                         // Released outside the window.
@@ -395,7 +451,10 @@ impl Shell {
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, _e: &MouseUpEvent, _w, cx| {
+                    cx.listener(move |this, _e: &MouseUpEvent, _w, cx| {
+                        if part == Part::Desktop && this.place_drop() {
+                            cx.notify();
+                        }
                         if this.drag_end() {
                             cx.notify();
                         }

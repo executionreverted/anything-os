@@ -30,6 +30,12 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Esc puts back a widget held out of the catalog (nothing is added).
+        if key == "escape" && self.place_cancel() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "q" && m.control && m.shift {
             cx.quit();
             return;

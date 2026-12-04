@@ -76,6 +76,11 @@ impl Layout {
     pub(crate) fn placed(&self) -> &[Placed] {
         self.last.as_ref().map_or(&[], |l| &l.3)
     }
+
+    /// The last pass's tiles when it laid out workspace `ws`.
+    fn placed_on(&self, ws: &str) -> Option<&[Placed]> {
+        self.last.as_ref().filter(|l| l.0 == ws).map(|l| l.3.as_slice())
+    }
 }
 
 /// The body box of a tile of `size` cells, as tile.rs lays it out (padding 20, header and footer 14,
@@ -165,7 +170,7 @@ impl Shell {
     }
 
     /// The workspace whose cells the desktop shows: the active one's name, "" without one.
-    fn ws_key(&self) -> String {
+    pub(crate) fn ws_key(&self) -> String {
         self.ws.current().map(|d| d.name.clone()).unwrap_or_default()
     }
 
@@ -181,6 +186,7 @@ impl Shell {
             self.canvas.cells.insert(ws.clone(), cells);
             self.canvas.save_layout();
         }
+        self.land_new_tile(shown, &ws);
         let tiles: Vec<(String, Size)> = shown.iter().map(|id| (id.clone(), self.canvas.size_of(id))).collect();
         let none = HashMap::new();
         let stored = self.canvas.cells.get(&ws).unwrap_or(&none);
@@ -189,6 +195,30 @@ impl Shell {
             self.store_cells(&placed);
         }
         placed
+    }
+
+    /// A tile dropped from the catalog (desktop.rs `Landing`) shows on its workspace for the first time:
+    /// it is stored on the cell it was dropped on, before the pass would give it the first free hole (or
+    /// moved there, when a scan already placed it), and the tiles it covers move down as the preview showed.
+    fn land_new_tile(&mut self, shown: &[String], ws: &str) {
+        let Some(l) = self.desk.landing.as_ref() else { return };
+        if l.since.elapsed() > crate::desktop::LANDING_WAIT {
+            self.desk.landing = None;
+            return;
+        }
+        if l.ws != ws {
+            return;
+        }
+        let Some(id) = shown.iter().find(|id| !id.starts_with('~') && !l.known.contains(*id)).cloned() else { return };
+        let cell = l.cell;
+        self.desk.landing = None;
+        // What the last pass drew there, else (its first frame) what is stored for it.
+        let before = match self.desk.layout.placed_on(ws) {
+            Some(placed) => placed.to_vec(),
+            None => self.canvas.cells.get(ws).into_iter().flatten().map(|(t, c)| Placed::new(t, (c.col, c.row), (c.w, c.h))).collect(),
+        };
+        let after = put_new(&before, &id, cell, self.canvas.size_of(&id));
+        self.store_cells(&after);
     }
 
     /// Stores the cells of `placed` on the active workspace, each with the size its tile asks for now;
@@ -240,3 +270,100 @@ impl Shell {
     }
 }
 
+
+/// The cell (top-left corner) a tile `w` columns wide lands on when it is held at `pointer` by its grab
+/// point `grab` (pointer offset inside the tile), on a grid whose first cell is at `grid` (content px),
+/// scrolled by `scroll`, with cells `pitch` px apart. `now` is the cell it is over already: the snap
+/// holds it until the tile is past the half-cell (os_bento::snap), so a resting corner does not flicker.
+pub(crate) fn cell_under(pointer: (f32, f32), grab: (f32, f32), grid: (f32, f32), scroll: f32, pitch: (f32, f32), w: u32, now: Option<(u32, u32)>) -> (u32, u32) {
+    let col = os_bento::snap((pointer.0 - grab.0 - grid.0) / pitch.0, now.map(|c| c.0), 0, COLS.saturating_sub(w));
+    let row = os_bento::snap((pointer.1 - grab.1 + scroll - grid.1) / pitch.1, now.map(|c| c.1), 0, u32::MAX / 2);
+    (col, row)
+}
+
+/// A new tile `id` of `size` put down with its top-left corner on `cell` among `placed`: the tiles it
+/// covers move down (os_bento::insert). The catalog's drag preview and the landing of the tile it adds
+/// both use it, so the tile lands where its preview was. A tile `id` already in `placed` is taken out first.
+pub(crate) fn put_new(placed: &[Placed], id: &str, cell: (u32, u32), size: Size) -> Vec<Placed> {
+    let others: Vec<Placed> = placed.iter().filter(|p| p.id != id).cloned().collect();
+    os_bento::insert(&others, Placed::new(id, cell, size), COLS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PITCH: (f32, f32) = (100.0, 50.0);
+    const GRID: (f32, f32) = (40.0, 76.0);
+
+    #[test]
+    fn the_cell_under_a_held_tile_is_its_top_left_corner() {
+        // Held by its middle: the corner is half a tile up and left of the pointer.
+        assert_eq!(cell_under((40.0 + 210.0 + 100.0, 76.0 + 100.0 + 25.0), (100.0, 25.0), GRID, 0.0, PITCH, 2, None), (2, 2));
+        // Scrolled two rows down: the same pointer is two rows lower on the grid.
+        assert_eq!(cell_under((40.0 + 210.0 + 100.0, 76.0 + 100.0 + 25.0), (100.0, 25.0), GRID, 100.0, PITCH, 2, None), (2, 4));
+        // Left of the grid and above it: the first cell.
+        assert_eq!(cell_under((-500.0, -500.0), (0.0, 0.0), GRID, 0.0, PITCH, 1, None), (0, 0));
+    }
+
+    #[test]
+    fn a_held_tile_stays_inside_the_columns() {
+        // A 4-wide tile far right stops where its right edge meets the grid's.
+        assert_eq!(cell_under((5000.0, 76.0), (0.0, 0.0), GRID, 0.0, PITCH, 4, None).0, COLS - 4);
+        // A tile as wide as the grid only ever sits in the first column.
+        assert_eq!(cell_under((5000.0, 76.0), (0.0, 0.0), GRID, 0.0, PITCH, COLS, None).0, 0);
+    }
+
+    #[test]
+    fn the_cell_holds_until_the_tile_is_past_the_half_cell() {
+        // 0.6 of a column right of cell 1: still 1 (within the hysteresis), 0.7: the next one.
+        let x = |cols: f32| GRID.0 + cols * PITCH.0;
+        assert_eq!(cell_under((x(1.6), GRID.1), (0.0, 0.0), GRID, 0.0, PITCH, 1, Some((1, 0))), (1, 0));
+        assert_eq!(cell_under((x(1.7), GRID.1), (0.0, 0.0), GRID, 0.0, PITCH, 1, Some((1, 0))), (2, 0));
+        // Without a cell yet the nearest one wins.
+        assert_eq!(cell_under((x(1.6), GRID.1), (0.0, 0.0), GRID, 0.0, PITCH, 1, None), (2, 0));
+    }
+
+    #[test]
+    fn a_new_tile_takes_its_cell_and_the_tiles_it_covers_move_down() {
+        let placed = vec![Placed::new("a", (0, 0), (2, 1)), Placed::new("b", (2, 0), (2, 2)), Placed::new("c", (0, 1), (2, 1))];
+        let out = put_new(&placed, "new", (0, 0), (2, 1));
+        let at = |id: &str| out.iter().find(|p| p.id == id).map(|p| (p.col, p.row)).unwrap();
+        assert_eq!(at("new"), (0, 0));
+        assert_eq!(at("a"), (0, 1), "a moves down under the new tile");
+        assert_eq!(at("c"), (0, 2), "and c under a");
+        assert_eq!(at("b"), (2, 0), "b is not covered: it stays");
+        assert_eq!(out.len(), 4);
+    }
+
+    #[test]
+    fn a_new_tile_in_a_hole_moves_nothing() {
+        let placed = vec![Placed::new("a", (0, 0), (2, 1)), Placed::new("b", (4, 0), (2, 1))];
+        let out = put_new(&placed, "new", (2, 0), (2, 1));
+        assert_eq!(&out[..2], &placed[..]);
+        assert_eq!(out[2], Placed::new("new", (2, 0), (2, 1)));
+    }
+
+    #[test]
+    fn a_new_tile_is_clamped_into_the_grid() {
+        let out = put_new(&[], "new", (COLS - 1, 0), (3, 1));
+        assert_eq!(out[0].cell(), (COLS - 3, 0));
+    }
+
+    #[test]
+    fn the_landed_tile_is_where_its_preview_was() {
+        // The preview puts a placeholder; the tile that arrives (placed first in the first free hole by the
+        // layout pass, or not yet placed) lands on the same cell and moves the others the same way.
+        let placed = vec![Placed::new("a", (0, 0), (2, 2)), Placed::new("b", (2, 0), (2, 1))];
+        let preview = put_new(&placed, "~placing", (1, 0), (2, 1));
+        let mut arrived = placed.clone();
+        arrived.push(Placed::new("t", os_bento::first_free(&placed, (2, 1), COLS), (2, 1)));
+        for before in [placed.clone(), arrived] {
+            let landed = put_new(&before, "t", (1, 0), (2, 1));
+            for p in &preview {
+                let id = if p.id == "~placing" { "t" } else { p.id.as_str() };
+                assert_eq!(landed.iter().find(|q| q.id == id).map(Placed::cell), Some(p.cell()), "{id}");
+            }
+        }
+    }
+}
