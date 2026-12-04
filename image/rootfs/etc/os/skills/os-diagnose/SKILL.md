@@ -1,5 +1,5 @@
 ---
-name: diagnose
+name: os-diagnose
 description: Diagnoses problems on this OS. Use when something is broken, slow, missing or acting strangely (black or frozen screen, the shell or top bar restarting, the agent offline or refusing, a tile not updating, shortcuts not working, a Hyprland config error banner, a theme change not applied, automations not firing, workspaces not composing, screenshots or recordings failing) or when the user asks for logs or a bug report.
 ---
 
@@ -7,7 +7,7 @@ description: Diagnoses problems on this OS. Use when something is broken, slow, 
 
 Work from evidence: read the logs and the state, name the cause, fix the smallest thing, check the
 fix. Never restart the session, kill the shell, reboot or reload Hyprland without asking. Never print
-`~/.config/os/secrets.env`, `env` or a process environment while you look (rule 6 of the `system`
+`~/.config/os/secrets.env`, `env` or a process environment while you look (rule 6 of the `os-system`
 skill); redact tokens and personal data from anything you quote.
 
 ## First look (read-only)

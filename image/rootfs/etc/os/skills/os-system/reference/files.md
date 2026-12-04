@@ -48,4 +48,4 @@ print nothing.
 | `~/.local/state/os/day-notes.json` | notes on calendar days | `day_note` |
 | `~/.local/state/os-shell/` | the shell's inbox, session, provider cool-downs, reminders | os-ctl, `remind` |
 | `~/attic/` | discarded files, tiles, themes (7 days) | `discard`, `list_attic`, `restore` |
-| `~/.local/state/os-shell.log`, `os-backdrop.log`, `os/theme.log` | logs | the `diagnose` skill |
+| `~/.local/state/os-shell.log`, `os-backdrop.log`, `os/theme.log` | logs | the `os-diagnose` skill |

@@ -11,10 +11,10 @@ Windows tile by default (Hyprland dwindle, Omarchy-style keys). Dialogs, portals
 prompts, file pickers, Settings and small utilities float centred. Super+V floats or tiles the active
 window, Super+S drops the scratchpad terminal.
 
-Coming (not merged yet): a window opened from a tile floats centred on the current workspace, or the
-shell switches to the workspace it belongs to; free bento placement (explicit tile cells per
-workspace); responsive tiles (a designed view per size); media (animation, video, 3D) in tiles.
-Do not script any of it yourself. Tile rules: the `tile-builder` skill.
+A window opened from a tile floats centred on the current workspace; one that opens on another
+workspace makes the shell switch there. Coming (not merged yet): free bento placement (explicit tile
+cells per workspace); media (animation, video, 3D) in tiles.
+Do not script any of it yourself. Tile rules: the `os-tiles` skill.
 
 ## Workspaces
 

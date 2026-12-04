@@ -35,7 +35,7 @@
   model or a key in Settings > Agent, or RETRY later. A silent turn: OpenCode's log
   (`~/.local/share/opencode/log/`, `level=ERROR`) holds the refusal.
 - **Background work does nothing.** Background, system and composer turns are free-only by
-  default: with no free model left they are skipped. That is by design; see the `system` skill's
+  default: with no free model left they are skipped. That is by design; see the `os-system` skill's
   reference/agent.md.
 - **A skill is missing in the `$` picker or the harness.** OS skills are `/etc/os/skills/<name>/SKILL.md`;
   the user's are `~/.config/os/skills/`. Each needs frontmatter with `name` (lowercase, dashes, the
@@ -51,7 +51,7 @@
   commands and media every second, only while the tile is on screen. A `${NAME}` that is not set
   in secrets.env expands to nothing, so the API refuses: ask the user to add the key in Settings > Agent.
 - **A tile looks wrong or was refused.** The result's `FIXED` and `LINT` lines say what the checks
-  changed or want; refusals name the element. See the `tile-builder` skill. Bad edit: `history` then
+  changed or want; refusals name the element. See the `os-tiles` skill. Bad edit: `history` then
   `revert`.
 - **A tile vanished.** `list_attic` (removed tiles stay 7 days), `restore` or `restore_batch`;
   `desktop_revert` for a whole desktop change.

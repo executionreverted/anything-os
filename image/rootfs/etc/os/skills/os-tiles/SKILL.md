@@ -1,5 +1,5 @@
 ---
-name: tile-builder
+name: os-tiles
 description: Builds desktop tiles on this OS fast and well (live data cards, small apps, dashboards). Use when the user asks to show, track, monitor or control something on the desktop, asks for a widget, dashboard, counter, timer, list or tracker, or wants an existing tile changed, fixed or made prettier; also when writing or testing a tile spec with render_ui, tile_kit or tile_patch.
 ---
 
@@ -12,13 +12,12 @@ Tiles are a layer under the windows: glanceable, quiet at rest, never a document
 
 1. Tiles are a layer under the windows: never reserve room for them beside a window.
 2. A window a tile opens floats centred on the current workspace, or the shell switches to the
-   workspace it belongs to (coming: the shell does this itself; do not script it).
+   workspace it belongs to (the shell does this itself; do not script it).
 3. Buttons are icon-first: an `icon` on every key and chip, a short verb label at most.
 4. The size fits the content: two lines are a 1x1 or 2x1, never a big tile (the checks enforce it).
-5. Responsive tiles (coming): a designed view per size in a `views` map (size -> spec, one shared
-   state; a size without its own view uses the nearest smaller one). Supply at least the smallest
-   size and the default size. Until it lands only recipe tiles have smaller designs (`variants`,
-   made by the OS) and a spec is drawn at one size.
+5. Responsive tiles: a designed view per size in a `views` map (size -> spec, one shared state;
+   a size without its own view uses the nearest smaller one). `spec` is the view at `size`; supply
+   at least the smallest size. Each view is checked against the size rule for its size.
 6. Catalog kits first (tile_kit), a spec last.
 7. Free bento placement (coming): explicit cells per workspace. Today the OS places tiles itself;
    `arrange` only when the user asks for another order or size.
@@ -30,7 +29,7 @@ Tiles are a layer under the windows: glanceable, quiet at rest, never a document
 1. **A kit** (`tile_kit {kit, params, id?, title?, size?}`): one short call, designed and checked by
    the OS, fits every size. The kit list is in tile_kit's description: checklist, tasks, counter,
    timer, expenses, habits, notes, countdown, weather, stat, links, kanban, reading, calculator,
-   converter, worldclock, nowplaying, sysmon, feed, clock. Data kits take `collection:<name>`.
+   converter, worldclock, nowplaying, sysmon, feed, clock, snake, life. Data kits take `collection:<name>`.
    Coming: the shell's tile catalog widgets (today, progress, moon, ring, volume, launch, sticky)
    as kits too; they appear in tile_kit's description once merged.
 2. **A patch** (`tile_patch {id, ops}`): change a tile without rendering it again. JSON Patch ops on

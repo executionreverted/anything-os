@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn skill_names_follow_the_spec() {
-        assert!(spec_name("tile-builder") && spec_name("system") && spec_name("a1"));
+        assert!(spec_name("os-tiles") && spec_name("os-system") && spec_name("a1"));
         assert!(!spec_name("") && !spec_name("Tile") && !spec_name("-x") && !spec_name("x-") && !spec_name("a--b") && !spec_name(&"a".repeat(65)));
     }
 }
