@@ -50,6 +50,27 @@ pub fn move_to(addr: &str, ws_id: i64) -> Result<String, String> {
     Ok(format!("hl.dsp.window.move({{ window = \"address:{addr}\", workspace = {ws_id}, follow = false }})"))
 }
 
+/// A spare workspace id a renumbering passes windows through (above the intent workspaces' 1-9).
+pub fn spare_id_ok(id: i64) -> bool {
+    (10..=99).contains(&id)
+}
+
+/// `move_to` for a renumbering: the target may also be a spare id (`spare_id_ok`).
+pub fn move_via(addr: &str, ws_id: i64) -> Result<String, String> {
+    if !addr_ok(addr) || !(ws_id_ok(ws_id) || spare_id_ok(ws_id)) {
+        return Err("dispatch refused: invalid address or workspace".into());
+    }
+    Ok(format!("hl.dsp.window.move({{ window = \"address:{addr}\", workspace = {ws_id}, follow = false }})"))
+}
+
+/// `hl.dsp.focus({ workspace = N })`.
+pub fn focus(ws_id: i64) -> Result<String, String> {
+    if !ws_id_ok(ws_id) {
+        return Err("dispatch refused: invalid workspace".into());
+    }
+    Ok(format!("hl.dsp.focus({{ workspace = {ws_id} }})"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +114,18 @@ mod tests {
         let c = close("0x55d0c8a1b2c0").unwrap();
         assert_eq!(c.matches("hl.dsp.").count(), 1);
         assert_eq!(s.matches('"').count(), 4);
+    }
+
+    #[test]
+    fn a_renumbering_moves_through_spare_ids_only() {
+        assert!(move_to("0x1a", 91).is_err(), "the plain move stays 1-9");
+        assert_eq!(move_via("0x1a", 91).unwrap(), "hl.dsp.window.move({ window = \"address:0x1a\", workspace = 91, follow = false })");
+        assert!(move_via("0x1a", 4).is_ok());
+        for bad in [0, 100, -1] {
+            assert!(move_via("0x1a", bad).is_err(), "{bad}");
+        }
+        assert!(move_via("0x1\")", 91).is_err());
+        assert_eq!(focus(4).unwrap(), "hl.dsp.focus({ workspace = 4 })");
+        assert!(focus(91).is_err());
     }
 }

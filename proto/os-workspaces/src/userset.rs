@@ -229,6 +229,127 @@ pub fn set(paths: &Paths, name: &str, key: &str, v: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// One renumbered workspace: its name, its number before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renumbered {
+    pub name: String,
+    pub from: i64,
+    pub to: i64,
+    /// On the shelf (disabled): it has no windows to move.
+    pub shelved: bool,
+}
+
+/// The new numbers for the bar's workspaces in `want` order: 1..n in that order, so the numbers stay
+/// contiguous. `current` is the bar's (name, index) list. `want` must name every workspace in the bar
+/// exactly once. The shelf's numbers (`shelf`) that would collide with 1..n (or with each other) move to
+/// the lowest free numbers above n. Returns only what changes.
+pub fn renumber(current: &[(String, i64)], shelf: &[(String, i64)], want: &[String]) -> Result<Vec<Renumbered>, String> {
+    for w in want {
+        if !current.iter().any(|(n, _)| n == w) {
+            return Err(format!("unknown workspace {w} (not in the bar)"));
+        }
+    }
+    let mut seen: Vec<&String> = Vec::new();
+    for w in want {
+        if seen.contains(&w) {
+            return Err(format!("{w} is named twice"));
+        }
+        seen.push(w);
+    }
+    if let Some((missing, _)) = current.iter().find(|(n, _)| !want.contains(n)) {
+        return Err(format!("the order must name every workspace in the bar; {missing} is missing"));
+    }
+    let n = want.len() as i64;
+    let mut out: Vec<Renumbered> = want
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            let from = current.iter().find(|(c, _)| c == w).map(|(_, i)| *i)?;
+            let to = i as i64 + 1;
+            (from != to).then(|| Renumbered { name: w.clone(), from, to, shelved: false })
+        })
+        .collect();
+    // The shelf keeps its numbers unless one is in 1..n or another shelved one has it.
+    let mut taken: Vec<i64> = (1..=n).collect();
+    let mut sorted: Vec<&(String, i64)> = shelf.iter().collect();
+    sorted.sort_by_key(|(_, i)| *i);
+    for (name, i) in sorted {
+        if !taken.contains(i) {
+            taken.push(*i);
+            continue;
+        }
+        let to = ((n + 1)..=9).find(|x| !taken.contains(x) && !shelf.iter().any(|(o, j)| o != name && j == x)).ok_or("no free number left for the shelf (at most 9 workspaces)")?;
+        taken.push(to);
+        out.push(Renumbered { name: name.clone(), from: *i, to, shelved: true });
+    }
+    Ok(out)
+}
+
+/// The bar's order with `name` moved one place left (`left`) or right; None at the end it is already at
+/// (or for a name not in the bar).
+pub fn moved(order: &[String], name: &str, left: bool) -> Option<Vec<String>> {
+    let at = order.iter().position(|n| n == name)?;
+    let to = if left { at.checked_sub(1)? } else { Some(at + 1).filter(|t| *t < order.len())? };
+    let mut out = order.to_vec();
+    out.swap(at, to);
+    Some(out)
+}
+
+/// The bar's workspaces by number: (name, index).
+pub fn bar_order(paths: &Paths) -> Vec<(String, i64)> {
+    let loaded = defs::load_all(paths);
+    let mut v: Vec<(String, i64)> = loaded.defs.iter().map(|d| (d.name.clone(), d.index)).collect();
+    v.sort_by_key(|(_, i)| *i);
+    v
+}
+
+/// `os-ws order NAME...`: gives the bar's workspaces the numbers 1..n in this order, in one go. Every
+/// changed user file is checked before any is written. Returns what changed (the windows follow, cli.rs).
+pub fn order(paths: &Paths, want: &[String]) -> Result<Vec<Renumbered>, String> {
+    let loaded = defs::load_all(paths);
+    let mut current: Vec<(String, i64)> = loaded.defs.iter().map(|d| (d.name.clone(), d.index)).collect();
+    current.sort_by_key(|(_, i)| *i);
+    let shelf: Vec<(String, i64)> = loaded.saved.iter().map(|d| (d.name.clone(), d.index)).collect();
+    let changes = renumber(&current, &shelf, want)?;
+    let mut texts = Vec::new();
+    for c in &changes {
+        if !known(paths, &c.name) {
+            return Err(format!("unknown workspace {}", c.name));
+        }
+        let mut doc = base(paths, &c.name)?;
+        doc["index"] = value(c.to);
+        let text = doc.to_string();
+        check(paths, &c.name, &text)?;
+        texts.push((c.name.clone(), text));
+    }
+    for (name, text) in &texts {
+        util::write_atomic(&paths.config.join(format!("{name}.toml")), text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    if !changes.is_empty() {
+        util::log(paths, &format!("order {}", want.join(" ")));
+    }
+    Ok(changes)
+}
+
+/// How the windows travel when workspaces are renumbered: every window of a moved workspace first goes
+/// to a spare id above 9 (one per destination, on no window now), then to its new number, so two
+/// workspaces never share an id on the way (a swap would merge them). `clients` are (address, workspace
+/// id); `moves` (from, to). Returns the dispatch steps (address, target id) in order.
+pub fn window_plan(clients: &[(String, i64)], moves: &[(i64, i64)]) -> Vec<(String, i64)> {
+    let busy = |base: i64| clients.iter().any(|(_, w)| *w > base && *w <= base + 9);
+    let base = [90, 80, 70, 60, 50, 40, 30, 20, 10].into_iter().find(|b| !busy(*b)).unwrap_or(90);
+    let mut first = Vec::new();
+    let mut then = Vec::new();
+    for (from, to) in moves.iter().filter(|(f, t)| f != t) {
+        for (addr, _) in clients.iter().filter(|(_, w)| w == from) {
+            first.push((addr.clone(), base + to));
+            then.push((addr.clone(), *to));
+        }
+    }
+    first.extend(then);
+    first
+}
+
 /// The SVG file at `path`, sanitised (refused when it is too large or not a clean drawing).
 pub fn read_svg(path: &str) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("logo: {e}"))?;
@@ -253,7 +374,8 @@ pub fn reset(paths: &Paths, name: &str) -> Result<bool, String> {
     }
     let mut doc = base(paths, name)?;
     if reset_keys(&mut doc) {
-        if !paths.defaults.join(format!("{name}.toml")).is_file() {
+        // Its number is its place in the bar (`order`), not a setting: a file holding one stays.
+        if !paths.defaults.join(format!("{name}.toml")).is_file() || doc.contains_key("index") {
             // A workspace the user made: its file is all there is; only the plain keys go.
             let text = doc.to_string();
             check(paths, name, &text)?;
@@ -506,6 +628,127 @@ index = 3
 ").unwrap();
         assert_eq!(defs::lowest_free(&defs::taken_indexes(&p, "new")), Some(5), "a pending proposal holds its number");
         assert_eq!(defs::lowest_free(&defs::taken_indexes(&p, "taxes")), Some(3), "but not against itself");
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn bar(v: &[(&str, i64)]) -> Vec<(String, i64)> {
+        v.iter().map(|(n, i)| (n.to_string(), *i)).collect()
+    }
+
+    /// Applies `renumber`'s changes to `current` (the bar's numbers after it).
+    fn after(current: &[(String, i64)], changes: &[Renumbered]) -> Vec<(String, i64)> {
+        let mut v: Vec<(String, i64)> = current.iter().map(|(n, i)| (n.clone(), changes.iter().find(|c| &c.name == n).map_or(*i, |c| c.to))).collect();
+        v.sort_by_key(|(_, i)| *i);
+        v
+    }
+
+    #[test]
+    fn any_order_numbers_the_bar_one_to_n() {
+        let cur = bar(&[("work", 1), ("focus", 2), ("fun", 3), ("daily", 4)]);
+        // Every permutation of four: always 1..4 in the order asked, only the changed ones listed.
+        let all = ["work", "focus", "fun", "daily"];
+        let mut perms: Vec<Vec<&str>> = vec![vec![]];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for p in &perms {
+                for x in all.iter().filter(|x| !p.contains(x)) {
+                    next.push([p.clone(), vec![*x]].concat());
+                }
+            }
+            perms = next;
+        }
+        assert_eq!(perms.len(), 24);
+        for p in perms {
+            let want = names(&p);
+            let ch = renumber(&cur, &[], &want).unwrap();
+            let got = after(&cur, &ch);
+            assert_eq!(got.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), want, "{p:?}");
+            assert_eq!(got.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1, 2, 3, 4], "contiguous");
+            assert!(ch.iter().all(|c| c.from != c.to && !c.shelved));
+        }
+        assert!(renumber(&cur, &[], &names(&all)).unwrap().is_empty(), "the same order: nothing changes");
+        // A gappy bar closes its gaps.
+        let gappy = bar(&[("work", 1), ("fun", 3), ("daily", 8)]);
+        let ch = renumber(&gappy, &[], &names(&["work", "fun", "daily"])).unwrap();
+        assert_eq!(after(&gappy, &ch), bar(&[("work", 1), ("fun", 2), ("daily", 3)]));
+    }
+
+    #[test]
+    fn an_order_names_every_workspace_in_the_bar_once() {
+        let cur = bar(&[("work", 1), ("focus", 2), ("fun", 3)]);
+        assert!(renumber(&cur, &[], &names(&["work", "focus", "fun", "nope"])).unwrap_err().contains("unknown workspace nope"));
+        assert!(renumber(&cur, &[], &names(&["work", "focus"])).unwrap_err().contains("fun is missing"));
+        assert!(renumber(&cur, &[], &names(&["work", "focus", "focus", "fun"])).unwrap_err().contains("twice"));
+        // A shelved one is not in the bar.
+        assert!(renumber(&cur, &bar(&[("games", 4)]), &names(&["work", "focus", "fun", "games"])).is_err());
+    }
+
+    #[test]
+    fn the_shelf_keeps_its_numbers_out_of_the_bars() {
+        let cur = bar(&[("focus", 2), ("fun", 3)]);
+        // Two in the bar become 1 and 2; the shelf's 2 moves above them, its 5 stays.
+        let ch = renumber(&cur, &bar(&[("work", 2), ("games", 5)]), &names(&["fun", "focus"])).unwrap();
+        assert!(ch.contains(&Renumbered { name: "work".into(), from: 2, to: 3, shelved: true }), "{ch:?}");
+        assert!(!ch.iter().any(|c| c.name == "games"));
+        assert!(ch.contains(&Renumbered { name: "fun".into(), from: 3, to: 1, shelved: false }));
+    }
+
+    #[test]
+    fn move_left_or_right_swaps_with_the_neighbour_and_stops_at_the_ends() {
+        let o = names(&["work", "focus", "fun"]);
+        assert_eq!(moved(&o, "focus", true), Some(names(&["focus", "work", "fun"])));
+        assert_eq!(moved(&o, "focus", false), Some(names(&["work", "fun", "focus"])));
+        assert_eq!(moved(&o, "work", true), None, "the first cannot go left");
+        assert_eq!(moved(&o, "fun", false), None, "the last cannot go right");
+        assert_eq!(moved(&o, "nope", true), None);
+    }
+
+    #[test]
+    fn a_swap_passes_windows_through_spare_ids_without_merging() {
+        let clients = vec![("0xa".to_string(), 1), ("0xb".to_string(), 1), ("0xc".to_string(), 2), ("0xd".to_string(), 3), ("0xe".to_string(), 95)];
+        // 1 <-> 2; 3 stays. 95 is taken by a window: the spare ids come from another decade.
+        let plan = window_plan(&clients, &[(1, 2), (2, 1)]);
+        assert_eq!(plan.len(), 6, "three windows, two steps each: {plan:?}");
+        let spares: Vec<i64> = plan[..3].iter().map(|(_, t)| *t).collect();
+        assert!(spares.iter().all(|t| crate::dsp::spare_id_ok(*t) && !(91..=99).contains(t)), "{spares:?}");
+        // On the way no window lands on a workspace that holds another workspace's windows.
+        let occupied: Vec<i64> = clients.iter().map(|(_, w)| *w).collect();
+        assert!(spares.iter().all(|t| !occupied.contains(t)));
+        assert_eq!(plan.iter().filter(|(a, _)| a == "0xa").map(|(_, t)| *t).collect::<Vec<_>>(), vec![82, 2]);
+        assert_eq!(plan.iter().filter(|(a, _)| a == "0xc").map(|(_, t)| *t).collect::<Vec<_>>(), vec![81, 1]);
+        // All spare steps come before any final one.
+        assert!(plan[..3].iter().all(|(_, t)| *t > 9) && plan[3..].iter().all(|(_, t)| *t <= 9));
+        assert!(plan.iter().all(|(a, _)| a != "0xd" && a != "0xe"), "untouched workspaces keep their windows");
+        assert!(window_plan(&clients, &[(3, 3)]).is_empty());
+    }
+
+    #[test]
+    fn order_writes_the_numbers_and_refuses_unknown_names() {
+        let p = scratch("order");
+        assert!(order(&p, &names(&["fun", "focus", "work", "ghost"])).unwrap_err().contains("ghost"));
+        assert!(!p.config.join("work.toml").exists(), "a refused order writes nothing");
+        let ch = order(&p, &names(&["fun", "work", "focus"])).unwrap();
+        assert_eq!(ch.len(), 3);
+        let loaded = defs::load_all(&p);
+        let got: Vec<(String, i64)> = bar_order(&p);
+        assert_eq!(got, bar(&[("fun", 1), ("work", 2), ("focus", 3)]));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        // Home moved off 1 keeps its tiles, name and dot.
+        let home = loaded.by_name("work").unwrap();
+        assert_eq!((home.index, home.icon.as_str()), (2, "dot"));
+        // Moving right at the end: nothing.
+        assert_eq!(moved(&got.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), "focus", false), None);
+        // Reset keeps the place in the bar.
+        set(&p, "fun", "hue", "mint").unwrap();
+        assert!(reset(&p, "fun").unwrap());
+        assert_eq!(defs::load_all(&p).by_name("fun").map(|d| d.index), Some(1), "reset is not a reorder");
+        // And back: the default order needs no numbers of its own but writes them all the same.
+        order(&p, &names(&["work", "focus", "fun"])).unwrap();
+        assert_eq!(bar_order(&p), bar(&[("work", 1), ("focus", 2), ("fun", 3)]));
         let _ = std::fs::remove_dir_all(&p.home);
     }
 

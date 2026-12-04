@@ -29,6 +29,8 @@ usage: os-ws [--json] COMMAND
                                   tiles.policy tiles.show_global tiles.compose_hint); reset = defaults
                                   type: tiles (a tile board like Home) or apps (its apps open on entry, no tiles)
                                   icon: a Lucide name or dot; logo: an SVG file (sanitised), empty removes it
+  order NAME... | move NAME left|right   the bar's order: numbers 1..n in this order (every workspace in
+                                  the bar, once); windows follow, the user stays on their workspace
   propose NAME KEY VALUE | propose-new NAME [--index N] --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
@@ -261,6 +263,22 @@ pub fn run(args: &[String], json_mode: bool) -> i32 {
             },
             _ => usage(),
         },
+        "order" if !rest.is_empty() => order(&paths, rest),
+        "move" => match rest {
+            [name, dir] if dir == "left" || dir == "right" => {
+                let current: Vec<String> = crate::userset::bar_order(&paths).into_iter().map(|(n, _)| n).collect();
+                if !current.contains(name) {
+                    eprintln!("os-ws move: unknown workspace {name} (not in the bar)");
+                    return 1;
+                }
+                match crate::userset::moved(&current, name, dir == "left") {
+                    Some(want) => order(&paths, &want),
+                    // Already at that end: nothing to do.
+                    None => 3,
+                }
+            }
+            _ => usage(),
+        },
         "propose" => propose(&paths, rest),
         "propose-new" => propose_new(&paths, rest),
         "settings" => settings(&paths, rest, json_mode),
@@ -309,6 +327,57 @@ fn move_windows(from: i64, to: i64) {
                 }
             }
             Err(e) => eprintln!("os-ws: {e}"),
+        }
+    }
+}
+
+/// `os-ws order NAME...` (and `move NAME left|right`): the bar's workspaces numbered 1..n in this order.
+/// The files first, then a sync (Hyprland reloads: the names, layouts and Super+N follow the numbers),
+/// then the windows travel with their workspace, and the user stays on the workspace they were on,
+/// under its new number.
+fn order(paths: &Paths, want: &[String]) -> i32 {
+    // One renumbering at a time (two quick drags): the second reads what the first wrote.
+    let _lock = util::lock_file(&paths.state.join("order.lock"), false).ok().flatten();
+    let active = Hypr::from_env().ok().and_then(|h| h.active_workspace());
+    let changes = match crate::userset::order(paths, want) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("os-ws order: {e}");
+            return 1;
+        }
+    };
+    if changes.is_empty() {
+        return 3;
+    }
+    resync(paths);
+    let moves: Vec<(i64, i64)> = changes.iter().filter(|c| !c.shelved).map(|c| (c.from, c.to)).collect();
+    renumber_windows(&moves, active);
+    for c in &changes {
+        println!("{}: {} -> {}", c.name, c.from, c.to);
+    }
+    0
+}
+
+/// Moves the windows of renumbered workspaces (`moves`: from, to) through spare ids, then focuses the
+/// new number of the workspace the user was on (`active`).
+fn renumber_windows(moves: &[(i64, i64)], active: Option<i64>) {
+    let Ok(h) = Hypr::from_env() else { return };
+    let clients: Vec<(String, i64)> = h.clients().map(|c| c.into_iter().map(|c| (c.address, c.ws)).collect()).unwrap_or_default();
+    for (addr, to) in crate::userset::window_plan(&clients, moves) {
+        match crate::dsp::move_via(&addr, to) {
+            Ok(d) => {
+                if let Err(e) = h.dispatch(&d) {
+                    eprintln!("os-ws: moving {addr}: {e}");
+                }
+            }
+            Err(e) => eprintln!("os-ws: {e}"),
+        }
+    }
+    if let Some(to) = active.and_then(|a| moves.iter().find(|(f, _)| *f == a)).map(|(_, t)| *t) {
+        if let Ok(d) = crate::dsp::focus(to) {
+            if let Err(e) = h.dispatch(&d) {
+                eprintln!("os-ws: focusing {to}: {e}");
+            }
         }
     }
 }
