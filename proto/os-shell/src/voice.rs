@@ -1,11 +1,14 @@
-//! The agent's voice: this session's conversation on a G2 slab above the Island, the most important
+//! The agent's voice: this session's conversation as the Island's topmost part, the most important
 //! text on screen. Agent replies, the user's messages and the current status read in one sans size
 //! (15 px on 22 px lines, at most ~70 characters a line), left-aligned, with a speaker icon centered on
 //! the first line. Older turns step down in opacity only; the current turn never changes tone.
 //!
-//! The panel sits `GAP` above the Island's topmost segment and eases with it (MORPH) as segments open
-//! and close. Text grows downward like writing: a new turn scrolls the user's message to the top, the
-//! reply writes below it, and only once it overflows does the view follow its end. The wheel scrolls
+//! The panel is one body with the Island: it stands on the Island's live top edge (or on the window
+//! shelf while that is up) and the Island's silhouette draws its material, joined with the same
+//! fillets and in the same G2 glass and agent cast (`body`, island.rs). It is as tall as the current
+//! turn (the user's message and what came after it), at most seven lines, and grows with the reply
+//! while the turn runs. Text grows downward like writing: a new turn scrolls the user's message to the
+//! top, the reply writes below it, and only once it overflows does the view follow its end. The wheel scrolls
 //! through the session (SCROLL spring); scrolled up, a small arrow jumps back to the latest. Soft fades
 //! at the edges show only where there is more to scroll.
 //!
@@ -16,7 +19,7 @@
 //! line, the latest), and hovering opens it in full. Esc, its close key or a click on the desktop
 //! dismiss it until a new message arrives. Leaving, it shreds upwards: no effect ever touches a panel
 //! that is still up.
-use crate::island::Top;
+use crate::island::{Placed, Slot, Top};
 use crate::i18n::Upper;
 use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, ScrollEvent, Window};
@@ -49,8 +52,6 @@ const VIEW_H: f32 = 7.0 * LINE;
 pub(crate) const PANEL_H: f32 = VIEW_H + 2.0 * PAD_Y;
 /// The compact panel over app windows: one line.
 const COMPACT_H: f32 = LINE + 2.0 * PAD_Y;
-/// Air between the panel and the Island's top segment.
-const GAP: f32 = 12.0;
 /// The scroll affordance: how far the edge fades reach into the text.
 const FADE: f32 = 26.0;
 /// Opacity of earlier turns.
@@ -93,12 +94,31 @@ struct Row {
     older: bool,
 }
 
-/// Read back from layout: the text column's top and height and the anchor row's top (window px).
+/// Read back from layout: the text column's top, height and number of rows, and the anchor row's key
+/// and top (window px).
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Measure {
     top: f32,
     h: f32,
+    rows: usize,
+    key: usize,
     anchor: f32,
+}
+
+/// The full panel's height for a turn `turn_h` tall (its text from the user's message down): the
+/// turn, at least one line and at most seven, in its padding.
+fn fit_h(turn_h: f32) -> f32 {
+    (turn_h.clamp(LINE, VIEW_H) + 2.0 * PAD_Y).round()
+}
+
+/// The full panel's height this frame. `turn_h` is the current turn's measured height (None until its
+/// row has been laid out: the panel keeps `current`); `held` is the height the same turn already had,
+/// which it never shrinks below, so the text never jumps down while the reply writes.
+fn full_h(turn_h: Option<f32>, held: Option<f32>, current: f32) -> f32 {
+    match turn_h {
+        Some(t) => held.map_or(fit_h(t), |h| fit_h(t).max(h)),
+        None => current,
+    }
 }
 
 struct Leaving {
@@ -122,9 +142,12 @@ pub(crate) struct Voice {
     measure: Rc<Cell<Measure>>,
     /// The scroll range as of the last frame.
     max: f32,
-    /// The panel's bottom edge and height: they ease as the Island under it and the shape change.
-    bottom: Spring,
+    /// The panel's bottom edge (the Island's live top edge under it) and its height, which eases as
+    /// the turn grows and the shape changes.
+    bottom: f32,
     h: Spring,
+    /// The turn whose text the panel's height holds (it only grows while that text writes).
+    held: Option<Option<usize>>,
     /// How the panel shows this frame (None: it is not up).
     shape: Option<Shape>,
     /// Dismissed by the user at this conversation end (`Shell::conversation_end`): it stays away until
@@ -133,8 +156,6 @@ pub(crate) struct Voice {
     /// Frames to place the scroll without animating (the panel just appeared, layout catching up).
     placing: u8,
     hover: bool,
-    /// The pointer is on the strip between the panel and the Island (it crosses it on the way up).
-    bridge: bool,
     rows: Vec<Row>,
     /// The panel's x and width as last drawn.
     rect: (f32, f32),
@@ -153,13 +174,13 @@ impl Voice {
             anchor: None,
             measure: Rc::new(Cell::new(Measure::default())),
             max: 0.0,
-            bottom: Spring::px(Preset::Morph, 0.0),
+            bottom: 0.0,
             h: Spring::px(Preset::Morph, PANEL_H),
+            held: None,
             shape: None,
             dismissed: None,
             placing: 0,
             hover: false,
-            bridge: false,
             rows: Vec::new(),
             rect: (0.0, 0.0),
             leaving: None,
@@ -294,10 +315,12 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
             );
         }
         if let (Some(m), true) = (measure.clone(), Some(r.key) == anchor) {
+            let key = r.key;
             el = el.child(
                 canvas(
                     move |b, _, _| {
                         let mut v = m.get();
+                        v.key = key;
                         v.anchor = f32::from(b.origin.y);
                         m.set(v);
                     },
@@ -314,12 +337,14 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
     if let Some(m) = measure {
         // Runs after the rows' canvases (later sibling): a changed layout asks for one more frame.
         let before = m.get();
+        let n = rows.len();
         col = col.child(
             canvas(
                 move |b, window, _| {
                     let mut v = m.get();
                     v.top = f32::from(b.origin.y);
                     v.h = f32::from(b.size.height);
+                    v.rows = n;
                     m.set(v);
                     if v != before {
                         window.request_animation_frame();
@@ -336,13 +361,13 @@ fn column(rows: &[Row], shape: Shape, anchor: Option<usize>, scroll: f32, measur
     col
 }
 
-/// The slab: the panel material (`Level::Panel`), fill and edge only (no light effect of its own).
+/// A leaving panel's slab: the Island's material (`Level::Panel`), fill and edge, in the panel's shape.
 fn slab(w: f32, h: f32) -> gpui::Div {
     let g = style::surface(style::Level::Panel, look().tier);
-    div().absolute().w(px(w)).h(px(h)).overflow_hidden().rounded(px(style::RADIUS)).bg(g.fill).border_1().border_color(g.edge)
+    div().absolute().w(px(w)).h(px(h)).overflow_hidden().rounded(px(style::RADIUS_PANEL)).bg(g.fill).border_1().border_color(g.edge)
 }
 
-/// An edge fade over the text in the slab's own fill, at the top or the bottom edge.
+/// An edge fade over the text in the panel material's fill, at the top or the bottom edge.
 fn fade(top: bool) -> gpui::Div {
     let fill = style::surface(style::Level::Panel, look().tier).fill;
     let clear = gpui::Rgba { a: 0.0, ..fill };
@@ -353,9 +378,9 @@ fn fade(top: bool) -> gpui::Div {
         gpui::linear_color_stop(to, 1.0),
     ));
     if top {
-        d.top_0().rounded_t(px(style::RADIUS))
+        d.top_0().rounded_t(px(style::RADIUS_PANEL))
     } else {
-        d.bottom_0().rounded_b(px(style::RADIUS))
+        d.bottom_0().rounded_b(px(style::RADIUS_PANEL))
     }
 }
 
@@ -445,7 +470,7 @@ impl Shell {
             return None;
         }
         // The pointer on the panel, or on the dock while the panel is up (it never pops up on its own).
-        if v.hover || v.bridge || (v.shape.is_some() && (self.desk.dock_hover || v.menu.is_open())) {
+        if v.hover || (v.shape.is_some() && (self.desk.dock_hover || v.menu.is_open())) {
             return Some(Shape::Full);
         }
         let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat"));
@@ -457,13 +482,13 @@ impl Shell {
         }
     }
 
-    /// The voice panel, its bottom `GAP` above `top` (the Island's live top edge; `vh` is the dock
-    /// surface's height, for the windows under it), and the strips of a panel leaving. Records the
-    /// panel's rect in the input region while it is up.
-    pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The voice panel standing on `top` (the Island's live top edge; `vh` is the dock surface's
+    /// height, for the windows under it), and the strips of a panel leaving; with the panel's body for
+    /// the Island's silhouette while it is up. Records the panel's rect in the input region.
+    pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Placed>) {
         let w = (MEASURE + ICON + GUTTER + 2.0 * PAD_X + CLOSE_ROOM).min(self.desk.dock_full_w).round();
         let x = ((vw - w) / 2.0).round();
-        let bottom = (top - GAP).round();
+        let bottom = top.round();
         let over = self.running.window_over((x, bottom - PANEL_H, w, PANEL_H), vh);
         let mut rows = match self.voice_shape(over) {
             Some(_) => self.voice_rows(),
@@ -476,14 +501,27 @@ impl Shell {
         let reduce = look().reduce_motion;
         let v = &mut self.island.voice;
         let dt = v.clock.tick();
-        // In full the panel fits its text up to seven lines; while it is up it only grows (its top only
-        // moves up), so the text never jumps down. The first frames place it at the measured height.
-        let fit = (v.measure.get().h.clamp(LINE, VIEW_H) + 2.0 * PAD_Y).round();
+        // In full the panel fits the current turn up to seven lines; while its text writes it only grows
+        // (its top only moves up), so the text never jumps down. A passing row under it (the wait, a
+        // status) comes and goes with the panel; a new turn fits again: the earlier ones are scrolled
+        // away above the user's message. The first frames place it at the measured height.
+        let anchor = rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
+        let m = v.measure.get();
+        let turn_h = match anchor {
+            _ if m.rows != rows.len() => None,
+            Some(k) if m.key == k => Some(m.h - (m.anchor - m.top).max(0.0)),
+            Some(_) => None,
+            None => Some(m.h),
+        };
+        let writing = rows.last().map_or(false, |r| matches!(r.who, Who::Agent | Who::You));
+        let held = (v.shape == Some(Shape::Full) && v.placing == 0 && v.held == Some(anchor)).then(|| v.h.target());
         let h = match shape {
             Some(Shape::Compact) => COMPACT_H,
-            _ if v.shape == Some(Shape::Full) && v.placing == 0 => fit.max(v.h.target()),
-            _ => fit,
+            _ => full_h(turn_h, held, v.h.target()),
         };
+        if shape == Some(Shape::Full) && turn_h.is_some() {
+            v.held = writing.then_some(anchor);
+        }
         match (v.shape, shape) {
             (Some(was), None) => {
                 // Leaving: the last panel shreds away.
@@ -493,39 +531,33 @@ impl Shell {
                     rows: std::mem::take(&mut v.rows),
                     shape: was,
                     x: lx,
-                    y: v.bottom.get() - lh,
+                    y: v.bottom - lh,
                     w: lw,
                     h: lh,
                     scroll: v.scroll.get(),
                     start: Instant::now(),
                 });
                 v.hover = false;
-                v.bridge = false;
             }
             (None, Some(_)) => {
                 v.leaving = None;
                 v.placing = 3;
                 v.follow = true;
-                v.bottom.snap(bottom);
                 v.h.snap(h);
             }
-            (Some(_), Some(_)) => {
-                v.bottom.to(bottom);
-                v.h.to(h);
-            }
+            (Some(_), Some(_)) => v.h.to(h),
             (None, None) => {}
         }
         v.shape = shape;
-        let mut moving = v.bottom.step(dt, reduce) | v.h.step(dt, reduce);
+        v.bottom = bottom;
+        let mut moving = v.h.step(dt, reduce);
         if shape == Some(Shape::Full) {
             // A new turn: back to following, the user's message scrolls to the top.
-            let anchor = rows.iter().rev().find(|r| r.who == Who::You).map(|r| r.key);
             let new_turn = anchor != v.anchor;
             if new_turn {
                 v.anchor = anchor;
                 v.follow = true;
             }
-            let m = v.measure.get();
             let anchor_y = if anchor.is_some() { (m.anchor - m.top).max(0.0) } else { 0.0 };
             v.max = (m.h - VIEW_H).max(anchor_y).max(0.0);
             if v.follow && !new_turn && v.scroll.at_rest() {
@@ -541,11 +573,11 @@ impl Shell {
                 v.h.snap(h);
             }
         }
-        let (ph, y) = (v.h.get().round(), (v.bottom.get() - v.h.get()).round());
+        let (ph, y) = (v.h.get().round(), (v.bottom - v.h.get()).round());
         if shape.is_some() {
             v.rows = rows.clone();
             v.rect = (x, w);
-            self.desk.hit.push((x, y, w, ph + GAP));
+            self.desk.hit.push((x, y, w, ph));
         }
         let v = &mut self.island.voice;
         moving |= v.scroll.step(dt, reduce);
@@ -561,23 +593,10 @@ impl Shell {
             v.clock.rest();
         }
         let mut out = Vec::new();
+        let mut body = None;
         if let Some(shape) = shape {
             out.push(self.render_panel(&rows, shape, x, y, w, ph, cx));
-            // The strip down to the Island: the pointer crossing it keeps the panel open.
-            out.push(
-                div()
-                    .id("voice-bridge")
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y + ph))
-                    .w(px(w))
-                    .h(px(GAP))
-                    .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
-                        this.island.voice.bridge = *hovered;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+            body = Some(Placed { slot: Slot::Voice, x, y, w, h: ph, r: style::RADIUS_PANEL, content_w: w, content_h: ph, alpha: 1.0 });
         }
         if let Some(l) = self.island.voice.leaving.as_ref() {
             out.push(render_leaving(l));
@@ -592,7 +611,7 @@ impl Shell {
         if let Some(b) = self.island.voice.menu.bounds() {
             self.desk.hit.push((f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
         }
-        out
+        (out, body)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -603,9 +622,15 @@ impl Shell {
         let m = v.measure.get();
         let above = full && scroll > 0.5;
         // Following the end, nothing waits below: no fade over the newest line.
-        let below = full && !v.follow && m.h - scroll > VIEW_H + 0.5;
+        let below = full && !v.follow && m.h - scroll > h - 2.0 * PAD_Y + 0.5;
         let measure = full.then(|| v.measure.clone());
-        let mut panel = slab(w, h)
+        // The Island's silhouette draws the panel's material: here only its content, clipped to its shape.
+        let mut panel = div()
+            .absolute()
+            .w(px(w))
+            .h(px(h))
+            .overflow_hidden()
+            .rounded(px(style::RADIUS_PANEL))
             .id("voice")
             .left(px(x))
             .top(px(y))
@@ -688,6 +713,28 @@ mod tests {
         assert_eq!(reading_secs("Done."), 3.0);
         let long = "word ".repeat(40);
         assert!((reading_secs(&long) - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_panel_is_as_tall_as_the_current_turn() {
+        // A one-line prompt after a long reply: one line in its padding, not the last turn's seven.
+        assert_eq!(full_h(Some(LINE), None, PANEL_H), LINE + 2.0 * PAD_Y);
+        // Three lines of a turn; a long turn stops at seven lines (it scrolls inside).
+        assert_eq!(full_h(Some(3.0 * LINE + ROW_GAP), None, PANEL_H), 3.0 * LINE + ROW_GAP + 2.0 * PAD_Y);
+        assert_eq!(full_h(Some(30.0 * LINE), None, COMPACT_H), PANEL_H);
+        // Never under one line.
+        assert_eq!(full_h(Some(0.0), None, PANEL_H), COMPACT_H);
+    }
+
+    #[test]
+    fn a_running_turn_only_grows_and_an_unmeasured_one_keeps_the_height() {
+        let tall = fit_h(4.0 * LINE);
+        // A status row giving way to a shorter reply in the same turn: the panel holds.
+        assert_eq!(full_h(Some(2.0 * LINE), Some(tall), tall), tall);
+        // The reply growing past it: the panel grows.
+        assert_eq!(full_h(Some(5.0 * LINE), Some(tall), tall), fit_h(5.0 * LINE));
+        // The new turn's row not laid out yet: no jump either way.
+        assert_eq!(full_h(None, None, tall), tall);
     }
 
     #[test]

@@ -277,11 +277,14 @@ pub fn g1() -> Glass {
 
 /// G2: the surfaces the agent speaks through (dock, caption tab, chips, menus, @picker,
 /// permission keys, the shell's panels): the `Level::Panel` material. The agent tint shows only while
-/// the agent listens, thinks or runs a tool.
+/// the agent listens, thinks or runs a tool: a faint cast of the theme's agent colour (`AGENT_CAST`),
+/// so the body never reads as another material while it works.
 pub fn g2(tier: Tier, agent_active: bool) -> Glass {
-    let tint = with_alpha(tokens().agent, if is_light() { 0x0d } else { 0x12 });
-    Glass { tint: agent_active.then_some(tint), ..surface(Level::Panel, tier) }
+    Glass { tint: agent_active.then(|| with_alpha(tokens().agent, AGENT_CAST)), ..surface(Level::Panel, tier) }
 }
+
+/// Alpha of the agent cast over the panel material: a few levels per channel at most in every theme.
+const AGENT_CAST: u32 = 0x07;
 
 /// The surface material scale. Paper and Signal are opaque printed surfaces (L1 window, L2 panel and
 /// popover). Graphite keeps the glass: one theme value, `window_opacity` (look.rs), sets the window
@@ -660,6 +663,20 @@ mod tests {
     }
 
     const THEMES: [(&str, Tokens); 3] = [("paper", PAPER), ("graphite", GRAPHITE), ("signal", SIGNAL)];
+
+    /// The agent cast keeps the panel material: over the opaque panel fill no channel moves more than
+    /// a few levels (Signal's cyan once turned the dock teal next to a grey panel).
+    #[test]
+    fn the_agent_cast_is_faint_in_every_theme() {
+        let a = AGENT_CAST as f32 / 255.0;
+        for (name, t) in THEMES {
+            for s in [16, 8, 0] {
+                let (under, cast) = (((t.raised >> s) & 0xff) as f32, ((t.agent >> s) & 0xff) as f32);
+                let moved = ((cast - under) * a).abs();
+                assert!(moved <= 6.0, "{name}: the agent cast moves a channel by {moved:.1}");
+            }
+        }
+    }
 
     fn check(name: &str, what: &str, fg: u32, bg: u32, min: f64) {
         let r = ratio(fg, bg);

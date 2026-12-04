@@ -274,7 +274,8 @@ impl Shell {
             out.extend(self.render_input_glow(vw, vh, dock_h, rows, openness, cx.has_active_drag()));
         }
         let active = matches!(self.state, AgentState::Thinking) || self.desk.listening_until.map_or(false, |u| Instant::now() < u);
-        out.push(island::silhouette(&placed, active, self.strip(t)));
+        // The silhouette goes under the segments once the conversation panel standing on them is placed.
+        let body = out.len();
         for p in &placed {
             out.push(self.render_segment(p, t, cx));
         }
@@ -291,7 +292,10 @@ impl Shell {
         if !shelf {
             self.desk.shelf_hover = false;
         }
-        out.extend(self.render_voice(vw, vh, top, cx));
+        let (voice, panel) = self.render_voice(vw, vh, top, cx);
+        let parts: Vec<Placed> = placed.iter().copied().chain(panel).collect();
+        out.insert(body, island::silhouette(&parts, active, self.strip(t)));
+        out.extend(voice);
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
         out
     }
@@ -314,6 +318,8 @@ impl Shell {
                 Some(kind) => self.render_top(kind, p.content_w, true, cx),
                 None => div().into_any_element(),
             },
+            // The conversation panel draws its own content (voice.rs).
+            Slot::Voice => div().into_any_element(),
         };
         let measured = matches!(self.island.top(), Some(Top::Settings)) && p.slot == Slot::Top;
         let prev = self.island.prev_top().filter(|_| p.slot == Slot::Top).map(|(kind, at, alpha)| {

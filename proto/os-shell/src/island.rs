@@ -8,8 +8,8 @@
 //! 40% of the growth, a closing segment tucks away at once and its content is gone by a third of the
 //! way, a top segment switching kind crossfades the old content out). Segments are stacked from the
 //! dock upwards on their *current* heights, so the body never tears while it moves. The outline of each attached run is one rounded orthogonal polygon with
-//! concave fillets at the joins; the whole Island is painted as one path fill (plus the ice tint, the
-//! same path again), one 1 px path stroke and a bevel quad on the top of each run, on whole device
+//! concave fillets at the joins; the whole Island, with the conversation panel standing on it (voice.rs), is painted as one
+//! path fill (plus the agent cast, the same path again), one 1 px path stroke and a bevel quad on the top of each run, on whole device
 //! pixels with the stroke just inside the fill, so the edge is equally sharp in every frame. There are no
 //! per-segment fills, so a join can never show a doubled-alpha seam. Paths are antialiased
 //! analytically by gpui's path tiles (no MSAA needed), so llvmpipe draws the same edges as a GPU.
@@ -38,6 +38,9 @@ pub(crate) enum Slot {
     Toast,
     Tray,
     Top,
+    /// The conversation panel (voice.rs): not one of the Island's springs (it sizes and places itself
+    /// on the Island's live top edge), only part of its silhouette, so both read as one body.
+    Voice,
 }
 
 const ORDER: [Slot; 9] = [Slot::Dock, Slot::Activity, Slot::Osd, Slot::Caption, Slot::Whisper, Slot::Choices, Slot::Toast, Slot::Tray, Slot::Top];
@@ -842,7 +845,7 @@ fn span(b: &mut PathBuilder, c: &[Corner], i: usize, k: usize, arc_i: bool, arc_
     }
 }
 
-/// The silhouette as one canvas: one fill (and the ice tint, the same path again), one 1 px stroke,
+/// The silhouette as one canvas: one fill (and the agent cast, the same path again), one 1 px stroke,
 /// the bevel on the top edge of each run and the Glyph strip on the topmost one.
 pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) -> AnyElement {
     let runs = runs(placed);
@@ -942,6 +945,25 @@ mod tests {
 
     fn seg(slot: Slot, x: f32, y: f32, w: f32, h: f32, r: f32) -> Placed {
         Placed { slot, x, y, w, h, r, content_w: w, content_h: h, alpha: 1.0 }
+    }
+
+    #[test]
+    fn the_conversation_panel_on_the_tab_is_one_body_with_the_dock() {
+        // Dock, the narrower RUNNING tab on it, the wider conversation panel standing on the tab.
+        let dock = seg(Slot::Dock, 0.0, 100.0, 400.0, 90.0, 24.0);
+        let tab = seg(Slot::Caption, 100.0, 70.0, 200.0, 30.0, 12.0);
+        let panel = seg(Slot::Voice, 20.0, 0.0, 360.0, 70.0, 8.0);
+        let out = outlines(&[dock, tab, panel]);
+        assert_eq!(out.len(), 1, "one contour: no gap between the panel and the Island");
+        let c = &out[0];
+        assert_eq!(c.len(), 12);
+        assert_eq!((c[0].0, c[0].1), (20.0, 0.0));
+        // Right side: the panel's corner, then a concave fillet into the tab, as between any two segments.
+        assert_eq!(c[2], (380.0, 70.0, 8.0));
+        assert_eq!(c[3], (300.0, 70.0, 10.0));
+        // Left side, walking up: the tab's fillet out to the panel's corner.
+        assert_eq!(c[10], (100.0, 70.0, 10.0));
+        assert_eq!(c[11], (20.0, 70.0, 8.0));
     }
 
     #[test]
