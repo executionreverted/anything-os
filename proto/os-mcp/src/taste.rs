@@ -841,6 +841,12 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
             let title = if ty(el) == "Card" && !s(el, "title").is_empty() { 22.0 } else { 0.0 };
             let gap = if ty(el) == "Card" { 8.0 } else { gap };
             let share = (h - title - gap * (n - 1.0)) / n;
+            // A Cells grid fills its box: it takes the height the other children leave, not an even share.
+            let grids = k.iter().filter(|c| ty(c) == "Cells" && prop(c, "height").is_null()).count();
+            if grids > 0 {
+                let rest: f32 = k.iter().enumerate().filter(|(_, c)| ty(c) != "Cells").map(|(i, c)| est(c, &format!("{path}.children[{i}]"), w, share, cuts)).sum();
+                return title + rest + (h - title - gap * (n - 1.0) - rest).max(48.0 * grids as f32) + gap * (n - 1.0);
+            }
             title + k.iter().enumerate().map(|(i, c)| est(c, &format!("{path}.children[{i}]"), w, share, cuts)).sum::<f32>() + gap * (n - 1.0)
         }
         "Grid" => {

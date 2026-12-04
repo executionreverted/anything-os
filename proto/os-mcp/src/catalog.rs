@@ -728,6 +728,28 @@ pub const ENTRIES: &[Entry] = &[
         preview: none,
         plate: None,
     },
+    Entry {
+        id: "snake",
+        kit: "snake",
+        name: ("Snake", "Yılan"),
+        about: ("The classic on a dot grid, arrows play", "Nokta ızgarasında klasik oyun, oklarla oyna"),
+        category: "fun",
+        sizes: &["2x2", "3x2"],
+        params: no_params,
+        preview: none,
+        plate: None,
+    },
+    Entry {
+        id: "life",
+        kit: "life",
+        name: ("Game of Life", "Yaşam oyunu"),
+        about: ("Cells live and die on a dot grid", "Hücreler nokta ızgarasında yaşar ve ölür"),
+        category: "fun",
+        sizes: &["2x2", "3x2"],
+        params: no_params,
+        preview: none,
+        plate: None,
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------
