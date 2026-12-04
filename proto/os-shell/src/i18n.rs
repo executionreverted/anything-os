@@ -300,17 +300,13 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "dict_start" => ("Dictate into the input", "Girişe dikte et"),
         "dict_stop" => ("Stop and write it (Enter) · Esc cancels", "Durdur ve yaz (Enter) · Esc iptal"),
         "dict_busy" => ("Transcribing…", "Yazıya dökülüyor…"),
-        "dict_setup_local" => (
-            "Dictation needs whisper.cpp: install whisper-cli and put a ggml model in ~/.local/share/whisper. Click for Settings.",
-            "Dikte için whisper.cpp gerekli: whisper-cli kur ve ~/.local/share/whisper içine bir ggml modeli koy. Ayarlar için tıkla.",
+        "dict_setup_model" => (
+            "Dictation needs a speech model: download one in Settings > Sound (it runs on this computer). Click for Settings.",
+            "Dikte için bir konuşma modeli gerekli: Ayarlar > Ses'ten indir (bu bilgisayarda çalışır). Ayarlar için tıkla.",
         ),
-        "dict_setup_cloud" => (
-            "Dictation needs a speech-to-text key: add an OpenAI or Groq key in Settings > Agent. Click for Settings.",
-            "Dikte için konuşmadan yazıya bir anahtar gerekli: Ayarlar > Ajan'da bir OpenAI ya da Groq anahtarı ekle. Ayarlar için tıkla.",
-        ),
-        "dict_setup_any" => (
-            "Dictation needs an engine: whisper.cpp (whisper-cli and a ggml model in ~/.local/share/whisper), or an OpenAI or Groq key. Click for Settings.",
-            "Dikte için bir motor gerekli: whisper.cpp (whisper-cli ve ~/.local/share/whisper içinde bir ggml modeli) ya da bir OpenAI veya Groq anahtarı. Ayarlar için tıkla.",
+        "dict_setup_engine" => (
+            "Dictation's on-device engine (os-stt) is not installed. Click for Settings.",
+            "Diktenin cihaz üstü motoru (os-stt) kurulu değil. Ayarlar için tıkla.",
         ),
         "dict_setup_rec" => ("Dictation records with pw-record: install PipeWire's tools.", "Dikte pw-record ile kaydeder: PipeWire araçlarını kur."),
         "dict_no_rec" => ("The microphone could not start", "Mikrofon başlatılamadı"),

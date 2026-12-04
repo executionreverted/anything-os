@@ -4039,6 +4039,7 @@ dependencies = [
  "os-rules",
  "os-sense",
  "os-sound",
+ "os-stt",
  "os-timeline",
  "os-ui",
  "os-wsfiles",
@@ -4056,6 +4057,10 @@ dependencies = [
  "log",
  "serde_json",
 ]
+
+[[package]]
+name = "os-stt"
+version = "0.1.0"
 
 [[package]]
 name = "os-timeline"
