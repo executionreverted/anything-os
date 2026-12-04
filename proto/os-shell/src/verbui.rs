@@ -337,6 +337,14 @@ impl Shell {
         l.view_cache.take();
     }
 
+    /// Alt+a pad letter: starts that pad's pin. Plain letters always type, so a query is never
+    /// swallowed by its first letter.
+    pub(crate) fn verb_pad_key(&mut self, key: &str) {
+        if let Some(pad) = keypad::pad_of(&key.to_ascii_lowercase()) {
+            self.launch_pad(pad);
+        }
+    }
+
     /// Keys in the apps mode.
     pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
         let rows = self.verb_view().len().max(1);
@@ -354,14 +362,6 @@ impl Shell {
             }
             _ => {
                 let Some(ch) = typed else { return };
-                // An empty input: a lowercase pad letter starts its pin (Shift types the letter).
-                if l.query.is_empty() && ch.chars().all(|c| c.is_ascii_lowercase()) {
-                    if let Some(pad) = keypad::pad_of(ch) {
-                        if self.launch_pad(pad) {
-                            return;
-                        }
-                    }
-                }
                 let l = &mut self.island.launcher;
                 l.query.push_str(ch);
                 l.sel = 0;
@@ -828,7 +828,7 @@ fn render_footer() -> AnyElement {
         ("⏎", "verb_k_run"),
         ("TAB", "verb_k_refine"),
         ("↑↓", "verb_k_move"),
-        ("Q–V", "verb_k_pads"),
+        ("ALT Q–V", "verb_k_pads"),
         ("⇧", "verb_k_type"),
         ("RMB", "verb_k_pin"),
         ("ESC", "verb_k_close"),

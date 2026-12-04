@@ -193,6 +193,8 @@ impl Shell {
             // Alt+1..4 runs the action chip under the query line.
             match key.parse::<usize>() {
                 Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1, cx),
+                // Alt+a pad letter starts that pin; plain letters always type.
+                _ if m.alt && self.island.launcher.mode == crate::launcher::Mode::Apps => self.verb_pad_key(key),
                 _ => self.launcher_key(key, typed.as_deref(), cx),
             }
             cx.stop_propagation();
