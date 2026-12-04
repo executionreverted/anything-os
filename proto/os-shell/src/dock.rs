@@ -51,6 +51,14 @@ fn key_slots() -> usize {
     apps::APPS.len().div_ceil(2) * 2
 }
 
+/// The open input's light line: where it starts and how wide it is. The line starts right of the orb so
+/// the light never touches it, and ends the same distance before the dock's right edge, so the light
+/// shares the screen's centre with the input (a one-sided margin pulled it towards the right).
+fn glow_span(vw: f32, dock_w: f32) -> (f32, f32) {
+    let x = (vw - dock_w) / 2.0;
+    (x + INPUT_X, (dock_w - 2.0 * INPUT_X).max(0.0))
+}
+
 pub(crate) struct Caption {
     pub label: String,
     pub text: String,
@@ -451,12 +459,8 @@ impl Shell {
     /// tiles and windows) and a soft cold light spilling from the input line down to the screen's edge.
     /// The line sits under the input's last row and brightens while files are dragged over the shell.
     fn render_input_glow(&self, vw: f32, vh: f32, dock_h: f32, rows: usize, openness: f32, dragging: bool) -> Vec<AnyElement> {
-        let w = self.desk.dock_full_w;
-        let x = (vw - w) / 2.0;
         let line_y = vh - 24.0 - dock_h / 2.0 + rows as f32 * INPUT_ROW / 2.0 + 5.0;
-        // The line starts at the text, right of the orb, so the light never touches it.
-        let line_x = x + INPUT_X;
-        let line_w = (x + w - 24.0 - line_x).max(0.0);
+        let (line_x, line_w) = glow_span(vw, self.desk.dock_full_w);
         let scrim_h = dock_h + 24.0 + 10.0 + crate::voice::PANEL_H + 60.0;
         let scrim = div()
             .absolute()
@@ -808,5 +812,18 @@ fn input_veil(t: f32) -> gpui::Rgba {
         gpui::Rgba { a: 0.92 * t, ..style::bg() }
     } else {
         gpui::Rgba { a: 0.72 * t, ..gpui::rgb(0x000000) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_input_light_is_centred_on_the_screen() {
+        for (vw, dock_w) in [(1920.0, 640.0), (1280.0, 640.0), (1024.0, 904.0 - 120.0), (1536.0, 640.0)] {
+            let (x, w) = glow_span(vw, dock_w);
+            assert!((x + w / 2.0 - vw / 2.0).abs() < 1e-3, "{vw}: light centre {}", x + w / 2.0);
+        }
     }
 }

@@ -1027,6 +1027,23 @@ mod tests {
         assert!(!island.segs[Slot::Caption as usize].live);
     }
 
+    #[test]
+    fn every_segment_stays_centred_while_the_dock_morphs_open() {
+        let mut island = Island::new();
+        let dt = 1.0 / 60.0;
+        island.want(Slot::Dock, Some(Target::new(400.0, 56.0, 24.0)));
+        island.want(Slot::Caption, Some(Target::new(200.0, 30.0, 12.0)));
+        for _ in 0..60 {
+            island.step_by(dt, 960.0, 1056.0);
+        }
+        island.want(Slot::Dock, Some(Target::new(640.0, 68.0, 24.0)));
+        for _ in 0..90 {
+            for p in island.step_by(dt, 960.0, 1056.0) {
+                assert!((p.x + p.w / 2.0 - 960.0).abs() < 1e-3, "{:?} centre {}", p.slot as usize, p.x + p.w / 2.0);
+            }
+        }
+    }
+
     /// How strongly the dock's lit top edge is drawn on its shoulders this frame (1 when nothing sits on it).
     fn dock_edge(placed: &[Placed]) -> f32 {
         for run in runs(placed) {
