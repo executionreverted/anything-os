@@ -116,9 +116,12 @@ pub enum Field {
     /// The memory search and the text of the memory being edited.
     MemQuery,
     MemEdit,
+    /// The scheduled job form (sections/jobs.rs).
+    Job(sections::jobs::JobText),
 }
 
-const FIELDS: [Field; 14] = {
+const FIELDS: [Field; 21] = {
+    use sections::jobs::JobText;
     use sections::workspaces::WsText;
     [
         Field::Password,
@@ -135,6 +138,13 @@ const FIELDS: [Field; 14] = {
         Field::KeyText,
         Field::MemQuery,
         Field::MemEdit,
+        Field::Job(JobText::Name),
+        Field::Job(JobText::Prompt),
+        Field::Job(JobText::Date),
+        Field::Job(JobText::Time),
+        Field::Job(JobText::Cron),
+        Field::Job(JobText::Target),
+        Field::Job(JobText::Quiet),
     ]
 };
 
@@ -284,7 +294,10 @@ impl Settings {
         for f in FIELDS {
             let input = cx.new(|cx| {
                 let mut i = TextInput::new(cx, "");
-                i.set_single_line(cx);
+                // The job's prompt takes several lines.
+                if f != Field::Job(sections::jobs::JobText::Prompt) {
+                    i.set_single_line(cx);
+                }
                 match f {
                     Field::Picker => i.set_text_style(style::sans(), 14.0, 16.0, cx),
                     _ => i.set_text_style(style::mono(), 13.0, 16.0, cx),
@@ -663,6 +676,7 @@ impl Settings {
             Field::KeyText => self.keys.form.as_mut().map(|f| &mut f.text),
             Field::MemQuery => Some(&mut self.mem.query),
             Field::MemEdit => self.mem.editing.is_some().then_some(&mut self.mem.edit),
+            Field::Job(t) => self.auto.form.as_mut().map(|f| f.text_mut(t)),
         }
     }
 
@@ -693,6 +707,7 @@ impl Settings {
                 Field::KeyName | Field::KeyText => self.add_custom(cx),
                 Field::MemQuery => self.field = None,
                 Field::MemEdit => self.save_memory_edit(cx),
+                Field::Job(_) => self.save_job(cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -717,6 +732,7 @@ impl Settings {
                 Field::MemEdit => self.close_memory_edit(),
                 Field::Picker => self.close_picker(),
                 Field::Ws(_) => self.field = None,
+                Field::Job(_) => self.close_job(),
             },
             TextInputEvent::Mention(_) => return,
         }

@@ -207,6 +207,13 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
             "Turned off: it ran {} times within minutes, which looks like a loop. Check it in Settings > Automations",
             "Kapatıldı: birkaç dakikada {} kez çalıştı, döngü gibi görünüyor. Ayarlar > Otomasyonlar'dan bak",
         ),
+        // Scheduled jobs (jobs.rs).
+        "job_saved_note" => ("Saved to {}", "{} dosyasına kaydedildi"),
+        "job_note_failed" => ("A scheduled job could not save its note: {}", "Zamanlanmış iş notunu kaydedemedi: {}"),
+        "job_capped" => (
+            "Scheduled jobs paused for today: the daily limit of {} agent runs is reached. Settings > Automations changes it",
+            "Zamanlanmış işler bugünlük durdu: günlük {} ajan çalıştırma sınırı doldu. Ayarlar > Otomasyonlar'dan değiştirilir",
+        ),
         "skipped_none" => ("{} skipped: no free model available", "{} atlandı: ücretsiz model yok"),
         "skipped_resting" => ("{} skipped: {}, free models back at {}", "{} atlandı: {}, ücretsiz modeller {} itibarıyla geri"),
         "cool_until" => ("UNTIL {}", "TEKRAR {}"),
@@ -642,6 +649,25 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ob_finish_title_name" => ("You're set, {}.", "Hazırsın, {}."),
         "ob_finish_text" => ("The orb is your agent. Ask it for anything; it answers on the desktop.", "Küre ajanın. Ondan her şeyi iste; masaüstünde yanıtlar."),
         "ob_finish_made" => ("Your workspaces: {}", "Çalışma alanların: {}"),
+        "ob_finish_brief" => ("Morning brief on weekdays at {}", "Sabah özeti hafta içi {}"),
+        "ob_brief_title" => ("A morning brief?", "Sabah özeti ister misin?"),
+        "ob_brief_text" => (
+            "On weekday mornings the agent reads your day and sends you a few lines.",
+            "Hafta içi sabahları ajan gününe bakar ve sana birkaç satır yollar.",
+        ),
+        "ob_brief_yes" => ("Yes", "Evet"),
+        "ob_brief_weekdays" => ("Weekdays at", "Hafta içi saat"),
+        "ob_brief_what" => (
+            "Calendar, reminders, notifications that waited, the weather. ↑ ↓ move the time.",
+            "Takvim, hatırlatıcılar, bekleyen bildirimler, hava durumu. ↑ ↓ saati değiştirir.",
+        ),
+        "ob_brief_no" => ("No", "Hayır"),
+        "ob_brief_no_title" => ("No brief", "Özet yok"),
+        "ob_brief_later" => ("Add it any time in Settings > Automations.", "Sonra Otomasyonlar'dan eklenir."),
+        "ob_brief_note" => (
+            "A scheduled job on free models. Its words, time and where it lands are yours to change in Settings > Automations.",
+            "Ücretsiz modellerle çalışan zamanlanmış bir iş. Sözleri, saati ve nereye düşeceği Ayarlar > Otomasyonlar'dan değişir.",
+        ),
         "ob_finish_orb" => ("The orb says hello once and points at one thing to try.", "Küre bir kez merhaba der ve denenecek bir şey gösterir."),
         "ob_finish_again" => ("Settings > About runs this setup again.", "Ayarlar > Hakkında bu kurulumu yeniden çalıştırır."),
         // The away card (away.rs).

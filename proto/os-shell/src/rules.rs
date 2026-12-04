@@ -17,17 +17,19 @@
 //!
 //! The thread runs what needs no UI state itself (os-ctl verbs, workspace switches, settings, file moves
 //! and copies) and hands the rest to the UI thread over a channel (`Ui`): notifications, tile ops, app
-//! launches, do not disturb, agent prompts (queued as PromptKind::Rule, which has its own row in
-//! Settings > Agent > Models by task) and the activity ledger's entries (a file move is undone from
-//! there). Every trigger that fired leaves a line in the rule's history (os-rules store.rs); a run's
+//! launches, do not disturb, agent prompts (scheduled jobs: jobs.rs words and queues them as their
+//! model class, PromptKind::Rule) and the activity ledger's entries (a file move is undone from
+//! there). Agent runs count against the daily budget (os-rules job.rs): the engine holds the count,
+//! this thread loads it at start, saves it after each run and follows the cap Settings writes. Every trigger that fired leaves a line in the rule's history (os-rules store.rs); a run's
 //! actions stop at the first one that fails, and a failure is filed as a quiet notification.
 use crate::ledger::Undo;
-use crate::{hyprws, i18n, PromptKind, Shell};
+use crate::{hyprws, i18n, Shell};
 use chrono::Local;
 use os_rules::ctx::{fill, fill_agent, Snapshot, WsRef};
 use os_rules::engine::{AGENT_EVERY, LOOP_RUNS, LOOP_WINDOW};
 use os_rules::fileop::{self, Op};
 use os_rules::model::{expand, Action};
+use os_rules::job::{Budget, Job};
 use os_rules::store::{self, Entry};
 use os_rules::{describe, Engine, Event, Firing, Outcome, Rule, Trigger};
 use serde_json::json;
@@ -71,8 +73,9 @@ pub(crate) enum Ui {
     Tile { op: String, id: String },
     Launch(String),
     Dnd(bool),
-    /// The rule's words, and the event data block (os-rules `fill_agent`; empty when none).
-    Agent { rule: String, prompt: String, data: String },
+    /// The rule's words, the event data block (os-rules `fill_agent`; empty when none) and its job
+    /// settings (the defaults for a rule without a job block).
+    Agent { id: String, rule: String, prompt: String, data: String, job: Job },
     /// A Live Activity command (activity.rs JSON).
     Activity(String),
     Ledger { call: String, target: String, undo: Undo },
@@ -270,14 +273,24 @@ struct Worker {
     dirs: HashSet<PathBuf>,
     /// When the rules were last read (a missing folder is looked for again after POWER_EVERY).
     loaded: Instant,
+    /// The budget as last saved, and the cap file's time (Settings writes it).
+    saved_budget: Budget,
+    cap_mtime: Option<SystemTime>,
+    /// The day the cap was announced (once a day).
+    capped_day: Option<chrono::NaiveDate>,
 }
 
 impl Worker {
     fn new(view: hyprws::ViewHandle, rx: Receiver<Input>, ui: crate::wake::Sender<Ui>, wake: Wake) -> Worker {
         let home = crate::home_dir();
         let _ = std::fs::create_dir_all(store::rules_dir(&home));
+        let mut engine = Engine::new(home.clone());
+        engine.budget = store::read_budget(&home);
         Worker {
-            engine: Engine::new(home.clone()),
+            saved_budget: engine.budget.clone(),
+            cap_mtime: None,
+            capped_day: None,
+            engine,
             home,
             rx,
             ui,
@@ -312,6 +325,7 @@ impl Worker {
                 self.reload = false;
                 self.load();
             }
+            self.follow_cap();
             let snap = self.snapshot();
             let now = Local::now();
             let mut outcomes = self.engine.step(snap.clone(), external, &now);
@@ -319,7 +333,22 @@ impl Worker {
             for o in outcomes {
                 self.handle(o, &snap);
             }
+            if self.engine.budget != self.saved_budget {
+                self.saved_budget = self.engine.budget.clone();
+                if let Err(e) = store::write_budget(&self.home, &self.saved_budget) {
+                    log::warn!("[rules] budget: {e}");
+                }
+            }
             self.sleep();
+        }
+    }
+
+    /// The daily cap as Settings last wrote it (a stat per wake; read when it changed).
+    fn follow_cap(&mut self) {
+        let mtime = std::fs::metadata(self.home.join(".config/os/automations.json")).and_then(|m| m.modified()).ok();
+        if mtime != self.cap_mtime {
+            self.cap_mtime = mtime;
+            self.engine.budget.cap = store::read_cap(&self.home);
         }
     }
 
@@ -531,6 +560,20 @@ impl Worker {
                 let when = chrono::DateTime::from_timestamp(due, 0).map(|t| t.with_timezone(&Local).format("%H:%M").to_string()).unwrap_or_default();
                 (id, Entry { at, cause: when, result: "missed: the computer was asleep".into(), ok: false, ran: false })
             }
+            Outcome::Quiet { id, cause } => {
+                log::info!("[rules] {id} skipped ({cause}): quiet hours");
+                (id, Entry { at, cause, result: "skipped: quiet hours".into(), ok: false, ran: false })
+            }
+            Outcome::Capped { id, cause } => {
+                let cap = self.engine.budget.cap;
+                log::info!("[rules] {id} skipped ({cause}): the daily cap of {cap} agent runs");
+                let today = Local::now().date_naive();
+                if self.capped_day != Some(today) {
+                    self.capped_day = Some(today);
+                    let _ = self.ui.send(Ui::Notify { rule: name.clone(), title: None, text: i18n::tf("job_capped", cap), quiet: true });
+                }
+                (id, Entry { at, cause, result: format!("skipped: the daily cap of {cap} agent runs is reached"), ok: false, ran: false })
+            }
         };
         store::record(&self.home, &entry.0, &entry.1);
     }
@@ -630,7 +673,8 @@ impl Worker {
             }
             Action::Agent(prompt) => {
                 let (prompt, data) = fill_agent(prompt, &f.vars, snap, now, &f.name);
-                send(Ui::Agent { rule: f.name.clone(), prompt, data })?;
+                let job = self.engine.rules.iter().find(|r| r.id == f.id).and_then(|r| r.job.clone()).unwrap_or_default();
+                send(Ui::Agent { id: f.id.clone(), rule: f.name.clone(), prompt, data, job })?;
                 Ok(("asked the agent".into(), false))
             }
         }
@@ -738,15 +782,7 @@ impl Shell {
                     }
                 }
                 Ui::Dnd(on) => self.set_dnd(on),
-                Ui::Agent { rule, prompt, data } => {
-                    let data = if data.is_empty() { data } else { format!("{data}\n") };
-                    let text = format!(
-                        "[OS automation \"{rule}\"] The user's automation rule runs now and asks: {prompt}\n{data}Do it now; put anything to \
-                         show on the desktop. Finish with one short sentence in {}.",
-                        i18n::lang_name()
-                    );
-                    self.queue.push_back((PromptKind::Rule, text));
-                }
+                Ui::Agent { id, rule, prompt, data, job } => self.queue_job(id, rule, prompt, data, job),
                 Ui::Activity(json) => self.activity_command(&json),
                 Ui::Ledger { call, target, undo } => self.ledger_rule(call, target, undo),
             }

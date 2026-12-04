@@ -9,12 +9,15 @@
 //! - engine.rs: which rules run for a step (timer wheel, loop guard);
 //! - fileop.rs: file moves and copies inside the home folder, never overwriting;
 //! - store.rs: the rule files, run state and history;
-//! - describe.rs: plain words (en/tr) and the dry run.
+//! - describe.rs: plain words (en/tr) and the dry run;
+//! - job.rs: scheduled jobs (an agent prompt on a schedule: model class, delivery, quiet hours) and
+//!   the daily budget of agent runs.
 pub mod ctx;
 pub mod describe;
 pub mod engine;
 pub mod expr;
 pub mod fileop;
+pub mod job;
 pub mod model;
 pub mod schedule;
 pub mod store;

@@ -1,7 +1,8 @@
 //! Rules in plain words (Settings > Automations, en/tr) and the dry run (`rule_test`): when it would
 //! trigger next, whether its conditions hold now, and what each action would do.
 use crate::ctx::{condition_holds, Snapshot};
-use crate::engine::next_due;
+use crate::engine::next_run;
+use crate::job::{Deliver, Job};
 use crate::model::{expand, Action, Condition, Rule, Trigger};
 use crate::schedule::{Days, DAY_NAMES};
 use chrono::{DateTime, TimeZone};
@@ -20,7 +21,9 @@ fn t(key: &str, lang: Lang) -> &'static str {
         "weekdays" => ("Weekdays", "Hafta içi"),
         "weekends" => ("Weekends", "Hafta sonu"),
         "at" => ("{} at {}", "{}, saat {}"),
+        "once" => ("Once, {} at {}", "Bir kez, {} saat {}"),
         "every" => ("Every {} min", "{} dakikada bir"),
+        "every_h" => ("Every {} h", "{} saatte bir"),
         "cron" => ("On the schedule {}", "Zamanlama: {}"),
         "app_opened" => ("When {} opens", "{} açılınca"),
         "app_closed" => ("When {} closes", "{} kapanınca"),
@@ -64,6 +67,12 @@ fn t(key: &str, lang: Lang) -> &'static str {
         "a_agent" => ("Ask the agent: {}", "Ajana sor: {}"),
         "a_activity" => ("Show \"{}\" as a live activity", "\"{}\" canlı etkinliğini göster"),
         "a_activity_for" => ("Count down {} min: \"{}\"", "{} dk geri say: \"{}\""),
+        "d_island" => ("Result in the Island", "Sonuç Ada'da"),
+        "d_notify" => ("Result as a notification", "Sonuç bildirim olarak"),
+        "d_note" => ("Result saved to {}", "Sonuç {} dosyasına"),
+        "d_tile" => ("Result in its tile", "Sonuç kendi kutusunda"),
+        "d_collection" => ("Result added to the {} collection", "Sonuç {} koleksiyonuna"),
+        "j_quiet" => ("quiet {} to {}", "sessiz {} ile {} arası"),
         _ => ("", ""),
     };
     if lang == Lang::Tr {
@@ -106,6 +115,8 @@ pub fn trigger(tr: &Trigger, lang: Lang) -> String {
     let p = |k: &str| t(k, lang).to_string();
     match tr {
         Trigger::At { at, days: d } => fill(t("at", lang), &[&days(*d, lang), &at.text()]),
+        Trigger::Once(at) => fill(t("once", lang), &[&at.format("%Y-%m-%d").to_string(), &at.format("%H:%M").to_string()]),
+        Trigger::Every { minutes } if minutes % 60 == 0 => fill(t("every_h", lang), &[&(minutes / 60).to_string()]),
         Trigger::Every { minutes } => fill(t("every", lang), &[&minutes.to_string()]),
         Trigger::Cron(c) => fill(t("cron", lang), &[&c.src]),
         Trigger::AppOpened(c) => fill(t("app_opened", lang), &[c]),
@@ -230,6 +241,12 @@ fn result_part(p: &str, lang: Lang, ws: &dyn Fn(&str) -> Option<String>) -> Stri
     if p.starts_with("held: not ") {
         return "bekletildi: koşul sağlanmıyor".into();
     }
+    if p == "skipped: quiet hours" {
+        return "atlandı: sessiz saatler".into();
+    }
+    if p.starts_with("skipped: the daily cap") {
+        return "atlandı: günlük ajan çalıştırma sınırı doldu".into();
+    }
     if p.starts_with("skipped: the agent ran") {
         return "atlandı: ajan bu kural için kısa süre önce çalıştı".into();
     }
@@ -286,6 +303,22 @@ pub fn summary(r: &Rule, lang: Lang) -> String {
     s
 }
 
+/// Where a job's result goes, and its quiet hours, in one line.
+pub fn job(j: &Job, lang: Lang) -> String {
+    let mut s = match &j.deliver {
+        Deliver::Island => t("d_island", lang).to_string(),
+        Deliver::Notify => t("d_notify", lang).to_string(),
+        Deliver::Note(p) => fill(t("d_note", lang), &[p]),
+        Deliver::Tile => t("d_tile", lang).to_string(),
+        Deliver::Collection(c) => fill(t("d_collection", lang), &[c]),
+    };
+    if let Some((a, b)) = j.quiet {
+        s.push_str(", ");
+        s.push_str(&fill(t("j_quiet", lang), &[&a.text(), &b.text()]));
+    }
+    s
+}
+
 /// What a dry run found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DryRun {
@@ -304,7 +337,9 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let lang = Lang::En;
-    let next = next_due(&r.trigger, now).map(|t| t.format("%a %-d %b %Y %H:%M").to_string());
+    // Shown for a rule that is off too: when it would run.
+    let on = Rule { enabled: true, ..r.clone() };
+    let next = next_run(&on, now).map(|t| t.format("%a %-d %b %Y %H:%M").to_string());
     let conditions = r.conditions.iter().map(|c| (condition(c, lang), snap.and_then(|s| condition_holds(c, s, now)))).collect();
     let mut notes = Vec::new();
     if !r.enabled {
@@ -315,8 +350,16 @@ where
             notes.push(format!("{dir} does not exist yet: nothing is watched until it does"));
         }
     }
-    if r.has_agent() {
-        notes.push("the agent prompt runs as an automation turn (free models only unless Settings > Agent > Models by task says otherwise)".into());
+    match &r.job {
+        Some(j) => {
+            notes.push(format!(
+                "a scheduled job: the agent prompt runs in the {} model class (Settings > Agent > Models by task). {}. It counts against the daily cap of agent runs",
+                j.task,
+                job(j, lang)
+            ));
+        }
+        None if r.has_agent() => notes.push("the agent prompt runs as an automation turn (free models only unless Settings > Agent > Models by task says otherwise)".into()),
+        None => {}
     }
     if r.actions.iter().any(|a| matches!(a, Action::MoveFile { .. } | Action::CopyFile { .. })) {
         notes.push("files are never overwritten: a file whose name exists in the target folder stays where it is".into());
@@ -414,6 +457,13 @@ mod tests {
         assert!(text.contains("free models only"), "{text}");
         let pdf = rule(json!({ "name": "PDF", "trigger": { "type": "file_created", "dir": "~/NoSuchDir", "glob": "*.pdf" }, "actions": [ { "type": "move_file", "to": "~/Documents/PDF" } ] }));
         let d = dry_run(&pdf, Some(&Snapshot::default()), &at(2026, 12, 4, 10, 0), Path::new("/home/u"));
+        let brief = rule(json!({ "name": "Brief", "trigger": { "type": "once", "at": "2026-12-05 08:30" }, "actions": [ { "type": "agent", "prompt": "Brief me" } ],
+                                 "job": { "deliver": "note", "target": "~/Notes/brief.md", "quiet": { "from": "22:00", "to": "07:00" } } }));
+        let b = dry_run(&brief, None, &at(2026, 12, 4, 10, 0), Path::new("/home/u")).text();
+        assert!(b.contains("Trigger: Once, 2026-12-05 at 08:30. Next: Sat 5 Dec 2026 08:30."), "{b}");
+        assert!(b.contains("a scheduled job: the agent prompt runs in the automation model class") && b.contains("Result saved to ~/Notes/brief.md, quiet 22:00 to 07:00. It counts"), "{b}");
+        assert_eq!(job(brief.job.as_ref().unwrap(), Lang::Tr), "Sonuç ~/Notes/brief.md dosyasına, sessiz 22:00 ile 07:00 arası");
+        assert_eq!(trigger(&Trigger::Every { minutes: 120 }, Lang::En), "Every 2 h");
         assert!(d.next.is_none());
         assert!(d.notes.iter().any(|n| n.contains("does not exist yet")) && d.notes.iter().any(|n| n.contains("never overwritten")));
     }

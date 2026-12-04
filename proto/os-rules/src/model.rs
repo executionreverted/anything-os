@@ -10,7 +10,9 @@
 //! Parsing checks the shape and every value and names each problem by its place ("actions[1].to: ...");
 //! `validate` adds the checks that need the home folder (paths) and the rule as a whole.
 use crate::expr::Expr;
+use crate::job::Job;
 use crate::schedule::{Clock, Cron, Days};
+use chrono::NaiveDateTime;
 use serde_json::{json, Map, Value};
 use std::path::{Component, Path, PathBuf};
 
@@ -47,7 +49,8 @@ pub const SETTINGS: [(&str, &[&str]); 4] = [
 
 pub const TILE_OPS: [&str; 5] = ["refresh", "open", "pin", "unpin", "retire"];
 
-pub const TRIGGERS: [&str; 15] = [
+pub const TRIGGERS: [&str; 16] = [
+    "once",
     "time",
     "every",
     "cron",
@@ -71,6 +74,8 @@ pub const ACTIVITY_KINDS: [&str; 7] = ["timer", "progress", "media", "call", "bu
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Trigger {
+    /// One local date and time.
+    Once(NaiveDateTime),
     At { at: Clock, days: Days },
     Every { minutes: u32 },
     Cron(Cron),
@@ -95,7 +100,7 @@ pub enum Trigger {
 impl Trigger {
     /// Triggers the timer wheel drives.
     pub fn is_timed(&self) -> bool {
-        matches!(self, Trigger::At { .. } | Trigger::Every { .. } | Trigger::Cron(_))
+        matches!(self, Trigger::Once(_) | Trigger::At { .. } | Trigger::Every { .. } | Trigger::Cron(_))
     }
 }
 
@@ -164,6 +169,8 @@ pub struct Rule {
     /// When the engine last dealt with it (ran, held, skipped or missed): where a schedule picks up after
     /// a restart.
     pub last_seen: Option<u64>,
+    /// A scheduled job's settings (job.rs).
+    pub job: Option<Job>,
 }
 
 /// A rule id: lowercase letters, digits and dashes.
@@ -314,7 +321,7 @@ pub fn file_loop(rules: &[Rule], home: &Path) -> Option<Vec<String>> {
 /// An agent-prompt rule the agent saved waits for the user: it is kept off unless the user had it on and
 /// its trigger, conditions and actions did not change. True when it was turned off.
 pub fn hold_for_user(old: Option<&Rule>, new: &mut Rule) -> bool {
-    let approved = old.is_some_and(|o| o.enabled && o.trigger == new.trigger && o.conditions == new.conditions && o.actions == new.actions);
+    let approved = old.is_some_and(|o| o.enabled && o.trigger == new.trigger && o.conditions == new.conditions && o.actions == new.actions && o.job == new.job);
     if new.enabled && new.has_agent() && !approved {
         new.enabled = false;
         return true;
@@ -371,6 +378,7 @@ fn battery_pair(v: &Value, at: &str) -> Result<(Option<u8>, Option<u8>), String>
 pub fn parse_trigger(v: &Value) -> Result<Trigger, String> {
     let at = "trigger";
     Ok(match kind(v, at, &TRIGGERS)? {
+        "once" => Trigger::Once(parse_once(need(v, "at", at)?)?),
         "time" => Trigger::At {
             at: Clock::parse(need(v, "at", at)?).map_err(|e| format!("trigger.at: {e}"))?,
             days: Days::parse(v.get("days").unwrap_or(&Value::Null)).map_err(|e| format!("trigger.{e}"))?,
@@ -415,8 +423,14 @@ pub fn parse_trigger(v: &Value) -> Result<Trigger, String> {
     })
 }
 
+/// "2026-12-05 09:00" (also with a T).
+pub fn parse_once(s: &str) -> Result<NaiveDateTime, String> {
+    NaiveDateTime::parse_from_str(&s.replace('T', " "), "%Y-%m-%d %H:%M").map_err(|_| format!("trigger.at: \"{s}\" is not a date and time (YYYY-MM-DD HH:MM)"))
+}
+
 pub fn trigger_json(t: &Trigger) -> Value {
     match t {
+        Trigger::Once(at) => json!({ "type": "once", "at": at.format("%Y-%m-%d %H:%M").to_string() }),
         Trigger::At { at, days } => json!({ "type": "time", "at": at.text(), "days": days.to_json() }),
         Trigger::Every { minutes } => json!({ "type": "every", "minutes": minutes }),
         Trigger::Cron(c) => json!({ "type": "cron", "expr": c.src }),
@@ -710,8 +724,12 @@ impl Rule {
             }
             None => "agent".into(),
         };
+        let job = match v.get("job") {
+            None | Some(Value::Null) => None,
+            Some(j) => Job::parse(j).map_err(|e| errs.extend(e)).ok(),
+        };
         let Some(trigger) = trigger.filter(|_| errs.is_empty()) else { return Err(errs) };
-        let rule = Rule { id, name, enabled, trigger, conditions, actions, created_by, last_run: None, last_result: None, run_count: 0, last_seen: None };
+        let rule = Rule { id, name, enabled, trigger, conditions, actions, created_by, last_run: None, last_result: None, run_count: 0, last_seen: None, job };
         let more = rule.validate(home);
         if more.is_empty() {
             Ok(rule)
@@ -770,12 +788,15 @@ impl Rule {
                 errs.push(format!("trigger.expr: an agent prompt runs at most every {AGENT_MIN_EVERY} minutes"));
             }
         }
+        if let Some(j) = &self.job {
+            errs.extend(j.validate(self, home));
+        }
         errs
     }
 
     /// The definition as stored (no run state).
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "id": self.id,
             "name": self.name,
             "enabled": self.enabled,
@@ -783,7 +804,11 @@ impl Rule {
             "conditions": self.conditions.iter().map(condition_json).collect::<Vec<_>>(),
             "actions": self.actions.iter().map(action_json).collect::<Vec<_>>(),
             "created_by": self.created_by,
-        })
+        });
+        if let Some(j) = &self.job {
+            v["job"] = j.to_json();
+        }
+        v
     }
 
     /// The definition with its run state (rule_list, Settings).
@@ -797,6 +822,14 @@ impl Rule {
 
     pub fn has_agent(&self) -> bool {
         self.actions.iter().any(|a| matches!(a, Action::Agent(_)))
+    }
+
+    /// The agent prompt (a job's first).
+    pub fn prompt(&self) -> Option<&str> {
+        self.actions.iter().find_map(|a| match a {
+            Action::Agent(p) => Some(p.as_str()),
+            _ => None,
+        })
     }
 }
 

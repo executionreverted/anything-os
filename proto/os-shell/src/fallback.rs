@@ -85,7 +85,7 @@ impl Task {
             crate::PromptKind::User => Task::Chat,
             crate::PromptKind::Os => Task::System,
             crate::PromptKind::Heartbeat | crate::PromptKind::Away => Task::Background,
-            crate::PromptKind::Rule => Task::Automation,
+            crate::PromptKind::Rule(task) => task,
         }
     }
 

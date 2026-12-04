@@ -16,6 +16,7 @@ mod input;
 mod language;
 pub mod memory;
 pub mod automations;
+pub mod jobs;
 mod network;
 mod night;
 mod notifications;

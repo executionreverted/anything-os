@@ -2,6 +2,7 @@
 //! Each rule shows its name, what sets it off in plain words, what it does, its last run and result,
 //! an on/off switch, RUN NOW (the shell's engine runs it through the inbox), its history and DELETE
 //! (two presses; the file goes to the attic). The list follows the engine's runs while open.
+//! Scheduled jobs (rules with a job block) have their own module above (jobs.rs).
 use super::list_row;
 use crate::{i18n, sys, ui, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, SharedString};
@@ -25,6 +26,10 @@ pub struct AutoPage {
     /// (workspace name, label en, label tr) from defs.json, to name workspaces by their labels.
     pub labels: Vec<(String, String, String)>,
     pub msg: crate::Msg,
+    /// The scheduled job being made or changed (jobs.rs).
+    pub form: Option<super::jobs::JobForm>,
+    /// Today's agent runs and the daily cap.
+    pub budget: os_rules::job::Budget,
 }
 
 fn lang() -> Lang {
@@ -71,10 +76,11 @@ impl Settings {
                 let l = store::load(&home);
                 let history = open.map(|id| store::history(&home, &id, HISTORY_SHOWN)).unwrap_or_default();
                 let labels = os_wsfiles::listed().into_iter().map(|(n, _, en, tr)| (n, en, tr)).collect::<Vec<_>>();
-                (l.rules, l.broken, history, labels)
+                (l.rules, l.broken, history, labels, store::read_budget(&home))
             },
-            |this, (rules, broken, history, labels), _| {
-                let changed = this.auto.list.as_ref() != Some(&rules) || this.auto.broken != broken || this.auto.history != history || this.auto.labels != labels;
+            |this, (rules, broken, history, labels, budget), _| {
+                let changed = this.auto.list.as_ref() != Some(&rules) || this.auto.broken != broken || this.auto.history != history || this.auto.labels != labels || this.auto.budget != budget;
+                this.auto.budget = budget;
                 this.auto.labels = labels;
                 this.auto.list = Some(rules);
                 this.auto.broken = broken;
@@ -85,7 +91,7 @@ impl Settings {
     }
 
     /// Runs a rule change in the background, then re-reads the list; errors show in the module.
-    fn auto_work(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    pub(super) fn auto_work(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
         self.bg(cx, work, |this, r, cx| {
             this.auto.msg = r.err().map(Err);
             this.load_automations(cx);
@@ -93,6 +99,7 @@ impl Settings {
     }
 
     pub(super) fn automations_section(&mut self, b: &mut super::Body, cx: &mut Context<Self>) {
+        b.push(self.jobs_module(cx));
         b.push(self.automations_module(cx));
     }
 
@@ -104,6 +111,7 @@ impl Settings {
         let Some(list) = self.auto.list.clone() else {
             return m.child(ui::status(i18n::t("loading"))).into_any_element();
         };
+        let list: Vec<Rule> = list.into_iter().filter(|r| r.job.is_none()).collect();
         if list.is_empty() && self.auto.broken.is_empty() {
             return m.child(ui::status(i18n::t("auto_none"))).into_any_element();
         }
@@ -179,7 +187,7 @@ impl Settings {
         list_row().child(left).child(keys).into_any_element()
     }
 
-    fn automation_history(&self) -> AnyElement {
+    pub(super) fn automation_history(&self) -> AnyElement {
         let l = lang();
         let label = |n: &str| ws_label(&self.auto.labels, n);
         let mut h = div().pl(px(16.0)).pb(px(10.0)).flex().flex_col().gap(px(4.0));

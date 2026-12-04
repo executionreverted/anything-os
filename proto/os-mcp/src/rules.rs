@@ -3,7 +3,10 @@
 //! rule_test is a dry run: when it would trigger next, whether its conditions hold now, what it would do.
 //! A rule saved here is the agent's (created_by is always "agent"): one with an agent prompt is saved off
 //! and waits for the user to turn it on in Settings > Automations (a quiet notification says so); a
-//! change to its trigger, conditions or actions turns it off again (os-rules `hold_for_user`).
+//! change to its trigger, conditions, actions or job turns it off again (os-rules `hold_for_user`).
+//! Scheduled jobs are rules too: a time trigger, an agent action and a `job` block (os-rules job.rs:
+//! the model class, where the result goes, quiet hours, the context attached); rule_list shows their
+//! next run, where the result goes and the day's budget of agent runs.
 use crate::inbox;
 use crate::ostools::cmd::run;
 use crate::paths::{artifacts_dir, home_dir, now_secs, ui_lang};
@@ -11,6 +14,7 @@ use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use chrono::Local;
 use os_rules::ctx::{Snapshot, WsRef};
 use os_rules::describe::{self, Lang};
+use os_rules::engine::next_run;
 use os_rules::model::{hold_for_user, Action};
 use os_rules::{store, Rule};
 use serde_json::{json, Value};
@@ -18,10 +22,12 @@ use serde_json::{json, Value};
 /// When rules fit, in two lines (the head of rule_create's description).
 pub const BRIEF: &str = "\
 RULES: anything that should happen again or on an event (\"every weekday at 9…\", \"when battery < 20%…\", \"when I open \
-Steam…\", \"when a PDF lands in Downloads…\") is a rule the OS runs by itself, without you; one-off times are reminders.";
+Steam…\", \"when a PDF lands in Downloads…\") is a rule the OS runs by itself, without you; one-off times are reminders.
+JOBS: work you should do on a schedule (\"brief me every morning\", \"each Friday summarise my week into a note\") is a rule \
+with a time trigger, an agent action and a job block.";
 
 const SCHEMA_HELP: &str = "\
-rule: {name, trigger, conditions?, actions, enabled?}. trigger.type: time {at:\"HH:MM\", days?:\"weekdays\"|\"weekends\"|\"daily\"|[\"mon\",..]} | \
+rule: {name, trigger, conditions?, actions, enabled?, job?}. trigger.type: once {at:\"YYYY-MM-DD HH:MM\"} | time {at:\"HH:MM\", days?:\"weekdays\"|\"weekends\"|\"daily\"|[\"mon\",..]} | \
 every {minutes} | cron {expr:\"0 9 * * 1-5\"} | app_opened/app_closed {class} | workspace_switched {workspace?} | \
 file_created {dir:\"~/Downloads\", glob?:\"*.pdf\"} | collection_changed {name} | battery {below|above: %} | charging {on} | \
 network {up} | idle | resume | login | new_day. conditions[].type: time_window {from,to,days?} | days {days} | workspace {is} | \
@@ -33,7 +39,12 @@ overwrites} | setting {key: power_profile|dnd|volume|brightness, value} | activi
 minutes)|progress|media|call|build|download|custom, minutes?: 1-1440} (a Live Activity in the Island) | agent {prompt} (an \
 automation turn on free models; \
 at most every 30 min; saved off until the user turns it on). Texts may use {file} {filename} {app} {workspace} {battery} \
-{time} {date}; in an agent prompt the outside values ({file} {filename} {app} {workspace}) arrive as quoted data.";
+{time} {date}; in an agent prompt the outside values ({file} {filename} {app} {workspace}) arrive as quoted data. \
+job (a scheduled job: timed trigger + agent action): {task?: automation (default, free models)|background|chat (the \
+user's model), deliver?: island (default)|notify|note {target: \"~/Notes/x.md\"; the OS appends your reply}|tile (you keep \
+tile job-<id>)|collection {target: name}, quiet?: {from:\"22:00\", to:\"07:00\"} (runs then are skipped), with?: \
+[calendar, reminders, notifications, weather] (attached as data)}. Missed runs catch up once (same day, within 6 h); \
+agent runs share a daily cap the user sets. The morning brief is the job morning-brief.";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -44,13 +55,13 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "rule_list",
-        describe: || "Lists the automation rules: id, on or off, what sets them off, last run and result.".into(),
+        describe: || "Lists the automation rules and scheduled jobs: id, on or off, trigger, next run, last run and result, today's agent runs.".into(),
         schema: || object(json!({}), &[]),
         run: list,
     },
     Tool {
         name: "rule_update",
-        describe: || "Changes an automation rule by id: changes holds the fields to replace (name, enabled, trigger, conditions, actions).".into(),
+        describe: || "Changes a rule or job by id: changes holds the fields to replace (name, enabled, trigger, conditions, actions, job).".into(),
         schema: || object(json!({ "id": { "type": "string" }, "changes": { "type": "object" } }), &["id", "changes"]),
         run: update,
     },
@@ -154,11 +165,13 @@ fn create(args: &Value) -> Outcome {
 
 fn line(r: &Rule) -> String {
     let last = match (r.last_run, &r.last_result) {
-        (Some(at), Some(res)) => format!("; last run {} ago: {res}", ago(now_secs().saturating_sub(at))),
+        (Some(at), Some(res)) => format!("; last run {} ago: {}", ago(now_secs().saturating_sub(at)), res.chars().take(160).collect::<String>()),
         _ => "; never ran".into(),
     };
+    let next = next_run(r, &Local::now()).map(|t| format!("; next {}", t.format("%a %-d %b %H:%M"))).unwrap_or_default();
+    let job = r.job.as_ref().map(|j| format!(" [job, {} models: {}]", j.task, describe::job(j, Lang::En))).unwrap_or_default();
     let actions: Vec<String> = r.actions.iter().map(|a| describe::action(a, Lang::En)).collect();
-    format!("{} [{}] \"{}\": {} -> {}{last}", r.id, if r.enabled { "on" } else { "off" }, r.name, describe::summary(r, Lang::En), actions.join(", "))
+    format!("{} [{}] \"{}\": {} -> {}{job}{next}{last}", r.id, if r.enabled { "on" } else { "off" }, r.name, describe::summary(r, Lang::En), actions.join(", "))
 }
 
 fn ago(secs: u64) -> String {
@@ -177,6 +190,8 @@ fn list(_: &Value) -> Outcome {
     }
     let mut out: Vec<String> = l.rules.iter().map(line).collect();
     out.extend(l.broken.iter().map(|(f, e)| format!("{f}: not a valid rule ({e})")));
+    let b = store::read_budget(&home_dir());
+    out.push(format!("Agent runs from rules today: {} of {}.", b.used_on(Local::now().date_naive()), b.cap));
     ok(out.join("\n"))
 }
 
@@ -216,6 +231,9 @@ mod tests {
         for t in os_rules::model::TRIGGERS.iter().chain(&os_rules::model::CONDITIONS).chain(&os_rules::model::ACTIONS) {
             assert!(d.contains(t), "{t}");
         }
+        for t in os_rules::job::TASKS.iter().chain(&os_rules::job::DELIVER).chain(&os_rules::job::WITH) {
+            assert!(d.contains(t), "{t}");
+        }
         assert!(BRIEF.lines().count() <= 3);
         for t in &TOOLS[1..] {
             assert!((t.describe)().len() < 220, "{}", t.name);
@@ -229,5 +247,8 @@ mod tests {
         assert!(test(&json!({})).is_err());
         let good = test(&json!({ "rule": { "name": "Evening", "trigger": { "type": "time", "at": "22:00" }, "actions": [ { "type": "notify", "text": "Day done" } ] } })).unwrap();
         assert!(good.text.contains("Every day at 22:00. Next:") && good.text.contains("1. Notify: Day done"), "{}", good.text);
+        let job = test(&json!({ "rule": { "name": "Week", "trigger": { "type": "cron", "expr": "0 17 * * fri" }, "actions": [ { "type": "agent", "prompt": "Summarise my week" } ],
+                                           "job": { "deliver": "note", "target": "~/Notes/week.md" } } })).unwrap();
+        assert!(job.text.contains("a scheduled job") && job.text.contains("~/Notes/week.md"), "{}", job.text);
     }
 }

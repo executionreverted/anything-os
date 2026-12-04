@@ -5,7 +5,9 @@
 //! read-modify-write holds one lock (state dir/.lock, an advisory file lock the kernel drops with the
 //! process), so os-mcp, Settings' workers and the engine never lose each other's changes. A deleted rule
 //! goes to the attic (~/attic), like everything else the OS removes; its history goes with its state.
+use crate::job::{Budget, DEFAULT_CAP, MAX_CAP};
 use crate::model::{file_loop, id_ok, Rule};
+use chrono::NaiveDate;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -13,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const HISTORY_KEEP: usize = 200;
+/// Characters of a job's reply kept as its last result.
+pub const RESULT_KEEP: usize = 600;
 /// Rules kept at most.
 pub const MAX_RULES: usize = 100;
 
@@ -174,7 +178,8 @@ pub fn create_with(home: &Path, v: &Value, gate: impl FnOnce(&mut Rule)) -> Resu
     .map_err(|e| vec![e])?
 }
 
-/// Changes a rule: `patch` holds the fields to replace (name, enabled, trigger, conditions, actions).
+/// Changes a rule: `patch` holds the fields to replace (name, enabled, trigger, conditions, actions, job;
+/// a null job makes it a plain rule again).
 pub fn update(home: &Path, id: &str, patch: &Value) -> Result<Rule, Vec<String>> {
     update_with(home, id, patch, |_, _| ())
 }
@@ -187,9 +192,9 @@ pub fn update_with(home: &Path, id: &str, patch: &Value, gate: impl FnOnce(&Rule
         let mut v = old.to_json();
         for (k, val) in p {
             match k.as_str() {
-                "name" | "enabled" | "trigger" | "conditions" | "actions" => v[k] = val.clone(),
+                "name" | "enabled" | "trigger" | "conditions" | "actions" | "job" => v[k] = val.clone(),
                 "id" | "created_by" => {}
-                other => return Err(vec![format!("\"{other}\" is not a field a rule has (name, enabled, trigger, conditions, actions)")]),
+                other => return Err(vec![format!("\"{other}\" is not a field a rule has (name, enabled, trigger, conditions, actions, job)")]),
             }
         }
         let mut rule = Rule::parse(&v, home)?;
@@ -350,6 +355,65 @@ fn record_locked(home: &Path, id: &str, e: &Entry) {
     let _ = write_atomic(&state_file(home), st.to_string().as_bytes());
 }
 
+/// A job's turn ended: its reply becomes the rule's last result (Settings shows it), at most
+/// RESULT_KEEP characters.
+pub fn set_result(home: &Path, id: &str, text: &str) {
+    let text: String = text.trim().chars().take(RESULT_KEEP).collect();
+    let _ = locked(home, || {
+        if !exists(home, id) || text.is_empty() {
+            return;
+        }
+        let mut st = read_state_value(home);
+        if !st[id].is_object() {
+            st[id] = json!({});
+        }
+        st[id]["last_result"] = json!(text);
+        let _ = write_atomic(&state_file(home), st.to_string().as_bytes());
+    });
+}
+
+/// The user's settings for automations: ~/.config/os/automations.json (`{"daily_agent_runs": 12}`).
+fn config_file(home: &Path) -> PathBuf {
+    home.join(".config/os/automations.json")
+}
+
+/// The daily cap of agent runs from rules.
+pub fn read_cap(home: &Path) -> u32 {
+    std::fs::read_to_string(config_file(home))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["daily_agent_runs"].as_u64())
+        .map_or(DEFAULT_CAP, |n| (n as u32).min(MAX_CAP))
+}
+
+pub fn write_cap(home: &Path, cap: u32) -> Result<(), String> {
+    let path = config_file(home);
+    let mut v = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    v["daily_agent_runs"] = json!(cap.min(MAX_CAP));
+    write_atomic(&path, format!("{}
+", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?).as_bytes())
+}
+
+fn budget_file(home: &Path) -> PathBuf {
+    state_dir(home).join("budget.json")
+}
+
+/// Today's agent runs as the engine saved them, with the cap.
+pub fn read_budget(home: &Path) -> Budget {
+    let v = std::fs::read_to_string(budget_file(home)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    Budget {
+        cap: read_cap(home),
+        day: v["day"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+        used: v["used"].as_u64().unwrap_or(0) as u32,
+    }
+}
+
+/// The engine saves its count after each agent run.
+pub fn write_budget(home: &Path, b: &Budget) -> Result<(), String> {
+    let day = b.day.map(|d| d.format("%Y-%m-%d").to_string());
+    write_atomic(&budget_file(home), json!({ "day": day, "used": b.used }).to_string().as_bytes())
+}
+
 /// The newest `n` history lines of a rule, newest first.
 pub fn history(home: &Path, id: &str, n: usize) -> Vec<Entry> {
     let text = std::fs::read_to_string(history_file(home, id)).unwrap_or_default();
@@ -507,6 +571,35 @@ mod tests {
         let r = get(&home, "tick").unwrap();
         assert!(!r.enabled);
         assert_eq!(r.last_result.as_deref(), Some("stopped: a loop"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn job_results_caps_and_budget() {
+        let home = fake_home("jobs");
+        let v = json!({ "name": "Brief", "created_by": "user", "trigger": { "type": "time", "at": "08:30", "days": "weekdays" },
+                        "actions": [ { "type": "agent", "prompt": "Brief me" } ], "job": { "deliver": "notify" } });
+        let r = create(&home, &v).unwrap();
+        record(&home, &r.id, &Entry { at: 5, cause: "08:30".into(), result: "asked the agent".into(), ok: true, ran: true });
+        set_result(&home, &r.id, &format!("  Two meetings today. {}", "x".repeat(2000)));
+        let got = get(&home, &r.id).unwrap();
+        assert!(got.last_result.as_deref().unwrap().starts_with("Two meetings today.") && got.last_result.unwrap().chars().count() == RESULT_KEEP);
+        assert_eq!(got.run_count, 1);
+        set_result(&home, "gone", "x");
+        assert!(!read_state(&home).contains_key("gone"), "no state for a rule that does not exist");
+        // A job's settings change through update, and a null job makes it a plain rule.
+        let u = update(&home, &r.id, &json!({ "job": { "deliver": "tile", "task": "background" } })).unwrap();
+        assert_eq!(u.job.as_ref().map(|j| j.task.as_str()), Some("background"));
+        assert!(update(&home, &r.id, &json!({ "job": null })).unwrap().job.is_none());
+        // The cap: default, written, bounded; the budget round-trips.
+        assert_eq!(read_cap(&home), DEFAULT_CAP);
+        write_cap(&home, 5).unwrap();
+        assert_eq!(read_cap(&home), 5);
+        write_cap(&home, 5000).unwrap();
+        assert_eq!(read_cap(&home), MAX_CAP);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 4);
+        write_budget(&home, &Budget { cap: 3, day, used: 2 }).unwrap();
+        assert_eq!(read_budget(&home), Budget { cap: MAX_CAP, day, used: 2 });
         let _ = std::fs::remove_dir_all(&home);
     }
 

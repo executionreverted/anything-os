@@ -522,7 +522,7 @@ impl Shell {
     pub(crate) fn away_turn_ended(&mut self, kind: PromptKind, reply: &str) {
         let label = match kind {
             PromptKind::Heartbeat => i18n::t("heartbeat"),
-            PromptKind::Rule => i18n::t("automation"),
+            PromptKind::Rule(_) => i18n::t("automation"),
             PromptKind::Away => {
                 if let Some(card) = self.away.card.as_mut().filter(|c| c.ai == Ai::Asked) {
                     let text = os_ui::turns::plain(reply).trim().to_string();

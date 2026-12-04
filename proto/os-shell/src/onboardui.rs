@@ -31,6 +31,9 @@ const GAP: f32 = 18.0;
 const BODY_TOP: f32 = 16.0;
 /// Intent chips per row.
 const COLS: usize = 4;
+/// The morning brief's time unless the user moves it (08:30), and the step of the arrows.
+const BRIEF_AT: u32 = 8 * 60 + 30;
+const BRIEF_STEP: u32 = 15;
 
 /// Providers a key can be pasted for: (OpenCode's provider id, its name).
 pub(crate) const PAID: [(&str, &str); 5] = [("anthropic", "ANTHROPIC"), ("openai", "OPENAI"), ("openrouter", "OPENROUTER"), ("google", "GEMINI"), ("opencode-go", "OPENCODE GO")];
@@ -77,6 +80,9 @@ pub(crate) struct Onboard {
     applying: bool,
     /// The workspaces setup made (their labels).
     made: Vec<String>,
+    /// The morning brief's time (minutes after midnight) and whether setup made it.
+    brief_at: u32,
+    brief_made: bool,
     note: Option<(String, Tone)>,
     /// When the key the tour waits for was pressed.
     hit: Option<Instant>,
@@ -118,6 +124,8 @@ impl Onboard {
             picked: Vec::new(),
             applying: false,
             made: Vec::new(),
+            brief_at: BRIEF_AT,
+            brief_made: false,
             note: None,
             hit: None,
             tx,
@@ -335,6 +343,7 @@ impl Shell {
             Step::Agent => self.onboard.paid = self.onboard.sel == 1,
             Step::Key if !self.onboard.key_ok => return self.save_key(),
             Step::Intents if !self.onboard.picked.is_empty() && self.onboard.made.is_empty() => return self.apply_intents(),
+            Step::Brief if self.onboard.sel == 0 => self.make_brief(),
             Step::Tour(_) if self.onboard.hit.is_none() => return,
             _ => {}
         }
@@ -450,6 +459,31 @@ impl Shell {
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Applied(starter::apply(&plan, &home, &mcp)));
         });
+    }
+
+    /// The morning brief as a scheduled job (the user's, so it is on); one setup made before is moved
+    /// to the new time and turned on.
+    fn make_brief(&mut self) {
+        use os_rules::job::{morning_brief, BRIEF_ID};
+        let at = os_rules::schedule::Clock { h: (self.onboard.brief_at / 60) as u8, m: (self.onboard.brief_at % 60) as u8 };
+        let home = crate::home_dir();
+        let v = morning_brief(at);
+        let made = if os_rules::store::exists(&home, BRIEF_ID) {
+            os_rules::store::update(&home, BRIEF_ID, &serde_json::json!({ "trigger": v["trigger"], "enabled": true })).map(|_| ())
+        } else {
+            os_rules::store::create(&home, &v).map(|_| ())
+        };
+        match made {
+            Ok(()) => self.onboard.brief_made = true,
+            Err(e) => log::warn!("[onboard] morning brief: {}", e.join("; ")),
+        }
+    }
+
+    /// The brief's time moves by a quarter of an hour, within the day.
+    fn nudge_brief(&mut self, later: bool) {
+        let o = &mut self.onboard;
+        o.sel = 0;
+        o.brief_at = if later { (o.brief_at + BRIEF_STEP) % 1440 } else { (o.brief_at + 1440 - BRIEF_STEP) % 1440 };
     }
 
     fn toggle_intent(&mut self, i: usize) {
@@ -583,7 +617,7 @@ impl Shell {
         let n = match step {
             Step::Lang => 2,
             Step::Theme => Theme::ALL.len(),
-            Step::Agent => 2,
+            Step::Agent | Step::Brief => 2,
             Step::Intents => INTENTS.len(),
             _ => 0,
         };
@@ -603,6 +637,7 @@ impl Shell {
             return;
         }
         match step {
+            Step::Brief if key == "up" || key == "down" => self.nudge_brief(key == "up"),
             Step::Intents if key == "space" => {
                 let i = self.onboard.sel;
                 self.toggle_intent(i);
@@ -642,6 +677,7 @@ impl Shell {
             Step::Agent => 146.0,
             Step::Key => 132.0,
             Step::Intents => 146.0,
+            Step::Brief => 146.0,
             Step::Tour(_) => 74.0,
             Step::Finish => 72.0,
         }
@@ -734,6 +770,7 @@ impl Shell {
             Step::Agent => (t("ob_agent_title"), t("ob_agent_text")),
             Step::Key => (t("ob_key_title"), t("ob_key_text")),
             Step::Intents => (t("ob_intents_title"), t("ob_intents_text")),
+            Step::Brief => (t("ob_brief_title"), t("ob_brief_text")),
             Step::Tour(i) => (t(TOUR[i].title), t(TOUR[i].text)),
             Step::Finish => match &o.name_saved {
                 Some(n) => (i18n::tf("ob_finish_title_name", n), t("ob_finish_text")),
@@ -968,6 +1005,85 @@ impl Shell {
                 };
                 div().flex().flex_col().gap(px(8.0)).children(rows).child(div().h(px(4.0))).child(preview).into_any_element()
             }
+            Step::Brief => {
+                let time = format!("{:02}:{:02}", o.brief_at / 60, o.brief_at % 60);
+                let nudge = |id: &'static str, glyph: Icon, later: bool| {
+                    div()
+                        .id(id)
+                        .size(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(style::RADIUS_KEY))
+                        .bg(style::key())
+                        .border_1()
+                        .border_color(style::edge())
+                        .cursor_pointer()
+                        .child(icon(glyph, 12.0, style::text()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.nudge_brief(later);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                };
+                let yes = option(o.sel == 0)
+                    .id(("ob-brief", 0usize))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(116.0))
+                    .p(px(14.0))
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(mono(10.0, style::agent_text(), i18n::t("ob_brief_yes").upper()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(sans(15.0, style::text(), i18n::t("ob_brief_weekdays")).font_weight(FontWeight::MEDIUM))
+                            .child(div().flex_1())
+                            .child(nudge("ob-brief-earlier", Icon::Minus, false))
+                            .child(mono(20.0, style::text(), time))
+                            .child(nudge("ob-brief-later", Icon::Plus, true)),
+                    )
+                    .child(sans(12.0, style::muted(), i18n::t("ob_brief_what")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.onboard.sel = 0;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    );
+                let no = option(o.sel == 1)
+                    .id(("ob-brief", 1usize))
+                    .w(px(170.0))
+                    .h(px(116.0))
+                    .p(px(14.0))
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(mono(10.0, style::muted(), i18n::t("ob_brief_no").upper()))
+                    .child(sans(15.0, style::text(), i18n::t("ob_brief_no_title")).font_weight(FontWeight::MEDIUM))
+                    .child(sans(12.0, style::muted(), i18n::t("ob_brief_later")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.onboard.sel = 1;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(div().flex().gap(px(10.0)).child(yes).child(no))
+                    .child(div().flex().items_center().gap(px(8.0)).child(icon(Icon::Info, 13.0, style::faint())).child(sans(12.0, style::muted(), i18n::t("ob_brief_note")).flex_1().min_w(px(0.0))))
+                    .into_any_element()
+            }
             Step::Tour(i) => {
                 let k = &TOUR[i];
                 let hit = o.hit.is_some();
@@ -1005,6 +1121,9 @@ impl Shell {
                 let mut lines = Vec::new();
                 if !o.made.is_empty() {
                     lines.push((Icon::Grid, i18n::tf("ob_finish_made", o.made.join(" + "))));
+                }
+                if o.brief_made {
+                    lines.push((Icon::Clock, i18n::tf("ob_finish_brief", format!("{:02}:{:02}", o.brief_at / 60, o.brief_at % 60))));
                 }
                 lines.push((Icon::Sparkles, i18n::t("ob_finish_orb").to_string()));
                 lines.push((Icon::Settings, i18n::t("ob_finish_again").to_string()));

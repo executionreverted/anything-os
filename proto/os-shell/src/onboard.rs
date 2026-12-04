@@ -1,5 +1,6 @@
 //! First-run setup, shown once in the Island: language, theme, the name to call the user, the agent's
-//! provider, what the user does (intent workspaces with a starter desktop, starter.rs), a five-key tour
+//! provider, what the user does (intent workspaces with a starter desktop, starter.rs), whether a
+//! morning brief should run on weekdays and when (a scheduled job, os-rules job.rs), a five-key tour
 //! and the orb's first greeting. Every step can be skipped (Esc), the whole setup too; it is resumable:
 //! the step reached is kept in ~/.local/state/os/onboarding.json and the marker
 //! ~/.local/state/os/onboarded says it is done. `/onboarding` (Settings > About "Run setup again",
@@ -20,6 +21,8 @@ pub(crate) enum Step {
     /// Pasting and testing a key (only after choosing one's own key).
     Key,
     Intents,
+    /// The morning brief: yes at a time, or no.
+    Brief,
     /// One of the tour's keys (an index into TOUR).
     Tour(usize),
     Finish,
@@ -37,6 +40,7 @@ impl Step {
             Step::Agent => "agent".into(),
             Step::Key => "key".into(),
             Step::Intents => "intents".into(),
+            Step::Brief => "brief".into(),
             Step::Tour(i) => format!("tour-{i}"),
             Step::Finish => "finish".into(),
         }
@@ -50,6 +54,7 @@ impl Step {
             "agent" => Step::Agent,
             "key" => Step::Key,
             "intents" => Step::Intents,
+            "brief" => Step::Brief,
             "finish" => Step::Finish,
             _ => Step::Tour(s.strip_prefix("tour-")?.parse().ok().filter(|i| *i < TOUR.len())?),
         })
@@ -59,7 +64,7 @@ impl Step {
         match self {
             Step::Lang | Step::Theme | Step::Name => 0,
             Step::Agent | Step::Key => 1,
-            Step::Intents => 2,
+            Step::Intents | Step::Brief => 2,
             Step::Tour(_) => 3,
             Step::Finish => 4,
         }
@@ -74,7 +79,8 @@ pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
         Step::Name => Step::Agent,
         Step::Agent if paid => Step::Key,
         Step::Agent | Step::Key => Step::Intents,
-        Step::Intents => Step::Tour(0),
+        Step::Intents => Step::Brief,
+        Step::Brief => Step::Tour(0),
         Step::Tour(i) if i + 1 < TOUR.len() => Step::Tour(i + 1),
         Step::Tour(_) => Step::Finish,
         Step::Finish => return None,
@@ -91,7 +97,8 @@ pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
         Step::Key => Step::Agent,
         Step::Intents if paid => Step::Key,
         Step::Intents => Step::Agent,
-        Step::Tour(0) => Step::Intents,
+        Step::Brief => Step::Intents,
+        Step::Tour(0) => Step::Brief,
         Step::Tour(i) => Step::Tour(i - 1),
         Step::Finish => Step::Tour(TOUR.len() - 1),
     })
@@ -283,13 +290,14 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 11);
+        assert_eq!(free.len(), 12);
         assert!(!free.contains(&Step::Key), "free models need no key step");
         assert_eq!(free[4], Step::Intents);
+        assert_eq!(free[5], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
         assert_eq!(paid[4], Step::Key);
-        assert_eq!(paid.len(), 12);
+        assert_eq!(paid.len(), 13);
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
             for w in path.windows(2) {

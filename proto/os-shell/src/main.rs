@@ -61,6 +61,7 @@ mod portable;
 mod present;
 mod presence;
 mod reminders;
+mod jobs;
 mod rules;
 mod segments;
 mod sense;
@@ -127,8 +128,8 @@ pub(crate) enum PromptKind {
     User,
     Os,
     Heartbeat,
-    /// An automation's agent prompt (rules.rs).
-    Rule,
+    /// An automation's agent prompt (a scheduled job, jobs.rs), run as its model class.
+    Rule(fallback::Task),
     /// The away card's SUMMARISE (away.rs): a background prompt whose reply the card shows.
     Away,
 }
@@ -365,6 +366,8 @@ pub struct Shell {
     overview: overview::Overview,
     /// The automations engine thread (rules.rs).
     rules: Option<rules::Rules>,
+    /// Scheduled jobs' turns (jobs.rs).
+    jobs: jobs::Jobs,
     /// Reminder delivery (reminders.rs).
     reminders: Option<reminders::Reminders>,
     /// First-run setup (onboard.rs, onboardui.rs).
@@ -463,6 +466,7 @@ impl Shell {
             bar_agent: None,
             overview: overview::Overview::new(),
             rules: None,
+            jobs: jobs::Jobs::default(),
             reminders: None,
             onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
@@ -539,6 +543,7 @@ impl Shell {
         let Some(sid) = self.session_id.clone() else { return };
         self.streaming = None;
         self.current_kind = kind;
+        self.job_started(kind, text);
         self.begin_turn(kind, text);
         self.remember_prompt(kind, text);
         self.fallback.begin(text);
@@ -554,7 +559,7 @@ impl Shell {
             PromptKind::Heartbeat => self.show_caption(i18n::t("heartbeat"), i18n::t("heartbeat_reviewing"), false, 0.0),
             PromptKind::User if no_images => self.show_caption(i18n::t("agent"), i18n::t("agent_no_images"), false, 0.0),
             PromptKind::User => self.show_caption(i18n::t("agent"), "…", false, 0.0),
-            PromptKind::Rule => self.show_caption(i18n::t("automation"), "…", false, 0.0),
+            PromptKind::Rule(_) => self.show_caption(i18n::t("automation"), "…", false, 0.0),
             PromptKind::Os | PromptKind::Away => {}
         }
     }
@@ -576,7 +581,10 @@ impl Shell {
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
              (it is purged automatically after a few days). Anything that should happen again or on an event \
              (\"every weekday at 9…\", \"when I open Steam…\", \"when a PDF lands in Downloads…\") is an automation \
-             rule: rule_create, never a reminder or a script.{memory}",
+             rule: rule_create, never a reminder or a script. Work the user wants you to do on a schedule (\"every \
+             morning brief me\", \"each Friday summarise my week into a note\") is a scheduled job: a rule with a \
+             time trigger, an agent action and a job block (model class, where the result goes, quiet hours); \
+             messages that start with [OS scheduled job] are those runs.{memory}",
             lang = i18n::lang_name(),
             host = host_name(),
             memory = memory::boot_lines()
@@ -780,8 +788,9 @@ impl Shell {
                     self.last_heartbeat_done = Some(Instant::now());
                 }
                 self.away_turn_ended(self.current_kind, &reply);
-                // The away card shows its summary itself.
-                if !reply.is_empty() && self.current_kind != PromptKind::Away {
+                // The away card shows its summary itself; a job may deliver its result elsewhere.
+                let delivered = self.job_finished(&reply);
+                if !reply.is_empty() && self.current_kind != PromptKind::Away && !delivered {
                     let secs = voice::reading_secs(&reply);
                     self.show_caption(label, &reply.replace("**", ""), false, secs);
                     self.fx(Fx::Reply, None);
@@ -1086,8 +1095,9 @@ impl Shell {
             self.last_purge = Instant::now();
             attic::purge();
         }
-        // A new local day gets one review of plans and reminders, whatever the desktop holds.
-        if self.session_id.is_some() && day_changed(&chrono::Local::now().format("%Y-%m-%d").to_string()) {
+        // A new local day gets one review of plans and reminders, whatever the desktop holds, unless the
+        // morning brief job does that.
+        if self.session_id.is_some() && day_changed(&chrono::Local::now().format("%Y-%m-%d").to_string()) && !jobs::brief_on() {
             self.queue.retain(|(k, _)| *k != PromptKind::Heartbeat);
             self.queue.push_back((PromptKind::Heartbeat, Self::new_day_prompt()));
             self.last_heartbeat = Instant::now();

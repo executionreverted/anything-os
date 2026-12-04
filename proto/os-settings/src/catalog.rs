@@ -145,6 +145,7 @@ pub const ITEMS: &[Item] = items![
     "memory_list", "memory", "l_memory_list", "", "memories facts preferences plans reminders pin edit forget search bilgiler tercihler planlar sabitle düzenle unut ara";
     "memory_clear", "memory", "l_memory_clear", "h_memory_clear", "forget everything delete all clear memories her şeyi unut hepsini sil temizle";
     "automations_list", "automations", "l_automations_list", "", "rules run now history on off delete kurallar şimdi çalıştır geçmiş aç kapat sil";
+    "jobs_list", "automations", "l_jobs", "", "scheduled jobs prompt morning brief schedule cron daily limit zamanlanmış iş sabah özeti istem günlük sınır";
     "collections_list", "collections", "l_collections", "", "collections records tables schema fields delete koleksiyonlar kayıtlar tablolar alanlar sil";
     "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
     "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";

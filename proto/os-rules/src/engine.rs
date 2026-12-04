@@ -4,19 +4,23 @@
 //!
 //! - Time triggers sit on a timer wheel: each enabled timed rule has its next instant; `next_wake` says
 //!   when to look again. A run missed by up to its grace (CATCH_UP; an interval's own length when that is
-//!   longer) still happens once; an older one is reported as missed and the next instant is set.
+//!   longer; a scheduled job up to JOB_CATCH_UP on the same day) still happens once; an older one is
+//!   reported as missed and the next instant is set. However many instants were missed, at most one
+//!   catch-up run happens: the next instant is always counted from now.
 //! - Across restarts a schedule picks up from the rule's saved last run (or last look): a 09:00 rule on a
 //!   machine booted at 09:10 still runs, an interval keeps its rhythm instead of starting over.
 //! - The first step is the login; a change of local date is a new day.
 //! - Conditions are checked when the trigger fires; a rule whose conditions do not hold is `Held`.
 //! - A rule with an agent prompt runs at most once in AGENT_MIN_EVERY minutes, whatever sets it off;
-//!   further firings are `Guarded`.
+//!   further firings are `Guarded`. Agent runs share a daily budget (job.rs `Budget`): a run past the
+//!   cap is `Capped` (RUN NOW is counted, never refused). A job's run in its quiet hours is `Quiet`.
 //! - Loop stop: a rule that ran LOOP_RUNS times within LOOP_WINDOW (a rule that feeds its own trigger) is
 //!   turned off (`Stopped`). For a file_created rule only arrivals of the same file count: a hundred new
 //!   PDFs are work, the same file coming back again and again is a loop.
 use crate::ctx::{condition_holds, observe, trigger_matches, Event, Snapshot, Vars};
+use crate::job::{Budget, JOB_CATCH_UP};
 use crate::model::{Action, Rule, Trigger, AGENT_MIN_EVERY};
-use crate::schedule::{next_at, next_cron};
+use crate::schedule::{next_at, next_cron, resolve, wall};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -49,13 +53,22 @@ pub enum Outcome {
     Stopped { id: String, cause: String },
     /// A timed run the machine missed by more than its grace.
     Missed { id: String, at: i64 },
+    /// A scheduled job due inside its quiet hours.
+    Quiet { id: String, cause: String },
+    /// The day's budget of agent runs is spent.
+    Capped { id: String, cause: String },
 }
 
 impl Outcome {
     pub fn id(&self) -> &str {
         match self {
             Outcome::Fire(f) => &f.id,
-            Outcome::Held { id, .. } | Outcome::Guarded { id, .. } | Outcome::Stopped { id, .. } | Outcome::Missed { id, .. } => id,
+            Outcome::Held { id, .. }
+            | Outcome::Guarded { id, .. }
+            | Outcome::Stopped { id, .. }
+            | Outcome::Missed { id, .. }
+            | Outcome::Quiet { id, .. }
+            | Outcome::Capped { id, .. } => id,
         }
     }
 }
@@ -72,11 +85,14 @@ pub struct Engine {
     agent_last: HashMap<String, i64>,
     prev: Option<Snapshot>,
     day: Option<NaiveDate>,
+    /// Agent runs today against the cap (the caller loads and saves it).
+    pub budget: Budget,
 }
 
 /// The next instant of a timed trigger after `now`.
 pub fn next_due<Tz: TimeZone>(t: &Trigger, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
     match t {
+        Trigger::Once(at) => resolve(&now.timezone(), *at).filter(|t| t > now),
         Trigger::At { at, days } => next_at(now, *at, *days),
         Trigger::Every { minutes } => Some(now.clone() + Duration::minutes(*minutes as i64)),
         Trigger::Cron(c) => next_cron(now, c),
@@ -84,25 +100,72 @@ pub fn next_due<Tz: TimeZone>(t: &Trigger, now: &DateTime<Tz>) -> Option<DateTim
     }
 }
 
+/// When a rule runs next, for showing (Settings, rule_list): the next instant of its schedule after
+/// `now` (an interval counted on from its last run), past a job's quiet hours. None: off, not timed,
+/// or a one-off that is done.
+pub fn next_run<Tz: TimeZone>(r: &Rule, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
+    if !r.enabled || !r.trigger.is_timed() {
+        return None;
+    }
+    let mut t = match r.trigger {
+        Trigger::Every { minutes } => {
+            let step = minutes as i64 * 60;
+            let n = now.timestamp();
+            let next = match r.last_run.max(r.last_seen).map(|a| a as i64).filter(|a| *a <= n) {
+                Some(a) => a + ((n - a) / step + 1) * step,
+                None => n + step,
+            };
+            now.timezone().timestamp_opt(next, 0).single()?
+        }
+        _ => next_due(&r.trigger, now)?,
+    };
+    // A job's quiet hours skip runs (an hourly job's night); a day has at most 1440 minutes of them.
+    for _ in 0..1500 {
+        if !r.job.as_ref().is_some_and(|j| j.quiet_at(wall(&t).0)) {
+            return Some(t);
+        }
+        t = next_due(&r.trigger, &t)?;
+    }
+    None
+}
+
 /// How late a timed run may still happen: CATCH_UP, or an interval's own length when that is longer (a
-/// daily interval late by three hours still runs).
-fn grace(t: &Trigger) -> i64 {
-    match t {
-        Trigger::Every { minutes } => CATCH_UP.max(*minutes as i64 * 60),
+/// daily interval late by three hours still runs); a scheduled job JOB_CATCH_UP.
+fn grace(r: &Rule) -> i64 {
+    match r.trigger {
+        Trigger::Every { minutes } => CATCH_UP.max(minutes as i64 * 60),
+        _ if r.job.is_some() => JOB_CATCH_UP,
         _ => CATCH_UP,
     }
+}
+
+/// Whether a run due at `at` may still happen at `now`: within the grace; a job's catch-up past
+/// CATCH_UP only on the day it was due (a morning brief runs at ten, not after midnight).
+fn late_ok<Tz: TimeZone>(r: &Rule, at: i64, now: &DateTime<Tz>) -> bool {
+    let late = now.timestamp() - at;
+    if late <= CATCH_UP {
+        return true;
+    }
+    let same_day = now.timezone().timestamp_opt(at, 0).single().is_some_and(|d| d.naive_local().date() == now.naive_local().date());
+    late <= grace(r) && (r.job.is_none() || matches!(r.trigger, Trigger::Every { .. }) || same_day)
 }
 
 /// The first instant of a rule seen for the first time (the shell started): picked up from when the
 /// engine last dealt with it. An instant passed within the grace comes back as due now (one catch-up
 /// run); one passed long ago comes back too, and `step` reports it missed. No anchor: after `now`.
 fn first_due<Tz: TimeZone>(r: &Rule, now: &DateTime<Tz>) -> Option<i64> {
-    let anchor = r.last_run.max(r.last_seen).and_then(|a| now.timezone().timestamp_opt(a as i64, 0).single()).filter(|a| a < now);
+    let seen = r.last_run.max(r.last_seen).map(|a| a as i64);
+    // Once: due until the engine has dealt with it (ran, missed or skipped), even if it passed.
+    if let Trigger::Once(at) = &r.trigger {
+        let t = resolve(&now.timezone(), *at)?.timestamp();
+        return seen.map_or(true, |s| s < t).then_some(t);
+    }
+    let anchor = seen.and_then(|a| now.timezone().timestamp_opt(a, 0).single()).filter(|a| a < now);
     let Some(anchor) = anchor else { return next_due(&r.trigger, now).map(|t| t.timestamp()) };
     if let Trigger::Every { minutes } = r.trigger {
         return Some(anchor.timestamp() + minutes as i64 * 60);
     }
-    let window = now.clone() - Duration::seconds(grace(&r.trigger));
+    let window = now.clone() - Duration::seconds(grace(r));
     let from = if window > anchor { window } else { anchor.clone() };
     match next_due(&r.trigger, &from) {
         Some(t) if t <= *now => Some(t.timestamp()),
@@ -182,7 +245,7 @@ impl Engine {
                 Some(n) => self.due.insert(id.clone(), n.timestamp()),
                 None => self.due.remove(&id),
             };
-            if t - at > grace(&self.rules[i].trigger) {
+            if !late_ok(&self.rules[i], at, now) {
                 out.push(Outcome::Missed { id, at });
                 continue;
             }
@@ -204,6 +267,9 @@ impl Engine {
     fn attempt<Tz: TimeZone>(&mut self, i: usize, vars: Vars, cause: String, snap: &Snapshot, now: &DateTime<Tz>, check: bool) -> Outcome {
         let r = &self.rules[i];
         if check {
+            if r.job.as_ref().is_some_and(|j| j.quiet_at(wall(now).0)) {
+                return Outcome::Quiet { id: r.id.clone(), cause };
+            }
             if let Some(ci) = r.conditions.iter().position(|c| condition_holds(c, snap, now) != Some(true)) {
                 return Outcome::Held { id: r.id.clone(), cause, condition: ci };
             }
@@ -212,6 +278,10 @@ impl Engine {
         let (id, agent) = (r.id.clone(), r.has_agent());
         if agent && self.agent_last.get(&id).is_some_and(|last| t - last < AGENT_EVERY) {
             return Outcome::Guarded { id, cause };
+        }
+        let today = now.naive_local().date();
+        if agent && check && !self.budget.left(today) {
+            return Outcome::Capped { id, cause };
         }
         let recent = self.fired.entry(id.clone()).or_default();
         while recent.front().is_some_and(|(at, _)| t - at >= LOOP_WINDOW) {
@@ -226,6 +296,7 @@ impl Engine {
         recent.push_back((t, vars.file.clone()));
         if agent {
             self.agent_last.insert(id.clone(), t);
+            self.budget.spend(today);
         }
         let r = &self.rules[i];
         Outcome::Fire(Firing { id, name: r.name.clone(), actions: r.actions.clone(), cause, vars })
@@ -252,6 +323,8 @@ mod tests {
                 Outcome::Guarded { id, .. } => format!("guarded {id}"),
                 Outcome::Stopped { id, .. } => format!("stopped {id}"),
                 Outcome::Missed { id, .. } => format!("missed {id}"),
+                Outcome::Quiet { id, .. } => format!("quiet {id}"),
+                Outcome::Capped { id, .. } => format!("capped {id}"),
             })
             .collect()
     }
@@ -448,6 +521,128 @@ mod tests {
         off.enabled = false;
         e.set_rules(vec![off], &at(2026, 12, 4, 22, 30));
         assert_eq!(e.next_wake(), None);
+    }
+
+    fn job(trigger: serde_json::Value, extra: serde_json::Value) -> Rule {
+        let mut v = json!({ "name": "Brief", "trigger": trigger, "actions": [ { "type": "agent", "prompt": "Brief me" } ], "job": {} });
+        if let Some(m) = extra.as_object() {
+            for (k, x) in m {
+                v["job"][k] = x.clone();
+            }
+        }
+        rule(v)
+    }
+
+    #[test]
+    fn jobs_catch_up_once_on_the_same_day() {
+        let brief = || job(json!({ "type": "time", "at": "08:30", "days": "weekdays" }), json!({}));
+        let ran = |t: DateTime<Cet>| {
+            let mut r = brief();
+            r.last_run = Some(t.timestamp() as u64);
+            r
+        };
+        // Thursday's brief ran; the machine was off until Friday 10:45: Friday's brief runs once, late.
+        let boot = at(2026, 12, 4, 10, 45);
+        let mut e = engine(vec![ran(at(2026, 12, 3, 8, 30))], &boot);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &boot)), vec!["fire brief (08:30)"]);
+        assert!(e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 10, 46)).is_empty(), "once");
+        assert_eq!(e.due.get("brief").copied(), Some(at(2026, 12, 7, 8, 30).timestamp()));
+        // Off for three weekdays (Mon-Wed), booted Wednesday 09:00: one run, not three.
+        let boot = at(2026, 12, 9, 9, 0);
+        let mut e = engine(vec![ran(at(2026, 12, 4, 8, 30))], &boot);
+        let out = ids(&e.step(Snapshot::default(), vec![], &boot));
+        assert_eq!(out, vec!["fire brief (08:30)"]);
+        // Booted after the job's grace (more than 6 h late): missed, once, then the next weekday.
+        let boot = at(2026, 12, 4, 15, 0);
+        let mut e = engine(vec![ran(at(2026, 12, 3, 8, 30))], &boot);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &boot)), vec!["missed brief"]);
+        assert_eq!(e.due.get("brief").copied(), Some(at(2026, 12, 7, 8, 30).timestamp()));
+        // Asleep across midnight: an evening job does not run the next morning.
+        let late = job(json!({ "type": "time", "at": "23:00" }), json!({}));
+        let t0 = at(2026, 12, 4, 22, 0);
+        let mut e = engine(vec![late], &t0);
+        e.step(Snapshot::default(), vec![], &t0);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 5, 2, 0))), vec!["missed brief"]);
+        // A plain rule keeps the short grace: 40 minutes late is missed.
+        let mut nine = rule(json!({ "name": "Nine", "trigger": { "type": "time", "at": "09:00" }, "actions": [ { "type": "notify", "text": "x" } ] }));
+        nine.last_run = Some(at(2026, 12, 3, 9, 0).timestamp() as u64);
+        let mut e = engine(vec![nine], &at(2026, 12, 4, 9, 40));
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 9, 40))), vec!["missed nine"]);
+    }
+
+    #[test]
+    fn once_jobs_run_once_even_when_late() {
+        let once = job(json!({ "type": "once", "at": "2026-12-05 09:00" }), json!({}));
+        let t0 = at(2026, 12, 4, 12, 0);
+        let mut e = engine(vec![once.clone()], &t0);
+        e.step(Snapshot::default(), vec![], &t0);
+        assert_eq!(e.next_wake(), Some(at(2026, 12, 5, 9, 0).timestamp()));
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 5, 9, 0))), vec!["fire brief (09:00)"]);
+        assert_eq!(e.next_wake(), None, "done");
+        // Off at 09:00, booted at 11:00 the same day: it still runs; with it seen, never again.
+        let boot = at(2026, 12, 5, 11, 0);
+        let mut e = engine(vec![once.clone()], &boot);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &boot)), vec!["fire brief (09:00)"]);
+        let mut seen = once;
+        seen.last_seen = Some(at(2026, 12, 5, 11, 0).timestamp() as u64);
+        let e = engine(vec![seen.clone()], &at(2026, 12, 5, 12, 0));
+        assert_eq!(e.next_wake(), None);
+        assert!(next_run(&seen, &at(2026, 12, 5, 12, 0)).is_none());
+    }
+
+    #[test]
+    fn quiet_hours_and_the_daily_cap() {
+        let t0 = at(2026, 12, 4, 6, 0);
+        let hourly = job(json!({ "type": "every", "minutes": 60 }), json!({ "quiet": { "from": "22:00", "to": "07:00" } }));
+        let mut e = engine(vec![hourly.clone()], &t0);
+        e.step(Snapshot::default(), vec![], &t0);
+        // 07:00 is outside the quiet hours; 06:30 would not be.
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 7, 0))), vec!["fire brief (07:00)"]);
+        let mut e = engine(vec![hourly.clone()], &at(2026, 12, 4, 21, 30));
+        e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 21, 30));
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 22, 30))), vec!["quiet brief"]);
+        // next_run skips the night: from 22:30, the first hour outside it.
+        let mut r = hourly.clone();
+        r.last_run = Some(at(2026, 12, 4, 21, 0).timestamp() as u64);
+        assert_eq!(next_run(&r, &at(2026, 12, 4, 21, 30)).map(|t| t.naive_local().format("%d %H:%M").to_string()).as_deref(), Some("05 07:00"));
+        // The cap: two agent runs a day; the third is capped; RUN NOW is counted but never refused; the
+        // next day starts over.
+        let a = job(json!({ "type": "every", "minutes": 30 }), json!({}));
+        let t0 = at(2026, 12, 4, 9, 0);
+        let mut e = engine(vec![a], &t0);
+        e.budget.cap = 2;
+        e.step(Snapshot::default(), vec![], &t0);
+        let mut got = Vec::new();
+        for m in [30, 60, 90] {
+            got.extend(ids(&e.step(Snapshot::default(), vec![], &(t0.clone() + Duration::minutes(m)))));
+        }
+        assert_eq!(got, vec!["fire brief (09:30)", "fire brief (10:00)", "capped brief"]);
+        assert!(matches!(e.run_now("brief", &(t0.clone() + Duration::minutes(125))), Some(Outcome::Fire(_))));
+        assert_eq!(e.budget.used_on(t0.naive_local().date()), 3);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 5, 9, 0))), vec!["missed brief"], "asleep overnight");
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 5, 9, 30))), vec!["fire brief (09:30)"]);
+        // Plain rules without an agent are never capped.
+        let mut e = engine(vec![rule(json!({ "name": "Tick", "trigger": { "type": "every", "minutes": 1 }, "actions": [ { "type": "notify", "text": "x" } ] }))], &t0);
+        e.budget.cap = 0;
+        e.step(Snapshot::default(), vec![], &t0);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &(t0.clone() + Duration::minutes(1)))), vec!["fire tick (09:01)"]);
+    }
+
+    #[test]
+    fn next_runs_for_display_are_local_and_dst_safe() {
+        // Weekdays 08:30 across the spring change (Sunday 29 March 2026): Monday 08:30 local.
+        let brief = job(json!({ "type": "time", "at": "08:30", "days": "weekdays" }), json!({}));
+        let n = next_run(&brief, &at(2026, 3, 27, 9, 0)).unwrap();
+        assert_eq!(n.naive_local().format("%a %d %H:%M").to_string(), "Mon 30 08:30");
+        assert_eq!(n.offset().local_minus_utc(), 7200, "summer time");
+        // Every 2 hours from a run at 00:00 on the night of the change: 04:00 local is three hours later.
+        let mut two = job(json!({ "type": "every", "minutes": 120 }), json!({}));
+        two.last_run = Some(at(2026, 3, 29, 0, 0).timestamp() as u64);
+        let n = next_run(&two, &at(2026, 3, 29, 1, 0)).unwrap();
+        assert_eq!(n.naive_local().format("%H:%M").to_string(), "03:00", "two real hours, the clock jumped");
+        let mut off = brief;
+        off.enabled = false;
+        assert!(next_run(&off, &at(2026, 3, 27, 9, 0)).is_none());
     }
 
     #[test]
