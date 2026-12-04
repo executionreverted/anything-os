@@ -4,10 +4,22 @@
 use std::path::{Path, PathBuf};
 
 /// Folders under the home folder that hold keys, the agent's and the OS's configuration, the shell's
-/// state (inbox, reminders) and the memory store.
-const PROTECTED_DIRS: [&str; 5] = [".config/opencode", ".ssh", ".gnupg", ".local/state/os-shell", ".local/share/os/memory"];
-/// Single files: the user's settings and grants.
-const PROTECTED_FILES: [&str; 2] = [".config/os/settings.json", ".config/os/grants.json"];
+/// state (inbox, reminders, clipboard history) and the memory store, plus every place whose contents
+/// run as code or as standing instructions later (Hyprland's Lua, user units, autostart, PATH folders,
+/// project agent config, skills, rules).
+const PROTECTED_DIRS: [&str; 16] = [
+    ".config/opencode", ".ssh", ".gnupg", ".local/state/os-shell", ".local/state/os", ".local/share/os/memory",
+    ".config/hypr", ".config/systemd", ".config/autostart", ".config/os/rules", ".config/os/skills",
+    ".local/bin", ".local/share/applications", ".npm-global", ".opencode", ".config/os/workspaces",
+];
+/// Single files: the user's settings and grants, the agent's launch command and approval mode, keys,
+/// providers, shortcuts and the Lua Hyprland runs, the shell profiles, and an agent config or instructions
+/// file in the home folder (the agent's working folder).
+const PROTECTED_FILES: [&str; 15] = [
+    ".config/os/settings.json", ".config/os/grants.json", ".config/os/agent.json", ".config/os/secrets.env",
+    ".config/os/providers.json", ".config/os/keybinds.json", ".config/os/display.lua", ".config/os/input.lua",
+    ".bashrc", ".bash_profile", ".profile", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md",
+];
 /// The system-wide OS configuration.
 const SYSTEM_DIR: &str = "/etc/os";
 
@@ -56,7 +68,10 @@ mod tests {
         for p in ["/home/u/.ssh/id_ed25519", "/home/u/.gnupg", "/home/u/.config/opencode/x.json", "/home/u/.local/state/os-shell/inbox", "/home/u/.local/share/os/memory/a.md", "/etc/os/x", "/home/u/.config/os/settings.json", "/home/u/.config/os/grants.json"] {
             assert!(is_protected(Path::new(p), home), "{p}");
         }
-        for p in ["/home/u/Documents/a.md", "/home/u/.config/os/rules/x.json", "/home/u/.sshx", "/etc/hostname"] {
+        for p in ["/home/u/.config/os/agent.json", "/home/u/.config/os/rules/x.json", "/home/u/.config/hypr/user.lua", "/home/u/.bashrc", "/home/u/opencode.json", "/home/u/.opencode/plugin/x.ts", "/home/u/.local/bin/ls", "/home/u/.config/systemd/user/x.service"] {
+            assert!(is_protected(Path::new(p), home), "{p}");
+        }
+        for p in ["/home/u/Documents/a.md", "/home/u/Documents/opencode.json", "/home/u/.config/os/theme.toml", "/home/u/.sshx", "/etc/hostname"] {
             assert!(!is_protected(Path::new(p), home), "{p}");
         }
     }
