@@ -3698,10 +3698,19 @@ dependencies = [
  "os-keybinds",
  "os-memory",
  "os-rules",
+ "os-timeline",
  "os-ui",
  "os-wsfiles",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "os-timeline"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
 ]
 
 [[package]]

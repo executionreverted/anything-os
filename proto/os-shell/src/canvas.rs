@@ -168,6 +168,8 @@ pub struct Canvas {
     inputs: RefCell<HashMap<String, (Entity<TextInput>, os_genui::Field)>>,
     /// Interactive elements with a drag in progress (not saved yet), by "artifact#key".
     drafts: HashSet<String>,
+    /// The time scrubber shows a snapshot (scrub.rs): no scans, and the layout is not written.
+    pub(crate) frozen: bool,
 }
 
 pub fn parse_size(s: &str) -> (u32, u32) {
@@ -201,6 +203,7 @@ impl Canvas {
             keep,
             inputs: RefCell::new(HashMap::new()),
             drafts: HashSet::new(),
+            frozen: false,
         };
         c.load_layout();
         c
@@ -218,6 +221,11 @@ impl Canvas {
         self.layout_stamp.set(self.layout_mtime());
         let Ok(text) = std::fs::read_to_string(self.layout_path()) else { return };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+        self.apply_layout(&v);
+    }
+
+    /// Order, hand-set sizes and dropped cells from a layout file's JSON (.layout.json or a snapshot's).
+    pub(crate) fn apply_layout(&mut self, v: &Value) {
         let mut seen = HashSet::new();
         self.order = v["order"]
             .as_array()
@@ -238,6 +246,9 @@ impl Canvas {
     }
 
     pub fn save_layout(&self) {
+        if self.frozen {
+            return;
+        }
         let sizes: serde_json::Map<String, Value> =
             self.user_sizes.iter().map(|(k, (w, h))| (k.clone(), json!(format!("{w}x{h}")))).collect();
         let at: serde_json::Map<String, Value> = self.pins.iter().map(|(k, (c, r))| (k.clone(), json!([c, r]))).collect();
@@ -257,7 +268,7 @@ impl Canvas {
                 v.changed_at = Instant::now();
             }
         }
-        if self.last_scan.elapsed() < SCAN_GAP || !(self.polled || self.dirty.swap(false, Ordering::AcqRel)) {
+        if self.frozen || self.last_scan.elapsed() < SCAN_GAP || !(self.polled || self.dirty.swap(false, Ordering::AcqRel)) {
             return Vec::new();
         }
         self.last_scan = Instant::now();
@@ -287,52 +298,59 @@ impl Canvas {
                 if !self.views.contains_key(&id) {
                     added.push(id.clone());
                 }
-                self.views.insert(
-                    id.clone(),
-                    ArtifactView {
-                        title: v["title"].as_str().unwrap_or(&id).to_string(),
-                        size: parse_size(v["size"].as_str().unwrap_or("2x1")),
-                        spec: v["spec"].clone(),
-                        detail: v.get("detail").filter(|x| x.is_object()).cloned(),
-                        source: v.get("source").filter(|x| x.is_object()).cloned(),
-                        menu: v.get("menu").filter(|x| x.is_array()).cloned(),
-                        actions: v.get("actions").filter(|x| x.as_array().is_some_and(|a| !a.is_empty())).cloned(),
-                        provenance: v["provenance"].clone(),
-                        updated: v["updated"].as_u64().unwrap_or(0),
-                        deck: v["kind"].as_str() == Some("deck"),
-                        changed_at: Instant::now(),
-                        inverse: v["tone"].as_str() == Some("inverse"),
-                        plate: os_genui::plate_for(&v),
-                        workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
-                        recipe: v["recipe"].as_str().map(String::from),
-                        variants: v["views"]
-                            .as_object()
-                            .into_iter()
-                            .chain(v["variants"].as_object())
-                            .flatten()
-                            .filter(|(_, spec)| spec.is_object())
-                            .filter_map(|(s, spec)| Some((os_bento::parse_size(s)?, spec.clone())))
-                            .collect(),
-                        priority: match (v["salience"].as_str(), v["material"].as_str(), v["tone"].as_str()) {
-                            (Some("ambient"), _, _) => -1,
-                            (Some("notable"), _, _) | (_, Some("ceramic"), _) | (_, _, Some("inverse")) => 1,
-                            _ => 0,
-                        },
-                        modified,
-                        // os-mcp writes state.json before view.json, so both are read together.
-                        update: os_genui::Update::parse(v["motion"]["update"].as_str().unwrap_or("")),
-                        program: os_genui::program::parse(&v).unwrap_or_else(|e| {
-                            log::warn!("[canvas] {id}: program: {e}");
-                            Default::default()
-                        }),
-                        state: std::fs::read_to_string(e.path().join("state.json"))
-                            .ok()
-                            .and_then(|t| serde_json::from_str(&t).ok())
-                            .unwrap_or(Value::Null),
-                    },
-                );
+                // os-mcp writes state.json before view.json, so both are read together.
+                let state = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+                self.views.insert(id.clone(), view_from(&v, &id, modified, state));
             }
         }
+        self.finish_scan(seen, added)
+    }
+}
+
+/// A tile as the desktop draws it, from its view.json (a snapshot's too, scrub.rs).
+pub(crate) fn view_from(v: &Value, id: &str, modified: SystemTime, state: Value) -> ArtifactView {
+    ArtifactView {
+        title: v["title"].as_str().unwrap_or(id).to_string(),
+        size: parse_size(v["size"].as_str().unwrap_or("2x1")),
+        spec: v["spec"].clone(),
+        detail: v.get("detail").filter(|x| x.is_object()).cloned(),
+        source: v.get("source").filter(|x| x.is_object()).cloned(),
+        menu: v.get("menu").filter(|x| x.is_array()).cloned(),
+        actions: v.get("actions").filter(|x| x.as_array().is_some_and(|a| !a.is_empty())).cloned(),
+        provenance: v["provenance"].clone(),
+        updated: v["updated"].as_u64().unwrap_or(0),
+        deck: v["kind"].as_str() == Some("deck"),
+        changed_at: Instant::now(),
+        inverse: v["tone"].as_str() == Some("inverse"),
+        plate: os_genui::plate_for(v),
+        workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
+        recipe: v["recipe"].as_str().map(String::from),
+        variants: v["views"]
+            .as_object()
+            .into_iter()
+            .chain(v["variants"].as_object())
+            .flatten()
+            .filter(|(_, spec)| spec.is_object())
+            .filter_map(|(s, spec)| Some((os_bento::parse_size(s)?, spec.clone())))
+            .collect(),
+        priority: match (v["salience"].as_str(), v["material"].as_str(), v["tone"].as_str()) {
+            (Some("ambient"), _, _) => -1,
+            (Some("notable"), _, _) | (_, Some("ceramic"), _) | (_, _, Some("inverse")) => 1,
+            _ => 0,
+        },
+        modified,
+        update: os_genui::Update::parse(v["motion"]["update"].as_str().unwrap_or("")),
+        program: os_genui::program::parse(v).unwrap_or_else(|e| {
+            log::warn!("[canvas] {id}: program: {e}");
+            Default::default()
+        }),
+        state,
+    }
+}
+
+impl Canvas {
+    /// The end of a scan: tiles no longer on disk leave the views and the order.
+    fn finish_scan(&mut self, seen: Vec<String>, added: Vec<String>) -> Vec<String> {
         self.views.retain(|id, _| seen.contains(id));
         // Removed tiles drop out of the layout. Added ones are placed by the shell (`Shell::scan_tiles`);
         // on startup every artifact on disk looks "added", and those already in the saved order stay.
@@ -362,7 +380,13 @@ impl Canvas {
 
     /// When a scan the gap held back is due (a deadline of the state loop).
     pub fn wake_at(&self) -> Option<Instant> {
-        (self.polled || self.dirty.load(Ordering::Acquire)).then(|| self.last_scan + SCAN_GAP)
+        (!self.frozen && (self.polled || self.dirty.load(Ordering::Acquire))).then(|| self.last_scan + SCAN_GAP)
+    }
+
+    /// What the desktop's snapshots cover changed when this changes: the tiles, their files' times and
+    /// the layout file's time.
+    pub(crate) fn signature(&self) -> (usize, Option<SystemTime>, Option<SystemTime>) {
+        (self.views.len(), self.views.values().map(|v| v.modified).max(), self.layout_stamp.get())
     }
 
     pub fn remove(&mut self, id: &str) {

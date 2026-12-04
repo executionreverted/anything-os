@@ -313,6 +313,7 @@ impl Shell {
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
         let (id, urgency) = (n.id, n.urgency);
+        crate::timeline::notice(&n.app, &n.summary);
         self.keep_note(Note::from_incoming(n, held));
         // A critical toast on screen is not pushed away by a lesser one (that one waits in the history).
         let critical_up = self.notices.toast_note().map_or(false, |t| t.urgency == Urgency::Critical && t.id != id);

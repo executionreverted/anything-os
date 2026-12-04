@@ -38,5 +38,7 @@ os-logic = { path = "../os-logic" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"
+# The timeline: the collector writes its journal (timeline.rs), the Island segment searches it (timeline_ui.rs).
+os-timeline = { path = "../os-timeline" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).
 zbus = "5"

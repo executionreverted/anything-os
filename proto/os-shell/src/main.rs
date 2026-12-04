@@ -66,6 +66,7 @@ mod segments;
 mod sense;
 mod sessions;
 mod settings;
+mod scrub;
 mod sfx;
 mod skills;
 mod starter;
@@ -77,6 +78,8 @@ mod views;
 mod tileapps;
 mod topbar;
 mod turn;
+mod timeline;
+mod timeline_ui;
 mod voice;
 mod wake;
 mod workspaces;
@@ -1147,6 +1150,7 @@ impl Shell {
                     self.desk.born.insert(id, Instant::now());
                 }
                 self.end_building();
+        changed |= self.tick_scrub();
                 self.fx(Fx::TilePrint, None);
             }
         }
@@ -1189,3 +1193,4 @@ fn main() {
         surfaces::open_windows(cx, shell);
     });
 }
+    timeline::start();

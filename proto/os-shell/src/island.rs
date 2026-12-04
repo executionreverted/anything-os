@@ -63,6 +63,10 @@ pub(crate) enum Top {
     Onboard,
     /// The tile catalog (catalog.rs).
     Catalog,
+    /// The timeline: what the user did, searchable (timeline_ui.rs).
+    Timeline,
+    /// The desktop time scrubber (scrub.rs).
+    Scrub,
 }
 
 /// A segment's wanted size, corner radius and gap below it.
@@ -394,6 +398,8 @@ pub struct Island {
     pub(crate) keysheet: crate::keysheet::KeySheet,
     pub(crate) catalog: crate::catalog::Catalog,
     pub(crate) sessions: crate::sessions::Sessions,
+    pub(crate) timeline: crate::timeline_ui::TimelineView,
+    pub(crate) scrub: crate::scrub::Scrub,
     pub(crate) activities: crate::activity::Activities,
 }
 
@@ -419,6 +425,8 @@ impl Island {
             keysheet: crate::keysheet::KeySheet::new(),
             catalog: crate::catalog::Catalog::new(),
             sessions: crate::sessions::Sessions::new(),
+            timeline: crate::timeline_ui::TimelineView::new(),
+            scrub: crate::scrub::Scrub::new(),
             activities: crate::activity::Activities::default(),
         }
     }

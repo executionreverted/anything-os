@@ -3,7 +3,8 @@
 //! preview, the design guide, OS tools, memory and the attic. When settings.json `lang` changes, the server sends
 //! notifications/tools/list_changed, because descriptions and results name the UI language.
 //!
-//! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip runs it);
+//! CLI: `os-mcp desktop-revert <snapshot>` restores a desktop snapshot (the shell's REVERT chip and time
+//! scrubber run it); `os-mcp desktop-snapshot auto` takes the shell's snapshot after the desktop changed;
 //! `os-mcp tile-revert <id> <version>` restores a tile from its history (the shell's Info view runs it);
 //! `os-mcp tile-export <id>` writes ~/Documents/Tiles/<id>.tile; `os-mcp tile-import --plan <path>`
 //! prints what a .tile file will do (JSON) and `os-mcp tile-import <path>` brings it in (portable.rs);
@@ -45,6 +46,7 @@ mod rules;
 mod spec;
 mod taste;
 mod tiles;
+mod timeline;
 mod turnlog;
 mod workspaces;
 
@@ -173,6 +175,14 @@ fn main() {
         // One tool from the command line (the shell's action chips): `os-mcp tool <name> '<json args>'`.
         ["tool", name, json] => match registry::call(name, &serde_json::from_str(json).unwrap_or(json!({}))) {
             Ok(reply) => println!("{}", reply.text),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        // The shell's snapshot after the desktop changed (the time scrubber's steps); nothing when unchanged.
+        ["desktop-snapshot", "auto"] => match desktop::auto_snapshot() {
+            Ok(name) => println!("{}", name.unwrap_or_default()),
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);

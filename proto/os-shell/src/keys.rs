@@ -129,6 +129,20 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The time scrubber: Left/Right step, Enter restores, Esc cancels (os-ctl scrub steps too).
+        if self.island.scrub.open {
+            self.scrub_key(key);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // The timeline takes every key while it is open: typing searches, Enter reopens.
+        if self.island.timeline.open {
+            self.timeline_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // The recent conversations take every key while they are open: typing filters, Enter opens one.
         if self.island.sessions.open {
             self.sessions_key(key, typed.as_deref());

@@ -280,6 +280,9 @@ fn read_day(path: &Path) -> Vec<Entry> {
 }
 
 fn append(day: &str, v: &Value) {
+    if let Some(e) = Entry::from_json(v) {
+        crate::timeline::agent(&format!("{} {}", e.act.label(), e.target));
+    }
     let path = file_for(day);
     let _ = std::fs::create_dir_all(dir());
     let ok = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| writeln!(f, "{v}"));

@@ -166,6 +166,9 @@ impl Shell {
         if let Some(t) = self.switcher_target(vw) {
             return Some((Top::Switcher, t));
         }
+        if let Some(t) = self.scrub_target(vw) {
+            return Some((Top::Scrub, t));
+        }
         if let Some(t) = self.keysheet_target(vw) {
             return Some((Top::Keys, t));
         }
@@ -177,6 +180,9 @@ impl Shell {
         }
         if let Some(t) = self.sessions_target(vw) {
             return Some((Top::Sessions, t));
+        }
+        if let Some(t) = self.timeline_target(vw) {
+            return Some((Top::Timeline, t));
         }
         if self.island.launcher.open {
             return Some((Top::Launcher, self.launcher_target(vw)));
@@ -382,6 +388,8 @@ impl Shell {
             Top::Away => self.render_away(cx),
             Top::Onboard => self.render_onboard(cx),
             Top::Catalog => self.render_catalog(cx),
+            Top::Timeline => self.render_timeline(cx),
+            Top::Scrub => self.render_scrub(cx),
         }
     }
 

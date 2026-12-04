@@ -1,7 +1,12 @@
 //! Desktop-wide editing: arrange (order, sizes, groups in ~/artifacts/.layout.json, which the shell applies
 //! with one LAYOUT spring), and snapshots of the whole desktop in ~/artifacts/.history/NNN-label/
-//! (layout.json, views/<id>.json, decks/<id>.json; a ring of 30). arrange is provisional: it snapshots
-//! first and offers KEEP / REVERT; only the user's KEEP settles it (no auto-keep).
+//! (layout.json, views/<id>.json, decks/<id>.json, meta.json with the time). arrange is provisional: it
+//! snapshots first and offers KEEP / REVERT; only the user's KEEP settles it (no auto-keep).
+//!
+//! The shell also takes "auto" snapshots after the desktop changed (`os-mcp desktop-snapshot auto`, at
+//! most every few minutes, none when nothing changed): the time scrubber steps through them. Retention
+//! (`expired`): 7 days; past the first day one auto snapshot per hour; the 30 newest named ones; at most
+//! HISTORY_BYTES in all.
 use crate::artifact::{self, all_views, layout_path, slug_ok};
 use crate::fsops::{read_json, write_json};
 use crate::paths::artifacts_dir;
@@ -11,7 +16,16 @@ use crate::{attic, inbox};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
+/// Named snapshots (arrange, before-revert, the agent's) kept at most.
 const RING: usize = 30;
+/// Snapshots are kept this long.
+const KEEP_SECS: i64 = 7 * 86_400;
+/// Past this age, one auto snapshot per hour is kept.
+const DENSE_SECS: i64 = 86_400;
+/// All snapshots together stay under this size.
+const HISTORY_BYTES: u64 = 64 << 20;
+/// The label of the shell's snapshots.
+pub const AUTO: &str = "auto";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -68,16 +82,117 @@ fn history_root() -> PathBuf {
     artifacts_dir().join(".history")
 }
 
+fn number(name: &str) -> Option<u32> {
+    name.split('-').next()?.parse().ok()
+}
+
+/// Snapshot names, oldest first (by number: 1000 comes after 999).
 fn snapshots() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(history_root())
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.split('-').next().map_or(false, |p| p.parse::<u32>().is_ok()))
+        .filter(|n| number(n).is_some())
         .collect();
-    v.sort();
+    v.sort_by_key(|n| number(n));
     v
+}
+
+/// One snapshot as retention sees it.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    name: String,
+    /// When it was taken (unix secs; meta.json, else the folder's time).
+    at: i64,
+    auto: bool,
+    bytes: u64,
+}
+
+fn snap_info(name: &str) -> Snap {
+    let dir = history_root().join(name);
+    let at = read_json(&dir.join("meta.json")).and_then(|m| m["at"].as_i64()).unwrap_or_else(|| {
+        std::fs::metadata(&dir).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+    });
+    Snap { name: name.to_string(), at, auto: name.split_once('-').is_some_and(|(_, l)| l == AUTO), bytes: tree_bytes(&dir) }
+}
+
+fn tree_bytes(p: &std::path::Path) -> u64 {
+    std::fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => tree_bytes(&e.path()),
+            _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// The snapshots to remove (`list` oldest first): older than KEEP_SECS; auto ones older than DENSE_SECS
+/// past the newest in their hour; named ones past the RING newest; then the oldest until all fit in
+/// HISTORY_BYTES. The newest snapshot always stays.
+fn expired(list: &[Snap], now: i64) -> Vec<String> {
+    let Some(newest) = list.last() else { return Vec::new() };
+    let mut keep: Vec<&Snap> = Vec::new();
+    let mut named = list.iter().filter(|s| !s.auto).count();
+    for (i, s) in list.iter().enumerate() {
+        let age = now - s.at;
+        let newer_same_hour = list[i + 1..].iter().any(|n| n.auto && n.at / 3600 == s.at / 3600);
+        let drop = s.name != newest.name
+            && (age > KEEP_SECS || (s.auto && age > DENSE_SECS && newer_same_hour) || (!s.auto && named > RING));
+        if !s.auto {
+            named -= 1;
+        }
+        if !drop {
+            keep.push(s);
+        }
+    }
+    let mut total: u64 = keep.iter().map(|s| s.bytes).sum();
+    while total > HISTORY_BYTES && keep.len() > 1 {
+        total -= keep.remove(0).bytes;
+    }
+    list.iter().filter(|s| !keep.iter().any(|k| k.name == s.name)).map(|s| s.name.clone()).collect()
+}
+
+/// The snapshot files as they would be written now (relative path -> JSON).
+fn current_files() -> std::collections::BTreeMap<String, Value> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(layout) = read_json(&layout_path()) {
+        out.insert("layout.json".to_string(), layout);
+    }
+    for (id, view) in all_views() {
+        if let Some(deck) = artifact::read_deck(&id) {
+            out.insert(format!("decks/{id}.json"), deck);
+        }
+        out.insert(format!("views/{id}.json"), view);
+    }
+    out
+}
+
+fn snapshot_files(name: &str) -> std::collections::BTreeMap<String, Value> {
+    let dir = history_root().join(name);
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(layout) = read_json(&dir.join("layout.json")) {
+        out.insert("layout.json".to_string(), layout);
+    }
+    for sub in ["views", "decks"] {
+        for e in std::fs::read_dir(dir.join(sub)).into_iter().flatten().flatten() {
+            if let Some(v) = read_json(&e.path()) {
+                out.insert(format!("{sub}/{}", e.file_name().to_string_lossy()), v);
+            }
+        }
+    }
+    out
+}
+
+/// The shell's snapshot after the desktop changed: none when the desktop is as the newest snapshot has
+/// it. Returns the snapshot's name, or None when nothing changed.
+pub fn auto_snapshot() -> Result<Option<String>, String> {
+    if snapshots().last().is_some_and(|n| snapshot_files(n) == current_files()) {
+        return Ok(None);
+    }
+    snapshot(AUTO).map(Some)
 }
 
 /// Saves layout, views and decks; returns the snapshot's name (NNN-label).
@@ -91,20 +206,17 @@ pub fn snapshot(label: &str) -> Result<String, String> {
         .collect();
     let label = if label.is_empty() { "snapshot".to_string() } else { label };
     let existing = snapshots();
-    let next = existing.last().and_then(|n| n.split('-').next()?.parse::<u32>().ok()).map_or(1, |n| n + 1);
+    let next = existing.last().and_then(|n| number(n)).map_or(1, |n| n + 1);
     let name = format!("{next:03}-{label}");
     let dir = history_root().join(&name);
     std::fs::create_dir_all(dir.join("views")).map_err(|e| e.to_string())?;
-    if let Some(layout) = read_json(&layout_path()) {
-        write_json(&dir.join("layout.json"), &layout)?;
+    for (rel, v) in current_files() {
+        write_json(&dir.join(rel), &v)?;
     }
-    for (id, view) in all_views() {
-        write_json(&dir.join("views").join(format!("{id}.json")), &view)?;
-        if let Some(deck) = artifact::read_deck(&id) {
-            write_json(&dir.join("decks").join(format!("{id}.json")), &deck)?;
-        }
-    }
-    for old in existing.iter().take((existing.len() + 1).saturating_sub(RING)) {
+    write_json(&dir.join("meta.json"), &json!({ "at": crate::paths::now_secs(), "label": label }))?;
+    let mut list: Vec<Snap> = existing.iter().map(|n| snap_info(n)).collect();
+    list.push(snap_info(&name));
+    for old in expired(&list, crate::paths::now_secs() as i64) {
         let _ = std::fs::remove_dir_all(history_root().join(old));
     }
     Ok(name)
@@ -223,4 +335,45 @@ fn arrange(args: &Value) -> Outcome {
         "Desktop rearranged (snapshot {snap}). KEEP and REVERT are in the tray: the change is provisional until the user \
          presses KEEP; REVERT restores the snapshot."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expired, Snap, DENSE_SECS, HISTORY_BYTES, KEEP_SECS, RING};
+
+    fn snap(n: u32, at: i64, auto: bool) -> Snap {
+        Snap { name: format!("{n:03}-{}", if auto { "auto" } else { "arrange" }), at, auto, bytes: 1000 }
+    }
+
+    #[test]
+    fn snapshots_keep_seven_days_hourly_past_the_first() {
+        let now = 100 * 86_400;
+        let list = vec![
+            snap(1, now - KEEP_SECS - 10, false),
+            // Two days ago, three autos in one hour: the newest of them stays.
+            snap(2, now - 2 * 86_400, true),
+            snap(3, now - 2 * 86_400 + 600, true),
+            snap(4, now - 2 * 86_400 + 1200, true),
+            // Today: every auto stays.
+            snap(5, now - 3000, true),
+            snap(6, now - 2400, true),
+            snap(7, now - 60, false),
+        ];
+        assert_eq!(expired(&list, now), ["001-arrange", "002-auto", "003-auto"]);
+        assert!(DENSE_SECS < KEEP_SECS);
+        let old_only = vec![snap(9, 0, true)];
+        assert!(expired(&old_only, now).is_empty(), "the newest stays, however old");
+    }
+
+    #[test]
+    fn named_ring_and_size_cap() {
+        let now = 10 * 86_400;
+        let list: Vec<Snap> = (1..=RING as u32 + 2).map(|n| snap(n, now - 100 + n as i64, false)).collect();
+        assert_eq!(expired(&list, now), ["001-arrange", "002-arrange"]);
+        let mut big: Vec<Snap> = (1..=4).map(|n| snap(n, now - 100 + n as i64, true)).collect();
+        for s in &mut big {
+            s.bytes = HISTORY_BYTES / 3;
+        }
+        assert_eq!(expired(&big, now), ["001-auto"], "the oldest go until the rest fit");
+    }
 }

@@ -98,6 +98,11 @@ impl Shell {
             "/tiles" => self.toggle_catalog(),
             // "/sessions": opens or closes the recent conversations (Super+Shift+A, sessions.rs).
             "/sessions" => self.toggle_sessions(),
+            // "/timeline": opens or closes the timeline (Super+H, timeline_ui.rs).
+            "/timeline" => self.toggle_timeline(),
+            _ if text.starts_with("/timeline ") => self.open_timeline(text["/timeline ".len()..].trim()),
+            // "/scrub back|forward|restore|cancel": the desktop time scrubber (Super+Alt+` held, scrub.rs).
+            _ if text.starts_with("/scrub ") => self.scrub_command(text["/scrub ".len()..].trim()),
             // "/overview": opens or closes the workspace overview (Super+`, overview.rs).
             "/overview" => self.overview.request(),
             // "/power": opens or closes the top bar's power menu (Super+Escape).

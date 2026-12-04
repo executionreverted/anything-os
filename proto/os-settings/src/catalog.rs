@@ -158,6 +158,12 @@ pub const ITEMS: &[Item] = items![
     "artifacts", "data", "l_artifacts", "", "files outputs dosyalar çıktılar";
     "clip_history", "data", "l_clip_history", "h_clip_history", "clipboard history copy paste privacy pano geçmiş kopyala yapıştır gizlilik";
     "clip_clear", "data", "l_clip_clear", "", "clipboard history forget delete pano geçmiş unut sil";
+    "tl_record", "data", "l_tl_record", "h_tl_record", "timeline history activity journal record privacy pause recall zaman çizelgesi geçmiş etkinlik kayıt gizlilik duraklat";
+    "tl_days", "data", "l_tl_days", "", "timeline retention keep days zaman çizelgesi saklama gün";
+    "tl_exclude", "data", "l_tl_exclude", "h_tl_exclude", "timeline exclude apps titles private password zaman çizelgesi hariç uygulama başlık gizli parola";
+    "tl_day", "data", "l_tl_day", "", "timeline day zaman çizelgesi gün";
+    "tl_delete_day", "data", "l_tl_delete_day", "", "timeline delete day forget zaman çizelgesi gün sil unut";
+    "tl_delete_all", "data", "l_tl_delete_all", "", "timeline delete all forget erase zaman çizelgesi tümünü sil unut";
     "snapshots", "data", "l_snapshots", "", "snapshot snapper backup restore rollback undo yedek geri yükle anlık görüntü";
     "updates_check", "updates", "l_updates_check", "h_updates_check", "check pending kontrol bekleyen";
     "updates_run", "updates", "l_updates_run", "h_updates_run", "upgrade install yükselt kur";

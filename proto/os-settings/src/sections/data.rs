@@ -9,6 +9,7 @@ use serde_json::json;
 impl Settings {
     pub(crate) fn load_data(&mut self, cx: &mut Context<Self>) {
         self.load_snapshots(cx);
+        self.load_timeline(cx);
         self.bg(
             cx,
             || (sys::attic_days(), sys::dir_info(&sys::attic_dir()), sys::dir_info(&sys::artifacts_dir())),
@@ -21,6 +22,7 @@ impl Settings {
 
     pub(super) fn data_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.rows(b, None, &["attic_days", "desktop_cleanup", "cleanup_days", "open_attic", "artifacts", "clip_history", "clip_clear"], cx);
+        self.timeline_rows(b, cx);
         self.snapshots_section(b, cx);
     }
 
@@ -50,6 +52,7 @@ impl Settings {
             "clip_history" => Ctl::Toggle(self.prefs.clipboard_history),
             "clip_clear" => Ctl::Action { label: i18n::t("clear").to_string(), value: String::new(), danger: true },
             "snapshots" => self.snapshots_ctl(),
+            _ if id.starts_with("tl_") => self.timeline_ctl(id),
             _ => Ctl::Hidden,
         }
     }
@@ -81,6 +84,7 @@ impl Settings {
                 let done = Some(i18n::t("clip_cleared").to_string());
                 self.row_work(id, done, cx, || sys::run("os-ctl", &["clip", "clear"]).map(|_| ()).map_err(|e| e.text()), |_, _| {});
             }
+            (_, v) if id.starts_with("tl_") => self.timeline_set(id, v, cx),
             _ => {}
         }
     }

@@ -424,6 +424,7 @@ impl Shell {
     /// os-ctl; `show` and `summarise` for scripts: the card as after that many minutes away, its key).
     pub(crate) fn away_command(&mut self, arg: &str) {
         let now = crate::keep::now_secs();
+        crate::timeline::presence(arg, now);
         let mut words = arg.split_whitespace();
         match (words.next(), words.next().and_then(|n| n.parse::<u64>().ok())) {
             (Some("idle"), secs) => {

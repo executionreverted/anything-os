@@ -261,6 +261,8 @@ pub struct Settings {
     pub data: Load<(sys::DirInfo, sys::DirInfo)>,
     pub data_msg: Msg,
     pub snapshots: Load<Vec<snapshots::Snapshot>>,
+    /// Settings > Data > Timeline (sections/timeline.rs).
+    pub tl: sections::timeline::Tl,
     // about
     pub about: Load<sys::About>,
 }
@@ -376,6 +378,7 @@ impl Settings {
             data: Load::Loading,
             data_msg: None,
             snapshots: Load::Loading,
+            tl: Default::default(),
             about: Load::Loading,
         };
         // Everything the grid's keys and the search rows show.

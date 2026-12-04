@@ -437,6 +437,7 @@ dependencies = [
  "os-memory",
  "os-protect",
  "os-rules",
+ "os-timeline",
  "serde_json",
 ]
 
@@ -458,6 +459,14 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "os-protect",
+ "serde_json",
+]
+
+[[package]]
+name = "os-timeline"
+version = "0.1.0"
+dependencies = [
+ "chrono",
  "serde_json",
 ]
 

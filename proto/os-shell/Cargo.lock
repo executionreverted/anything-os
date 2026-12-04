@@ -4039,6 +4039,7 @@ dependencies = [
  "os-rules",
  "os-sense",
  "os-sound",
+ "os-timeline",
  "os-ui",
  "os-wsfiles",
  "serde_json",
@@ -4053,6 +4054,14 @@ dependencies = [
  "cpal",
  "env_logger",
  "log",
+ "serde_json",
+]
+
+[[package]]
+name = "os-timeline"
+version = "0.1.0"
+dependencies = [
+ "chrono",
  "serde_json",
 ]
 

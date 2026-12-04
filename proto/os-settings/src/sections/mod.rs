@@ -25,6 +25,7 @@ mod power;
 mod remote;
 pub mod shortcuts;
 mod snapshots;
+pub mod timeline;
 mod sound;
 mod uisounds;
 mod updates;
