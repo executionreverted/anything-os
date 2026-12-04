@@ -251,6 +251,8 @@ pub fn source_every(src: &Value) -> u64 {
         (2, 5)
     } else if src.get("watch").is_some_and(Value::is_string) {
         (60, 600)
+    } else if src.get("watch").is_some_and(|w| w.get(0).is_some_and(|p| p == "gh")) {
+        (spec::action::GH_MIN_EVERY, 300)
     } else if src.get("watch").is_some() {
         (2, 10)
     } else {
@@ -1020,6 +1022,7 @@ mod tests {
         assert!(check_source(&json!({ "watch": "/etc/passwd" })).is_err());
         assert!(check_source(&json!({ "watch": ["rm", "-rf", "~"] })).is_err());
         assert_eq!(source_every(&json!({ "watch": ["df"] })), 10);
+        assert_eq!(source_every(&json!({ "watch": ["gh", "api", "/notifications"], "every": 5 })), 120);
     }
 
     #[test]

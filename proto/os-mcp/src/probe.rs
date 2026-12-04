@@ -103,15 +103,18 @@ fn watch(w: &Value) -> Result<Value, String> {
     }
     let argv: Vec<String> = w.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
     let run = crate::spec::action::check_read(&argv)?;
-    let out = Command::new("timeout")
-        .arg(LIMIT)
-        .args(run.argv.iter().map(|a| at(a)))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run: {e}"))?;
+    let gh = crate::spec::action::is_gh(&run.argv);
+    let limit = if gh { crate::spec::action::GH_TIMEOUT_S.to_string() } else { LIMIT.to_string() };
+    let out = Command::new("timeout").arg(&limit).args(run.argv.iter().map(|a| at(a))).stdin(Stdio::null()).stderr(if gh { Stdio::piped() } else { Stdio::null() }).output();
+    let out = match out {
+        Ok(o) => o,
+        Err(e) if gh => return Ok(crate::spec::action::gh_error_data(&e.to_string())),
+        Err(e) => return Err(format!("could not run: {e}")),
+    };
     if !out.status.success() {
-        return Err(format!("{} failed", run.argv[0]));
+        // timeout(1) exits 127 when gh itself is not installed.
+        let why = if out.status.code() == Some(127) { "no such file".to_string() } else { String::from_utf8_lossy(&out.stderr).into_owned() };
+        return if gh { Ok(crate::spec::action::gh_error_data(&why)) } else { Err(format!("{} failed", run.argv[0])) };
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "text": text })))

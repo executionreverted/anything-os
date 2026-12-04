@@ -11,6 +11,7 @@
 //! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
 //! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
 //! workspace compose turns (workspaces.rs).
+mod agentstate;
 mod artifact;
 mod attic;
 mod autofix;
@@ -136,6 +137,14 @@ fn main() {
         ["--caps"] => println!("{}", json!(workspaces::CAPS)),
         // The tile catalog with its previews, for the shell's catalog panel (catalog.rs).
         ["catalog"] => println!("{}", catalog::dump()),
+        // Read-only facts about the agent for the catalog's agent widgets (agentstate.rs).
+        ["agent-state", what] => match agentstate::run(what) {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        },
         ["seed-fixed", "--defs", path] => match workspaces::seed_fixed(path) {
             Ok(text) => println!("{text}"),
             Err(e) => {
@@ -196,7 +205,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp catalog | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp catalog | os-mcp agent-state <what> | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
             std::process::exit(2);
         }
     }

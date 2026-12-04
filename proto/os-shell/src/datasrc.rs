@@ -155,6 +155,11 @@ fn watch(w: &Value) -> Result<Value, String> {
         None if a == "~" => crate::home_dir().to_string_lossy().into_owned(),
         None => a.clone(),
     }));
+    if os_genui::action::is_gh(&run.argv) {
+        // A gh read that fails is data, not an error: the tile says gh is missing, signed out or rate limited.
+        let out = crate::actions::run_with_timeout(cmd, Duration::from_secs(os_genui::action::GH_TIMEOUT_S));
+        return Ok(out.map_or_else(|why| os_genui::action::gh_error_data(&why), |o| parse_body(&String::from_utf8_lossy(&o))));
+    }
     let out = crate::actions::run_with_timeout(cmd, Duration::from_secs(3))?;
     Ok(parse_body(&String::from_utf8_lossy(&out)))
 }
@@ -225,6 +230,9 @@ pub fn every(source: &Value) -> Duration {
     } else if source.get("watch").is_some_and(Value::is_string) {
         // inotify reads it again as it changes; this is the safety net.
         (60, 600)
+    } else if source.get("watch").is_some_and(|w| w.get(0).is_some_and(|p| p == "gh")) {
+        // GitHub's rate limit: never faster than every two minutes.
+        (os_genui::action::GH_MIN_EVERY, 300)
     } else if source.get("watch").is_some() {
         (2, 10)
     } else {
@@ -583,6 +591,9 @@ mod tests {
         assert_eq!(every(&json!({ "windows": true })), Duration::from_secs(5));
         assert_eq!(every(&json!({ "watch": ["df", "-h"], "every": 1 })), Duration::from_secs(2));
         assert_eq!(every(&json!({ "watch": "~/notes" })), Duration::from_secs(600));
+        // GitHub's rate limit: a gh source is never faster than every two minutes.
+        assert_eq!(every(&json!({ "watch": ["gh", "api", "/notifications"], "every": 5 })), Duration::from_secs(120));
+        assert_eq!(every(&json!({ "watch": ["gh", "api", "/notifications"] })), Duration::from_secs(300));
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //! | hyprctl       | dispatch with exactly one of these Lua dispatches (Hyprland's Lua config):           |
 //! |               | `hl.dsp.focus({ workspace = N })` (N 1..99) or                                     |
 //! |               | `hl.dsp.focus({ window = "class:NAME" })` (NAME letters, digits, . _ -)            |
-//! | os-term, os-settings, os-agents | no arguments                                                       |
+//! | os-term, os-settings, os-agents | no arguments (os-term also exactly `--class os-popup -e gh auth login`) |
 //! | os-files      | no arguments, or one folder path (~/… or /…, no `..`)                               |
 //!
 //! Every argv: 1..=16 strings, each at most 256 characters, no control characters, no `{{` bindings
@@ -78,6 +78,8 @@ pub fn check(argv: &[String]) -> Result<Run, String> {
         }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The one os-term with arguments: GitHub's sign-in in a floating terminal (os-popup is floated and centred).
+    let gh_sign_in = program == "os-term" && args == ["--class", "os-popup", "-e", "gh", "auth", "login"];
     let detach = matches!(program.as_str(), "os-term" | "os-files" | "os-settings" | "os-agents" | "xdg-open");
     let verdict = match program.as_str() {
         "playerctl" => playerctl(&args),
@@ -95,7 +97,7 @@ pub fn check(argv: &[String]) -> Result<Run, String> {
         },
         "hyprctl" => hyprctl(&args),
         "os-term" | "os-settings" | "os-agents" => {
-            if args.is_empty() {
+            if args.is_empty() || gh_sign_in {
                 Ok(())
             } else {
                 Err(format!("{program} takes no arguments"))
@@ -115,7 +117,120 @@ pub fn check(argv: &[String]) -> Result<Run, String> {
 }
 
 /// The programs a `watch` source may read (their output is the tile's data).
-pub const READERS: [&str; 9] = ["playerctl", "wpctl", "pactl", "brightnessctl", "date", "uptime", "df", "free", "uname"];
+pub const READERS: [&str; 10] = ["playerctl", "wpctl", "pactl", "brightnessctl", "date", "uptime", "df", "free", "uname", "gh"];
+
+/// GitHub's API allows 5000 requests an hour; a gh source refreshes at most this often (seconds).
+pub const GH_MIN_EVERY: u64 = 120;
+/// How long a gh read may take (it talks to the network).
+pub const GH_TIMEOUT_S: u64 = 15;
+/// A gh --jq filter may be this long (other arguments: 256).
+const GH_JQ_MAX: usize = 600;
+
+/// The argv runs the GitHub CLI.
+pub fn is_gh(argv: &[String]) -> bool {
+    argv.first().is_some_and(|p| p == "gh")
+}
+
+/// What a failed gh read means for the tile: "missing" (not installed), "auth" (not signed in), "rate"
+/// (rate limited) or "net" (anything else). `msg` is gh's stderr or the spawn error.
+pub fn gh_failure(msg: &str) -> &'static str {
+    let m = msg.to_ascii_lowercase();
+    if m.contains("rate limit") || m.contains("http 429") || m.contains("secondary") {
+        "rate"
+    } else if m.contains("gh auth login") || m.contains("not logged") || m.contains("http 401") || m.contains("bad credentials") || m.contains("authentication") {
+        "auth"
+    } else if m.contains("no such file") || m.contains("not found") && !m.contains("http 404") || m.contains("cannot find") || m.contains("os error 2") {
+        "missing"
+    } else {
+        "net"
+    }
+}
+
+/// What the tile reads when its gh source failed: {"gh_error": kind}, so the spec shows an honest state.
+pub fn gh_error_data(msg: &str) -> Value {
+    serde_json::json!({ "gh_error": gh_failure(msg) })
+}
+
+/// A GitHub owner or repository name.
+fn gh_name(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s != "." && s != ".." && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// A `gh api` path: only these GET endpoints (with an optional plain query string):
+/// /repos/O/R, /repos/O/R/{pulls,issues,releases,commits,events,actions/runs}, /notifications, /user,
+/// /user/repos, /users/U/events[/public], /search/issues.
+fn gh_api_path(path: &str) -> bool {
+    let (p, query) = path.split_once('?').map_or((path, ""), |(p, q)| (p, q));
+    if !query.chars().all(|c| c.is_ascii_alphanumeric() || "_=&.,:%+-@/".contains(c)) || query.len() > 200 || query.contains("..") {
+        return false;
+    }
+    let segs: Vec<&str> = p.trim_start_matches('/').split('/').collect();
+    match segs.as_slice() {
+        ["notifications"] | ["user"] | ["user", "repos"] | ["search", "issues"] => true,
+        ["users", u, "events"] | ["users", u, "events", "public"] => gh_name(u, 39),
+        ["repos", o, r] => gh_name(o, 39) && gh_name(r, 100),
+        ["repos", o, r, "pulls" | "issues" | "releases" | "commits" | "events"] => gh_name(o, 39) && gh_name(r, 100),
+        ["repos", o, r, "actions", "runs"] => gh_name(o, 39) && gh_name(r, 100),
+        _ => false,
+    }
+}
+
+/// A --jq filter: gojq runs it inside gh, so it may reshape the JSON but must not reach the environment
+/// (`env`, `$ENV` would print GH_TOKEN) or write anywhere (`debug`, `stderr`, `input`).
+fn gh_jq(expr: &str) -> bool {
+    const REFUSED: [&str; 11] = ["env", "ENV", "$ENV", "input", "inputs", "input_filename", "debug", "stderr", "halt", "halt_error", "import"];
+    !expr.is_empty()
+        && !expr.contains("include")
+        && !expr.contains("$__")
+        && expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).all(|t| !REFUSED.contains(&t))
+}
+
+/// `gh` subcommands that only read. Flags take one value each: --json FIELDS, --jq EXPR, -R/--repo O/R,
+/// --limit N, --state S, --author/--assignee/--label/--branch/--workflow/--status/--search V (list
+/// commands). Never `auth`, `secret`, `ssh-key`, `config`, `alias`, `extension`, create/edit/merge/close...
+fn gh_read(args: &[&str]) -> bool {
+    let rest: &[&str] = match args {
+        ["api", path, rest @ ..] => {
+            return gh_api_path(path) && match rest {
+                [] => true,
+                ["--jq" | "-q", expr] => gh_jq(expr),
+                _ => false,
+            };
+        }
+        ["pr", "list" | "status", rest @ ..] | ["issue", "list", rest @ ..] | ["run", "list", rest @ ..] | ["release", "list", rest @ ..] | ["repo", "view", rest @ ..] => rest,
+        _ => return false,
+    };
+    let mut i = 0;
+    // `gh repo view [O/R]`: one optional positional.
+    if args[0] == "repo" {
+        if let Some(r) = rest.first().filter(|r| !r.starts_with('-')) {
+            let Some((o, n)) = r.split_once('/') else { return false };
+            if !gh_name(o, 39) || !gh_name(n, 100) {
+                return false;
+            }
+            i = 1;
+        }
+    }
+    while i < rest.len() {
+        let Some(v) = rest.get(i + 1) else { return false };
+        let ok = match rest[i] {
+            "--json" => !v.is_empty() && v.split(',').all(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric())),
+            "--jq" | "-q" => gh_jq(v),
+            "-R" | "--repo" => v.split_once('/').is_some_and(|(o, n)| gh_name(o, 39) && gh_name(n, 100)),
+            "--limit" | "-L" => v.parse::<u32>().is_ok_and(|n| (1..=100).contains(&n)),
+            "--state" | "-s" => ["open", "closed", "merged", "all"].contains(v),
+            "--author" | "-A" | "--assignee" | "-a" | "--label" | "-l" | "--branch" | "-b" | "--workflow" | "-w" | "--status" | "--search" | "-S" => {
+                !v.is_empty() && !v.starts_with('-')
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        i += 2;
+    }
+    true
+}
 
 /// Checks a `watch` source's argv: a read-only command whose output the tile shows, refreshed on its
 /// interval. The same argv rules as [`check`] (no shell, no bindings); each program only with the
@@ -125,7 +240,9 @@ pub const READERS: [&str; 9] = ["playerctl", "wpctl", "pactl", "brightnessctl", 
 /// uptime [-p], df [-h] [-P] [~/…|/…], free [-h|-m|-g], uname [-r|-n|-m|-a].
 pub fn check_read(argv: &[String]) -> Result<Run, String> {
     let Some((program, args)) = argv.split_first() else { return Err("watch: an argv, e.g. [\"df\", \"-h\", \"/\"]".into()) };
-    if argv.len() > MAX_ARGS || argv.iter().any(|a| a.contains("{{") || a.chars().count() > MAX_ARG_LEN || a.chars().any(char::is_control)) {
+    // A gh --jq filter may be longer than an ordinary argument.
+    let max_len = if program == "gh" { GH_JQ_MAX } else { MAX_ARG_LEN };
+    if argv.len() > MAX_ARGS || argv.iter().any(|a| a.contains("{{") || a.chars().count() > max_len || a.chars().any(char::is_control)) {
         return Err("watch: at most 16 plain arguments (no bindings, no control characters)".into());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -166,6 +283,7 @@ pub fn check_read(argv: &[String]) -> Result<Run, String> {
         "df" => args.iter().all(|a| ["-h", "-P"].contains(a) || path_ok(a)),
         "free" => matches!(args.as_slice(), [] | ["-h" | "-m" | "-g"]),
         "uname" => matches!(args.as_slice(), [] | ["-r" | "-n" | "-m" | "-a"]),
+        "gh" => gh_read(&args),
         other => {
             return Err(format!("watch: \"{other}\" is not a program a tile may read (allowed: {}); a `command` source runs anything else", READERS.join(", ")))
         }
@@ -337,6 +455,90 @@ mod tests {
         }
     }
     use serde_json::json;
+
+    #[test]
+    fn gh_reads_only_the_fixed_get_set() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for ok in [
+            &["gh", "api", "/repos/octo/hello"][..],
+            &["gh", "api", "repos/octo/hello/pulls?state=open&per_page=10", "--jq", "[.[] | {t: .title}]"],
+            &["gh", "api", "/repos/octo/hello/actions/runs?branch=main&per_page=5"],
+            &["gh", "api", "/repos/octo/hello/commits?per_page=1"],
+            &["gh", "api", "/repos/octo/hello/releases"],
+            &["gh", "api", "/repos/octo/hello/events"],
+            &["gh", "api", "/notifications?all=false"],
+            &["gh", "api", "/user/repos?sort=pushed&per_page=8"],
+            &["gh", "api", "/users/octo/events"],
+            &["gh", "api", "/search/issues?q=is:pr+is:open+author:@me"],
+            &["gh", "pr", "list", "--json", "title,number", "--limit", "5", "-R", "octo/hello"],
+            &["gh", "pr", "status", "--json", "currentBranch"],
+            &["gh", "pr", "list", "--search", "review-requested:@me", "--json", "title"],
+            &["gh", "issue", "list", "--state", "open", "--json", "title", "--jq", ".[0]"],
+            &["gh", "run", "list", "--branch", "main", "--json", "status,conclusion"],
+            &["gh", "repo", "view", "octo/hello", "--json", "stargazerCount"],
+            &["gh", "release", "list", "--json", "tagName", "--limit", "3"],
+        ] {
+            assert!(check_read(&argv(ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            &["gh", "auth", "token"][..],
+            &["gh", "auth", "login"],
+            &["gh", "auth", "status", "--show-token"],
+            &["gh", "secret", "list"],
+            &["gh", "config", "get", "oauth_token"],
+            &["gh", "ssh-key", "list"],
+            &["gh", "pr", "create", "--title", "x"],
+            &["gh", "pr", "merge", "1"],
+            &["gh", "issue", "close", "1"],
+            &["gh", "repo", "delete", "octo/hello"],
+            &["gh", "api", "/repos/octo/hello", "-X", "DELETE"],
+            &["gh", "api", "/repos/octo/hello/issues", "-f", "title=x"],
+            &["gh", "api", "/repos/octo/hello/issues", "--method", "POST"],
+            &["gh", "api", "/repos/octo/hello/issues", "--input", "x.json"],
+            &["gh", "api", "/repos/octo/hello/issues", "-H", "Authorization: x"],
+            &["gh", "api", "graphql"],
+            &["gh", "api", "/user/keys"],
+            &["gh", "api", "/user/emails"],
+            &["gh", "api", "/repos/octo/hello/actions/secrets"],
+            &["gh", "api", "/repos/octo/hello/hooks"],
+            &["gh", "api", "/repos/../x"],
+            &["gh", "api", "/repos/octo/hello/issues?x=$(id)"],
+            &["gh", "api", "https://evil.example/repos/octo/hello"],
+            &["gh", "api", "/repos/octo/hello", "--jq", "env"],
+            &["gh", "api", "/repos/octo/hello", "--jq", "$ENV.GH_TOKEN"],
+            &["gh", "api", "/repos/octo/hello", "--jq", "input"],
+            &["gh", "api", "/repos/octo/hello", "--jq", "{{x}}"],
+            &["gh", "pr", "list", "--web"],
+            &["gh", "pr", "list", "--limit", "5000"],
+            &["gh", "pr", "list", "--repo", "octo"],
+            &["gh", "pr", "view", "1"],
+            &["gh", "repo", "view", "--web"],
+            &["gh", "repo", "clone", "octo/hello"],
+            &["gh", "extension", "install", "x"],
+            &["gh"],
+        ] {
+            assert!(check_read(&argv(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn gh_failures_are_told_apart() {
+        assert_eq!(gh_failure("To get started with GitHub CLI, please run:  gh auth login"), "auth");
+        assert_eq!(gh_failure("gh: HTTP 401: Bad credentials"), "auth");
+        assert_eq!(gh_failure("gh: HTTP 403: API rate limit exceeded for user"), "rate");
+        assert_eq!(gh_failure("No such file or directory (os error 2)"), "missing");
+        assert_eq!(gh_failure("gh: HTTP 404: Not Found"), "net");
+        assert_eq!(gh_failure("timed out after 15 s"), "net");
+        assert!(is_gh(&["gh".to_string()]) && !is_gh(&["df".to_string()]));
+    }
+
+    #[test]
+    fn the_sign_in_terminal_is_the_one_os_term_with_arguments() {
+        assert!(parse(&json!(["os-term", "--class", "os-popup", "-e", "gh", "auth", "login"])).unwrap().detach);
+        for bad in [json!(["os-term", "-e", "gh", "auth", "login"]), json!(["os-term", "--class", "os-popup", "-e", "gh", "auth", "token"]), json!(["os-term", "--class", "os-popup", "-e", "sh"])] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
 
     fn ok(v: Value) -> bool {
         parse(&v).is_ok()
