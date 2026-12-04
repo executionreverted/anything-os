@@ -1,7 +1,7 @@
 //! One tile on the grid (Instrument Grid): a 34 px header strip (its index on the workspace, the name in
 //! tracked mono caps, a pin when the user pinned it, the square hue chip, the edit-mode keys) over a 1 px
-//! seam, then the body (the agent's spec), the tile's next-step chips, the footer (live dot and data
-//! freshness, retry), the print-in cover and the resize grip. Every tile is the theme's one panel colour;
+//! seam, then the body (the agent's spec), the tile's next-step chips, the footer (a broken source's reason and
+//! retry key), the print-in cover and the resize grip. Every tile is the theme's one panel colour;
 //! a failing or attention state tints the cell (`cell_state`).
 use crate::canvas::Palette;
 use crate::deskmotion::{TileDraw, PRINT_RISE};
@@ -219,7 +219,7 @@ impl Shell {
             );
         }
 
-        // Footer: a live dot and the data's age for data-bound tiles; a broken source says why and offers retry.
+        // Footer: empty while the source is healthy; a broken source says why and offers retry.
         let mut footer = div()
             .flex_none()
             .h(px(FOOTER_H))
@@ -229,15 +229,12 @@ impl Shell {
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
             .text_color(pal.faint);
-        if let Some((text, bad)) = self.source_status(id) {
-            if !bad {
-                footer = footer.child(div().flex_none().size(px(5.0)).rounded_full().bg(pal.muted));
-            }
+        // A healthy source says nothing (a live tile just works); only a broken one says why.
+        if let Some((text, true)) = self.source_status(id) {
             footer = footer.child(
                 div()
                     .id(gpui::SharedString::from(format!("age-{id}")))
-                    .text_color(if bad { style::red() } else { pal.faint }) // red: NEEDS-YOU
-                    .when(!bad, |d| d.tooltip(tip(i18n::t("live"))))
+                    .text_color(style::red()) // red: NEEDS-YOU
                     .child(text),
             );
         }
