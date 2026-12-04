@@ -1,0 +1,11 @@
+[package]
+name = "os-sense"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic entity detection in text (dates, codes, URLs, amounts, ...) so the UI can offer action chips without a model"
+
+[dependencies]
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[workspace]
