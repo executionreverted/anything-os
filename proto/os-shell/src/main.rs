@@ -33,6 +33,7 @@ mod dock;
 mod emoji;
 mod expanded;
 mod fallback;
+mod fence;
 mod fx;
 mod grab;
 mod recdot;

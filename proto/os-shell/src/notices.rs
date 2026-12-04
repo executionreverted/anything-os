@@ -260,15 +260,16 @@ fn digest_prompt(notes: &[&Note]) -> String {
         .iter()
         .map(|n| {
             let app = if n.app.is_empty() { "unknown app" } else { n.app.as_str() };
-            let body = if n.body.is_empty() { String::new() } else { format!(": {}", n.body) };
-            format!("- {app}, {}: {}{body}", chrono::TimeZone::timestamp_opt(&chrono::Local, n.at as i64, 0).single().map_or(String::new(), |t| t.format("%H:%M").to_string()), n.summary)
+            let body = if n.body.is_empty() { String::new() } else { format!(" body {}", crate::fence::quote(&n.body)) };
+            let at = chrono::TimeZone::timestamp_opt(&chrono::Local, n.at as i64, 0).single().map_or(String::new(), |t| t.format("%H:%M").to_string());
+            format!("- {at} app {} title {}{body}", crate::fence::quote(app), crate::fence::quote(&n.summary))
         })
         .collect();
     format!(
         "[OS notifications] These notifications were held while I was busy. Give me a short digest in {}: what \
          needs me, what can wait, what is noise. One or two sentences; no tiles unless something needs a follow-up.\n{}",
         i18n::lang_name(),
-        lines.join("\n")
+        crate::fence::block("notifications", &lines)
     )
 }
 
