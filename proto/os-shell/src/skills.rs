@@ -258,4 +258,51 @@ mod tests {
         assert_eq!(active_source("npx @zed-industries/claude-code-acp"), Some(Source::Claude));
         assert_eq!(active_source("gemini --acp"), None);
     }
+
+    /// A name the Agent Skills spec accepts: 1-64 lowercase letters, digits and single hyphens, no
+    /// hyphen at either end.
+    fn spec_name(name: &str) -> bool {
+        (1..=64).contains(&name.len())
+            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !name.starts_with('-')
+            && !name.ends_with('-')
+            && !name.contains("--")
+    }
+
+    /// Every skill the image ships (image/rootfs/etc/os/skills) has Agent Skills frontmatter: only the
+    /// spec's top-level fields, a name equal to its folder, a description of 1-1024 characters that a
+    /// strict YAML parser reads as one plain value, and relative links to files that exist.
+    #[test]
+    fn shipped_skills_follow_the_agent_skills_spec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image/rootfs/etc/os/skills");
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(&root).expect("the image's skills folder").flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        folders.sort();
+        assert!(folders.len() >= 3, "{folders:?}");
+        for folder in folders {
+            let dir = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = std::fs::read_to_string(folder.join("SKILL.md")).unwrap_or_else(|e| panic!("{dir}: {e}"));
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), Some("---"), "{dir}: frontmatter first");
+            let front: Vec<&str> = lines.by_ref().take_while(|l| *l != "---").collect();
+            for line in front.iter().filter(|l| !l.starts_with(char::is_whitespace) && !l.starts_with('#')) {
+                let key = line.split_once(':').map_or(*line, |(k, _)| k);
+                assert!(["name", "description", "license", "compatibility", "metadata", "allowed-tools"].contains(&key), "{dir}: field {key}");
+            }
+            let raw = front.iter().find_map(|l| l.strip_prefix("description:")).map(str::trim).unwrap_or_default();
+            assert!(raw.starts_with('"') || !(raw.contains(": ") || raw.contains(" #")), "{dir}: quote a description with \": \" or \" #\"");
+            let (name, description) = parse(&text, "");
+            assert!(spec_name(&name) && name == dir, "{dir}: name \"{name}\"");
+            assert!((1..=1024).contains(&description.chars().count()), "{dir}: description length {}", description.chars().count());
+            let body = lines.collect::<Vec<_>>().join("\n");
+            for link in body.split("](").skip(1).filter_map(|s| s.split(')').next()).filter(|l| !l.contains("://")) {
+                assert!(folder.join(link).is_file(), "{dir}: link {link}");
+            }
+        }
+    }
+
+    #[test]
+    fn skill_names_follow_the_spec() {
+        assert!(spec_name("tile-builder") && spec_name("system") && spec_name("a1"));
+        assert!(!spec_name("") && !spec_name("Tile") && !spec_name("-x") && !spec_name("x-") && !spec_name("a--b") && !spec_name(&"a".repeat(65)));
+    }
 }

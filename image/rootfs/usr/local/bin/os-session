@@ -6,6 +6,8 @@
 #   and the discrete GPU stays asleep until a program is started with prime-run.
 # - Runs the os-power watcher, which keeps $XDG_RUNTIME_DIR/os/power current.
 #   os-session gpu   print the GPU decision and exit (OS_SYSFS=<dir> tests it against a fake sysfs).
+# - Links the OS's agent skills into the coding harnesses' skill folders (link_skills).
+#   os-session skills   link them and exit (OS_SKILLS_DIR=<dir> tests it against other skills).
 STATE_DIR=$HOME/.local/state
 LOG=$STATE_DIR/os-shell.log
 MODE_FILE=$STATE_DIR/render-mode
@@ -145,6 +147,37 @@ if [ "${1:-}" = gpu ]; then
   exit 0
 fi
 
+# ---------------------------------------------------------------- agent skills
+
+# The OS's skills (/etc/os/skills/<name>/SKILL.md, root-owned) for the harnesses that only read their
+# own folders: Claude Code (~/.claude/skills), Codex (~/.agents/skills, which OpenCode reads too) and,
+# when installed, Antigravity (~/.gemini/config/skills). OpenCode gets /etc/os/skills from
+# /etc/os/opencode.json. One link per skill, made only where that name is free: the user's own skill
+# of the same name wins and is never touched. Links into the OS folder whose skill is gone are removed.
+SKILLS_DIR=${OS_SKILLS_DIR:-/etc/os/skills}
+link_skills() {
+  local dest skill name link
+  local targets=("$HOME/.claude/skills" "$HOME/.agents/skills")
+  [ -d "$HOME/.gemini" ] && targets+=("$HOME/.gemini/config/skills")
+  for dest in "${targets[@]}"; do
+    for link in "$dest"/*; do
+      [ -L "$link" ] && [ ! -e "$link" ] && [[ $(readlink "$link") == "$SKILLS_DIR"/* ]] && rm -f "$link"
+    done
+    [ -d "$SKILLS_DIR" ] || continue
+    mkdir -p "$dest" || continue
+    for skill in "$SKILLS_DIR"/*/; do
+      [ -f "$skill/SKILL.md" ] || continue
+      name=$(basename "$skill")
+      [ -e "$dest/$name" ] || [ -L "$dest/$name" ] || ln -s "$SKILLS_DIR/$name" "$dest/$name"
+    done
+  done
+}
+
+if [ "${1:-}" = skills ]; then
+  link_skills
+  exit 0
+fi
+
 # ---------------------------------------------------------------- session
 
 mkdir -p "$STATE_DIR"
@@ -177,6 +210,8 @@ if ! compgen -G "$keyrings/*.keyring" >/dev/null; then
 fi
 systemctl --user start gcr-ssh-agent.socket 2>/dev/null   # enabled globally; idempotent
 export SSH_AUTH_SOCK=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh
+
+link_skills 2>>"$LOG"
 
 detect_gpus
 apply_gpus
