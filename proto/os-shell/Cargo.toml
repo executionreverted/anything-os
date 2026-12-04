@@ -29,6 +29,8 @@ os-memory = { path = "../os-memory" }
 os-rules = { path = "../os-rules" }
 # Collections: typed record stores tiles share (datasrc.rs sources, tileapps.rs writes, ledger.rs undo).
 os-collections = { path = "../os-collections" }
+# Entities in text (a launcher query, a pasted clipboard entry, a notification) become action chips (sense.rs).
+os-sense = { path = "../os-sense" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"

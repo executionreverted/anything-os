@@ -139,6 +139,14 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        // One tool from the command line (the shell's action chips): `os-mcp tool <name> '<json args>'`.
+        ["tool", name, json] => match registry::call(name, &serde_json::from_str(json).unwrap_or(json!({}))) {
+            Ok(reply) => println!("{}", reply.text),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         ["desktop-revert", name] => match desktop::revert(name) {
             Ok(text) => println!("{text}"),
             Err(e) => {
@@ -147,7 +155,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
             std::process::exit(2);
         }
     }

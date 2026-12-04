@@ -12,8 +12,9 @@
 //! `os-ctl launcher [clipboard|emoji]` opens a mode; the same mode again closes the launcher.
 use crate::fx::Fx;
 use crate::island::{slab_el, Slab, Target};
-use crate::{apps, clipboard, emoji, home_dir, i18n, style, Shell};
+use crate::{apps, clipboard, emoji, home_dir, i18n, sense, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,8 @@ const GRID_COLS: usize = 10;
 const GRID_ROWS: usize = 5;
 const CELL_H: f32 = 46.0;
 const FOOT_H: f32 = 30.0;
+/// The action chips' strip under the query line.
+const CHIP_STRIP_H: f32 = 40.0;
 
 /// What the launcher lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,6 +100,8 @@ pub(crate) struct Launcher {
     emoji_recent: Vec<String>,
     /// The emoji grid's first visible row.
     scroll: usize,
+    /// The chips of the text last analysed (the text they came from, so a frame reuses them).
+    chip_cache: RefCell<(String, Vec<sense::Chip>)>,
 }
 
 fn app_dirs() -> Vec<PathBuf> {
@@ -143,6 +148,7 @@ impl Launcher {
             clips: Vec::new(),
             emoji_recent: Vec::new(),
             scroll: 0,
+            chip_cache: RefCell::default(),
         };
         l.refresh();
         l
@@ -203,6 +209,31 @@ impl Launcher {
     /// The emoji for the current query (indices into the table).
     fn emoji_results(&self) -> Vec<usize> {
         emoji::search(&i18n::lower(self.query.trim()), &self.emoji_recent)
+    }
+
+    /// The action chips for what the user typed (apps), or for the clipboard entry selected in the list.
+    /// Only that text is analysed: the history is never scanned, and images have no chips.
+    fn chips(&self) -> Vec<sense::Chip> {
+        let text = match self.mode {
+            Mode::Apps => self.query.trim().to_string(),
+            Mode::Clipboard => self.clip_results().get(self.sel).map(|i| &self.clips[*i]).filter(|c| !c.image).map(|c| c.line.clone()).unwrap_or_default(),
+            Mode::Emoji => String::new(),
+        };
+        let mut cache = self.chip_cache.borrow_mut();
+        if cache.0 != text {
+            let chips = if text.is_empty() { Vec::new() } else { sense::chips(&text, chrono::Local::now().naive_local()) };
+            *cache = (text, chips);
+        }
+        cache.1.clone()
+    }
+
+    /// The strip's height: one row when there are chips.
+    fn strip_h(&self) -> f32 {
+        if self.chips().is_empty() {
+            0.0
+        } else {
+            CHIP_STRIP_H
+        }
     }
 
     /// Rows the keyboard moves over: apps and the "ask the agent" row, clipboard entries (at least the
@@ -532,6 +563,7 @@ impl Shell {
         let l = &mut self.island.launcher;
         l.open = false;
         l.clips.clear();
+        l.chip_cache.take();
     }
 
     /// Keys while the launcher is open (it takes every key).
@@ -625,7 +657,7 @@ impl Shell {
             Mode::Apps | Mode::Clipboard => l.count() as f32 * ROW_H,
             Mode::Emoji => l.count().div_ceil(GRID_COLS).clamp(1, GRID_ROWS) as f32 * CELL_H + FOOT_H,
         };
-        Target::new(w, PAD * 2.0 + HEAD_H + body, style::RADIUS_PANEL)
+        Target::new(w, PAD * 2.0 + HEAD_H + l.strip_h() + body, style::RADIUS_PANEL)
     }
 
     /// The launcher's content: the query line and the current mode's rows, with the shared slab on the
@@ -642,7 +674,8 @@ impl Shell {
             Mode::Emoji => false,
         };
         let slab_row = slab.then_some(sel);
-        if l.slab.to(slab_row, PAD + HEAD_H + sel as f32 * ROW_H) {
+        let strip_h = l.strip_h();
+        if l.slab.to(slab_row, PAD + HEAD_H + strip_h + sel as f32 * ROW_H) {
             self.island.wake();
         }
         let l = &self.island.launcher;
@@ -691,8 +724,60 @@ impl Shell {
             .p(px(PAD))
             .when(slab, |d| d.child(slab_el(PAD, PAD, slab_y, ROW_H, false)))
             .child(head)
+            .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(body)
             .into_any_element()
+    }
+
+    /// The chips' strip: the first (the answer, the code, the link) filled in the action colour, each
+    /// with its Alt+number key. A guess says so.
+    fn render_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut strip = div().h(px(CHIP_STRIP_H)).px(px(8.0)).flex().items_center().gap(px(8.0)).overflow_hidden();
+        for (i, c) in self.island.launcher.chips().into_iter().enumerate() {
+            let first = i == 0;
+            let ink = if first { style::accent_ink() } else { style::text() };
+            let faint = if first { style::accent_ink() } else { style::faint() };
+            strip = strip.child(
+                div()
+                    .id(("chip", i))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(first, |d| d.bg(style::accent()).border_color(style::accent()))
+                    .when(!first, |d| d.bg(style::key()).border_color(style::edge()).hover(|s| s.border_color(style::edge_lit())))
+                    .child(mono(10.0, ink, c.label.clone()))
+                    .when(!c.detail.is_empty(), |d| d.child(div().max_w(px(150.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(faint).child(c.detail.clone())))
+                    .when(c.guess, |d| d.child(mono(9.0, faint, i18n::t("sense_guess").to_string())))
+                    .child(mono(9.0, faint, format!("⌥{}", i + 1)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _e, _w, cx| {
+                            this.launcher_chip(i);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        strip.into_any_element()
+    }
+
+    /// Runs chip `i` of the strip and closes the launcher; the caption says what happened.
+    pub(crate) fn launcher_chip(&mut self, i: usize) {
+        let Some(chip) = self.island.launcher.chips().get(i).cloned() else { return };
+        self.close_launcher();
+        self.fx(Fx::MenuSelect, None);
+        if let Some(key) = sense::run(&chip) {
+            let text = if key == "copied" { chip.arg.as_str() } else { chip.note.as_str() };
+            self.show_caption(i18n::t(key), text, false, 1.8);
+        }
     }
 
     /// A list row: hovering selects it, a click activates it.

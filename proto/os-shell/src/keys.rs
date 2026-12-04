@@ -110,7 +110,11 @@ impl Shell {
         }
         // The launcher takes every key while it is open (it closes when the input opens).
         if self.island.launcher.open {
-            self.launcher_key(key, typed.as_deref());
+            // Alt+1..4 runs the action chip under the query line.
+            match key.parse::<usize>() {
+                Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1),
+                _ => self.launcher_key(key, typed.as_deref()),
+            }
             cx.stop_propagation();
             cx.notify();
             return;

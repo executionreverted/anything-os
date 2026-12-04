@@ -13,7 +13,7 @@
 use crate::fx::Fx;
 use crate::island::Target;
 use crate::notifyd::{self, Bus, Closed, Event, Incoming, Urgency};
-use crate::{i18n, style, Shell};
+use crate::{apps, i18n, sense, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage};
 use os_ui::icons::{icon, tip, Icon};
 use serde_json::{json, Value};
@@ -372,6 +372,14 @@ impl Shell {
         self.fx(Fx::MenuSelect, None);
     }
 
+    /// COPY CODE on a toast: the code from the notification goes to the clipboard and the toast leaves.
+    fn copy_note_code(&mut self, id: u32, code: &str) {
+        apps::spawn(&format!("wl-copy -- {}", crate::launcher::quote(code)));
+        self.dismiss_toast(id);
+        self.fx(Fx::MenuSelect, None);
+        self.show_caption(i18n::t("copied"), "", false, 1.5);
+    }
+
     /// Hides the toast; the notification stays in the history.
     fn dismiss_toast(&mut self, id: u32) {
         self.notices.toast = None;
@@ -473,7 +481,7 @@ impl Shell {
             None => fallback(),
         };
         let app = if n.app.is_empty() { i18n::t("notif_system").to_string() } else { i18n::Upper::upper(n.app.as_str()) };
-        let small = |i: usize, label: String, key: String| {
+        let pill = |i: usize, label: String| {
             div()
                 .id(("note-key", i))
                 .flex_none()
@@ -491,16 +499,30 @@ impl Shell {
                 .text_size(px(10.0))
                 .text_color(style::text())
                 .child(crate::topbar::short(&i18n::Upper::upper(label.as_str()), 14))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _e, _w, cx| {
-                        this.note_action(id, &key);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
+        };
+        let small = |i: usize, label: String, key: String| {
+            pill(i, label).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e, _w, cx| {
+                    this.note_action(id, &key);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
         };
         let keys = n.keys().into_iter().take(TOAST_ACTIONS).enumerate().map(|(i, (k, l))| small(i, l, k));
+        // A one-time code in the text gets its own key, first.
+        let code = n.live.then(|| sense::otp_code(&n.summary, &n.body)).flatten();
+        let copy_key = code.map(|code| {
+            pill(TOAST_ACTIONS, i18n::t("sense.action.copy_code").to_string()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e, _w, cx| {
+                    this.copy_note_code(id, &code);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+        });
         let default = n.default_action();
         div()
             .id("note-toast")
@@ -545,7 +567,7 @@ impl Shell {
                     .child(div().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(n.summary.clone()))
                     .when(!n.body.is_empty(), |d| d.child(div().truncate().font_family(style::sans()).text_size(px(11.0)).text_color(style::faint()).child(n.body.clone()))),
             )
-            .child(div().flex_none().flex().items_center().gap(px(6.0)).children(keys))
+            .child(div().flex_none().flex().items_center().gap(px(6.0)).children(copy_key).children(keys))
             .child(
                 div()
                     .id("note-close")

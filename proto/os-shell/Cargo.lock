@@ -3928,6 +3928,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-sense"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "regex",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [
@@ -3945,6 +3953,7 @@ dependencies = [
  "os-keybinds",
  "os-memory",
  "os-rules",
+ "os-sense",
  "os-sound",
  "os-ui",
  "os-wsfiles",

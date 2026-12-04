@@ -55,6 +55,7 @@ mod presence;
 mod rules;
 mod segments;
 mod sessions;
+mod sense;
 mod settings;
 mod sfx;
 mod skills;
