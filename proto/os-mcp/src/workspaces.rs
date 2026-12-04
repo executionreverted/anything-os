@@ -431,9 +431,9 @@ fn workspace_update(args: &Value) -> Outcome {
 
 fn workspace_create(args: &Value) -> Outcome {
     let name = name_arg(args)?;
-    let index = opt(args, "index").and_then(Value::as_i64).filter(|i| (1..=9).contains(i)).ok_or("index must be 1-9")?;
+    // os-ws gives a new workspace the lowest free number; an index is only a wish.
     let brief = arg(args, "brief");
-    let mut argv = vec!["propose-new".to_string(), name.to_string(), "--index".into(), index.to_string(), "--brief".into(), brief.to_string()];
+    let mut argv = vec!["propose-new".to_string(), name.to_string(), "--brief".into(), brief.to_string()];
     match arg(args, "mode") {
         "" => {}
         m @ ("floating" | "tiled" | "monocle") => argv.extend(["--mode".into(), m.to_string()]),
@@ -460,7 +460,7 @@ fn workspace_create(args: &Value) -> Outcome {
         let _ = std::fs::remove_file(f);
     }
     r?;
-    ok(format!("Proposed a new workspace {name} on {index}. The user decides in the shell."))
+    ok(format!("Proposed a new workspace {name} on the lowest free number. The user decides in the shell."))
 }
 
 /// The workspace's plate colour: its tab, overview card and switch hint carry it.
@@ -546,14 +546,14 @@ pub const TOOLS: &[Tool] = &[
             object(
                 json!({
                     "name": name_schema(),
-                    "index": { "type": "integer", "description": "workspace number 1-9" },
+                    "index": { "type": "integer", "description": "ignored: a new workspace always takes the lowest free number 1-9" },
                     "brief": { "type": "string", "description": "what it is for, in the user's words" },
                     "mode": { "type": "string", "enum": ["floating", "tiled", "monocle"] },
                     "hue": hue_schema(),
                     "icon": icon_schema(),
                     "logo_svg": logo_svg_schema()
                 }),
-                &["name", "index", "brief"],
+                &["name", "brief"],
             )
         },
         run: workspace_create,

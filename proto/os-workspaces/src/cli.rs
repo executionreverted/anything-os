@@ -29,7 +29,7 @@ usage: os-ws [--json] COMMAND
                                   tiles.policy tiles.show_global tiles.compose_hint); reset = defaults
                                   type: tiles (a tile board like Home) or apps (its apps open on entry, no tiles)
                                   icon: a Lucide name or dot; logo: an SVG file (sanitised), empty removes it
-  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
+  propose NAME KEY VALUE | propose-new NAME [--index N] --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
   test-ctl-sink SOCK [...]        test stand-in for the shell control socket
@@ -229,7 +229,13 @@ pub fn run(args: &[String], json_mode: bool) -> i32 {
         "set" => match rest {
             [name, key, value] => match crate::userset::set(&paths, name, key, value) {
                 Ok(()) => {
+                    // A new number: the windows on the old workspace go with it (Hyprland's ids are
+                    // the numbers).
+                    let old = if key == "index" { crate::userset::last_index(name) } else { None };
                     resync(&paths);
+                    if let (Some(old), Ok(new)) = (old, value.trim().parse::<i64>()) {
+                        move_windows(old, new);
+                    }
                     println!("{name}: {key} = {value}");
                     0
                 }
@@ -291,6 +297,22 @@ pub fn run(args: &[String], json_mode: bool) -> i32 {
 }
 
 /// After `set`/`reset`: defs.json and layout.txt now (the daemon's watch does the same when it runs).
+/// Moves every window on workspace `from` to `to` (silently, the focus stays).
+fn move_windows(from: i64, to: i64) {
+    let Ok(h) = Hypr::from_env() else { return };
+    let Ok(clients) = h.clients() else { return };
+    for c in clients.iter().filter(|c| c.ws == from) {
+        match crate::dsp::move_to(&c.address, to) {
+            Ok(d) => {
+                if let Err(e) = h.dispatch(&d) {
+                    eprintln!("os-ws: moving {}: {e}", c.address);
+                }
+            }
+            Err(e) => eprintln!("os-ws: {e}"),
+        }
+    }
+}
+
 fn resync(paths: &Paths) {
     let h = Hypr::from_env().ok();
     if let Err(e) = sync::sync(paths, h.as_ref(), true, None) {
@@ -634,9 +656,16 @@ fn propose(paths: &Paths, rest: &[String]) -> i32 {
 
 fn propose_new(paths: &Paths, rest: &[String]) -> i32 {
     let Some(name) = rest.first() else { return usage() };
-    let (Some(index), Some(brief)) = (opt(rest, "--index").and_then(|i| i.parse::<i64>().ok()), opt(rest, "--brief")) else {
-        return usage();
+    let Some(brief) = opt(rest, "--brief") else { return usage() };
+    // The number is always the lowest free one (in the bar, on the shelf or in another pending proposal),
+    // so workspaces stay 1, 2, 3... without gaps; a requested `--index` is only a wish.
+    let Some(index) = defs::lowest_free(&defs::taken_indexes(paths, name)) else {
+        eprintln!("os-ws propose: every workspace number 1-9 is taken");
+        return 1;
     };
+    if let Some(wish) = opt(rest, "--index").and_then(|i| i.parse::<i64>().ok()).filter(|w| *w != index) {
+        eprintln!("os-ws propose: {name} takes workspace {index}, the lowest free number (asked for {wish})");
+    }
     let mode = opt(rest, "--mode").unwrap_or_else(|| "floating".into());
     // Without a hue the new workspace takes the first one no other workspace uses.
     let hue = opt(rest, "--hue").unwrap_or_else(|| {

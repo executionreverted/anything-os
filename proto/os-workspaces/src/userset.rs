@@ -17,7 +17,8 @@ use os_wsfiles::logo;
 
 /// The keys `set` takes, as the shell's menu names them.
 /// `enabled` takes a cartridge out of the bar and puts it back (the bar's shelf, wsmenu.rs "Eject").
-pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
+pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled", "index"];
+// `index` renumbers a workspace (closing a gap: `os-ws set daily index 4`); its windows follow (cli.rs).
 
 /// Keys `reset` removes from the user file (`tiles.max` is the older name of `tiles.compose_hint`).
 const RESET_KEYS: &[&str] = &["label", "hue", "icon", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
@@ -97,6 +98,13 @@ pub fn set_key(doc: &mut DocumentMut, key: &str, v: &str) -> Result<(), String> 
             t.remove("max");
             t["compose_hint"] = value(n);
         }
+        "index" => {
+            let n: i64 = v.parse().map_err(|_| "index must be a number 1-9".to_string())?;
+            if !(1..=9).contains(&n) {
+                return Err("index must be 1-9".into());
+            }
+            doc["index"] = value(n);
+        }
         "enabled" => {
             doc["enabled"] = value(bool_of(v)?);
         }
@@ -159,6 +167,25 @@ fn slot_free(paths: &Paths, name: &str) -> Result<(), String> {
     }
 }
 
+/// A new number must be free: no other definition, in the bar or on the shelf, has it.
+fn index_free(paths: &Paths, name: &str, index: i64) -> Result<(), String> {
+    let loaded = defs::load_all(paths);
+    match loaded.defs.iter().chain(&loaded.saved).find(|d| d.index == index && d.name != name) {
+        Some(other) => Err(format!("workspace {index} is already used by {}", other.name)),
+        None => Ok(()),
+    }
+}
+
+thread_local! {
+    /// The number a workspace had before `set NAME index N` (its windows move from there).
+    static LAST_INDEX: std::cell::RefCell<Option<(String, i64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The number workspace `name` had before the last `set NAME index N` in this process.
+pub fn last_index(name: &str) -> Option<i64> {
+    LAST_INDEX.with(|l| l.borrow().as_ref().filter(|(n, _)| n == name).map(|(_, i)| *i))
+}
+
 fn known(paths: &Paths, name: &str) -> bool {
     defs::name_ok(name) && (paths.config.join(format!("{name}.toml")).is_file() || paths.defaults.join(format!("{name}.toml")).is_file())
 }
@@ -183,6 +210,12 @@ pub fn set(paths: &Paths, name: &str, key: &str, v: &str) -> Result<(), String> 
     check(paths, name, &text)?;
     if key == "enabled" && bool_of(v)? {
         slot_free(paths, name)?;
+    }
+    if key == "index" {
+        index_free(paths, name, v.parse().unwrap_or(0))?;
+        let loaded = defs::load_all(paths);
+        let old = loaded.defs.iter().chain(&loaded.saved).find(|d| d.name == name).map(|d| (name.to_string(), d.index));
+        LAST_INDEX.with(|l| *l.borrow_mut() = old);
     }
     match (key, svg) {
         (_, Some(svg)) => util::write_atomic(&logo::logo_path_in(&paths.logos, name), svg.as_bytes()).map_err(|e| e.to_string())?,
@@ -454,6 +487,25 @@ index = 3
         assert_eq!(loaded.by_name("fun").map(|d| d.index), Some(3));
         assert!(loaded.saved.is_empty());
         assert!(set_key(&mut doc(""), "enabled", "maybe").is_err());
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    #[test]
+    fn renumbering_takes_only_a_free_number() {
+        let p = scratch("index");
+        assert!(set(&p, "fun", "index", "2").unwrap_err().contains("focus"), "2 is focus's");
+        assert!(set(&p, "fun", "index", "12").is_err());
+        set(&p, "fun", "index", "4").unwrap();
+        assert_eq!(last_index("fun"), Some(3), "the windows move from 3");
+        assert_eq!(defs::load_all(&p).by_name("fun").map(|d| d.index), Some(4));
+        // A new workspace takes the lowest free number: 3 now.
+        assert_eq!(defs::lowest_free(&defs::taken_indexes(&p, "new")), Some(3));
+        std::fs::create_dir_all(p.proposals_dir()).unwrap();
+        std::fs::write(p.proposals_dir().join("taxes.toml"), "name = \"taxes\"
+index = 3
+").unwrap();
+        assert_eq!(defs::lowest_free(&defs::taken_indexes(&p, "new")), Some(5), "a pending proposal holds its number");
+        assert_eq!(defs::lowest_free(&defs::taken_indexes(&p, "taxes")), Some(3), "but not against itself");
         let _ = std::fs::remove_dir_all(&p.home);
     }
 

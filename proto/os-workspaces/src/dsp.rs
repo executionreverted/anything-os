@@ -42,6 +42,14 @@ pub fn close(addr: &str) -> Result<String, String> {
     Ok(format!("hl.dsp.window.close({{ window = \"address:{addr}\" }})"))
 }
 
+/// `hl.dsp.window.move({ window = "address:<addr>", workspace = N, follow = false })`.
+pub fn move_to(addr: &str, ws_id: i64) -> Result<String, String> {
+    if !addr_ok(addr) || !ws_id_ok(ws_id) {
+        return Err("dispatch refused: invalid address or workspace".into());
+    }
+    Ok(format!("hl.dsp.window.move({{ window = \"address:{addr}\", workspace = {ws_id}, follow = false }})"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

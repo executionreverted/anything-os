@@ -376,6 +376,31 @@ pub fn free_hue<'a>(used: impl IntoIterator<Item = &'a str>) -> &'static str {
     HUES.iter().copied().min_by_key(|h| used.iter().filter(|u| *u == h).count()).unwrap_or(HUES[0])
 }
 
+/// The lowest workspace number 1-9 not in `taken`.
+pub fn lowest_free(taken: &[i64]) -> Option<i64> {
+    (1..=9).find(|i| !taken.contains(i))
+}
+
+/// The numbers a new workspace `name` may not take: the definitions in the bar, the saved ones on the
+/// shelf, and the other pending proposals.
+pub fn taken_indexes(paths: &Paths, name: &str) -> Vec<i64> {
+    let loaded = load_all(paths);
+    let mut taken: Vec<i64> = loaded.defs.iter().chain(&loaded.saved).filter(|d| d.name != name).map(|d| d.index).collect();
+    if let Ok(dir) = std::fs::read_dir(paths.proposals_dir()) {
+        for e in dir.flatten() {
+            let p = e.path();
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem == name || p.extension().and_then(|x| x.to_str()) != Some("toml") {
+                continue;
+            }
+            if let Some(i) = util::read_limited(&p, 64 * 1024).ok().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|t| t.get("index").and_then(|v| v.as_integer())) {
+                taken.push(i);
+            }
+        }
+    }
+    taken
+}
+
 pub fn name_ok(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
