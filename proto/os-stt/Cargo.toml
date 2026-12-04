@@ -1,0 +1,23 @@
+[package]
+name = "os-stt"
+version = "0.1.0"
+edition = "2021"
+description = "On-device speech to text for the dock's dictation (whisper.cpp, CPU only)."
+
+# The library (model catalog, WAV reading, arguments, the socket protocol and its client) has no
+# dependencies: os-shell and os-settings use it with default-features = false. The binary needs the
+# `engine` feature: whisper-rs-sys builds whisper.cpp from source with cmake (bindgen needs libclang)
+# and links it statically, so the OS needs no whisper package. Build it with GGML_NATIVE=OFF in the
+# environment (image/build-shell-linux.sh does) so it targets x86-64-v3 (AVX2, FMA, F16C, BMI2), not the
+# build machine's CPU. Nothing it hears leaves the machine.
+[features]
+default = ["engine"]
+engine = ["dep:whisper-rs"]
+
+[dependencies]
+whisper-rs = { version = "0.16", optional = true }
+
+[[bin]]
+name = "os-stt"
+path = "src/main.rs"
+required-features = ["engine"]

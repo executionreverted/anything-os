@@ -1,0 +1,4 @@
+# For builds started in this directory: whisper.cpp for a portable x86-64-v3 baseline (AVX2, FMA, BMI2,
+# F16C), never -march=native. image/build-shell-linux.sh sets the same for builds from elsewhere.
+[env]
+GGML_NATIVE = "OFF"
