@@ -148,7 +148,8 @@ impl Shell {
     }
 
     /// The top segment this frame: a pending permission first, then the window switcher, the
-    /// keyboard shortcuts, a dock menu, the recent conversations, the launcher, settings, and the @/$ picker.
+    /// keyboard shortcuts, a dock menu, the recent conversations, the launcher, settings, the @/$ picker
+    /// and the away card.
     fn top_target(&mut self, vw: f32) -> Option<(Top, Target)> {
         if let Some(t) = self.permission_target(vw) {
             return Some((Top::Permission, t));
@@ -176,6 +177,10 @@ impl Shell {
         if picks > 0 {
             let w = if matches!(self.picker.mention, Some(('$', _))) { 480.0 } else { 380.0 };
             return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
+        }
+        // The away card waits under anything the user opens.
+        if let Some(t) = self.away_target(vw).filter(|_| !self.desk.typing) {
+            return Some((Top::Away, t));
         }
         None
     }
@@ -332,6 +337,7 @@ impl Shell {
             Top::Switcher => self.render_switcher(cx),
             Top::Keys => self.render_keysheet(w + 120.0),
             Top::Sessions => self.render_sessions(cx),
+            Top::Away => self.render_away(cx),
         }
     }
 

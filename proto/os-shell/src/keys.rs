@@ -25,7 +25,7 @@ impl Shell {
         let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
 
         // The overview inside the single dev window has the keyboard while it is open (overview.rs).
-        if self.overview_inline_key(ev) {
+        if self.overview_inline_key(ev) || self.ambient_inline_key() {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -97,6 +97,12 @@ impl Shell {
         // The shortcuts sheet takes every key while it is open: typing filters it, Esc closes it.
         if self.island.keysheet.open {
             self.keysheet_key(key, typed.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // The away card: Up/Down, Enter opens a row, S summarises, Esc closes (other keys go on).
+        if self.away_key(key) {
             cx.stop_propagation();
             cx.notify();
             return;

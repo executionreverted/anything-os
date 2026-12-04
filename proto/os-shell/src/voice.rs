@@ -441,7 +441,7 @@ impl Shell {
         if self.desk.typing {
             return Some(Shape::Full);
         }
-        if matches!(self.island.top(), Some(Top::Launcher | Top::Settings | Top::Menu | Top::Sessions)) || v.dismissed == Some(self.conversation_end()) {
+        if matches!(self.island.top(), Some(Top::Launcher | Top::Settings | Top::Menu | Top::Sessions | Top::Away)) || v.dismissed == Some(self.conversation_end()) {
             return None;
         }
         // The pointer on the panel, or on the dock while the panel is up (it never pops up on its own).

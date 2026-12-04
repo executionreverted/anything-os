@@ -78,6 +78,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let input_busy = shell.desk.typing || !shell.input.read(cx).text().is_empty();
                 let changed = shell.tick_workspaces(input_busy) || changed;
                 let changed = shell.sync_overview(cx) || changed;
+                shell.sync_ambient(cx);
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);
@@ -236,7 +237,7 @@ impl Shell {
             root = root.capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                 let (x, y) = (pixels(e.position.x), pixels(e.position.y));
                 let on_dock = part == Part::All && this.desk.hit.iter().any(|(hx, hy, hw, hh)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh);
-                if !on_dock && this.dismiss_voice() {
+                if !on_dock && (this.dismiss_voice() | this.dismiss_away()) {
                     cx.notify();
                 }
             }));

@@ -72,6 +72,7 @@ idle_dim|int|0:86400
 idle_lock|int|0:86400
 idle_screen_off|int|0:86400
 idle_suspend|int|0:86400
+idle_ambient|int|0:86400
 night_light|int|0:1
 night_temp|int|2500:6000
 night_start|clock|sunset
@@ -215,6 +216,14 @@ emit() {
 }
 hx()  { echo "${1#\#}"; }                                  # #rrggbb -> rrggbb
 dec() { local x=${1#\#}; printf '%d;%d;%d' "0x${x:0:2}" "0x${x:2:2}" "0x${x:4:2}"; }  # -> r;g;b
+mixc() { # A B PERCENT -> #rrggbb, PERCENT of the way from A to B
+  local a=${1#\#} b=${2#\#} p=$3 out="#" k x y
+  for k in 0 2 4; do
+    x=$((16#${a:k:2})); y=$((16#${b:k:2}))
+    out+=$(printf '%02x' $(( x + (y - x) * p / 100 )))
+  done
+  echo "$out"
+}
 
 vars() { # shorthand variables for templates
   bg=${T[bg]} tile=${T[tile]} edge=${T[edge]} lit=${T[edge_lit]} keyc=${T[key]}
@@ -449,8 +458,13 @@ EOF
 # The lock screen's language follows Settings (~/.config/os/settings.json "lang").
 ui_tr() { grep -qs '"lang" *: *"tr' "$CFG/os/settings.json"; }
 
-# hyprlock config. $1: password (the account has one: type it) or open (no password yet: Enter opens
-# the lock, labelled as such). Both authenticate through the os-lock PAM service (/etc/pam.d/os-lock).
+# hyprlock config in the Paper Instrument look (the palette: paper or graphite). $1: password (the
+# account has one: type it) or open (no password yet: Enter opens the lock, labelled as such). Both
+# authenticate through the os-lock PAM service (/etc/pam.d/os-lock).
+# The clock is the shell's dot matrix, drawn as text by `os-lock clock` (a 5x7 grid of dots in Pango
+# markup); the lines under it (the top Live Activity, the next event, what came in while away,
+# battery, network) come from the small state file the shell writes while locked (`os-lock line`).
+# Every command is cheap: the clock runs every 2 s, the lines every 10-30 s.
 hyprlock_conf() {
   local open=0 hint="PASSWORD" note=""
   [ "$1" = open ] && open=1
@@ -459,6 +473,10 @@ hyprlock_conf() {
     else hint="PRESS ENTER" note="NO PASSWORD SET · SETTINGS › USER"; fi
   elif ui_tr; then hint="ŞİFRE"
   fi
+  # Unlit dots: 60% of the way from the desk to the seam.
+  local off; off=$(mixc "$bg" "$edge" 60)
+  local name initial; name=$(id -un 2>/dev/null | tr '[:lower:]' '[:upper:]'); initial=${name:0:1}
+  local L=/usr/local/bin/os-lock
   # hyprlang: '##' is a literal '#'.
   cat <<EOF
 # $MARK from $DEFAULTS
@@ -487,61 +505,154 @@ background {
     color = rgb($(hx "$bg"))
 }
 
-# clock
+# clock: the shell's 5x7 dot matrix, ink dots on unlit ones
 label {
     monitor =
-    text = \$TIME
-    font_family = $mono ExtraLight
-    font_size = 150
-    color = rgb($(hx "$text"))
-    position = 0, 150
-    halign = center
-    valign = center
-}
-
-# date, mono uppercase
-label {
-    monitor =
-    text = cmd[update:60000] date +'%a %d %b' | tr '[:lower:]' '[:upper:]'
+    text = cmd[update:2000] $L clock $(hx "$text") $(hx "$off")
     font_family = $mono
-    font_size = 12
-    color = rgb($(hx "$muted"))
-    position = 0, 30
+    font_size = 30
+    position = 0, 210
     halign = center
     valign = center
 }
 
+# date, mono upper case, spaced
+label {
+    monitor =
+    text = cmd[update:60000] $L date
+    font_family = $mono
+    font_size = 13
+    color = rgb($(hx "$muted"))
+    position = 0, 70
+    halign = center
+    valign = center
+}
+
+# the next event or reminder, then the top Live Activity (empty lines draw nothing)
+label {
+    monitor =
+    text = cmd[update:30000] $L line next
+    font_family = $mono
+    font_size = 11
+    color = rgb($(hx "$text"))
+    position = 0, 34
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = cmd[update:10000] $L line activity
+    font_family = $mono
+    font_size = 11
+    color = rgb($(hx "$text"))
+    position = 0, 12
+    halign = center
+    valign = center
+}
+
+# the user: a round key with the initial, the name under it
+shape {
+    monitor =
+    size = 52, 52
+    color = rgb($(hx "$keyc"))
+    rounding = -1
+    border_size = $border
+    border_color = rgb($(hx "$edge"))
+    position = 0, -78
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = $initial
+    font_family = $mono
+    font_size = 18
+    color = rgb($(hx "$text"))
+    position = 0, -78
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = <span letter_spacing="2000">$name</span>
+    font_family = $mono
+    font_size = 9
+    color = rgb($(hx "$faint"))
+    position = 0, -122
+    halign = center
+    valign = center
+}
+
+# the password: a field on a seam line, no box
 input-field {
     monitor =
-    size = 300, 48
-    outline_thickness = $border
-    outer_color = rgb($(hx "$lit"))
-    inner_color = rgb($(hx "$tile"))
+    size = 300, 40
+    outline_thickness = 0
+    outer_color = rgba(00000000)
+    inner_color = rgba(00000000)
     font_color = rgb($(hx "$text"))
     font_family = $mono
     check_color = rgb($(hx "$muted"))
     fail_color = rgb($(hx "$acc"))
     capslock_color = rgb($(hx "$acc"))
-    rounding = $radius
-    dots_size = 0.16
+    rounding = 0
+    dots_size = 0.18
     dots_spacing = 0.9
     dots_center = true
     fade_on_empty = false
-    placeholder_text = <span font_family="$mono" foreground="##$(hx "$faint")" letter_spacing="1500">$hint</span>
+    placeholder_text = <span font_family="$mono" foreground="##$(hx "$faint")" letter_spacing="2000">$hint</span>
     fail_text = <span font_family="$mono" foreground="##$(hx "$acc")" letter_spacing="1500">\$FAIL</span>
-    position = 0, -60
+    position = 0, -168
     halign = center
     valign = center
 }
 
+shape {
+    monitor =
+    size = 300, 1
+    color = rgb($(hx "$lit"))
+    rounding = 0
+    border_size = 0
+    position = 0, -189
+    halign = center
+    valign = center
+}
+
+# what came in while away (counts only, never what a notification says)
 label {
     monitor =
-    text = <span letter_spacing="1500">\$USER</span>
+    text = cmd[update:10000] $L line away
+    font_family = $mono
+    font_size = 10
+    color = rgb($(hx "$muted"))
+    position = 0, 64
+    halign = center
+    valign = bottom
+}
+
+# battery and network, mono in the corners
+label {
+    monitor =
+    text = cmd[update:30000] $L line battery
     font_family = $mono
     font_size = 9
     color = rgb($(hx "$faint"))
-    position = 0, 40
-    halign = center
+    position = 40, 36
+    halign = left
+    valign = bottom
+}
+
+label {
+    monitor =
+    text = cmd[update:30000] $L line net
+    font_family = $mono
+    font_size = 9
+    color = rgb($(hx "$faint"))
+    position = -40, 36
+    halign = right
     valign = bottom
 }
 EOF
@@ -554,7 +665,7 @@ label {
     font_family = $mono
     font_size = 10
     color = rgb($(hx "$muted"))
-    position = 0, -120
+    position = 0, -222
     halign = center
     valign = center
 }
@@ -570,7 +681,7 @@ render_hyprlock() {
 # Idle (seconds, 0 = never): dim the backlight, lock, screen off, and suspend on battery only.
 # Locks before any sleep too (lid close on battery, see /etc/systemd/logind.conf.d/10-os.conf).
 render_hypridle() {
-  local dim=${T[idle_dim]} lock=${T[idle_lock]} off=${T[idle_screen_off]} sus=${T[idle_suspend]}
+  local dim=${T[idle_dim]} lock=${T[idle_lock]} off=${T[idle_screen_off]} sus=${T[idle_suspend]} amb=${T[idle_ambient]:-0}
   local dpms_off="hyprctl dispatch 'hl.dsp.dpms({action = \"off\"})'" dpms_on="hyprctl dispatch 'hl.dsp.dpms({action = \"on\"})'"
   listener() { printf '\nlistener {\n    timeout = %s\n    on-timeout = %s\n' "$1" "$2"; [ -n "${3:-}" ] && printf '    on-resume = %s\n' "$3"; echo "}"; }
   {
@@ -584,6 +695,12 @@ general {
 EOF
     # Automations' idle and resume triggers (os-rules): five minutes without input.
     listener 300 "/usr/local/bin/os-ctl rules idle" "/usr/local/bin/os-ctl rules resume"
+    # The ambient face (os-shell): before the lock and the screen going off; its resume wakes the
+    # desktop and, after a long absence, shows what happened meanwhile.
+    local first=0 v
+    for v in "$lock" "$off"; do [ "$v" -gt 0 ] && { [ "$first" = 0 ] || [ "$v" -lt "$first" ]; } && first=$v; done
+    [ "$amb" -gt 0 ] && { [ "$first" = 0 ] || [ "$amb" -lt "$first" ]; } \
+      && listener "$amb" "/usr/local/bin/os-ctl away idle $amb" "/usr/local/bin/os-ctl away resume"
     [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -s set 10%" "brightnessctl -r"
     [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
     [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"

@@ -51,6 +51,11 @@ fn load(path: &Path) -> Vec<Reminder> {
 }
 
 /// Writes the list sorted by time, through a temp file and a rename.
+/// The reminders still waiting (the ambient face and the lock screen show the next one, away.rs).
+pub(crate) fn upcoming() -> Vec<Reminder> {
+    load(&path())
+}
+
 fn save(path: &Path, list: &[Reminder]) -> std::io::Result<()> {
     let mut sorted = list.to_vec();
     sorted.sort_by_key(|r| r.at);

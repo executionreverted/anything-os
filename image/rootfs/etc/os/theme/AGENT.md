@@ -40,7 +40,7 @@ when restarted; the bash prompt in new shells.
 | `accent` | color | the alarm red: errors, critical notifications, lock failure, failed-command prompt arrow, GRUB selection |
 | `font_sans` / `font_mono` | font | UI text / labels, terminal, lock clock (must be installed: `fc-list : family`) |
 | `font_size` / `font_mono_size` | int 6-24 | base sizes in pt |
-| `radius` | int 0-32 | window, notification, lock field corner radius (GPUI apps use 6) |
+| `radius` | int 0-32 | window and notification corner radius (GPUI apps use 6) |
 | `border` | int 0-4 | window border width |
 | `gaps_in` / `gaps_out` | int 0-40 / 0-80 | tiling gaps |
 | `window_opacity` | int 50-100 | percent; the glass of our app windows (terminal, files, settings, agents) and shell panels; lower lets the desktop light show through (Lean stays a little more opaque, Full blurs behind windows) |
@@ -48,6 +48,7 @@ when restarted; the bash prompt in new shells.
 | `icon_theme` | installed icon theme | default `OS-Mono` (gray folders and key-plate app icons over Adwaita) |
 | `cursor_theme` / `cursor_size` | installed cursor theme / int 16-64 | pointer |
 | `idle_dim` / `idle_lock` / `idle_screen_off` / `idle_suspend` | int seconds, 0 = never | hypridle: dim the backlight, lock (without an account password the lock opens with Enter and says so), screen off, suspend (on battery only) |
+| `idle_ambient` | int seconds, 0 = never | hypridle: the shell's ambient face (dot clock, next event, top activity, weather); only when it comes before the lock and the screen off; any input wakes the desktop |
 | `night_light` / `night_temp` | int 0-1 / int 2500-6000 K | night light (hyprsunset) on/off and warmth |
 | `night_start` / `night_end` | `sunset` / `sunrise` or HH:MM | night light schedule; sun times come from the system time zone |
 | `ansi_0` ... `ansi_15` | color | 16-colour terminal palette (Linux console, CLI tools). 1 and 9 = accent |

@@ -291,7 +291,8 @@ impl Shell {
     }
 
     pub(crate) fn on_notification(&mut self, n: Incoming) {
-        let held = held(n.urgency, self.notices.dnd, self.running.fullscreen());
+        // Under the ambient face nobody reads a toast: it waits like during do not disturb (away.rs counts it).
+        let held = held(n.urgency, self.notices.dnd || self.ambient.want, self.running.fullscreen());
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
         let (id, urgency) = (n.id, n.urgency);

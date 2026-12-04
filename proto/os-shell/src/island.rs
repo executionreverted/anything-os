@@ -54,6 +54,8 @@ pub(crate) enum Top {
     Keys,
     /// The recent conversations (sessions.rs).
     Sessions,
+    /// While you were away (away.rs).
+    Away,
 }
 
 /// A segment's wanted size, corner radius and gap below it.

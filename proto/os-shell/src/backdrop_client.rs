@@ -74,6 +74,8 @@ pub enum Msg {
     Edge(&'static str),
     /// The pointer over the desktop, in 0..1 screen coordinates.
     Pointer { x: f32, y: f32 },
+    /// Nobody sees the field (the screen is locked, or the ambient face covers it): no frames.
+    Lock(bool),
 }
 
 impl Msg {
@@ -96,6 +98,7 @@ impl Msg {
             Msg::Focus(None) => json!({ "t": "focus", "x": null, "y": null }),
             Msg::Edge(flash) => json!({ "t": "edge", "flash": flash }),
             Msg::Pointer { x, y } => json!({ "t": "pointer", "x": x, "y": y }),
+            Msg::Lock(locked) => json!({ "t": "lock", "locked": locked }),
         };
         v.to_string()
     }
@@ -106,6 +109,7 @@ impl Msg {
             Msg::State(_) => Some(0),
             Msg::Grid(_) => Some(1),
             Msg::Focus(_) => Some(2),
+            Msg::Lock(_) => Some(3),
             Msg::Ring { .. } | Msg::Light(_) | Msg::Edge(_) | Msg::Pointer { .. } => None,
         }
     }
@@ -245,7 +249,7 @@ mod transport {
     impl Writer {
         fn run(self) {
             let path = socket_path();
-            let mut sticky: [Option<String>; 3] = Default::default();
+            let mut sticky: [Option<String>; 4] = Default::default();
             let mut stream: Option<UnixStream> = None;
             let mut backoff = BACKOFF_MIN;
             let mut retry_at = Instant::now();

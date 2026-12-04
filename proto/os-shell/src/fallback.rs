@@ -84,7 +84,7 @@ impl Task {
         match kind {
             crate::PromptKind::User => Task::Chat,
             crate::PromptKind::Os => Task::System,
-            crate::PromptKind::Heartbeat => Task::Background,
+            crate::PromptKind::Heartbeat | crate::PromptKind::Away => Task::Background,
             crate::PromptKind::Rule => Task::Automation,
         }
     }

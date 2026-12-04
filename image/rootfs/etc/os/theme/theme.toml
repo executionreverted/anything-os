@@ -36,11 +36,13 @@ icon_theme = "OS-Mono"
 cursor_theme = "Adwaita"
 cursor_size = 24
 
-# idle, seconds (0 = never): dim, lock, screen off, suspend (on battery only)
+# idle, seconds (0 = never): dim, lock, screen off, suspend (on battery only); ambient: the shell's
+# instrument face (clock, next event, activity), only when it comes before the lock and the screen off
 idle_dim = 240
 idle_lock = 300
 idle_screen_off = 600
 idle_suspend = 1800
+idle_ambient = 180
 
 # night light (hyprsunset): 0 off / 1 on, colour temperature in K, from / to ("sunset", "sunrise" or HH:MM)
 night_light = 0

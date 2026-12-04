@@ -222,6 +222,17 @@ case "${1:-}" in
         send "/rule-run $3" ;;
       *) echo "usage: os-ctl rules idle|resume|run <rule id>"; exit 1 ;;
     esac ;;
+  # ---- away: hypridle's ambient listener (idle <secs> / resume) and os-lock (lock / unlock); for scripts,
+  # "show [min]" shows the away card as after that many minutes away and "summarise" presses its key ----
+  away)
+    case "${2:-}" in
+      idle) [[ "${3:-0}" =~ ^[0-9]+$ ]] || { echo "usage: os-ctl away idle <seconds idle>"; exit 1; }
+        send "/away idle ${3:-0}" ;;
+      resume|lock|unlock|summarise) send "/away $2" ;;
+      show) [[ "${3:-30}" =~ ^[0-9]+$ ]] || { echo "usage: os-ctl away show [minutes]"; exit 1; }
+        send "/away show ${3:-30}" ;;
+      *) echo "usage: os-ctl away idle <seconds>|resume|lock|unlock|show [minutes]|summarise"; exit 1 ;;
+    esac ;;
   # ---- Live Activities in the Island: anything long-running starts, updates and ends one by id ----
   # os-ctl activity start <id> --kind timer|progress|media|call|build|download|recording|custom --title T
   #   [--progress 0..1] [--ends-at <time: ISO 8601, unix seconds or anything `date -d` reads, e.g. "+25 min">]
@@ -267,5 +278,5 @@ case "${1:-}" in
        + (if ($actions | length) > 0 then {actions: $actions} else {} end)') || exit 1
     send "/activity $json" ;;
   # ---- end desktop essentials ----
-  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>|tile import <file>|export <id>|activity start|update|end <id> [options]|expand"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>|tile import <file>|export <id>|activity start|update|end <id> [options]|expand|away idle|resume|lock|unlock|show|summarise"; exit 1 ;;
 esac

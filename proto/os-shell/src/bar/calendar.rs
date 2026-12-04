@@ -62,7 +62,7 @@ fn s(key: &str) -> &'static str {
     }
 }
 
-fn month_name(m0: usize) -> &'static str {
+pub(crate) fn month_name(m0: usize) -> &'static str {
     const EN: [&str; 12] = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
     const TR: [&str; 12] = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
     if lang() == Lang::Tr {
@@ -72,7 +72,7 @@ fn month_name(m0: usize) -> &'static str {
     }
 }
 
-fn weekday_name(d: Weekday) -> &'static str {
+pub(crate) fn weekday_name(d: Weekday) -> &'static str {
     const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     const TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
     let i = d.num_days_from_monday() as usize;
@@ -156,7 +156,8 @@ pub fn load(hub: &Hub, from: NaiveDate, to: NaiveDate) {
     });
 }
 
-fn read(home: &Path, from: NaiveDate, to: NaiveDate) -> Agenda {
+/// Every source for `from..=to`, read now (off the UI thread: the bar's dropdown and the ambient face).
+pub(crate) fn read(home: &Path, from: NaiveDate, to: NaiveDate) -> Agenda {
     let mut events = Vec::new();
     let mut connected = false;
     let mut ics: Vec<PathBuf> = vec![home.join(".local/share/os/calendar.ics"), url_cache(home)];

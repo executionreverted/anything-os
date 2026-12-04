@@ -12,7 +12,9 @@ mod acp;
 mod activity;
 mod actions;
 mod apps;
+mod ambient;
 mod attic;
+mod away;
 mod backdrop_client;
 mod bar;
 mod canvas;
@@ -116,6 +118,8 @@ pub(crate) enum PromptKind {
     Heartbeat,
     /// An automation's agent prompt (rules.rs).
     Rule,
+    /// The away card's SUMMARISE (away.rs): a background prompt whose reply the card shows.
+    Away,
 }
 
 struct PermissionAsk {
@@ -342,6 +346,9 @@ pub struct Shell {
     rules: Option<rules::Rules>,
     /// Reminder delivery (reminders.rs).
     reminders: Option<reminders::Reminders>,
+    /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
+    away: away::Away,
+    ambient: ambient::Ambient,
 }
 
 impl Shell {
@@ -427,6 +434,8 @@ impl Shell {
             overview: overview::Overview::new(),
             rules: None,
             reminders: None,
+            away: away::Away::default(),
+            ambient: ambient::Ambient::default(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -510,7 +519,7 @@ impl Shell {
             PromptKind::Heartbeat => self.show_caption(i18n::t("heartbeat"), i18n::t("heartbeat_reviewing"), false, 0.0),
             PromptKind::User => self.show_caption(i18n::t("agent"), "…", false, 0.0),
             PromptKind::Rule => self.show_caption(i18n::t("automation"), "…", false, 0.0),
-            PromptKind::Os => {}
+            PromptKind::Os | PromptKind::Away => {}
         }
     }
 
@@ -728,7 +737,9 @@ impl Shell {
                 if self.current_kind == PromptKind::Heartbeat {
                     self.last_heartbeat_done = Some(Instant::now());
                 }
-                if !reply.is_empty() {
+                self.away_turn_ended(self.current_kind, &reply);
+                // The away card shows its summary itself.
+                if !reply.is_empty() && self.current_kind != PromptKind::Away {
                     let secs = voice::reading_secs(&reply);
                     self.show_caption(label, &reply.replace("**", ""), false, secs);
                     self.fx(Fx::Reply, None);
@@ -1011,6 +1022,7 @@ impl Shell {
         changed |= self.tick_notices();
         changed |= self.tick_rules();
         changed |= self.tick_reminders();
+        changed |= self.tick_away();
         // A silent turn whose provider refused ends at once (offline.rs).
         changed |= self.check_silent_turn();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.

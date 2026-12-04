@@ -185,6 +185,9 @@ impl Shell {
             _ if text.starts_with("/sound ") => sfx::command(text["/sound ".len()..].trim()),
             // "/reminders-reload": os-mcp changed the reminder list.
             "/reminders-reload" => self.reminders_reload(),
+            // "/away idle <secs>|resume|lock|unlock|show [min]": hypridle's ambient listener and os-lock (os-ctl
+            // away): the ambient face, the away card and the lock-screen state (away.rs, ambient.rs).
+            _ if text.starts_with("/away ") => self.away_command(&text["/away ".len()..]),
             // "/rules-event idle|resume" (hypridle via os-ctl rules), "/rule-run <id>" (Settings' RUN NOW).
             _ if text.starts_with("/rules-event ") || text.starts_with("/rule-run ") => self.rules_command(&text),
             // "/tile-import <path>" (os-ctl tile import, a .tile opened from Files) asks first; the Island's

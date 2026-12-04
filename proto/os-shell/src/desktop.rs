@@ -259,9 +259,10 @@ impl Shell {
             out.push(menu);
         }
         out.extend(self.render_menu_trail(part));
-        // Without layer-shell the workspace overview is the single window's top layer (overview.rs).
+        // Without layer-shell the workspace overview and the ambient face are the single window's top layers.
         if part == Part::All {
             out.extend(self.render_overview_inline(vw, vh, cx));
+            out.extend(self.render_ambient_inline(vw, vh, cx));
         }
         out
     }

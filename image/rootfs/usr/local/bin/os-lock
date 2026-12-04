@@ -8,24 +8,77 @@
 #   os-lock                 lock now (no-op while hyprlock already runs)
 #   os-lock no-password     exit 0 if $PAM_USER (else $USER) has no usable password (for pam_exec)
 #   os-lock has-password    exit 0 if the current user has a password
+#   os-lock clock ON OFF    the time as the shell's 5x7 dot matrix in Pango markup (ON / OFF: rrggbb of lit
+#                           and unlit dots), for the lock screen's clock label
+#   os-lock date            the date, mono upper case, in the UI language
+#   os-lock line KEY        one line of the state the shell writes while locked ($XDG_RUNTIME_DIR/os/lock-state:
+#                           activity, next, away, battery, net), already escaped for Pango; empty without it
+# The shell hears about the lock (`os-ctl away lock|unlock`): it writes that state meanwhile and, after the
+# unlock, shows what happened while the user was away.
 # The session keeps tty1 autologin either way: the password guards the lock screen, not the boot.
 
 # passwd -S: field 2 is P (usable password), L (locked, e.g. never set) or NP (empty).
 has_password() { [ "$(/usr/bin/passwd -S "$1" 2>/dev/null | awk '{print $2}')" = P ]; }
 
+ui_tr() { grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; }
+
+# The shell's dot-matrix digits (os_ui::dotmatrix): 7 rows of 5 bits each, top first.
+declare -A GLYPH=(
+  [0]="14 17 19 21 25 17 14" [1]="4 12 4 4 4 4 14" [2]="14 17 1 2 4 8 31" [3]="31 2 4 2 1 17 14"
+  [4]="2 6 10 18 31 2 2" [5]="31 16 30 1 1 17 14" [6]="6 8 16 30 17 17 14" [7]="31 1 2 4 8 8 8"
+  [8]="14 17 17 14 17 17 14" [9]="14 17 17 15 1 2 12" [:]="0 12 12 0 12 12 0"
+)
+# Rows of dots: ● lit in ON, unlit in OFF, a space between characters; one span keeps the grid square.
+dot_clock() {
+  local on=$1 off=$2 now; now=$(date +%H:%M)
+  local out="<span line_height=\"0.62\" letter_spacing=\"5400\">" r i c bit row
+  for r in 0 1 2 3 4 5 6; do
+    row=""
+    for ((i = 0; i < ${#now}; i++)); do
+      c=${now:i:1}; read -ra bits <<< "${GLYPH[$c]}"
+      for bit in 16 8 4 2 1; do
+        if (( bits[r] & bit )); then row+="<span foreground=\"#$on\">●</span>"; else row+="<span foreground=\"#$off\">●</span>"; fi
+      done
+      (( i < ${#now} - 1 )) && row+=" "
+    done
+    out+=$row; (( r < 6 )) && out+=$'\n'
+  done
+  printf '%s</span>\n' "$out"
+}
+
 case ${1:-} in
   no-password) user=${PAM_USER:-$USER}; [ -n "$user" ] && ! has_password "$user"; exit ;;
   has-password) has_password "$USER"; exit ;;
+  clock) [[ "${2:-}" =~ ^[0-9a-fA-F]{6}$ && "${3:-}" =~ ^[0-9a-fA-F]{6}$ ]] || { echo "usage: os-lock clock RRGGBB RRGGBB" >&2; exit 2; }
+    dot_clock "$2" "$3"; exit ;;
+  date)
+    if ui_tr; then
+      days=(PAZARTESİ SALI ÇARŞAMBA PERŞEMBE CUMA CUMARTESİ PAZAR)
+      months=(OCAK ŞUBAT MART NİSAN MAYIS HAZİRAN TEMMUZ AĞUSTOS EYLÜL EKİM KASIM ARALIK)
+    else
+      days=(MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY)
+      months=(JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER)
+    fi
+    read -r u d m < <(date '+%u %-d %-m')
+    printf '<span letter_spacing="2000">%s · %s %s</span>
+' "${days[u - 1]}" "$d" "${months[m - 1]}"; exit ;;
+  line) [[ "${2:-}" =~ ^[a-z]+$ ]] || { echo "usage: os-lock line KEY" >&2; exit 2; }
+    f=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os/lock-state
+    [ -r "$f" ] && sed -n "s/^$2=//p" "$f" | head -1; exit 0 ;;
   "") ;;
-  *) echo "usage: os-lock [no-password|has-password]" >&2; exit 2 ;;
+  *) echo "usage: os-lock [no-password|has-password|clock ON OFF|date|line KEY]" >&2; exit 2 ;;
 esac
 
 pidof hyprlock >/dev/null && exit 0
 cfg=$HOME/.config/hypr
+/usr/local/bin/os-ctl away lock 2>/dev/null
 if has_password "$USER"; then
-  exec hyprlock --config "$cfg/hyprlock.conf"
+  hyprlock --config "$cfg/hyprlock.conf"
+  /usr/local/bin/os-ctl away unlock 2>/dev/null
+  exit 0
 fi
 hyprlock --config "$cfg/hyprlock-open.conf"
+/usr/local/bin/os-ctl away unlock 2>/dev/null
 # Unlocked without a password: offer to set one. Its default action (the toast's key, or a click on
 # it) opens Settings › User. Waits in the background so os-lock returns at once.
 if grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; then

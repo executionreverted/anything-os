@@ -410,6 +410,32 @@ pub(crate) struct Activities {
     /// What the segment showed: the top activity and whether it was open (a change reveals the
     /// content again while the segment morphs).
     shown: Option<(String, bool)>,
+    /// Activities that finished and left, oldest first (the away summary reads them, away.rs).
+    finished: Vec<Finished>,
+}
+
+/// A finished activity, as the away summary lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Finished {
+    /// Unix seconds when it finished.
+    pub at: f64,
+    pub id: String,
+    pub title: String,
+    /// Its first shell command (a tile countdown's OPEN), where a row of the summary leads.
+    pub open: Option<String>,
+}
+
+/// Finished activities kept at most.
+const FINISHED_KEPT: usize = 24;
+
+impl Finished {
+    fn of(a: &Activity, at: f64) -> Self {
+        let open = a.actions.iter().find_map(|x| match &x.run {
+            Run::Command(c) => Some(c.clone()),
+            Run::Ctl(_) => None,
+        });
+        Finished { at, id: a.id.clone(), title: a.title.clone(), open }
+    }
 }
 
 impl Activities {
@@ -426,10 +452,11 @@ impl Activities {
                 }
             },
             Op::End(id) => {
-                let n = self.list.len();
-                self.list.retain(|a| a.id != id);
-                if self.list.len() == n {
-                    return Err(format!("no activity \"{id}\""));
+                let Some(i) = self.list.iter().position(|a| a.id == id) else { return Err(format!("no activity \"{id}\"")) };
+                let a = self.list.remove(i);
+                // A producer ending its download or build finished it; a call or a song just stopped.
+                if !matches!(a.kind, Kind::Media | Kind::Call | Kind::Recording) {
+                    self.log_finished(Finished::of(&a, a.finished_at().unwrap_or(now).min(now)));
                 }
             }
             Op::Expand => self.pinned = !self.pinned,
@@ -460,11 +487,33 @@ impl Activities {
     /// Drops what expired. True when something went.
     pub fn prune(&mut self, now: f64) -> bool {
         let n = self.list.len();
+        let gone: Vec<Finished> = self.list.iter().filter(|a| a.expired(now)).filter_map(|a| a.finished_at().map(|at| Finished::of(a, at))).collect();
+        gone.into_iter().for_each(|f| self.log_finished(f));
         self.list.retain(|a| !a.expired(now));
         if self.list.is_empty() {
             self.pinned = false;
         }
         self.list.len() != n
+    }
+
+    fn log_finished(&mut self, f: Finished) {
+        self.finished.retain(|x| x.id != f.id);
+        self.finished.push(f);
+        let excess = self.finished.len().saturating_sub(FINISHED_KEPT);
+        self.finished.drain(..excess);
+    }
+
+    /// What finished at `since` or later: the ones that left and the ones still reading DONE.
+    pub fn finished_since(&self, since: f64) -> Vec<Finished> {
+        let mut out: Vec<Finished> = self.finished.iter().filter(|f| f.at >= since).cloned().collect();
+        for a in &self.list {
+            if let Some(at) = a.finished_at().filter(|at| *at >= since && *at <= os_genui::apps::unix_now()) {
+                if !out.iter().any(|f| f.id == a.id) {
+                    out.push(Finished::of(a, at));
+                }
+            }
+        }
+        out
     }
 
     /// Most important first.
@@ -909,6 +958,25 @@ mod tests {
         acts.apply(parse(r#"{"op":"end","id":"b"}"#, T0).unwrap(), T0).unwrap();
         assert!(acts.apply(parse(r#"{"op":"end","id":"b"}"#, T0).unwrap(), T0).is_err());
         assert_eq!(acts.top(T0).unwrap().id, "m");
+    }
+
+    #[test]
+    fn finished_activities_are_logged_for_the_away_summary() {
+        let mut acts = Activities::default();
+        acts.apply(parse(r#"{"id":"dl","kind":"download","title":"ISO","actions":[{"label":"OPEN","run":"prompt"}]}"#, T0).unwrap(), T0).unwrap();
+        acts.apply(parse(r#"{"id":"m","kind":"media","title":"Song"}"#, T0).unwrap(), T0).unwrap();
+        let mut tea = Activity::new("tile:tea#t", Kind::Timer, "Tea", T0, Source::Tile);
+        tea.ends_at = Some(T0 + 60.0);
+        tea.actions = vec![Action { label: "OPEN".into(), run: Run::Command("/open tea".into()) }];
+        acts.put(tea);
+        acts.apply(Op::End("dl".into()), T0 + 10.0).unwrap();
+        acts.apply(Op::End("m".into()), T0 + 10.0).unwrap();
+        // The timer reads DONE, then leaves: logged at its end, with its OPEN.
+        acts.prune(T0 + 60.0 + DONE_HOLD + 1.0);
+        let f = acts.finished_since(T0);
+        assert_eq!(f.iter().map(|f| (f.id.as_str(), f.at)).collect::<Vec<_>>(), vec![("dl", T0 + 10.0), ("tile:tea#t", T0 + 60.0)]);
+        assert_eq!(f[1].open.as_deref(), Some("/open tea"));
+        assert!(acts.finished_since(T0 + 61.0).is_empty());
     }
 
     #[test]
