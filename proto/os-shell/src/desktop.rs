@@ -1,5 +1,6 @@
 //! Desktop: the vertically scrolling bento grid (its crop marks are drawn by os-backdrop underneath, see
-//! backdrop_client.rs), the ghost of a tile being built (its skeleton, live.rs) and the edge light on
+//! backdrop_client.rs; its registration marks, the column ticks under the bar and the row letters in the
+//! margin, are drawn here: `grid_marks`), the ghost of a tile being built (its skeleton, live.rs) and the edge light on
 //! what the agent works on (presence.rs),
 //! the empty-desktop placeholders, edit-mode dragging and scrolling. A desktop holds any number of
 //! tiles: all are laid out, but only those in the band (the viewport and a screen each way,
@@ -33,6 +34,34 @@ const MARKS_TOP: f32 = 60.0;
 /// The workspace seam (deskmotion.rs `Seam`): its top and thickness.
 const SEAM_TOP: f32 = 62.0;
 const SEAM_H: f32 = 3.0;
+/// The column ticks: their top (under the seam) and length.
+const TICK_TOP: f32 = SEAM_TOP + SEAM_H + 3.0;
+const TICK_H: f32 = 5.0;
+/// The row letters: their distance left of the grid, and how far below a row's top they sit (centred
+/// on the tile header strip).
+const LETTER_X: f32 = 22.0;
+const LETTER_DY: f32 = (crate::tile::HEADER_H - 10.0) / 2.0;
+
+/// The x of every column edge (the left and right side of each column), left to right: where the ticks go.
+pub(crate) fn grid_ticks(left: f32, col_w: f32, gap: f32, cols: u32) -> Vec<f32> {
+    (0..cols).flat_map(|c| {
+        let x = left + c as f32 * (col_w + gap);
+        [x, x + col_w]
+    }).collect()
+}
+
+/// A row's letter in the margin: A to Z, then AA, AB and on.
+pub(crate) fn row_label(row: u32) -> String {
+    let mut n = row as usize + 1;
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push((b'A' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    out.iter().rev().collect()
+}
+
 /// Each tile's index on its workspace (0 for the first): reading order, row by row and left to right.
 /// The ghost and a held catalog widget (ids starting with `~`) take none.
 pub(crate) fn tile_order(placed: &[os_bento::Placed]) -> HashMap<String, usize> {
@@ -439,6 +468,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        out.extend(self.grid_marks(left, col_w, top, rows.max(rows_fit), vh));
         for (d, title, hue, live) in self.motion_leaving() {
             out.push(match live {
                 Some(id) => self.render_tile(&id, &d, cx),
@@ -587,6 +617,31 @@ impl Shell {
             out.push(self.render_empty(left, grid_w, (top + bottom) / 2.0, cx));
         }
         out
+    }
+
+    /// The grid's registration marks, printed in the faintest ink under everything: a hairline tick under
+    /// the bar at every column edge, and each row's letter in the left margin at the height of its tiles'
+    /// header strips (the letters scroll with the grid; those under the bar are not drawn).
+    fn grid_marks(&self, left: f32, col_w: f32, top: f32, rows: u32, vh: f32) -> Vec<AnyElement> {
+        let ink = style::faint();
+        let ticks = grid_ticks(left, col_w, GAP, COLS).into_iter().map(|x| div().absolute().left(px(x)).top(px(TICK_TOP)).w(px(1.0)).h(px(TICK_H)).bg(ink).into_any_element());
+        let pitch = ROW_H + GAP;
+        let letters = (0..rows).filter_map(|r| {
+            let y = (top + r as f32 * pitch - self.desk.scroll + LETTER_DY).round();
+            (y >= TICK_TOP + TICK_H && y < vh).then(|| {
+                div()
+                    .absolute()
+                    .left(px(left - LETTER_X))
+                    .top(px(y))
+                    .font_family(style::mono())
+                    .text_size(px(style::size::LABEL))
+                    .line_height(px(10.0))
+                    .text_color(ink)
+                    .child(row_label(r))
+                    .into_any_element()
+            })
+        });
+        ticks.chain(letters).collect()
     }
 
     /// The ghost of a tile the agent is building: the tile's frame and title, its layout as a skeleton
@@ -873,6 +928,24 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ticks_mark_both_edges_of_every_column() {
+        let t = grid_ticks(300.0, 100.0, GAP, 3);
+        assert_eq!(t, vec![300.0, 400.0, 414.0, 514.0, 528.0, 628.0]);
+        // On the shell's grid: twelve ticks, the last at the grid's right edge.
+        let (left, col_w) = (300.0, (1320.0 - GAP * (COLS as f32 - 1.0)) / COLS as f32);
+        let t = grid_ticks(left, col_w, GAP, COLS);
+        assert_eq!(t.len(), 2 * COLS as usize);
+        assert!((t[t.len() - 1] - (left + 1320.0)).abs() < 1e-3);
+        assert!(t.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn rows_are_lettered() {
+        assert_eq!([0, 1, 2, 25].map(row_label), ["A", "B", "C", "Z"]);
+        assert_eq!([26, 27, 51, 52].map(row_label), ["AA", "AB", "AZ", "BA"]);
+    }
 
     #[test]
     fn tiles_are_indexed_in_reading_order() {
