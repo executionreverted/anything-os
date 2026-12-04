@@ -34,6 +34,8 @@ pub struct Passes {
     /// The heartbeat (heart.wgsl): its uniforms, pipeline and bind group.
     heart_uniforms: wgpu::Buffer,
     heart_pipe: wgpu::RenderPipeline,
+    /// The outro's desk with its hole (heart.wgsl `desk_fs`).
+    desk_pipe: wgpu::RenderPipeline,
     heart_group: wgpu::BindGroup,
 }
 
@@ -107,9 +109,10 @@ fn pipeline(
     })
 }
 
-/// The heartbeat's pipeline: one instanced quad per dot, premultiplied "over" the cleared desk, the
-/// target's alpha left at the clear's (the fade).
-fn heart_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+/// The heartbeat's pipeline: one instanced quad per dot, premultiplied "over" the desk (colour and
+/// alpha), so a dot over the outro's opened desk shows over the desktop.
+/// Also returns the outro's desk pipeline (a full-screen pass, no blending).
+fn heart_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("heart.wgsl"),
         source: wgpu::ShaderSource::Wgsl(include_str!("heart.wgsl").into()),
@@ -124,12 +127,7 @@ fn heart_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format:
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
         operation: wgpu::BlendOperation::Add,
     };
-    let keep = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Zero,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let dots = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("heart"),
         layout: Some(&pl),
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
@@ -142,13 +140,30 @@ fn heart_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format:
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState { color: over, alpha: keep }),
+                blend: Some(wgpu::BlendState { color: over, alpha: over }),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
         multiview_mask: None,
         cache: None,
-    })
+    });
+    let desk = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("heart desk"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("desk_vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("desk_fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (dots, desk)
 }
 
 impl Gpu {
@@ -325,7 +340,7 @@ impl Passes {
             layout: &field_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: heart_uniforms.as_entire_binding() }],
         });
-        let heart_pipe = heart_pipeline(&device, &field_layout, target_format);
+        let (heart_pipe, desk_pipe) = heart_pipeline(&device, &field_layout, target_format);
         Self {
             device,
             queue,
@@ -339,6 +354,7 @@ impl Passes {
             photo,
             heart_uniforms,
             heart_pipe,
+            desk_pipe,
             heart_group,
         }
     }
@@ -436,6 +452,11 @@ impl Passes {
                 })],
                 ..Default::default()
             });
+            pass.set_bind_group(0, &self.heart_group, &[]);
+            if h.leaving() {
+                pass.set_pipeline(&self.desk_pipe);
+                pass.draw(0..3, 0..1);
+            }
             if h.grid[2] > 0.0 && h.grid[1] > 0.0 {
                 pass.set_pipeline(&self.heart_pipe);
                 pass.set_bind_group(0, &self.heart_group, &[]);

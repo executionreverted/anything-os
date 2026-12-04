@@ -20,7 +20,8 @@
 //! Screensaver. At the idle report the heartbeat comes up (`os-backdrop saver`, its own Overlay
 //! surface: a dot field pulsing outward), or the ambient face when settings.json `"screensaver"` is
 //! `"face"` (or the saver cannot run: no layer-shell, the binary missing). The saver goes by itself on a
-//! key, a click or pointer travel; the shell also stops it on resume, lock and unlock.
+//! key, a click or pointer travel, with its outro (a last beat sweeping out from the touch); on resume
+//! the shell lets that play and stops it only if it outstays it, and a lock or unlock stops it at once.
 //!
 //! Lock screen. While locked, and while the ambient face is up (ambient.rs), the shell rewrites
 //! `$XDG_RUNTIME_DIR/os/lock-state` once a minute: `key=value` lines (activity, next, away, battery,
@@ -416,6 +417,28 @@ impl Away {
         }
     }
 
+    /// The user is back (hypridle's resume, from the input that also woke the saver): the saver plays
+    /// its outro (≤ 0.7 s) and exits by itself; it is killed only if it is still there after
+    /// `SAVER_GRACE_MS`. Off the UI thread. A lock or an unlock kills it at once (`stop_saver`: no outro).
+    fn release_saver(&mut self) {
+        let Some(mut child) = self.saver.take() else { return };
+        let spawned = std::thread::Builder::new().name("saver-outro".into()).spawn(move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(SAVER_GRACE_MS);
+            while std::time::Instant::now() < until {
+                if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            log::warn!("[away] saver still up after its outro: stopped");
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        if let Err(e) = spawned {
+            log::warn!("[away] saver: {e}");
+        }
+    }
+
     /// The saver exited by itself: true when it failed (the caller falls back to the face).
     fn saver_exited(&mut self) -> Option<bool> {
         let status = self.saver.as_mut()?.try_wait().ok()??;
@@ -433,6 +456,9 @@ impl Away {
         self.saver.as_ref().map(|_| std::time::Instant::now() + std::time::Duration::from_secs(SAVER_POLL_S))
     }
 }
+
+/// How long a released saver may take for its outro before it is stopped.
+const SAVER_GRACE_MS: u64 = 1500;
 
 /// How often a running saver is checked for an exit.
 const SAVER_POLL_S: u64 = 2;
@@ -526,7 +552,8 @@ impl Shell {
                 self.ambient.want = !saver || self.away.saver.is_none();
             }
             (Some("resume"), _) => {
-                self.away.stop_saver();
+                // The same input woke the saver: it plays its outro and exits by itself.
+                self.away.release_saver();
                 self.ambient.want = false;
                 if let Some(back) = self.away.presence.resume(now) {
                     self.came_back(back);
@@ -1128,6 +1155,16 @@ mod tests {
         assert_eq!(a.saver_exited(), None, "still running");
         a.stop_saver();
         assert!(!a.saver_up() && a.saver_wake().is_none());
+        // Released on resume: it is let go at once (the outro runs on its own), and stopped after the grace.
+        let Ok(child) = std::process::Command::new("sleep").arg("30").spawn() else { return };
+        let pid = child.id();
+        a.saver = Some(child);
+        a.release_saver();
+        assert!(!a.saver_up(), "the shell no longer counts it as up");
+        let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"));
+        assert!(alive(), "not killed at once: its outro plays");
+        std::thread::sleep(std::time::Duration::from_millis(SAVER_GRACE_MS + 400));
+        assert!(!alive(), "stopped after the grace");
         a.saver = std::process::Command::new("false").spawn().ok();
         if a.saver.is_some() {
             let _ = a.saver.as_mut().map(|c| c.wait());

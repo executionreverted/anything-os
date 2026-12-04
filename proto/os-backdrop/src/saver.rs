@@ -1,7 +1,9 @@
 //! `os-backdrop saver`: the heartbeat as the screensaver. Its own Overlay layer surface
 //! (`os-saver`) over everything, with the exclusive keyboard so the key that wakes it goes nowhere
 //! else. It fades in over the desktop (a premultiplied surface where the adapter offers one; else from
-//! black) and exits on the first key, button, scroll, or pointer travel of a few px. os-shell starts it
+//! black). The first key, button, scroll, or pointer travel of a few px wakes it: it lets go of the
+//! keyboard and the pointer at once (later input goes to the desktop), plays its outro from where the
+//! user touched (heartbeat.rs `Show::leave`: the wave, or a plain fade) and exits when that ends. os-shell starts it
 //! at hypridle's idle and stops it on resume or lock (away.rs); one runs at a time.
 
 use crate::App;
@@ -26,14 +28,18 @@ pub enum Input {
 #[derive(Default)]
 pub struct Travel {
     from: Option<(f64, f64)>,
+    /// Where the pointer last was (the wake point of a click or a scroll).
+    pub last: Option<(f64, f64)>,
 }
 
 impl Travel {
     pub fn enter(&mut self, x: f64, y: f64) {
         self.from = Some((x, y));
+        self.last = Some((x, y));
     }
 
     pub fn motion(&mut self, x: f64, y: f64) -> Input {
+        self.last = Some((x, y));
         match self.from {
             None => {
                 self.from = Some((x, y));
@@ -71,7 +77,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, App> for Keys {
     fn event(&self, app: &mut App, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &Connection, _: &QueueHandle<App>) {
         // Keys already down on enter are not a wake; a new press is.
         if let wl_keyboard::Event::Key { state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
-            app.wake("key");
+            app.wake("key", None);
         }
     }
 }
@@ -82,11 +88,18 @@ impl Dispatch2<wl_pointer::WlPointer, App> for Pointer {
             wl_pointer::Event::Enter { surface_x, surface_y, .. } => app.travel.enter(surface_x, surface_y),
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 if app.travel.motion(surface_x, surface_y) == Input::Wake {
-                    app.wake("pointer");
+                    let at = app.travel.last;
+                    app.wake("pointer", at);
                 }
             }
-            wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => app.wake("button"),
-            wl_pointer::Event::Axis { .. } => app.wake("scroll"),
+            wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
+                let at = app.travel.last;
+                app.wake("button", at);
+            }
+            wl_pointer::Event::Axis { .. } => {
+                let at = app.travel.last;
+                app.wake("scroll", at);
+            }
             _ => {}
         }
     }
@@ -103,6 +116,7 @@ mod tests {
         assert_eq!(t.motion(100.0, 100.0), Input::Ignore, "the surface appearing under a still pointer");
         assert_eq!(t.motion(103.0, 102.0), Input::Ignore, "a jitter");
         assert_eq!(t.motion(106.0, 100.0), Input::Wake);
+        assert_eq!(t.last, Some((106.0, 100.0)), "the wake point is where the pointer is now");
         let mut fresh = Travel::default();
         assert_eq!(fresh.motion(5.0, 5.0), Input::Ignore, "motion without enter sets the origin");
         assert_eq!(fresh.motion(5.0, 12.0), Input::Wake);

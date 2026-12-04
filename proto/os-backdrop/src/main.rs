@@ -128,6 +128,8 @@ struct App {
     _seat: Option<wl_seat::WlSeat>,
     /// The saver has declared its surface opaque (after its fade-in).
     opaque_set: bool,
+    /// The saver's last outro frame (the outro keeps its own rate).
+    last_outro: Option<Instant>,
 }
 
 /// The Wayland display pointer as a `HasDisplayHandle`, which wgpu's GL backend needs up front.
@@ -189,11 +191,43 @@ impl App {
     }
 
     /// The saver woke up (a key, a button, the pointer travelled): it goes.
-    pub fn wake(&mut self, why: &str) {
-        if self.role == Role::Saver && !self.exit {
-            log::info!("saver: woken by {why}");
-            self.exit = true;
+    /// The saver woke up (a key, a button, the pointer travelled): it lets go of the input and plays
+    /// its outro from `at` (surface px; None: the centre). Input after that is the desktop's.
+    pub fn wake(&mut self, why: &str, at: Option<(f64, f64)>) {
+        if self.role != Role::Saver || self.exit || self.heart.as_ref().is_some_and(|h| h.leaving()) {
+            return;
         }
+        log::info!("saver: woken by {why}");
+        // An opaque wgpu surface cannot show the desktop through it, and before the first configure
+        // there is nothing on screen: go at once.
+        let reveals = self.size.0 > 0 && !matches!(&self.painter, Painter::Gpu(g) if !g.translucent());
+        if !reveals || self.heart.is_none() {
+            self.exit = true;
+            return;
+        }
+        self.opaque_set = false;
+        self.set_opaque(false);
+        self.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        if let Ok(empty) = Region::new(&self.compositor) {
+            self.layer.wl_surface().set_input_region(Some(empty.wl_region()));
+        }
+        self.layer.commit();
+        let now = Instant::now();
+        let t = self.now_s(now);
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let at = at.map_or([w * 0.5, h * 0.5], |(x, y)| [x as f32, y as f32]);
+        let plain = self.heart_frozen();
+        if let Some(show) = &mut self.heart {
+            show.leave(t, at, plain);
+        }
+        self.pacer.turbo = false;
+        self.pacer.changed(now);
+    }
+
+    /// The outro's frame rate: Full, or Lean (a short burst above the saver's 20 fps); the still tier
+    /// draws its plain fade at the Lean rate too.
+    fn outro_fps(&self) -> f32 {
+        if self.tier == Tier::Gpu { heartbeat::OUTRO_FPS_FULL } else { heartbeat::OUTRO_FPS_LEAN }
     }
 
     /// The heartbeat holds one frame: turbo, reduce motion, or the still tier.
@@ -287,6 +321,12 @@ impl App {
         let now = Instant::now();
         let t = self.now_s(now);
         let field = field_wait(&self.field, &self.pacer, self.frame_pending, now, t, self.anim(t));
+        if let Some(left) = self.heart.as_ref().and_then(|h| h.left_in(t)) {
+            // The outro: its end, and its next frame unless one is in flight.
+            let gap = Duration::from_secs_f32(1.0 / self.outro_fps());
+            let frame = (!self.frame_pending).then(|| self.last_outro.map_or(Duration::ZERO, |l| (l + gap).saturating_duration_since(now)));
+            return [Some(Duration::from_secs_f32(left)), frame].into_iter().flatten().min();
+        }
         let heart = self.heart.as_ref().and_then(|h| h.next_deadline(t)).map(Duration::from_secs_f32);
         let battery = (self.tier == Tier::Gpu).then(|| {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
@@ -330,6 +370,19 @@ impl App {
             self.battery_checked = Some(now);
             self.pacer.on_battery = pacing::on_battery();
         }
+        if self.heart.as_ref().is_some_and(|h| h.leaving()) {
+            if self.heart.as_ref().is_some_and(|h| h.left(t)) {
+                log::info!("saver: outro over");
+                self.exit = true;
+            } else if self.size.0 > 0 && !self.frame_pending {
+                let gap = Duration::from_secs_f32(1.0 / self.outro_fps());
+                if self.last_outro.is_none_or(|l| now - l >= gap) {
+                    self.last_outro = Some(now);
+                    self.draw(qh, now);
+                }
+            }
+            return;
+        }
         if self.size.0 == 0 || self.frame_pending {
             return;
         }
@@ -348,7 +401,7 @@ impl App {
         let t = self.now_s(now);
         let u = self.field.uniforms(t, self.scale);
         let surface = self.layer.wl_surface().clone();
-        if self.role == Role::Saver && !self.opaque_set && self.heart.as_ref().is_some_and(|h| h.faded_in(t)) {
+        if self.role == Role::Saver && !self.opaque_set && self.heart.as_ref().is_some_and(|h| h.faded_in(t) && !h.leaving()) {
             // Faded in: nothing under the saver shows any more, so the compositor may skip it.
             self.opaque_set = true;
             self.set_opaque(true);
@@ -671,6 +724,7 @@ fn run(role: Role) -> i32 {
         travel: saver::Travel::default(),
         _seat: seat,
         opaque_set: opaque_from_start,
+        last_outro: None,
     };
 
     let mut event_loop: EventLoop<App> = match EventLoop::try_new() {

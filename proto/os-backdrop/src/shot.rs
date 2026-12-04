@@ -3,7 +3,9 @@
 //!
 //! `os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...`
 //!
-//! `--heart` renders the heartbeat (heartbeat.rs) at beat time `--at` instead of the field.
+//! `--heart` renders the heartbeat (heartbeat.rs) at beat time `--at` instead of the field;
+//! `--outro S [--from X,Y]` shows the saver's outro S seconds in, from that wake point (default the
+//! centre), and `--bench` then loops the outro. The PPM drops alpha: the opened hole reads black.
 //!
 //! Each MESSAGE is a protocol line (ipc.rs) with an optional `"at"`: the field second it arrives
 //! (default 0). The field runs from 0 to `--at` (default 1) the way its tier runs it (`--full`: as on
@@ -29,13 +31,15 @@ struct Args {
     bench: u32,
     full: bool,
     heart: bool,
+    outro: Option<f32>,
+    from: Option<[f32; 2]>,
     msgs: Vec<(f32, ClientMsg)>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     let out = it.next().ok_or("usage: os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...")?.clone();
-    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, msgs: Vec::new() };
+    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, outro: None, from: None, msgs: Vec::new() };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -47,6 +51,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--at" => a.at = value()?.parse().map_err(|_| "bad --at".to_string())?,
             "--full" => a.full = true,
             "--heart" => a.heart = true,
+            "--outro" => a.outro = Some(value()?.parse().map_err(|_| "bad --outro".to_string())?),
+            "--from" => {
+                let v = value()?;
+                let (x, y) = v.split_once(',').ok_or(format!("bad --from {v}"))?;
+                a.from = Some([x.parse().map_err(|_| format!("bad --from {v}"))?, y.parse().map_err(|_| format!("bad --from {v}"))?]);
+            }
             "--bench" => a.bench = value()?.parse().map_err(|_| "bad --bench".to_string())?,
             line => {
                 let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad message {line}: {e}"))?;
@@ -127,7 +137,15 @@ fn shot(args: &[String]) -> Result<(), String> {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let heart = crate::heartbeat::Show::new(0.0, 0.0, false, crate::theme::palette());
+    let mut heart = crate::heartbeat::Show::new(0.0, 0.0, false, crate::theme::palette());
+    if a.outro.is_some() {
+        heart.leave(a.at, a.from.unwrap_or([w as f32 * 0.5, h as f32 * 0.5]), false);
+    }
+    // The heartbeat's time for the shot and for bench frame `i`.
+    let heart_t = |i: u32| match a.outro {
+        Some(o) => a.at + (o + i as f32 * dt) % crate::heartbeat::OUTRO_LEN,
+        None => a.at + i as f32 * dt,
+    };
     let copy = |enc: &mut wgpu::CommandEncoder| {
         enc.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -139,7 +157,7 @@ fn shot(args: &[String]) -> Result<(), String> {
         );
     };
     if a.heart {
-        passes.render_heart_with(&heart.uniforms(a.at, w as f32, h as f32, 1.0), &view, copy);
+        passes.render_heart_with(&heart.uniforms(heart_t(0), w as f32, h as f32, 1.0), &view, copy);
     } else {
         passes.render_with(&field.uniforms(t, 1.0), &view, copy);
     }
@@ -165,7 +183,7 @@ fn shot(args: &[String]) -> Result<(), String> {
             let at = t + i as f32 * dt;
             let started = Instant::now();
             if a.heart {
-                passes.render_heart(&heart.uniforms(a.at + i as f32 * dt, w as f32, h as f32, 1.0), &view);
+                passes.render_heart(&heart.uniforms(heart_t(i), w as f32, h as f32, 1.0), &view);
             } else {
                 passes.render(&field.uniforms(at, 1.0), &view);
             }
@@ -174,7 +192,11 @@ fn shot(args: &[String]) -> Result<(), String> {
         }
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         let min = times.iter().copied().fold(f64::INFINITY, f64::min);
-        let what = if a.heart { "heartbeat" } else { "field" };
+        let what = match (a.heart, a.outro) {
+            (true, Some(_)) => "heartbeat outro",
+            (true, None) => "heartbeat",
+            _ => "field",
+        };
         println!("{what}: {} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms", info.name, info.backend, tier.as_str(), a.bench);
     }
     Ok(())
