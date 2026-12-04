@@ -72,6 +72,26 @@ impl Switcher {
     }
 }
 
+/// What a key does while the strip is up and the shell has the keyboard (Hyprland's os-switch submap
+/// normally has the keys; this covers the single dev window and a submap that was left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SwitchKey {
+    Shift(isize),
+    Commit,
+    Cancel,
+}
+
+pub(crate) fn switch_key(key: &str, shift: bool) -> Option<SwitchKey> {
+    Some(match key {
+        "enter" | "return" | "kp_enter" => SwitchKey::Commit,
+        "escape" => SwitchKey::Cancel,
+        "tab" if shift => SwitchKey::Shift(-1),
+        "tab" | "right" | "down" => SwitchKey::Shift(1),
+        "left" | "up" => SwitchKey::Shift(-1),
+        _ => return None,
+    })
+}
+
 /// Leaves the `os-switch` submap (after a click; the keys leave it in hyprland.lua).
 fn leave_submap() {
     let mut c = Command::new("hyprctl");
@@ -117,6 +137,30 @@ impl Shell {
         }
     }
 
+    /// A key the shell got while the strip is up (`switch_key`). True when it was the switcher's.
+    pub(crate) fn switcher_key(&mut self, key: &str, shift: bool) -> bool {
+        if !self.island.switcher.open {
+            return false;
+        }
+        match switch_key(key, shift) {
+            Some(SwitchKey::Commit) => {
+                self.commit_switch(None);
+                leave_submap();
+            }
+            Some(SwitchKey::Cancel) => {
+                self.island.switcher.open = false;
+                leave_submap();
+            }
+            Some(SwitchKey::Shift(by)) => {
+                if self.island.switcher.shift(by) {
+                    self.island.wake();
+                }
+            }
+            None => return false,
+        }
+        true
+    }
+
     /// The window list changed while the switcher is up.
     pub(crate) fn sync_switcher(&mut self) {
         if self.island.switcher.open {
@@ -132,8 +176,12 @@ impl Shell {
             return;
         }
         s.open = false;
-        if let Some(w) = s.windows.get(i.unwrap_or(s.sel)) {
-            w.raise();
+        match s.windows.get(i.unwrap_or(s.sel)) {
+            Some(w) => {
+                log::info!("[switch] to {} {} on {}", w.class, w.address, w.workspace);
+                w.raise();
+            }
+            None => log::warn!("[switch] commit with nothing highlighted"),
         }
     }
 
@@ -230,6 +278,17 @@ mod tests {
 
     fn win(address: &str) -> OpenWindow {
         OpenWindow { class: "app".into(), title: address.into(), address: address.into(), workspace: "1".into(), focus: 0, rect: (0.0, 0.0, 0.0, 0.0), pid: 0 }
+    }
+
+    #[test]
+    fn keys_walk_commit_and_cancel() {
+        assert_eq!(switch_key("enter", false), Some(SwitchKey::Commit));
+        assert_eq!(switch_key("kp_enter", false), Some(SwitchKey::Commit));
+        assert_eq!(switch_key("escape", false), Some(SwitchKey::Cancel));
+        assert_eq!(switch_key("tab", false), Some(SwitchKey::Shift(1)));
+        assert_eq!(switch_key("tab", true), Some(SwitchKey::Shift(-1)));
+        assert_eq!((switch_key("right", false), switch_key("left", false)), (Some(SwitchKey::Shift(1)), Some(SwitchKey::Shift(-1))));
+        assert_eq!(switch_key("a", false), None, "other keys are not the switcher's");
     }
 
     #[test]

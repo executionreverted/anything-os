@@ -71,6 +71,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The window switcher's strip is up: Enter goes to the highlighted window, Esc closes it, Tab and
+        // the arrows walk (switcher.rs; under Hyprland its submap has these keys first).
+        if self.switcher_key(key, m.shift) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Shift+Tab: the agent's effort, one step round (low, medium, high, ...).
         if key == "tab" && m.shift && !self.island.launcher.open && !self.island.catalog.open && !self.island.tape.open && self.permission.is_none() {
             self.cycle_effort();

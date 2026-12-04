@@ -377,25 +377,42 @@ for _, a in ipairs(ACTIONS) do
     end
 end
 
+-- Releasing the switch modifier commits. Hyprland matches a release against the submap its key was
+-- pressed in, and the modifier went down before the first Tab entered os-switch, so a release bind inside
+-- the submap never fires: these are submap-universal, do nothing outside os-switch, and never consume.
+local released = {}
+for _, combo in ipairs(switch_keys) do
+    local mods = split(combo):upper()
+    for mod, keys in pairs({ ALT = { "ALT_L", "ALT_R" }, SUPER = { "SUPER_L", "SUPER_R" }, CTRL = { "Control_L", "Control_R" } }) do
+        if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not released[mod] then
+            released[mod] = true
+            for _, key in ipairs(keys) do
+                bind(key, function()
+                    if hl.get_current_submap() == "os-switch" then
+                        switch_end("commit")()
+                    end
+                end, { release = true, ignore_mods = true, submap_universal = true, non_consuming = true })
+            end
+        end
+    end
+end
+
 hl.define_submap("os-switch", function()
-    local released = {}
     for _, combo in ipairs(switch_keys) do
         bind(combo, hl.dsp.exec_cmd(OSCTL .. " switch next"), { repeating = true })
         local back = shifted(combo)
         if back then
             bind(back, hl.dsp.exec_cmd(OSCTL .. " switch prev"), { repeating = true })
         end
-        local mods = split(combo):upper()
-        for mod, keys in pairs({ ALT = { "ALT_L", "ALT_R" }, SUPER = { "SUPER_L", "SUPER_R" }, CTRL = { "Control_L", "Control_R" } }) do
-            if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not released[mod] then
-                released[mod] = true
-                for _, key in ipairs(keys) do
-                    bind(key, switch_end("commit"), { release = true, ignore_mods = true })
-                end
-            end
-        end
+    end
+    -- Enter goes to the highlighted window, Esc leaves things as they were.
+    for _, key in ipairs({ "Return", "KP_Enter" }) do
+        bind(key, switch_end("commit"), { ignore_mods = true })
     end
     bind("Escape", switch_end("cancel"), { ignore_mods = true })
+    -- A press on the strip must reach the shell (it commits the window clicked): without a bind of its
+    -- own the catchall below took the button, cancelled and swallowed the click.
+    bind("mouse:272", function() end, { ignore_mods = true, non_consuming = true })
     -- Shift (backwards) is pressed and released inside the switch; any other key leaves it as it was.
     -- Without this, a lost modifier release (the host took Alt+Tab, the pointer left the VM) kept every
     -- other shortcut dead until Alt or Esc was pressed again: Super goes back to the normal binds at once.

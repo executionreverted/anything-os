@@ -74,7 +74,8 @@ impl OpenWindow {
         !class.is_empty() && self.class.to_lowercase().contains(class)
     }
 
-    /// Restores it if minimized, otherwise focuses it. Runs off the UI thread.
+    /// Restores it if minimized, otherwise focuses it (Hyprland switches to its workspace). Runs off
+    /// the UI thread; a dispatch Hyprland refuses is logged.
     pub fn raise(&self) {
         let mut cmd = if self.minimized() {
             // Restores the first minimized window of the class onto the current workspace and focuses it.
@@ -82,16 +83,34 @@ impl OpenWindow {
             c.args(["restore", &self.class]);
             c
         } else {
+            let Some(expr) = focus_dispatch(&self.address) else {
+                log::warn!("[apps] not a window address: {:?}", self.address);
+                return;
+            };
             let mut c = Command::new("hyprctl");
-            c.args(["dispatch", &format!("hl.dsp.focus({{ window = \"address:{}\" }})", self.address)]);
+            c.args(["dispatch", &expr]);
             c
         };
-        if let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        let what = format!("{} {}", self.class, self.address);
+        if let Ok(child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             std::thread::spawn(move || {
-                let _ = child.wait();
+                if let Ok(out) = child.wait_with_output() {
+                    let said = String::from_utf8_lossy(&out.stdout);
+                    if !out.status.success() || !(said.trim().is_empty() || said.trim() == "ok") {
+                        log::warn!("[apps] raise {what}: {}", said.trim());
+                    }
+                }
             });
         }
     }
+}
+
+/// The Hyprland 0.57 Lua dispatch that focuses the window at `address` (`hyprctl dispatch <expr>`);
+/// None for anything but a hex window address, so nothing else reaches the dispatcher.
+pub(crate) fn focus_dispatch(address: &str) -> Option<String> {
+    let hex = address.strip_prefix("0x").unwrap_or(address);
+    (!hex.is_empty() && hex.len() <= 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))
 }
 
 /// What Hyprland reports, read on a worker thread (never on the UI thread) when Hyprland's events say
@@ -418,7 +437,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, focused_fullscreen, focused_window, rects, Running, Snapshot};
+    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, rects, Running, Snapshot};
     use serde_json::json;
 
     #[test]
@@ -456,6 +475,16 @@ mod tests {
     fn fullscreen_is_the_focused_window() {
         assert!(focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 0 }, { "focusHistoryID": 0, "fullscreen": 2 }])));
         assert!(!focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 2 }, { "focusHistoryID": 0, "fullscreen": 0 }])));
+    }
+
+    #[test]
+    fn raising_dispatches_a_focus_by_address() {
+        assert_eq!(focus_dispatch("0x557401846b60").as_deref(), Some(r#"hl.dsp.focus({ window = "address:0x557401846b60" })"#));
+        // Event addresses come without the 0x; the dispatch always has it.
+        assert_eq!(focus_dispatch("557401846b60"), focus_dispatch("0x557401846b60"));
+        for bad in ["", "0x", "0xzz", "0x1\" }) hl.dsp.exit() --", "class:foot"] {
+            assert_eq!(focus_dispatch(bad), None, "{bad}");
+        }
     }
 
     #[test]
