@@ -72,11 +72,22 @@ pub const ENTRIES: &[Entry] = &[
         id: "world-clocks",
         kit: "worldclock",
         name: ("World clocks", "Dünya saatleri"),
-        about: ("The time in three cities", "Üç şehirde saat"),
+        about: ("The time in four cities", "Dört şehirde saat"),
         category: "time",
         sizes: &["2x2"],
         params: clocks_params,
         preview: clocks_preview,
+        plate: None,
+    },
+    Entry {
+        id: "two-clocks",
+        kit: "zones",
+        name: ("Two clocks", "İki saat"),
+        about: ("Home and one far place side by side", "Evin ve uzaktaki bir yerin saati yan yana"),
+        category: "time",
+        sizes: &["2x1"],
+        params: clocks2_params,
+        preview: clocks2_preview,
         plate: None,
     },
     Entry {
@@ -103,7 +114,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "countdown",
-        kit: "countdown",
+        kit: "until",
         name: ("Countdown", "Geri sayım"),
         about: ("Days and hours to a moment", "Bir ana kalan gün ve saat"),
         category: "time",
@@ -162,9 +173,9 @@ pub const ENTRIES: &[Entry] = &[
         name: ("Volume", "Ses düzeyi"),
         about: ("Output volume as a dot column, with keys", "Çıkış sesi bir nokta sütunu olarak, tuşlarıyla"),
         category: "media",
-        sizes: &["2x1", "2x2"],
+        sizes: &["2x1", "1x1", "2x2"],
         params: no_params,
-        preview: |_| json!({ "v": 45, "muted": false, "col": [0, 0, 0, 0, 0, 1, 1, 1, 1, 1] }),
+        preview: |_| json!({ "v": 45, "muted": false, "bar": (0..20).flat_map(|c| { let on = u8::from(45 > c * 5); [on, on] }).collect::<Vec<_>>() }),
         plate: None,
     },
     Entry {
@@ -208,19 +219,29 @@ fn today_preview(tr: bool) -> Value {
 }
 
 fn clocks_params(tr: bool) -> Value {
-    json!({ "zones": ["Europe/London", "America/New_York", "Asia/Tokyo"], "labels": if tr { ["Londra", "New York", "Tokyo"] } else { ["London", "New York", "Tokyo"] } })
+    json!({ "zones": ["Europe/Istanbul", "Europe/London", "America/New_York", "Asia/Tokyo"],
+            "labels": if tr { ["İstanbul", "Londra", "New York", "Tokyo"] } else { ["Istanbul", "London", "New York", "Tokyo"] } })
 }
 
 fn clocks_preview(tr: bool) -> Value {
     let (a, b) = if tr { ("Per", "Cum") } else { ("Thu", "Fri") };
-    json!({ "t0": "14:32", "d0": a, "t1": "09:32", "d1": a, "t2": "23:32", "d2": b })
+    json!({ "t0": "17:32", "d0": a, "t1": "14:32", "d1": a, "t2": "09:32", "d2": a, "t3": "23:32", "d3": b })
+}
+
+fn clocks2_params(tr: bool) -> Value {
+    json!({ "zones": ["Europe/Istanbul", "America/New_York"], "labels": if tr { ["İstanbul", "New York"] } else { ["Istanbul", "New York"] } })
+}
+
+fn clocks2_preview(tr: bool) -> Value {
+    let a = if tr { "Per" } else { "Thu" };
+    json!({ "t0": "17:32", "d0": a, "t1": "09:32", "d1": a })
 }
 
 fn progress_preview(n: usize, now: usize, pct: &str, left: u32) -> Value {
     json!({ "pct": pct, "now": now, "left": left, "cells": (0..n).map(|i| u8::from(i < now)).collect::<Vec<_>>() })
 }
 
-/// The next new year, local midnight.
+/// The next new year, local midnight; the kit shows the moment's name as the tile's title only.
 fn countdown_params(tr: bool) -> Value {
     use chrono::Datelike;
     let year = chrono::Local::now().year() + 1;

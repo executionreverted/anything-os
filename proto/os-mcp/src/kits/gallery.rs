@@ -7,7 +7,7 @@
 //! ring, a dot grid), a label in mono caps, ink only and at most one red datum. Live values come from a
 //! source (a command for local facts, a url for the web); the words the OS writes follow the UI language
 //! (`cx.t(en, tr)`).
-use super::{col, el, p, row, Cx, Kit, P};
+use super::{col, el, p, row, zone_ok, Cx, Kit, P};
 use serde_json::{json, Value};
 
 const SPANS: &[&str] = &["day", "week", "month", "year"];
@@ -18,13 +18,15 @@ pub const KITS: &[Kit] = &[
     Kit { id: "progress", about: "share of the day|week|month|year gone, as a dot grid", params: &[p("span", P::Choice(SPANS))], sizes: &["2x1", "2x2"], build: progress },
     Kit { id: "moon", about: "the moon's phase in dots", params: &[], sizes: &["2x2", "2x1"], build: moon },
     Kit { id: "ring", about: "cpu|memory|disk|battery as a ring of dots", params: &[p("metric", P::Choice(METRICS))], sizes: &["2x1", "2x2"], build: ring },
-    Kit { id: "volume", about: "output volume as a dot column, with keys", params: &[], sizes: &["2x1", "2x2"], build: volume },
+    Kit { id: "volume", about: "output volume as a dot column, with keys", params: &[], sizes: &["2x1", "1x1", "2x2"], build: volume },
     Kit { id: "launch", about: "icon keys that open apps and folders", params: &[], sizes: &["2x1"], build: launch },
+    Kit { id: "until", about: "days and hours to a moment (to, label)", params: &[p("to", P::Text), p("label", P::Text)], sizes: &["2x2"], build: until },
+    Kit { id: "zones", about: "the time in one or two places", params: &[p("zones", P::List), p("labels", P::List)], sizes: &["2x1", "1x1"], build: zones },
     Kit { id: "sticky", about: "one note on paper, rewritten in place", params: &[p("note", P::Text)], sizes: &["2x1"], build: sticky },
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume"];
+pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -116,12 +118,14 @@ fn moon(cx: &Cx) -> Result<Value, String> {
         name = format!("data.phase == {i} ? '{}' : {name}", names[i]);
     }
     let disc = el("Glyph", json!({ "key": "disc", "bitmap": "{{disc}}" }));
-    let mut lit = json!({ "key": "lit", "label": format!("{{{{= {name}}}}}"), "value": "{{lit}}", "unit": "%" });
-    if cx.rows() > 1 {
-        lit["delta"] = json!(cx.t("lit", "aydınlık"));
-    }
-    let lit = el("Metric", lit);
-    let spec = if cx.rows() == 1 { row(vec![(4, disc), (8, lit)]) } else { col(vec![disc, lit]) };
+    let phase = format!("{{{{= {name}}}}}");
+    let spec = if cx.rows() == 1 {
+        let lit = el("Metric", json!({ "key": "lit", "label": phase, "value": "{{lit}}", "unit": cx.t("% lit", "% aydınlık") }));
+        row(vec![(4, disc), (8, lit)])
+    } else {
+        let lit = el("Metric", json!({ "key": "lit", "label": phase, "value": "{{lit}}", "unit": "%", "delta": cx.t("lit", "aydınlık") }));
+        col(vec![disc, lit])
+    };
     let command = format!("date +%s | awk '{MOON_AWK}'");
     Ok(json!({ "title": cx.t("Moon", "Ay"), "spec": spec, "source": { "command": command, "every": 3600 } }))
 }
@@ -167,24 +171,29 @@ fn ring(cx: &Cx) -> Result<Value, String> {
 // Volume: the output volume as a number and a column of ten dots; the tall tile adds icon keys.
 // ---------------------------------------------------------------------------------------------
 
-const VOLUME_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"; printf "{\"v\":%d,\"muted\":%s,\"col\":[", v, m; for(i=9;i>=0;i--) printf "%s%d", (i<9?",":""), (v>i*10)?1:0; printf "]}"}'"#;
+/// {v, muted, bar}: the bar is twenty columns of two dots (column by column), lit up to the volume.
+const VOLUME_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{v=int($2*100+0.5); m=($3=="[MUTED]")?"true":"false"; printf "{\"v\":%d,\"muted\":%s,\"bar\":[", v, m; for(c=0;c<20;c++){ on=(v>c*5)?1:0; printf "%s%d,%d", (c?",":""), on, on } printf "]}"}'"#;
 
 fn volume(cx: &Cx) -> Result<Value, String> {
     let sink = "@DEFAULT_AUDIO_SINK@";
-    let meter = el("Heatmap", json!({ "key": "meter", "data": "{{col}}", "rows": 10, "levels": 1, "max": 1 }));
     let muted = cx.t("Muted", "Sessiz");
-    let spec = if cx.rows() == 1 {
-        let level = el("Metric", json!({ "key": "level", "label": format!("{{{{= data.muted ? '{muted}' : '{}'}}}}", cx.t("Output", "Çıkış")), "value": "{{v}}", "unit": "%" }));
-        row(vec![(9, level), (3, meter)])
-    } else {
-        let level = el("Display", json!({ "key": "level", "label": format!("{{{{= data.muted ? '{muted}' : '{}'}}}}", cx.t("Output, %", "Çıkış, %")), "value": "{{v}}" }));
-        let key = |icon: &str, label: &str, run: Value| json!({ "icon": icon, "label": label, "run": run });
-        let keys = el("Keypad", json!({ "key": "keys", "columns": 3, "keys": [
-            key("volume-1", cx.t("Quieter", "Kıs"), json!(["wpctl", "set-volume", sink, "5%-"])),
-            key("volume-x", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", sink, "toggle"])),
-            key("volume-2", cx.t("Louder", "Aç"), json!(["wpctl", "set-volume", "-l", "1", sink, "5%+"])),
-        ] }));
-        col(vec![row(vec![(9, level), (3, meter)]), keys])
+    let meter = el("Heatmap", json!({ "key": "meter", "data": "{{bar}}", "rows": 2, "levels": 1, "max": 1 }));
+    let spec = match (cx.size.as_str(), cx.rows()) {
+        // One glance: the level alone.
+        ("1x1", _) => el("Display", json!({ "key": "level", "label": format!("{{{{= data.muted ? '{muted}' : '{}'}}}}", cx.t("Volume, %", "Ses, %")), "value": "{{v}}" })),
+        // The level and a meter across the width.
+        (_, 1) => row(vec![(4, el("Metric", json!({ "key": "level", "label": format!("{{{{= data.muted ? '{muted}' : '{}'}}}}", cx.t("Output", "Çıkış")), "value": "{{v}}", "unit": "%" }))), (8, meter)]),
+        // The level, the meter and the keys.
+        _ => {
+            let hero = el("Display", json!({ "key": "level", "label": format!("{{{{= data.muted ? '{muted}' : '{}'}}}}", cx.t("Output, %", "Çıkış, %")), "value": "{{v}}" }));
+            let key = |icon: &str, label: &str, run: Value| json!({ "icon": icon, "label": label, "run": run });
+            let keys = el("Keypad", json!({ "key": "keys", "columns": 3, "keys": [
+                key("volume-1", cx.t("Quieter", "Kıs"), json!(["wpctl", "set-volume", sink, "5%-"])),
+                key("volume-x", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", sink, "toggle"])),
+                key("volume-2", cx.t("Louder", "Aç"), json!(["wpctl", "set-volume", "-l", "1", sink, "5%+"])),
+            ] }));
+            col(vec![hero, meter, keys])
+        }
     };
     Ok(json!({ "title": cx.t("Volume", "Ses"), "spec": spec, "source": { "command": VOLUME_CMD, "every": 5 } }))
 }
@@ -219,9 +228,54 @@ fn launch(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn sticky(cx: &Cx) -> Result<Value, String> {
-    let note = cx.text_or("note", "Water the plants. Call mom about Sunday. Buy coffee beans.", "Çiçekleri sula. Pazar için annemi ara. Kahve çekirdeği al.");
-    let text = el("Text", json!({ "key": "note", "text": "{{state.note}}" }));
-    let input = el("Input", json!({ "key": "draft", "placeholder": cx.t("New note, Enter", "Yeni not, Enter"),
-        "do": [{ "set": { "note": "=state.draft" } }, { "clear": "draft" }] }));
-    Ok(json!({ "title": cx.t("Note", "Not"), "spec": row(vec![(7, text), (5, input)]), "state": { "note": note } }))
+    let note = cx.text_or("note", "Water the plants. Call mom about Sunday.", "Çiçekleri sula. Pazar için annemi ara.");
+    // Reading: the note and one icon key. Writing: the field alone; Enter writes the note over the old
+    // one and the key comes back. (A horizontal stack, so the estimate takes the larger of the two.)
+    let text = json!({ "type": "Text", "props": { "key": "note", "text": "{{state.note}}", "size": "lg" } });
+    let pencil = el("Button", json!({ "icon": "pencil", "label": cx.t("New note", "Yeni not"), "do": { "set": { "writing": true } } }));
+    let mut reading = row(vec![(10, text), (2, pencil)]);
+    reading["props"]["when"] = json!("!state.writing");
+    let input = json!({ "type": "Input", "props": { "key": "draft", "placeholder": cx.t("Write, Enter", "Yaz, Enter"), "when": "state.writing",
+        "do": [{ "set": { "note": "=state.draft", "writing": false } }, { "clear": "draft" }] } });
+    let spec = json!({ "type": "Stack", "props": { "direction": "horizontal" }, "children": [reading, input] });
+    Ok(json!({ "title": cx.t("Note", "Not"), "spec": spec, "state": { "note": note, "writing": false } }))
+}
+
+/// A countdown to a moment: the title says what it is, so the face carries only the time left (and the
+/// month it falls in when the tile is tall).
+fn until(cx: &Cx) -> Result<Value, String> {
+    use chrono::Datelike;
+    let to = cx.text("to").unwrap_or_else(|| format!("{}-01-01T00:00", chrono::Local::now().year() + 1));
+    let label = cx.text_or("label", "New year", "Yeni yıl");
+    Ok(json!({ "title": label, "recipe": "countdown", "fields": { "to": to } }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zones: the time in one or two places, one number each (the day under the hour is the unit).
+// ---------------------------------------------------------------------------------------------
+
+fn zones(cx: &Cx) -> Result<Value, String> {
+    let n = if cx.size == "1x1" { 1 } else { 2 };
+    let mut zones: Vec<String> = cx.words("zones").into_iter().take(n).collect();
+    if zones.is_empty() {
+        zones = vec!["Europe/London".into(), "Asia/Tokyo".into()];
+        zones.truncate(n);
+    }
+    if zones.len() != n {
+        return Err(format!("kit zones: {n} IANA zone(s) at {}, e.g. [\"Europe/London\", \"Asia/Tokyo\"]", cx.size));
+    }
+    if let Some(bad) = zones.iter().find(|z| !zone_ok(z)) {
+        return Err(format!("kit zones: \"{bad}\" is not an IANA zone name (Europe/London)"));
+    }
+    let labels = cx.words("labels");
+    let fmt: Vec<String> = (0..n).map(|i| format!("\\\"t{i}\\\":\\\"%s\\\",\\\"d{i}\\\":\\\"%s\\\"")).collect();
+    let vals: Vec<String> = zones.iter().map(|z| format!("\"$(TZ={z} date +%H:%M)\" \"$(TZ={z} date +%a)\"")).collect();
+    let command = format!("printf \"{{{}}}\" {}", fmt.join(","), vals.join(" "));
+    let place = |i: usize| labels.get(i).cloned().unwrap_or_else(|| zones[i].rsplit('/').next().unwrap_or("").replace('_', " "));
+    let spec = if n == 1 {
+        el("Display", json!({ "key": "z0", "label": place(0), "value": "{{t0}}" }))
+    } else {
+        row((0..n).map(|i| (6, el("Metric", json!({ "key": format!("z{i}"), "label": place(i), "value": format!("{{{{t{i}}}}}"), "unit": format!("{{{{d{i}}}}}") })))).collect())
+    };
+    Ok(json!({ "title": cx.t("Clock", "Saat"), "spec": spec, "source": { "command": command, "every": 30 } }))
 }
