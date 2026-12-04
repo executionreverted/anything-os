@@ -189,6 +189,8 @@ fn monitors(v: &serde_json::Value) -> Vec<Monitor> {
 struct Shared {
     /// A window opened, closed, moved, floated or tiled since the UI last looked.
     windows: AtomicBool,
+    /// The focused window changed since the UI last looked (a click on a window, Alt+Tab, ...).
+    focus: AtomicBool,
     view: Mutex<View>,
     /// Woken when the view changes (one pending wake is enough: watchers read the whole view).
     watchers: Mutex<Vec<async_channel::Sender<()>>>,
@@ -249,6 +251,11 @@ impl ActiveWs {
     /// A window opened, closed, moved, floated or tiled since the last call.
     pub fn windows_changed(&self) -> bool {
         self.shared.windows.swap(false, Ordering::AcqRel)
+    }
+
+    /// The focused window changed since the last call.
+    pub fn focus_changed(&self) -> bool {
+        self.shared.focus.swap(false, Ordering::AcqRel)
     }
 
     /// The windows and monitors as of the last event.
@@ -350,6 +357,7 @@ fn events(path: PathBuf, tx: crate::wake::Sender<(i64, Instant)>, shared: Arc<Sh
                         shared.windows.store(true, Ordering::Release);
                     }
                     Some(Change::Focus(addr)) => {
+                        shared.focus.store(true, Ordering::Release);
                         shared.set_view(|v| v.urgent.retain(|u| !same_address(u, &addr)));
                         read_view(&shared, false);
                     }

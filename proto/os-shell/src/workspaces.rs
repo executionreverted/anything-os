@@ -332,6 +332,8 @@ impl Shell {
             return false;
         }
         let (hues, to) = ((self.ws.hue_of(before), self.ws.hue_of(self.ws.active.id)), self.ws.active.id);
+        // A menu about the workspace left behind (its tab's settings) does not follow the switch.
+        self.desk.menu = None;
         self.desk.motion.scene_change(before, to, self.ws.active.switched, hues);
         self.workspace_hint(before);
         // First-run setup's tour waits for a switch (Super+Tab).
@@ -346,6 +348,11 @@ impl Shell {
         let mut changed = self.ws.active.windows_changed();
         if changed {
             self.running.refresh_soon();
+        }
+        // A click on a window (or any focus change) never reaches the shell's surfaces: an open
+        // context menu would stay. Focus moving to a window closes it, as a click elsewhere does.
+        if self.ws.active.focus_changed() && self.desk.menu.take().is_some() {
+            changed = true;
         }
         changed |= self.poll_switch();
         changed |= self.ws.reload_defs();

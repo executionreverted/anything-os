@@ -329,6 +329,12 @@ impl Bar {
 
     /// Opens a module's dropdown, morphs the open one across to it, or closes it (same module).
     pub(crate) fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
+        // A bar module taking the click closes the shell's context menu (the workspace tab menu).
+        self.shell.update(cx, |s, cx| {
+            if s.desk.menu.take().is_some() {
+                cx.notify();
+            }
+        });
         if self.open_module() == Some(m) {
             return self.close(cx);
         }
