@@ -23,11 +23,12 @@
 //! | MORPH    | 0.32 s   | 0.82 | 179 ms | 1%        | one shape becoming another (dock↔input, island segments, dropdowns) |
 //! | CLOSE    | 0.30 s   | 1.00 | 226 ms | 0         | anything collapsing or returning home (lands exactly, no bounce) |
 //! | TUCK     | 0.22 s   | 1.00 | 166 ms | 0         | a dropdown, menu or segment folding back into what it grew from |
+//! | SWIPE    | 0.345 s  | 1.00 | 260 ms | 0         | a workspace switch: windows (Hyprland), tiles and the tab pill slide as one |
 //! | OPEN     | 0.39 s   | 0.81 | 213 ms | 1.3%      | a shared element growing into a view (tile→detail); Hyprland windows |
 //! | LAYOUT   | 0.36 s   | 0.92 | 233 ms | 0.1%      | grid reflow, reorder, `arrange`, the scrim |
 //! | DATA     | 0.28 s   | 1.00 | 212 ms | 0         | number roll, bars, gauges |
 //! | SCROLL   | 0.42 s   | 1.00 | 318 ms | 0         | wheel and kinetic scrolling (`step_ramp`) |
-//! | GLIDE    | 0.45 s   | 1.00 | 340 ms | 0         | large travel: panels and sheets sliding, recede, workspace slides |
+//! | GLIDE    | 0.45 s   | 1.00 | 340 ms | 0         | large travel: panels and sheets sliding, recede |
 //! | SETTLE   | 0.40 s   | 0.75 | 196 ms | 3%        | arrivals: content settling into place, cascade entrances, born tiles |
 //! | DRIFT    | 0.57 s   | 1.00 | 432 ms | 0         | slow ambient state (orb attention, cadence) |
 //! | EMPHASIS | 0.34 s   | 0.55 | 279 ms | 12%       | attention only, small amplitude (a nudge, a refused action) |
@@ -106,10 +107,11 @@ pub enum Preset {
     Emphasis,
     Breath,
     Tuck,
+    Swipe,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 16] = [
+    pub const ALL: [Preset; 17] = [
         Preset::Snap,
         Preset::Press,
         Preset::Slab,
@@ -126,6 +128,7 @@ impl Preset {
         Preset::Emphasis,
         Preset::Breath,
         Preset::Tuck,
+        Preset::Swipe,
     ];
 
     /// `(response in seconds, damping ratio)`.
@@ -147,6 +150,7 @@ impl Preset {
             Preset::Emphasis => (0.34, 0.55),
             Preset::Breath => (0.21, 0.35),
             Preset::Tuck => (0.22, 1.0),
+            Preset::Swipe => (0.345, 1.0),
         }
     }
 
@@ -786,9 +790,9 @@ mod tests {
     use std::time::Duration;
 
     /// Documented t95 in ms, in `Preset::ALL` order.
-    const T95_MS: [f32; 16] = [128.0, 172.0, 134.0, 125.0, 179.0, 226.0, 213.0, 233.0, 212.0, 318.0, 340.0, 196.0, 432.0, 279.0, 263.0, 166.0];
+    const T95_MS: [f32; 17] = [128.0, 172.0, 134.0, 125.0, 179.0, 226.0, 213.0, 233.0, 212.0, 318.0, 340.0, 196.0, 432.0, 279.0, 263.0, 166.0, 260.0];
     /// Documented overshoot of a step, in `Preset::ALL` order.
-    const OVERSHOOT: [f32; 16] = [0.0, 0.08, 0.002, 0.04, 0.01, 0.0, 0.013, 0.001, 0.0, 0.0, 0.0, 0.03, 0.0, 0.12, 0.31, 0.0];
+    const OVERSHOOT: [f32; 17] = [0.0, 0.08, 0.002, 0.04, 0.01, 0.0, 0.013, 0.001, 0.0, 0.0, 0.0, 0.03, 0.0, 0.12, 0.31, 0.0, 0.0];
 
     /// Steps a 0 → 1 move at `hz` until rest; returns the trajectory sampled per frame.
     fn run(p: Preset, hz: f32) -> Vec<f32> {

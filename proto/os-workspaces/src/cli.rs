@@ -25,7 +25,7 @@ usage: os-ws [--json] COMMAND
   prompt compose NAME --reason R [--lang en|tr]   print the compose prompt (exit 3 if not needed)
   mark-composed NAME [--by-shell] [--stop R] [--background]
   refresh NAME | override NAME [--clear] [--tile ID]
-  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M]
+  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
   test-ctl-sink SOCK [...]        test stand-in for the shell control socket
@@ -514,7 +514,7 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
 // writes the user file and its confirmation.
 
 const PROPOSE_KEYS: &[&str] = &[
-    "brief", "label.en", "label.tr", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.max", "tiles.hints",
+    "brief", "label.en", "label.tr", "hue", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.max", "tiles.hints",
     "tiles.region", "browser.urls", "enabled",
 ];
 
@@ -586,9 +586,15 @@ fn propose_new(paths: &Paths, rest: &[String]) -> i32 {
         return usage();
     };
     let mode = opt(rest, "--mode").unwrap_or_else(|| "floating".into());
+    // Without a hue the new workspace takes the first one no other workspace uses.
+    let hue = opt(rest, "--hue").unwrap_or_else(|| {
+        let loaded = defs::load_all(paths);
+        defs::free_hue(loaded.defs.iter().filter(|d| d.name != *name).filter_map(|d| d.hue.as_deref())).to_string()
+    });
     let mut doc = toml_edit::DocumentMut::new();
-        doc["name"] = toml_edit::value(name.as_str());
+    doc["name"] = toml_edit::value(name.as_str());
     doc["index"] = toml_edit::value(index);
+    doc["hue"] = toml_edit::value(hue.as_str());
     doc["brief"] = toml_edit::value(brief.as_str());
     doc["layout"] = toml_edit::table();
     doc["layout"]["mode"] = toml_edit::value(mode.as_str());

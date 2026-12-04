@@ -22,6 +22,9 @@ pub(crate) const BOTTOM_RESERVE: f32 = 150.0;
 pub(crate) const GHOST: &str = "~building";
 /// Crop marks start below the top bar.
 const MARKS_TOP: f32 = 60.0;
+/// The workspace seam (deskmotion.rs `Seam`): its top and thickness.
+const SEAM_TOP: f32 = 62.0;
+const SEAM_H: f32 = 3.0;
 
 /// Which part of the UI a window renders.
 #[derive(Clone, Copy, PartialEq)]
@@ -393,7 +396,16 @@ impl Shell {
             (left + col * (col_w + GAP), top + row * (unit_h + GAP), w * col_w + (w - 1.0) * GAP, h * unit_h + (h - 1.0) * GAP)
         };
         let targets: Vec<(&str, (f32, f32, f32, f32))> = all.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
-        self.motion_prune(&targets);
+        self.motion_prune(&targets, vw);
+        // The seam: the active workspace's plate hue as a rule under the bar, sliding with its scene (at
+        // rest it follows the definition, a hue changed in Settings included).
+        let hue = self.ws.hue_of(self.ws.active.id);
+        if self.desk.motion.seam.progress.at_rest() {
+            self.desk.motion.seam.to = hue;
+        }
+        for (hue, shift) in self.desk.motion.seam.parts() {
+            out.push(div().absolute().left(px(full_left + shift * vw)).top(px(SEAM_TOP)).w(px(full_w)).h(px(SEAM_H)).rounded(px(SEAM_H / 2.0)).bg(hue.fill()).into_any_element());
+        }
         for (d, title, paper, live) in self.motion_leaving() {
             out.push(match live {
                 Some(id) => self.render_tile(&id, &d, cx),

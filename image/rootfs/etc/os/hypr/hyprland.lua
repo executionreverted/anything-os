@@ -176,6 +176,7 @@ hl.curve("os-close", { type = "spring", mass = 1, stiffness = 438.6, damping = 4
 hl.curve("os-open", { type = "spring", mass = 1, stiffness = 259.6, damping = 26.10 })
 hl.curve("os-layout", { type = "spring", mass = 1, stiffness = 304.6, damping = 32.11 })
 hl.curve("os-glide", { type = "spring", mass = 1, stiffness = 195.0, damping = 27.93 })
+hl.curve("os-swipe", { type = "spring", mass = 1, stiffness = 331.7, damping = 36.42 })
 hl.animation({ leaf = "global", enabled = true, speed = 4, bezier = "soft" })
 hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, spring = "os-open", style = "popin 92%" })
 hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, spring = "os-close", style = "popin 94%" })
@@ -185,7 +186,10 @@ hl.animation({ leaf = "fade", enabled = true, speed = 4, spring = "os-snap" })
 hl.animation({ leaf = "fadeDim", enabled = true, speed = 4, spring = "os-glide" })
 hl.animation({ leaf = "layersIn", enabled = true, speed = 4, spring = "os-pop", style = "popin 96%" })
 hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close", style = "popin 96%" })
-hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-glide", style = "slidefade 10%" })
+-- Workspaces sit on a line in tab order: a switch slides the whole screen toward the higher number
+-- (SWIPE: ~260 ms, no bounce, no fade). The shell slides its tiles and the tab pill on the same spring
+-- (deskmotion.rs, bar/wstabs.rs), so windows, tiles and the pill move as one.
+hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-swipe", style = "slide" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
 -- The scratchpad drops down from the top edge and goes back up (special:scratch, binds.lua Super+S).
 hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 4, spring = "os-glide", style = "slidevert" })

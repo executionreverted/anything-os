@@ -2,6 +2,7 @@ name = "fun"
 index = 3
 label = { en = "Fun", tr = "Eğlence" }
 icon = "sparkle"
+hue = "yellow"
 brief = ""                     # filled from onboarding Q5 (confirmed); empty = ask the user first
 compose = "on_entry"
 refresh_ttl = "daily"

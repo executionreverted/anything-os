@@ -7,7 +7,8 @@
 //! `/osd media`: the player is read off the UI thread a moment later (the next track lands late).
 //!
 //! A workspace switch that did not come from the bar's tabs (keys, a window raised elsewhere) shows the
-//! workspace's glyph, name and counts for `HINT` (the tab already says it after a click).
+//! workspace's glyph on its plate hue, its name, its counts and a chevron on the side it slid in from,
+//! for `HINT` (the tab already says it after a click).
 use crate::i18n::{self, Upper};
 use crate::island::Target;
 use crate::{style, Shell};
@@ -42,6 +43,9 @@ enum Kind {
 #[derive(Clone, PartialEq, Debug)]
 struct WsHint {
     mark: Option<crate::bar::ui::Rows>,
+    hue: Option<os_ui::style::Plate>,
+    /// The direction of travel: +1 toward a higher number (the chevron points right).
+    dir: f32,
     index: i64,
     name: String,
     counts: String,
@@ -209,14 +213,15 @@ impl Shell {
             Kind::Workspace => {
                 let h = o.hint.as_ref()?;
                 let text = (h.name.chars().count() as f32 * MONO_11 + h.counts.chars().count() as f32 * MONO_10).min(vw - 200.0);
-                14.0 * 2.0 + crate::bar::ui::GLYPH + 12.0 * 2.0 + text
+                // Padding, the glyph on its key, the chevron, three gaps and the text.
+                14.0 * 2.0 + crate::bar::ui::GLYPH + 8.0 + 14.0 + 12.0 * 3.0 + text
             }
         };
         Some(Target::new(w, OSD_H, style::RADIUS_KEY))
     }
 
-    /// Shows the workspace just switched to, unless a click in the bar's tabs switched to it.
-    pub(crate) fn workspace_hint(&mut self) {
+    /// Shows the workspace just switched to (from `from`), unless a click in the bar's tabs switched to it.
+    pub(crate) fn workspace_hint(&mut self, from: Option<i64>) {
         let Some(id) = self.ws.active.id.filter(|id| *id > 0) else { return };
         if crate::hyprws::clicked(id) {
             return;
@@ -229,7 +234,8 @@ impl Shell {
         let windows = self.ws.active.view().on(id).len();
         let tiles = self.shown_on(&self.canvas.order, Some(id)).len();
         let o = &mut self.island.osd;
-        o.hint = Some(WsHint { mark, index: id, name, counts: crate::bar::wstabs::counts(windows, tiles) });
+        let (hue, dir) = (tab.as_ref().and_then(|t| t.hue), if from.is_some_and(|f| f > id) { -1.0 } else { 1.0 });
+        o.hint = Some(WsHint { mark, hue, dir, index: id, name, counts: crate::bar::wstabs::counts(windows, tiles) });
         o.kind = Kind::Workspace;
         o.until = Some(Instant::now() + HINT);
     }
@@ -279,13 +285,19 @@ impl Shell {
             }
             Kind::Workspace => {
                 let Some(h) = o.hint.as_ref() else { return div().into_any_element() };
-                let mark = match h.mark {
-                    Some(rows) => crate::bar::ui::glyph(rows, rows, style::text(), crate::bar::ui::dim()).into_any_element(),
-                    None => mono(style::text(), h.index.to_string()).into_any_element(),
+                // The glyph on a key of the workspace's plate (plain ink on a neutral one).
+                let (fill, ink) = h.hue.map_or((None, style::text()), |p| (Some(p.fill()), p.ink()));
+                let glyph = match h.mark {
+                    Some(rows) => crate::bar::ui::glyph(rows, rows, ink, crate::bar::ui::dim()).into_any_element(),
+                    None => mono(ink, h.index.to_string()).into_any_element(),
                 };
-                row.child(mark)
+                let mark = div().flex_none().p(px(4.0)).rounded(px(style::RADIUS_KEY)).when_some(fill, |d, f| d.bg(f)).child(glyph);
+                let chevron = |d: f32| (h.dir == d).then(|| icon(if d < 0.0 { Icon::ChevronLeft } else { Icon::ChevronRight }, 14.0, style::muted()));
+                row.children(chevron(-1.0))
+                    .child(mark)
                     .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(h.name.clone()))
                     .child(mono(style::muted(), h.counts.clone()))
+                    .children(chevron(1.0))
                     .into_any_element()
             }
         }

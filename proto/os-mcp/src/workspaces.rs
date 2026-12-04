@@ -343,7 +343,7 @@ fn list_text(args: &Value, key: &str) -> Result<Option<String>, String> {
 fn workspace_update(args: &Value) -> Outcome {
     let name = name_arg(args)?;
     let mut changes: Vec<(String, String)> = Vec::new();
-    for key in ["brief", "refresh_ttl"] {
+    for key in ["brief", "refresh_ttl", "hue"] {
         if let Some(v) = opt(args, key).and_then(Value::as_str) {
             changes.push((key.into(), v.to_string()));
         }
@@ -364,7 +364,7 @@ fn workspace_update(args: &Value) -> Outcome {
         changes.push(("enabled".into(), e.to_string()));
     }
     if changes.is_empty() {
-        return Err("nothing to change: give brief, label, hints, urls, refresh_ttl or enabled".into());
+        return Err("nothing to change: give brief, label, hue, hints, urls, refresh_ttl or enabled".into());
     }
     for (key, value) in &changes {
         os_ws(&["propose", name, key, value])?;
@@ -385,9 +385,20 @@ fn workspace_create(args: &Value) -> Outcome {
         m @ ("floating" | "tiled" | "monocle") => argv.extend(["--mode".into(), m.to_string()]),
         m => return Err(format!("mode {m} is not one of floating, tiled, monocle")),
     }
+    // Without a hue os-ws picks one no other workspace uses.
+    let hue = arg(args, "hue");
+    if !hue.is_empty() {
+        argv.extend(["--hue".into(), hue.to_string()]);
+    }
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     os_ws(&refs)?;
     ok(format!("Proposed a new workspace {name} on {index}. The user decides in the shell."))
+}
+
+/// The workspace's plate colour: its tab, overview card and switch hint carry it.
+fn hue_schema() -> Value {
+    json!({ "type": "string", "enum": ["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"],
+            "description": "plate colour of its tab and cards; pick one the other workspaces do not use (omit: one is picked)" })
 }
 
 fn name_schema() -> Value {
@@ -434,6 +445,7 @@ pub const TOOLS: &[Tool] = &[
                     "name": name_schema(),
                     "brief": { "type": "string", "description": "what the workspace is for, in the user's words (max 600 chars)" },
                     "label": { "type": "string", "description": "label in the UI language" },
+                    "hue": hue_schema(),
                     "hints": { "type": "array", "items": { "type": "string" }, "description": "what tiles fit, each naming a data source (max 6)" },
                     "urls": { "type": "array", "items": { "type": "string" }, "description": "https URLs opened on entry (max 8)" },
                     "refresh_ttl": { "type": "string", "description": "4h, 12h, daily or never" },
@@ -453,7 +465,8 @@ pub const TOOLS: &[Tool] = &[
                     "name": name_schema(),
                     "index": { "type": "integer", "description": "workspace number 1-9" },
                     "brief": { "type": "string", "description": "what it is for, in the user's words" },
-                    "mode": { "type": "string", "enum": ["floating", "tiled", "monocle"] }
+                    "mode": { "type": "string", "enum": ["floating", "tiled", "monocle"] },
+                    "hue": hue_schema()
                 }),
                 &["name", "index", "brief"],
             )

@@ -71,6 +71,8 @@ pub(crate) struct WsTab {
     pub label: String,
     /// The icon named in its definition.
     pub icon: String,
+    /// Its plate hue: the active pill's fill (None: the action colour).
+    pub hue: Option<os_ui::style::Plate>,
     pub active: bool,
     /// The composer is preparing it.
     pub busy: bool,
@@ -199,6 +201,7 @@ impl Shell {
                 name: d.name.clone(),
                 label: d.label().to_string(),
                 icon: d.icon.clone(),
+                hue: d.hue,
                 active: active == Some(d.index),
                 busy: self.ws.pending.contains(&d.name) || self.composer.busy_with(&d.name),
             })

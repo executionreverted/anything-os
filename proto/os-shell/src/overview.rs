@@ -15,10 +15,14 @@
 //!
 //! It is its own layer surface (`os-overview`, Overlay layer, exclusive keyboard), opened only while the
 //! overview is shown and removed when it has folded away, so it costs nothing at rest. Motion follows the
-//! morphing-container model (os_ui::motion): the panel grows out of a pill under the bar (MORPH), its
-//! content is laid out at its final size and revealed from 40% of the growth; closing tucks it back
-//! (TUCK) with the content gone by a third of the way. Lean draws the same springs at `Keyframes`
-//! instants; reduce-motion snaps. Hyprland is read off the UI thread (`hyprctl -j clients / monitors`)
+//! morphing-container model (os_ui::motion) as a zoom: opening, the panel closes in from the screen's
+//! edges (MORPH) while the current workspace's card shrinks from the whole screen into its place (its
+//! blueprint starts over the real windows and becomes opaque as it lands): the scene zooms out into its
+//! card. Closing zooms back in: the chosen card (the current one after Esc) grows to the screen on the
+//! workspace switch's spring (SWIPE) and clears as it gets there, while the panel opens out and fades.
+//! Content is laid out at its final size and revealed from 40% of the travel, gone by a third of it on
+//! the way out. Lean grows the panel out of a pill under the bar (no zoom) at `Keyframes` instants;
+//! reduce-motion snaps. Each card carries its workspace's plate hue on its head. Hyprland is read off the UI thread (`hyprctl -j clients / monitors`)
 //! when it opens, every second while it is open, and after each move; dispatches go through
 //! `hyprctl dispatch` with the Lua `hl.dsp` API, off the UI thread.
 use crate::apps::APPS;
@@ -295,10 +299,32 @@ pub(crate) struct Overview {
     menu: Option<(String, f32, f32)>,
     drag: Option<Drag>,
     panel: RectSpring,
+    /// Zooming: the panel opens from and closes to the whole screen, a card zooms with it.
+    zooming: bool,
+    zoom: Option<Zoom>,
     clock: Clock,
     keys: Option<Keyframes>,
     /// The surface's size at the last frame.
     view: (f32, f32),
+}
+
+/// A card zooming between its place and the whole screen. `rect` starts unset (None) until the first
+/// frame knows the layout.
+struct Zoom {
+    id: i64,
+    /// Toward the screen (closing) or toward the card (opening).
+    to_screen: bool,
+    rect: Option<RectSpring>,
+}
+
+/// A zooming card at `z` whose place is `card` on a `screen`: how far it is toward the screen (0 at its
+/// place, 1 full screen) and its blueprint, which fills the whole rect at full screen (so the windows'
+/// outlines lie over the real windows) and sits under the head and inside the inset at its place.
+pub(crate) fn zoom_frame(z: Rect, card: Rect, screen: (f32, f32)) -> (f32, Rect) {
+    let span = screen.0 - card.2;
+    let t = if span.abs() < 1.0 { 1.0 } else { ((z.2 - card.2) / span).clamp(0.0, 1.0) };
+    let k = 1.0 - t;
+    (t, (z.0 + INSET * k, z.1 + HEAD * k, z.2 - 2.0 * INSET * k, z.3 - (HEAD + INSET) * k))
 }
 
 /// What the overview's surface does after a frame.
@@ -327,6 +353,8 @@ impl Overview {
             menu: None,
             drag: None,
             panel: RectSpring::at(Preset::Morph, (0.0, 0.0, 0.0, 0.0), style::RADIUS_PANEL),
+            zooming: false,
+            zoom: None,
             clock: Clock::new(),
             keys: None,
             view: (0.0, 0.0),
@@ -338,17 +366,31 @@ impl Overview {
         self.requested = true;
     }
 
+    /// Where the panel opens from and closes to: the whole screen when zooming, else a pill under the bar.
     fn seed(&self) -> Rect {
-        ((self.view.0 - SEED.0) / 2.0, SEED_TOP, SEED.0, SEED.1)
+        if self.zooming {
+            (0.0, 0.0, self.view.0, self.view.1)
+        } else {
+            ((self.view.0 - SEED.0) / 2.0, SEED_TOP, SEED.0, SEED.1)
+        }
     }
 
-    /// How far the panel has grown from the seed toward `full`: 0 at the pill, 1 at its full size.
+    fn seed_radius(&self) -> f32 {
+        if self.zooming {
+            0.0
+        } else {
+            SEED.1 / 2.0
+        }
+    }
+
+    /// How far the panel has come from the seed toward `full`: 0 at the seed, 1 at its full size.
     fn progress(&self, full: Rect) -> f32 {
-        let span = full.2 - SEED.0;
-        if span <= 0.0 {
+        let from = self.seed().2;
+        let span = full.2 - from;
+        if span.abs() < 1.0 {
             return 1.0;
         }
-        ((self.panel.w.get() - SEED.0) / span).clamp(0.0, 1.0)
+        ((self.panel.w.get() - from) / span).clamp(0.0, 1.0)
     }
 
     fn aspect(&self) -> f32 {
@@ -544,6 +586,16 @@ impl Shell {
         o.sel = o.snap.wins.iter().find(|w| w.focus == 0).map_or(Sel::None, |w| Sel::Win(w.address.clone()));
         o.reread(Vec::new());
         o.begin(Preset::Morph, 3);
+        // The current scene zooms out into its card (not on Lean or with reduced motion). A panel still
+        // folding away keeps the way it opened.
+        let m = motion::mode();
+        if o.surface == Surface::Closed {
+            o.zooming = !m.lean && !m.reduce;
+        }
+        o.zoom = match (o.zooming, self.ws.active.id) {
+            (true, Some(id)) => Some(Zoom { id, to_screen: false, rect: None }),
+            _ => None,
+        };
         self.island.switcher.open = false;
         self.island.keysheet.open = false;
         self.close_launcher();
@@ -559,7 +611,13 @@ impl Shell {
         }
     }
 
+    /// Closes it, zooming back into the current workspace.
     pub(crate) fn close_overview(&mut self) {
+        self.close_overview_into(self.ws.active.id);
+    }
+
+    /// Closes it, zooming into workspace `ws` (its card grows to the screen as Hyprland slides there).
+    fn close_overview_into(&mut self, ws: Option<i64>) {
         let o = &mut self.overview;
         if !o.open {
             return;
@@ -568,6 +626,12 @@ impl Shell {
         o.menu = None;
         o.drag = None;
         o.begin(Preset::Tuck, 2);
+        // From where it is drawn now (mid-zoom included); the first frame places it at its card otherwise.
+        let from = o.zoom.take().filter(|z| Some(z.id) == ws).and_then(|z| z.rect);
+        o.zoom = match (o.zooming, ws) {
+            (true, Some(id)) => Some(Zoom { id, to_screen: true, rect: from }),
+            _ => None,
+        };
     }
 
     /// The shared ticker: a toggle asked through the inbox, and Hyprland's answers while it is open.
@@ -595,29 +659,55 @@ impl Shell {
         true
     }
 
-    /// Steps the panel at the top of a frame; says when to draw next.
+    /// Steps the panel (and a zooming card) at the top of a frame; says when to draw next.
     fn overview_step(&mut self, vw: f32, vh: f32) -> Frame {
         let m = motion::mode();
-        let cards = self.overview_order().0.len();
+        let ids = self.overview_order().0;
+        let cards = ids.len();
         let o = &mut self.overview;
         let first = o.view == (0.0, 0.0);
         o.view = (vw, vh);
         if first {
             let seed = o.seed();
-            o.panel.snap_rect(seed, SEED.1 / 2.0);
+            o.panel.snap_rect(seed, o.seed_radius());
         }
-        let (target, r) = if o.open { (o.layout(cards).panel, style::RADIUS_PANEL) } else { (o.seed(), SEED.1 / 2.0) };
-        if o.panel.target_rect() != target {
-            o.panel.to_rect(target, r, if o.open { Preset::Morph } else { Preset::Tuck });
+        // Zooming closed: the panel opens out to the screen on the switch's spring.
+        let (target, r, close) = (o.layout(cards), o.seed_radius(), if o.zooming { Preset::Swipe } else { Preset::Tuck });
+        let (to, r) = if o.open { (target.panel, style::RADIUS_PANEL) } else { (o.seed(), r) };
+        if o.panel.target_rect() != to {
+            o.panel.to_rect(to, r, if o.open { Preset::Morph } else { close });
+        }
+        let screen = (0.0, 0.0, vw, vh);
+        if let Some(z) = o.zoom.as_mut() {
+            match ids.iter().position(|id| *id == z.id).map(|i| target.cards[i]) {
+                Some(card) => {
+                    let (from, to, p) = if z.to_screen { (card, screen, Preset::Swipe) } else { (screen, card, Preset::Morph) };
+                    let rect = z.rect.get_or_insert_with(|| RectSpring::at(p, from, 14.0));
+                    if rect.target_rect() != to {
+                        rect.to_rect(to, if z.to_screen { 0.0 } else { 14.0 }, p);
+                    }
+                }
+                // Its card is gone (no such workspace any more): nothing zooms.
+                None => o.zoom = None,
+            }
         }
         let dt = o.clock.tick();
-        let moving = o.panel.step(dt, m.reduce);
+        let mut moving = o.panel.step(dt, m.reduce);
+        if let Some(z) = o.zoom.as_mut() {
+            let zooming = z.rect.as_mut().is_some_and(|r| r.step(dt, m.reduce));
+            moving |= zooming;
+            // Landed in its place: the card is drawn in the panel again.
+            if !zooming && !z.to_screen {
+                o.zoom = None;
+            }
+        }
         let frame = if let Some(keys) = o.keys.as_mut() {
             match keys.advance(dt) {
                 Beat::In(secs) => Frame::In(secs),
                 Beat::Last => {
                     o.keys = None;
                     o.panel.settle();
+                    o.zoom = None;
                     Frame::Idle
                 }
             }
@@ -627,6 +717,7 @@ impl Shell {
             if moving {
                 o.panel.settle();
             }
+            o.zoom = None;
             Frame::Idle
         };
         if matches!(frame, Frame::Idle) {
@@ -634,6 +725,7 @@ impl Shell {
             if !o.open {
                 o.surface = Surface::Closed;
                 o.view = (0.0, 0.0);
+                o.zoom = None;
                 return Frame::Done;
             }
         }
@@ -844,7 +936,14 @@ impl Shell {
         let p = o.progress(lay.panel);
         // Opening: the content appears from 40% of the growth; closing: gone by a third of the collapse.
         let alpha = if self.overview.open { reveal(p) } else { conceal(1.0 - p) };
-        let shape = if self.overview.open { 1.0 } else { melt(1.0 - p) };
+        // Zooming out, the panel closes in from the screen's edges as it appears; otherwise it grows solid.
+        let shape = match (self.overview.open, self.overview.zooming) {
+            (true, true) => motion::ramp(p, 0.0, 0.6),
+            (true, false) => 1.0,
+            // Zooming back in, it clears early so the scene shows through as the card grows.
+            (false, true) => motion::ramp(p, 0.4, 1.0),
+            (false, false) => melt(1.0 - p),
+        };
         let shift = (1.0 - alpha) * REVEAL_SHIFT;
         let (x, y, w, h) = self.overview.panel.rect();
         let (tx, ty, _, _) = lay.panel;
@@ -852,8 +951,14 @@ impl Shell {
 
         let mut content = div().absolute().left(px(tx - x)).top(px(ty - y + shift)).size_full().opacity(alpha);
         content = content.child(self.overview_filter_line(lay.panel, shown.len()));
+        // The zooming card is drawn over the panel, at its zoom rect.
+        let zoom = self.overview.zoom.as_ref().and_then(|z| Some((z.id, z.rect.as_ref()?.rect())));
+        let mut zoomed = None;
         for (i, id) in ids.iter().enumerate() {
-            content = content.child(self.overview_card(*id, lay.cards[i], lay.minis[i], lay.panel, &shown, cx));
+            match zoom.filter(|z| z.0 == *id) {
+                Some((_, r)) => zoomed = Some((*id, r, lay.cards[i])),
+                None => content = content.child(self.overview_card(*id, lay.cards[i], lay.minis[i], lay.panel, &shown, cx)),
+            }
         }
         if let Some(&card) = lay.cards.last() {
             content = content.child(self.overview_new_card(rel(card, lay.panel), cx));
@@ -934,6 +1039,12 @@ impl Shell {
                     cx.notify();
                 }
             }));
+        if let Some((id, r, card)) = zoomed {
+            // Clear at the screen (the scene itself shows through), opaque at its place.
+            let (t, mini) = zoom_frame(r, card, self.overview.view);
+            let screen = (0.0, 0.0, self.overview.view.0, self.overview.view.1);
+            root = root.child(div().absolute().size_full().opacity(1.0 - t).child(self.overview_card(id, r, mini, screen, &shown, cx)));
+        }
         if let Some(ghost) = self.overview_ghost() {
             root = root.child(ghost);
         }
@@ -977,11 +1088,15 @@ impl Shell {
         let wins: Vec<&Win> = o.snap.wins.iter().filter(|w| w.ws == id).collect();
         let lit = !filtering || wins.iter().any(|w| shown.contains(&w.address));
         let ink = if active { style::text() } else { style::muted() };
+        // The glyph on a key of the workspace's plate hue (plain ink on a neutral one).
+        let hue = def.and_then(|d| d.hue);
+        let mark_ink = hue.map_or(ink, |p| p.ink());
         let mark = match (def.and_then(|d| mark_rows(&d.icon, &d.name)), usize::try_from(id).ok().filter(|i| (1..=9).contains(i))) {
-            (Some(rows), _) => glyph(rows, rows, ink, dim()).into_any_element(),
-            (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], ink, dim()).into_any_element(),
-            (None, None) => mono(11.0, ink, id.to_string()).into_any_element(),
+            (Some(rows), _) => glyph(rows, rows, mark_ink, dim()).into_any_element(),
+            (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], mark_ink, dim()).into_any_element(),
+            (None, None) => mono(11.0, mark_ink, id.to_string()).into_any_element(),
         };
+        let mark = div().flex_none().p(px(3.0)).rounded(px(style::RADIUS_KEY)).when_some(hue, |d, p| d.bg(p.fill())).child(mark);
         let label = def.map_or_else(|| i18n::tf("overview_ws", id), |d| d.label().to_string());
         let (mx, my, mw, mh) = (mini.0 - card.0, mini.1 - card.1, mini.2, mini.3);
         let (cx0, cy0, cw, ch) = rel(card, panel);
@@ -1035,8 +1150,10 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
                 if this.overview.menu.take().is_none() {
+                    // The card named it: no Island hint for this switch.
+                    crate::hyprws::mark_click(id);
                     dispatch(focus_workspace(id));
-                    this.close_overview();
+                    this.close_overview_into(Some(id));
                 }
                 cx.notify();
             }))
@@ -1371,5 +1488,19 @@ mod tests {
         assert!(tile_blocks(&[(1, 1); 200], region).len() < 200, "blocks past the region are left out");
         let full = desktop_region((1920.0, 1080.0));
         assert!(full.x > 0.0 && full.x + full.w <= 1920.0 && full.y + full.h <= 1080.0);
+    }
+
+    #[test]
+    fn a_zooming_card_fills_the_screen_with_its_blueprint() {
+        let card = (100.0, 200.0, 400.0, 260.0);
+        let (t, mini) = zoom_frame(card, card, (1920.0, 1080.0));
+        assert_eq!(t, 0.0);
+        assert_eq!(mini, (100.0 + INSET, 200.0 + HEAD, 400.0 - 2.0 * INSET, 260.0 - HEAD - INSET), "at its place: as laid out");
+        let screen = (0.0, 0.0, 1920.0, 1080.0);
+        let (t, mini) = zoom_frame(screen, card, (1920.0, 1080.0));
+        assert_eq!(t, 1.0);
+        assert_eq!(mini, screen, "full screen: the blueprint lies over the real windows");
+        let (t, _) = zoom_frame((50.0, 100.0, 1160.0, 670.0), card, (1920.0, 1080.0));
+        assert!((t - 0.5).abs() < 1e-3);
     }
 }

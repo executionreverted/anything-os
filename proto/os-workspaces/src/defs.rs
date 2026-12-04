@@ -107,6 +107,8 @@ pub struct Def {
     pub label_en: String,
     pub label_tr: String,
     pub icon: String,
+    /// Its plate hue (`HUES`), None: neutral.
+    pub hue: Option<String>,
     pub compose_manual: bool,
     pub ttl: Ttl,
     pub ttl_text: String,
@@ -302,6 +304,16 @@ pub fn split_exec(s: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------------
 // Parsing
 
+/// The plate ring (os_ui::style::Plate keys), in the order a new workspace takes them: the role colours
+/// (orange = action, blue = agent) come last, red is never a plate.
+pub const HUES: &[&str] = &["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"];
+
+/// The hue for a new workspace: the first of `HUES` no other workspace uses, else the least used one.
+pub fn free_hue<'a>(used: impl IntoIterator<Item = &'a str>) -> &'static str {
+    let used: Vec<&str> = used.into_iter().collect();
+    HUES.iter().copied().min_by_key(|h| used.iter().filter(|u| *u == h).count()).unwrap_or(HUES[0])
+}
+
 pub fn name_ok(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
@@ -342,7 +354,7 @@ pub fn parse_ttl(s: &str) -> Option<Ttl> {
 }
 
 const TOP_KEYS: &[&str] = &[
-    "name", "index", "label", "icon", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
+    "name", "index", "label", "icon", "hue", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
     "layout", "apps", "browser", "tiles", "habits",
 ];
 
@@ -496,6 +508,10 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     let icon = p.str("icon").unwrap_or_default();
     if !icon.is_empty() && !(icon.len() <= 24 && icon.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
         p.errs.push("icon must be a short lowercase word".into());
+    }
+    let hue = p.str("hue");
+    if hue.as_deref().is_some_and(|h| !HUES.contains(&h)) {
+        p.errs.push(format!("hue must be one of {}", HUES.join(", ")));
     }
     let enabled = p.bool("enabled", true);
     let brief = p.str("brief").unwrap_or_default();
@@ -745,6 +761,7 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         label_en,
         label_tr,
         icon,
+        hue,
         compose_manual,
         ttl,
         ttl_text,
@@ -990,5 +1007,24 @@ size = "2x2"
         assert_eq!(parse_ttl("2\u{e9}"), None);
         assert_eq!(parse_ttl("\u{130}"), None);
         assert_eq!(parse_ttl(""), None);
+    }
+
+    #[test]
+    fn hues() {
+        let d = parse_def("work", &format!("hue = \"sky\"
+{WORK}"), &allow()).unwrap();
+        assert_eq!(d.hue.as_deref(), Some("sky"));
+        assert_eq!(parse_def("work", WORK, &allow()).unwrap().hue, None, "no hue: neutral");
+        assert!(parse_def("work", &format!("hue = \"red\"
+{WORK}"), &allow()).is_err(), "red is the alarm, never a plate");
+        assert_eq!(free_hue([]), "yellow");
+        assert_eq!(free_hue(["yellow", "mint"]), "sky");
+        let all: Vec<&str> = HUES.iter().copied().chain(["yellow"]).collect();
+        assert_eq!(free_hue(all), "sky", "every hue used: the least used one");
+        // The ring is os-ui's plate ring.
+        let style = include_str!("../../os-ui/src/style.rs");
+        for h in HUES {
+            assert!(style.contains(&format!("=> \"{h}\",")), "{h} is not an os_ui Plate");
+        }
     }
 }

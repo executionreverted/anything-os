@@ -1,5 +1,6 @@
 //! Windows and frame pacing: the layer-shell surfaces (os-desktop, os-dock, os-bar) or the single dev window,
-//! the root element of each surface, the 20 Hz shared ticker, and when each surface asks for frames
+//! the root element of each surface, the 20 Hz shared ticker (and the workspace switch, taken as soon as
+//! Hyprland reports it), and when each surface asks for frames
 //! (the OR of its parts' `animating`).
 //!
 //! Stacking. Surfaces, bottom to top: os-backdrop (Background layer), os-desktop (Bottom), os-dock
@@ -85,6 +86,22 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 last_sec = sec;
                 if changed || tick || scan_step != last_scan_step {
                     last_scan_step = scan_step;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    // A workspace switch is taken the moment Hyprland's event arrives (the event thread wakes the view's
+    // watchers), not on the next tick: the tiles slide in step with the windows.
+    cx.spawn(async move |this, cx| {
+        let Ok(rx) = this.update(cx, |shell, _| shell.ws.active.watch()) else { return };
+        while rx.recv().await.is_ok() {
+            let alive = this.update(cx, |shell, cx| {
+                if shell.poll_switch() {
                     cx.notify();
                 }
             });

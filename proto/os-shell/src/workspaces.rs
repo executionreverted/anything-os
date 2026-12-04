@@ -27,6 +27,9 @@ pub struct WsDef {
     pub label_tr: String,
     /// Its icon's name in the definition ("briefcase", "target", "sparkle").
     pub icon: String,
+    /// Its plate hue (the active tab, the desktop seam, the switch hint, peek and overview cards);
+    /// None: neutral.
+    pub hue: Option<os_ui::style::Plate>,
     pub show_global: bool,
     pub pinned: Vec<String>,
     /// None: the full desktop.
@@ -65,6 +68,7 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 label_en: w["label"]["en"].as_str().unwrap_or("").to_string(),
                 label_tr: w["label"]["tr"].as_str().unwrap_or("").to_string(),
                 icon: w["icon"].as_str().unwrap_or("").to_string(),
+                hue: w["hue"].as_str().and_then(os_ui::style::Plate::parse),
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
                 region,
@@ -224,6 +228,12 @@ impl Ws {
         self.defs.iter().find(|d| d.index == id)
     }
 
+    /// The plate hue of workspace `id` (None: a plain workspace, or one without a hue).
+    pub fn hue_of(&self, id: Option<i64>) -> Option<os_ui::style::Plate> {
+        let id = id?;
+        self.defs.iter().find(|d| d.index == id)?.hue
+    }
+
     pub fn label_of(&self, name: &str) -> String {
         self.by_name(name).map(|d| d.label().to_string()).unwrap_or_else(|| name.to_string())
     }
@@ -312,22 +322,30 @@ impl Shell {
         self.composer.enqueue(&ws, "user_request");
     }
 
+    /// Takes a workspace switch Hyprland reported: the desktop slides its scenes (deskmotion.rs) and the
+    /// Island names the workspace (osd.rs), unless the bar's tabs switched to it. Called as soon as the
+    /// event thread wakes the shell (surfaces.rs) and by the shared ticker. True when it switched.
+    pub(crate) fn poll_switch(&mut self) -> bool {
+        let before = self.ws.active.id;
+        if !self.ws.active.poll() {
+            return false;
+        }
+        let (hues, to) = ((self.ws.hue_of(before), self.ws.hue_of(self.ws.active.id)), self.ws.active.id);
+        self.desk.motion.scene_change(before, to, self.ws.active.switched, hues);
+        self.workspace_hint(before);
+        true
+    }
+
     /// Workspace events, notices and the composer. Driven by the shared ticker; true when something
     /// visible changed.
     pub(crate) fn tick_workspaces(&mut self, input_busy: bool) -> bool {
-        let before = self.ws.active.id;
         // A window opened, closed, moved, floated or tiled: the tiles may dock or spread out (the event
         // thread already knows which workspaces have tiled windows), and the window read runs at once.
         let mut changed = self.ws.active.windows_changed();
         if changed {
             self.running.refresh_soon();
         }
-        if self.ws.active.poll() {
-            self.desk.motion.scene_change(before, self.ws.active.id);
-            // The Island names the workspace (osd.rs), unless the bar's tabs switched to it.
-            self.workspace_hint();
-            changed = true;
-        }
+        changed |= self.poll_switch();
         changed |= self.ws.reload_defs();
         while let Ok(msg) = self.ws.ctl_rx.try_recv() {
             log::info!("[ctl] {msg:?}");
@@ -419,7 +437,7 @@ mod tests {
 
     fn defs() -> Vec<WsDef> {
         parse_defs(&json!({ "caps": {}, "workspaces": [
-            { "name": "work", "index": 1, "label": { "en": "Work", "tr": "İş" },
+            { "name": "work", "index": 1, "label": { "en": "Work", "tr": "İş" }, "hue": "sky",
               "tiles": { "policy": "agent", "max": 4, "show_global": false, "pinned": [],
                          "region": { "name": "tiles", "monitor": "Virtual-1", "x": 20, "y": 20, "w": 564, "h": 928 } } },
             { "name": "focus", "index": 2, "label": { "en": "Focus" },
@@ -439,6 +457,8 @@ mod tests {
         assert_eq!(d[1].region, None, "full is the whole desktop");
         assert_eq!(d[3].region, None, "a region without a box (no Hyprland at sync) is the whole desktop");
         assert_eq!(d[4].pinned, vec!["notes"]);
+        assert_eq!(d[0].hue, Some(os_ui::style::Plate::Sky));
+        assert_eq!(d[1].hue, None, "no hue: neutral");
     }
 
     #[test]

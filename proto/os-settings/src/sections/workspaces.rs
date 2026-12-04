@@ -1,5 +1,5 @@
 //! Intent workspaces (docs/workspaces.md 9.8): compose prompts per day, and per workspace its label,
-//! brief, tile hints, browser URLs, apps (from the allowlist), web/local data, refresh and enabled.
+//! colour (its plate hue: tab, overview card and switch hint), brief, tile hints, browser URLs, apps (from the allowlist), web/local data, refresh and enabled.
 //! Saving writes the user's definition and its confirmation hash (os-wsfiles). Consent is set in the
 //! orb's settings: only the shell writes consent.json.
 use super::{list_row, text_box};
@@ -210,12 +210,35 @@ impl Settings {
                 })
                 .collect::<Vec<_>>(),
         );
+        // The plate ring as swatches, and none (a neutral tab).
+        let hues = os_wsfiles::HUES.iter().filter_map(|h| style::Plate::parse(h)).map(|plate| {
+            let on = f.hue == plate.key();
+            div()
+                .id(SharedString::from(format!("ws-hue-{}", plate.key())))
+                .size(px(24.0))
+                .rounded(px(style::RADIUS_KEY))
+                .bg(plate.fill())
+                .border_2()
+                .border_color(if on { style::text() } else { plate.fill() })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.ws.form.hue = plate.key().to_string();
+                    cx.notify();
+                }))
+        });
+        let hue_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .children(hues)
+            .child(self.ws_toggle("ws-hue-none".into(), i18n::t("ws_hue_none"), f.hue.is_empty(), cx, |f| f.hue.clear()));
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .pt(px(8.0))
             .child(div().flex().gap(px(12.0)).child(self.ws_text(WsText::LabelEn, i18n::t("ws_label_en"), cx).flex_1()).child(self.ws_text(WsText::LabelTr, i18n::t("ws_label_tr"), cx).flex_1()))
+            .child(div().flex().flex_col().gap(px(6.0)).child(ui::label(i18n::t("ws_hue"))).child(hue_row))
             .child(self.ws_text(WsText::Brief, i18n::t("ws_brief"), cx))
             .child(self.ws_text(WsText::Hints, i18n::t("ws_hints"), cx))
             .child(self.ws_text(WsText::Urls, i18n::t("ws_urls"), cx))

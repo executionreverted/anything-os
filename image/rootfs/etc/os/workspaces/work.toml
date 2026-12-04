@@ -2,6 +2,7 @@ name = "work"
 index = 1
 label = { en = "Work", tr = "İş" }
 icon = "briefcase"
+hue = "sky"
 brief = "Deep project work: my todo list and recent projects beside the windows, a terminal at hand."
 compose = "on_entry"
 refresh_ttl = "daily"          # live tiles cover changes during the day

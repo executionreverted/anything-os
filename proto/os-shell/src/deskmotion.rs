@@ -5,10 +5,13 @@
 //!   follow in a short stagger, so the hole visibly closes behind the leaver.
 //! - **Arrival.** On startup tiles cascade in from the grid's top-left corner (SETTLE): the paper
 //!   grows from 10 px inside its rect and rises 12 px while it fades in.
-//! - **Workspace switch.** A scene change, not a reflow: the outgoing set fades where it is (CLOSE,
-//!   its content still drawn) and drifts against the direction of travel; a tile on both workspaces
-//!   in a different slot leaves and comes back too, so nothing slides across the other set. The
-//!   incoming set waits until the outgoing one has faded, then cascades in from the other side. A tile the agent just made prints in instead (tile.rs): the frame appears
+//! - **Workspace switch.** One motion, in step with Hyprland's workspace slide (`os-swipe` in
+//!   hyprland.lua is the SWIPE preset): workspaces sit on a line in tab order, so the outgoing set slides
+//!   a screen width toward the lower number's side and the incoming set slides in from the other side,
+//!   content drawn all the way, no fades. A tile on both workspaces stays (and moves to its new slot on
+//!   the same spring if it has one); the desktop seam in the workspace's hue slides with its scene. The
+//!   springs start as far in as Hyprland's event is old. Lean and reduce-motion swap the scenes in one
+//!   frame. A tile the agent just made prints in instead (tile.rs): the frame appears
 //!   (SNAP), then a print head sweeps down the body (GLIDE) and the content settles up behind it.
 //!   A tile the agent built in front of the user (live.rs) needs neither: the ghost that held its
 //!   place becomes the tile where it stands and its content resolves over the skeleton (GLIDE).
@@ -51,11 +54,6 @@ const PRESS_KICK: f32 = -40.0;
 pub(crate) const PRINT_RISE: f32 = 8.0;
 /// Lean frame interval for open-ended motion (scroll, drag).
 const LEAN_FRAME: f32 = 1.0 / 30.0;
-/// Workspace switch: how far the outgoing set drifts and the incoming set travels (px).
-const SCENE_SHIFT: f32 = 32.0;
-/// Workspace switch: the incoming set starts this late; the outgoing set is at ~18% opacity by then
-/// and gone ~40 ms later, before anything incoming is visible.
-const SCENE_GAP: f32 = 0.12;
 /// Docking: the wave's speed (px/s) and its longest delay.
 const DOCK_WAVE_SPEED: f32 = 9000.0;
 const DOCK_WAVE_MAX: f32 = 0.09;
@@ -83,8 +81,49 @@ pub(crate) struct TileMotion {
     pub inverse: bool,
     /// Its plate: a leaving tile keeps its colour.
     pub plate: Option<os_ui::style::Plate>,
-    /// Leaving in a workspace switch: the tile still exists, so its content fades with its paper.
+    /// Leaving in a workspace switch: the tile still exists, so its content is drawn as it slides out.
     scene_id: Option<String>,
+}
+
+/// A workspace switch: the direction of travel (+1 toward a higher number: the new scene comes in
+/// from the right) and when Hyprland reported it.
+#[derive(Clone, Copy, Debug)]
+struct Switch {
+    dir: f32,
+    at: Option<Instant>,
+}
+
+/// The frame that swaps the scenes of a switch.
+#[derive(Clone, Copy, Debug)]
+struct Swap {
+    dir: f32,
+    /// Seconds Hyprland's slide is already in.
+    late: f32,
+    /// The slide's travel (the desktop's width); 0: one-frame swap (Lean, reduce-motion).
+    span: f32,
+}
+
+/// The desktop seam: a thin rule in the active workspace's plate hue under the top bar. On a switch the
+/// old seam slides out with its scene and the new one in.
+pub(crate) struct Seam {
+    pub from: Option<os_ui::style::Plate>,
+    pub to: Option<os_ui::style::Plate>,
+    pub dir: f32,
+    /// 0 → 1 over the switch (SWIPE).
+    pub progress: Spring,
+}
+
+impl Seam {
+    /// The seams to draw: (hue, x offset as a fraction of the slide's span).
+    pub fn parts(&self) -> Vec<(os_ui::style::Plate, f32)> {
+        let p = self.progress.get();
+        let mut out = Vec::new();
+        if p < 1.0 {
+            out.extend(self.from.map(|h| (h, -self.dir * p)));
+        }
+        out.extend(self.to.map(|h| (h, self.dir * (1.0 - p))));
+        out
+    }
 }
 
 impl TileMotion {
@@ -177,11 +216,11 @@ pub(crate) struct DeskMotion {
     left_now: bool,
     reflow_i: usize,
     cascade: Option<Cascade>,
-    /// A workspace switch waiting for the next desktop frame: the direction of travel (+1 when the
-    /// new workspace has a higher index).
-    scene: Option<f32>,
-    /// This frame swaps scenes: the direction, and whether an outgoing set has to fade first.
-    swap: Option<(f32, bool)>,
+    /// A workspace switch waiting for the next desktop frame.
+    scene: Option<Switch>,
+    /// This frame swaps scenes.
+    swap: Option<Swap>,
+    pub seam: Seam,
     /// This frame docks the tiles or spreads them out: the wave the tiles start moving in.
     dock_wave: Option<Cascade>,
 }
@@ -207,6 +246,7 @@ impl DeskMotion {
             cascade: None,
             scene: None,
             swap: None,
+            seam: Seam { from: None, to: None, dir: 1.0, progress: Spring::ratio(Preset::Swipe, 1.0) },
             dock_wave: None,
         }
     }
@@ -218,9 +258,16 @@ impl DeskMotion {
         self.begin(Preset::Glide, 6, 0.6);
     }
 
-    /// The active workspace changed from `from` to `to`: the next desktop frame swaps the tile sets.
-    pub fn scene_change(&mut self, from: Option<i64>, to: Option<i64>) {
-        self.scene = Some(if to < from { -1.0 } else { 1.0 });
+    /// The active workspace changed from `from` to `to` (Hyprland reported it `at`; `hues`: the two
+    /// workspaces' plates): the next desktop frame swaps the tile sets.
+    pub fn scene_change(&mut self, from: Option<i64>, to: Option<i64>, at: Option<Instant>, hues: (Option<os_ui::style::Plate>, Option<os_ui::style::Plate>)) {
+        let dir = if to < from { -1.0 } else { 1.0 };
+        self.scene = Some(Switch { dir, at });
+        self.seam.from = hues.0;
+        self.seam.to = hues.1;
+        self.seam.dir = dir;
+        self.seam.progress.snap(0.0);
+        self.seam.progress.to(1.0);
     }
 
     /// A transition starts: on Lean it is drawn at `keys` keyframes of `p` within `cap` seconds.
@@ -319,19 +366,23 @@ impl DeskMotion {
     fn step(&mut self, dt: f32) -> bool {
         let m = self.mode;
         let mut moving = self.scroll.step(dt, m.reduce) | self.edit.step(dt, m.reduce);
+        // Lean and reduce-motion swap scenes in one frame: the seam too.
+        moving |= self.seam.progress.step(dt, m.reduce || m.lean);
         for t in self.tiles.values_mut() {
             moving |= t.step(dt, m);
         }
         for l in self.leaving.iter_mut() {
             moving |= l.step(dt, m);
         }
-        self.leaving.retain(|l| !l.presence.at_rest());
+        // A tile sliding out of a switch goes when it is off screen; the others when they have faded.
+        self.leaving.retain(|l| if l.scene_id.is_some() { !l.rect.at_rest() } else { !l.presence.at_rest() });
         moving
     }
 
     fn settle(&mut self) {
         self.scroll.settle();
         self.edit.settle();
+        self.seam.progress.settle();
         self.tiles.values_mut().for_each(TileMotion::settle);
         self.leaving.clear();
     }
@@ -372,51 +423,61 @@ impl Shell {
 
     /// Tiles that are no longer placed start leaving (real tiles and the ghost of a tile that was not
     /// built; the empty placeholders just go). `targets`: this frame's tiles and their grid rects (content
-    /// coordinates). On a workspace switch a tile that stays but changes its slot leaves as well and
-    /// arrives again. Call before the tiles of this frame are placed.
-    pub(crate) fn motion_prune(&mut self, targets: &[(&str, (f32, f32, f32, f32))]) {
+    /// coordinates); `span`: the desktop's width (a switch's slide travel). On a workspace switch the tiles
+    /// that are not on the new workspace slide out, and one still sliding out of the last switch that is on
+    /// it comes back from where it is. Call before the tiles of this frame are placed.
+    pub(crate) fn motion_prune(&mut self, targets: &[(&str, (f32, f32, f32, f32))], span: f32) {
         let dm = &mut self.desk.motion;
-        let scene = dm.scene.take();
-        let gone: Vec<String> = dm
-            .tiles
-            .iter()
-            .filter(|(id, m)| match targets.iter().find(|t| t.0 == id.as_str()) {
-                None => true,
-                Some(t) => scene.is_some() && m.rect.target_rect() != t.1,
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+        let swap = dm.scene.take().map(|s| Swap {
+            dir: s.dir,
+            late: s.at.map_or(0.0, |at| at.elapsed().as_secs_f32().min(0.2)),
+            span: if dm.mode.lean || dm.mode.reduce { 0.0 } else { span },
+        });
+        dm.swap = swap;
+        let sliding = swap.is_some_and(|s| s.span > 0.0);
+        if sliding {
+            // Back the other way: a scene tile again, retargeted on the swipe in `motion_place`.
+            let mut i = 0;
+            while i < dm.leaving.len() {
+                match dm.leaving[i].scene_id.clone().filter(|id| targets.iter().any(|t| t.0 == id.as_str()) && !dm.tiles.contains_key(id)) {
+                    Some(id) => {
+                        let mut m = dm.leaving.remove(i);
+                        m.scene_id = None;
+                        dm.tiles.insert(id, m);
+                    }
+                    None => i += 1,
+                }
+            }
+        }
+        let gone: Vec<String> = dm.tiles.keys().filter(|id| !targets.iter().any(|t| t.0 == id.as_str())).cloned().collect();
         let mut out = false;
         for id in gone {
             let Some(mut m) = dm.tiles.remove(&id) else { continue };
             if (id.starts_with('~') && id != crate::desktop::GHOST) || m.presence.get() < 0.05 {
                 continue;
             }
-            m.presence.to_with(0.0, Preset::Close);
             m.reveal = None;
             m.resolve = None;
             m.lift.snap(0.0);
-            if let Some(dir) = scene {
-                let (x, y, w, h) = m.rect.rect();
-                m.rect.to_rect((x - dir * SCENE_SHIFT, y, w, h), os_ui::style::RADIUS, Preset::Close);
-                m.scene_id = Some(id);
+            match swap {
+                // One-frame swap: it is simply not drawn any more.
+                Some(s) if s.span <= 0.0 => continue,
+                Some(s) => {
+                    let (x, y, w, h) = m.rect.rect();
+                    m.rect.to_rect((x - s.dir * s.span, y, w, h), os_ui::style::RADIUS, Preset::Swipe);
+                    m.rect.step(s.late, false);
+                    m.scene_id = Some(id);
+                }
+                None => m.presence.to_with(0.0, Preset::Close),
             }
             dm.leaving.push(m);
             out = true;
         }
-        // Quick successive switches: tiles still fading from the previous one hold the incoming set too.
-        let fading = out || (scene.is_some() && dm.leaving.iter().any(|l| l.presence.get() > 0.05));
-        if let Some(dir) = scene {
-            dm.swap = Some((dir, fading));
-        }
-        if fading {
-            // A switch's schedule also covers the incoming set, which starts after the gap.
-            if scene.is_some() {
-                dm.begin(Preset::Glide, 6, 0.5);
-            } else {
-                dm.left_now = true;
-                dm.begin(Preset::Close, 3, 0.3);
-            }
+        if sliding {
+            self.desk.moving = true;
+        } else if out {
+            dm.left_now = true;
+            dm.begin(Preset::Close, 3, 0.3);
             self.desk.moving = true;
         }
     }
@@ -446,15 +507,15 @@ impl Shell {
                 m.reveal = Some(r);
             } else if id.starts_with('~') {
                 m.presence.snap(1.0);
-            } else if let Some((dir, out)) = dm.swap {
-                // The incoming set of a workspace switch, from the side it is coming from.
-                let c = *dm.cascade.get_or_insert(Cascade::new(origin, 2600.0, 0.22));
-                let delay = if out { SCENE_GAP } else { 0.0 } + c.delay((target.0, target.1));
-                let start = (target.0 + dir * SCENE_SHIFT, target.1, target.2, target.3);
-                m.rect.snap_rect(start, os_ui::style::RADIUS);
-                m.rect.to_rect(start, os_ui::style::RADIUS, Preset::Settle);
-                m.rect.to_rect_after(target, delay);
-                m.presence.to_after(1.0, delay);
+            } else if let Some(s) = dm.swap {
+                // The incoming set of a workspace switch slides in from the side it is coming from (or
+                // is simply there: one-frame swap).
+                m.presence.snap(1.0);
+                if s.span > 0.0 {
+                    m.rect.snap_rect((target.0 + s.dir * s.span, target.1, target.2, target.3), os_ui::style::RADIUS);
+                    m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Swipe);
+                    m.rect.step(s.late, false);
+                }
             } else {
                 let c = *dm.cascade.get_or_insert(Cascade::new(origin, 2600.0, 0.22));
                 m.presence.to_after(1.0, c.delay((target.0, target.1)));
@@ -462,12 +523,14 @@ impl Shell {
             dm.tiles.insert(id.to_string(), m);
             if born {
                 dm.begin(Preset::Glide, 6, 0.5);
+            } else if dm.swap.is_some() {
+                // Slides on vsync (Full) or is already in place (Lean): no keyframes.
             } else if !id.starts_with('~') {
                 dm.begin(Preset::Settle, 3, 0.36);
             }
             self.desk.moving |= !id.starts_with('~');
         }
-        let (left_now, reflow_i, dm_reduce, wave) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.dock_wave);
+        let (left_now, reflow_i, dm_reduce, wave, swap) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.dock_wave, dm.swap);
         let m = dm.tiles.get_mut(id).expect("placed above");
         if let Some(t) = title {
             if m.title != t {
@@ -496,7 +559,14 @@ impl Shell {
             }
         } else if !fresh && m.rect.target_rect() != target {
             retarget = true;
-            if m.thrown {
+            if let Some(s) = swap {
+                // On both workspaces in another slot (or coming back mid-slide): one move with the switch.
+                if s.span > 0.0 {
+                    m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Swipe);
+                } else {
+                    m.rect.snap_rect(target, os_ui::style::RADIUS);
+                }
+            } else if m.thrown {
                 m.thrown = false;
                 m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Settle);
             } else if let Some(delay) = wave_delay {
@@ -603,9 +673,8 @@ impl Shell {
         .detach();
     }
 
-    /// The leaving tiles, shrinking and fading where they were: their paper, and the id of a tile
-    /// whose content is drawn too (left in a workspace switch, still exists, and its incoming copy
-    /// has not started showing).
+    /// The leaving tiles, shrinking and fading where they were (or sliding out of a switch): their paper,
+    /// and the id of a tile whose content is drawn too (left in a workspace switch and still exists).
     pub(crate) fn motion_leaving(&self) -> Vec<(TileDraw, SharedString, os_genui::Palette, Option<String>)> {
         let scroll = self.desk.scroll;
         let dm = &self.desk.motion;
@@ -614,7 +683,9 @@ impl Shell {
             .map(|l| {
                 let (x, y, w, h) = l.rect.rect();
                 let p = l.presence.get();
-                let d = TileDraw { x, y: y - scroll, w, h, grow: -LEAVE_INSET * (1.0 - p), opacity: ramp(p, 0.1, 0.8), reveal: None, resolve: None, lift: 0.0, card: l.card.get().clamp(0.0, 1.0) };
+                // Sliding out of a switch: whole, as it was.
+                let (grow, opacity) = if l.scene_id.is_some() { (0.0, 1.0) } else { (-LEAVE_INSET * (1.0 - p), ramp(p, 0.1, 0.8)) };
+                let d = TileDraw { x, y: y - scroll, w, h, grow, opacity, reveal: None, resolve: None, lift: 0.0, card: l.card.get().clamp(0.0, 1.0) };
                 let live = l
                     .scene_id
                     .clone()
@@ -622,5 +693,41 @@ impl Shell {
                 (d, l.title.clone(), os_genui::Palette::for_view(l.inverse, l.plate), live)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use os_ui::style::Plate;
+
+    #[test]
+    fn a_switch_slides_the_seams_toward_the_lower_number() {
+        let mut dm = DeskMotion::new();
+        dm.scene_change(Some(1), Some(3), None, (Some(Plate::Sky), Some(Plate::Yellow)));
+        assert_eq!(dm.scene.map(|s| s.dir), Some(1.0), "to a higher number: the new scene comes from the right");
+        // At the start the old seam is in place and the new one a whole span to the right.
+        assert_eq!(dm.seam.parts(), vec![(Plate::Sky, 0.0), (Plate::Yellow, 1.0)]);
+        while dm.seam.progress.step(1.0 / 60.0, false) {}
+        assert_eq!(dm.seam.parts(), vec![(Plate::Yellow, 0.0)], "landed: only the new seam");
+        dm.scene_change(Some(3), Some(2), None, (Some(Plate::Yellow), None));
+        assert_eq!(dm.scene.map(|s| s.dir), Some(-1.0));
+        dm.seam.progress.step(0.05, false);
+        let parts = dm.seam.parts();
+        assert_eq!(parts.len(), 1, "a neutral workspace has no seam");
+        assert!(parts[0].1 > 0.0 && parts[0].1 < 1.0, "the old seam slides right, toward the higher number");
+    }
+
+    #[test]
+    fn the_slide_takes_about_as_long_as_hyprlands() {
+        // os-swipe in hyprland.lua is this preset (motion.rs checks the numbers).
+        let mut s = Spring::ratio(Preset::Swipe, 0.0);
+        s.to(1.0);
+        let mut t = 0.0;
+        while (s.get() - 1.0).abs() > 0.05 {
+            s.step(0.001, false);
+            t += 0.001;
+        }
+        assert!((0.23..0.29).contains(&t), "{t}");
     }
 }

@@ -75,6 +75,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ws_web" => ("WEB", "WEB"),
         "ws_local" => ("LOCAL: {}", "YEREL: {}"),
         "ws_refresh" => ("REFRESH", "YENİLEME"),
+        "ws_hue" => ("COLOUR", "RENK"),
+        "ws_hue_none" => ("NONE", "YOK"),
         "ws_manual" => ("ONLY WHEN I ASK", "YALNIZCA BEN İSTEYİNCE"),
         "ws_enabled" => ("ENABLED", "ETKİN"),
         "loading" => ("LOADING…", "YÜKLENİYOR…"),

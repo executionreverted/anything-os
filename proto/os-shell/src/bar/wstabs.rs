@@ -1,5 +1,6 @@
 //! The intent workspaces as tabs on the left of the top bar: an icon each, the active one a filled
-//! pill with its name that slides to the next active tab (SLAB) and a small dot on a workspace the
+//! pill in its workspace's plate hue (the action colour without one) with its name, that slides to the
+//! next active tab on the workspace switch's own spring (SWIPE, as the windows and tiles) and a small dot on a workspace the
 //! composer is preparing (its tooltip says so; the peek names the others). A click switches to it
 //! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview.
 //!
@@ -21,6 +22,7 @@ use crate::{i18n, style};
 use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton, Rgba, Window};
 use os_ui::icons::tip;
 use os_ui::look::look;
+use os_ui::style::Plate;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -70,8 +72,8 @@ pub(crate) struct Tabs {
 impl Tabs {
     pub fn new() -> Self {
         Self {
-            x: Spring::px(Preset::Slab, 0.0),
-            w: Spring::px(Preset::Slab, 0.0),
+            x: Spring::px(Preset::Swipe, 0.0),
+            w: Spring::px(Preset::Swipe, 0.0),
             clock: Clock::new(),
             shown: false,
             placed: false,
@@ -109,6 +111,14 @@ fn mark(t: &WsTab, ink: Rgba) -> AnyElement {
     match mark_of(&t.icon, &t.name, t.index) {
         Some(rows) => glyph(rows, rows, ink, dim()).into_any_element(),
         None => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
+    }
+}
+
+/// The workspace's glyph on a small key of its plate hue (peek, Island hint); plain ink without a hue.
+pub(crate) fn hue_mark(t: &WsTab) -> AnyElement {
+    match t.hue {
+        Some(p) => div().flex_none().p(px(4.0)).rounded(px(style::RADIUS_KEY)).bg(p.fill()).child(mark(t, p.ink())).into_any_element(),
+        None => mark(t, style::text()),
     }
 }
 
@@ -156,13 +166,25 @@ fn dot_row(d: &Dots) -> (Vec<Dot>, Option<bool>) {
     (dots, more)
 }
 
-/// The window dots on the glyph's bottom row, in one canvas (whole pixels, like the glyphs).
-fn window_dots(d: &Dots, on_pill: bool) -> Option<AnyElement> {
+/// The pill's fill and ink: the workspace's plate, else the action colour.
+fn pill_colors(hue: Option<Plate>) -> (Rgba, Rgba) {
+    match hue {
+        Some(p) => (p.fill(), p.ink()),
+        None => (style::accent(), style::accent_ink()),
+    }
+}
+
+/// The window dots on the glyph's bottom row, in one canvas (whole pixels, like the glyphs). `pill`: the
+/// ink of the pill they sit on.
+fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
     let (dots, more) = dot_row(d);
     if dots.is_empty() {
         return None;
     }
-    let (plain, lit) = if on_pill { (Rgba { a: 0.45, ..style::accent_ink() }, style::accent_ink()) } else { (style::faint(), style::text()) };
+    let (plain, lit) = match pill {
+        Some(ink) => (Rgba { a: 0.45, ..ink }, ink),
+        None => (style::faint(), style::text()),
+    };
     let urgent = style::red(); // red: NEEDS-YOU (a window asks for attention)
     let color = move |d: Dot| match d {
         Dot::Window => plain,
@@ -321,14 +343,15 @@ impl Bar {
         } else {
             p.clock.rest();
         }
-        // The active workspace is the active thing on screen: the action colour.
-        let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(style::accent()));
+        // The active workspace is the active thing on screen: its plate (the action colour without one).
+        let (fill, pill_ink) = pill_colors(tabs.iter().find(|t| t.active).and_then(|t| t.hue));
+        let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(fill));
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
         let relaid = p.relaid.clone();
         let modules = self.rects.clone();
         let items = tabs.iter().map(|t| {
-            let ink = if t.active { style::accent_ink() } else { style::muted() };
+            let ink = if t.active { pill_ink } else { style::muted() };
             let (index, active, rects, relaid, modules) = (t.index, t.active, measured.clone(), relaid.clone(), modules.clone());
             div()
                 .id(("ws-tab", t.index as usize))
@@ -343,8 +366,8 @@ impl Bar {
                 .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
                 .child(mark(t, ink))
                 .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
-                .children(window_dots(&view.dots(t.index), active))
-                .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { style::accent_ink() } else { style::text() })))
+                .children(window_dots(&view.dots(t.index), active.then_some(pill_ink)))
+                .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { pill_ink } else { style::text() })))
                 .child(
                     canvas(
                         move |b, window, _| {
@@ -406,7 +429,7 @@ impl Bar {
         };
         let windows = view.on(ws);
         let mut r = PanelRows::new();
-        let title = div().flex().items_center().gap(px(10.0)).child(mark(tab, style::text())).child(value(tab.label.upper(), style::text()));
+        let title = div().flex().items_center().gap(px(10.0)).child(hue_mark(tab)).child(value(tab.label.upper(), style::text()));
         r.add(HEAD, line(title, label(counts(windows.len(), tiles), style::muted())));
         let Some(plan) = Plan::new(&view, ws) else {
             r.add(ROW, line(value(i18n::t("ws_empty"), style::faint()), div()));

@@ -403,11 +403,15 @@ pub fn diff_lines(a: &str, b: &str) -> Vec<(char, String)> {
 
 pub const TTLS: &[&str] = &["4h", "12h", "daily", "never"];
 pub const LOCAL_SOURCES: &[&str] = &["todo", "projects"];
+/// The plate hues a workspace may take (os-ws `defs::HUES`); empty: neutral.
+pub const HUES: &[&str] = &["yellow", "sky", "mint", "pink", "lilac", "stone", "blue", "orange"];
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Form {
     pub label_en: String,
     pub label_tr: String,
+    /// One of `HUES`, or empty (neutral).
+    pub hue: String,
     pub brief: String,
     pub hints: Vec<String>,
     pub urls: Vec<String>,
@@ -443,6 +447,7 @@ pub fn parse_form(text: &str) -> Option<Form> {
     Some(Form {
         label_en,
         label_tr,
+        hue: doc.get("hue").and_then(Item::as_str).filter(|h| HUES.contains(h)).unwrap_or("").to_string(),
         brief: doc.get("brief").and_then(Item::as_str).unwrap_or("").to_string(),
         hints: str_list(tiles.and_then(|t| t.get("hints"))),
         urls: str_list(doc.get("browser").and_then(|b| b.get("urls"))),
@@ -482,6 +487,11 @@ pub fn apply_form(base: &str, f: &Form) -> Result<String, String> {
         label.insert("tr", f.label_tr.trim().into());
     }
     doc["label"] = value(label);
+    if HUES.contains(&f.hue.as_str()) {
+        doc["hue"] = value(f.hue.as_str());
+    } else {
+        doc.remove("hue");
+    }
     doc["brief"] = value(f.brief.trim());
     doc["refresh_ttl"] = value(f.refresh_ttl.as_str());
     doc["compose"] = value(if f.manual { "manual" } else { "on_entry" });
@@ -609,6 +619,17 @@ hints = ["todo"]
         assert!(out.contains("mode = \"tiled\""));
         assert!(out.contains("slot = \"side\""), "existing app entries keep their slot:\n{out}");
         assert!(out.contains("policy = \"agent\""));
+    }
+
+    #[test]
+    fn form_sets_and_clears_the_hue() {
+        let mut f = parse_form(WORK).unwrap();
+        assert_eq!(f.hue, "", "no hue: neutral");
+        f.hue = "mint".into();
+        let out = apply_form(WORK, &f).unwrap();
+        assert_eq!(parse_form(&out).unwrap().hue, "mint");
+        f.hue = "red".into();
+        assert!(!apply_form(&out, &f).unwrap().contains("hue"), "not a plate: the hue goes");
     }
 
     #[test]

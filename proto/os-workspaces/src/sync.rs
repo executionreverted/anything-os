@@ -75,6 +75,7 @@ pub fn defs_json(loaded: &Loaded, area: Option<&Area>, caps: &Value) -> Value {
         };
         list.push(json!({
             "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "icon": d.icon,
+            "hue": d.hue,
             "mode": d.mode.as_str(),
             "columns": d.columns.iter().map(|(s, f)| json!({ "slot": s, "fraction": f })).collect::<Vec<_>>(),
             "default_slot": d.default_slot,

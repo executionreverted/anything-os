@@ -247,21 +247,24 @@ fn read_view(shared: &Shared, with_monitors: bool) {
 pub struct ActiveWs {
     /// None without Hyprland (every tile shows).
     pub id: Option<i64>,
-    rx: Option<Receiver<i64>>,
+    /// When the event of the last switch arrived (the desktop's slide starts that far into its spring,
+    /// in step with Hyprland's).
+    pub switched: Option<Instant>,
+    rx: Option<Receiver<(i64, Instant)>>,
     shared: Arc<Shared>,
 }
 
 impl ActiveWs {
     pub fn start() -> Self {
         let shared = Arc::new(Shared::default());
-        let Some(dir) = instance_dir() else { return Self { id: None, rx: None, shared } };
+        let Some(dir) = instance_dir() else { return Self { id: None, switched: None, rx: None, shared } };
         let id = request("j/activeworkspace")
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["id"].as_i64());
         let (tx, rx) = channel();
         let events_shared = shared.clone();
         std::thread::spawn(move || events(dir.join(".socket2.sock"), tx, events_shared));
-        Self { id, rx: Some(rx), shared }
+        Self { id, switched: None, rx: Some(rx), shared }
     }
 
     /// A window opened, closed, moved, floated or tiled since the last call.
@@ -305,9 +308,10 @@ impl ActiveWs {
     pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
         let mut changed = false;
-        while let Ok(id) = rx.try_recv() {
+        while let Ok((id, at)) = rx.try_recv() {
             if self.id != Some(id) {
                 self.id = Some(id);
+                self.switched = Some(at);
                 changed = true;
             }
         }
@@ -357,7 +361,7 @@ fn change(line: &str) -> Option<Change> {
 }
 
 #[cfg(unix)]
-fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) {
+fn events(path: PathBuf, tx: std::sync::mpsc::Sender<(i64, Instant)>, shared: Arc<Shared>) {
     use std::io::{BufRead, BufReader};
     loop {
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
@@ -384,15 +388,16 @@ fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) 
                     None => {}
                 }
                 if let Some(id) = parse_event(&line) {
+                    // Queued before the view changes: the watchers it wakes (the desktop's switch) find it.
+                    if tx.send((id, Instant::now())).is_err() {
+                        return;
+                    }
                     // The monitor shows another workspace now.
                     shared.set_view(|v| {
                         if let Some(m) = v.monitors.iter_mut().find(|m| m.focused) {
                             m.active_ws = id;
                         }
                     });
-                    if tx.send(id).is_err() {
-                        return;
-                    }
                 }
             }
         }
@@ -402,12 +407,12 @@ fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) 
 }
 
 #[cfg(not(unix))]
-fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<i64>, _shared: Arc<Shared>) {}
+fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<(i64, Instant)>, _shared: Arc<Shared>) {}
 
 /// The workspace a click in the top bar switched to, and when: that switch needs no Island hint.
 static CLICKED: Mutex<Option<(i64, Instant)>> = Mutex::new(None);
 
-fn mark_click(ws: i64) {
+pub(crate) fn mark_click(ws: i64) {
     *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((ws, Instant::now()));
 }
 
