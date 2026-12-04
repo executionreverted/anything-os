@@ -3,7 +3,7 @@
 //! fades and settles a few px (SNAP) and crossfades when the cursor moves to another item.
 //! The detail (preview text, folder counts, MIME, default app) is built off the UI thread.
 use crate::fsops::{self, Entry, Kind};
-use crate::i18n::{t, tf};
+use crate::i18n::{items_word, t, tf};
 use crate::menu::Act;
 use crate::places::Location;
 use crate::thumbs;
@@ -460,7 +460,7 @@ impl Files {
                         .gap(px(14.0))
                         .children(kinds.into_iter().take(5).map(|k| icon(k.icon(), 28.0, style::muted()))),
                 )
-                .child(div().flex().items_end().gap(px(8.0)).child(dotmatrix::dot_text(&n.to_string(), 3.0, style::text(), style::dot_off_tile())).child(label(t("items_word"), style::muted())))
+                .child(div().flex().items_end().gap(px(8.0)).child(dotmatrix::dot_text(&n.to_string(), 3.0, style::text(), style::dot_off_tile())).child(label(items_word(n), style::muted())))
                 .child(label(format!("{num} {unit}, {}", tf("n_folders", folders)), style::muted()))
                 .child(div().flex_1())
                 .child(if in_trash {
@@ -488,7 +488,8 @@ impl Files {
         let path = d.path.clone();
         let preview_h = PREVIEW_H.min((fh * 0.34).max(90.0));
         let picture = match d.kind {
-            Kind::Image if draws_direct(&fsops::ext_of(&d.name)) && d.size < 40 << 20 => Some(d.path.clone()),
+            // Small stills are decoded whole; bigger ones use the 512 px thumbnail (memory).
+            Kind::Image if draws_direct(&fsops::ext_of(&d.name)) && d.size < 4 << 20 => Some(d.path.clone()),
             Kind::Image | Kind::Pdf | Kind::Video => {
                 let e = self.entries.iter().find(|e| e.path == path).cloned();
                 e.and_then(|e| self.thumbs.get(&e, thumbs::X_LARGE))
@@ -522,12 +523,21 @@ impl Files {
                             .child(div().flex_none().text_color(style::faint()).child(format!("{:>digits$}", i + 1)))
                             .child(div().text_color(style::text()).child(if l.is_empty() { " ".to_string() } else { l.clone() }))
                     }));
+                // Lines clipped at the right edge fade out instead of ending on a cut glyph.
+                let bg = style::bg();
+                let fade = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(24.0))
+                    .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(gpui::Rgba { a: 0.0, ..bg }, 0.0), gpui::linear_color_stop(bg, 1.0)));
                 // A cut preview says so in a footer that stays in view.
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(body)
+                    .child(div().relative().flex_1().min_h_0().flex().flex_col().child(body).child(fade))
                     .when(*truncated, |s| {
                         s.child(
                             div()
@@ -586,8 +596,8 @@ impl Files {
         };
 
         let (num, unit) = match (&d.preview, d.is_dir) {
-            (Preview::Folder { dirs, files, .. }, true) => ((dirs + files).to_string(), t("items_word").to_string()),
-            (_, true) => ("0".into(), t("items_word").to_string()),
+            (Preview::Folder { dirs, files, .. }, true) => ((dirs + files).to_string(), items_word(dirs + files).to_string()),
+            (_, true) => ("0".into(), items_word(0).to_string()),
             _ => split_size(d.size),
         };
         let size_el = if dotmatrix::supports(&num) {

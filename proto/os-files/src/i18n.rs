@@ -191,8 +191,33 @@ pub fn t(key: &'static str) -> &'static str {
     }
 }
 
+/// `t(key)` with `{}` filled in. A count of exactly 1 takes the key's singular form where English
+/// has one (Turkish counts are singular already).
 pub fn tf(key: &'static str, arg: impl std::fmt::Display) -> String {
-    t(key).replacen("{}", &arg.to_string(), 1)
+    let arg = arg.to_string();
+    let text = match (arg.as_str(), lang()) {
+        ("1", Lang::En) => singular(key).unwrap_or_else(|| t(key)),
+        _ => t(key),
+    };
+    text.replacen("{}", &arg, 1)
+}
+
+fn singular(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "n_items" | "n_items_short" => "{} ITEM",
+        "n_files" => "{} FILE",
+        "n_folders" => "{} FOLDER",
+        "n_entries" => "{} ENTRY",
+        _ => return None,
+    })
+}
+
+/// The word after a big count: ITEM for one, ITEMS otherwise.
+pub fn items_word(n: usize) -> &'static str {
+    match (n, lang()) {
+        (1, Lang::En) => "ITEM",
+        _ => t("items_word"),
+    }
 }
 
 /// Uppercase that respects the UI language (Turkish: i -> İ, ı -> I).
@@ -241,5 +266,19 @@ mod tests {
         // Non-UI identifiers that look like keys.
         missing.retain(|k| !["os_text_input", "files_json", "search_mode"].contains(&k.as_str()));
         assert!(missing.is_empty(), "keys without strings: {missing:?}");
+    }
+
+    #[test]
+    fn a_count_of_one_is_singular() {
+        if super::lang() != super::Lang::En {
+            return;
+        }
+        assert_eq!(super::tf("n_items", 1), "1 ITEM");
+        assert_eq!(super::tf("n_items", 2), "2 ITEMS");
+        assert_eq!(super::tf("n_files", 1), "1 FILE");
+        assert_eq!(super::tf("n_folders", 0), "0 FOLDERS");
+        assert_eq!(super::tf("n_entries", 1), "1 ENTRY");
+        assert_eq!(super::items_word(1), "ITEM");
+        assert_eq!(super::items_word(3), "ITEMS");
     }
 }
