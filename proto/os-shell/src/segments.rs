@@ -16,6 +16,8 @@ pub(crate) const WHISPER_H: f32 = 36.0;
 pub(crate) const CHOICES_H: f32 = 42.0;
 pub(crate) const TRAY_H: f32 = 40.0;
 pub(crate) const PERMISSION_H: f32 = 84.0;
+/// One line of the change a skill write shows under its ask (skillgate.rs).
+const CHANGE_LINE_H: f32 = 15.0;
 /// Advance of a mono 10 px character (estimates segment widths).
 const MONO_10: f32 = 6.2;
 const TIMER_DOT: f32 = 1.6;
@@ -363,8 +365,9 @@ impl Shell {
     }
 
     pub(crate) fn permission_target(&self, vw: f32) -> Option<Target> {
-        self.permission.as_ref()?;
-        Some(Target::new((vw - 120.0).min(560.0), PERMISSION_H, style::RADIUS))
+        let ask = self.permission.as_ref()?;
+        let change = if ask.change.is_empty() { 0.0 } else { 8.0 + CHANGE_LINE_H * ask.change.len() as f32 };
+        Some(Target::new((vw - 120.0).min(560.0), PERMISSION_H + change, style::RADIUS))
     }
 
     /// A permission key pressed with the mouse (the same guard as the keyboard: not right after the ask).
@@ -384,6 +387,18 @@ impl Shell {
     /// The ask ("ALLOW?" and what the agent wants to do) and its keys: Enter, S, A, Esc.
     pub(crate) fn render_permission(&self, cx: &mut Context<Self>) -> AnyElement {
         let title = self.permission.as_ref().map(|a| a.title.clone()).unwrap_or_default();
+        // A skill write shows what it changes: removed lines dim, added lines in ink.
+        let change = self.permission.as_ref().map(|a| a.change.clone()).unwrap_or_default();
+        let change_rows = (!change.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .child(mono(10.0, style::muted(), i18n::t("skill_change")))
+                .children(change.into_iter().map(|l| {
+                    let ink = if l.starts_with("- ") { style::muted() } else { style::text() };
+                    div().h(px(CHANGE_LINE_H)).min_w_0().truncate().child(mono(11.0, ink, l))
+                }))
+        });
         // More asks wait behind this one: the count, and a key that opens them all in the Queue.
         let waiting = self.asks_waiting.len();
         let keys = [
@@ -457,6 +472,7 @@ impl Shell {
                         )
                     }),
             )
+            .children(change_rows)
             .child(div().flex().items_center().gap(px(10.0)).children(keys))
             .into_any_element()
     }

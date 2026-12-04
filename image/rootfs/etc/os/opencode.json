@@ -5,6 +5,9 @@
   "permission": {
     "edit": {
       "*": "allow",
+      "**/skills/**": "ask",
+      "**/skill/**": "ask",
+      "**/SKILL.md": "ask",
       "*.config/opencode/*": "deny",
       "*.config/os/settings.json": "deny",
       "*.config/os/grants.json": "deny",
@@ -36,6 +39,9 @@
     "webfetch": "allow",
     "bash": {
       "*": "allow",
+      "*SKILL.md*": "ask",
+      "*/skills*": "ask",
+      "*/skill/*": "ask",
       "*sudo*": "ask",
       "*doas*": "ask",
       "*pkexec*": "ask",

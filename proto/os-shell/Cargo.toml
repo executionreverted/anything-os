@@ -20,6 +20,8 @@ base64 = "0.22"
 # Wakes the top bar from its status threads (bar/).
 async-channel = "2"
 os-ui = { path = "../os-ui" }
+# The secret-reference policy of url sources (secretgate.rs), shared with os-mcp's import plan.
+os-protect = { path = "../os-protect" }
 os-genui = { path = "../os-genui" }
 os-wsfiles = { path = "../os-wsfiles" }
 # Shortcut labels and keycaps for the shortcuts sheet (keysheet.rs).

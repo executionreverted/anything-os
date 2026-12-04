@@ -3,15 +3,18 @@
 //! the home folder, and resolve links themselves when they need the real place.
 use std::path::{Path, PathBuf};
 
+pub mod secrets;
+
 /// Folders under the home folder that hold keys, the agent's and the OS's configuration, the shell's
 /// state (inbox, reminders, clipboard history) and the memory store, plus every place whose contents
 /// run as code or as standing instructions later (Hyprland's Lua, user units, autostart, PATH folders,
-/// project agent config, skills, rules). Settings sections (settings.d) are written only by
+/// project agent config, skills of every harness the agent may load, rules). Settings sections (settings.d) are written only by
 /// settings_section_add, so the agent's are always marked as the agent's.
-const PROTECTED_DIRS: [&str; 17] = [
+const PROTECTED_DIRS: [&str; 20] = [
     ".config/opencode", ".ssh", ".gnupg", ".local/state/os-shell", ".local/state/os", ".local/share/os/memory",
     ".config/hypr", ".config/systemd", ".config/autostart", ".config/os/rules", ".config/os/skills",
     ".local/bin", ".local/share/applications", ".npm-global", ".opencode", ".config/os/workspaces", ".config/os/settings.d",
+    ".claude/skills", ".codex/skills", ".agents/skills",
 ];
 /// Single files: the user's settings and grants, the agent's launch command and approval mode, keys,
 /// providers, shortcuts and the Lua Hyprland runs, the shell profiles, and an agent config or instructions
@@ -30,6 +33,15 @@ pub fn is_protected(path: &Path, home: &Path) -> bool {
     path.starts_with(SYSTEM_DIR)
         || PROTECTED_DIRS.iter().any(|d| path.starts_with(home.join(d)))
         || PROTECTED_FILES.iter().any(|f| path == home.join(f))
+}
+
+/// A place an agent harness loads skills from (a `skills` or `skill` folder, or a SKILL.md anywhere): what
+/// is written there becomes standing instructions for later turns, so the shell always asks the user, with
+/// the change shown, before the agent writes it (os-shell skillgate.rs).
+pub fn is_skill_path(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    p.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md"))
+        || p.split('/').any(|c| c == "skills" || c == "skill")
 }
 
 /// The part of `path` under `home`, or None when it is not under it.
@@ -72,8 +84,21 @@ mod tests {
         for p in ["/home/u/.config/os/agent.json", "/home/u/.config/os/rules/x.json", "/home/u/.config/hypr/user.lua", "/home/u/.bashrc", "/home/u/opencode.json", "/home/u/.opencode/plugin/x.ts", "/home/u/.local/bin/ls", "/home/u/.config/systemd/user/x.service"] {
             assert!(is_protected(Path::new(p), home), "{p}");
         }
+        for p in ["/home/u/.claude/skills/x/SKILL.md", "/home/u/.codex/skills/y", "/home/u/.agents/skills/z/SKILL.md"] {
+            assert!(is_protected(Path::new(p), home), "{p}");
+        }
         for p in ["/home/u/Documents/a.md", "/home/u/Documents/opencode.json", "/home/u/.config/os/theme.toml", "/home/u/.sshx", "/etc/hostname"] {
             assert!(!is_protected(Path::new(p), home), "{p}");
+        }
+    }
+
+    #[test]
+    fn skill_paths() {
+        for p in ["/home/u/.claude/skills/x/SKILL.md", "/w/.opencode/skill/a/b.md", r"C:\u\.codex\skills\x", "/tmp/x/skill.md"] {
+            assert!(is_skill_path(p), "{p}");
+        }
+        for p in ["/home/u/Documents/skillset.md", "/home/u/notes/skills.md", "/home/u/.config/os/settings.json"] {
+            assert!(!is_skill_path(p), "{p}");
         }
     }
 

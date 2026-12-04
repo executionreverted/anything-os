@@ -91,6 +91,15 @@ pub(crate) fn hue_chip(hue: Option<Plate>, pal: &Palette) -> gpui::Div {
 
 /// The cell's state: the content's hero (os_genui::cell_state), raised by the source's health. A broken
 /// source is failing; a command waiting for the user's yes asks for attention.
+/// What a tile's source waits for the user to allow.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AllowAsk {
+    /// A command string (cmdgate.rs).
+    Command(String),
+    /// A secret and the host it would go to, and how many more pairs wait after it (secretgate.rs).
+    Secret(os_protect::secrets::SecretRef, usize),
+}
+
 pub(crate) fn tile_state(content: CellState, src_error: bool, needs_allow: bool) -> CellState {
     let source = if needs_allow {
         CellState::Attention
@@ -123,7 +132,7 @@ impl Shell {
         let view = &self.canvas.views[id];
         let (src_error, stale) = self.source_health(id);
         let spec = self.bound_tile_spec(id);
-        let allow = self.command_to_allow(id);
+        let allow = self.allow_ask(id);
         let base = Palette::cell(tile_state(os_genui::cell_state(&spec), src_error, allow.is_some()));
         let pal = if stale || src_error { base.stale() } else { base };
         let selected = self.desk.selected.as_deref() == Some(id);
@@ -236,6 +245,7 @@ impl Shell {
         // retry key; with older data the body dims and the footer offers it.
         // A command waiting for the user's yes shows its ALLOW key even over older data.
         let broken = src_error && (self.source_data(id).is_none() || allow.is_some());
+        let allow = allow.as_ref();
         if src_error && !broken {
             footer = footer.child(div().flex_1()).child(
                 div()
@@ -277,7 +287,7 @@ impl Shell {
         let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
         let stopped = self.stopped(id);
         let body = if broken {
-            self.render_broken(id, allow.as_deref(), &base, h, cx)
+            self.render_broken(id, allow, &base, h, cx)
         } else if let Some(why) = stopped {
             os_genui::notice(&base, os_genui::Notice::Error, why, h < 200.0).into_any_element()
         } else {
@@ -429,9 +439,9 @@ impl Shell {
 impl Shell {
     /// The body of a tile whose source failed before it brought any data: the error glyph, one line
     /// and a RETRY key (the source's own message is its tooltip). `h`: the tile's height.
-    fn render_broken(&self, id: &str, allow: Option<&str>, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(cmd) = allow {
-            return self.render_allow(id, cmd, pal, h, cx);
+    fn render_broken(&self, id: &str, allow: Option<&AllowAsk>, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(ask) = allow {
+            return self.render_allow(id, ask, pal, h, cx);
         }
         let id_retry = id.to_string();
         let why = self.sources.states.get(id).and_then(|s| s.error.clone()).unwrap_or_default();
@@ -466,23 +476,39 @@ impl Shell {
         os_genui::notice(&pal, os_genui::Notice::Error, i18n::t("source_unreachable"), short).child(retry).into_any_element()
     }
 
-    /// The command of a tile whose source waits for the user's yes (cmdgate.rs).
-    pub(crate) fn command_to_allow(&self, id: &str) -> Option<String> {
+    /// What a tile's source waits for the user to allow: its command (cmdgate.rs) or a secret it would
+    /// send to a host (secretgate.rs).
+    pub(crate) fn allow_ask(&self, id: &str) -> Option<AllowAsk> {
         let st = self.sources.states.get(id)?;
-        if st.error.as_deref() != Some(crate::cmdgate::NEEDS_APPROVAL) {
-            return None;
+        let source = self.canvas.views.get(id)?.source.as_ref()?;
+        match st.error.as_deref() {
+            Some(crate::cmdgate::NEEDS_APPROVAL) => source["command"].as_str().map(|c| AllowAsk::Command(c.to_string())),
+            Some(crate::secretgate::NEEDS_APPROVAL) => {
+                let mut pending = crate::secretgate::pending(source).ok()?.into_iter();
+                let first = pending.next()?;
+                Some(AllowAsk::Secret(first, pending.count()))
+            }
+            _ => None,
         }
-        self.canvas.views.get(id)?.source.as_ref()?["command"].as_str().map(str::to_string)
     }
 
-    /// A tile whose command waits for the user: what it would run, and ALLOW. Only a press here (the
-    /// user's hand, never the agent's) adds the exact command to the approved list.
-    fn render_allow(&self, id: &str, cmd: &str, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// A tile whose source waits for the user: what it would run, or which secret it would send where,
+    /// and ALLOW. Only a press here (the user's hand, never the agent's) adds the exact command, or that
+    /// one secret and host, to the approved list; a second secret asks again.
+    fn render_allow(&self, id: &str, ask: &AllowAsk, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let pal = *pal;
-        let (id_allow, cmd_allow) = (id.to_string(), cmd.to_string());
-        let shown: String = cmd.chars().take(160).collect();
+        let id_allow = id.to_string();
+        let (line, shown, glyph, key) = match ask {
+            AllowAsk::Command(cmd) => (i18n::t("allow_cmd_line").to_string(), cmd.chars().take(160).collect::<String>(), Icon::Terminal, format!("allow-cmd-{id}")),
+            AllowAsk::Secret(r, more) => {
+                let pair = format!("{} → {}", r.name, r.host);
+                let shown = if *more > 0 { format!("{pair}   {}", i18n::tf("allow_secret_more", more)) } else { pair };
+                (i18n::tf("allow_secret_line", &r.name), shown, Icon::Lock, format!("allow-secret-{id}"))
+            }
+        };
+        let ask_allow = ask.clone();
         let allow = div()
-            .id(gpui::SharedString::from(format!("allow-cmd-{id}")))
+            .id(gpui::SharedString::from(key))
             .flex_none()
             .h(px(24.0))
             .px(px(10.0))
@@ -495,17 +521,21 @@ impl Shell {
             .border_color(pal.edge)
             .cursor_pointer()
             .hover(move |s| s.bg(pal.key_hover))
-            .tooltip(tip(cmd.to_string()))
-            .child(icon(Icon::Terminal, 12.0, gpui::Hsla::from(pal.fg)))
+            .tooltip(tip(shown.clone()))
+            .child(icon(glyph, 12.0, gpui::Hsla::from(pal.fg)))
             .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(i18n::t("allow_cmd")))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
-                    match crate::cmdgate::approve(&cmd_allow) {
+                    let kept = match &ask_allow {
+                        AllowAsk::Command(cmd) => crate::cmdgate::approve(cmd),
+                        AllowAsk::Secret(r, _) => crate::secretgate::approve(r),
+                    };
+                    match kept {
                         Ok(()) => {
                             this.sources.refresh_now(&id_allow);
                         }
-                        Err(e) => log::warn!("[cmdgate] could not keep the approval: {e}"),
+                        Err(e) => log::warn!("[allow] could not keep the approval: {e}"),
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -517,7 +547,7 @@ impl Shell {
             .flex_col()
             .justify_center()
             .gap(px(if h < 200.0 { 6.0 } else { 10.0 }))
-            .child(div().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.muted).child(i18n::t("allow_cmd_line")))
+            .child(div().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.muted).child(line))
             .child(div().min_w_0().max_h(px(48.0)).overflow_hidden().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(shown))
             .child(div().flex().child(allow))
             .into_any_element()

@@ -71,6 +71,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "source_needs_allow" => ("WAITING FOR YOU", "ONAYINIZI BEKLİYOR"),
         "allow_cmd" => ("ALLOW", "İZİN VER"),
         "allow_cmd_line" => ("This tile wants to run a command on your computer:", "Bu karo bilgisayarınızda bir komut çalıştırmak istiyor:"),
+        "allow_secret_line" => ("This tile wants to send your secret {} to this site:", "Bu karo {} gizli anahtarınızı şu siteye göndermek istiyor:"),
+        "allow_secret_more" => ("+{} more to allow", "+{} izin daha"),
+        "skill_change" => ("CHANGES A SKILL (INSTRUCTIONS FOR LATER TURNS)", "BİR BECERİYİ DEĞİŞTİRİR (SONRAKİ TURLAR İÇİN TALİMAT)"),
+        "skill_more_lines" => ("… {} more changed lines", "… {} satır daha değişiyor"),
         "source_unreachable" => ("Couldn't load this tile's data", "Bu karonun verisi yüklenemedi"),
         "live" => ("LIVE", "CANLI"),
         // The media data source (media.rs): values a now-playing tile binds to.
@@ -422,6 +426,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "tile_reads" => ("READS", "OKUR"),
         "tile_does" => ("DOES", "YAPAR"),
         "tile_writes" => ("WRITES", "YAZAR"),
+        "tile_sends" => ("SENDS SECRETS", "GİZLİ ANAHTAR GÖNDERİR"),
         "tile_self_contained" => ("Reads nothing outside the tile and changes nothing else.", "Karonun dışından bir şey okumaz, başka bir şeyi değiştirmez."),
         "span_min" => ("{} MIN", "{} DK"),
         "span_h" => ("{} H", "{} SA"),

@@ -4044,6 +4044,7 @@ dependencies = [
  "os-keybinds",
  "os-logic",
  "os-memory",
+ "os-protect",
  "os-rules",
  "os-sense",
  "os-sound",

@@ -8,7 +8,8 @@
 //! Export (`os-mcp tile-export <id>`, the tile menu's Export…) writes ~/Documents/Tiles/<id>.tile.
 //! Import is two steps, so the user sees what a tile will do before it exists: `tile-import --plan
 //! <path>` reads and checks the file without touching anything (no fetch, no write) and prints the
-//! permission summary as JSON (what it reads, what its keys do, the collections it writes, the lints);
+//! permission summary as JSON (what it reads, what its keys do, the collections it writes, every
+//! `${SECRET}` it would send and the host it goes to, the lints);
 //! `tile-import <path>` then validates it like render_ui (the source is tried once), makes the
 //! collection when the file brings one, and places the tile under a free id.
 use crate::artifact::{self, read_view};
@@ -149,6 +150,9 @@ pub struct Plan {
     pub bridges: Vec<String>,
     /// Collections it writes records to (made when the file brings their schema).
     pub collections: Vec<String>,
+    /// Every `${NAME}` its source would send, with the host: "MY_KEY → api.example.com". The shell still
+    /// asks for each pair on the tile before it sends one (os-shell secretgate.rs).
+    pub secrets: Vec<String>,
     /// Problems the checks found: errors stop the import, lints do not.
     pub errors: Vec<String>,
     pub lints: Vec<String>,
@@ -190,6 +194,11 @@ pub fn plan(doc: &Value) -> Plan {
     let src = &doc["source"];
     if let Some(u) = src["url"].as_str() {
         push(&mut p.reads, format!("web {}", host(u)));
+        let headers: Vec<&str> = src["headers"].as_object().into_iter().flatten().map(|(_, v)| v.as_str().unwrap_or("")).collect();
+        match os_protect::secrets::refs(u, &headers) {
+            Ok(refs) => refs.into_iter().for_each(|r| push(&mut p.secrets, format!("{} → {}", r.name, r.host))),
+            Err(e) => p.errors.push(format!("source: {e}")),
+        }
     }
     if let Some(c) = src["command"].as_str() {
         push(&mut p.reads, format!("runs {}", shown_command(c)));
@@ -252,7 +261,7 @@ pub fn plan(doc: &Value) -> Plan {
 
 impl Plan {
     pub fn to_json(&self) -> Value {
-        json!({ "title": self.title, "size": self.size, "reads": self.reads, "bridges": self.bridges, "collections": self.collections, "errors": self.errors, "lints": self.lints })
+        json!({ "title": self.title, "size": self.size, "reads": self.reads, "bridges": self.bridges, "collections": self.collections, "secrets": self.secrets, "errors": self.errors, "lints": self.lints })
     }
 }
 
@@ -348,6 +357,25 @@ mod tests {
         let shown = shown_command(&long);
         assert_eq!(shown.chars().count(), COMMAND_SHOWN);
         assert!(shown.starts_with("sh -c 'true;") && shown.ends_with("rm -rf ~/x'") && shown.contains('…'), "{shown}");
+    }
+
+    #[test]
+    fn the_plan_lists_every_secret_and_its_host() {
+        let text = json!({ "type": "Text", "props": { "text": "x" } });
+        let doc = json!({ "format": FORMAT, "version": 1, "spec": text,
+            "source": { "url": "https://api.example.com/v1?key=${MY_KEY}", "headers": { "Authorization": "Bearer ${TOKEN}", "Accept": "json" } } });
+        let p = plan(&doc);
+        assert_eq!(p.secrets, vec!["MY_KEY → api.example.com", "TOKEN → api.example.com"]);
+        assert_eq!(p.reads, vec!["web api.example.com"]);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.to_json()["secrets"][1], "TOKEN → api.example.com");
+        // The key in the host, or over plain http: refused before anything is imported.
+        for url in ["https://${HOST}/x", "https://${KEY}@evil.example/x", "http://api.example.com/?k=${MY_KEY}"] {
+            let bad = json!({ "format": FORMAT, "version": 1, "spec": text, "source": { "url": url } });
+            assert!(plan(&bad).errors.iter().any(|e| e.starts_with("source:")), "{url}");
+        }
+        let plain = json!({ "format": FORMAT, "version": 1, "spec": text, "source": { "url": "https://api.open-meteo.com/v1" } });
+        assert!(plan(&plain).secrets.is_empty());
     }
 
     #[test]

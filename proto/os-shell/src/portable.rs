@@ -3,7 +3,9 @@
 //! `os-ctl tile import` is not imported at once. Off the UI thread, the shell copies the file's bytes
 //! into a private spool (state/tile-import/<nonce>.tile, 0600) and os-mcp reads that copy without
 //! fetching or writing anything (`tile-import --plan`); the dock caption says what the tile reads, what
-//! its keys do and which collections it writes, and the Island asks IMPORT / CANCEL. Only the chip
+//! its keys do, which collections it writes and every secret it would send with the host it goes to
+//! (each pair is still allowed on the tile before it is sent, secretgate.rs), and the Island asks
+//! IMPORT / CANCEL. Only the chip
 //! imports, and it imports the spooled bytes the user saw (`tile-import --as <name> <spool>`, checked
 //! like render_ui); a file that changed since is refused. The pending import carries a nonce, so a line
 //! written to the inbox cannot confirm it, and a path with a control character is refused (it could
@@ -133,10 +135,10 @@ fn import(p: Pending) {
 }
 
 /// The permission summary of a plan, one caption line: "READS web api.open-meteo.com · DOES opens
-/// github.com, runs playerctl · WRITES spend".
+/// github.com, runs playerctl · WRITES spend · SENDS SECRETS MY_KEY → api.example.com".
 pub(crate) fn summary(plan: &Value) -> String {
     let list = |k: &str| plan[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    let parts: Vec<String> = [("reads", "tile_reads"), ("bridges", "tile_does"), ("collections", "tile_writes")]
+    let parts: Vec<String> = [("reads", "tile_reads"), ("bridges", "tile_does"), ("collections", "tile_writes"), ("secrets", "tile_sends")]
         .into_iter()
         .filter_map(|(k, label)| {
             let items = list(k);
@@ -260,6 +262,8 @@ mod tests {
         let s = summary(&plan);
         assert!(s.contains("api.open-meteo.com") && s.contains("opens github.com, runs playerctl") && s.contains("spend"), "{s}");
         assert_eq!(s.matches("  ·  ").count(), 2);
+        let with_secret = summary(&json!({ "reads": ["web api.example.com"], "secrets": ["MY_KEY → api.example.com"] }));
+        assert!(with_secret.contains(i18n::t("tile_sends")) && with_secret.contains("MY_KEY → api.example.com"), "{with_secret}");
         assert_eq!(summary(&json!({ "reads": [], "bridges": [], "collections": [] })), i18n::t("tile_self_contained"));
     }
 

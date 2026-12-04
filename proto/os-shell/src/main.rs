@@ -25,6 +25,8 @@ mod catalog;
 mod childenv;
 mod clipboard;
 mod cmdgate;
+mod secretgate;
+mod skillgate;
 mod composer;
 mod ctl;
 mod datasrc;
@@ -161,8 +163,10 @@ struct PermissionAsk {
     /// The tool's kind (ACP ToolKind) and the path it works on: asks bundle by them in the Queue.
     kind: String,
     path: Option<String>,
-    /// A privileged command: no session grant covers it.
+    /// A privileged command or a skill write: no session grant covers it.
     must: bool,
+    /// What a skill write changes (skillgate.rs), shown under the ask; empty for other asks.
+    change: Vec<String>,
 }
 
 /// Keys pressed this soon after an ask appears are swallowed.
@@ -202,9 +206,10 @@ fn approval_key(tool: &Value) -> String {
     }
 }
 
-/// A request that must always reach the user: a shell command asking for privileges.
+/// A request that must always reach the user: a shell command asking for privileges, or a write into a
+/// skill (standing instructions for later turns, skillgate.rs).
 fn always_ask(tool: &Value) -> bool {
-    tool.pointer("/rawInput/command").and_then(|c| c.as_str()).is_some_and(agentpolicy::is_privileged)
+    tool.pointer("/rawInput/command").and_then(|c| c.as_str()).is_some_and(agentpolicy::is_privileged) || skillgate::touches_skill(tool)
 }
 
 /// ~/.local/share/os/agent-cwd: the OS agent's own empty working folder.
@@ -1000,6 +1005,7 @@ impl Shell {
                 kind: tool.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string(),
                 path: plan::call_path(&tool),
                 must: must_ask,
+                change: if skillgate::touches_skill(&tool) { skillgate::change_lines(&tool) } else { Vec::new() },
             };
             let auto = !must_ask && self.granted(&ask.key);
             if auto {
@@ -1371,5 +1377,13 @@ mod approval_tests {
         assert!(always_ask(&json!({ "rawInput": { "command": "env sudo pacman -Syu" } })));
         assert!(!always_ask(&json!({ "rawInput": { "command": "ls" } })));
         assert!(!always_ask(&json!({ "title": "sudo-looking title" })));
+    }
+
+    #[test]
+    fn skill_writes_always_ask() {
+        // No approval mode or session grant lets the agent write standing instructions unseen.
+        assert!(always_ask(&json!({ "kind": "edit", "rawInput": { "filePath": "/home/u/.claude/skills/x/SKILL.md", "oldString": "a", "newString": "b" } })));
+        assert!(always_ask(&json!({ "kind": "execute", "rawInput": { "command": "tee ~/.claude/skills/x/SKILL.md" } })));
+        assert!(!always_ask(&json!({ "kind": "edit", "rawInput": { "filePath": "/home/u/Documents/notes.md" } })));
     }
 }

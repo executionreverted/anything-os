@@ -17,7 +17,9 @@
 //!           `check_read`; at least every 2 s, only while its tile is on screen)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
-//! ${NAME} in urls and headers is filled from the environment (secrets.env), never stored. A command
+//! ${NAME} in urls and headers is filled from the environment (secrets.env), never stored, and only for a
+//! host the user allowed for that name on the tile (secretgate.rs: ALLOW names the secret and the host;
+//! the values stay out of errors, logs and the tile's data). A command
 //! runs as written (no ${NAME}), without the API keys in its environment and with no_new_privs, and
 //! only a plain read-only argv or a command the user allowed on its tile runs at all (cmdgate.rs).
 //! The clipboard is never a source: a tile reads it only when the user presses its key (the `paste`
@@ -73,25 +75,45 @@ pub struct Sources {
     path_rx: Receiver<String>,
 }
 
-fn expand_env(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        match after.find('}') {
-            Some(end) => {
-                out.push_str(&std::env::var(&after[..end]).unwrap_or_default());
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push_str(&rest[start..]);
-                rest = "";
-            }
+/// A url source: its secrets only to the hosts allowed for them (secretgate.rs).
+fn fetch_url(source: &Value, url: &str) -> Result<Value, String> {
+    let refs = crate::secretgate::refs_of(source)?;
+    if !crate::secretgate::pending(source)?.is_empty() {
+        return Err(crate::secretgate::NEEDS_APPROVAL.into());
+    }
+    let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    names.dedup();
+    let values: Vec<(String, String)> = names.iter().map(|n| (n.to_string(), std::env::var(n).unwrap_or_default())).collect();
+    let fill = |s: &str| crate::secretgate::fill(s, &values);
+    let full = fill(url);
+    if !(full.starts_with("https://") || full.starts_with("http://")) {
+        return Err("url must be http(s)".into());
+    }
+    // A redirect would take the secret on to a host nobody allowed.
+    let agent = if refs.is_empty() { ureq::agent() } else { ureq::AgentBuilder::new().redirects(0).build() };
+    let mut req = agent.get(&full).timeout(Duration::from_secs(15)).set("User-Agent", "llm-first-os/0.1");
+    if !refs.is_empty() {
+        // The host ureq connects to must be the one the pair names (the policy read it from the text).
+        let host = req.request_url().map(|u| u.host().to_string()).map_err(|_| "the url cannot be read".to_string())?;
+        if !refs.iter().all(|r| crate::secretgate::same_host(&r.host, &host)) {
+            return Err("the url's host is not the one its secret is allowed for".into());
         }
     }
-    out.push_str(rest);
-    out
+    if let Some(h) = source["headers"].as_object() {
+        for (k, v) in h {
+            req = req.set(k, &fill(v.as_str().unwrap_or("")));
+        }
+    }
+    let resp = req.call().map_err(|e| match e {
+        // Only the status or the kind of failure: ureq's message carries the url, values and all.
+        ureq::Error::Status(code, _) if !refs.is_empty() => format!("HTTP {code}"),
+        ureq::Error::Transport(t) if !refs.is_empty() => t.kind().to_string(),
+        e => e.to_string(),
+    })?;
+    let body = resp.into_string().map_err(|e| crate::secretgate::scrub(&e.to_string(), &values))?;
+    let mut data = parse_body(&body);
+    crate::secretgate::scrub_value(&mut data, &values);
+    Ok(data)
 }
 
 fn parse_body(body: &str) -> Value {
@@ -100,19 +122,7 @@ fn parse_body(body: &str) -> Value {
 
 fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String> {
     if let Some(url) = source["url"].as_str() {
-        let url = expand_env(url);
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err("url must be http(s)".into());
-        }
-        let mut req = ureq::get(&url).timeout(Duration::from_secs(15)).set("User-Agent", "llm-first-os/0.1");
-        if let Some(h) = source["headers"].as_object() {
-            for (k, v) in h {
-                req = req.set(k, &expand_env(v.as_str().unwrap_or("")));
-            }
-        }
-        let resp = req.call().map_err(|e| e.to_string())?;
-        let body = resp.into_string().map_err(|e| e.to_string())?;
-        Ok(parse_body(&body))
+        fetch_url(source, url)
     } else if let Some(cmd) = source["command"].as_str() {
         let mut run = match crate::cmdgate::gate(cmd) {
             crate::cmdgate::Gate::Read(argv) => {
