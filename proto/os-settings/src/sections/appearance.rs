@@ -1,5 +1,5 @@
 //! Appearance: the colour theme (three swatch cards), the performance mode (balanced or turbo, os-ui
-//! perf.rs), the look tier and reduce motion (settings.json,
+//! perf.rs), the look tier and reduce motion, the dock's companion and its speech bubble (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
 //! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame).
 use super::{opts, Body, Ctl, Val};
@@ -29,6 +29,7 @@ impl Settings {
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion"], cx);
+        self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
     }
@@ -41,6 +42,10 @@ impl Settings {
             ),
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
+            "companion" => Ctl::Choice(opts(&[("nib", "companion_nib"), ("oru", "companion_oru"), ("orb", "companion_orb")]), self.prefs.companion.clone()),
+            // The bubble belongs to a character; the dial keeps the conversation panel.
+            "companion_bubble" if self.prefs.companion == "orb" => Ctl::Off(i18n::t("companion_bubble_orb").to_string()),
+            "companion_bubble" => Ctl::Toggle(self.prefs.companion_bubble),
             "performance" => Ctl::Choice(opts(&[("balanced", "perf_balanced"), ("turbo", "perf_turbo")]), self.prefs.performance.clone()),
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
@@ -85,6 +90,15 @@ impl Settings {
             ("reduce_motion", Val::Bool(b)) => {
                 self.prefs.reduce_motion = b;
                 self.row_work(id, None, cx, move || prefs::set("reduce_motion", json!(b)), |_, _| os_ui::look::invalidate());
+            }
+            // The shell reads both keys from settings.json and redraws when it changes (os-ui look `watch`).
+            ("companion", Val::Pick(c)) => {
+                self.prefs.companion = c.clone();
+                self.row_work(id, None, cx, move || prefs::set(os_ui::mascot::KEY, json!(c)), |_, _| {});
+            }
+            ("companion_bubble", Val::Bool(b)) => {
+                self.prefs.companion_bubble = b;
+                self.row_work(id, None, cx, move || prefs::set(os_ui::mascot::BUBBLE_KEY, json!(b)), |_, _| {});
             }
             ("theme_reset", Val::Press) => {
                 self.theme = Load::Loading;

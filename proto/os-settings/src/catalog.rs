@@ -94,6 +94,8 @@ pub const ITEMS: &[Item] = items![
     "performance", "appearance", "l_performance", "h_performance", "turbo fps speed fast old slow computer animation performans hız hızlı eski yavaş bilgisayar animasyon";
     "look", "appearance", "l_look", "h_look", "effects glass blur quality performance efekt cam kalite performans";
     "reduce_motion", "appearance", "l_reduce_motion", "h_reduce_motion", "animation accessibility animasyon erişilebilirlik";
+    "companion", "appearance", "l_companion", "h_companion", "mascot character agent orb nib oru dock maskot karakter ajan";
+    "companion_bubble", "appearance", "l_companion_bubble", "h_companion_bubble", "speech bubble reply balloon konuşma balonu yanıt";
     "font_size", "appearance", "l_font_size", "h_font_size", "text size font yazı boyutu";
     "font_mono_size", "appearance", "l_font_mono_size", "", "monospace code terminal kod";
     "cursor_size", "appearance", "l_cursor_size", "", "pointer mouse işaretçi fare";

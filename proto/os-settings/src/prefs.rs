@@ -6,6 +6,8 @@
 //! "desktop_cleanup_days" for custom, and the dock's dictation (os-shell dictation.rs): "dictation"
 //! (on | off; the older auto / local / cloud read as on) and "dictation_model" (an os_stt::catalog id), and
 //! the shell's focus sessions (focus.rs): "focus_minutes" (the default length) and "focus_workspace".
+//! The dock's companion (os-ui mascot): "companion" (nib | oru | orb) and "companion_bubble" (replies in its
+//! speech bubble).
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -38,6 +40,8 @@ pub struct Prefs {
     pub dictation_model: String,
     pub focus_minutes: String,
     pub focus_workspace: bool,
+    pub companion: String,
+    pub companion_bubble: bool,
 }
 
 pub fn load() -> Prefs {
@@ -65,6 +69,8 @@ pub fn from_value(v: &Value) -> Prefs {
             .filter(|m| FOCUS_LENGTHS.contains(&m.as_str()))
             .unwrap_or_else(|| FOCUS_DEFAULT.to_string()),
         focus_workspace: v["focus_workspace"].as_bool().unwrap_or(false),
+        companion: os_ui::mascot::Prefs::from_value(v).companion.key().to_string(),
+        companion_bubble: os_ui::mascot::Prefs::from_value(v).bubble,
     }
 }
 
@@ -78,6 +84,25 @@ pub fn set(key: &str, value: Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What Settings writes is what the shell reads back (os-ui mascot `Prefs`).
+    #[test]
+    fn companion_round_trip() {
+        let p = from_value(&json!({}));
+        assert_eq!((p.companion.as_str(), p.companion_bubble), ("nib", true));
+        for c in os_ui::mascot::Companion::ALL {
+            for bubble in [true, false] {
+                let mut v = Map::new();
+                v.insert(os_ui::mascot::KEY.into(), json!(c.key()));
+                v.insert(os_ui::mascot::BUBBLE_KEY.into(), json!(bubble));
+                let v = Value::Object(v);
+                let p = from_value(&v);
+                assert_eq!((p.companion.as_str(), p.companion_bubble), (c.key(), bubble));
+                assert_eq!(os_ui::mascot::Prefs::from_value(&v), os_ui::mascot::Prefs { companion: c, bubble });
+            }
+        }
+        assert_eq!(from_value(&json!({"companion": "dragon"})).companion, "nib");
+    }
 
     #[test]
     fn defaults_and_bounds() {

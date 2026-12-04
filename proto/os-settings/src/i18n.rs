@@ -375,6 +375,16 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "grp_other" => ("OTHER", "DİĞER"),
         // Groups
         "grp_effects" => ("MOTION AND EFFECTS", "HAREKET VE EFEKTLER"),
+        // The dock's companion (os-ui mascot).
+        "grp_companion" => ("COMPANION", "YOLDAŞ"),
+        "l_companion" => ("Companion", "Yoldaş"),
+        "h_companion" => ("Who stands for the agent in the dock.", "Dock'ta ajanı kimin temsil ettiği."),
+        "companion_nib" => ("Nib", "Nib"),
+        "companion_oru" => ("Oru", "Oru"),
+        "companion_orb" => ("Dial", "Kadran"),
+        "l_companion_bubble" => ("Speech bubble", "Konuşma balonu"),
+        "h_companion_bubble" => ("Short replies appear in a bubble over the companion; long ones stay in the conversation.", "Kısa yanıtlar yoldaşın üstünde bir balonda görünür; uzunlar konuşmada kalır."),
+        "companion_bubble_orb" => ("Only with Nib or Oru", "Yalnızca Nib ya da Oru ile"),
         "grp_theme" => ("THEME", "TEMA"),
         "grp_text" => ("TEXT AND POINTER", "YAZI VE İMLEÇ"),
         "grp_windows" => ("WINDOWS", "PENCERELER"),
