@@ -3948,6 +3948,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-bell"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-bento"
 version = "0.1.0"
 
@@ -4037,6 +4044,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "os-bell",
  "os-bento",
  "os-collections",
  "os-docs",

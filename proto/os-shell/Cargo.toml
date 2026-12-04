@@ -39,6 +39,8 @@ os-sense = { path = "../os-sense" }
 os-logic = { path = "../os-logic" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
+# The Doorbell: outside coding agents' rings, the event format and the gate (doorbell.rs).
+os-bell = { path = "../os-bell" }
 # Dictation (dictation.rs): the model catalog and the os-stt client; the library only, not whisper.cpp.
 os-stt = { path = "../os-stt", default-features = false }
 libc = "0.2"

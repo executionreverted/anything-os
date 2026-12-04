@@ -86,6 +86,8 @@ pub(crate) enum Source {
     Note(u32),
     /// A finished job or turn (`Queue::done`).
     Done(u64),
+    /// An outside coding agent's ring (doorbell.rs), by its ticket id.
+    Bell(u64),
 }
 
 /// What decides a ticket's lane.
@@ -237,9 +239,14 @@ impl Act {
     }
 }
 
-/// Whether a ticket offers an act: an ask blocks the agent, so it can't be snoozed.
+/// Whether a ticket offers an act: an ask blocks the agent, so it can't be snoozed; an outside agent
+/// is answered in its own window (↗), so it has no ✓.
 pub(crate) fn offers(item: &Item, act: Act) -> bool {
-    !(act == Act::Snooze && matches!(item.first().source, Source::Ask(_)))
+    match item.first().source {
+        Source::Ask(_) => act != Act::Snooze,
+        Source::Bell(_) => act != Act::Yes,
+        _ => true,
+    }
 }
 
 /// A key while the Queue is open.
@@ -426,6 +433,7 @@ impl Shell {
         for d in &q.done {
             out.push(Ticket { source: Source::Done(d.id), lane: classify(Raw::Done), title: d.title.clone(), detail: d.detail.clone(), tool: String::new(), path: None });
         }
+        out.extend(self.bell_tickets());
         out.retain(|t| !q.snoozed(&t.source, now));
         out
     }
@@ -529,6 +537,12 @@ impl Shell {
                     self.island.queue.done.retain(|d| d.id != *id);
                 }
                 (Source::Done(id), _) => self.island.queue.done.retain(|d| d.id != *id),
+                // ↗ focuses the agent's window; ✕ lets the ticket go.
+                (Source::Bell(id), Act::Open) => {
+                    self.island.queue.open = false;
+                    self.bell_jump(*id);
+                }
+                (Source::Bell(id), _) => self.bell_dismiss(*id),
             }
         }
         let q = &mut self.island.queue;
@@ -880,6 +894,10 @@ mod tests {
         assert!(!offers(&item, Act::Snooze) && offers(&item, Act::Yes));
         let item = Item { lane: Lane::Fyi, tickets: vec![note(1, Lane::Fyi)], dir: None };
         assert!(offers(&item, Act::Snooze));
+        // An outside agent: jump, dismiss or snooze, never approve from here.
+        let bell = Ticket { source: Source::Bell(1), lane: Lane::Needs, title: String::new(), detail: String::new(), tool: "bell:claude".into(), path: None };
+        let item = Item { lane: Lane::Needs, tickets: vec![bell], dir: None };
+        assert!(!offers(&item, Act::Yes) && offers(&item, Act::Open) && offers(&item, Act::No) && offers(&item, Act::Snooze));
     }
 
     #[test]

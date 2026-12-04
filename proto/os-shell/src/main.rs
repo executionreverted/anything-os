@@ -76,6 +76,7 @@ mod orb;
 mod osd;
 mod plan;
 mod queue;
+mod doorbell;
 mod overview;
 mod portable;
 mod present;
@@ -427,6 +428,8 @@ pub struct Shell {
     jobs: jobs::Jobs,
     /// Reminder delivery (reminders.rs).
     reminders: Option<reminders::Reminders>,
+    /// Outside coding agents' done / blocked rings (doorbell.rs).
+    doorbell: Option<doorbell::Doorbell>,
     /// First-run setup (onboard.rs, onboardui.rs).
     onboard: onboardui::Onboard,
     /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
@@ -533,6 +536,7 @@ impl Shell {
             rules: None,
             jobs: jobs::Jobs::default(),
             reminders: None,
+            doorbell: None,
             onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
             ambient: ambient::Ambient::default(),
@@ -545,6 +549,7 @@ impl Shell {
         shell.connect();
         shell.start_rules();
         shell.start_reminders();
+        shell.start_doorbell();
         shell.start_onboarding();
         shell.scan_skills(cx);
         surfaces::start_ticker(cx);
@@ -1252,6 +1257,7 @@ impl Shell {
         changed |= self.tick_notices();
         changed |= self.tick_rules();
         changed |= self.tick_reminders();
+        changed |= self.tick_doorbell();
         changed |= self.tick_away();
         changed |= self.tick_focus();
         // A silent turn whose provider refused ends at once (offline.rs).

@@ -43,6 +43,8 @@ impl Client {
             c
         };
         command.envs(server_env());
+        // The shell hears its own agent over ACP: harness hooks under it don't ring the Doorbell too.
+        command.env("OS_BELL_OFF", "1");
         command.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
         #[cfg(unix)]
         if !crate::agentpolicy::load().sudo {

@@ -1046,6 +1046,14 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "q_noun_execute" => ("commands", "komut"),
         "q_noun_read" => ("file reads", "dosya okuma"),
         "q_noun_other" => ("actions", "eylem"),
+        // The Doorbell (doorbell.rs): outside coding agents' tickets and the dial's count.
+        "bell_blocked" => ("needs you", "seni bekliyor"),
+        "bell_done" => ("done", "bitti"),
+        "bell_error" => ("failed", "hata verdi"),
+        "bell_now" => ("now", "şimdi"),
+        "bell_min" => ("{}m", "{} dk"),
+        "bell_hour" => ("{}h", "{} sa"),
+        "bell_dial_tip" => ("Agents waiting for you: {}", "Seni bekleyen ajanlar: {}"),
         _ => return None,
     })
 }

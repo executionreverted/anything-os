@@ -685,6 +685,40 @@ impl Shell {
         // face over the bevel, 1 px lower), the agent's dial set into it (orb.rs); hovering reads it.
         let dial = self.desk.orb.dial(mode, orb_size, orb_face);
         let reading = self.desk.orb.reading().words();
+        // Outside agents waiting for the user (doorbell.rs): a small red count on the dial's shoulder;
+        // a click on it opens the Queue.
+        let waiting = self.bell_waiting();
+        let bell_count = (waiting > 0).then(|| {
+            div()
+                .id("orb-bell")
+                .absolute()
+                .top(px(-2.0))
+                .right(px(-2.0))
+                .h(px(14.0))
+                .min_w(px(14.0))
+                .px(px(3.0))
+                .rounded_full()
+                .bg(style::red())
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(style::mono())
+                .text_size(px(9.0))
+                .text_color(style::key())
+                .child(waiting.min(99).to_string())
+                .tooltip(os_ui::icons::tip(i18n::tf("bell_dial_tip", waiting)))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        if !this.island.queue.open {
+                            this.toggle_queue();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
         let face = |top: f32, color| div().absolute().top(px(top)).left_0().size(px(well - 2.0)).rounded_full().bg(color);
         let orb_el = div()
             .id("orb")
@@ -702,6 +736,7 @@ impl Shell {
             .child(face(0.0, style::bevel()))
             .child(face(1.0, style::key()))
             .child(dial)
+            .children(bell_count)
             .tooltip(os_ui::icons::tip(reading))
             .cursor_pointer()
             .on_mouse_down(
