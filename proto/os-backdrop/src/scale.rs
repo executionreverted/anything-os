@@ -15,7 +15,7 @@ use wayland_client::{globals::GlobalList, protocol::wl_surface, Connection, Prox
 /// The surface's viewport, kept alive with its fractional-scale object.
 pub struct Scaler {
     viewport: wp_viewport::WpViewport,
-    _fractional: wp_fractional_scale_v1::WpFractionalScaleV1,
+    _fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
 }
 
 impl Scaler {
@@ -26,8 +26,15 @@ impl Scaler {
         let viewporter: wp_viewporter::WpViewporter = globals.bind(qh, 1..=1, NoEvents).ok()?;
         Some(Self {
             viewport: viewporter.get_viewport(surface, qh, NoEvents),
-            _fractional: manager.get_fractional_scale(surface, qh, PreferredScale),
+            _fractional: Some(manager.get_fractional_scale(surface, qh, PreferredScale)),
         })
+    }
+
+    /// The viewport alone (no preferred scale): the saver on Lean draws a smaller buffer and lets the
+    /// compositor stretch it over the surface. None without wp_viewporter.
+    pub fn viewport(globals: &GlobalList, qh: &QueueHandle<App>, surface: &wl_surface::WlSurface) -> Option<Self> {
+        let viewporter: wp_viewporter::WpViewporter = globals.bind(qh, 1..=1, NoEvents).ok()?;
+        Some(Self { viewport: viewporter.get_viewport(surface, qh, NoEvents), _fractional: None })
     }
 
     /// The logical size the physical buffer is shown at.

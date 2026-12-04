@@ -2,6 +2,7 @@
 //! pass onto the layer surface (`Gpu`), or onto a texture for `os-backdrop shot` (`Passes`). Present mode is Mailbox, else Immediate, else AutoNoVsync —
 //! never Fifo, which blocks inside Mesa's Wayland WSI once frame callbacks stop (§3.1).
 
+use crate::heartbeat::Uniforms as HeartUniforms;
 use crate::params::{Uniforms, CELL};
 
 const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -30,6 +31,10 @@ pub struct Passes {
     /// The dithered backdrop photo, one R8 texel per print dot, 255 = ink (photo.rs); 1 × 1 blank
     /// without one.
     photo: wgpu::TextureView,
+    /// The heartbeat (heart.wgsl): its uniforms, pipeline and bind group.
+    heart_uniforms: wgpu::Buffer,
+    heart_pipe: wgpu::RenderPipeline,
+    heart_group: wgpu::BindGroup,
 }
 
 #[derive(Debug)]
@@ -53,7 +58,7 @@ fn present_mode(modes: &[wgpu::PresentMode]) -> Result<wgpu::PresentMode, NoPres
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -102,9 +107,54 @@ fn pipeline(
     })
 }
 
+/// The heartbeat's pipeline: one instanced quad per dot, premultiplied "over" the cleared desk, the
+/// target's alpha left at the clear's (the fade).
+fn heart_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("heart.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("heart.wgsl").into()),
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("heart"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let over = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let keep = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("heart"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState { color: over, alpha: keep }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Gpu {
-    /// Sets up device and pipelines; the surface is configured by the first `resize`.
-    pub fn new(surface: wgpu::Surface<'static>, adapter: wgpu::Adapter) -> Result<Self, String> {
+    /// Sets up device and pipelines; the surface is configured by the first `resize`. `translucent`:
+    /// prefer a premultiplied-alpha surface (the screensaver fades in over the desktop), else opaque.
+    pub fn new(surface: wgpu::Surface<'static>, adapter: wgpu::Adapter, translucent: bool) -> Result<Self, String> {
         let caps = surface.get_capabilities(&adapter);
         let mode = present_mode(&caps.present_modes)
             .map_err(|_| format!("no non-Fifo present mode in {:?}", caps.present_modes))?;
@@ -117,13 +167,15 @@ impl Gpu {
         config.format = format;
         config.view_formats = vec![view_format];
         config.present_mode = mode;
-        config.alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+        config.alpha_mode = if translucent && caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
             wgpu::CompositeAlphaMode::Opaque
         } else {
             caps.alpha_modes[0]
         };
         config.desired_maximum_frame_latency = 1;
-        log::info!("render: {:?} {:?}, view {:?}", mode, format, view_format);
+        log::info!("render: {:?} {:?}, view {:?}, alpha {:?}", mode, format, view_format, config.alpha_mode);
         Ok(Self {
             surface,
             config,
@@ -146,12 +198,26 @@ impl Gpu {
         self.passes.set_photo(print);
     }
 
+    /// The surface shows what is under it where the frame is not opaque.
+    pub fn translucent(&self) -> bool {
+        self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+    }
+
     /// Draws one frame. `before_present` runs just before the present commits the surface.
     /// Returns false when the frame was skipped (nothing committed; the caller retries later).
     pub fn draw(&mut self, u: &Uniforms, before_present: impl FnOnce()) -> bool {
         if self.passes.field.is_none() {
             return false;
         }
+        self.present(|passes, target| passes.render(u, target), before_present)
+    }
+
+    /// Draws one heartbeat frame; as `draw`.
+    pub fn draw_heart(&mut self, h: &HeartUniforms, before_present: impl FnOnce()) -> bool {
+        self.present(|passes, target| passes.render_heart(h, target), before_present)
+    }
+
+    fn present(&mut self, render: impl FnOnce(&Passes, &wgpu::TextureView), before_present: impl FnOnce()) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -167,7 +233,7 @@ impl Gpu {
             format: Some(self.view_format),
             ..Default::default()
         });
-        self.passes.render(u, &target);
+        render(&self.passes, &target);
         before_present();
         self.passes.queue.present(frame);
         true
@@ -248,6 +314,18 @@ impl Passes {
         let field_pipe = pipeline(&device, &module, &field_layout, "field_fs", FIELD_FORMAT);
         let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", target_format);
         let photo = photo_texture(&device, &queue, None);
+        let heart_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("heart"),
+            size: HeartUniforms::SIZE as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let heart_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("heart"),
+            layout: &field_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: heart_uniforms.as_entire_binding() }],
+        });
+        let heart_pipe = heart_pipeline(&device, &field_layout, target_format);
         Self {
             device,
             queue,
@@ -259,6 +337,9 @@ impl Passes {
             sampler,
             field: None,
             photo,
+            heart_uniforms,
+            heart_pipe,
+            heart_group,
         }
     }
 
@@ -336,6 +417,37 @@ impl Passes {
 
     pub fn render(&self, u: &Uniforms, target: &wgpu::TextureView) {
         self.render_with(u, target, |_| {});
+    }
+
+    /// Encodes and submits one heartbeat pass into `target` (the desk cleared at the fade, then the
+    /// dots); `extra` as in `render_with`.
+    pub fn render_heart_with(&self, h: &HeartUniforms, target: &wgpu::TextureView, extra: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        self.queue.write_buffer(&self.heart_uniforms, 0, &h.bytes());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let [r, g, b, a] = h.clear().map(f64::from);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("heart"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            if h.grid[2] > 0.0 && h.grid[1] > 0.0 {
+                pass.set_pipeline(&self.heart_pipe);
+                pass.set_bind_group(0, &self.heart_group, &[]);
+                pass.draw(0..6, 0..h.dots());
+            }
+        }
+        extra(&mut enc);
+        self.queue.submit(Some(enc.finish()));
+    }
+
+    pub fn render_heart(&self, h: &HeartUniforms, target: &wgpu::TextureView) {
+        self.render_heart_with(h, target, |_| {});
     }
 }
 

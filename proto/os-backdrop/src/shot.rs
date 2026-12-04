@@ -1,7 +1,9 @@
 //! `os-backdrop shot`: renders the field offscreen, for frame strips in design reviews and to measure
 //! what a frame costs on this machine's adapter. Needs no compositor.
 //!
-//! `os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--bench N] [MESSAGE]...`
+//! `os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...`
+//!
+//! `--heart` renders the heartbeat (heartbeat.rs) at beat time `--at` instead of the field.
 //!
 //! Each MESSAGE is a protocol line (ipc.rs) with an optional `"at"`: the field second it arrives
 //! (default 0). The field runs from 0 to `--at` (default 1) the way its tier runs it (`--full`: as on
@@ -26,13 +28,14 @@ struct Args {
     at: f32,
     bench: u32,
     full: bool,
+    heart: bool,
     msgs: Vec<(f32, ClientMsg)>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
-    let out = it.next().ok_or("usage: os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--bench N] [MESSAGE]...")?.clone();
-    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, msgs: Vec::new() };
+    let out = it.next().ok_or("usage: os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...")?.clone();
+    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, msgs: Vec::new() };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -43,6 +46,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--at" => a.at = value()?.parse().map_err(|_| "bad --at".to_string())?,
             "--full" => a.full = true,
+            "--heart" => a.heart = true,
             "--bench" => a.bench = value()?.parse().map_err(|_| "bad --bench".to_string())?,
             line => {
                 let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad message {line}: {e}"))?;
@@ -123,7 +127,8 @@ fn shot(args: &[String]) -> Result<(), String> {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    passes.render_with(&field.uniforms(t, 1.0), &view, |enc| {
+    let heart = crate::heartbeat::Show::new(0.0, 0.0, false, crate::theme::palette());
+    let copy = |enc: &mut wgpu::CommandEncoder| {
         enc.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -132,7 +137,12 @@ fn shot(args: &[String]) -> Result<(), String> {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-    });
+    };
+    if a.heart {
+        passes.render_heart_with(&heart.uniforms(a.at, w as f32, h as f32, 1.0), &view, copy);
+    } else {
+        passes.render_with(&field.uniforms(t, 1.0), &view, copy);
+    }
     readback.map_async(wgpu::MapMode::Read, .., |r| {
         if let Err(e) = r {
             log::error!("shot: map: {e}");
@@ -152,15 +162,20 @@ fn shot(args: &[String]) -> Result<(), String> {
     if a.bench > 0 {
         let mut times = Vec::with_capacity(a.bench as usize);
         for i in 0..a.bench {
-            let u = field.uniforms(t + i as f32 * dt, 1.0);
+            let at = t + i as f32 * dt;
             let started = Instant::now();
-            passes.render(&u, &view);
+            if a.heart {
+                passes.render_heart(&heart.uniforms(a.at + i as f32 * dt, w as f32, h as f32, 1.0), &view);
+            } else {
+                passes.render(&field.uniforms(at, 1.0), &view);
+            }
             passes.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("poll: {e}"))?;
             times.push(started.elapsed().as_secs_f64() * 1000.0);
         }
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         let min = times.iter().copied().fold(f64::INFINITY, f64::min);
-        println!("{} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms", info.name, info.backend, tier.as_str(), a.bench);
+        let what = if a.heart { "heartbeat" } else { "field" };
+        println!("{what}: {} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms", info.name, info.backend, tier.as_str(), a.bench);
     }
     Ok(())
 }

@@ -502,7 +502,8 @@ animations {
 
 background {
     monitor =
-    color = rgb($(hx "$bg"))
+    color = rgb($(hx "$bg"))$([ -n "$LOCK_ART" ] && printf '
+    path = %s' "$LOCK_ART")
 }
 
 # clock: the shell's 5x7 dot matrix, ink dots on unlit ones
@@ -673,7 +674,27 @@ EOF
   return 0
 }
 
+# The lock screen's background: one frozen frame of the heartbeat (os-backdrop heart-png), quiet under
+# the text, in the theme's palette, at the largest monitor's size. Printed only in the live session
+# (not into an image root) and only when os-backdrop is there; hyprlock then draws it over the colour.
+LOCK_ART=
+render_lock_art() {
+  LOCK_ART=
+  local bin=${OS_BACKDROP_BIN:-/usr/local/bin/os-backdrop} out=${XDG_CACHE_HOME:-$HOME/.cache}/os/lock-heartbeat.png
+  [ -z "$ROOT" ] && [ -x "$bin" ] || return 0
+  local pal size
+  case ${bg,,} in
+    '#e3e1db') pal=paper ;; '#191918') pal=graphite ;; '#17181b') pal=signal ;;
+    *) local x=${bg#\#}; (( 16#${x:0:2} + 16#${x:2:2} + 16#${x:4:2} > 384 )) && pal=paper || pal=graphite ;;
+  esac
+  size=$(hyprctl monitors 2>/dev/null | grep -o '[0-9]\+x[0-9]\+@' | tr -d @ | sort -t x -k1,1nr | head -1)
+  [[ $size =~ ^[0-9]+x[0-9]+$ ]] || size=1920x1080
+  mkdir -p "$(dirname "$out")"     && nice -n 10 "$bin" heart-png "$out" --theme "$pal" --size "$size" --strength 0.5 2>/dev/null     && LOCK_ART=$out
+  return 0
+}
+
 render_hyprlock() {
+  render_lock_art
   hyprlock_conf password | emit "$CFG/hypr/hyprlock.conf"
   hyprlock_conf open | emit "$CFG/hypr/hyprlock-open.conf"
 }
@@ -695,8 +716,9 @@ general {
 EOF
     # Automations' idle and resume triggers (os-rules): five minutes without input.
     listener 300 "/usr/local/bin/os-ctl rules idle" "/usr/local/bin/os-ctl rules resume"
-    # The ambient face (os-shell): before the lock and the screen going off; its resume wakes the
-    # desktop and, after a long absence, shows what happened meanwhile.
+    # The screensaver (os-shell: the heartbeat, os-backdrop saver, or the ambient face): before the lock
+    # and the screen going off; its resume wakes the desktop and, after a long absence, shows what
+    # happened meanwhile.
     local first=0 v
     for v in "$lock" "$off"; do [ "$v" -gt 0 ] && { [ "$first" = 0 ] || [ "$v" -lt "$first" ]; } && first=$v; done
     [ "$amb" -gt 0 ] && { [ "$first" = 0 ] || [ "$amb" -lt "$first" ]; } \

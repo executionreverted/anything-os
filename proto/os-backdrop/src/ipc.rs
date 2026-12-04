@@ -42,6 +42,9 @@ pub enum ClientMsg {
     /// The pointer over the desktop, as fractions of the output (parallax); null is the centre.
     Pointer { x: Option<f32>, y: Option<f32> },
     Ping { id: Value },
+    /// The heartbeat (heartbeat.rs) in place of the light field: on fades it in, off fades its dots
+    /// out and hands back to the field.
+    Heartbeat { on: bool },
 }
 
 /// Crop-mark geometry: the mark of column `c`, row `r` sits at `(x + c·dx, y + r·dy)` rounded to
@@ -136,6 +139,7 @@ fn positional(kind: &str) -> &'static [&'static str] {
         "edge" => &["flash"],
         "pointer" => &["x", "y"],
         "ping" => &["id"],
+        "heartbeat" => &["on"],
         _ => &[],
     }
 }
@@ -265,6 +269,8 @@ mod tests {
         assert!(matches!(m, ClientMsg::Light { ttl_s: Some(t), .. } if t == 60.0));
         let m: ClientMsg = serde_json::from_str(r#"{"t":"pointer","x":0.25,"y":0.75}"#).unwrap();
         assert_eq!(m, ClientMsg::Pointer { x: Some(0.25), y: Some(0.75) });
+        let m: ClientMsg = serde_json::from_str(&ctl_message(&args("heartbeat true")).unwrap().to_string()).unwrap();
+        assert_eq!(m, ClientMsg::Heartbeat { on: true });
         let m: ClientMsg = serde_json::from_str(&ctl_message(&args("edge done")).unwrap().to_string()).unwrap();
         assert_eq!(m, ClientMsg::Edge { flash: "done".into() });
     }

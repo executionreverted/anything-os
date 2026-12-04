@@ -107,6 +107,8 @@ hl.layer_rule({ name = "os-overview", match = { namespace = "^os-overview$" }, n
 -- The ambient face grows out of the orb and folds back into it by itself (ambient.rs): a compositor pop
 -- on top would double the motion and keep a stale snapshot on screen after the fold.
 hl.layer_rule({ name = "os-ambient", match = { namespace = "^os-ambient$" }, no_anim = true })
+-- The heartbeat screensaver (os-backdrop saver) fades itself in over the desktop: no compositor pop.
+hl.layer_rule({ name = "os-saver", match = { namespace = "^os-saver$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- ---- Session services (system baseline) ----

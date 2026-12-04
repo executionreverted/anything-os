@@ -35,6 +35,24 @@ pub fn paper() -> bool {
     is_paper(settings().get("theme").and_then(|v| v.as_str()))
 }
 
+/// The theme's palette for the heartbeat (`OS_THEME`, then settings.json; paper by default).
+pub fn palette() -> crate::heartbeat::Palette {
+    use crate::heartbeat::Palette;
+    std::env::var("OS_THEME")
+        .ok()
+        .and_then(|t| Palette::parse(&t))
+        .or_else(|| settings().get("theme").and_then(|v| v.as_str()).and_then(Palette::parse))
+        .unwrap_or(Palette::Paper)
+}
+
+/// Reduce motion is on (settings.json `"reduce_motion": true`, env `OS_MOTION=off`, or turbo), as
+/// os-ui look.rs resolves it.
+pub fn reduce_motion() -> bool {
+    turbo()
+        || std::env::var("OS_MOTION").is_ok_and(|m| m.trim().eq_ignore_ascii_case("off"))
+        || settings().get("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 /// Whether a performance value (or none) is turbo.
 fn is_turbo(name: Option<&str>) -> bool {
     name.is_some_and(|n| n.trim().eq_ignore_ascii_case("turbo"))

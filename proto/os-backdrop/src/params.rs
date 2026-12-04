@@ -390,7 +390,7 @@ impl Field {
                 }
                 return Change::default();
             }
-            ClientMsg::Lock { .. } | ClientMsg::Ping { .. } => return Change::default(),
+            ClientMsg::Lock { .. } | ClientMsg::Ping { .. } | ClientMsg::Heartbeat { .. } => return Change::default(),
         }
         self.retarget(now);
         Change { redraw: true }

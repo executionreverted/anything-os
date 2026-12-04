@@ -3,18 +3,25 @@
 //! the CPU (`still`). os-shell steers it over `$XDG_RUNTIME_DIR/os/backdrop.sock`.
 //!
 //! Usage: `os-backdrop` runs the field; `os-backdrop ctl <json> | <kind> [args]` sends one message;
-//! `os-backdrop shot OUT.ppm ...` renders a frame offscreen (shot.rs).
+//! `os-backdrop shot OUT.ppm ...` renders a frame offscreen (shot.rs); `os-backdrop saver` runs the
+//! heartbeat screensaver (saver.rs); `os-backdrop heart-png OUT.png ...` prints one heartbeat frame
+//! (heartbeat.rs, the lock screen's background).
+//!
+//! The session's first backdrop opens on the heartbeat (the boot fade, heartbeat.rs `Show::intro`),
+//! then hands over to the light field; a restart within the session goes straight to the field.
 //! Exit code 3 means the compositor has no layer-shell (the restart loop stops then).
 
 mod edge;
 #[path = "../../os-ui/src/fswatch.rs"]
 mod fswatch;
+mod heartbeat;
 mod hypr_events;
 mod ipc;
 mod pacing;
 mod params;
 mod photo;
 mod render;
+mod saver;
 mod scale;
 mod shot;
 mod still;
@@ -56,7 +63,7 @@ use std::time::{Duration, Instant};
 use tier::Tier;
 use wayland_client::{
     globals::registry_queue_init,
-    protocol::{wl_output, wl_shm, wl_surface},
+    protocol::{wl_output, wl_seat, wl_shm, wl_surface},
     Connection, Proxy, QueueHandle,
 };
 
@@ -66,6 +73,13 @@ pub enum Event {
     Cover(Cover),
     /// settings.json changed (fswatch.rs): the theme or the photo may have.
     Settings,
+}
+
+/// Which surface this process is: the light field under the desktop, or the screensaver over it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Backdrop,
+    Saver,
 }
 
 /// How often Full re-reads the battery state.
@@ -106,6 +120,14 @@ struct App {
     /// Turbo performance mode (settings.json): frames only for a change, as the still tier.
     turbo: bool,
     exit: bool,
+    role: Role,
+    /// The heartbeat, drawn in place of the field while it is up (boot fade, saver, `heartbeat` message).
+    heart: Option<heartbeat::Show>,
+    /// The saver: pointer travel that wakes it, and the seat whose input does.
+    travel: saver::Travel,
+    _seat: Option<wl_seat::WlSeat>,
+    /// The saver has declared its surface opaque (after its fade-in).
+    opaque_set: bool,
 }
 
 /// The Wayland display pointer as a `HasDisplayHandle`, which wgpu's GL backend needs up front.
@@ -126,7 +148,7 @@ impl HasDisplayHandle for WaylandDisplay {
 }
 
 /// Creates the wgpu surface and picks an adapter; None means the still tier.
-fn probe_gpu(conn: &Connection, surface: &wl_surface::WlSurface) -> Option<(Gpu, Tier)> {
+fn probe_gpu(conn: &Connection, surface: &wl_surface::WlSurface, translucent: bool) -> Option<(Gpu, Tier)> {
     let display = NonNull::new(conn.backend().display_ptr() as *mut c_void)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
@@ -152,7 +174,7 @@ fn probe_gpu(conn: &Connection, surface: &wl_surface::WlSurface) -> Option<(Gpu,
         log::warn!("probe: no adapter can present to the surface");
         return None;
     };
-    match Gpu::new(wgpu_surface, adapter) {
+    match Gpu::new(wgpu_surface, adapter, translucent) {
         Ok(gpu) => Some((gpu, tier)),
         Err(e) => {
             log::warn!("probe: {e}");
@@ -166,11 +188,37 @@ impl App {
         (now - self.start).as_secs_f32()
     }
 
+    /// The saver woke up (a key, a button, the pointer travelled): it goes.
+    pub fn wake(&mut self, why: &str) {
+        if self.role == Role::Saver && !self.exit {
+            log::info!("saver: woken by {why}");
+            self.exit = true;
+        }
+    }
+
+    /// The heartbeat holds one frame: turbo, reduce motion, or the still tier.
+    fn heart_frozen(&self) -> bool {
+        self.turbo || self.tier == Tier::Still || theme::reduce_motion()
+    }
+
+    /// The frame rate wanted for what moves: the heartbeat while it is up, else the field's (Lean).
+    fn anim(&self, t: f32) -> f32 {
+        match &self.heart {
+            Some(h) if h.animating(t) => if self.tier == Tier::Gpu { heartbeat::FPS_FULL } else { heartbeat::FPS_LEAN },
+            Some(_) => 0.0,
+            None => self.field.lean_fps(t),
+        }
+    }
+
     /// Turbo on or off: the field holds still (no parallax, no breathing edge, no idle frames).
     fn set_turbo(&mut self, on: bool) {
         log::info!("turbo {}", if on { "on" } else { "off" });
         self.turbo = on;
         self.pacer.turbo = on;
+        let frozen = self.heart_frozen();
+        if let Some(h) = &mut self.heart {
+            h.frozen = frozen;
+        }
         self.field.set_still(on || self.tier == Tier::Still);
         if on {
             self.field.clear_rings();
@@ -189,6 +237,18 @@ impl App {
                 if let Some(mut reply) = reply {
                     reply.send(&json!({ "t": "pong", "id": id }));
                 }
+            }
+            Event::Msg(ClientMsg::Heartbeat { on }, _) => {
+                if on {
+                    if self.heart.as_ref().is_none_or(|h| h.done(t)) {
+                        let frozen = self.heart_frozen();
+                        let fade = if frozen { 0.0 } else { heartbeat::INTRO_IN };
+                        self.heart = Some(heartbeat::Show::new(t, fade, frozen, theme::palette()));
+                    }
+                } else if let Some(h) = &mut self.heart {
+                    h.end(t, heartbeat::INTRO_OUT);
+                }
+                self.pacer.changed(now);
             }
             Event::Msg(ClientMsg::Lock { locked }, _) => {
                 if self.pacer.set_locked(locked, self.field.rings_active(), now) {
@@ -225,19 +285,32 @@ impl App {
             return None;
         }
         let now = Instant::now();
-        let field = field_wait(&self.field, &self.pacer, self.frame_pending, now, self.now_s(now));
+        let t = self.now_s(now);
+        let field = field_wait(&self.field, &self.pacer, self.frame_pending, now, t, self.anim(t));
+        let heart = self.heart.as_ref().and_then(|h| h.next_deadline(t)).map(Duration::from_secs_f32);
         let battery = (self.tier == Tier::Gpu).then(|| {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
         let theme = self.theme.due(now);
-        [field, battery, theme].into_iter().flatten().min()
+        [field, heart, battery, theme].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
     fn pump(&mut self, qh: &QueueHandle<Self>) {
         let now = Instant::now();
-        if self.field.tick(self.now_s(now)) {
+        let t = self.now_s(now);
+        if self.field.tick(t) {
             self.pacer.changed(now);
+        }
+        if let Some(h) = &mut self.heart {
+            if h.tick(t) {
+                self.pacer.changed(now);
+            }
+            if h.done(t) && self.role == Role::Backdrop {
+                log::info!("heartbeat: over, the field takes over");
+                self.heart = None;
+                self.pacer.changed(now);
+            }
         }
         let change = self.theme.poll(now);
         if let Some(turbo) = change.turbo {
@@ -260,7 +333,7 @@ impl App {
         if self.size.0 == 0 || self.frame_pending {
             return;
         }
-        if self.pacer.due(now, self.field.lean_fps(self.now_s(now))).is_some_and(|due| due <= now) {
+        if self.pacer.due(now, self.anim(t)).is_some_and(|due| due <= now) {
             self.draw(qh, now);
         }
     }
@@ -272,21 +345,36 @@ impl App {
             self.field.step((now - self.last_step).as_secs_f32());
         }
         self.last_step = now;
-        let u = self.field.uniforms(self.now_s(now), self.scale);
+        let t = self.now_s(now);
+        let u = self.field.uniforms(t, self.scale);
         let surface = self.layer.wl_surface().clone();
+        if self.role == Role::Saver && !self.opaque_set && self.heart.as_ref().is_some_and(|h| h.faded_in(t)) {
+            // Faded in: nothing under the saver shows any more, so the compositor may skip it.
+            self.opaque_set = true;
+            self.set_opaque(true);
+        }
+        let heart = self.heart.as_ref().map(|h| h.uniforms(t, self.size.0 as f32, self.size.1 as f32, self.scale));
+        let still_heart = self.heart.as_ref().map(|h| h.uniforms(t, self.size.0 as f32, self.size.1 as f32, 1.0));
+        let shm_format = if self.role == Role::Saver { wl_shm::Format::Argb8888 } else { wl_shm::Format::Xrgb8888 };
         // The frame callback goes only with a commit that carries a buffer: a commit without one
         // may never be answered, which would hold every later frame.
         let request_frame = || {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         };
         let presented = match &mut self.painter {
-            Painter::Gpu(gpu) => gpu.draw(&u, request_frame),
+            Painter::Gpu(gpu) => match &heart {
+                Some(h) => gpu.draw_heart(h, request_frame),
+                None => gpu.draw(&u, request_frame),
+            },
             Painter::Still { shm, pool } => {
                 let (w, h) = (self.size.0 as i32, self.size.1 as i32);
                 let pool = pool.get_or_insert_with(|| SlotPool::new((w * h * 4) as usize, shm).expect("shm pool"));
-                match pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) {
+                match pool.create_buffer(w, h, w * 4, shm_format) {
                     Ok((buffer, canvas)) => {
-                        still::paint(&u, self.print.as_ref(), canvas, w as usize, h as usize);
+                        match &still_heart {
+                            Some(hu) => heartbeat::to_shm(&heartbeat::paint(hu), canvas, w as usize),
+                            None => still::paint(&u, self.print.as_ref(), canvas, w as usize, h as usize),
+                        }
                         let attached = buffer.attach_to(&surface).is_ok();
                         if attached {
                             surface.damage_buffer(0, 0, w, h);
@@ -330,6 +418,16 @@ impl App {
         }
     }
 
+    /// Declares the whole surface opaque (or not, while the saver fades in over the desktop).
+    fn set_opaque(&self, on: bool) {
+        let (w, h) = self.size;
+        let opaque = on.then(|| Region::new(&self.compositor).ok()).flatten();
+        if let Some(r) = &opaque {
+            r.add(0, 0, w as i32, h as i32);
+        }
+        self.layer.wl_surface().set_opaque_region(opaque.as_ref().map(Region::wl_region));
+    }
+
     /// Re-applies size and scale to the field and the painter.
     fn reconfigure(&mut self) {
         let (w, h) = self.size;
@@ -337,13 +435,9 @@ impl App {
         let surface = self.layer.wl_surface();
         match &self.scaler {
             Some(scaler) => scaler.set_destination(w, h),
-            None => surface.set_buffer_scale(self.scale as i32),
+            None => surface.set_buffer_scale(self.scale.max(1.0) as i32),
         }
-        let opaque = Region::new(&self.compositor).ok();
-        if let Some(r) = &opaque {
-            r.add(0, 0, w as i32, h as i32);
-        }
-        surface.set_opaque_region(opaque.as_ref().map(Region::wl_region));
+        self.set_opaque(self.role == Role::Backdrop || self.opaque_set);
         match &mut self.painter {
             Painter::Gpu(gpu) => {
                 let physical = |v: u32| (v as f32 * self.scale).round() as u32;
@@ -360,10 +454,11 @@ impl App {
 
 /// How long the loop may sleep for the field's sake: until its next deadline (`Field::tick` work) or
 /// the next due frame. None sleeps until an event; at rest this must be None, or the loop spins.
-fn field_wait(field: &Field, pacer: &Pacer, frame_pending: bool, now: Instant, t: f32) -> Option<Duration> {
+/// `anim`: the rate what moves wants (`App::anim`: the field's Lean rate, or the heartbeat's).
+fn field_wait(field: &Field, pacer: &Pacer, frame_pending: bool, now: Instant, t: f32, anim: f32) -> Option<Duration> {
     let deadline = field.next_deadline(t).map(Duration::from_secs_f32);
     let frame = (!frame_pending)
-        .then(|| pacer.due(now, field.lean_fps(t)))
+        .then(|| pacer.due(now, anim))
         .flatten()
         .map(|due| due.saturating_duration_since(now));
     [deadline, frame].into_iter().flatten().min()
@@ -441,7 +536,38 @@ impl ProvidesRegistryState for App {
 delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
 
-fn run() -> i32 {
+/// Holds `$XDG_RUNTIME_DIR/os/saver.lock` for the process's life; None when another saver holds it.
+fn saver_lock(runtime: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(runtime.join("os").join("saver.lock")).ok()?;
+    // SAFETY: flock on an fd this function owns; the lock goes with the file.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    locked.then_some(file)
+}
+
+/// The session's first backdrop: true once per `$XDG_RUNTIME_DIR` (the marker lives on its tmpfs).
+fn first_of_session(runtime: &std::path::Path) -> bool {
+    if std::env::var("OS_BACKDROP_INTRO").is_ok_and(|v| v == "0") {
+        return false;
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(runtime.join("os").join("backdrop-intro")).is_ok()
+}
+
+fn run(role: Role) -> i32 {
+    let runtime = tier::runtime_dir();
+    if let Err(e) = tier::os_dir(&runtime) {
+        log::warn!("{}: {e}", runtime.display());
+    }
+    let _saver_lock = match role {
+        Role::Saver => match saver_lock(&runtime) {
+            Some(lock) => Some(lock),
+            None => {
+                log::info!("saver: one runs already");
+                return 0;
+            }
+        },
+        Role::Backdrop => None,
+    };
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(e) => {
@@ -463,17 +589,33 @@ fn run() -> i32 {
         return 1;
     };
     let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Background, Some("os-backdrop"), None);
+    let (kind, namespace) = match role {
+        Role::Backdrop => (Layer::Background, "os-backdrop"),
+        Role::Saver => (Layer::Overlay, "os-saver"),
+    };
+    let layer = layer_shell.create_layer_surface(&qh, surface, kind, Some(namespace), None);
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    if let Ok(empty) = Region::new(&compositor) {
-        layer.wl_surface().set_input_region(Some(empty.wl_region()));
+    match role {
+        Role::Backdrop => {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(empty) = Region::new(&compositor) {
+                layer.wl_surface().set_input_region(Some(empty.wl_region()));
+            }
+        }
+        // The key that wakes the saver must go nowhere else; its clicks land on it too.
+        Role::Saver => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
     }
     layer.commit();
+    let seat = (role == Role::Saver).then(|| saver::bind_seat(&globals, &qh)).flatten();
+    if role == Role::Saver && seat.is_none() {
+        // Without a seat nothing could wake it: never cover the screen then.
+        log::error!("saver: no wl_seat");
+        return 1;
+    }
 
     let force_still = std::env::var("OS_FORCE_STILL").is_ok_and(|v| v == "1");
-    let probed = if force_still { None } else { probe_gpu(&conn, layer.wl_surface()) };
+    let probed = if force_still { None } else { probe_gpu(&conn, layer.wl_surface(), role == Role::Saver) };
     let (painter, tier, adapter) = match probed {
         Some((gpu, tier)) => {
             let name = gpu.adapter_name.clone();
@@ -487,14 +629,20 @@ fn run() -> i32 {
             }
         },
     };
+    // An opaque wgpu surface (no premultiplied mode): the saver fades in from black, opaque at once.
+    let opaque_from_start = matches!(&painter, Painter::Gpu(g) if !g.translucent());
     let lean_idle_fps = std::env::var("OS_BACKDROP_LEAN_IDLE_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let runtime = tier::runtime_dir();
-    if let Err(e) = tier::os_dir(&runtime) {
-        log::warn!("{}: {e}", runtime.display());
+    if role == Role::Backdrop {
+        tier::write(&runtime, tier);
     }
-    tier::write(&runtime, tier);
-    log::info!("tier {} ({adapter})", tier.as_str());
-    let scaler = (tier == Tier::Gpu).then(|| Scaler::bind(&globals, &qh, layer.wl_surface())).flatten();
+    log::info!("{role:?}: tier {} ({adapter})", tier.as_str());
+    let scaler = match (tier, role) {
+        (Tier::Gpu, _) => Scaler::bind(&globals, &qh, layer.wl_surface()),
+        // Lean saver: a quarter of the pixels (half each way), stretched by the compositor.
+        (Tier::Cpu, Role::Saver) => Scaler::viewport(&globals, &qh, layer.wl_surface()),
+        _ => None,
+    };
+    let scale = if tier == Tier::Cpu && scaler.is_some() { 0.5 } else { 1.0 };
 
     let start = Instant::now();
     let mut app = App {
@@ -512,12 +660,17 @@ fn run() -> i32 {
         theme: theme::Watch::new(false),
         print: None,
         size: (0, 0),
-        scale: 1.0,
+        scale,
         scaler,
         frame_pending: false,
         output_name: OutputName::default(),
         turbo: false,
         exit: false,
+        role,
+        heart: None,
+        travel: saver::Travel::default(),
+        _seat: seat,
+        opaque_set: opaque_from_start,
     };
 
     let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
@@ -557,12 +710,27 @@ fn run() -> i32 {
     if app.theme.turbo() {
         app.set_turbo(true);
     }
-    if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
-        log::info!("not under Hyprland: no cover detection");
-    }
-    let hello = json!({ "t": "hello", "tier": tier.as_str(), "adapter": adapter, "fps": tier.idle_fps(lean_idle_fps) });
-    if let Err(e) = ipc::serve(&ipc::socket_path(&runtime), hello, tx) {
-        log::warn!("ipc: {e}");
+    let frozen = app.heart_frozen();
+    match role {
+        Role::Saver => {
+            let fade = if frozen { 0.0 } else { heartbeat::SAVER_IN };
+            app.heart = Some(heartbeat::Show::new(0.0, fade, frozen, theme::palette()));
+            // A frozen saver needs its first frame only.
+            app.pacer.turbo |= frozen;
+        }
+        Role::Backdrop => {
+            if first_of_session(&runtime) {
+                log::info!("heartbeat: the session's boot fade");
+                app.heart = Some(heartbeat::Show::intro(0.0, frozen, theme::palette()));
+            }
+            if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
+                log::info!("not under Hyprland: no cover detection");
+            }
+            let hello = json!({ "t": "hello", "tier": tier.as_str(), "adapter": adapter, "fps": tier.idle_fps(lean_idle_fps) });
+            if let Err(e) = ipc::serve(&ipc::socket_path(&runtime), hello, tx) {
+                log::warn!("ipc: {e}");
+            }
+        }
     }
 
     while !app.exit {
@@ -581,11 +749,13 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("ctl") => ipc::ctl(&ipc::socket_path(&tier::runtime_dir()), &args[1..]),
         Some("shot") => shot::run(&args[1..]),
+        Some("saver") => run(Role::Saver),
+        Some("heart-png") => heartbeat::png(&args[1..]),
         Some(other) => {
-            eprintln!("os-backdrop: unknown argument {other:?} (usage: os-backdrop [ctl <message> | shot OUT.ppm ...])");
+            eprintln!("os-backdrop: unknown argument {other:?} (usage: os-backdrop [ctl <message> | shot OUT.ppm ... | saver | heart-png OUT.png ...])");
             2
         }
-        None => run(),
+        None => run(Role::Backdrop),
     };
     std::process::exit(code);
 }
@@ -623,7 +793,7 @@ mod tests {
                 pacer.drawn(now);
                 frames += 1;
             }
-            let wait = field_wait(&field, &pacer, false, now, t);
+            let wait = field_wait(&field, &pacer, false, now, t, field.lean_fps(t));
             let message = msgs.get(next).map(|(s, _)| at(*s).saturating_duration_since(now));
             match [wait, message].into_iter().flatten().min() {
                 Some(dt) => now += dt,
@@ -702,7 +872,7 @@ mod tests {
                 frames += 1;
             }
             let left = Duration::from_secs_f32((secs - t).max(0.0));
-            std::thread::sleep(field_wait(&field, &pacer, false, now, t).map_or(left, |w| w.min(left)));
+            std::thread::sleep(field_wait(&field, &pacer, false, now, t, field.lean_fps(t)).map_or(left, |w| w.min(left)));
         }
         let used = cpu() - c0;
         println!("lean rest: {:.1}% CPU over {secs} s, {turns} loop turns, {frames} frames", used * 100.0 / secs as f64);
