@@ -525,7 +525,7 @@ impl Shell {
         let lit = if step < 8 { step } else { 14 - step };
         let title = b.and_then(|b| b.title.as_deref()).map(|t| t.upper());
         let body = b.and_then(|b| b.spec.as_ref()).map(|spec| {
-            self.desk.body.set((d.w - 40.0, d.h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0));
+            self.desk.body.set((d.w - 42.0, d.h - 42.0 - 14.0 - 14.0 - 2.0 * 12.0));
             let spec = crate::datasrc::bind(spec, None, None);
             let path = b.and_then(|b| b.id.as_deref()).unwrap_or(GHOST);
             self.render_staged(&spec, path, true, &pal, os_genui::Stage::Skeleton, cx)

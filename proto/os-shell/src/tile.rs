@@ -179,9 +179,11 @@ impl Shell {
         let carded = (2.0 * d.card - 1.0).clamp(0.0, 1.0);
         let fade = move |e: gpui::Div| if whole < 1.0 { e.opacity(whole) } else { e };
         // Body size for content sizing (dot numerals scale to the module); the chips row takes its share.
+        // The padding and the 1 px border come off both sides: a body wider than the box wraps a Grid's
+        // last cell onto a row of its own.
         let chips = self.bound_actions(id).filter(|_| whole > 0.0);
         let chips_h = if chips.is_some() { CHIPS_ROW } else { 0.0 };
-        self.desk.body.set((w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
+        self.desk.body.set((w - 42.0, h - 42.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
         // A tile the agent just built in front of the user resolves over its skeleton (live.rs).
         let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
         let body = (whole > 0.0).then(|| {
