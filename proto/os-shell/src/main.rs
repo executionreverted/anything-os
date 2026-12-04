@@ -552,6 +552,7 @@ impl Shell {
         self.last_activity = Instant::now();
         match kind {
             PromptKind::Heartbeat => self.show_caption(i18n::t("heartbeat"), i18n::t("heartbeat_reviewing"), false, 0.0),
+            PromptKind::User if no_images => self.show_caption(i18n::t("agent"), i18n::t("agent_no_images"), false, 0.0),
             PromptKind::User => self.show_caption(i18n::t("agent"), "…", false, 0.0),
             PromptKind::Rule => self.show_caption(i18n::t("automation"), "…", false, 0.0),
             PromptKind::Os | PromptKind::Away => {}
@@ -560,7 +561,6 @@ impl Shell {
 
     fn boot_prompt(&self) -> String {
         format!(
-            PromptKind::User if no_images => self.show_caption(i18n::t("agent"), i18n::t("agent_no_images"), false, 0.0),
             "[OS] You are the agent of this computer's operating system (an LLM-first OS). This is not a chat app: \
              the user sees you as a desktop. Your replies appear on screen as a one-line caption, so always keep them \
              short (1-2 sentences) and reply in {lang}. Put longer content, lists and data on the desktop as tiles with \

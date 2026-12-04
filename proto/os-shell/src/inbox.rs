@@ -118,15 +118,15 @@ impl Shell {
             _ if text.starts_with("/captured ") => self.captured(&text["/captured ".len()..]),
             // "/rec": os-ctl started or stopped a screen recording (the top bar shows it).
             "/rec" => self.recording_changed(),
+            // "/capture <shot|rec|ask> <region|window|full>": the picker, or a take at once (grab.rs).
+            _ if text.starts_with("/capture ") => self.capture_command(&text["/capture ".len()..]),
+            // "/capture-error <reason>": a capture failed (os-ctl); the caption says why.
+            _ if text.starts_with("/capture-error ") => self.capture_error(&text["/capture-error ".len()..]),
             // "/open <tile-id>": opens a tile in the detail view (for scripts and the agent).
             _ if text.starts_with("/open ") => {
                 let id = text["/open ".len()..].trim().to_string();
                 if !self.open_tile(&id) {
                     log::info!("[open] {id}: nothing more to show, not expanded");
-            // "/capture <shot|rec|ask> <region|window|full>": the picker, or a take at once (grab.rs).
-            _ if text.starts_with("/capture ") => self.capture_command(&text["/capture ".len()..]),
-            // "/capture-error <reason>": a capture failed (os-ctl); the caption says why.
-            _ if text.starts_with("/capture-error ") => self.capture_error(&text["/capture-error ".len()..]),
                 }
             }
             // "/close": closes the focus view and any open menu (for scripts and the agent).
