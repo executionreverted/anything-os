@@ -147,7 +147,7 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
 systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
-  os-grow-root.service os-drop.service os-health.timer snapper-cleanup.timer os-update-boot.service >/dev/null 2>&1
+  os-grow-root.service os-health.timer snapper-cleanup.timer os-update-boot.service >/dev/null 2>&1
 # OS releases: the daily check (os-update, Settings › Updates; installing always waits for the user).
 systemctl --global enable os-update-check.timer >/dev/null 2>&1
 # SSH agent for every user (gnome-keyring-daemon.socket is enabled globally by its package).
@@ -181,7 +181,7 @@ install -m 600 -o 1000 -g 1000 "$DEV_KEY.pub" "$MNT/home/$USERNAME/.ssh/authoriz
 
 echo "== OSDROP initial contents"
 mkdir -p /tmp/osdrop && mount "$P3" /tmp/osdrop
-mkdir -p /tmp/osdrop/update /tmp/osdrop/logs
+mkdir -p /tmp/osdrop/logs
 cp "$SCRIPT_DIR/drop-README.txt" /tmp/osdrop/README.txt
 umount /tmp/osdrop
 
