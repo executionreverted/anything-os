@@ -64,12 +64,14 @@ pub(crate) struct Capture {
     pub recording: Option<Recording>,
     /// The length of the recording that is being finished ("stopping"), for its card.
     finished_secs: Option<u64>,
+    /// The recording dot over everything (recdot.rs).
+    pub dot: crate::recdot::Dot,
 }
 
 impl Capture {
     pub fn new() -> Self {
         let (recording, finished_secs) = read_state();
-        Capture { toast: None, recording, finished_secs }
+        Capture { toast: None, recording, finished_secs, dot: crate::recdot::Dot::new() }
     }
 }
 

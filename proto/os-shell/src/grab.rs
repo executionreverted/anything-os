@@ -610,6 +610,7 @@ impl Shell {
     /// True when something it shows changed.
     pub(crate) fn sync_grab(&mut self, cx: &mut Context<Self>) -> bool {
         let locked = self.away.presence.locked();
+        self.sync_rec_dot(cx);
         let recording = self.capture.recording.is_some_and(|r| r.paused.is_none());
         if locked && recording && !self.grab.paused_for_lock {
             self.grab.paused_for_lock = true;

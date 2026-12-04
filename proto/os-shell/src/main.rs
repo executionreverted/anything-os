@@ -33,6 +33,7 @@ mod expanded;
 mod fallback;
 mod fx;
 mod grab;
+mod recdot;
 mod hyprws;
 mod i18n;
 mod inbox;
