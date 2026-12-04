@@ -29,11 +29,20 @@ pub fn defs_json(loaded: &Loaded, caps: &Value) -> Value {
             "compose": if d.compose_manual { "manual" } else { "on_entry" },
             "refresh_ttl": d.ttl_text,
             "confirmed": d.confirmed,
+            // The intent and the apps in effect (the confirmed ones), for the bar's cartridge card.
+            "brief": d.eff.brief,
+            "apps": d.eff.apps,
             "tiles": { "policy": d.policy.as_str(), "compose_hint": d.compose_hint, "show_global": d.show_global, "pinned": d.pinned,
                        "fixed": d.eff.fixed },
         }));
     }
-    json!({ "caps": caps, "workspaces": list, "error_count": loaded.errors.len() })
+    // Disabled definitions: the cartridges on the bar's shelf, which `os-ws set NAME enabled true` puts back.
+    let saved: Vec<Value> = loaded
+        .saved
+        .iter()
+        .map(|d| json!({ "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "icon": d.icon, "hue": d.hue, "brief": d.sens.brief }))
+        .collect();
+    json!({ "caps": caps, "workspaces": list, "saved": saved, "error_count": loaded.errors.len() })
 }
 
 /// Caps recorded in the current defs.json (kept by CLI syncs; the daemon passes fresh ones).

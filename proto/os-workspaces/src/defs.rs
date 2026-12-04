@@ -830,6 +830,8 @@ pub struct Loaded {
     /// "<name>: <message>" lines (never include file contents).
     pub errors: Vec<String>,
     pub hidden: Vec<String>,
+    /// The disabled definitions (`enabled = false`), with their own index: the cartridges on the shelf.
+    pub saved: Vec<Def>,
     pub allow: Allowlist,
 }
 
@@ -880,6 +882,7 @@ pub fn load_all(paths: &Paths) -> Loaded {
     let mut defs: Vec<Def> = Vec::new();
     let mut errors = Vec::new();
     let mut hidden = Vec::new();
+    let mut saved = Vec::new();
     let mut all = stems(&paths.defaults, &["settings", "apps"]);
     all.extend(stems(&paths.config, &["settings"]));
     for stem in all {
@@ -904,6 +907,10 @@ pub fn load_all(paths: &Paths) -> Loaded {
             Ok(mut d) => {
                 if d.index < 0 {
                     hidden.push(stem);
+                    d.index = -d.index;
+                    d.from_user = from_user;
+                    d.path = path;
+                    saved.push(d);
                     continue;
                 }
                 d.from_user = from_user;
@@ -941,7 +948,8 @@ pub fn load_all(paths: &Paths) -> Loaded {
         seen.insert(d.index, d.name.clone());
         keep.push(d);
     }
-    Loaded { defs: keep, errors, hidden, allow }
+    saved.sort_by_key(|d: &Def| d.index);
+    Loaded { defs: keep, errors, hidden, saved, allow }
 }
 
 /// `user` with every key it lacks taken from `default` (tables merge, any other value: the user's).

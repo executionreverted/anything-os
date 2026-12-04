@@ -546,6 +546,113 @@ pub fn listed() -> Vec<(String, i64, String, String)> {
     out
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Cartridges: the bar's shelf of proposed workspaces, and duplicating one.
+
+/// A new workspace the agent proposed (`os-ws propose-new`, os-mcp `workspace_create`), as the shelf
+/// shows it until the user accepts or dismisses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposed {
+    pub name: String,
+    pub index: i64,
+    pub label_en: String,
+    pub label_tr: String,
+    pub icon: String,
+    pub hue: Option<String>,
+    pub brief: String,
+}
+
+/// A proposal file's shelf fields (None: not valid TOML or no number 1-9).
+pub fn parse_proposal(name: &str, text: &str) -> Option<Proposed> {
+    let doc: DocumentMut = text.parse().ok()?;
+    let index = doc.get("index").and_then(Item::as_integer).filter(|i| (1..=9).contains(i))?;
+    let label = |lang: &str| match doc.get("label") {
+        Some(l) if l.is_str() && lang == "en" => l.as_str().unwrap_or("").to_string(),
+        Some(l) => l.get(lang).and_then(Item::as_str).unwrap_or("").to_string(),
+        None => String::new(),
+    };
+    let s = |k: &str| doc.get(k).and_then(Item::as_str).map(String::from);
+    Some(Proposed { name: name.to_string(), index, label_en: label("en"), label_tr: label("tr"), icon: s("icon").unwrap_or_default(), hue: s("hue"), brief: s("brief").unwrap_or_default() })
+}
+
+/// The pending proposals in the state dir, by name. A proposal for a workspace that already exists is a
+/// change (a notice reviews it); the caller keeps the new ones.
+pub fn proposals() -> Vec<Proposed> {
+    let Ok(dir) = std::fs::read_dir(state_dir().join("proposals")) else { return Vec::new() };
+    let mut out: Vec<Proposed> = dir
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_str()?.strip_suffix(".toml")?.to_string();
+            name_ok(&name).then_some(())?;
+            parse_proposal(&name, &read_small(&path)?)
+        })
+        .take(32)
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Fills what `user` leaves out from `default`, key by key (tables merged), as os-ws does.
+fn merge_default(user: &str, default: &str) -> Option<String> {
+    fn fill(into: &mut dyn toml_edit::TableLike, from: &dyn toml_edit::TableLike) {
+        for (k, v) in from.iter() {
+            match (into.get_mut(k), v) {
+                (Some(a), b) if a.is_table_like() && b.is_table_like() => fill(a.as_table_like_mut().expect("table"), b.as_table_like().expect("table")),
+                (Some(_), _) => {}
+                (None, _) => {
+                    into.insert(k, v.clone());
+                }
+            }
+        }
+    }
+    let mut u: DocumentMut = user.parse().ok()?;
+    let d: DocumentMut = default.parse().ok()?;
+    fill(u.as_table_mut(), d.as_table());
+    Some(u.to_string())
+}
+
+/// The first free copy name of `name` ("focus-2", "focus-3", ...), within the name rule.
+pub fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    (2..=99).map(|n| format!("{}-{n}", &name[..name.len().min(24 - 1 - n.to_string().len())])).find(|c| name_ok(c) && !taken(c))
+}
+
+/// A definition's text as a copy: its own name, number and label, enabled.
+pub fn copy_text(base: &str, new: &str, index: i64, label_en: &str, label_tr: &str) -> Result<String, String> {
+    let mut doc: DocumentMut = base.parse().map_err(|_| "the definition is not valid TOML".to_string())?;
+    doc["name"] = value(new);
+    doc["index"] = value(index);
+    doc.remove("enabled");
+    let mut label = InlineTable::new();
+    label.insert("en", label_en.into());
+    if !label_tr.is_empty() {
+        label.insert("tr", label_tr.into());
+    }
+    doc["label"] = value(label);
+    Ok(doc.to_string())
+}
+
+/// "Duplicate" on a cartridge: workspace `name` (its user file over its default) becomes a new user
+/// definition `new` on number `index`, confirmed as the user asked for it; its own logo is copied.
+pub fn duplicate(name: &str, new: &str, index: i64, label_en: &str, label_tr: &str) -> Result<(), String> {
+    if !name_ok(name) || !name_ok(new) || !(1..=9).contains(&index) {
+        return Err("invalid workspace name or number".into());
+    }
+    if user_text(new).is_some() || default_text(new).is_some() {
+        return Err(format!("{new} exists"));
+    }
+    let base = match (user_text(name), default_text(name)) {
+        (Some(u), Some(d)) => merge_default(&u, &d).ok_or_else(|| "the definition is not valid TOML".to_string())?,
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => return Err(format!("unknown workspace {name}")),
+    };
+    let text = copy_text(&base, new, index, label_en, label_tr)?;
+    if let Some(svg) = logo::read_logo(name) {
+        write_atomic(&logo::logo_path(new), svg.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    write_definition(new, &text, "a copy of another workspace")
+}
+
 /// App ids of the launch allowlist (`/etc/os/workspaces/apps.toml`), without the browser.
 pub fn allowlisted_apps() -> Vec<String> {
     let text = read_small(&defaults_dir().join("apps.toml")).unwrap_or_default();
@@ -556,6 +663,38 @@ pub fn allowlisted_apps() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposals_read_their_shelf_fields() {
+        let p = parse_proposal("taxes", "name = \"taxes\"\nindex = 6\nicon = \"file-text\"\nhue = \"mint\"\nbrief = \"Taxes 2026, drafted from mail\"\n[layout]\nmode = \"floating\"\n").unwrap();
+        assert_eq!((p.index, p.icon.as_str(), p.hue.as_deref(), p.brief.as_str()), (6, "file-text", Some("mint"), "Taxes 2026, drafted from mail"));
+        assert_eq!(p.label_en, "");
+        let p = parse_proposal("x", "index = 2\nlabel = { en = \"Ex\", tr = \"Eks\" }\n").unwrap();
+        assert_eq!((p.label_en.as_str(), p.label_tr.as_str(), p.hue), ("Ex", "Eks", None));
+        assert_eq!(parse_proposal("x", "index = 2\nlabel = \"Plain\"\n").unwrap().label_en, "Plain");
+        assert!(parse_proposal("x", "index = 12\n").is_none(), "only 1-9");
+        assert!(parse_proposal("x", "not toml [").is_none());
+    }
+
+    #[test]
+    fn a_copy_has_its_own_name_number_and_label() {
+        let merged = merge_default("name = \"work\"\nhue = \"mint\"\n[layout]\nmode = \"monocle\"\n", WORK).unwrap();
+        let t = copy_text(&merged, "work-2", 5, "Home 2", "").unwrap();
+        let d: DocumentMut = t.parse().unwrap();
+        assert_eq!(d["name"].as_str(), Some("work-2"));
+        assert_eq!(d["index"].as_integer(), Some(5));
+        assert_eq!(d["label"]["en"].as_str(), Some("Home 2"));
+        assert!(d["label"].get("tr").is_none());
+        assert_eq!(d["hue"].as_str(), Some("mint"), "the user's own setting");
+        assert_eq!(d["layout"]["mode"].as_str(), Some("monocle"), "the user's key wins inside a table");
+        assert_eq!(d["brief"].as_str(), Some("Deep work."), "the default fills the rest");
+        let off = copy_text("name = \"a\"\nindex = 2\nenabled = false\n", "a-2", 3, "A", "B").unwrap();
+        assert!(!off.contains("enabled"), "a copy is in the bar");
+        assert_eq!(copy_name("focus", |n| n == "focus-2"), Some("focus-3".into()));
+        let long = "a".repeat(24);
+        let c = copy_name(&long, |_| false).unwrap();
+        assert!(name_ok(&c) && c.ends_with("-2"), "{c}");
+    }
 
     #[test]
     fn diff_shows_only_changes() {

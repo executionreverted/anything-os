@@ -16,7 +16,8 @@ use crate::util;
 use os_wsfiles::logo;
 
 /// The keys `set` takes, as the shell's menu names them.
-pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
+/// `enabled` takes a cartridge out of the bar and puts it back (the bar's shelf, wsmenu.rs "Eject").
+pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
 
 /// Keys `reset` removes from the user file (`tiles.max` is the older name of `tiles.compose_hint`).
 const RESET_KEYS: &[&str] = &["label", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
@@ -93,6 +94,9 @@ pub fn set_key(doc: &mut DocumentMut, key: &str, v: &str) -> Result<(), String> 
             t.remove("max");
             t["compose_hint"] = value(n);
         }
+        "enabled" => {
+            doc["enabled"] = value(bool_of(v)?);
+        }
         _ => return Err(format!("key must be one of {}", SET_KEYS.join(", "))),
     }
     Ok(())
@@ -141,6 +145,17 @@ fn check(paths: &Paths, name: &str, text: &str) -> Result<(), String> {
     defs::parse_def(name, &merged, &defs::Allowlist::load(paths)).map(|_| ()).map_err(|e| e.join("; "))
 }
 
+/// A definition put back in the bar keeps its number: refused while an enabled one uses it (the loader
+/// would disable the later file).
+fn slot_free(paths: &Paths, name: &str) -> Result<(), String> {
+    let loaded = defs::load_all(paths);
+    let Some(index) = loaded.saved.iter().find(|d| d.name == name).map(|d| d.index) else { return Ok(()) };
+    match loaded.defs.iter().find(|d| d.index == index && d.name != name) {
+        Some(other) => Err(format!("workspace {index} is already used by {}", other.name)),
+        None => Ok(()),
+    }
+}
+
 fn known(paths: &Paths, name: &str) -> bool {
     defs::name_ok(name) && (paths.config.join(format!("{name}.toml")).is_file() || paths.defaults.join(format!("{name}.toml")).is_file())
 }
@@ -163,6 +178,9 @@ pub fn set(paths: &Paths, name: &str, key: &str, v: &str) -> Result<(), String> 
     set_key(&mut doc, key, v)?;
     let text = doc.to_string();
     check(paths, name, &text)?;
+    if key == "enabled" && bool_of(v)? {
+        slot_free(paths, name)?;
+    }
     match (key, svg) {
         (_, Some(svg)) => util::write_atomic(&logo::logo_path_in(&paths.logos, name), svg.as_bytes()).map_err(|e| e.to_string())?,
         ("logo", None) => {
@@ -378,6 +396,33 @@ hue = \"mint\"
         assert_eq!((d.index, d.label("en"), d.icon.as_str(), d.hue.as_deref()), (1, "Desk", "dot", Some("mint")));
         assert!(d.confirmed, "plain settings need no review");
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    #[test]
+    fn eject_puts_a_cartridge_on_the_shelf_and_back() {
+        let p = scratch("eject");
+        set(&p, "fun", "enabled", "false").unwrap();
+        let loaded = defs::load_all(&p);
+        assert!(loaded.by_name("fun").is_none(), "ejected: not in the bar");
+        let saved: Vec<(&str, i64)> = loaded.saved.iter().map(|d| (d.name.as_str(), d.index)).collect();
+        assert_eq!(saved, [("fun", 3)], "on the shelf with its own number");
+        let dj = crate::sync::defs_json(&loaded, &serde_json::json!({}));
+        assert_eq!(dj["saved"][0]["name"], "fun");
+        assert_eq!(dj["saved"][0]["index"], 3);
+        assert!(dj["workspaces"].as_array().unwrap().iter().all(|w| w["name"] != "fun"));
+        assert!(dj["workspaces"][0]["brief"].is_string() && dj["workspaces"][0]["apps"].is_array(), "the card's intent and apps");
+        // Its number taken meanwhile: it stays on the shelf.
+        std::fs::write(p.config.join("games.toml"), "name = \"games\"
+index = 3
+").unwrap();
+        assert!(set(&p, "fun", "enabled", "true").unwrap_err().contains("games"));
+        std::fs::remove_file(p.config.join("games.toml")).unwrap();
+        set(&p, "fun", "enabled", "true").unwrap();
+        let loaded = defs::load_all(&p);
+        assert_eq!(loaded.by_name("fun").map(|d| d.index), Some(3));
+        assert!(loaded.saved.is_empty());
+        assert!(set_key(&mut doc(""), "enabled", "maybe").is_err());
         let _ = std::fs::remove_dir_all(&p.home);
     }
 
