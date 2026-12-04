@@ -362,3 +362,26 @@ fn agent_rules_wait_for_the_user_and_keep_out_of_protected_places() {
     assert!(!err && !t.contains("saved OFF"), "{t}");
     assert_eq!(rule("hello")["enabled"], Value::Bool(true));
 }
+
+#[test]
+fn scrolls_are_written_versioned_shown_and_discarded() {
+    let (replies, home) = run("scrolls.jsonl");
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    assert!(text(2).starts_with("Created artifact weekend-research"), "{}", text(2));
+    assert!(text(3).contains("v2"), "{}", text(3));
+    assert!(text(4).starts_with("- weekend-research: Weekend research (v2"), "{}", text(4));
+    assert!(text(5).contains("attic"), "{}", text(5));
+    let (refused, err) = reply(&replies, 6);
+    assert!(err && refused.contains("not an artifact id"), "{refused}");
+    // The shell was told: the list changed, and the new one opens as a scroll.
+    let inbox = std::fs::read_to_string(home.join(".local/state/os-shell/inbox")).unwrap();
+    assert!(inbox.lines().any(|l| l == "/scroll weekend-research"), "{inbox}");
+    assert!(inbox.lines().any(|l| l == "/artifacts"), "{inbox}");
+    assert!(!home.join("artifacts/docs/weekend-research").exists());
+    let attic: Vec<String> = std::fs::read_dir(home.join("attic")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(attic.iter().any(|n| n.ends_with("scroll-weekend-research")), "{attic:?}");
+}

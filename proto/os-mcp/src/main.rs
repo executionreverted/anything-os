@@ -44,6 +44,7 @@ mod provenance;
 mod recipes;
 mod registry;
 mod rules;
+mod scrolls;
 mod setext;
 mod spec;
 mod taste;

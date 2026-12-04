@@ -49,6 +49,7 @@ Claude Code and Codex optional; Settings > Agent).
 | Keyboard shortcuts | `shortcuts`, then `shortcut_set` | [reference/desktop.md](reference/desktop.md) |
 | Workspaces 1-9 (what each is for, apps, tiles) | `workspace_update` / `workspace_create` (proposals the user accepts) | [reference/desktop.md](reference/desktop.md) |
 | Windows | `windows`, `window`, `window_close`; read-only `hyprctl -j` queries | [reference/desktop.md](reference/desktop.md) |
+| A finished piece of reading: research ("research X"), a report or document, a summary or the morning brief, findings, a plan | a scroll: `artifact_create` (a floating reader; the user closes it, the document stays under the artifacts key on the orb); `artifact_update` changes it. Never during coding or project work: there, notes, plans and findings are normal .md files in the project | [reference/verbs.md](reference/verbs.md) |
 | Something on the desktop | a tile: catalog kit first (`tile_kit`), icon-first keys, the size that fits the content | the `os-tiles` skill |
 | Something that repeats or reacts to an event | an automation: `rule_create` | [reference/automations.md](reference/automations.md) |
 | One reminder at a time; a note on a day | `remind`; `day_note` | [reference/automations.md](reference/automations.md) |

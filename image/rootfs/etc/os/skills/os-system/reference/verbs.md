@@ -10,6 +10,9 @@ schema is what `tools/list` returns; the names:
   `select`, `retire`, `restore_batch`, `edit_many`, `append_item`, `history`, `revert`, `arrange`,
   `desktop_snapshot`, `desktop_revert`, `show`, `import_image`, `get_design_guide`, `preview` (decks)
 - Decks: `create_deck`, `update_slide`, `get_deck`, `play_deck`, `export_deck`
+- Scrolls (documents to read at leisure, versioned in `~/artifacts/docs/<id>/`): `artifact_create`
+  (opens it as a scroll unless `show: false`), `artifact_update` (whole `markdown` or `patch` find/replace;
+  an open scroll follows live), `artifact_list`, `artifact_read`, `artifact_show`, `artifact_delete` (attic)
 - Talking to the user: `offer_choices` (2-4 chips instead of a question), `notify`, `activity` (Live
   Activity in the Island), `set_light`
 - Time: `remind`, `list_reminders`, `cancel_reminder`, `day_note`
@@ -71,3 +74,17 @@ the safer way to act on a window. Hyprland 0.57 uses Lua dispatchers:
 
 The OS agent's harness blocks `os-ws`; it uses the workspace tools. In a terminal, read-only:
 `os-ws --json status`, `os-ws list`, `os-ws show <name>`, `os-ws log -n 50`, `os-ws budget`.
+
+## Scroll or chat reply
+
+A scroll is for a finished piece of reading the user asked for: a research result ("research X"), a
+document or report, a summary (the daily summary, the morning brief), a list of findings, a plan.
+Write it with `artifact_create`, then say one short sentence in chat; do not repeat the document.
+Short answers stay in chat. To change a document, `artifact_update` it (a new version) instead of
+making a new one; `artifact_list` finds it.
+
+Never during coding or project work. When you are working in a repo or project folder (writing code,
+editing project files), notes, plans, READMEs and findings are normal `.md` files in that project,
+where the user's workflow expects them; no floating window interrupts the user's flow. If unsure:
+a task about a project gets a normal file; a question or a task whose deliverable is something to
+read gets a scroll.

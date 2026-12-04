@@ -479,6 +479,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-docs"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-keybinds"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +509,7 @@ dependencies = [
  "image",
  "os-bento",
  "os-collections",
+ "os-docs",
  "os-keybinds",
  "os-logic",
  "os-memory",

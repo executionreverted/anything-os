@@ -17,6 +17,8 @@ os-collections = { path = "../os-collections" }
 os-timeline = { path = "../os-timeline" }
 # Automation rules: schema, validation, dry run and the rule files (rules.rs).
 os-rules = { path = "../os-rules" }
+# Scrolls: the documents the agent writes for the user to read (scrolls.rs).
+os-docs = { path = "../os-docs" }
 # Where the agent may not write (shared with os-rules' file actions).
 os-protect = { path = "../os-protect" }
 # Settings sections for installed apps: validation and the settings.d files (setext.rs).

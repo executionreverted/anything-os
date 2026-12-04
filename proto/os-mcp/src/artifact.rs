@@ -16,6 +16,10 @@ pub fn writable_id(id: &str) -> Result<(), String> {
     if !slug_ok(id) {
         return Err("id must contain only lowercase letters, digits and dashes (e.g. server-status)".into());
     }
+    // ~/artifacts/docs holds the scrolls (os-docs), not a tile.
+    if id == os_docs::RESERVED {
+        return Err(format!("the id {id} is reserved; pick another"));
+    }
     Ok(())
 }
 
