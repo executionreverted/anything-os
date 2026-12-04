@@ -53,6 +53,12 @@ mod keep;
 mod keys;
 mod keysheet;
 mod launcher;
+// The Verb Launcher: the launcher's apps mode (verbui.rs) and its pure parts.
+mod answers;
+mod findex;
+mod keypad;
+mod verbs;
+mod verbui;
 mod layout;
 mod ledger;
 mod live;

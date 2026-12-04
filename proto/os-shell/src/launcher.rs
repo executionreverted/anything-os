@@ -1,8 +1,9 @@
 //! The launcher: the Island's top segment for starting apps (the catalog key, Super+Space via
 //! `os-ctl launcher`). It lists the installed .desktop applications (~/.local/share, /usr/local/share
 //! and /usr/share, in that priority; NoDisplay and Hidden respected; Name[tr] in Turkish), with icons
-//! from the OS-Mono theme only (a dot when an app has none there), recent apps first. Typing filters
-//! (fuzzy), Up/Down move, Enter starts, Esc closes. The last row always asks the agent instead.
+//! from the OS-Mono theme only (a dot when an app has none there), recent apps first. The apps mode is
+//! the Verb Launcher (verbui.rs): a keypad of pinned apps, an instant answer, the DO row and grouped
+//! results.
 //!
 //! Parsing runs on a worker thread at start and again when the launcher opens and an application or
 //! icon folder changed (mtime); the UI thread only reads the parsed list.
@@ -12,9 +13,10 @@
 //! `os-ctl launcher [clipboard|emoji]` opens a mode; the same mode again closes the launcher.
 use crate::fx::Fx;
 use crate::island::{slab_el, Slab, Target};
-use crate::{apps, clipboard, emoji, home_dir, i18n, sense, style, Shell};
+use crate::{apps, clipboard, emoji, findex, home_dir, i18n, keypad, sense, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage};
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub(crate) const ICON_THEME: &str = "/usr/share/icons/OS-Mono";
-/// App rows shown at most (the "ask the agent" row comes after them).
-const ROWS: usize = 7;
+/// Apps ranked at most.
+const ROWS: usize = 12;
 const ROW_H: f32 = 40.0;
 const HEAD_H: f32 = 44.0;
 const PAD: f32 = 6.0;
@@ -102,6 +104,15 @@ pub(crate) struct Launcher {
     scroll: usize,
     /// The chips of the text last analysed (the text they came from, so a frame reuses them).
     chip_cache: RefCell<(String, Vec<sense::Chip>)>,
+    /// The keypad's pins (read when the apps mode first opens).
+    pub pins: keypad::Pins,
+    pins_loaded: bool,
+    /// FILES: the home index and the recent files.
+    pub files: findex::Index,
+    /// WINDOWS: the open windows when the launcher opened.
+    pub windows: Vec<apps::OpenWindow>,
+    /// The Verb Launcher's rows for the last query (and what they were built from).
+    pub view_cache: RefCell<Option<(String, Rc<crate::verbui::View>)>>,
 }
 
 fn app_dirs() -> Vec<PathBuf> {
@@ -110,6 +121,10 @@ fn app_dirs() -> Vec<PathBuf> {
 
 fn recent_file() -> PathBuf {
     crate::session_file().with_file_name("launcher-recent")
+}
+
+fn pins_file() -> PathBuf {
+    crate::session_file().with_file_name("launcher-pins")
 }
 
 fn emoji_recent_file() -> PathBuf {
@@ -149,6 +164,11 @@ impl Launcher {
             emoji_recent: Vec::new(),
             scroll: 0,
             chip_cache: RefCell::default(),
+            pins: keypad::Pins::default(),
+            pins_loaded: false,
+            files: findex::Index::default(),
+            windows: Vec::new(),
+            view_cache: RefCell::default(),
         };
         l.refresh();
         l
@@ -180,10 +200,51 @@ impl Launcher {
         });
     }
 
-    /// The rows for the current query: best matches (recent apps first when the query is empty).
-    pub fn results(&self) -> Vec<Arc<Entry>> {
+    /// The best apps for a lowercased query, at most `n` (recent apps first when it is empty).
+    pub fn rank_apps(&self, q: &str, n: usize) -> Vec<Arc<Entry>> {
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        rank(&s.entries, &s.recent, &i18n::lower(self.query.trim()))
+        let mut v = rank(&s.entries, &s.recent, q);
+        v.truncate(n);
+        v
+    }
+
+    /// How many apps are known (a new read changes the Verb Launcher's rows).
+    pub fn entries_len(&self) -> usize {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).entries.len()
+    }
+
+    /// Reads the pins once; until the user pins anything the pads follow the recent apps.
+    pub fn load_pins(&mut self) {
+        if !self.pins_loaded {
+            if let Ok(text) = std::fs::read_to_string(pins_file()) {
+                self.pins = keypad::Pins::parse(&text);
+            }
+            self.pins_loaded = true;
+        }
+        if !self.pins.saved {
+            let recent = self.shared.lock().unwrap_or_else(|e| e.into_inner()).recent.clone();
+            self.pins = keypad::Pins::from_recent(&recent);
+        }
+    }
+
+    /// Saves the pins off the UI thread.
+    pub fn save_pins(&self) {
+        let text = self.pins.text();
+        std::thread::spawn(move || {
+            let _ = std::fs::write(pins_file(), text);
+        });
+    }
+
+    /// The app on a pad, if it is still installed.
+    pub fn pin_entry(&self, pad: usize) -> Option<Arc<Entry>> {
+        self.app_by_id(self.pins.get(pad)?)
+    }
+
+    /// Starts an app (in a terminal when it asks for one) and puts it first in the recent list.
+    pub fn launch(&self, e: &Entry) {
+        let cmd = if e.terminal { format!("os-term -e {}", quote(&e.exec)) } else { e.exec.clone() };
+        apps::spawn(&cmd);
+        self.remember(&e.id);
     }
 
     /// The app whose windows carry this class (the window switcher shows its name and icon).
@@ -228,7 +289,7 @@ impl Launcher {
     }
 
     /// The strip's height: one row when there are chips.
-    fn strip_h(&self) -> f32 {
+    pub(crate) fn strip_h(&self) -> f32 {
         if self.chips().is_empty() {
             0.0
         } else {
@@ -240,7 +301,7 @@ impl Launcher {
     /// one line that says why the list is empty), or emoji cells.
     fn count(&self) -> usize {
         match self.mode {
-            Mode::Apps => self.results().len() + 1,
+            Mode::Apps => 1,
             Mode::Clipboard => self.clip_results().len().max(1),
             Mode::Emoji => self.emoji_results().len().max(1),
         }
@@ -277,6 +338,13 @@ impl Launcher {
         std::thread::spawn(move || {
             let _ = std::fs::write(recent_file(), text);
         });
+    }
+}
+
+impl Entry {
+    /// The query starts the app's name or one of its words: typing it means this app.
+    pub fn strong(&self, q: &str) -> bool {
+        !q.is_empty() && (self.name_l.starts_with(q) || self.name_l.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)))
     }
 }
 
@@ -557,6 +625,9 @@ impl Shell {
         self.island.sessions.close();
         self.desk.menu = None;
         self.desk.focus_input = Some(false);
+        if mode == Mode::Apps {
+            self.verb_open();
+        }
         self.fx(Fx::MenuOpen, None);
     }
 
@@ -565,10 +636,15 @@ impl Shell {
         l.open = false;
         l.clips.clear();
         l.chip_cache.take();
+        l.view_cache.take();
+        l.windows.clear();
     }
 
     /// Keys while the launcher is open (it takes every key).
-    pub(crate) fn launcher_key(&mut self, key: &str, typed: Option<&str>) {
+    pub(crate) fn launcher_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+        if self.island.launcher.mode == Mode::Apps {
+            return self.verb_key(key, typed, cx);
+        }
         let l = &mut self.island.launcher;
         let rows = l.count();
         let sel = l.sel.min(rows - 1);
@@ -611,26 +687,12 @@ impl Shell {
         }
     }
 
-    /// Row `i` of the current mode: starts the app (the last row hands the query to the agent), pastes
-    /// the clipboard entry, or copies the emoji.
+    /// Row `i` of the clipboard or emoji mode: pastes the clipboard entry, or copies the emoji (the
+    /// apps mode is verbui.rs).
     fn activate_launcher(&mut self, i: usize) {
         let l = &self.island.launcher;
-        let query = l.query.trim().to_string();
         match l.mode {
-            Mode::Apps => {
-                let results = l.results();
-                self.close_launcher();
-                self.fx(Fx::MenuSelect, None);
-                match results.get(i) {
-                    Some(e) => {
-                        let cmd = if e.terminal { format!("os-term -e {}", quote(&e.exec)) } else { e.exec.clone() };
-                        apps::spawn(&cmd);
-                        self.island.launcher.remember(&e.id);
-                    }
-                    None if query.is_empty() => self.open_input(),
-                    None => self.user_prompt(query),
-                }
-            }
+            Mode::Apps => {}
             Mode::Clipboard => {
                 let Some(idx) = l.clip_results().get(i).copied() else { return };
                 clipboard::paste(&l.clips[idx]);
@@ -651,6 +713,9 @@ impl Shell {
     /// The launcher's size in the Island.
     pub(crate) fn launcher_target(&self, vw: f32) -> Target {
         let l = &self.island.launcher;
+        if l.mode == Mode::Apps {
+            return self.verb_target(vw);
+        }
         // Clearly wider than the dock under it, so the morph reads as a panel growing out of the Island
         // rather than a ledge a few pixels wider than the dock.
         let w = (vw - 120.0).min(660.0);
@@ -664,13 +729,16 @@ impl Shell {
     /// The launcher's content: the query line and the current mode's rows, with the shared slab on the
     /// selected row (the emoji grid marks its cell instead).
     pub(crate) fn render_launcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.island.launcher.mode == Mode::Apps {
+            return self.render_verb(cx);
+        }
         let l = &mut self.island.launcher;
         let rows = l.count();
         l.sel = l.sel.min(rows - 1);
         let (sel, mode) = (l.sel, l.mode);
         // The slab marks list rows only (not the emoji grid, nor the line of an empty clipboard list).
         let slab = match mode {
-            Mode::Apps => true,
+            Mode::Apps => false,
             Mode::Clipboard => !l.clip_results().is_empty(),
             Mode::Emoji => false,
         };
@@ -715,7 +783,7 @@ impl Shell {
             })
             .child(mono(10.0, style::faint(), i18n::t("esc_close").to_string()));
         let body = match mode {
-            Mode::Apps => self.render_app_rows(&query, cx),
+            Mode::Apps => div().into_any_element(),
             Mode::Clipboard => self.render_clip_rows(cx),
             Mode::Emoji => self.render_emoji_grid(cx),
         };
@@ -732,7 +800,7 @@ impl Shell {
 
     /// The chips' strip: the first (the answer, the code, the link) filled in the action colour, each
     /// with its Alt+number key. A guess says so.
-    fn render_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_chips(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut strip = div().h(px(CHIP_STRIP_H)).px(px(8.0)).flex().items_center().gap(px(8.0)).overflow_hidden();
         for (i, c) in self.island.launcher.chips().into_iter().enumerate() {
             let first = i == 0;
@@ -821,33 +889,6 @@ impl Shell {
                     cx.notify();
                 }),
             )
-    }
-
-    /// The app rows and the "ask the agent" row.
-    fn render_app_rows(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
-        let results = self.island.launcher.results();
-        let mut list = div().relative().flex().flex_col();
-        for (i, e) in results.iter().enumerate() {
-            let dot = || div().size(px(5.0)).rounded_full().bg(style::muted()).into_any_element();
-            let icon = div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(match &e.icon {
-                Some(path) => img(path.clone()).size(px(22.0)).with_fallback(dot).into_any_element(),
-                None => dot(),
-            });
-            list = list.child(
-                self.launcher_row(i, cx)
-                    .child(icon)
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(e.name.clone()))
-                    .child(div().flex_none().max_w(px(180.0)).truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::faint()).child(e.generic.clone())),
-            );
-        }
-        let ask = if query.trim().is_empty() { i18n::t("launcher_ask_empty").to_string() } else { i18n::tf("launcher_ask", query.trim()) };
-        list.child(
-            self.launcher_row(results.len(), cx)
-                .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(div().size(px(7.0)).rounded_full().border_1().border_color(style::text())))
-                .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::muted()).child(ask))
-                .child(mono(10.0, style::faint(), "↵".into())),
-        )
-        .into_any_element()
     }
 
     /// Clipboard entries: text on one line, images as a thumbnail; the age on the right. Empty: one
@@ -968,7 +1009,7 @@ impl Shell {
     }
 }
 
-fn mono(size: f32, color: gpui::Rgba, text: String) -> gpui::Div {
+pub(crate) fn mono(size: f32, color: gpui::Rgba, text: String) -> gpui::Div {
     div().flex_none().font_family(style::mono()).text_size(px(size)).text_color(color).child(text)
 }
 

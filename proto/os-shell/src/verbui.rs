@@ -1,0 +1,879 @@
+//! The Verb Launcher: the launcher's apps mode, two-handed. On the left a 4 × 3 keypad of pinned
+//! apps, each printed with the letter that starts it (keypad.rs), and a readout of the selected
+//! result; on the right a mono input over the results: an instant answer (answers.rs) when the text is
+//! a sum, a conversion, a date, a time somewhere or a colour; the DO row in agent blue (what the text
+//! implies: Enter runs it, Tab hands the text to the agent's input to refine); then grouped results
+//! (APPS, WINDOWS, FILES, SETTINGS) that a leading verb narrows (verbs.rs). A footer prints the keys.
+//!
+//! Pins: right-click an app row to pin it, drag an app row onto a pad to put it there, right-click a
+//! pad to empty it.
+use crate::answers::{self, Answer, Kind};
+use crate::findex::FileHit;
+use crate::fx::Fx;
+use crate::island::{slab_el, Target};
+use crate::keypad;
+use crate::launcher::{mono, Entry};
+use crate::verbs::{self, Act, Group, Setting, Verb};
+use crate::i18n::Upper;
+use crate::{apps, i18n, style, Shell};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage, Window};
+use os_ui::icons::{icon, Icon};
+use std::rc::Rc;
+use std::sync::Arc;
+
+const W: f32 = 1000.0;
+const H: f32 = 620.0;
+const PAD: f32 = 14.0;
+const KEY: f32 = 72.0;
+const KEY_GAP: f32 = 8.0;
+const LEFT_W: f32 = KEY * 4.0 + KEY_GAP * 3.0;
+const COL_GAP: f32 = 18.0;
+const LABEL_H: f32 = 22.0;
+const INPUT_H: f32 = 48.0;
+const FOOT_H: f32 = 34.0;
+const ROW_H: f32 = 36.0;
+const HEAD_H: f32 = 26.0;
+const DO_H: f32 = 48.0;
+const ANS_H: f32 = 64.0;
+const LIST_GAP: f32 = 8.0;
+
+/// Rows a group lists at most (a verb that narrows to one group lists more of it).
+fn cap(g: Group, alone: bool) -> usize {
+    match (g, alone) {
+        (_, true) => 12,
+        (Group::Apps, _) => 4,
+        (Group::Windows, _) => 5,
+        (Group::Files, _) => 4,
+        (Group::People, _) => 3,
+        (Group::Settings, _) => 3,
+    }
+}
+
+/// One result.
+#[derive(Clone)]
+pub(crate) enum Item {
+    App(Arc<Entry>),
+    Window(apps::OpenWindow),
+    File(FileHit),
+    Setting(&'static Setting),
+}
+
+impl Item {
+    fn name(&self) -> String {
+        match self {
+            Item::App(e) => e.name.clone(),
+            Item::Window(w) => if w.title.trim().is_empty() { w.class.clone() } else { w.title.clone() },
+            Item::File(f) => f.name.clone(),
+            Item::Setting(s) => i18n::t(s.key).to_string(),
+        }
+    }
+
+    /// The faint text on the right of the row.
+    fn detail(&self) -> String {
+        match self {
+            Item::App(e) => e.generic.clone(),
+            Item::Window(w) => w.class.to_uppercase(),
+            Item::File(f) => crate::mention::display_path(f.path.parent().unwrap_or(&f.path), &crate::home_dir()),
+            Item::Setting(_) => i18n::t("verb_settings_app").to_string(),
+        }
+    }
+
+    /// What the agent is told the action is about.
+    fn context(&self) -> String {
+        match self {
+            Item::App(e) => format!("app {} ({})", e.name, e.id),
+            Item::Window(w) => format!("window {:?} of class {} (Hyprland address {})", w.title, w.class, w.address),
+            Item::File(f) => format!("{} {}", if f.dir { "folder" } else { "file" }, f.path.display()),
+            Item::Setting(s) => format!("settings page {} (os-settings {})", i18n::t(s.key), s.id),
+        }
+    }
+}
+
+/// What the DO row runs.
+#[derive(Clone)]
+enum DoRun {
+    /// Opens the agent's input (an empty query).
+    Ask,
+    /// Opens a result here.
+    Open(Item),
+    /// Sends an action request to the agent.
+    Agent(String),
+}
+
+#[derive(Clone)]
+struct DoLine {
+    label: String,
+    /// The faint tag on the right: AGENT or the group the result comes from.
+    tag: String,
+    run: DoRun,
+}
+
+#[derive(Clone)]
+enum Row {
+    Answer(Answer),
+    Do(DoLine),
+    Item(Item),
+}
+
+/// The right column's rows for one query: selectable rows in order, the headers before some of them,
+/// and each row's top and height in the list.
+pub(crate) struct View {
+    rows: Vec<Row>,
+    heads: Vec<(usize, Group, usize)>,
+    ys: Vec<(f32, f32)>,
+    verb: Option<&'static Verb>,
+}
+
+impl View {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+fn row_h(r: &Row) -> f32 {
+    match r {
+        Row::Answer(_) => ANS_H,
+        Row::Do(_) => DO_H,
+        Row::Item(_) => ROW_H,
+    }
+}
+
+/// How well a lowercased query matches a lowercased name and its other words.
+fn score(q: &str, name: &str, hay: &str) -> Option<i32> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    if name.starts_with(q) {
+        return Some(1000);
+    }
+    if name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) {
+        return Some(800);
+    }
+    if name.contains(q) {
+        return Some(600);
+    }
+    if hay.split_whitespace().any(|w| w.starts_with(q)) {
+        return Some(400);
+    }
+    (q.chars().count() >= 3).then(|| crate::launcher::subsequence(q, name).map(|g| 300 - g.min(250) as i32)).flatten()
+}
+
+/// The ink that reads on an agent-blue fill (the Signal theme's agent is a light cyan).
+fn on_agent() -> gpui::Rgba {
+    let c = style::tokens().agent;
+    let (r, g, b) = (((c >> 16) & 0xff) as f32, ((c >> 8) & 0xff) as f32, (c & 0xff) as f32);
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 150.0 {
+        style::accent_ink()
+    } else {
+        gpui::rgb(0xFFFFFF)
+    }
+}
+
+impl Shell {
+    /// The Verb Launcher's height: up to 620, less on a short screen.
+    fn verb_h(&self) -> f32 {
+        let vh = if self.desk.view_h > 0.0 { self.desk.view_h } else { 1000.0 };
+        (vh - 150.0).clamp(440.0, H).min(crate::surfaces::DOCK_H - 140.0)
+    }
+
+    pub(crate) fn verb_target(&self, vw: f32) -> Target {
+        Target::new((vw - 80.0).min(W), self.verb_h(), style::RADIUS_PANEL)
+    }
+
+    /// The list's height: the panel less the input, the chips' strip and the footer.
+    fn list_budget(&self) -> f32 {
+        self.verb_h() - PAD * 2.0 - FOOT_H - INPUT_H - LIST_GAP - self.island.launcher.strip_h()
+    }
+
+    /// The rows for the current query (cached until the query, the budget or the sources change).
+    pub(crate) fn verb_view(&self) -> Rc<View> {
+        let l = &self.island.launcher;
+        let budget = self.list_budget();
+        let key = format!("{}\u{1}{}\u{1}{}\u{1}{}", l.query, budget, l.files.generation(), l.entries_len());
+        if let Some((k, v)) = l.view_cache.borrow().as_ref() {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let view = Rc::new(self.build_view(budget));
+        *l.view_cache.borrow_mut() = Some((key, view.clone()));
+        view
+    }
+
+    fn build_view(&self, budget: f32) -> View {
+        let l = &self.island.launcher;
+        let query = l.query.trim().to_string();
+        let (verb, rest) = verbs::parse(&query);
+        let q = i18n::lower(rest.trim());
+        let answer = if verb.is_none() { answers::answer(&query, chrono::Local::now().fixed_offset()) } else { None };
+        let groups = verbs::groups(verb, false);
+        let alone = groups.len() == 1;
+        // Every group's candidates, best first.
+        let mut found: Vec<(Group, Vec<Item>)> = Vec::new();
+        for g in groups {
+            let items: Vec<Item> = match g {
+                Group::Apps => l.rank_apps(&q, cap(g, alone)).into_iter().map(Item::App).collect(),
+                Group::Windows => {
+                    let mut ws: Vec<(i32, &apps::OpenWindow)> =
+                        l.windows.iter().filter_map(|w| Some((score(&q, &i18n::lower(&w.title), &i18n::lower(&w.class))?, w))).collect();
+                    ws.sort_by_key(|(s, w)| (-s, w.focus));
+                    ws.into_iter().take(cap(g, alone)).map(|(_, w)| Item::Window(w.clone())).collect()
+                }
+                Group::Files => {
+                    // An empty query lists recent files only without a verb; under one it lists none
+                    // until there is something to look for.
+                    if q.is_empty() && verb.is_some() {
+                        Vec::new()
+                    } else {
+                        l.files.search(&q, cap(g, alone), |p, dir| verbs::takes_file(verb, p, dir)).into_iter().map(Item::File).collect()
+                    }
+                }
+                Group::Settings if q.is_empty() && verb.is_none() => Vec::new(),
+                Group::Settings => {
+                    let mut ss: Vec<(i32, &'static Setting)> =
+                        verbs::SETTINGS.iter().filter_map(|s| Some((score(&q, &i18n::lower(i18n::t(s.key)), s.words)?, s))).collect();
+                    ss.sort_by_key(|(s, _)| -s);
+                    ss.into_iter().take(cap(g, alone)).map(|(_, s)| Item::Setting(s)).collect()
+                }
+                Group::People => Vec::new(),
+            };
+            if !items.is_empty() {
+                found.push((g, items));
+            }
+        }
+        let do_line = self.do_line(&query, verb, rest.trim(), &q, &found);
+        let mut rows = Vec::new();
+        let mut ys = Vec::new();
+        let mut heads = Vec::new();
+        let mut y = 0.0;
+        let mut push = |rows: &mut Vec<Row>, r: Row, y: &mut f32| {
+            let h = row_h(&r);
+            ys.push((*y, h));
+            *y += h;
+            rows.push(r);
+        };
+        if let Some(a) = answer {
+            push(&mut rows, Row::Answer(a), &mut y);
+            y += 4.0;
+        }
+        push(&mut rows, Row::Do(do_line), &mut y);
+        y += 6.0;
+        for (g, items) in found {
+            if y + HEAD_H + ROW_H > budget {
+                break;
+            }
+            let fit = ((budget - y - HEAD_H) / ROW_H).floor().max(0.0) as usize;
+            let total = items.len();
+            heads.push((rows.len(), g, total));
+            y += HEAD_H;
+            for it in items.into_iter().take(fit) {
+                push(&mut rows, Row::Item(it), &mut y);
+            }
+        }
+        View { rows, heads, ys, verb }
+    }
+
+    /// The action the text implies.
+    fn do_line(&self, query: &str, verb: Option<&'static Verb>, rest: &str, q: &str, found: &[(Group, Vec<Item>)]) -> DoLine {
+        let agent_tag = i18n::t("agent").to_string();
+        if query.is_empty() {
+            return DoLine { label: i18n::t("launcher_ask_empty").to_string(), tag: agent_tag, run: DoRun::Ask };
+        }
+        let top = found.first().and_then(|(g, items)| Some((*g, items.first()?.clone())));
+        let ask = |label: String, ctx: Option<&Item>| DoLine {
+            label,
+            tag: agent_tag.clone(),
+            run: DoRun::Agent(action_prompt(query, ctx)),
+        };
+        match verb {
+            Some(v) if v.act == Act::Open => match top {
+                Some((g, item)) if !rest.is_empty() => DoLine { label: i18n::tf(v.do_key, item.name()), tag: i18n::t(g.title_key()).to_string(), run: DoRun::Open(item) },
+                _ => ask(i18n::tf("verb_do_agent", query), None),
+            },
+            Some(_) => {
+                // The user's own words, with what they point at.
+                let mut label = capitalise(query);
+                let target = top.as_ref().filter(|_| !rest.is_empty()).map(|(_, it)| it);
+                if let Some(it) = target {
+                    label.push_str(" · ");
+                    label.push_str(&it.name());
+                }
+                ask(label, target)
+            }
+            None => {
+                // A plain name: an app (or a settings page) that starts with it opens.
+                let strong = found.iter().find_map(|(g, items)| match items.first()? {
+                    it @ Item::App(e) if e.strong(q) => Some((*g, it.clone())),
+                    it @ Item::Setting(s) if i18n::lower(i18n::t(s.key)).starts_with(q) => Some((*g, it.clone())),
+                    _ => None,
+                });
+                match strong {
+                    Some((g, item)) => DoLine { label: i18n::tf("verb_do_open", item.name()), tag: i18n::t(g.title_key()).to_string(), run: DoRun::Open(item) },
+                    None => ask(i18n::tf("verb_do_agent", query), None),
+                }
+            }
+        }
+    }
+
+    /// Opens the launcher's apps mode: the files index, the pins and the open windows.
+    pub(crate) fn verb_open(&mut self) {
+        let windows = self.running.switch_list();
+        let l = &mut self.island.launcher;
+        l.files.refresh();
+        l.load_pins();
+        l.windows = windows;
+        l.view_cache.take();
+    }
+
+    /// Keys in the apps mode.
+    pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+        let rows = self.verb_view().len().max(1);
+        let l = &mut self.island.launcher;
+        let sel = l.sel.min(rows - 1);
+        match key {
+            "escape" => self.close_launcher(),
+            "enter" => self.verb_activate(sel, cx),
+            "tab" => self.verb_refine(cx),
+            "up" => l.sel = (sel + rows - 1) % rows,
+            "down" => l.sel = (sel + 1) % rows,
+            "backspace" => {
+                l.query.pop();
+                l.sel = 0;
+            }
+            _ => {
+                let Some(ch) = typed else { return };
+                // An empty input: a lowercase pad letter starts its pin (Shift types the letter).
+                if l.query.is_empty() && ch.chars().all(|c| c.is_ascii_lowercase()) {
+                    if let Some(pad) = keypad::pad_of(ch) {
+                        if self.launch_pad(pad) {
+                            return;
+                        }
+                    }
+                }
+                let l = &mut self.island.launcher;
+                l.query.push_str(ch);
+                l.sel = 0;
+                self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+            }
+        }
+    }
+
+    /// Starts the app pinned on a pad. False when the pad is empty (or its app is gone).
+    pub(crate) fn launch_pad(&mut self, pad: usize) -> bool {
+        let Some(e) = self.island.launcher.pin_entry(pad) else { return false };
+        self.close_launcher();
+        self.fx(Fx::MenuSelect, None);
+        self.island.launcher.launch(&e);
+        true
+    }
+
+    /// Tab: the text goes to the agent's input to refine.
+    fn verb_refine(&mut self, cx: &mut Context<Self>) {
+        let text = self.island.launcher.query.trim().to_string();
+        self.close_launcher();
+        self.open_input();
+        if !text.is_empty() {
+            self.with_input(cx, move |input, window, cx| input.set_text(text, window, cx));
+        }
+    }
+
+    /// Enter (or a click) on row `i`.
+    pub(crate) fn verb_activate(&mut self, i: usize, cx: &mut Context<Self>) {
+        let view = self.verb_view();
+        let Some(row) = view.rows.get(i).cloned() else { return };
+        let query = self.island.launcher.query.trim().to_string();
+        let verb = view.verb;
+        self.close_launcher();
+        self.fx(Fx::MenuSelect, None);
+        match row {
+            Row::Answer(a) => {
+                apps::spawn(&format!("wl-copy -- {}", crate::launcher::quote(&a.copy)));
+                self.show_caption(i18n::t("copied"), &a.copy, false, 1.5);
+            }
+            Row::Do(d) => match d.run {
+                DoRun::Ask => self.open_input(),
+                DoRun::Open(item) => self.open_item(item),
+                DoRun::Agent(prompt) => self.user_prompt(prompt),
+            },
+            Row::Item(item) if verb.map_or(false, |v| v.act == Act::Agent) => self.user_prompt(action_prompt(&query, Some(&item))),
+            Row::Item(item) => self.open_item(item),
+        }
+        let _ = cx;
+    }
+
+    fn open_item(&mut self, item: Item) {
+        match item {
+            Item::App(e) => self.island.launcher.launch(&e),
+            Item::Window(w) => w.raise(),
+            Item::File(f) => apps::spawn(&format!("xdg-open {}", crate::launcher::quote(&f.path.to_string_lossy()))),
+            Item::Setting(s) => apps::spawn(&format!("os-settings {}", s.id)),
+        }
+    }
+
+    /// Right-click on an app row: pins it on the first empty pad.
+    fn pin_app(&mut self, id: &str) {
+        let l = &mut self.island.launcher;
+        match l.pins.pin(id) {
+            Some(pad) => {
+                l.save_pins();
+                self.fx(Fx::MenuSelect, None);
+                self.show_caption(i18n::t("verb_pinned"), &keypad::letter(pad).to_string(), false, 1.5);
+            }
+            None => self.show_caption(i18n::t("verb_pads_full"), "", false, 1.8),
+        }
+    }
+
+    /// The Verb Launcher.
+    pub(crate) fn render_verb(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.verb_view();
+        let rows = view.len().max(1);
+        let l = &mut self.island.launcher;
+        l.sel = l.sel.min(rows - 1);
+        let sel = l.sel;
+        // The slab marks result rows; the answer and DO rows mark themselves.
+        let slab_row = matches!(view.rows.get(sel), Some(Row::Item(_))).then_some(sel);
+        let strip_h = l.strip_h();
+        let list_top = INPUT_H + strip_h + LIST_GAP;
+        let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, ROW_H));
+        let slab_y = list_top + ry;
+        if l.slab.to(slab_row, slab_y) {
+            self.island.wake();
+        }
+        let slab_y = self.island.launcher.slab.y();
+        let left = self.render_pads(&view, sel, cx);
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(slab_row.is_some(), |d| d.child(slab_el(0.0, 0.0, slab_y, rh, false)))
+            .child(self.render_verb_input(&view))
+            .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
+            .child(div().h(px(LIST_GAP)))
+            .child(self.render_verb_rows(&view, sel, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().p(px(PAD)).pb(px(0.0)).flex().gap(px(COL_GAP)).child(left).child(right))
+            .child(render_footer())
+            .into_any_element()
+    }
+
+    fn render_verb_input(&self, view: &View) -> AnyElement {
+        let query = self.island.launcher.query.clone();
+        let caret = || div().flex_none().w(px(2.0)).h(px(18.0)).bg(style::text());
+        let mut line = div().h(px(INPUT_H)).px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).bg(style::key()).border_1().border_color(style::edge());
+        line = line.child(mono(13.0, style::faint(), "›".into()));
+        if query.is_empty() {
+            line = line.child(caret()).child(mono(11.0, style::muted(), i18n::t("verb_placeholder").to_string()));
+        } else {
+            // A recognised verb is printed as a tag in the action colour, the rest as typed.
+            let (verb_word, rest) = match view.verb {
+                Some(_) => {
+                    let t = query.trim_start();
+                    let (w, r) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+                    (Some(w.to_string()), r.to_string())
+                }
+                None => (None, query.clone()),
+            };
+            let mut text = div().flex_1().min_w_0().flex().items_center().gap(px(8.0)).overflow_hidden();
+            if let Some(w) = verb_word {
+                text = text.child(
+                    div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(style::accent_text()).child(mono(11.0, style::accent_text(), w.upper())),
+                );
+            }
+            let shown = rest.trim_start().to_string();
+            text = text.child(div().flex().items_center().min_w_0().child(div().truncate().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(shown)).child(caret()));
+            line = line.child(text);
+        }
+        if let Some(v) = view.verb {
+            line = line.child(mono(9.0, style::faint(), format!("VERB · {}", v.id.upper())));
+        }
+        line.into_any_element()
+    }
+
+    fn render_verb_rows(&self, view: &View, sel: usize, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().relative();
+        for (i, row) in view.rows.iter().enumerate() {
+            if let Some((_, g, total)) = view.heads.iter().find(|(at, _, _)| *at == i) {
+                list = list.child(
+                    div()
+                        .h(px(HEAD_H))
+                        .px(px(12.0))
+                        .flex()
+                        .items_end()
+                        .pb(px(5.0))
+                        .gap(px(8.0))
+                        .child(mono(10.0, style::faint(), i18n::t(g.title_key()).to_string()))
+                        .child(div().flex_1().h(px(1.0)).mb(px(4.0)).bg(style::edge()))
+                        .child(mono(10.0, style::faint(), format!("{total:02}"))),
+                );
+            }
+            let on = i == sel;
+            let el = match row {
+                Row::Answer(a) => self.answer_row(i, a, on, cx),
+                Row::Do(d) => self.do_row(i, d, on, cx),
+                Row::Item(it) => self.item_row(i, it, on, cx),
+            };
+            list = list.child(el);
+            if matches!(row, Row::Answer(_)) {
+                list = list.child(div().h(px(4.0)));
+            }
+            if matches!(row, Row::Do(_)) {
+                list = list.child(div().h(px(6.0)));
+            }
+        }
+        list.into_any_element()
+    }
+
+    /// Hovering selects a row; a click activates it.
+    fn verb_row(&self, i: usize, h: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("verb", i))
+            .h(px(h))
+            .flex_none()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
+                if *hovered && this.island.launcher.sel != i {
+                    this.island.launcher.sel = i;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                this.verb_activate(i, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+    }
+
+    fn answer_row(&self, i: usize, a: &Answer, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let kind = match a.kind {
+            Kind::Math => "ans_k_math",
+            Kind::Unit => "ans_k_unit",
+            Kind::Date => "ans_k_date",
+            Kind::Zone => "ans_k_zone",
+            Kind::Colour => "ans_k_colour",
+        };
+        let mut row = self.verb_row(i, ANS_H, cx).rounded(px(style::RADIUS_KEY)).border_1().border_color(if on { style::accent() } else { style::edge() }).bg(style::key());
+        if let Some(c) = a.swatch {
+            row = row.child(div().flex_none().size(px(40.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).bg(gpui::rgb(c)));
+        }
+        row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(mono(10.0, style::faint(), format!("{} · {}", i18n::t(kind), a.detail)))
+                .child(div().truncate().font_family(style::sans()).font_features(style::tabular()).text_size(px(26.0)).text_color(style::text()).child(a.value.clone())),
+        )
+        .child(key_hint("⏎", i18n::t("verb_copy"), on))
+        .into_any_element()
+    }
+
+    fn do_row(&self, i: usize, d: &DoLine, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ink = on_agent();
+        self.verb_row(i, DO_H, cx)
+            .rounded(px(style::RADIUS_KEY))
+            .bg(style::agent())
+            .when(!on, |r| r.opacity(0.86))
+            .child(div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(ink).child(mono(10.0, ink, i18n::t("verb_do").to_string())))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(ink).child(d.label.clone()))
+            .child(mono(9.0, ink, d.tag.clone()))
+            .child(mono(13.0, ink, "⏎".into()))
+            .into_any_element()
+    }
+
+    fn item_row(&self, i: usize, it: &Item, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let glyph = |g: Icon| icon(g, 16.0, style::muted()).into_any_element();
+        let lead = match it {
+            Item::App(e) => app_icon(e, 20.0),
+            Item::Window(_) => glyph(Icon::AppWindow),
+            Item::File(f) if f.dir => glyph(Icon::Folder),
+            Item::File(f) => glyph(file_icon(&f.path)),
+            Item::Setting(s) => glyph(s.icon),
+        };
+        let mut row = self
+            .verb_row(i, ROW_H, cx)
+            .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(lead))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(it.name()))
+            .child(div().flex_none().max_w(px(220.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(it.detail()));
+        if let Item::App(e) = it {
+            let (id, name, icon_path) = (e.id.clone(), e.name.clone(), e.icon.clone());
+            let pin_id = e.id.clone();
+            row = row
+                .on_drag(PinDrag { id, name, icon: icon_path }, |d: &PinDrag, _offset, _w, cx| cx.new(|_| d.clone()))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.pin_app(&pin_id);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+            if let Some(pad) = self.island.launcher.pins.pad_of_id(&e.id).filter(|_| self.island.launcher.pins.saved) {
+                row = row.child(mono(9.0, style::faint(), format!("[{}]", keypad::letter(pad))));
+            }
+        }
+        if on {
+            row = row.child(mono(11.0, style::muted(), "⏎".into()));
+        }
+        row.into_any_element()
+    }
+
+    /// The left half: the pad, and the readout of the selected row.
+    fn render_pads(&self, view: &View, sel: usize, cx: &mut Context<Self>) -> AnyElement {
+        let l = &self.island.launcher;
+        let mut grid = div().flex().flex_col().gap(px(KEY_GAP));
+        for r in 0..keypad::PADS / keypad::COLS {
+            let mut line = div().flex().gap(px(KEY_GAP));
+            for c in 0..keypad::COLS {
+                let pad = r * keypad::COLS + c;
+                line = line.child(self.pad_key(pad, l.pin_entry(pad), cx));
+            }
+            grid = grid.child(line);
+        }
+        let label = div()
+            .h(px(LABEL_H))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(mono(10.0, style::faint(), i18n::t("verb_pads").to_string()))
+            .child(div().flex_1().h(px(1.0)).bg(style::edge()))
+            .child(mono(10.0, style::faint(), "Q–V".into()));
+        div()
+            .w(px(LEFT_W))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(label)
+            .child(grid)
+            .child(self.render_readout(view, sel))
+            .into_any_element()
+    }
+
+    fn pad_key(&self, pad: usize, entry: Option<Arc<Entry>>, cx: &mut Context<Self>) -> AnyElement {
+        let letter = keypad::letter(pad).to_string();
+        let mut key = div()
+            .id(("pad", pad))
+            .relative()
+            .size(px(KEY))
+            .flex_none()
+            .rounded(px(style::RADIUS_KEY))
+            .border_1()
+            .border_color(style::edge())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(5.0))
+            .child(div().absolute().top(px(5.0)).left(px(7.0)).child(mono(10.0, if entry.is_some() { style::text() } else { style::faint() }, letter)))
+            .drag_over::<PinDrag>(|s, _, _, _| s.bg(style::key_hover()).border_color(style::accent()))
+            .on_drop(cx.listener(move |this, d: &PinDrag, _w, cx| {
+                let l = &mut this.island.launcher;
+                l.pins.put(pad, &d.id);
+                l.save_pins();
+                this.fx(Fx::MenuSelect, None);
+                cx.notify();
+            }));
+        match entry {
+            Some(e) => {
+                key = key
+                    .bg(style::key())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::key_hover()))
+                    .child(app_icon(&e, 28.0))
+                    .child(div().max_w(px(KEY - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.upper()))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.launch_pad(pad);
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _e, _w, cx| {
+                            let l = &mut this.island.launcher;
+                            l.pins.unpin(pad);
+                            l.save_pins();
+                            this.fx(Fx::KeyBack, None);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    );
+            }
+            None => {
+                key = key.bg(style::peg()).child(icon(Icon::Plus, 14.0, style::faint()));
+            }
+        }
+        key.into_any_element()
+    }
+
+    /// The readout: the answer in a large number, or the selected result's name and where it is.
+    fn render_readout(&self, view: &View, sel: usize) -> AnyElement {
+        let well = div().flex_1().min_h_0().rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).p(px(14.0)).flex().flex_col().gap(px(6.0)).overflow_hidden();
+        let head = |k: &str| div().flex().items_center().gap(px(8.0)).child(mono(10.0, style::faint(), i18n::t("verb_readout").to_string())).child(div().flex_1()).child(mono(10.0, style::faint(), k.to_string()));
+        let well = well.child(head(&format!("{:02}/{:02}", sel + 1, view.len())));
+        let answer = view.rows.iter().find_map(|r| if let Row::Answer(a) = r { Some(a) } else { None });
+        let body = match (view.rows.get(sel), answer) {
+            (Some(Row::Item(it)), _) => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(div().font_family(style::sans()).text_size(px(22.0)).text_color(style::text()).line_clamp(2).child(it.name()))
+                .child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).line_clamp(3).child(match it {
+                    Item::App(e) => e.exec.clone(),
+                    Item::File(f) => f.path.to_string_lossy().into_owned(),
+                    Item::Window(w) => format!("{} · {}", w.class, w.workspace),
+                    Item::Setting(s) => format!("os-settings {}", s.id),
+                })),
+            (_, Some(a)) => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when_some(a.swatch, |d, c| d.child(div().h(px(64.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).bg(gpui::rgb(c))))
+                .child(div().font_family(style::sans()).font_features(style::tabular()).text_size(px(40.0)).line_height(px(44.0)).text_color(style::text()).child(a.value.clone()))
+                .child(mono(10.0, style::muted(), a.detail.clone())),
+            (Some(Row::Do(d)), None) => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(mono(10.0, style::agent_text(), d.tag.clone()))
+                .child(div().font_family(style::sans()).text_size(px(18.0)).text_color(style::text()).line_clamp(4).child(d.label.clone())),
+            _ => div(),
+        };
+        well.child(body).into_any_element()
+    }
+}
+
+/// The request the agent gets for an action: the words, then what they point at.
+fn action_prompt(query: &str, item: Option<&Item>) -> String {
+    let ctx = item.map(|it| format!(" Target: {}.", it.context())).unwrap_or_default();
+    format!("{query}\n\n[Launcher action request: carry this out now rather than discussing it.{ctx}]")
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn app_icon(e: &Entry, size: f32) -> AnyElement {
+    let dot = || div().size(px(5.0)).rounded_full().bg(style::muted()).into_any_element();
+    match &e.icon {
+        Some(path) => img(path.clone()).size(px(size)).with_fallback(dot).into_any_element(),
+        None => div().size(px(size)).flex().items_center().justify_center().child(dot()).into_any_element(),
+    }
+}
+
+fn file_icon(path: &std::path::Path) -> Icon {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" => Icon::FileImage,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" => Icon::FileVideo,
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => Icon::FileAudio,
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" => Icon::FileArchive,
+        "rs" | "py" | "js" | "ts" | "sh" | "c" | "h" | "go" | "toml" | "json" => Icon::FileCode,
+        _ => Icon::FileText,
+    }
+}
+
+/// A key and what it does, as the footer and the answer row print them.
+fn key_hint(cap: &str, label: &str, lit: bool) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            div()
+                .h(px(18.0))
+                .min_w(px(18.0))
+                .px(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(style::RADIUS_INDEX))
+                .border_1()
+                .border_color(if lit { style::accent_text() } else { style::cap() })
+                .child(mono(9.0, if lit { style::accent_text() } else { style::muted() }, cap.to_string())),
+        )
+        .child(mono(9.0, style::faint(), label.to_string()))
+}
+
+fn render_footer() -> AnyElement {
+    let keys: [(&str, &str); 7] = [
+        ("⏎", "verb_k_run"),
+        ("TAB", "verb_k_refine"),
+        ("↑↓", "verb_k_move"),
+        ("Q–V", "verb_k_pads"),
+        ("⇧", "verb_k_type"),
+        ("RMB", "verb_k_pin"),
+        ("ESC", "verb_k_close"),
+    ];
+    let mut foot = div().h(px(FOOT_H)).flex_none().mx(px(PAD)).border_t_1().border_color(style::edge()).flex().items_center().gap(px(16.0)).overflow_hidden();
+    for (cap, key) in keys {
+        foot = foot.child(key_hint(cap, i18n::t(key), false));
+    }
+    foot.into_any_element()
+}
+
+/// An app row being dragged onto a pad.
+#[derive(Clone)]
+pub(crate) struct PinDrag {
+    id: String,
+    name: String,
+    icon: Option<std::path::PathBuf>,
+}
+
+impl gpui::Render for PinDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let dot = || div().size(px(5.0)).rounded_full().bg(style::muted()).into_any_element();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(style::RADIUS_KEY))
+            .bg(style::key_hover())
+            .border_1()
+            .border_color(style::accent())
+            .child(match &self.icon {
+                Some(p) => img(p.clone()).size(px(16.0)).with_fallback(dot).into_any_element(),
+                None => dot(),
+            })
+            .child(div().max_w(px(200.0)).truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(self.name.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_score_by_prefix_then_words() {
+        assert_eq!(score("dis", "display", ""), Some(1000));
+        assert_eq!(score("light", "night light", ""), Some(800));
+        assert_eq!(score("wifi", "network", "internet wifi wi-fi"), Some(400));
+        assert_eq!(score("zzz", "network", "internet"), None);
+        assert_eq!(score("", "anything", ""), Some(0));
+    }
+
+    #[test]
+    fn the_action_prompt_carries_the_target() {
+        let p = action_prompt("resize firefox", None);
+        assert!(p.starts_with("resize firefox\n\n[Launcher action request"));
+        assert_eq!(capitalise("mail deniz"), "Mail deniz");
+    }
+}

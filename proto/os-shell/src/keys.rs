@@ -193,7 +193,7 @@ impl Shell {
             // Alt+1..4 runs the action chip under the query line.
             match key.parse::<usize>() {
                 Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1, cx),
-                _ => self.launcher_key(key, typed.as_deref()),
+                _ => self.launcher_key(key, typed.as_deref(), cx),
             }
             cx.stop_propagation();
             cx.notify();
