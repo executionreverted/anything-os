@@ -1618,8 +1618,8 @@ mod tests {
     fn local_commands_answer_like_their_previews() {
         for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder", "load", "devtime"].contains(&e.kit)) {
             let v = preview(e, e.sizes[0], false).unwrap();
-            let out = crate::probe::fetch(&v["source"]).unwrap_or_else(|| panic!("{}: no command", e.id));
-            let out = out.unwrap_or_else(|why| panic!("{}: {why}", e.id));
+            let cmd = v["source"]["command"].as_str().unwrap_or_else(|| panic!("{}: no command", e.id));
+            let out = crate::probe::run_kit_command(cmd).unwrap_or_else(|why| panic!("{}: {why}", e.id));
             let keys = |d: &Value| d.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
             assert_eq!(keys(&out), keys(&v["data"]), "{}: {out}", e.id);
         }

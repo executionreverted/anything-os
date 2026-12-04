@@ -758,6 +758,9 @@ impl Shell {
     pub(crate) fn source_status(&self, id: &str) -> Option<(String, bool)> {
         self.canvas.views.get(id)?.source.as_ref()?;
         let st = self.sources.states.get(id)?;
+        if st.error.as_deref() == Some(crate::cmdgate::NEEDS_APPROVAL) {
+            return Some((crate::i18n::t("source_needs_allow").to_string(), true));
+        }
         if st.error.is_some() {
             return Some((crate::i18n::t("source_error").to_string(), true));
         }

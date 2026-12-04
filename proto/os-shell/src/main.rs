@@ -23,6 +23,7 @@ mod capture;
 mod catalog;
 mod childenv;
 mod clipboard;
+mod cmdgate;
 mod composer;
 mod ctl;
 mod datasrc;

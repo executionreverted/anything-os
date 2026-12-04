@@ -85,7 +85,8 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          (each tile's [col, row]). Pass cell only when the user asked for a place; arrange only when they ask for \
          another order or size.\n\
          LIVE DATA: a `source` the OS polls: {{\"url\": \"https://...\", \"every\": 600, \"headers\": {{...}}}} (JSON, \
-         every >= 30), {{\"command\": \"shell command printing JSON\", \"every\": 60}} or {{\"media\": true}}; other \
+         every >= 30), {{\"watch\": [\"df\", \"-h\", \"/\"]}} (a read-only argv), {{\"command\": \"shell command printing JSON\", \"every\": 60}} \
+         (runs only after the user presses ALLOW on the tile, without API keys or sudo) or {{\"media\": true}}; other \
          output becomes {{\"text\"}}. The render probes it once (SOURCE OK with its keys, or UNBOUND): never curl it \
          first. Bind {{{{path|filter}}}} (dots, [index]); filters: round fixed:N pct take:N tail:N pluck:key last max \
          min sum abs sign upper time day date ago weather weather_icon. Exactly \"{{{{path}}}}\" is the raw value (a \
@@ -325,6 +326,12 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         _ => return Err(one()),
     }
     let mut lints = Vec::new();
+    if cmd.is_some_and(|c| spec::action::read_command(c).is_none() && (cfg!(test) || !crate::paths::approved_commands().iter().any(|a| a == c))) {
+        lints.push(
+            "SOURCE COMMAND WAITS FOR THE USER: the tile shows the command and an ALLOW key, and runs it only after the user presses it              (without API keys, no sudo). Prefer a read-only watch argv ([\"df\", \"-h\", \"/\"]), which runs at once, or a url"
+                .into(),
+        );
+    }
     match src.get("every").filter(|v| !v.is_null()) {
         None => {}
         Some(e) if e.as_u64().is_none() => return Err(format!("source.every: whole seconds, got {e}")),
@@ -404,7 +411,14 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         "" => None,
         name => Some(recipes::find(name)?),
     };
-    let source = opt(args, "source").cloned().or_else(|| recipe.and_then(|r| r.default_source(args)));
+    let source = opt(args, "source").cloned().or_else(|| {
+        let default = recipe.and_then(|r| r.default_source(args));
+        // A recipe's own source (system: the OS's cpu/memory/disk command) runs without asking.
+        if let Some(cmd) = default.as_ref().and_then(|d| d["command"].as_str()) {
+            crate::paths::trust_kit_command(cmd);
+        }
+        default
+    });
     let source_lints = match &source {
         Some(src) => check_source(src)?,
         None => Vec::new(),

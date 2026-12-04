@@ -300,6 +300,18 @@ pub fn check_read(argv: &[String]) -> Result<Run, String> {
     }
 }
 
+/// A `command` source string that is a plain read-only argv: words without shell syntax (quotes,
+/// pipes, `$`, globs, redirections …) that [`check_read`] allows. Such a command runs without the
+/// user's approval (as that argv, no shell); every other command waits until the user allows it on
+/// the tile (os-shell cmdgate.rs).
+pub fn read_command(cmd: &str) -> Option<Vec<String>> {
+    if cmd.chars().any(|c| !(c.is_ascii_alphanumeric() || c == ' ' || "-_./:%+,=@".contains(c))) {
+        return None;
+    }
+    let argv: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+    check_read(&argv).ok().map(|r| r.argv)
+}
+
 fn allowed_list() -> String {
     PROGRAMS.join(", ")
 }
@@ -619,5 +631,14 @@ mod tests {
     fn unknown_program_names_the_allowlist() {
         let e = parse(&json!(["curl", "https://x"])).unwrap_err();
         assert!(e.contains("not an allowed program") && e.contains("playerctl"), "{e}");
+    }
+
+    #[test]
+    fn read_commands_are_plain_allowed_reads() {
+        assert_eq!(read_command("df -h /"), Some(vec!["df".to_string(), "-h".into(), "/".into()]));
+        assert_eq!(read_command("uptime -p"), Some(vec!["uptime".to_string(), "-p".into()]));
+        for c in ["df -h / ; rm -rf ~", "curl https://x", "uptime | sh", "date $(id)", "free `id`", "df '~'", "sh -c id", "", "os-health"] {
+            assert_eq!(read_command(c), None, "{c}");
+        }
     }
 }

@@ -299,6 +299,10 @@ pub fn expand_in(kit: &Kit, params: Option<&Value>, size: &str, tr: bool) -> Res
     let size = kit_size(kit, size, &mut notes);
     let cx = Cx { params: params.clone(), size: size.clone(), tr };
     let mut args = (kit.build)(&cx)?;
+    // A kit's command is the OS's own template with checked params: the shell runs it without asking.
+    if let Some(cmd) = args["source"]["command"].as_str() {
+        crate::paths::trust_kit_command(cmd);
+    }
     if args.get("size").is_none() && !size.is_empty() {
         args["size"] = json!(size);
     }

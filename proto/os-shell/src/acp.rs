@@ -46,7 +46,7 @@ impl Client {
         command.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
         #[cfg(unix)]
         if !crate::agentpolicy::load().sudo {
-            no_new_privs(&mut command);
+            crate::childenv::no_new_privs(&mut command);
         }
         if let Some(dir) = cwd {
             command.current_dir(dir);
@@ -120,21 +120,6 @@ impl Client {
     }
 }
 
-/// Sets no_new_privs in the child before it runs the agent (fails the spawn if the kernel refuses).
-#[cfg(unix)]
-fn no_new_privs(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// The environment that locks OpenCode's local HTTP server (it listens on 127.0.0.1 for its own ACP
 /// bridge): a random password made once per shell start, never stored or logged, so no other local
 /// program (or web page, through DNS rebinding) can drive the agent through it; and no project-level
@@ -179,15 +164,5 @@ mod tests {
         assert!(a[0].1.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(a[0].1, super::server_env()[0].1);
         assert_ne!(super::random_hex(), super::random_hex());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn no_new_privs_reaches_the_child() {
-        let mut c = std::process::Command::new("sh");
-        c.args(["-c", "grep NoNewPrivs /proc/self/status"]);
-        super::no_new_privs(&mut c);
-        let out = c.output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains('1'), "{}", String::from_utf8_lossy(&out.stdout));
     }
 }

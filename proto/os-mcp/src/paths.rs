@@ -28,6 +28,42 @@ pub fn shell_state_dir() -> PathBuf {
     dir
 }
 
+fn approved_commands_path() -> PathBuf {
+    shell_state_dir().join("approved-commands.json")
+}
+
+/// The tile commands allowed to run (by the user on a tile, or made by a kit).
+pub fn approved_commands() -> Vec<String> {
+    std::fs::read_to_string(approved_commands_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["commands"].as_array().cloned())
+        .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// Marks a tile source command the OS's own kits and recipes made (vetted templates, checked params)
+/// as allowed, in the list the shell keeps for commands the user allowed (os-shell cmdgate.rs): such a
+/// tile runs at once, while a command the agent wrote waits for the user's ALLOW. Tests never write it.
+pub fn trust_kit_command(cmd: &str) {
+    if cfg!(test) || cmd.trim().is_empty() {
+        return;
+    }
+    let path = approved_commands_path();
+    let mut list = approved_commands();
+    if list.iter().any(|c| c == cmd) {
+        return;
+    }
+    list.push(cmd.to_string());
+    let extra = list.len().saturating_sub(200);
+    list.drain(..extra);
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "commands": list })).unwrap_or_default();
+    if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Per-boot scratch files (screen captures). Falls back to the shell state folder.
 pub fn runtime_dir() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("os")).unwrap_or_else(shell_state_dir);

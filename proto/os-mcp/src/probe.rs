@@ -17,8 +17,9 @@ pub fn player_running() -> bool {
 }
 
 /// The source's current data, as the shell will see it (non-JSON output becomes {"text": ..}).
-/// None when the source is not probed: media, the window list, or ${SECRET} values
-/// only the shell fills in.
+/// None when the source is not probed: media, the window list, ${SECRET} values
+/// only the shell fills in, or a command the user has not allowed (only a plain read-only argv runs
+/// here; the shell runs any other command only after the user presses ALLOW on its tile).
 pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if src.to_string().contains("${") {
         return None;
@@ -41,9 +42,28 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
         c.arg(url).stdin(Stdio::null()).stderr(Stdio::null()).output()
     } else {
         let cmd = src["command"].as_str()?;
-        Command::new("timeout").args([LIMIT, "sh", "-c", cmd]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+        match crate::spec::action::read_command(cmd) {
+            Some(argv) => Command::new("timeout").arg(LIMIT).args(&argv).stdin(Stdio::null()).stderr(Stdio::null()).output(),
+            None if crate::paths::approved_commands().iter().any(|a| a == cmd) => shell(cmd),
+            None => return None,
+        }
     };
-    Some(match out {
+    Some(answer(out))
+}
+
+/// Runs an allowed command string in sh, as the shell will.
+fn shell(cmd: &str) -> std::io::Result<std::process::Output> {
+    Command::new("timeout").args([LIMIT, "sh", "-c", cmd]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+}
+
+/// A kit's own command as the shell will run it (tests check its output against the preview).
+#[cfg(test)]
+pub fn run_kit_command(cmd: &str) -> Result<Value, String> {
+    answer(shell(cmd))
+}
+
+fn answer(out: std::io::Result<std::process::Output>) -> Result<Value, String> {
+    match out {
         Err(e) => Err(format!("could not run: {e}")),
         Ok(o) if !o.status.success() => Err(match o.status.code() {
             Some(124) => format!("no answer within {LIMIT} s"),
@@ -55,7 +75,7 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
             let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
             Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "text": text })))
         }
-    })
+    }
 }
 
 /// A `file` source as the shell reads it (os-genui ops::file_data).
@@ -211,23 +231,27 @@ mod tests {
 
     #[test]
     fn command_source_bindings_are_checked() {
-        let src = json!({ "command": "echo '{\"current\": {\"temp\": 7}, \"list\": [1, 2]}'" });
+        let data = Some(Ok(json!({ "current": { "temp": 7 }, "list": [1, 2] })));
         let spec = json!({ "type": "Stack", "children": [
             { "type": "Metric", "props": { "value": "{{current.temp|round}}" } },
             { "type": "Text", "props": { "text": "{{current.wind}} at {{clock|time}} {{list[1]}}" } }
         ]});
-        assert_eq!(lint(&fetch(&src), &[&spec]), ["SOURCE OK: keys current, list", "UNBOUND {{current.wind}}: current has keys temp"]);
+        assert_eq!(lint(&data, &[&spec]), ["SOURCE OK: keys current, list", "UNBOUND {{current.wind}}: current has keys temp"]);
     }
 
     #[test]
     fn failing_and_secret_sources() {
-        assert_eq!(lint(&fetch(&json!({ "command": "exit 3" })), &[]), ["SOURCE FAILED exit code 3; the tile shows no data until it answers"]);
+        assert_eq!(lint(&Some(Err("exit code 3".into())), &[]), ["SOURCE FAILED exit code 3; the tile shows no data until it answers"]);
+        // A command the user has not allowed never runs here.
+        assert!(fetch(&json!({ "command": "exit 3" })).is_none());
+        assert!(fetch(&json!({ "command": "echo '{}' > /tmp/os-probe-ran" })).is_none());
         assert!(fetch(&json!({ "url": "https://example.invalid", "headers": { "Authorization": "Bearer ${KEY}" } })).is_none());
         assert!(fetch(&json!({ "media": true })).is_none());
     }
 
     #[test]
     fn plain_text_output_is_text() {
-        assert_eq!(lint(&fetch(&json!({ "command": "echo hello" })), &[&json!("{{text}}")]), ["SOURCE OK: keys text"]);
+        // A plain read-only argv runs (no shell).
+        assert_eq!(lint(&fetch(&json!({ "command": "uname" })), &[&json!("{{text}}")]), ["SOURCE OK: keys text"]);
     }
 }

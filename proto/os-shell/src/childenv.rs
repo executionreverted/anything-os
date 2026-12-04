@@ -62,9 +62,37 @@ pub fn for_agent(cmd: &mut Command) -> &mut Command {
     for_app(cmd)
 }
 
+/// Sets no_new_privs in the child before it execs (the spawn fails if the kernel refuses): nothing it
+/// runs can gain privileges (sudo, pkexec, su and other setuid programs fail). The agent (unless its
+/// policy allows sudo) and tile source commands start this way.
+#[cfg(unix)]
+pub fn no_new_privs(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::names;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_new_privs_reaches_the_child() {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "grep NoNewPrivs /proc/self/status"]);
+        super::no_new_privs(&mut c);
+        let out = c.output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains('1'), "{}", String::from_utf8_lossy(&out.stdout));
+    }
 
     #[test]
     fn env_file_names() {

@@ -17,7 +17,9 @@
 //!           `check_read`; at least every 2 s, only while its tile is on screen)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
-//! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
+//! ${NAME} in urls and headers is filled from the environment (secrets.env), never stored. A command
+//! runs as written (no ${NAME}), without the API keys in its environment and with no_new_privs, and
+//! only a plain read-only argv or a command the user allowed on its tile runs at all (cmdgate.rs).
 //! The clipboard is never a source: a tile reads it only when the user presses its key (the `paste`
 //! operation, tileapps.rs), so nothing copied shows on the desktop by itself.
 //!
@@ -107,9 +109,23 @@ fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String>
         let body = resp.into_string().map_err(|e| e.to_string())?;
         Ok(parse_body(&body))
     } else if let Some(cmd) = source["command"].as_str() {
-        let mut sh = std::process::Command::new("sh");
-        sh.args(["-c", &expand_env(cmd)]);
-        let out = crate::actions::run_with_timeout(sh, COMMAND_TIMEOUT.max(every(source)))?;
+        let mut run = match crate::cmdgate::gate(cmd) {
+            crate::cmdgate::Gate::Read(argv) => {
+                let mut c = std::process::Command::new(&argv[0]);
+                c.args(&argv[1..]);
+                c
+            }
+            crate::cmdgate::Gate::Approved => {
+                let mut c = std::process::Command::new("sh");
+                c.args(["-c", cmd]);
+                c
+            }
+            crate::cmdgate::Gate::Ask => return Err(crate::cmdgate::NEEDS_APPROVAL.into()),
+        };
+        crate::childenv::for_agent(&mut run);
+        #[cfg(unix)]
+        crate::childenv::no_new_privs(&mut run);
+        let out = crate::actions::run_with_timeout(run, COMMAND_TIMEOUT.max(every(source)))?;
         Ok(parse_body(&String::from_utf8_lossy(&out)))
     } else if is_media(source) {
         media::now_playing(source["player"].as_str())

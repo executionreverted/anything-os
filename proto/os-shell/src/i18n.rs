@@ -68,6 +68,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "updated_ago" => ("{} AGO", "{} ÖNCE"),
         "updated_now" => ("JUST NOW", "AZ ÖNCE"),
         "source_error" => ("SOURCE ERROR", "KAYNAK HATASI"),
+        "source_needs_allow" => ("WAITING FOR YOU", "ONAYINIZI BEKLİYOR"),
+        "allow_cmd" => ("ALLOW", "İZİN VER"),
+        "allow_cmd_line" => ("This tile wants to run a command on your computer:", "Bu karo bilgisayarınızda bir komut çalıştırmak istiyor:"),
         "source_unreachable" => ("Couldn't load this tile's data", "Bu karonun verisi yüklenemedi"),
         "live" => ("LIVE", "CANLI"),
         // The media data source (media.rs): values a now-playing tile binds to.

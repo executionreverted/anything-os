@@ -141,7 +141,8 @@ impl Shell {
         }
         // A broken source with no earlier data: the body is the designed error state, which carries the
         // retry key; with older data the body dims and the footer offers it.
-        let broken = src_error && self.source_data(id).is_none();
+        // A command waiting for the user's yes shows its ALLOW key even over older data.
+        let broken = src_error && (self.source_data(id).is_none() || self.command_to_allow(id).is_some());
         if src_error && !broken {
             footer = footer.child(div().flex_1()).child(
                 div()
@@ -332,6 +333,9 @@ impl Shell {
     /// The body of a tile whose source failed before it brought any data: the error glyph, one line
     /// and a RETRY key (the source's own message is its tooltip). `h`: the tile's height.
     fn render_broken(&self, id: &str, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(cmd) = self.command_to_allow(id) {
+            return self.render_allow(id, &cmd, pal, h, cx);
+        }
         let id_retry = id.to_string();
         let why = self.sources.states.get(id).and_then(|s| s.error.clone()).unwrap_or_default();
         let pal = *pal;
@@ -363,6 +367,63 @@ impl Shell {
         // A one-row tile puts the glyph, the line and the key in one row.
         let short = h < 200.0;
         os_genui::notice(&pal, os_genui::Notice::Error, i18n::t("source_unreachable"), short).child(retry).into_any_element()
+    }
+
+    /// The command of a tile whose source waits for the user's yes (cmdgate.rs).
+    pub(crate) fn command_to_allow(&self, id: &str) -> Option<String> {
+        let st = self.sources.states.get(id)?;
+        if st.error.as_deref() != Some(crate::cmdgate::NEEDS_APPROVAL) {
+            return None;
+        }
+        self.canvas.views.get(id)?.source.as_ref()?["command"].as_str().map(str::to_string)
+    }
+
+    /// A tile whose command waits for the user: what it would run, and ALLOW. Only a press here (the
+    /// user's hand, never the agent's) adds the exact command to the approved list.
+    fn render_allow(&self, id: &str, cmd: &str, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let pal = *pal;
+        let (id_allow, cmd_allow) = (id.to_string(), cmd.to_string());
+        let shown: String = cmd.chars().take(160).collect();
+        let allow = div()
+            .id(gpui::SharedString::from(format!("allow-cmd-{id}")))
+            .flex_none()
+            .h(px(24.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(6.0))
+            .bg(pal.key)
+            .border_1()
+            .border_color(pal.edge)
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.key_hover))
+            .tooltip(tip(cmd.to_string()))
+            .child(icon(Icon::Terminal, 12.0, gpui::Hsla::from(pal.fg)))
+            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(i18n::t("allow_cmd")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e, _w, cx| {
+                    match crate::cmdgate::approve(&cmd_allow) {
+                        Ok(()) => {
+                            this.sources.refresh_now(&id_allow);
+                        }
+                        Err(e) => log::warn!("[cmdgate] could not keep the approval: {e}"),
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(if h < 200.0 { 6.0 } else { 10.0 }))
+            .child(div().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.muted).child(i18n::t("allow_cmd_line")))
+            .child(div().min_w_0().max_h(px(48.0)).overflow_hidden().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(shown))
+            .child(div().flex().child(allow))
+            .into_any_element()
     }
 
     /// A removed tile on its way out: paper (its plate's colour, if it has one) and title only (its
