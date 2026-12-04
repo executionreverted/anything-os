@@ -3738,6 +3738,7 @@ dependencies = [
  "gpui-pre",
  "libc",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

@@ -42,6 +42,20 @@ pub fn message(m: &Option<Result<String, String>>) -> Option<Div> {
     }
 }
 
+thread_local! {
+    /// The window is a quarter of a screen or less (set once per frame by the root view).
+    static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets the narrow flag for this frame's helpers (module padding, key/value columns).
+pub fn set_narrow(narrow: bool) {
+    NARROW.with(|n| n.set(narrow));
+}
+
+pub fn narrow() -> bool {
+    NARROW.with(|n| n.get())
+}
+
 /// A module: a card one level up from the window, 1 px seam (a lit top bevel on the dark themes).
 pub fn module() -> Div {
     div()
@@ -49,7 +63,7 @@ pub fn module() -> Div {
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .p(px(20.0))
+        .p(px(if narrow() { 14.0 } else { 20.0 }))
         .rounded(px(style::RADIUS))
         .bg(style::card())
         .border_1()
@@ -170,7 +184,7 @@ pub fn kv(k: &str, v: impl Into<SharedString>) -> Div {
         .py(px(9.0))
         .border_t_1()
         .border_color(style::edge())
-        .child(div().w(px(140.0)).flex_none().child(label(k)))
+        .child(div().w(px(if narrow() { 96.0 } else { 140.0 })).flex_none().child(label(k)))
         .child(div().flex_1().min_w_0().font_family(style::mono()).text_size(px(12.0)).text_color(style::text()).child(v.into()))
 }
 
@@ -181,7 +195,7 @@ pub fn dot(on: bool) -> Div {
 
 /// Module header: an uppercase label on the left, room for keys on the right.
 pub fn head(text: &str) -> Div {
-    div().flex().items_center().justify_between().gap(px(12.0)).child(label(text))
+    div().flex().items_center().justify_between().gap(px(12.0)).min_w_0().child(label(text).flex_none())
 }
 
 /// A square key showing a line icon; its words appear as a tooltip.

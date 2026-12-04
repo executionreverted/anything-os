@@ -334,12 +334,24 @@ impl Settings {
             this.ask(id, cx);
             cx.notify();
         }));
+        // A narrow page puts a wide control under its words instead of squeezing them.
+        let stack = self.narrow() && !matches!(ctl, Ctl::Toggle(_));
+        let line = if stack {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().flex().items_center().gap(px(12.0)).min_h(px(KEY_ROW)).child(left).child(ask))
+                .child(div().flex().min_w_0().overflow_hidden().child(control))
+        } else {
+            div().flex().items_center().gap(px(16.0)).min_h(px(KEY_ROW)).child(left).child(control).child(ask)
+        };
         let row = div()
             .id(SharedString::from(format!("row-{id}")))
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .px(px(14.0))
+            .px(px(if self.narrow() { 10.0 } else { 14.0 }))
             .py(px(10.0))
             .rounded(px(12.0))
             .border_1()
@@ -349,13 +361,19 @@ impl Settings {
                 this.cursor = index;
                 cx.notify();
             }))
-            .child(div().flex().items_center().gap(px(16.0)).min_h(px(KEY_ROW)).child(left).child(control).child(ask))
+            .child(line)
             .when_some(msg.and_then(|m| ui::message(&Some(m))), |d, m| d.child(m));
         Some(row.into_any_element())
     }
 
+    /// The window is a quarter of a screen or less: controls get compact forms.
+    pub(crate) fn narrow(&self) -> bool {
+        ui::narrow()
+    }
+
     /// The control element of a row.
     fn control(&self, id: &'static str, ctl: &Ctl, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.narrow();
         match ctl.clone() {
             Ctl::Toggle(on) => ui::switch(SharedString::from(format!("sw-{id}")), on)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -365,7 +383,7 @@ impl Settings {
                 .into_any_element(),
             Ctl::Choice(options, cur) => {
                 let wide: usize = options.iter().map(|(_, l)| l.chars().count() + 3).sum();
-                if options.len() <= 5 && wide <= 44 {
+                if options.len() <= 5 && wide <= if narrow { 26 } else { 44 } {
                     ui::segmented()
                         .flex_nowrap()
                         .children(options.into_iter().map(|(v, l)| {
@@ -395,7 +413,7 @@ impl Settings {
                         .items_center()
                         .gap(px(6.0))
                         .child(ui::icon_key(SharedString::from(format!("prev-{id}")), Icon::ChevronLeft, i18n::t("previous")).on_click(cx.listener(step(-1))))
-                        .child(ui::mono(label).w(px(170.0)).truncate().text_center())
+                        .child(ui::mono(label).w(px(if narrow { 120.0 } else { 170.0 })).truncate().text_center())
                         .child(ui::icon_key(SharedString::from(format!("next-{id}")), Icon::ChevronRight, i18n::t("next")).on_click(cx.listener(step(1))))
                         .into_any_element()
                 }
@@ -416,7 +434,7 @@ impl Settings {
                         let to = snap(min + (max - min) * (i + 1) as f64 / cells as f64).clamp(min, max);
                         div()
                             .id(SharedString::from(format!("lv-{id}-{i}")))
-                            .w(px(9.0))
+                            .w(px(if narrow { 6.0 } else { 9.0 }))
                             .h(px(18.0))
                             .rounded(px(2.0))
                             .cursor_pointer()
@@ -429,7 +447,7 @@ impl Settings {
                                 cx.notify();
                             }))
                     })))
-                    .child(ui::mono(text).w(px(64.0)).text_center())
+                    .child(ui::mono(text).w(px(if narrow { 48.0 } else { 64.0 })).text_center())
                     .child(ui::icon_key(SharedString::from(format!("up-{id}")), Icon::Plus, i18n::t("more")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.nudge(id, 1, cx);
                         cx.notify();
@@ -447,14 +465,14 @@ impl Settings {
                 };
                 div().flex().items_center().gap(px(12.0)).when(!value.is_empty(), |d| d.child(ui::mono(value).text_color(style::muted()))).child(key).into_any_element()
             }
-            Ctl::Info(s) => ui::mono(s).max_w(px(420.0)).truncate().into_any_element(),
+            Ctl::Info(s) => ui::mono(s).min_w_0().max_w(px(420.0)).truncate().into_any_element(),
             Ctl::Text { value, masked, color } => {
                 if let Some((_, _)) = self.ext.edit.as_ref().filter(|(e, _)| *e == id) {
                     return div()
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(text_box(SharedString::from(format!("tx-{id}")), self.input(crate::Field::Ext), true).w(px(280.0)))
+                        .child(text_box(SharedString::from(format!("tx-{id}")), self.input(crate::Field::Ext), true).w(px(if narrow { 200.0 } else { 280.0 })))
                         .child(ui::icon_key(SharedString::from(format!("txok-{id}")), Icon::Check, i18n::t("save")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.save_ext_text(cx);
                             cx.notify();

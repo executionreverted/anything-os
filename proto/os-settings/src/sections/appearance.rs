@@ -130,8 +130,9 @@ impl Settings {
         });
         b.push(
             ui::module()
-                .child(ui::head(i18n::t("grp_theme")).child(ui::label(i18n::t("h_theme")).text_color(style::faint())))
-                .child(div().flex().gap(px(16.0)).children(cards))
+                .child(ui::head(i18n::t("grp_theme")).child(ui::label(i18n::t("h_theme")).text_color(style::faint()).min_w_0().truncate()))
+                // A narrow window stacks the cards instead of cutting the last one off.
+                .child(div().flex().when(ui::narrow(), |d| d.flex_col()).gap(px(if ui::narrow() { 10.0 } else { 16.0 })).children(cards))
                 .when_some(ui::message(&msg), |d, m| d.child(m)),
         );
     }

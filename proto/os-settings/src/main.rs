@@ -21,6 +21,7 @@ mod bt;
 mod catalog;
 mod firewall;
 mod grants;
+mod home;
 mod i18n;
 mod keyboard;
 mod notify;
@@ -39,7 +40,7 @@ mod wifi;
 
 use catalog::{Hit, SECTIONS};
 use gpui::{
-    div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
+    div, point, prelude::*, px, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::Upper;
@@ -54,12 +55,6 @@ use std::time::Duration;
 
 pub const HEADER_H: f32 = 44.0;
 /// Home layout (relative to the area under the header).
-const PAD: f32 = 24.0;
-const SEARCH_H: f32 = 52.0;
-const GRID_Y: f32 = 20.0 + SEARCH_H + 20.0;
-const TILE_H: f32 = 92.0;
-const GAP: f32 = 10.0;
-const TILE_MIN_W: f32 = 168.0;
 
 pub enum Load<T> {
     Loading,
@@ -191,6 +186,8 @@ pub struct Settings {
     viewport: (f32, f32),
     cols: usize,
     pub scroll: ScrollHandle,
+    /// The home grid scrolls when the window is shorter than it.
+    grid_scroll: ScrollHandle,
     pub picker_scroll: ScrollHandle,
     pub field: Option<Field>,
     /// The home search, and an input per field.
@@ -344,6 +341,7 @@ impl Settings {
             viewport: (1040.0, 720.0),
             cols: 5,
             scroll: ScrollHandle::new(),
+            grid_scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
             field: None,
             search,
@@ -561,13 +559,32 @@ impl Settings {
 
     // ----- navigation ------------------------------------------------------------------------
 
-    /// The grid key of section `i`, relative to the area under the header.
+    /// The home geometry for the current window (home.rs).
+    fn geo(&self) -> home::Home {
+        home::home(self.viewport.0)
+    }
+
+    /// The grid key of section `i`, relative to the area under the header (as scrolled).
     fn tile_rect(&self, i: usize) -> (f32, f32, f32, f32) {
-        let (vw, _) = self.viewport;
-        let cols = self.cols.max(1);
-        let w = (vw - PAD * 2.0 - GAP * (cols as f32 - 1.0)) / cols as f32;
-        let (r, c) = (i / cols, i % cols);
-        (PAD + c as f32 * (w + GAP), GRID_Y + r as f32 * (TILE_H + GAP), w, TILE_H)
+        let g = self.geo();
+        let (x, y, w, h) = g.tile(self.viewport.0, i);
+        (x, g.grid_y + y + f32::from(self.grid_scroll.offset().y), w, h)
+    }
+
+    /// Scrolls the grid so the selected key is in view.
+    fn reveal_sel(&self) {
+        let g = self.geo();
+        let (_, y, _, h) = g.tile(self.viewport.0, self.sel);
+        let view_h = self.viewport.1 - HEADER_H - g.grid_y;
+        let top = -f32::from(self.grid_scroll.offset().y);
+        let to = if y < top {
+            y
+        } else if y + h > top + view_h {
+            y + h + g.pad - view_h
+        } else {
+            return;
+        };
+        self.grid_scroll.set_offset(point(px(0.0), px(-to.max(0.0))));
     }
 
     fn page_rect(&self) -> (f32, f32, f32, f32) {
@@ -829,6 +846,7 @@ impl Settings {
         let to = self.sel as i32 + d;
         if (0..n).contains(&to) {
             self.sel = to as usize;
+            self.reveal_sel();
         }
         true
     }
@@ -956,13 +974,14 @@ impl Settings {
     }
 
     fn search_box(&self) -> impl IntoElement {
+        let g = self.geo();
         div()
             .absolute()
-            .left(px(PAD))
-            .right(px(PAD))
-            .top(px(20.0))
-            .h(px(SEARCH_H))
-            .px(px(16.0))
+            .left(px(g.pad))
+            .right(px(g.pad))
+            .top(px(g.search_top))
+            .h(px(g.search_h))
+            .px(px(if g.rows { 12.0 } else { 16.0 }))
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -976,45 +995,67 @@ impl Settings {
     }
 
     fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut g = div().absolute().top_0().left_0().size_full();
+        let g = self.geo();
+        let vw = self.viewport.0;
+        let mut tiles = div().relative().w_full().h(px(g.grid_h(SECTIONS.len())));
         for (i, s) in SECTIONS.iter().enumerate() {
-            let (x, y, w, h) = self.tile_rect(i);
+            let (x, y, w, h) = g.tile(vw, i);
             let on = self.kbd && self.sel == i;
-            g = g.child(
-                div()
-                    .id(SharedString::from(format!("tile-{}", s.id)))
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(w))
-                    .h(px(h))
-                    .p(px(16.0))
+            let key = div()
+                .id(SharedString::from(format!("tile-{}", s.id)))
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(style::RADIUS))
+                .bg(if on { style::card_hover() } else { style::card() })
+                .border_1()
+                .border_color(if on { style::edge_lit() } else { style::edge() })
+                .cursor_pointer()
+                .hover(|st| st.bg(style::card_hover()).border_color(style::edge_lit()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_section(i, cx);
+                    cx.notify();
+                }));
+            let summary = self.summary(s.id).upper();
+            tiles = tiles.child(if g.rows {
+                // An eighth of a screen: one line per section, the title first.
+                key.px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(icon(s.icon, 16.0, style::muted()).flex_none())
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(i18n::t(s.title)))
+                    .child(div().flex_none().max_w(px(w * 0.4)).truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).child(summary))
+            } else {
+                let narrow = g.width == os_ui::fit::Width::Narrow;
+                key.p(px(if narrow { 12.0 } else { 16.0 }))
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .rounded(px(style::RADIUS))
-                    .bg(if on { style::card_hover() } else { style::card() })
-                    .border_1()
-                    .border_color(if on { style::edge_lit() } else { style::edge() })
-                    .cursor_pointer()
-                    .hover(|st| st.bg(style::card_hover()).border_color(style::edge_lit()))
                     .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
-                    .child(icon(s.icon, 20.0, style::muted()))
+                    .child(icon(s.icon, if narrow { 18.0 } else { 20.0 }, style::muted()))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
-                            .child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(s.title)))
-                            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).truncate().child(self.summary(s.id).upper())),
+                            .gap(px(if narrow { 4.0 } else { 6.0 }))
+                            .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(if narrow { 14.0 } else { 15.0 })).text_color(style::text()).child(i18n::t(s.title)))
+                            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).truncate().child(summary)),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_section(i, cx);
-                        cx.notify();
-                    })),
-            );
+            });
         }
-        g
+        div()
+            .id("grid")
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(g.grid_y))
+            .bottom_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.grid_scroll)
+            .child(tiles)
     }
 
     fn results(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1043,8 +1084,8 @@ impl Settings {
                             .cursor_pointer()
                             .hover(|s| s.bg(style::tile_hover()))
                             .child(icon(SECTIONS[i].icon, 16.0, style::muted()))
-                            .child(div().flex_1().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(SECTIONS[i].title)))
-                            .child(ui::label(self.summary(SECTIONS[i].id)).text_color(style::faint()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(i18n::t(SECTIONS[i].title)))
+                            .child(ui::label(self.summary(SECTIONS[i].id)).text_color(style::faint()).flex_none().max_w(px(140.0)).truncate())
                             .child(icon(Icon::ChevronRight, 16.0, style::muted()))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.open_section(i, cx);
@@ -1085,7 +1126,7 @@ impl Settings {
                             .cursor_pointer()
                             .hover(|s| s.bg(style::tile_hover()))
                             .child(icon(sections::installed::ext_icon(&x.icon), 16.0, style::muted()))
-                            .child(div().flex_1().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(x.title.get(i18n::lang() == i18n::Lang::Tr).to_string()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(x.title.get(i18n::lang() == i18n::Lang::Tr).to_string()))
                             .child(ui::label(i18n::t("sec_installed")).text_color(style::faint()))
                             .child(icon(Icon::ChevronRight, 16.0, style::muted()))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1106,12 +1147,13 @@ impl Settings {
             self.cursor = 0;
         }
         let empty = rows.is_empty();
+        let g = self.geo();
         div()
             .id("results")
             .absolute()
-            .left(px(PAD))
-            .right(px(PAD))
-            .top(px(GRID_Y))
+            .left(px(g.pad))
+            .right(px(g.pad))
+            .top(px(g.grid_y))
             .bottom_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -1152,8 +1194,8 @@ impl Settings {
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.0))
-                                .px(px(28.0))
-                                .pt(px(22.0))
+                                .px(px(self.geo().page_pad))
+                                .pt(px(if self.geo().rows { 14.0 } else { 22.0 }))
                                 .pb(px(28.0))
                                 .child(div().font_family(style::sans()).text_size(px(style::size::TITLE)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title)))
                                 .children(body),
@@ -1222,7 +1264,8 @@ impl Render for Settings {
         let vp = window.viewport_size();
         self.viewport = (vp.width.as_f32(), vp.height.as_f32());
         self.sync_inputs(window, cx);
-        self.cols = (((self.viewport.0 - PAD * 2.0 + GAP) / (TILE_MIN_W + GAP)).floor() as usize).clamp(3, 6);
+        self.cols = self.geo().cols;
+        ui::set_narrow(os_ui::fit::Width::of(self.viewport.0) <= os_ui::fit::Width::Narrow);
         self.nav.clear();
 
         // Step the morph; frames are requested only while it moves.
