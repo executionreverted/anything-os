@@ -1,5 +1,7 @@
-//! Number components: Metric, Display, Gauge and Progress. Numbers are heroes: dot-matrix numerals
-//! sized to the space they have, a `~` prefix for estimates, the key-datum red past a threshold.
+//! Number components: Metric, Display, Gauge and Progress. Numbers are heroes: big tabular sans figures
+//! sized to the space they have (56 to 96 px in a tile with room), small-caps labels beside or above
+//! them, a `~` prefix for estimates, the key-datum red past a threshold. The dot-matrix numerals are
+//! kept for live readouts only (a Countdown, `readout: true`; the Timer in apps.rs).
 use crate::check::Lint;
 use crate::layout::{gauge_beside, gauge_size, DISPLAY_MIN_DOT, GAUGE_SIDE_GAP, GAUGE_STACKED_MIN};
 use crate::paint;
@@ -20,6 +22,25 @@ const METRIC_MIN_DOT: f32 = 2.5;
 /// Mono text size (px) at which `chars` characters fit `width` (Geist Mono: 0.6 em a character).
 fn mono_fit(chars: usize, width: f32) -> f32 {
     (width / (chars.max(1) as f32 * 0.6)).clamp(11.0, 20.0)
+}
+
+/// One tabular figure's advance as a share of the type size (Geist, `tnum`; separators are narrower,
+/// so a value never runs wider than this).
+const FIGURE_W: f32 = 0.62;
+/// The hero figure's largest size in a tile, and in the focus view.
+pub(crate) const HERO_MAX: f32 = 96.0;
+const HERO_MAX_OPEN: f32 = 128.0;
+/// The smallest a hero figure goes (a Grid cell of a one-row tile); below it the value is mono text.
+pub(crate) const FIGURE_MIN: f32 = 28.0;
+/// The side column a Metric's label, unit and delta take beside its figure, and the gap before it.
+const SIDE_W: f32 = 88.0;
+const SIDE_GAP: f32 = 12.0;
+
+/// The largest whole type size up to `max` at which `chars` tabular figures fit `width` and `height`
+/// (one line, set solid); None when not even `FIGURE_MIN` fits.
+pub(crate) fn figure_size(chars: usize, width: f32, height: f32, max: f32) -> Option<f32> {
+    let size = (width / (chars.max(1) as f32 * FIGURE_W)).min(height).min(max).floor();
+    (size >= FIGURE_MIN).then_some(size)
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
@@ -77,6 +98,32 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
     }
 
+    /// A hero figure: tabular sans, set solid at `size`. A fresh change flashes it in the action colour
+    /// for one beat on Full (Lean shows the new value at once).
+    fn figure(&self, el: &Value, path: &str, value: &str, size: f32, color: Rgba) -> AnyElement {
+        let color = match self.changed(&self.memory_key(el, path), value) {
+            Some((_, roll)) if self.host.tier() == Tier::Full => style::blend(style::flash(), color, roll),
+            _ => color,
+        };
+        let face = |text: String, ink: Rgba| {
+            div()
+                .font_family(style::sans())
+                .font_features(style::tabular())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(size))
+                .line_height(px(size))
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(text)
+        };
+        let body = face(value.to_string(), color);
+        if props::flag(el, "est") {
+            div().flex().items_end().child(face("~".into(), self.pal().muted)).child(body).into_any_element()
+        } else {
+            body.into_any_element()
+        }
+    }
+
     /// The largest dot size in `[lo, hi]` at which `chars` matrix characters fit `width`.
     pub(crate) fn fit_dot(&self, chars: usize, width: f32, lo: f32, hi: f32) -> f32 {
         let mut dot = hi;
@@ -91,7 +138,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         (!unit.is_empty()).then(|| div().font_family(style::mono()).text_size(px(12.0)).text_color(self.pal().muted).child(unit))
     }
 
-    /// Label, hero value (+ unit), and a delta / trend line.
+    /// Label, hero value (+ unit), and a delta / trend line. The figure takes the largest size its box
+    /// allows; with the label, unit and delta beside it when that makes it bigger, else above and under
+    /// it. A live readout (`readout`, a Countdown) keeps the dot-matrix numerals.
     pub(crate) fn metric(&self, el: &Value, path: &str) -> AnyElement {
         let value = props::text(el, "value");
         let (bw, bh) = self.host.body();
@@ -99,21 +148,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         let chars = value.chars().count().max(1) + usize::from(props::flag(el, "est"));
         // The delta line under the value takes its share of the box first.
         let line = if props::s(el, "delta").is_empty() && props::s(el, "trend").is_empty() { 0.0 } else { 22.0 };
-        let hi = ((bh - 40.0 - line) / (7.0 * ROW)).clamp(3.0, 9.0);
         let room = bw - 4.0 - unit_w;
         let color = self.value_ink(el, props::red_tone(el));
-        let number = if dotmatrix::width_for(chars, METRIC_MIN_DOT) > room {
-            div().font_family(style::mono()).text_size(px(mono_fit(chars, room))).text_color(color).child(value.clone()).into_any_element()
-        } else {
-            self.numeral(el, path, &value, self.fit_dot(chars, room, METRIC_MIN_DOT, hi), color)
-        };
-        let mut hero = div().flex().items_end().gap(px(8.0)).child(number);
-        if let Some(u) = self.unit(el) {
-            hero = hero.child(u);
-        }
         let muted = self.pal().muted;
-        let head = div().flex().items_center().gap(px(6.0)).children(self.prop_icon(el, 14.0, muted)).child(self.label(&props::text(el, "label")));
-        let mut d = div().flex().flex_col().gap(px(8.0)).child(head).child(hero);
         let trend = match props::s(el, "trend") {
             "up" => Some(Icon::ArrowUp),
             "down" => Some(Icon::ArrowDown),
@@ -121,32 +158,60 @@ impl<H: GenuiHost> Ren<'_, H> {
             _ => None,
         };
         let delta = props::text(el, "delta");
-        if !delta.is_empty() || trend.is_some() {
-            let line = div().flex().items_center().gap(px(4.0)).font_family(style::mono()).text_size(px(11.0)).text_color(muted);
-            d = d.child(line.children(trend.map(|t| icon(t, 12.0, muted))).child(delta));
+        let delta_line = (!delta.is_empty() || trend.is_some()).then(|| {
+            div().flex().items_center().gap(px(4.0)).font_family(style::mono()).text_size(px(11.0)).text_color(muted).children(trend.map(|t| icon(t, 12.0, muted))).child(delta)
+        });
+        let head = div().flex().items_center().gap(px(6.0)).children(self.prop_icon(el, 14.0, muted)).child(self.label(&props::text(el, "label")));
+        let readout = props::flag(el, "readout");
+        let max = if self.sc.compact { HERO_MAX } else { HERO_MAX_OPEN };
+        let stacked = figure_size(chars, room, bh - 40.0 - line, max);
+        let beside = figure_size(chars, room - SIDE_W - SIDE_GAP, bh - 4.0, max);
+        if let Some(size) = beside.filter(|b| !readout && stacked.is_none_or(|s| *b > s)) {
+            // The unit rides the figure's foot; the label and the delta stand beside it.
+            let figure = div().flex_none().flex().items_end().gap(px(8.0)).child(self.figure(el, path, &value, size, color)).children(self.unit(el).map(|u| u.pb(px(size * 0.12))));
+            let side = div().flex_1().min_w_0().flex().flex_col().gap(px(6.0)).pb(px(size * 0.12)).child(head);
+            return div().flex().items_end().gap(px(SIDE_GAP)).child(figure).child(side.children(delta_line)).into_any_element();
         }
-        d.into_any_element()
+        let number = match stacked {
+            _ if readout && dotmatrix::width_for(chars, METRIC_MIN_DOT) <= room => {
+                let hi = ((bh - 40.0 - line) / (7.0 * ROW)).clamp(3.0, 9.0);
+                self.numeral(el, path, &value, self.fit_dot(chars, room, METRIC_MIN_DOT, hi), color)
+            }
+            Some(size) if !readout => self.figure(el, path, &value, size, color),
+            _ => div().font_family(style::mono()).text_size(px(mono_fit(chars, room))).text_color(color).child(value.clone()).into_any_element(),
+        };
+        // On a sans figure the unit sits on its baseline, not its line's foot.
+        let foot = stacked.filter(|_| !readout).map_or(0.0, |s| s * 0.12);
+        let hero = div().flex().items_end().gap(px(8.0)).child(number).children(self.unit(el).map(|u| u.pb(px(foot))));
+        div().flex().flex_col().gap(px(8.0)).child(head).child(hero).children(delta_line).into_any_element()
     }
 
     pub(crate) fn delta(&self, el: &Value, path: &str) -> AnyElement {
         self.metric(&delta_metric(el), path)
     }
 
-    /// One giant dot-matrix value that fills its box (the slide and hero-tile number).
+    /// One giant value that fills its box (the slide and hero-tile number): a tabular sans figure, or
+    /// dot-matrix numerals for a live readout (`readout`).
     pub(crate) fn display(&self, el: &Value, path: &str) -> AnyElement {
         let value = props::text(el, "value");
         let (bw, bh) = self.host.body();
         let label = props::text(el, "label");
         let room = bh - if label.is_empty() { 0.0 } else { 22.0 };
-        let hi = (room / (7.0 * ROW)).clamp(DISPLAY_MIN_DOT, if self.sc.compact { 14.0 } else { 48.0 });
         let chars = value.chars().count().max(1) + usize::from(props::flag(el, "est"));
-        let dot = self.fit_dot(chars, bw - 4.0, 2.5, hi);
         let color = self.value_ink(el, props::red_tone(el));
         let mut d = div().flex().flex_col().gap(px(10.0));
         if !label.is_empty() {
             d = d.child(self.label(&label));
         }
-        d.child(self.numeral(el, path, &value, dot, color)).into_any_element()
+        let max = if self.sc.compact { HERO_MAX } else { HERO_MAX_OPEN * 2.0 };
+        let number = match figure_size(chars, bw - 4.0, room, max) {
+            Some(size) if !props::flag(el, "readout") => self.figure(el, path, &value, size, color),
+            _ => {
+                let hi = (room / (7.0 * ROW)).clamp(DISPLAY_MIN_DOT, if self.sc.compact { 14.0 } else { 48.0 });
+                self.numeral(el, path, &value, self.fit_dot(chars, bw - 4.0, 2.5, hi), color)
+            }
+        };
+        d.child(number).into_any_element()
     }
 
     /// A 270° arc of dots, lit up to the value; past `warn` the lit dots carry the key-datum red.
@@ -217,13 +282,19 @@ impl<H: GenuiHost> Ren<'_, H> {
         div().relative().size(px(d)).child(dots)
     }
 
-    /// The gauge's value in dot-matrix numerals (mono text when the matrix font lacks a character).
+    /// The value of a dial (Gauge, Ring) in tabular sans, as tall as dot-matrix numerals of `dot` would be.
     pub(crate) fn gauge_value(&self, shown: &str, dot: f32) -> AnyElement {
-        if dotmatrix::supports(shown) {
-            dotmatrix::dot_text(shown, dot, self.pal().dot, self.pal().off)
-        } else {
-            div().font_family(style::mono()).text_size(px(dot * 7.0)).text_color(self.pal().fg).child(shown.to_string()).into_any_element()
-        }
+        let size = (dot * 9.0).round().max(11.0);
+        div()
+            .font_family(style::sans())
+            .font_features(style::tabular())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(size))
+            .line_height(px(size))
+            .text_color(self.pal().dot)
+            .whitespace_nowrap()
+            .child(shown.to_string())
+            .into_any_element()
     }
 
     /// `style`: the dot row (default), `bar` (a hairline track) or `segments` (ten capsules).
@@ -328,6 +399,20 @@ mod tests {
     }
 
     use serde_json::json;
+
+    #[test]
+    fn hero_figures_take_the_largest_size_that_fits() {
+        // A 4x2 tile's body: the height caps it at the hero's largest size.
+        assert_eq!(figure_size(3, 800.0, 300.0, HERO_MAX), Some(HERO_MAX));
+        // A 2x1 tile beside its label: the body's height sets it.
+        assert_eq!(figure_size(2, 300.0, 70.0, HERO_MAX), Some(70.0));
+        // Width-bound: five figures in 200 px.
+        let s = figure_size(5, 200.0, 300.0, HERO_MAX).unwrap();
+        assert!(5.0 * FIGURE_W * s <= 200.0 && s >= 60.0);
+        // Too cramped for even the smallest figure: the caller sets mono text.
+        assert_eq!(figure_size(9, 90.0, 60.0, HERO_MAX), None);
+        assert_eq!(figure_size(2, 400.0, 20.0, HERO_MAX), None);
+    }
 
     #[test]
     fn delta_against_previous() {

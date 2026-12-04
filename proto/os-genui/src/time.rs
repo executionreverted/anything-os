@@ -41,7 +41,8 @@ pub(crate) fn countdown_metric(el: &Value, now: NaiveDateTime, lang: Lang) -> Va
             }
         }
     };
-    let mut p = json!({ "label": props::text(el, "label"), "value": value, "unit": unit, "delta": line });
+    // A live readout: it keeps the dot-matrix numerals.
+    let mut p = json!({ "label": props::text(el, "label"), "value": value, "unit": unit, "delta": line, "readout": true });
     for k in ["tone", "demoted", "key"] {
         if let Some(v) = props::get(el, k) {
             p[k] = v.clone();
@@ -300,6 +301,7 @@ mod tests {
         let el = json!({ "type": "Countdown", "props": { "to": "2026-12-03T16:40", "label": "launch" } });
         let m = countdown_metric(&el, at("2026-12-03T14:35"), Lang::En);
         assert_eq!((m["props"]["value"].as_str(), m["props"]["delta"].as_str()), (Some("2:05"), Some("IN 2 H 05 MIN")));
+        assert_eq!(m["props"]["readout"], true, "a countdown is a live readout: dot-matrix numerals");
         let tr = countdown_metric(&el, at("2026-12-03T14:35"), Lang::Tr);
         assert_eq!(tr["props"]["delta"], "2 SA 05 DK SONRA");
         let far = countdown_metric(&el, at("2026-11-30T12:00"), Lang::En);
