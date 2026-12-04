@@ -427,10 +427,6 @@ fn dispatch(expr: String) {
     std::thread::spawn(move || hyprctl(&["dispatch", &expr]));
 }
 
-fn focus_window(address: &str) -> Option<String> {
-    address_ok(address).then(|| format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))
-}
-
 fn focus_workspace(id: i64) -> String {
     format!("hl.dsp.focus({{ workspace = {id} }})")
 }
@@ -876,10 +872,8 @@ impl Shell {
     fn overview_enter(&mut self) {
         match self.overview.sel.clone() {
             Sel::Win(a) => {
-                if let Some(d) = focus_window(&a) {
-                    dispatch(d);
-                }
                 self.close_overview();
+                crate::navigate::go(&a);
             }
             Sel::New => self.overview.describing = Some(String::new()),
             Sel::None => {}
@@ -900,10 +894,8 @@ impl Shell {
     fn overview_release(&mut self) -> bool {
         let Some(d) = self.overview.drag.take() else { return false };
         if !d.moved {
-            if let Some(e) = focus_window(&d.address) {
-                dispatch(e);
-            }
             self.close_overview();
+            crate::navigate::go(&d.address);
             return true;
         }
         let o = &self.overview;

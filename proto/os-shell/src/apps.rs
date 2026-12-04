@@ -74,23 +74,16 @@ impl OpenWindow {
         !class.is_empty() && self.class.to_lowercase().contains(class)
     }
 
-    /// Restores it if minimized, otherwise focuses it (Hyprland switches to its workspace). Runs off
-    /// the UI thread; a dispatch Hyprland refuses is logged.
+    /// Restores it if minimized, otherwise goes to it (Hyprland switches to its workspace; the pointer
+    /// stays and the window blooms, navigate.rs). Runs off the UI thread; a refusal is logged.
     pub fn raise(&self) {
-        let mut cmd = if self.minimized() {
-            // Restores the first minimized window of the class onto the current workspace and focuses it.
-            let mut c = Command::new("os-ctl");
-            c.args(["restore", &self.class]);
-            c
-        } else {
-            let Some(expr) = focus_dispatch(&self.address) else {
-                log::warn!("[apps] not a window address: {:?}", self.address);
-                return;
-            };
-            let mut c = Command::new("hyprctl");
-            c.args(["dispatch", &expr]);
-            c
-        };
+        if !self.minimized() {
+            crate::navigate::go(&self.address);
+            return;
+        }
+        // Restores the first minimized window of the class onto the current workspace and focuses it.
+        let mut cmd = Command::new("os-ctl");
+        cmd.args(["restore", &self.class]);
         let what = format!("{} {}", self.class, self.address);
         if let Ok(child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             std::thread::spawn(move || {

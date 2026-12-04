@@ -423,18 +423,14 @@ pub fn focus(index: i64) {
     });
 }
 
-/// Focuses a window (Hyprland switches to its workspace), from a click in the top bar.
+/// Goes to a window (Hyprland switches to its workspace; the pointer stays, the window blooms), from a
+/// click in the top bar (navigate.rs).
 pub fn focus_window(w: &Win) {
     if !w.address.trim_start_matches("0x").bytes().all(|b| b.is_ascii_hexdigit()) {
         return;
     }
     mark_click(w.ws);
-    let cmd = format!("dispatch hl.dsp.focus({{ window = \"address:{}\" }})", w.address);
-    std::thread::spawn(move || {
-        if request(&cmd).map(|r| r.trim() == "ok") != Some(true) {
-            log::warn!("[ws] focus window failed");
-        }
-    });
+    crate::navigate::go(&w.address);
 }
 
 /// The cursor in layout coordinates (`j/cursorpos`); blocks on the socket (worker threads only).

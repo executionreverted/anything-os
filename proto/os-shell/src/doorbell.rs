@@ -245,15 +245,9 @@ fn agent_pids(ev: &Event) -> Vec<u32> {
     Vec::new()
 }
 
+/// Goes to the agent's window as every other navigation does (navigate.rs: no warp, the bloom).
 fn focus(address: &str) {
-    if !address.trim_start_matches("0x").bytes().all(|b| b.is_ascii_hexdigit()) {
-        return;
-    }
-    // The same dispatch as hyprws::focus_window.
-    let cmd = format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})");
-    if crate::hyprws::request(&cmd).map(|r| r.trim() == "ok") != Some(true) {
-        log::warn!("[doorbell] focus window failed");
-    }
+    crate::navigate::go(address);
 }
 
 /// Starts the listener on the bus. False when there is no socket.

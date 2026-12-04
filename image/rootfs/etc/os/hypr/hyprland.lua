@@ -1,7 +1,7 @@
 -- LLM-first OS: Hyprland configuration (owned by the OS, Hyprland 0.57+ Lua format).
 -- User additions: ~/.config/hypr/user.lua   Display: ~/.config/os/display.lua (written by onboarding/the agent)
 -- Visual language: Nothing + Teenage Engineering — dark glass windows over the light field, hairline gray borders,
--- no shadows; blur behind windows on the Full tier only.
+-- no shadows at rest (the only glow is the focus bloom, below); blur behind windows on the Full tier only.
 -- Colours, radius, gaps and cursor come from the os-theme files below.
 
 local home = os.getenv("HOME") or ""
@@ -161,8 +161,19 @@ hl.config({
         rounding_power = 2,
         active_opacity = 1.0,
         inactive_opacity = 1.0,
+        -- The focus bloom (os-shell navigate.rs): the shadow is transparent at rest, so it draws nothing. When
+        -- the shell takes the user to a window (the workspace card, the window switcher, the dock, the
+        -- overview) it colours the focused window's shadow agent blue for a moment, then transparent again:
+        -- a soft glow under the window that fades in and out on fadeShadow. Centred (no offset), a wide
+        -- range and a soft falloff, so it has no edge. The inactive colour must be set: unset, it follows
+        -- the bloom's colour to every window.
         shadow = {
-            enabled = false,
+            enabled = true,
+            range = 60,
+            render_power = 2,
+            sharp = false,
+            color = "rgba(2f5bff00)",
+            color_inactive = "rgba(2f5bff00)",
         },
         -- App windows paint their own translucent glass (os_ui::style::Level, theme key window_opacity).
         blur = {
@@ -206,6 +217,9 @@ hl.animation({ leaf = "fadeDim", enabled = true, speed = 4, spring = "os-glide" 
 hl.animation({ leaf = "layersIn", enabled = true, speed = 4, spring = "os-pop", style = "popin 96%" })
 hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close", style = "popin 96%" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
+-- The focus bloom's fade (the shadow's colour change); the shell re-times it for each half of a bloom
+-- (navigate.rs: 120 ms in, 700 ms out, none with reduce motion).
+hl.animation({ leaf = "fadeShadow", enabled = true, speed = 1.2, bezier = "os-calm" })
 -- The scratchpad drops down from the top edge and goes back up (special:scratch, binds.lua Super+S).
 hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 4, spring = "os-glide", style = "slidevert" })
 hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 4, spring = "os-close", style = "slidevert" })
@@ -214,7 +228,7 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 4, spring =
 -- Without a GPU every compositor frame is a full software composite (llvmpipe), so the springs above
 -- (0.4-0.7 s to settle) crawl at a few frames a second. Lean keeps the same moves on short calm curves
 -- (speed is in 100 ms units): windows pop in 160 ms and leave in 120 ms. Blur is already off there
--- (full_tier above); shadows are off on every tier.
+-- (full_tier above); the only shadow is the focus bloom, which the shell times itself.
 local lean = not full_tier()
 if lean then
     hl.animation({ leaf = "global", enabled = true, speed = 1.4, bezier = "os-calm" })
@@ -238,7 +252,8 @@ end
 hl.animation({ leaf = "workspaces", enabled = true, speed = lean and 1.4 or 2.0, bezier = "os-calm", style = "slidefade 1%" })
 
 -- ---- Turbo (old machines) ----
--- No compositor animations, no blur, no shadows (Hyprland 0.57 always renders only on change: no vfr key).
+-- No compositor animations, no blur, no shadows and so no focus bloom (Hyprland 0.57 always renders only on
+-- change: no vfr key).
 -- Applied last among the system's settings so it wins over the tiers above; user.lua still comes after.
 if turbo() then
     hl.config({

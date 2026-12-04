@@ -859,8 +859,10 @@ impl Bar {
                 MouseButton::Left,
                 cx.listener(move |bar, _, _, cx| {
                     cx.stop_propagation();
-                    hyprws::focus_window(&win);
+                    // The card gives its input region back first (navigate.rs SETTLE): the window
+                    // under the still pointer must not take the focus after the switch.
                     bar.close(cx);
+                    hyprws::focus_window(&win);
                 }),
             )
             .into_any_element()
