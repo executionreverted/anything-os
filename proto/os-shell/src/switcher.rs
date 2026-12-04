@@ -229,7 +229,7 @@ mod tests {
     use super::*;
 
     fn win(address: &str) -> OpenWindow {
-        OpenWindow { class: "app".into(), title: address.into(), address: address.into(), workspace: "1".into(), focus: 0, rect: (0.0, 0.0, 0.0, 0.0) }
+        OpenWindow { class: "app".into(), title: address.into(), address: address.into(), workspace: "1".into(), focus: 0, rect: (0.0, 0.0, 0.0, 0.0), pid: 0 }
     }
 
     #[test]

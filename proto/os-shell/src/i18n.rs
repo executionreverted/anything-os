@@ -395,6 +395,15 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_pin" => ("Pin", "Sabitle"),
         "m_unpin" => ("Unpin", "Sabitlemeyi kaldır"),
         "pinned" => ("PINNED", "SABİT"),
+        // Gravity: the rail of tiles beside the focused window (rail.rs)
+        "gravity_title" => ("GRAVITY", "YERÇEKİMİ"),
+        "gravity_off" => ("Turn Gravity off", "Yerçekimini kapat"),
+        "gravity_pin" => ("Keep in the rail", "Rayda tut"),
+        "gravity_unpin" => ("Stop keeping in the rail", "Rayda tutmayı bırak"),
+        "gravity_dismiss" => ("Not relevant here", "Burada ilgisiz"),
+        "gravity_fold" => ("Fold back", "Geri katla"),
+        "gravity_open_here" => ("Open here", "Burada aç"),
+        "gravity_open" => ("{} open", "{} açık"),
         "confirm_yes" => ("Yes", "Evet"),
         "cancel" => ("Cancel", "Vazgeç"),
         // Ephemeral tiles (keep.rs) and a tile's Info view (info.rs)

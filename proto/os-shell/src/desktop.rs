@@ -30,7 +30,7 @@ pub(crate) const PLACING: &str = "~placing";
 /// (the tile then goes to the first free hole like any new one).
 pub(crate) const LANDING_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Crop marks start below the top bar.
-const MARKS_TOP: f32 = 60.0;
+pub(crate) const MARKS_TOP: f32 = 60.0;
 /// The workspace seam (deskmotion.rs `Seam`): its top and thickness.
 const SEAM_TOP: f32 = 62.0;
 const SEAM_H: f32 = 3.0;
@@ -160,6 +160,9 @@ pub struct Desktop {
     /// A widget dragged out of the catalog onto the desktop, and one dropped there whose tile is on its way.
     pub(crate) placing: Option<Placing>,
     pub(crate) landing: Option<Landing>,
+    /// The Gravity rail was drawn at the last frame instead of the grid (rail.rs): its tiles are on
+    /// screen beside the windows even though they cover the rest of the desktop.
+    pub(crate) rail: bool,
 }
 
 /// A widget dragged out of the catalog (catalog.rs): its preview follows the pointer over the desktop and
@@ -262,6 +265,7 @@ impl Desktop {
             fx_queue: Vec::new(),
             placing: None,
             landing: None,
+            rail: false,
         }
     }
 
@@ -290,7 +294,7 @@ impl Desktop {
     /// Tiles whose rect meets the viewport grown by `margin` px above and below (screen coordinates),
     /// and the one open in the focus view.
     fn within(&self, covered: bool, margin: f32) -> std::collections::HashSet<String> {
-        if covered {
+        if covered && !self.rail {
             return Default::default();
         }
         let mut ids: std::collections::HashSet<String> =
@@ -359,6 +363,12 @@ impl Shell {
 
     fn render_grid(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::layout::Cells;
+        // Gravity: while a window has focus the desktop is the rail beside it (rail.rs).
+        self.desk.rail = self.gravity_active();
+        if self.desk.rail {
+            return self.render_rail(vw, vh, cx);
+        }
+        self.desk.motion.rail = false;
         // The active intent workspace decides which tiles show; they always lay out on the full desktop
         // grid, a layer under the windows.
         let shown = self.ws_shown(&self.canvas.order);
@@ -925,6 +935,10 @@ impl Shell {
     }
 
     pub(crate) fn on_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        // The rail does not scroll; the grid keeps its place for when it returns.
+        if self.desk.rail {
+            return;
+        }
         let d = ev.delta.pixel_delta(px(40.0));
         self.desk.target_scroll -= pixels(d.y);
         cx.notify();

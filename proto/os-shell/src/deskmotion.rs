@@ -29,6 +29,10 @@
 //!   plus one screen above and below, `band`) have springs; the others are parked (`park`): no
 //!   springs, no element, no ticks. A parked tile that scrolls back into the band starts at rest in
 //!   its cell, with no arrival cascade.
+//! - **Gravity rail.** gravity.rs, rail.rs: while a window has focus the tiles leave the grid for the
+//!   right-hand rail. Those in the rail glide to their rail rects on a short critically damped spring
+//!   (TUCK, ~240 ms) and glide back to their cells when the bento returns; the others are parked, so
+//!   they cost nothing and come back at rest. A re-rank on a focus change moves them the same way.
 //! - **Scroll morph.** A tile crossing the top or bottom edge of the viewport eases in (or out) with a
 //!   small paper inset, a few px of lag and a fade (`scroll_morph`). It is a function of where the
 //!   tile is on screen, so it rides the SCROLL spring: no springs of its own and no frames when the
@@ -292,6 +296,8 @@ pub(crate) struct DeskMotion {
     /// The crossfade of the last switch, while it runs.
     fade: Option<Fade>,
     pub seam: Seam,
+    /// The Gravity rail is drawn (rail.rs): retargets glide on TUCK.
+    pub rail: bool,
 }
 
 impl DeskMotion {
@@ -318,6 +324,21 @@ impl DeskMotion {
             swap: false,
             fade: None,
             seam: Seam { from: None, to: None },
+            rail: false,
+        }
+    }
+
+    /// A rail frame (rail.rs): a pending workspace switch has nothing to crossfade (the rail is ranked
+    /// around the window, not the workspace), and the tiles that are not in the rail are parked.
+    pub fn rail_frame(&mut self, keep: &[&str]) {
+        self.scene = None;
+        if self.fade.is_some() {
+            self.end_fade();
+        }
+        self.swap = false;
+        let gone: Vec<String> = self.tiles.keys().filter(|id| !keep.contains(&id.as_str())).cloned().collect();
+        for id in gone {
+            self.park(&id);
         }
     }
 
@@ -677,6 +698,7 @@ impl Shell {
             self.desk.moving |= !id.starts_with('~') && !unparked;
         }
         let (left_now, reflow_i, dm_reduce, swap, fading, fade_p) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.swap, dm.switching(), dm.fade_progress());
+        let dm_rail = dm.rail;
         let m = dm.tiles.get_mut(id).expect("placed above");
         if let Some(t) = title {
             if m.title != t {
@@ -707,6 +729,8 @@ impl Shell {
                 // Close the hole behind a leaver: a beat, then a short stagger.
                 m.rect.to_rect(m.rect.target_rect(), os_ui::style::RADIUS, Preset::Layout);
                 m.rect.to_rect_after(target, 0.05 + Stagger::REFLOW.nth(reflow_i));
+            } else if dm_rail {
+                m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Tuck);
             } else {
                 m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Layout);
             }
@@ -737,7 +761,10 @@ impl Shell {
             resolve: if m.held { Some(0.0) } else { m.resolve.map(|r| r.get()) },
             lift: m.lift.get(),
         };
-        if retarget {
+        if retarget && dm_rail {
+            dm.begin(Preset::Tuck, 3, 0.24);
+            self.desk.moving = true;
+        } else if retarget {
             dm.reflow_i += 1;
             dm.begin(Preset::Layout, 3, 0.36);
             self.desk.moving = true;
@@ -958,6 +985,29 @@ mod tests {
         // Removed while parked: forgotten.
         dm.prune(&[]);
         assert!(!dm.parked.contains("a") && dm.leaving.is_empty());
+    }
+
+    #[test]
+    fn the_rail_parks_what_it_does_not_show_and_drops_a_pending_switch() {
+        let mut dm = DeskMotion::new();
+        for id in ["a", "b"] {
+            let mut m = TileMotion::new(SLOT_A, 1.0);
+            m.presence.settle();
+            dm.tiles.insert(id.into(), m);
+        }
+        dm.scene_change(Some(1), Some(2), None, (None, None));
+        dm.rail_frame(&["a"]);
+        assert!(dm.tiles.contains_key("a") && !dm.tiles.contains_key("b"));
+        assert!(dm.parked.contains("b"), "parked, not leaving: it comes back at rest with the bento");
+        assert!(dm.leaving.is_empty() && dm.scene.is_none() && !dm.switching());
+        // In the rail a retarget glides on TUCK: about a quarter second, critically damped.
+        let mut m = TileMotion::new(SLOT_A, 1.0);
+        m.rect.to_rect(SLOT_B, os_ui::style::RADIUS, Preset::Tuck);
+        let mut t = 0.0;
+        while m.step(1.0 / 60.0, Mode { lean: false, reduce: false }) && t < 2.0 {
+            t += 1.0 / 60.0;
+        }
+        assert!(t < 0.5, "the rail glide settles fast: {t}");
     }
 
     #[test]

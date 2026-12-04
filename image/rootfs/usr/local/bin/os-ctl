@@ -371,6 +371,8 @@ case "${1:-}" in
   onboarding) send /onboarding ;;
   sessions) send /sessions ;;
   overview) send /overview ;;
+  # Gravity (Super+G): the desktop becomes a rail of tiles beside the focused window, or the bento again.
+  gravity) send /gravity ;;
   # The Tape (what the user did, and the desktop's past): open it, or step its playhead through the
   # desktop snapshots (back | forward), restore that layout or cancel.
   timeline) send "/timeline${2:+ ${*:2}}" ;;

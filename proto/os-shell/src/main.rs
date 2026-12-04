@@ -42,6 +42,7 @@ mod fence;
 mod focus;
 mod fx;
 mod grab;
+mod gravity;
 mod recdot;
 mod hyprws;
 mod i18n;
@@ -73,6 +74,7 @@ mod overview;
 mod portable;
 mod present;
 mod presence;
+mod rail;
 mod reminders;
 mod jobs;
 mod rules;
@@ -427,6 +429,8 @@ pub struct Shell {
     focus_session: focus::Focus,
     /// When the state loop and the single window wake next (surfaces.rs, wake.rs).
     pacing: surfaces::Pacing,
+    /// The Gravity rail: its switch, what it learned and the ranking around the focused window (rail.rs).
+    gravity: rail::Gravity,
 }
 
 impl Shell {
@@ -527,6 +531,7 @@ impl Shell {
             ambient: ambient::Ambient::default(),
             focus_session: focus::Focus::load(),
             pacing: surfaces::Pacing::default(),
+            gravity: rail::Gravity::new(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -1306,6 +1311,7 @@ impl Shell {
             self.sync_switcher();
             changed = true;
         }
+        changed |= self.tick_gravity();
         changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_catalog() | self.tick_sessions() | self.tick_onboard();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         changed |= self.tick_live();
@@ -1330,6 +1336,7 @@ impl Shell {
         if (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max()) != before {
             changed = true; // a tile was rewritten or removed
             self.views.retain(|id| self.canvas.views.contains_key(id));
+            self.gravity_tiles_changed();
             // Its countdowns are looked at now, not at the next second it is drawn in.
             self.tileapps.recheck();
         }

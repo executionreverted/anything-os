@@ -100,6 +100,10 @@ impl Shell {
     /// content is clipped in the tile (estimated). Visuals that fit the tile (charts, gauges,
     /// displays, images) never count as clipped.
     pub(crate) fn can_expand(&self, id: &str) -> bool {
+        // The detail view would open in the middle of the desktop, under the windows beside the rail.
+        if self.desk.rail {
+            return false;
+        }
         let Some(v) = self.canvas.views.get(id) else { return false };
         if v.detail.is_some() {
             return true;

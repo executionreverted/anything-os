@@ -43,6 +43,8 @@ pub struct OpenWindow {
     pub focus: i64,
     /// Where it is (x, y, w, h in logical px, as Hyprland lays out its monitors).
     pub rect: (f32, f32, f32, f32),
+    /// The process that owns it (0 when Hyprland does not say): Gravity reads its working folder.
+    pub pid: i32,
 }
 
 impl OpenWindow {
@@ -59,6 +61,7 @@ impl OpenWindow {
             workspace: s(&c["workspace"]["name"]),
             focus: c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
             rect: (f(&c["at"][0]), f(&c["at"][1]), f(&c["size"][0]), f(&c["size"][1])),
+            pid: c["pid"].as_i64().unwrap_or(0) as i32,
         })
     }
 
@@ -104,6 +107,8 @@ struct Snapshot {
     rects: Vec<(f32, f32, f32, f32)>,
     /// The focused window is fullscreen (notifications wait, notices.rs).
     fullscreen: bool,
+    /// The focused window, when it is on a workspace a monitor shows (Gravity, gravity.rs).
+    focused: Option<OpenWindow>,
 }
 
 pub struct Running {
@@ -143,7 +148,7 @@ impl Running {
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
                 let windows = clients.as_array().map(|a| a.iter().filter_map(OpenWindow::from_client).collect()).unwrap_or_default();
-                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients), fullscreen: focused_fullscreen(&clients) };
+                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients), fullscreen: focused_fullscreen(&clients), focused: focused_window(&monitors, &clients) };
                 let mut cur = snap.lock().unwrap_or_else(|e| e.into_inner());
                 if *cur != next {
                     *cur = next;
@@ -204,6 +209,11 @@ impl Running {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).fullscreen
     }
 
+    /// The focused window on a workspace a monitor shows (None on an empty workspace).
+    pub fn focused(&self) -> Option<OpenWindow> {
+        self.snap.lock().unwrap_or_else(|e| e.into_inner()).focused.clone()
+    }
+
     /// Windows cover the whole desktop on every monitor (data tiles there need not refresh fast).
     pub fn desktop_covered(&self) -> bool {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).covered
@@ -215,6 +225,17 @@ fn focused_fullscreen(clients: &serde_json::Value) -> bool {
     clients.as_array().map_or(false, |a| {
         a.iter().any(|c| c["focusHistoryID"].as_i64() == Some(0) && (c["fullscreen"].as_i64().unwrap_or(0) > 0 || c["fullscreen"].as_bool() == Some(true)))
     })
+}
+
+/// The focused window (focus history 0), if it is mapped, visible and on a workspace a monitor shows:
+/// switched to an empty workspace, the last focused window elsewhere is not it.
+fn focused_window(monitors: &serde_json::Value, clients: &serde_json::Value) -> Option<OpenWindow> {
+    let shown: Vec<i64> = monitors.as_array()?.iter().filter_map(|m| m["activeWorkspace"]["id"].as_i64()).collect();
+    clients.as_array()?.iter().find(|c| {
+        c["focusHistoryID"].as_i64() == Some(0)
+            && c["hidden"].as_bool() != Some(true)
+            && c["workspace"]["id"].as_i64().is_some_and(|id| shown.contains(&id))
+    }).and_then(OpenWindow::from_client)
 }
 
 /// Is every monitor's active workspace covered? A fullscreen window covers it; otherwise a 9 × 6 grid
@@ -397,7 +418,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, focused_fullscreen, rects, Running, Snapshot};
+    use super::{covered, focused_fullscreen, focused_window, rects, Running, Snapshot};
     use serde_json::json;
 
     #[test]
@@ -435,5 +456,17 @@ mod tests {
     fn fullscreen_is_the_focused_window() {
         assert!(focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 0 }, { "focusHistoryID": 0, "fullscreen": 2 }])));
         assert!(!focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 2 }, { "focusHistoryID": 0, "fullscreen": 0 }])));
+    }
+
+    #[test]
+    fn the_focused_window_is_on_a_shown_workspace() {
+        let mon = json!([{ "activeWorkspace": { "id": 1 } }]);
+        let clients = json!([
+            { "class": "foot", "title": "a", "pid": 42, "workspace": { "id": 1, "name": "1" }, "focusHistoryID": 1 },
+            { "class": "code", "title": "tile.rs", "pid": 7, "workspace": { "id": 1, "name": "1" }, "focusHistoryID": 0 }]);
+        let w = focused_window(&mon, &clients).expect("focused");
+        assert_eq!((w.class.as_str(), w.pid), ("code", 7));
+        // On an empty workspace the window focused last (elsewhere) is not the focused one.
+        assert!(focused_window(&json!([{ "activeWorkspace": { "id": 2 } }]), &clients).is_none());
     }
 }

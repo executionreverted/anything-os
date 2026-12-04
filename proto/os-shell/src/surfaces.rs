@@ -104,6 +104,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let changed = shell.sync_overview(cx) || changed;
                 let changed = shell.sync_grab(cx) || changed;
                 shell.sync_ambient(cx);
+                shell.sync_gravity(cx);
                 shell.sync_input_lock(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);
@@ -280,6 +281,7 @@ impl Shell {
                 self.actions.wake_at(),
                 self.sources.wake_at(),
                 self.island.scrub.wake_at(),
+                self.gravity.wake_at(),
                 self.play_wake(),
                 self.focus_wake(),
                 self.away.saver_wake(),

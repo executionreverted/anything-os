@@ -108,6 +108,8 @@ impl Shell {
             _ if text.starts_with("/timeline ") => self.open_timeline(text["/timeline ".len()..].trim()),
             // "/scrub back|forward|restore|cancel": the desktop time scrubber (Super+Alt+` held, scrub.rs).
             _ if text.starts_with("/scrub ") => self.scrub_command(text["/scrub ".len()..].trim()),
+            // "/gravity": turns the Gravity rail on or off (Super+G, rail.rs).
+            "/gravity" => self.toggle_gravity(),
             // "/overview": opens or closes the workspace overview (Super+`, overview.rs).
             "/overview" => self.overview.request(),
             // "/power": opens or closes the top bar's power menu (Super+Escape).

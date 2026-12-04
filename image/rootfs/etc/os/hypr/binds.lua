@@ -142,6 +142,7 @@ local ACTIONS = {
     { id = "workspace.scrub_back", keys = { "SUPER + ALT + code:49" }, repeating = true, run = osctl("scrub back") },
     { id = "workspace.scrub_forward", keys = { "SUPER + ALT + SHIFT + code:49" }, repeating = true, run = osctl("scrub forward") },
     { id = "apps.timeline", keys = { "SUPER + H" }, run = osctl("timeline") },
+    { id = "workspace.gravity", keys = { "SUPER + G" }, run = osctl("gravity") },
     { id = "window.switch", keys = { "ALT + Tab" }, switch = true },
     { id = "media.volume_up", keys = { "XF86AudioRaiseVolume" }, locked = true, repeating = true, run = osctl("volume up") },
     { id = "media.volume_down", keys = { "XF86AudioLowerVolume" }, locked = true, repeating = true, run = osctl("volume down") },
