@@ -329,6 +329,9 @@ impl Bar {
         r.add(HEAD, line(self.agent_tabs(cx), label(word, color)));
         if let Some(off) = &shell.offline {
             r.add(ROW, self.offline_row(off, cx));
+            for row in Self::tried_rows(off) {
+                r.add(ROW, row);
+            }
         }
         r.add(ROW, line(value(t("harness"), style::muted()), value(shell.harness.upper(), style::text())));
         if let Some(effort) = &shell.effort {

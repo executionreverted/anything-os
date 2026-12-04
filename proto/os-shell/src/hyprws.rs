@@ -1,11 +1,13 @@
 //! The active Hyprland workspace (docs/workspaces.md 2.6), without the os-ws daemon: `j/activeworkspace`
 //! on `.socket.sock` at start, then a thread reads `.socket2.sock` and forwards `workspacev2>>ID,NAME` over
-//! a channel that the shared ticker drains, and flags windows that open, close or move (the window read
-//! in apps.rs then runs at once). The socket error path retries every 2 s.
+//! a channel that the shared ticker drains, and flags windows that open, close, move or float and tile
+//! again (the window read in apps.rs then runs at once). On each such event the thread also asks
+//! `j/clients` which workspaces have tiled windows (their tiles dock, desktop.rs): one socket request, so
+//! the tiles move in the same beat as the window. The socket error path retries every 2 s.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// This instance's socket folder (`$XDG_RUNTIME_DIR/hypr/<signature>`), if we run under Hyprland.
@@ -39,34 +41,71 @@ pub fn parse_event(line: &str) -> Option<i64> {
     rest.split(',').next()?.trim().parse().ok()
 }
 
-/// A window opened, closed or moved to another workspace.
+/// A window opened, closed, moved to another workspace, or floated or tiled again.
 fn window_event(line: &str) -> bool {
-    ["openwindow>>", "closewindow>>", "movewindowv2>>"].iter().any(|p| line.starts_with(p))
+    ["openwindow>>", "closewindow>>", "movewindowv2>>", "changefloatingmode>>"].iter().any(|p| line.starts_with(p))
+}
+
+/// The workspaces that have a mapped, visible, tiled window, in ascending order. Floating windows sit over
+/// the desktop and leave a workspace's tiles where they are; minimized ones live on a special workspace.
+#[cfg(any(unix, test))]
+fn tiled(clients: &serde_json::Value) -> Vec<i64> {
+    let mut ids: Vec<i64> = clients
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true) && c["floating"].as_bool() != Some(true))
+        .filter_map(|c| c["workspace"]["id"].as_i64())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Asks Hyprland which workspaces have tiled windows (None when it does not answer).
+#[cfg(unix)]
+fn read_tiled() -> Option<Vec<i64>> {
+    request("j/clients").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| tiled(&v))
+}
+
+/// What the event thread shares with the UI.
+#[derive(Default)]
+struct Shared {
+    /// A window opened, closed, moved, floated or tiled since the UI last looked.
+    windows: AtomicBool,
+    /// The workspaces with tiled windows, as of the last window event.
+    tiled: Mutex<Vec<i64>>,
 }
 
 pub struct ActiveWs {
     /// None without Hyprland (every tile shows).
     pub id: Option<i64>,
     rx: Option<Receiver<i64>>,
-    windows: Arc<AtomicBool>,
+    shared: Arc<Shared>,
 }
 
 impl ActiveWs {
     pub fn start() -> Self {
-        let windows = Arc::new(AtomicBool::new(false));
-        let Some(dir) = instance_dir() else { return Self { id: None, rx: None, windows } };
+        let shared = Arc::new(Shared::default());
+        let Some(dir) = instance_dir() else { return Self { id: None, rx: None, shared } };
         let id = request("j/activeworkspace")
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["id"].as_i64());
         let (tx, rx) = channel();
-        let flag = windows.clone();
-        std::thread::spawn(move || events(dir.join(".socket2.sock"), tx, flag));
-        Self { id, rx: Some(rx), windows }
+        let events_shared = shared.clone();
+        std::thread::spawn(move || events(dir.join(".socket2.sock"), tx, events_shared));
+        Self { id, rx: Some(rx), shared }
     }
 
-    /// A window opened, closed or moved since the last call.
+    /// A window opened, closed, moved, floated or tiled since the last call.
     pub fn windows_changed(&self) -> bool {
-        self.windows.swap(false, Ordering::AcqRel)
+        self.shared.windows.swap(false, Ordering::AcqRel)
+    }
+
+    /// The workspace has a tiled window open on it.
+    pub fn has_tiled(&self, ws: i64) -> bool {
+        self.shared.tiled.lock().unwrap_or_else(|e| e.into_inner()).contains(&ws)
     }
 
     /// Takes queued switches; true when the active workspace changed.
@@ -84,14 +123,22 @@ impl ActiveWs {
 }
 
 #[cfg(unix)]
-fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, windows: Arc<AtomicBool>) {
+fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, shared: Arc<Shared>) {
     use std::io::{BufRead, BufReader};
+    let note_windows = || {
+        if let Some(t) = read_tiled() {
+            *shared.tiled.lock().unwrap_or_else(|e| e.into_inner()) = t;
+        }
+        shared.windows.store(true, Ordering::Release);
+    };
     loop {
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+            // Connected (at start, or after the compositor came back): the windows as they are now.
+            note_windows();
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 if window_event(&line) {
-                    windows.store(true, Ordering::Release);
+                    note_windows();
                 }
                 if let Some(id) = parse_event(&line) {
                     if tx.send(id).is_err() {
@@ -106,7 +153,7 @@ fn events(path: PathBuf, tx: std::sync::mpsc::Sender<i64>, windows: Arc<AtomicBo
 }
 
 #[cfg(not(unix))]
-fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<i64>, _windows: Arc<AtomicBool>) {}
+fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<i64>, _shared: Arc<Shared>) {}
 
 /// Switches to an intent workspace by id (names would create a second workspace, section 2.3).
 pub fn focus(index: i64) {
@@ -122,7 +169,8 @@ pub fn focus(index: i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_event, window_event};
+    use super::{parse_event, tiled, window_event};
+    use serde_json::json;
 
     #[test]
     fn workspace_events() {
@@ -132,6 +180,20 @@ mod tests {
         assert_eq!(parse_event("workspacev2>>x,fun"), None);
         assert_eq!(parse_event("activewindowv2>>55d0"), None);
         assert!(window_event("openwindow>>55d0,1,foot,foot") && window_event("closewindow>>55d0"));
+        assert!(window_event("changefloatingmode>>55d0,1"), "Super+V floats a window: the tiles undock");
         assert!(!window_event("activewindowv2>>55d0") && !window_event("workspacev2>>1,work"));
+    }
+
+    #[test]
+    fn tiled_workspaces_count_visible_tiled_windows() {
+        let clients = json!([
+            { "workspace": { "id": 3 }, "mapped": true },
+            { "workspace": { "id": 1 }, "mapped": true, "floating": false },
+            { "workspace": { "id": 3 }, "mapped": true },
+            { "workspace": { "id": 2 }, "mapped": false },
+            { "workspace": { "id": 4 }, "hidden": true },
+            { "workspace": { "id": 5 }, "mapped": true, "floating": true }]);
+        assert_eq!(tiled(&clients), vec![1, 3], "a floating window leaves the tiles undocked");
+        assert!(tiled(&json!([])).is_empty());
     }
 }

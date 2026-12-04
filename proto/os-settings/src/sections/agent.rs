@@ -1,8 +1,12 @@
-//! The OS agent: harness picker, ACP command, approvals, heartbeat, the orb's saved model options,
-//! API keys (SET / NOT SET only) and restart keys.
+//! The OS agent: harness picker, ACP command, approvals, heartbeat, the fallback providers (order,
+//! model, key, test, cool-down), the orb's saved model options, API keys (SET / NOT SET only) and
+//! restart keys.
+use super::picker::PickKind;
 use super::{list_row, loading, text_box, Body, Ctl, Val};
 use crate::agent::{self, AgentCfg, HARNESSES};
+use crate::providers::{self, Entry, CATALOG, LOCAL};
 use crate::{i18n, ui, Field, Load, Settings};
+use os_ui::icons::Icon;
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
 use os_ui::style;
 
@@ -47,11 +51,52 @@ impl Settings {
         let Some(name) = self.secret_name.clone() else { return };
         // The value leaves the view state now; it only lives in the write below.
         let value = std::mem::take(&mut self.secret_edit);
+        let at = if self.secret_row.is_some() { 7 } else { 6 };
         self.close_secret();
         if value.trim().is_empty() {
             return;
         }
-        self.agent_write(cx, 6, i18n::tf("key_saved", &name), move || agent::write_key(&name, Some(value)));
+        self.agent_write(cx, at, i18n::tf("key_saved", &name), move || agent::write_key(&name, Some(value)));
+    }
+
+    /// Changes the provider list and saves it; the shell reads it at its next switch.
+    fn edit_providers(&mut self, cx: &mut Context<Self>, ok: String, change: impl FnOnce(&mut Vec<Entry>)) {
+        let Load::Ready(cfg) = &mut self.agent else { return };
+        change(&mut cfg.providers.entries);
+        let (entries, url) = (cfg.providers.entries.clone(), cfg.providers.local_url.clone());
+        self.agent_write(cx, 7, ok, move || providers::save(&entries, &url));
+    }
+
+    /// The model picked for a provider row; picking one turns the provider on.
+    pub(crate) fn set_provider_model(&mut self, provider: usize, model: String, cx: &mut Context<Self>) {
+        let ok = i18n::t(if CATALOG[provider].id == LOCAL { "saved_reconnect" } else { "saved" }).to_string();
+        self.provider_tests.remove(&provider);
+        self.edit_providers(cx, ok, move |list| {
+            if let Some(e) = list.iter_mut().find(|e| e.provider == provider) {
+                e.model = model;
+                e.on = true;
+            }
+        });
+    }
+
+    fn test_provider(&mut self, entry: Entry, url: String, cx: &mut Context<Self>) {
+        let i = entry.provider;
+        self.provider_tests.insert(i, None);
+        self.bg(cx, move || providers::test(&entry, &url), move |this, r, _| {
+            this.provider_tests.insert(i, Some(r));
+        });
+    }
+
+    fn open_secret(&mut self, name: String, row: Option<usize>) {
+        if self.secret_name.as_deref() == Some(name.as_str()) && self.secret_row == row {
+            self.close_secret();
+        } else {
+            self.secret_edit.clear();
+            self.secret_name = Some(name);
+            self.secret_row = row;
+            self.field = Some(Field::Secret);
+            self.agent_msg = None;
+        }
     }
 
     fn agent_msg_for(&self, at: usize) -> Option<Div> {
@@ -61,6 +106,7 @@ impl Settings {
     pub(crate) fn close_secret(&mut self) {
         self.secret_edit.clear();
         self.secret_name = None;
+        self.secret_row = None;
         if self.field == Some(Field::Secret) {
             self.field = None;
         }
@@ -75,6 +121,10 @@ impl Settings {
         b.push(self.harness_module(&cfg, cx));
         b.push(self.cmd_module(&cfg, cx));
         self.rows(b, None, &["heartbeat", "restart_agent", "restart_shell"], cx);
+        if let Some(p) = self.picker.as_ref().is_some_and(|p| matches!(p.kind, PickKind::Model(_))).then(|| self.picker_module(cx)).flatten() {
+            b.push(p);
+        }
+        b.push(self.providers_module(&cfg, cx));
         b.push(self.prefs_module(&cfg, cx));
         b.push(self.keys_module(&cfg, cx));
     }
@@ -98,6 +148,7 @@ impl Settings {
             }
             "model_prefs" => Ctl::Open(c.prefs.iter().map(|(_, v)| v.clone()).next().unwrap_or_default()),
             "api_keys" => Ctl::Open(i18n::tf("count_set", c.keys.iter().filter(|k| k.set).count())),
+            "providers" => Ctl::Open(i18n::tf("count_on", c.providers.entries.iter().filter(|e| e.on).count())),
             "restart_agent" if !c.shell_running => Ctl::Off(i18n::t("restart_none").to_string()),
             "restart_agent" => Ctl::Action { label: i18n::t("reconnect").to_string(), value: String::new(), danger: false },
             _ => Ctl::Hidden,
@@ -194,18 +245,11 @@ impl Settings {
             m = m.child(ui::error(i18n::tf("secrets_open", format!("{mode:o}"))));
         }
         for k in &cfg.keys {
-            let editing_this = self.secret_name.as_deref() == Some(k.name.as_str());
+            let editing_this = self.secret_row.is_none() && self.secret_name.as_deref() == Some(k.name.as_str());
             let name = k.name.clone();
             let mut keys = div().flex().gap(px(8.0)).child(ui::key(SharedString::from(format!("key-set-{}", k.name)), if k.set { i18n::t("change") } else { i18n::t("set_key") }, editing_this).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if this.secret_name.as_deref() == Some(name.as_str()) {
-                        this.close_secret();
-                    } else {
-                        this.secret_edit.clear();
-                        this.secret_name = Some(name.clone());
-                        this.field = Some(Field::Secret);
-                        this.agent_msg = None;
-                    }
+                    this.open_secret(name.clone(), None);
                     cx.notify();
                 }),
             ));
@@ -223,20 +267,141 @@ impl Settings {
                     .child(keys),
             );
             if editing_this {
-                m = m.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .ml(px(16.0))
-                        .child(text_box("secret-field", self.input(Field::Secret), self.field == Some(Field::Secret)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.field = Some(Field::Secret);
-                            cx.notify();
-                        })))
-                        .child(ui::label(i18n::t("key_hint")).text_color(style::faint())),
-                );
+                m = m.child(self.secret_box(cx));
             }
         }
         m.when_some(self.agent_msg_for(6), |d, msg| d.child(msg)).child(ui::note(i18n::t("keys_note")))
+    }
+
+    /// The masked key field (Enter saves, Esc cancels).
+    fn secret_box(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .ml(px(16.0))
+            .child(text_box("secret-field", self.input(Field::Secret), self.field == Some(Field::Secret)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.field = Some(Field::Secret);
+                cx.notify();
+            })))
+            .child(ui::label(i18n::t("key_hint")).text_color(style::faint()))
+    }
+
+    /// The providers the agent falls back through, in order: each with its model, key, last test and
+    /// cool-down; ON/OFF, move up/down, MODEL (picker), KEY (masked field), TEST.
+    fn providers_module(&self, cfg: &AgentCfg, cx: &mut Context<Self>) -> Div {
+        let p = &cfg.providers;
+        let mut m = ui::module().child(ui::head(i18n::t("providers")).child(ui::label("~/.config/os/providers.json").text_color(style::faint())));
+        let last = p.entries.len().saturating_sub(1);
+        for (row, e) in p.entries.iter().enumerate() {
+            let info = e.info();
+            let i = e.provider;
+            let model = if e.model.is_empty() { i18n::t("no_model").to_string() } else { e.model.clone() };
+            // What is known about it now: a test result, a cool-down, a missing key or endpoint.
+            let (state, bad) = match (self.provider_tests.get(&i), &p.cool[row]) {
+                (Some(None), _) => (i18n::t("testing").to_string(), false),
+                (Some(Some(Ok(ms))), _) => (i18n::tf("test_ok", ms), false),
+                (Some(Some(Err(err))), _) => (err.clone(), true),
+                (None, Some(c)) => (format!("{} · {}", i18n::tf("resting", fmt_left(c.left)), c.detail), false),
+                (None, None) if info.id == LOCAL => match &p.local {
+                    Ok(list) => (i18n::tf("local_found", list.len()), false),
+                    Err(_) => (i18n::t("local_none").to_string(), false),
+                },
+                (None, None) if !p.keyed[row] => (i18n::t("no_key").to_string(), false),
+                (None, None) => (String::new(), false),
+            };
+            // An empty slot keeps the keys of every row in line.
+            let slot = || div().size(px(ui::KEY_H)).flex_none().into_any_element();
+            let up = if row == 0 {
+                slot()
+            } else {
+                ui::icon_key(SharedString::from(format!("prov-up-{i}")), Icon::ChevronUp, i18n::t("move_up")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l.swap(row - 1, row));
+                    cx.notify();
+                }))
+                .into_any_element()
+            };
+            let down = if row == last {
+                slot()
+            } else {
+                ui::icon_key(SharedString::from(format!("prov-down-{i}")), Icon::ChevronDown, i18n::t("move_down")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l.swap(row, row + 1));
+                    cx.notify();
+                }))
+                .into_any_element()
+            };
+            let has_model = !e.model.is_empty();
+            let toggle = ui::switch(SharedString::from(format!("prov-on-{i}")), e.on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if has_model {
+                    this.edit_providers(cx, i18n::t("saved").to_string(), |l| l[row].on = !l[row].on);
+                } else {
+                    this.open_picker(PickKind::Model(i), cx);
+                }
+                cx.notify();
+            }));
+            let pick = ui::key(SharedString::from(format!("prov-model-{i}")), i18n::t("model"), false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_picker(PickKind::Model(i), cx);
+                cx.notify();
+            }));
+            let key = info.env.map(|env| {
+                let editing = self.secret_row == Some(i);
+                ui::key(SharedString::from(format!("prov-key-{i}")), i18n::t("key"), editing).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_secret(env.to_string(), Some(i));
+                    cx.notify();
+                }))
+            });
+            let test_id = SharedString::from(format!("prov-test-{i}"));
+            let test = if has_model && self.provider_tests.get(&i) != Some(&None) {
+                let (entry, url) = (e.clone(), p.local_url.clone());
+                ui::key(test_id, i18n::t("test"), false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.test_provider(entry.clone(), url.clone(), cx);
+                    cx.notify();
+                }))
+            } else {
+                ui::key_off(test_id, i18n::t("test"))
+            };
+            let words = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().flex().gap(px(10.0)).child(ui::mono(info.name)).child(ui::label(format!("{}", row + 1)).text_color(style::faint())))
+                .child(ui::label(model).text_color(if e.on { style::text() } else { style::faint() }).truncate())
+                .when(!state.is_empty(), |d| d.child(if bad { ui::error(state) } else { ui::status(state) }.truncate()));
+            m = m.child(
+                list_row()
+                    .child(ui::dot(e.on))
+                    .child(words)
+                    .child(div().flex().flex_none().items_center().gap(px(6.0)).children(key).child(test).child(pick).child(up).child(down).child(toggle)),
+            );
+            if self.secret_row == Some(i) {
+                m = m.child(self.secret_box(cx));
+            }
+        }
+        m.when_some(self.agent_msg_for(7), |d, msg| d.child(msg)).child(ui::note(i18n::t("providers_note")))
+    }
+}
+
+/// "1 H 5 MIN", "12 MIN": time left, rounded up to the minute.
+fn fmt_left(secs: u64) -> String {
+    let mins = secs.div_ceil(60);
+    let (h, m) = (mins / 60, mins % 60);
+    match (h, m) {
+        (0, m) => format!("{m} {}", i18n::t("min")),
+        (h, 0) => format!("{h} {}", i18n::t("hour_short")),
+        (h, m) => format!("{h} {} {m} {}", i18n::t("hour_short"), i18n::t("min")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::t;
+
+    #[test]
+    fn time_left() {
+        assert_eq!(super::fmt_left(30), format!("1 {}", t("min")));
+        assert_eq!(super::fmt_left(3600), format!("1 {}", t("hour_short")));
+        assert_eq!(super::fmt_left(3661), format!("1 {} 2 {}", t("hour_short"), t("min")));
     }
 }

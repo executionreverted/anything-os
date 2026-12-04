@@ -272,12 +272,12 @@ impl Shell {
         owner(id, field, &self.ws.defs).map(String::from)
     }
 
-    /// Tiles drawn on the desktop now, in order, and the region they are drawn in (None: the full grid).
-    /// A workspace's tile column holds its tiles only while it has windows: until its first window opens
-    /// the windows' columns are empty, so the tiles use the whole desktop, and they gather into the column
-    /// when one opens (the layout springs carry them).
+    /// Tiles drawn on the desktop now, in order, and the tile column they are docked in (None: the full grid).
+    /// A workspace's tiles dock in its column only while it has a tiled window: until then the windows'
+    /// columns are empty, so the tiles use the whole desktop; they dock when one opens and spread out again
+    /// when the last one closes or floats (desktop.rs). Docking only changes how they are drawn.
     pub(crate) fn ws_tiles(&self) -> (Vec<String>, Option<Region>) {
-        let windows = self.ws.active.id.map_or(false, |id| self.running.has_windows(id));
+        let windows = self.ws.active.id.map_or(false, |id| self.ws.active.has_tiled(id));
         (self.ws_shown(&self.canvas.order), self.ws.current().and_then(|d| d.region).filter(|_| windows))
     }
 
@@ -311,12 +311,15 @@ impl Shell {
     /// visible changed.
     pub(crate) fn tick_workspaces(&mut self, input_busy: bool) -> bool {
         let before = self.ws.active.id;
-        if self.ws.active.windows_changed() {
+        // A window opened, closed, moved, floated or tiled: the tiles may dock or spread out (the event
+        // thread already knows which workspaces have tiled windows), and the window read runs at once.
+        let mut changed = self.ws.active.windows_changed();
+        if changed {
             self.running.refresh_soon();
         }
-        let mut changed = self.ws.active.poll();
-        if changed {
+        if self.ws.active.poll() {
             self.desk.motion.scene_change(before, self.ws.active.id);
+            changed = true;
         }
         changed |= self.ws.reload_defs();
         while let Ok(msg) = self.ws.ctl_rx.try_recv() {

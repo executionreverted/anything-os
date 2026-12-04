@@ -1,8 +1,8 @@
-//! A searchable list inside a section: time zones and keyboard layouts. Typing filters (same folding
+//! A searchable list inside a section: time zones, keyboard layouts and a provider's models. Typing filters (same folding
 //! as the main search), arrows move, Enter picks, Esc closes.
 use super::list_row;
 use crate::catalog::fold;
-use crate::{i18n, keyboard, timedate, ui, Field, Settings};
+use crate::{i18n, keyboard, providers, timedate, ui, Field, Load, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, SharedString};
 use os_ui::style;
 
@@ -13,6 +13,8 @@ const LIMIT: usize = 200;
 pub enum PickKind {
     Zone,
     Layout,
+    /// The model of a provider row (its CATALOG index).
+    Model(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +31,22 @@ impl Settings {
         match kind {
             PickKind::Zone if self.zones.is_empty() => self.bg(cx, timedate::zones, |this, z, _| this.zones = z),
             PickKind::Layout if self.layouts.is_empty() => self.bg(cx, keyboard::layout_names, |this, l, _| this.layouts = l),
+            PickKind::Model(i) if providers::CATALOG[i].id == providers::LOCAL => {
+                let local = self.agent.ready().map(|a| a.providers.local.clone()).unwrap_or_else(|| Err(String::new()));
+                self.models = match local {
+                    Ok(list) => Load::Ready(list.into_iter().map(|m| (m.clone(), m)).collect()),
+                    Err(_) => Load::Failed(i18n::t("local_none").to_string()),
+                };
+            }
+            PickKind::Model(i) => {
+                self.models = Load::Loading;
+                self.bg(cx, move || providers::models(providers::CATALOG[i].id), |this, r, _| {
+                    this.models = match r {
+                        Ok(list) => Load::Ready(list),
+                        Err(e) => Load::Failed(e),
+                    }
+                });
+            }
             _ => {}
         }
     }
@@ -57,6 +75,10 @@ impl Settings {
                 .take(LIMIT)
                 .map(|(code, name)| (code.clone(), format!("{name} ({})", code.to_uppercase())))
                 .collect(),
+            PickKind::Model(_) => match &self.models {
+                Load::Ready(list) => list.iter().filter(|(_, label)| hit(label)).take(LIMIT).cloned().collect(),
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -66,6 +88,7 @@ impl Settings {
         match kind {
             PickKind::Zone => self.set_zone(value, cx),
             PickKind::Layout => self.add_layout(value, cx),
+            PickKind::Model(i) => self.set_provider_model(i, value, cx),
         }
     }
 
@@ -76,6 +99,7 @@ impl Settings {
         let title = match p.kind {
             PickKind::Zone => i18n::t("l_timezone"),
             PickKind::Layout => i18n::t("add_layout"),
+            PickKind::Model(i) => providers::CATALOG[i].name,
         };
         let typing = self.field == Some(Field::Picker);
         let field = div()
@@ -123,6 +147,11 @@ impl Settings {
                     cx.notify();
                 }))))
                 .child(field)
+                .when(matches!(p.kind, PickKind::Model(_)), |d| match &self.models {
+                    Load::Loading => d.child(ui::status(i18n::t("loading"))),
+                    Load::Failed(e) => d.child(ui::error(e)),
+                    Load::Ready(_) => d,
+                })
                 .child(list)
                 .child(ui::label(i18n::t("picker_hint")).text_color(style::faint()))
                 .into_any_element(),

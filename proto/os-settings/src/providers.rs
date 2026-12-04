@@ -1,0 +1,351 @@
+//! The providers the OS agent falls back through (Settings > Agent > PROVIDERS). One row per known
+//! provider, in fallback order, each with the model it uses ("provider/model" as OpenCode's ACP `model`
+//! option names it) and whether it is on. Saved to ~/.config/os/providers.json
+//! (`{"chain": [{"model", "on"}], "local_url"}`); /etc/os/providers.json is the default. The shell
+//! (fallback.rs) reads it before every switch, and writes each provider's cool-down to
+//! ~/.local/state/os-shell/providers.json, shown here.
+//! Keys go where OpenCode reads them: the provider's environment variable in secrets.env (agent.rs),
+//! loaded every time the agent starts. A key value is only ever read for TEST, inside the request
+//! below; it is never shown, kept or logged.
+//! Models come from OpenCode's models.dev cache (~/.cache/opencode/models.json); a local
+//! OpenAI-compatible endpoint (Ollama on 11434, llama.cpp on 8080) lists its own.
+use crate::agent::{key_names, secrets_path};
+use crate::sys::{config_dir, home_dir, read_json, write_atomic};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub struct Provider {
+    /// OpenCode's provider id (the prefix of its model values).
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The environment variable OpenCode reads its key from.
+    pub env: Option<&'static str>,
+}
+
+/// The provider OpenCode knows the local endpoint by (the shell declares it, fallback.rs).
+pub const LOCAL: &str = "ollama";
+/// Where a local endpoint is looked for: Ollama, then llama.cpp's server.
+pub const LOCAL_URLS: [&str; 2] = ["http://localhost:11434/v1", "http://localhost:8080/v1"];
+
+pub const CATALOG: [Provider; 7] = [
+    Provider { id: "opencode", name: "OPENCODE ZEN", env: Some("OPENCODE_API_KEY") },
+    Provider { id: "opencode-go", name: "OPENCODE GO", env: Some("OPENCODE_API_KEY") },
+    Provider { id: "openrouter", name: "OPENROUTER", env: Some("OPENROUTER_API_KEY") },
+    Provider { id: "anthropic", name: "ANTHROPIC", env: Some("ANTHROPIC_API_KEY") },
+    Provider { id: "openai", name: "OPENAI", env: Some("OPENAI_API_KEY") },
+    Provider { id: "google", name: "GOOGLE GEMINI", env: Some("GOOGLE_GENERATIVE_AI_API_KEY") },
+    Provider { id: LOCAL, name: "LOCAL", env: None },
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// Index in CATALOG.
+    pub provider: usize,
+    /// The model id without the provider ("deepseek-v4.1-flash-free"); empty: none picked yet.
+    pub model: String,
+    pub on: bool,
+}
+
+impl Entry {
+    pub fn info(&self) -> &'static Provider {
+        &CATALOG[self.provider]
+    }
+
+    /// The value OpenCode's model option uses.
+    pub fn value(&self) -> String {
+        format!("{}/{}", self.info().id, self.model)
+    }
+}
+
+/// A provider resting after a refusal (the shell's record).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cool {
+    /// "quota", "balance", "auth" or "server".
+    pub cause: String,
+    pub detail: String,
+    /// Seconds from now.
+    pub left: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Providers {
+    /// Every CATALOG provider once, in fallback order.
+    pub entries: Vec<Entry>,
+    pub local_url: String,
+    /// Per entry: its key is in secrets.env (always true without a key).
+    pub keyed: Vec<bool>,
+    /// Per entry: its cool-down, if it rests.
+    pub cool: Vec<Option<Cool>>,
+    /// The local endpoint's models, or why there are none.
+    pub local: Result<Vec<String>, String>,
+}
+
+fn user_path() -> PathBuf {
+    config_dir().join("providers.json")
+}
+
+fn state_path() -> PathBuf {
+    home_dir().join(".local/state/os-shell/providers.json")
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The saved chain merged with the catalog: saved entries in their order (the first per provider),
+/// then every other provider, off.
+pub fn entries(v: &Value) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for e in v["chain"].as_array().into_iter().flatten() {
+        let Some((pid, model)) = e["model"].as_str().and_then(|m| m.split_once('/')) else { continue };
+        let Some(i) = CATALOG.iter().position(|p| p.id == pid) else { continue };
+        if out.iter().all(|x| x.provider != i) {
+            out.push(Entry { provider: i, model: model.to_string(), on: e["on"].as_bool().unwrap_or(true) && !model.is_empty() });
+        }
+    }
+    for i in 0..CATALOG.len() {
+        if out.iter().all(|x| x.provider != i) {
+            out.push(Entry { provider: i, model: String::new(), on: false });
+        }
+    }
+    out
+}
+
+fn saved() -> Value {
+    let user = user_path();
+    let path = if user.exists() { user } else { PathBuf::from("/etc/os/providers.json") };
+    read_json(&path).unwrap_or(Value::Null)
+}
+
+pub fn load() -> Providers {
+    let v = saved();
+    let entries = entries(&v);
+    let names = std::fs::read_to_string(secrets_path()).map(|t| key_names(&t)).unwrap_or_default();
+    let keyed = entries.iter().map(|e| e.info().env.map_or(true, |n| names.iter().any(|(k, set)| k == n && *set))).collect();
+    let state = read_json(&state_path()).unwrap_or(Value::Null);
+    let at = now();
+    let cool = entries
+        .iter()
+        .map(|e| {
+            let c = &state["cool"][e.info().id];
+            let until = c["until"].as_u64().filter(|u| *u > at)?;
+            Some(Cool { cause: c["cause"].as_str().unwrap_or("").to_string(), detail: c["detail"].as_str().unwrap_or("").to_string(), left: until - at })
+        })
+        .collect();
+    let (local_url, local) = detect_local(v["local_url"].as_str());
+    Providers { entries, local_url, keyed, cool, local }
+}
+
+/// Writes the chain (entries without a model are left out) and the local endpoint.
+pub fn save(entries: &[Entry], local_url: &str) -> Result<(), String> {
+    let chain: Vec<Value> = entries.iter().filter(|e| !e.model.is_empty()).map(|e| json!({ "model": e.value(), "on": e.on })).collect();
+    let text = serde_json::to_string_pretty(&json!({ "chain": chain, "local_url": local_url })).unwrap_or_default();
+    write_atomic(&user_path(), &(text + "\n"))
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(800)).timeout(Duration::from_secs(20)).build()
+}
+
+/// The model ids an OpenAI-compatible endpoint lists (`GET /models`).
+fn list_models(url: &str) -> Result<Vec<String>, String> {
+    let v: Value = agent().get(&format!("{url}/models")).timeout(Duration::from_secs(2)).call().map_err(short_err)?.into_json().map_err(|e| e.to_string())?;
+    Ok(v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect())
+}
+
+/// The local endpoint: the saved one, else the first of LOCAL_URLS that answers. Nothing is installed.
+fn detect_local(saved: Option<&str>) -> (String, Result<Vec<String>, String>) {
+    let urls: Vec<&str> = saved.into_iter().chain(LOCAL_URLS).collect();
+    let mut first_err = None;
+    for url in &urls {
+        match list_models(url) {
+            Ok(models) => return (url.to_string(), Ok(models)),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    (urls[0].to_string(), Err(first_err.unwrap_or_default()))
+}
+
+fn cache_path() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cache")).join("opencode/models.json")
+}
+
+/// A provider's models from OpenCode's models.dev cache that can drive the agent (tool calls, text
+/// out), free ones first: (model id, label).
+pub fn models(provider: &str) -> Result<Vec<(String, String)>, String> {
+    let path = cache_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(models_of(&v, provider))
+}
+
+pub fn models_of(v: &Value, provider: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(bool, String, String)> = v[provider]["models"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, m)| m["tool_call"].as_bool().unwrap_or(false))
+        .filter(|(_, m)| m["modalities"]["output"].as_array().map_or(true, |o| o.iter().any(|x| x == "text")))
+        .map(|(id, m)| {
+            let free = m["cost"]["input"].as_f64() == Some(0.0) && m["cost"]["output"].as_f64() == Some(0.0);
+            let name = m["name"].as_str().unwrap_or(id);
+            let label = if free { format!("{name} · {id} · {}", crate::i18n::t("free")) } else { format!("{name} · {id}") };
+            (!free, id.clone(), label)
+        })
+        .collect();
+    out.sort();
+    out.into_iter().map(|(_, id, label)| (id, label)).collect()
+}
+
+/// The value of `name` in secrets.env (sh quoting undone), else in this process's environment.
+fn key_value(text: &str, name: &str) -> Option<String> {
+    let line = text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(|l| {
+        let l = l.trim();
+        let l = l.strip_prefix("export ").map(str::trim_start).unwrap_or(l);
+        l.split_once('=').filter(|(n, _)| *n == name).map(|(_, v)| v.trim())
+    });
+    let raw = line.last()?;
+    let v = if let Some(inner) = raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+        inner.replace(r"'\''", "'")
+    } else {
+        raw.trim_matches('"').to_string()
+    };
+    (!v.is_empty()).then_some(v)
+}
+
+fn key_for(env: &str) -> Option<String> {
+    std::fs::read_to_string(secrets_path()).ok().and_then(|t| key_value(&t, env)).or_else(|| std::env::var(env).ok().filter(|v| !v.is_empty()))
+}
+
+/// How a test request is made, from the model's SDK in the models.dev cache.
+#[derive(Debug, PartialEq)]
+pub enum Wire {
+    Anthropic,
+    Google,
+    OpenAi,
+    /// OpenAI-compatible chat completions (OpenRouter, OpenCode's own, local endpoints).
+    Chat,
+}
+
+/// (wire, base URL) of a model: its own override, else its provider's, else the SDK's default.
+pub fn route(cache: &Value, provider: &str, model: &str) -> Option<(Wire, String)> {
+    let p = &cache[provider];
+    let m = &p["models"][model];
+    let npm = m["provider"]["npm"].as_str().or(p["npm"].as_str()).unwrap_or(match provider {
+        "anthropic" => "@ai-sdk/anthropic",
+        "google" => "@ai-sdk/google",
+        "openai" => "@ai-sdk/openai",
+        _ => "",
+    });
+    let api = m["provider"]["api"].as_str().or(p["api"].as_str()).map(|s| s.trim_end_matches('/').to_string());
+    let (wire, default) = match npm {
+        "@ai-sdk/anthropic" => (Wire::Anthropic, Some("https://api.anthropic.com/v1")),
+        "@ai-sdk/google" => (Wire::Google, Some("https://generativelanguage.googleapis.com/v1beta")),
+        "@ai-sdk/openai" => (Wire::OpenAi, Some("https://api.openai.com/v1")),
+        "@openrouter/ai-sdk-provider" => (Wire::Chat, Some("https://openrouter.ai/api/v1")),
+        _ => (Wire::Chat, None),
+    };
+    Some((wire, api.or(default.map(str::to_string))?))
+}
+
+/// One tiny request ("Say OK", at most 16 tokens out) to the entry's model: its round trip in ms, or
+/// the provider's error.
+pub fn test(entry: &Entry, local_url: &str) -> Result<u64, String> {
+    let p = entry.info();
+    let (wire, base) = if p.id == LOCAL {
+        (Wire::Chat, local_url.trim_end_matches('/').to_string())
+    } else {
+        let cache: Value = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        route(&cache, p.id, &entry.model).ok_or_else(|| crate::i18n::t("test_no_route").to_string())?
+    };
+    let key = match p.env {
+        Some(env) => Some(key_for(env).ok_or_else(|| crate::i18n::tf("test_no_key", env))?),
+        None => None,
+    };
+    let ask = "Say OK";
+    let (url, body) = match wire {
+        Wire::Anthropic => (format!("{base}/messages"), json!({ "model": entry.model, "max_tokens": 16, "messages": [{ "role": "user", "content": ask }] })),
+        Wire::Google => (format!("{base}/models/{}:generateContent", entry.model), json!({ "contents": [{ "parts": [{ "text": ask }] }], "generationConfig": { "maxOutputTokens": 16 } })),
+        Wire::OpenAi => (format!("{base}/chat/completions"), json!({ "model": entry.model, "max_completion_tokens": 16, "messages": [{ "role": "user", "content": ask }] })),
+        Wire::Chat => (format!("{base}/chat/completions"), json!({ "model": entry.model, "max_tokens": 16, "messages": [{ "role": "user", "content": ask }] })),
+    };
+    let mut req = agent().post(&url).set("content-type", "application/json");
+    if let Some(k) = &key {
+        req = match wire {
+            Wire::Anthropic => {
+                let r = req.set("x-api-key", k).set("anthropic-version", "2023-06-01");
+                // OpenCode's own Anthropic route takes its key as a bearer token too.
+                if base.contains("api.anthropic.com") { r } else { r.set("authorization", &format!("Bearer {k}")) }
+            }
+            Wire::Google => req.set("x-goog-api-key", k),
+            Wire::OpenAi | Wire::Chat => req.set("authorization", &format!("Bearer {k}")),
+        };
+    }
+    let started = Instant::now();
+    req.send_json(body).map_err(short_err)?;
+    Ok(started.elapsed().as_millis() as u64)
+}
+
+/// "429 · Free usage limit reached": the status and the provider's message, short.
+fn short_err(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, resp) => {
+            let body = resp.into_string().unwrap_or_default();
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let msg = v["error"]["message"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).map(str::to_string).unwrap_or(body);
+            let msg: String = msg.split(". ").next().unwrap_or("").chars().take(90).collect();
+            if msg.trim().is_empty() { code.to_string() } else { format!("{code} · {}", msg.trim()) }
+        }
+        ureq::Error::Transport(t) => t.message().map(str::to_string).unwrap_or_else(|| t.kind().to_string()).chars().take(90).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chain_merges_with_catalog() {
+        let v: Value = serde_json::from_str(r#"{"chain":[{"model":"opencode-go/glm-5.3","on":true},{"model":"opencode/deepseek-v4.1-flash-free","on":false},{"model":"opencode-go/other"},{"model":"nobody/x"},{"model":"ollama/llama3.2:3b"}]}"#).unwrap();
+        let e = entries(&v);
+        assert_eq!(e.len(), CATALOG.len());
+        assert_eq!(e[0].value(), "opencode-go/glm-5.3");
+        assert!(e[0].on && !e[1].on);
+        assert_eq!(e[2].value(), "ollama/llama3.2:3b");
+        assert!(e[2].on);
+        assert!(e[3..].iter().all(|x| !x.on && x.model.is_empty()));
+        assert_eq!(entries(&Value::Null).len(), CATALOG.len());
+    }
+
+    #[test]
+    fn models_and_routes() {
+        let cache: Value = serde_json::from_str(
+            r#"{"opencode":{"npm":"@ai-sdk/openai-compatible","api":"https://opencode.ai/inference/openai/v1","models":{
+                "b-free":{"name":"B Free","tool_call":true,"cost":{"input":0,"output":0}},
+                "a-paid":{"name":"A","tool_call":true,"cost":{"input":1,"output":2},"provider":{"npm":"@ai-sdk/anthropic","api":"https://opencode.ai/inference/anthropic/v1"}},
+                "img":{"name":"Img","tool_call":true,"modalities":{"output":["image"]}},
+                "notools":{"name":"N","tool_call":false}}},
+              "anthropic":{"npm":"@ai-sdk/anthropic","models":{"claude-x":{"tool_call":true}}}}"#,
+        )
+        .unwrap();
+        let m = models_of(&cache, "opencode");
+        assert_eq!(m.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), vec!["b-free", "a-paid"]);
+        assert_eq!(route(&cache, "opencode", "b-free"), Some((Wire::Chat, "https://opencode.ai/inference/openai/v1".to_string())));
+        assert_eq!(route(&cache, "opencode", "a-paid"), Some((Wire::Anthropic, "https://opencode.ai/inference/anthropic/v1".to_string())));
+        assert_eq!(route(&cache, "anthropic", "claude-x"), Some((Wire::Anthropic, "https://api.anthropic.com/v1".to_string())));
+        assert_eq!(route(&Value::Null, "google", "g"), Some((Wire::Google, "https://generativelanguage.googleapis.com/v1beta".to_string())));
+        assert_eq!(route(&Value::Null, "opencode-go", "g"), None);
+    }
+
+    #[test]
+    fn key_values() {
+        let text = "# k\nexport OPENAI_API_KEY='it'\\''s'\nOPENROUTER_API_KEY=\"sk-or\"\nEMPTY_KEY=\nOPENROUTER_API_KEY=plain\n";
+        assert_eq!(key_value(text, "OPENAI_API_KEY").as_deref(), Some("it's"));
+        assert_eq!(key_value(text, "OPENROUTER_API_KEY").as_deref(), Some("plain"));
+        assert_eq!(key_value(text, "EMPTY_KEY"), None);
+        assert_eq!(key_value(text, "MISSING"), None);
+    }
+}

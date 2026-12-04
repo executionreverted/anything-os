@@ -133,6 +133,7 @@ pub const ITEMS: &[Item] = items![
     "heartbeat", "agent", "l_heartbeat", "h_heartbeat", "interval review aralık";
     "model_prefs", "agent", "l_model_prefs", "", "model thinking effort düşünme";
     "api_keys", "agent", "l_api_keys", "", "key token secret anthropic openai anahtar gizli";
+    "providers", "agent", "l_providers", "", "provider fallback quota openrouter anthropic openai gemini ollama local llama sağlayıcı kota yedek yerel";
     "restart_agent", "agent", "l_restart_agent", "", "reconnect yeniden bağlan";
     "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
     "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";

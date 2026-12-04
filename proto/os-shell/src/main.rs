@@ -26,6 +26,7 @@ mod desktop;
 mod dock;
 mod emoji;
 mod expanded;
+mod fallback;
 mod fx;
 mod hyprws;
 mod i18n;
@@ -318,6 +319,8 @@ pub struct Shell {
     offline: Option<offline::Offline>,
     watch: offline::Watch,
     last_prompt: Option<(PromptKind, String)>,
+    /// Provider cool-downs and this turn's refusals (fallback.rs).
+    fallback: fallback::Fallback,
     /// The bar's agent dropdown should open on its model list or its TODAY tab.
     bar_agent: Option<topbar::AgentView>,
 }
@@ -400,6 +403,7 @@ impl Shell {
             offline: None,
             watch: offline::Watch::new(),
             last_prompt: None,
+            fallback: fallback::Fallback::load(),
             bar_agent: None,
         };
         attic::purge();
@@ -426,7 +430,7 @@ impl Shell {
         // A fresh harness gets a fresh chance: a refusal is only known again when it happens again.
         self.offline = None;
         self.sys(format!("connecting to agent: {}", self.agent_cmd));
-        match acp::Client::spawn(&self.agent_cmd, &[], None) {
+        match acp::Client::spawn(&self.agent_cmd, &fallback::agent_env(&self.agent_cmd), None) {
             Ok(mut client) => {
                 let id = client.request(
                     "initialize",
@@ -471,6 +475,7 @@ impl Shell {
         self.current_kind = kind;
         self.begin_turn(kind, text);
         self.remember_prompt(kind, text);
+        self.fallback.begin(text);
         self.watch.start();
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
         let text = format!("{text}\n\n{}", self.desktop_context(kind));
@@ -605,7 +610,7 @@ impl Shell {
                 }
                 Pending::Prompt if offline::classify(&msg).is_some() => {
                     self.sys(format!("agent error: {msg}"));
-                    self.go_offline(offline::classify(&msg).expect("a refusal"));
+                    self.refused(offline::classify(&msg).expect("a refusal"));
                 }
                 _ => {
                     self.sys(format!("agent error: {msg}"));
@@ -1001,7 +1006,12 @@ impl Shell {
                 self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt()));
             }
         }
-        if self.state == AgentState::Idle && self.session_id.is_some() {
+        // A prompt waits while the model changes; before it goes out, the provider list may change the model.
+        let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
+        let front = self.queue.front().map(|(_, t)| t.clone()).filter(|_| ready);
+        let switching = front.is_some_and(|t| self.prefer_model(&t));
+        changed |= switching;
+        if ready && !switching {
             if let Some((kind, next)) = self.queue.pop_front() {
                 if kind == PromptKind::User {
                     log::info!("[user] {next}");

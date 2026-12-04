@@ -2,9 +2,11 @@
 //! a bad key). The refusal reaches the shell as a session/prompt error, as a turn that ends with
 //! nothing, or not at all (the harness retries in silence): then OpenCode's log tells
 //! (`~/.local/share/opencode/log`, `level=ERROR ... session.id=<id> ... error.error="..."`).
-//! Offline, the bar's agent module reads OFFLINE: QUOTA (red), the caption carries the reason and the
-//! Island offers SWITCH MODEL (the bar's model list) and RETRY (the last prompt again). A new message
-//! from the user is a retry too.
+//! A refusal first goes to the provider fallback (fallback.rs): the next enabled provider takes the
+//! same prompt. Only when every provider refused is the agent offline: the bar's agent module reads
+//! OFFLINE: QUOTA (red), its dropdown lists each provider tried and why, the caption carries the reason
+//! and the Island offers SWITCH MODEL (the bar's model list) and RETRY (the last prompt again). A new
+//! message from the user is a retry too.
 use crate::island::{Choice, ChoiceAction, Choices};
 use crate::{i18n, AgentState, PromptKind, Shell};
 use serde_json::json;
@@ -12,8 +14,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// A turn silent this long gets its harness log checked for a refusal.
-pub(crate) const SILENT: Duration = Duration::from_secs(45);
+/// A turn silent this long gets its harness log checked for a refusal. OpenCode keeps retrying a 429
+/// with backoff and says nothing over ACP, while its log has the refusal from the first attempt on;
+/// short, so the fallback (fallback.rs) takes over within seconds.
+pub(crate) const SILENT: Duration = Duration::from_secs(12);
 /// While it stays silent, the log is checked again this often.
 const RECHECK: Duration = Duration::from_secs(5);
 /// The log is read from where it ended when the turn started, at most this much.
@@ -24,6 +28,8 @@ pub(crate) enum Cause {
     Quota,
     Balance,
     Auth,
+    /// The provider's servers failed (5xx, overloaded).
+    Server,
 }
 
 impl Cause {
@@ -33,7 +39,22 @@ impl Cause {
             Cause::Quota => "offline_quota",
             Cause::Balance => "offline_balance",
             Cause::Auth => "offline_auth",
+            Cause::Server => "offline_server",
         })
+    }
+
+    /// The name kept in the shell's provider state file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Cause::Quota => "quota",
+            Cause::Balance => "balance",
+            Cause::Auth => "auth",
+            Cause::Server => "server",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Cause> {
+        [Cause::Quota, Cause::Balance, Cause::Auth, Cause::Server].into_iter().find(|c| c.id() == id)
     }
 }
 
@@ -42,6 +63,10 @@ pub(crate) struct Offline {
     pub cause: Cause,
     /// The provider's own words, first sentence ("Free usage limit reached").
     pub detail: String,
+    /// When the provider says its limit resets ("try again in 2h", "retry after 60").
+    pub reset: Option<Duration>,
+    /// Every provider the fallback tried for this turn (fallback.rs), shown by the bar's agent dropdown.
+    pub tried: Vec<crate::fallback::Tried>,
 }
 
 /// Is this error text a provider refusal?
@@ -54,10 +79,67 @@ pub(crate) fn classify(text: &str) -> Option<Offline> {
         Cause::Quota
     } else if has(&["unauthorized", "invalid api key", "invalid x-api-key", "authentication", "api key not", "missing api key", "401"]) {
         Cause::Auth
+    } else if has(&["internal server error", "bad gateway", "service unavailable", "gateway timeout", "overloaded", "server error"]) {
+        Cause::Server
     } else {
         return None;
     };
-    Some(Offline { cause, detail: first_sentence(text) })
+    Some(Offline { cause, detail: first_sentence(text), reset: reset_after(&t), tried: Vec::new() })
+}
+
+/// How long until a limit resets, when the (lowercase) error says so: "try again in 1h 20m",
+/// "retry after 60" (seconds), "resets in 45 minutes", "resets at 2026-12-04T00:00:00Z". At most a day.
+pub(crate) fn reset_after(t: &str) -> Option<Duration> {
+    const DAY: u64 = 86_400;
+    for anchor in ["reset at ", "resets at "] {
+        if let Some((_, rest)) = t.split_once(anchor) {
+            let stamp = rest.split_whitespace().next().unwrap_or("").trim_end_matches(['.', ',', ')']);
+            if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&stamp.to_uppercase()) {
+                let secs = (at.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64;
+                return Some(Duration::from_secs(secs.min(DAY)));
+            }
+        }
+    }
+    let anchors = ["try again in ", "retry after ", "retry-after: ", "retry in ", "resets in ", "reset in ", "reset after "];
+    let rest = anchors.iter().find_map(|a| t.split_once(a).map(|(_, r)| r))?;
+    // Numbers each followed by a unit ("1h 20m", "37m12s", "45 minutes"); a bare number is seconds.
+    let mut secs = 0u64;
+    let mut found = false;
+    let mut chars = rest.chars().peekable();
+    loop {
+        while chars.peek().map_or(false, |c| *c == ' ' || *c == ',') {
+            chars.next();
+        }
+        let mut num = String::new();
+        while let Some(c) = chars.peek().copied().filter(|c| c.is_ascii_digit() || *c == '.') {
+            num.push(c);
+            chars.next();
+        }
+        let Ok(n) = num.parse::<f64>() else { break };
+        while chars.peek() == Some(&' ') {
+            chars.next();
+        }
+        let mut unit = String::new();
+        while let Some(c) = chars.peek().copied().filter(|c| c.is_ascii_alphabetic()) {
+            unit.push(c);
+            chars.next();
+        }
+        let scale = match unit.as_str() {
+            "d" | "day" | "days" => 86_400.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+            "" | "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+            "ms" => 0.001,
+            _ => break,
+        };
+        secs += (n * scale).ceil() as u64;
+        found = true;
+        // Seconds end the span ("37m12s"); a larger unit may be followed by a smaller one ("1h 20m").
+        if scale < 60.0 {
+            break;
+        }
+    }
+    found.then(|| Duration::from_secs(secs.min(DAY)))
 }
 
 /// The message without its error-class prefix, up to its first full stop.
@@ -133,11 +215,16 @@ impl Watch {
 }
 
 impl Offline {
+    /// The provider's words, or that every provider failed when the fallback went through several.
+    pub fn title(&self) -> String {
+        if self.tried.len() > 1 { i18n::t("offline_all_failed").to_string() } else { self.detail.clone() }
+    }
+
     /// The Island's line: the provider's reason, the bar's model list and the last prompt again.
     fn choices(&self) -> Choices {
         let chip = |key: &'static str, cmd: &str, primary: bool| Choice { label: i18n::t(key).to_string(), action: ChoiceAction::Run(cmd.to_string()), primary };
         Choices {
-            title: self.detail.clone(),
+            title: self.title(),
             items: vec![chip("choice_switch_model", "/agent-models", true), chip("retry", "/retry", false)],
             transient: false,
         }
@@ -162,7 +249,7 @@ impl Shell {
         }
         match self.refusal_in_log() {
             Some(off) => {
-                self.go_offline(off);
+                self.refused(off);
                 true
             }
             None => false,
@@ -173,7 +260,7 @@ impl Shell {
     pub(crate) fn check_empty_turn(&mut self) {
         self.watch.checked = None;
         if let Some(off) = self.refusal_in_log() {
-            self.go_offline(off);
+            self.refused(off);
         }
     }
 
@@ -189,7 +276,7 @@ impl Shell {
         self.streaming = None;
         self.end_building();
         self.state = AgentState::Offline;
-        self.show_caption(i18n::t("offline_title"), &off.detail, true, 0.0);
+        self.show_caption(i18n::t("offline_title"), &off.title(), true, 0.0);
         self.island.choices = Some(off.choices());
         self.fx(crate::fx::Fx::Error, None);
         self.offline = Some(off);
@@ -208,12 +295,13 @@ impl Shell {
         true
     }
 
-    /// `/retry`: the last prompt again.
+    /// `/retry`: the last prompt again, every provider gets a new chance at it.
     pub(crate) fn retry(&mut self) {
         let last = self.last_prompt.clone();
         if !self.back_online() {
             return;
         }
+        self.fallback.new_chance();
         if let Some((kind, text)) = last {
             if !self.queue.iter().any(|(_, t)| *t == text) {
                 self.queue.push_front((kind, text));
@@ -247,13 +335,31 @@ mod tests {
     #[test]
     fn refusals() {
         let q = classify("AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe").unwrap();
-        assert_eq!(q, Offline { cause: Cause::Quota, detail: "Free usage limit reached".into() });
+        assert_eq!(q, Offline { cause: Cause::Quota, detail: "Free usage limit reached".into(), reset: None, tried: Vec::new() });
         let b = classify("AI_APICallError: Insufficient balance. Top up at https://opencode.ai/console").unwrap();
         assert_eq!(b.cause, Cause::Balance);
         assert_eq!(b.detail, "Insufficient balance");
         assert_eq!(classify("401 Unauthorized: invalid x-api-key").map(|o| o.cause), Some(Cause::Auth));
         assert_eq!(classify("AI_RetryError: Failed after 3 attempts. Last error: Free usage limit reached. x").map(|o| o.detail), Some("Free usage limit reached".into()));
         assert_eq!(classify("connection reset by peer"), None);
+        assert_eq!(classify("AI_APICallError: Service Unavailable").map(|o| o.cause), Some(Cause::Server));
+        assert_eq!(classify("429 Too Many Requests: rate limit, try again in 37m12s.").and_then(|o| o.reset), Some(Duration::from_secs(37 * 60 + 12)));
+    }
+
+    #[test]
+    fn reset_times() {
+        let r = |t: &str| reset_after(t).map(|d| d.as_secs());
+        assert_eq!(r("free usage limit reached. try again in 1h 20m"), Some(4800));
+        assert_eq!(r("rate limited, retry after 60"), Some(60));
+        assert_eq!(r("retry-after: 30 seconds"), Some(30));
+        assert_eq!(r("quota resets in 45 minutes."), Some(2700));
+        assert_eq!(r("try again in 2 days"), Some(86_400));
+        assert_eq!(r("try again in a while"), None);
+        assert_eq!(r("try again in 90 s and then"), Some(90));
+        assert_eq!(r("free usage limit reached"), None);
+        let later = (chrono::Utc::now() + chrono::Duration::minutes(90)).format("%Y-%m-%dT%H:%M:%SZ").to_string().to_lowercase();
+        let secs = r(&format!("your quota resets at {later}.")).unwrap();
+        assert!((5390..=5400).contains(&secs), "{secs}");
     }
 
     #[test]

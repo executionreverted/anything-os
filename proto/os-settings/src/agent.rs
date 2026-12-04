@@ -1,8 +1,9 @@
 //! The OS agent: harness (ACP command), heartbeat and the model preferences the shell's orb saves —
 //! all in ~/.config/os/agent.json, same keys as the shell ("agent_cmd", "heartbeat_secs", and one key
 //! per ACP config option id, e.g. "model", "effort"). API keys live in ~/.config/os/secrets.env
-//! (mode 600, sourced by os-session at login). This module only ever reports whether a key is set;
-//! values are written, never read back, shown or logged.
+//! (mode 600, sourced by os-session at login and again by the shell whenever the agent starts). This
+//! module only ever reports whether a key is set; values are written, never read back, shown or logged
+//! (a provider TEST reads one for its request alone, providers.rs).
 use crate::sys::{agent_path, config_dir, home_dir, read_json, remove_json_key, running, which, write_private};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -70,6 +71,8 @@ pub struct AgentCfg {
     pub shell_running: bool,
     /// How permission requests are handled: "ask" | "session" | "all".
     pub approvals: String,
+    /// The fallback providers (providers.rs).
+    pub providers: crate::providers::Providers,
 }
 
 pub fn secrets_path() -> PathBuf {
@@ -101,7 +104,7 @@ pub fn load() -> Result<AgentCfg, String> {
     let path = secrets_path();
     let secrets_mode = std::fs::metadata(&path).ok().map(|m| m.permissions().mode() & 0o777);
     let names = std::fs::read_to_string(&path).map(|t| key_names(&t)).unwrap_or_default();
-    Ok(AgentCfg { cmd, heartbeat_secs, installed, prefs, keys: key_states(&names), secrets_mode, shell_running: running("os-shell"), approvals })
+    Ok(AgentCfg { cmd, heartbeat_secs, installed, prefs, keys: key_states(&names), secrets_mode, shell_running: running("os-shell"), approvals, providers: crate::providers::load() })
 }
 
 /// Known providers first, then any other variable in the file.

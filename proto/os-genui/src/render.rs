@@ -323,7 +323,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let rows = spans.iter().sum::<usize>().div_ceil(cols).max(1) as f32;
         let (bw, _) = self.host.body();
         let unit = (bw - gap * (cols as f32 - 1.0)) / cols as f32;
-        let width = |span: usize| unit * span as f32 + gap * (span as f32 - 1.0);
+        // Whole px: a row whose spans add up to the columns must not wrap when layout rounds its cells up.
+        let width = |span: usize| (unit * span as f32 + gap * (span as f32 - 1.0)).floor();
         let kids = self.kids(el, path, |i, (_, h)| (width(spans[i]), (h - gap * (rows - 1.0)) / rows), cx);
         div()
             .flex()

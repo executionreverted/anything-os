@@ -9,7 +9,8 @@
 //! way, a top segment switching kind crossfades the old content out). Segments are stacked from the
 //! dock upwards on their *current* heights, so the body never tears while it moves. The outline of each attached run is one rounded orthogonal polygon with
 //! concave fillets at the joins; the whole Island is painted as one path fill (plus the ice tint, the
-//! same path again), one 1 px path stroke and a bevel quad on the top of each run. There are no
+//! same path again), one 1 px path stroke and a bevel quad on the top of each run, on whole device
+//! pixels with the stroke just inside the fill, so the edge is equally sharp in every frame. There are no
 //! per-segment fills, so a join can never show a doubled-alpha seam. Paths are antialiased
 //! analytically by gpui's path tiles (no MSAA needed), so llvmpipe draws the same edges as a GPU.
 //!
@@ -646,6 +647,55 @@ fn contour(run: &[&Placed]) -> Vec<Corner> {
         .collect()
 }
 
+/// Width of the Island's edge and of its lit top edge.
+const EDGE: f32 = 1.0;
+
+/// A contour with its vertices on whole device pixels.
+fn snapped(mut c: Vec<Corner>, scale: f32) -> Vec<Corner> {
+    for k in &mut c {
+        k.0 = (k.0 * scale).round() / scale;
+        k.1 = (k.1 * scale).round() / scale;
+    }
+    c
+}
+
+/// A contour moved inward by `d`: a stroke 2·d wide traced on it covers exactly the band of the
+/// shape within 2·d of its outline. Convex corners lose `d` of their radius and concave ones gain it,
+/// so the band keeps one width round the arcs.
+fn inset(c: &[Corner], d: f32) -> Vec<Corner> {
+    let n = c.len();
+    // The unit direction from vertex k to the nearest vertex at another place, walking `step`.
+    let toward = |k: usize, step: usize| {
+        (1..n).map(|i| (k + i * step) % n).find_map(|j| {
+            let (dx, dy) = (c[j].0 - c[k].0, c[j].1 - c[k].1);
+            let l = (dx * dx + dy * dy).sqrt();
+            (l > 1e-3).then(|| (dx / l, dy / l))
+        })
+    };
+    // Walked clockwise on screen (y down), the inside lies to the right of the direction of travel.
+    let inward = |d: (f32, f32)| (-d.1, d.0);
+    (0..n)
+        .map(|k| {
+            let (Some(out), Some(back)) = (toward(k, 1), toward(k, n - 1)) else { return c[k] };
+            let into = (-back.0, -back.1);
+            let (n1, n2) = (inward(into), inward(out));
+            // Both edges move in by d: the vertex moves by the sum of the normals (perpendicular edges)
+            // or by one of them (a straight run through a join of equal widths).
+            let dot = n1.0 * n2.0 + n1.1 * n2.1;
+            let off = (n1.0 + n2.0 - dot * n1.0, n1.1 + n2.1 - dot * n1.1);
+            let turn = into.0 * out.1 - into.1 * out.0;
+            let r = if turn > 0.0 {
+                (c[k].2 - d).max(0.0)
+            } else if turn < 0.0 {
+                c[k].2 + d
+            } else {
+                c[k].2
+            };
+            (c[k].0 + off.0 * d, c[k].1 + off.1 * d, r)
+        })
+        .collect()
+}
+
 /// Adds one rounded contour to a path: straight edges, each corner a cubic quarter circle.
 fn trace(b: &mut PathBuilder, c: &[Corner]) {
     let n = c.len();
@@ -680,7 +730,7 @@ fn trace(b: &mut PathBuilder, c: &[Corner]) {
 /// A 1 px stroke along a contour's top edge, from the top-left corner's side through both top arcs to the
 /// top-right corner's side (the corners are walked clockwise from the top-left, as in `trace`).
 fn top_edge(c: &[Corner]) -> PathBuilder {
-    let mut b = PathBuilder::stroke(px(1.0));
+    let mut b = PathBuilder::stroke(px(EDGE));
     let n = c.len();
     if n < 3 {
         return b;
@@ -719,11 +769,18 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
             if contours.is_empty() {
                 return;
             }
+            // On whole device pixels, with the 1 px edge on the outermost pixel ring inside the fill (as a
+            // div's border lies): the edge is equally sharp in every frame of a morph and at rest. On the
+            // springs' fractional values it was smeared over two rows, differently every frame, and the
+            // whole outline changed at once when they settled.
+            let scale = window.scale_factor();
+            let contours: Vec<Vec<Corner>> = contours.into_iter().map(|c| snapped(c, scale)).collect();
+            let rings: Vec<Vec<Corner>> = contours.iter().map(|c| inset(c, EDGE / 2.0)).collect();
             let mut fill_path = PathBuilder::fill();
-            let mut edge_path = PathBuilder::stroke(px(1.0));
-            for c in &contours {
+            let mut edge_path = PathBuilder::stroke(px(EDGE));
+            for (c, ring) in contours.iter().zip(&rings) {
                 trace(&mut fill_path, c);
-                trace(&mut edge_path, c);
+                trace(&mut edge_path, ring);
             }
             if let Ok(path) = fill_path.build() {
                 window.paint_path(path.clone(), glass.fill);
@@ -746,7 +803,7 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 }
                 // The lit top edge runs through both top corners' arcs down to their sides, so it follows the
                 // border's radius instead of stopping where the corners begin.
-                if let Ok(path) = top_edge(c).build() {
+                if let Ok(path) = top_edge(&rings[i]).build() {
                     let shade = linear_gradient(90.0, linear_color_stop(glass.bevel_l, 0.0), linear_color_stop(glass.bevel_r, 1.0));
                     window.paint_path(path, shade);
                 }
@@ -802,6 +859,35 @@ mod tests {
         assert_eq!(c[3], (400.0, 100.0, 24.0));
         // The radii never exceed half an edge (the tab is 30 tall: 12 fits).
         assert!(c.iter().all(|k| k.2 <= 24.0));
+    }
+
+    #[test]
+    fn the_edge_ring_lies_half_a_pixel_inside_the_outline() {
+        let dock = seg(Slot::Dock, 0.0, 100.0, 400.0, 90.0, 24.0);
+        let tab = seg(Slot::Caption, 100.0, 70.0, 200.0, 30.0, 12.0);
+        let c = &outlines(&[dock, tab])[0];
+        let ring = inset(c, 0.5);
+        // The tab's top-left: in by half a pixel on both edges, its convex radius half a pixel smaller.
+        assert_eq!(ring[0], (100.5, 70.5, 11.5));
+        // The concave join on the right: the dock's top edge moves down, the tab's side moves left.
+        assert_eq!(ring[2], (299.5, 100.5, 10.5));
+        assert_eq!(ring[3], (399.5, 100.5, 23.5));
+        // The dock's bottom-left.
+        assert_eq!(ring[5], (0.5, 189.5, 23.5));
+    }
+
+    #[test]
+    fn equal_widths_keep_a_straight_edge_ring() {
+        let dock = seg(Slot::Dock, 0.0, 100.0, 400.0, 90.0, 24.0);
+        let tray = seg(Slot::Tray, 0.0, 60.0, 400.0, 40.0, 14.0);
+        let ring = inset(&outlines(&[dock, tray])[0], 0.5);
+        assert!(ring[2..4].iter().all(|k| k.0 == 399.5 && k.1 == 100.0));
+    }
+
+    #[test]
+    fn snapping_puts_vertices_on_device_pixels() {
+        let c = snapped(vec![(10.3, 20.6, 4.0), (110.49, 20.6, 4.0)], 2.0);
+        assert_eq!(c, vec![(10.5, 20.5, 4.0), (110.5, 20.5, 4.0)]);
     }
 
     #[test]

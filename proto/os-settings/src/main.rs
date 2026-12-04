@@ -24,6 +24,7 @@ mod keyboard;
 mod notify;
 mod power;
 mod prefs;
+mod providers;
 mod sections;
 mod snapshots;
 mod sys;
@@ -225,6 +226,12 @@ pub struct Settings {
     pub cmd_edit: String,
     pub secret_name: Option<String>,
     pub secret_edit: String,
+    /// The provider row (CATALOG index) the key field opened from; None: the API KEYS module.
+    pub secret_row: Option<usize>,
+    /// Provider TEST results by CATALOG index (None while the request runs).
+    pub provider_tests: HashMap<usize, Option<Result<u64, String>>>,
+    /// The model picker's list: (model id, label).
+    pub models: Load<Vec<(String, String)>>,
     pub agent_msg: Msg,
     /// Agent module that shows `agent_msg`.
     pub agent_msg_at: usize,
@@ -340,6 +347,9 @@ impl Settings {
             cmd_edit: String::new(),
             secret_name: None,
             secret_edit: String::new(),
+            secret_row: None,
+            provider_tests: HashMap::new(),
+            models: Load::Loading,
             agent_msg: None,
             agent_msg_at: 0,
             grants: Load::Loading,
@@ -761,6 +771,7 @@ impl Settings {
             let placeholder = i18n::t(match p.kind {
                 sections::picker::PickKind::Zone => "zone_search",
                 sections::picker::PickKind::Layout => "layout_search",
+                sections::picker::PickKind::Model(_) => "model_search",
             });
             self.inputs[&Field::Picker].update(cx, |i, cx| i.set_placeholder(placeholder, cx));
         }

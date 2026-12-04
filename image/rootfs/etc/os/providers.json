@@ -1,0 +1,7 @@
+{
+  "chain": [
+    { "model": "opencode/deepseek-v4.1-flash-free", "on": true },
+    { "model": "opencode-go/deepseek-v4.1-flash", "on": true }
+  ],
+  "local_url": "http://localhost:11434/v1"
+}

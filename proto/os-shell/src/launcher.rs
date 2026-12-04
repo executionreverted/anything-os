@@ -617,7 +617,9 @@ impl Shell {
     /// The launcher's size in the Island.
     pub(crate) fn launcher_target(&self, vw: f32) -> Target {
         let l = &self.island.launcher;
-        let w = (vw - 120.0).min(520.0);
+        // Clearly wider than the dock under it, so the morph reads as a panel growing out of the Island
+        // rather than a ledge a few pixels wider than the dock.
+        let w = (vw - 120.0).min(660.0);
         let body = match l.mode {
             Mode::Apps | Mode::Clipboard => l.count() as f32 * ROW_H,
             Mode::Emoji => l.count().div_ceil(GRID_COLS).clamp(1, GRID_ROWS) as f32 * CELL_H + FOOT_H,

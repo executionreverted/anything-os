@@ -1,6 +1,6 @@
 //! The agent dropdown's second tab, TODAY: the activity ledger (ledger.rs) as a timeline, newest first.
 //! Each row is the time, the act's icon, its label and target, and an undo key when the act can be
-//! undone. Also the tab keys both tabs share and the offline row of the agent tab.
+//! undone. Also the tab keys both tabs share and the offline rows of the agent tab.
 use super::panels::{nothing, Rows, HEAD, ROW};
 use super::ui::{key, label, line, value};
 use crate::i18n;
@@ -50,7 +50,18 @@ impl Bar {
                 bar.close(cx);
             }),
         );
-        line(value(off.detail.clone(), style::red()), retry).into_any_element() // red: NEEDS-YOU (the provider refused)
+        line(value(off.title(), style::red()), retry).into_any_element() // red: NEEDS-YOU (the provider refused)
+    }
+
+    /// Offline after the fallback: one row per provider tried, its words and its rest.
+    pub(super) fn tried_rows(off: &Offline) -> Vec<AnyElement> {
+        off.tried
+            .iter()
+            .map(|t| {
+                let words = div().flex().gap(px(8.0)).child(value(t.name.clone(), style::text())).child(value(t.detail.clone(), style::muted()));
+                line(words, value(t.rest(), style::faint())).into_any_element()
+            })
+            .collect()
     }
 
     pub(super) fn ledger_panel(&mut self, shell: &Snap, cx: &mut Context<Self>) -> Rows {
