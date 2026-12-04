@@ -49,7 +49,7 @@ Claude Code and Codex optional; Settings > Agent).
 | Keyboard shortcuts | `shortcuts`, then `shortcut_set` | [reference/desktop.md](reference/desktop.md) |
 | Workspaces 1-9 (what each is for, apps, tiles) | `workspace_update` / `workspace_create` (proposals the user accepts) | [reference/desktop.md](reference/desktop.md) |
 | Windows | `windows`, `window`, `window_close`; read-only `hyprctl -j` queries | [reference/desktop.md](reference/desktop.md) |
-| Something on the desktop | a tile: `tile_kit` first | the `tile-builder` skill |
+| Something on the desktop | a tile: catalog kit first (`tile_kit`), icon-first keys, the size that fits the content | the `tile-builder` skill |
 | Something that repeats or reacts to an event | an automation: `rule_create` | [reference/automations.md](reference/automations.md) |
 | One reminder at a time; a note on a day | `remind`; `day_note` | [reference/automations.md](reference/automations.md) |
 | Remember a fact or preference | `memory_save` (never secrets) | [reference/automations.md](reference/automations.md) |

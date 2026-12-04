@@ -8,6 +8,23 @@ description: Builds desktop tiles on this OS fast and well (live data cards, sma
 A tile is an answer or a small app on the desktop, drawn by the OS in the Paper Instrument look.
 Tiles are a layer under the windows: glanceable, quiet at rest, never a document.
 
+## The owner's rules
+
+1. Tiles are a layer under the windows: never reserve room for them beside a window.
+2. A window a tile opens floats centred on the current workspace, or the shell switches to the
+   workspace it belongs to (coming: the shell does this itself; do not script it).
+3. Buttons are icon-first: an `icon` on every key and chip, a short verb label at most.
+4. The size fits the content: two lines are a 1x1 or 2x1, never a big tile (the checks enforce it).
+5. Responsive tiles (coming): a designed view per size in a `views` map (size -> spec, one shared
+   state; a size without its own view uses the nearest smaller one). Supply at least the smallest
+   size and the default size. Until it lands only recipe tiles have smaller designs (`variants`,
+   made by the OS) and a spec is drawn at one size.
+6. Catalog kits first (tile_kit), a spec last.
+7. Free bento placement (coming): explicit cells per workspace. Today the OS places tiles itself;
+   `arrange` only when the user asks for another order or size.
+8. Media in tiles (coming): images are available (Image, `import_image`); animations, video and 3D
+   are not yet.
+
 ## Fastest first
 
 1. **A kit** (`tile_kit {kit, params, id?, title?, size?}`): one short call, designed and checked by
@@ -29,7 +46,7 @@ list every component, prop, kit and limit of the running system.
 
 ## Rules the checks enforce
 
-- **Size fits content.** Default 2x1. Sizes: 1x1, 2x1, 3x1, 2x2, 1x2, 3x2, 4x2, 6x1. Prefer 1x1 and
+- **Size fits content.** Default 2x1. There is no size above 4x2 / 6x1. Sizes: 1x1, 2x1, 3x1, 2x2, 1x2, 3x2, 4x2, 6x1. Prefer 1x1 and
   2x1; 3x2 and larger only when asked. A tile filled under 60% moves to the smaller size its content
   fits (`FIXED: size ...`), under 40% it is refused. Density budget (lines): 1x1 2, 2x1/1x2 4, 3x1 7,
   2x2 8, 6x1 10, 3x2 12, 4x2 14. At most 40 words; labels at most 18 characters, values at most 10.

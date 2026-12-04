@@ -12,7 +12,9 @@ prompts, file pickers, Settings and small utilities float centred. Super+V float
 window, Super+S drops the scratchpad terminal.
 
 Coming (not merged yet): a window opened from a tile floats centred on the current workspace, or the
-OS switches to the workspace it belongs to. Do not script this yourself.
+shell switches to the workspace it belongs to; free bento placement (explicit tile cells per
+workspace); responsive tiles (a designed view per size); media (animation, video, 3D) in tiles.
+Do not script any of it yourself. Tile rules: the `tile-builder` skill.
 
 ## Workspaces
 

@@ -30,6 +30,9 @@ send a prop or source kind the description does not list (the checks refuse it).
   `tick(state, dt)` and/or `key(state, k)` that returns the new state. Sandboxed: only math, string,
   table, bit32 and utf8; no io, os or require; 16 KB of source, a step budget and an 8 ms limit per
   call. Use logic only for what operations cannot say well (a game's rules, a simulation).
+- **Responsive views:** `views` {size: spec} with shared state, nearest smaller view as fallback.
+- **Free bento placement:** explicit cells per workspace instead of the OS placing tiles.
+- **Media:** animations, video and 3D in tiles (still images work today).
 - **Catalog widgets as kits:** today, progress, moon, ring, volume, launch, sticky.
 - **Window rule for tiles:** a window a tile opens floats centred on the current workspace, or the
   OS switches to the workspace it belongs to.
