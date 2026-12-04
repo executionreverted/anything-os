@@ -1032,7 +1032,8 @@ pub fn validate_items(items: &Value, path: &str, kind: Items, errors: &mut Vec<S
             "prompt" | "copy" | "ask" if !text_ok => errors.push(format!("{at}.{}: text", given[0])),
             _ => {}
         }
-        if let Some(name) = it.get("icon").and_then(Value::as_str).filter(|n| !icon_names().contains(n)) {
+        // A bound icon (a play key that turns into pause) is checked when it is drawn, like an element's.
+        if let Some(name) = it.get("icon").and_then(Value::as_str).filter(|n| !n.contains("{{") && !icon_names().contains(n)) {
             errors.push(format!("{at}.icon: \"{name}\" is not an OS icon. Icons: {}", icon_names().join(", ")));
         }
         let danger = it.get("danger").and_then(Value::as_bool) == Some(true);

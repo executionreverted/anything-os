@@ -431,7 +431,7 @@ pub const ENTRIES: &[Entry] = &[
         category: "media",
         sizes: &["3x2", "2x2", "2x1"],
         params: no_params,
-        preview: |_| json!({ "title": "Blue in Green", "artist": "Miles Davis", "art": "", "progress": 42, "time": "1:24 / 3:20", "playing": true, "toggle": "Pause" }),
+        preview: |_| json!({ "status": "playing", "title": "Blue in Green", "artist": "Miles Davis", "art": "", "progress": 42, "time": "1:24 / 3:20", "timed": true, "playing": true, "toggle": "Pause" }),
         plate: None,
     },
     Entry {

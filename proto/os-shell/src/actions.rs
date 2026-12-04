@@ -26,7 +26,18 @@ pub struct Actions {
 }
 
 /// Runs `cmd`, killing it after `timeout`. Returns stdout on a zero exit, else stderr (or why).
-pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+    let (ok, stdout, why) = run_capture(cmd, timeout)?;
+    if ok {
+        Ok(stdout)
+    } else {
+        Err(why)
+    }
+}
+
+/// Runs `cmd`, killing it after `timeout`: (zero exit, stdout, stderr or the exit code when it said
+/// nothing). Err when it could not start or timed out.
+pub fn run_capture(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>, String), String> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     // Drain the pipes on their own threads so a chatty child never blocks on a full pipe.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -55,12 +66,9 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
     };
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
-    if status.success() {
-        Ok(stdout)
-    } else {
-        let why = String::from_utf8_lossy(&stderr).trim().to_string();
-        Err(if why.is_empty() { format!("exit {}", status.code().unwrap_or(-1)) } else { why })
-    }
+    let why = String::from_utf8_lossy(&stderr).trim().to_string();
+    let why = if why.is_empty() && !status.success() { format!("exit {}", status.code().unwrap_or(-1)) } else { why };
+    Ok((status.success(), stdout, why))
 }
 
 /// Starts an app detached from the shell (its own session), so it outlives it. Reaped off the UI thread.
@@ -85,8 +93,10 @@ fn execute(run: &Run) -> Result<(), String> {
     if run.detach {
         return launch(&run.argv);
     }
-    let mut cmd = Command::new(&run.argv[0]);
-    crate::childenv::for_app(&mut cmd).args(&run.argv[1..]);
+    // A media key that names no player goes to the one the media tile shows (the playing one).
+    let argv = if run.argv[0] == "playerctl" { crate::media::aim(&run.argv, crate::media::active_player()) } else { run.argv };
+    let mut cmd = Command::new(&argv[0]);
+    crate::childenv::for_app(&mut cmd).args(&argv[1..]);
     run_with_timeout(cmd, Duration::from_millis(action::TIMEOUT_MS)).map(|_| ())
 }
 

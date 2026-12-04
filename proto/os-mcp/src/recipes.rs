@@ -709,39 +709,48 @@ fn media_source(fields: &Value) -> Value {
 
 fn media(cx: &Cx) -> Value {
     let player = cx.word("player");
-    let playing = el(
-        "NowPlaying",
-        json!({ "key": "now", "title": "{{title}}", "artist": "{{artist}}", "art": "{{art}}", "progress": "{{progress}}",
-            "time": "{{time}}", "playing": "{{playing}}", "player": player.clone(), "marquee": true }),
-    );
+    // No player: the empty state, its line the title ("Nothing playing"), at every size.
+    let now = |cover: Value| {
+        el(
+            "NowPlaying",
+            json!({ "key": "now", "title": "{{title}}", "artist": "{{artist}}", "art": "{{art}}", "progress": "{{progress}}",
+                "time": "{{time}}", "playing": "{{playing}}", "player": player.clone(), "marquee": true,
+                "idle": "{{= data.status == 'none'}}", "cover": cover }),
+        )
+    };
+    let when = |mut e: Value, cond: &str| {
+        e["props"]["when"] = json!(cond);
+        e
+    };
     let art = el("Image", json!({ "key": "art", "src": "{{art}}", "tone": "color", "fit": "cover" }));
-    match (cx.rows, cx.cols) {
-        (1, _) => playing,
-        (_, 2) => col(vec![art, playing]),
-        _ => {
-            let run = |cmd: &str| {
-                let mut argv = vec![json!("playerctl")];
-                if !player.is_empty() {
-                    argv.extend([json!("-p"), json!(player)]);
-                }
-                argv.push(json!(cmd));
-                Value::Array(argv)
-            };
-            let keys = el(
-                "Actions",
-                json!({ "key": "keys", "items": [
-                    { "label": cx.t("Previous", "Önceki"), "icon": "skip-back", "run": run("previous") },
-                    { "label": "{{toggle}}", "run": run("play-pause") },
-                    { "label": cx.t("Next", "Sonraki"), "icon": "skip-forward", "run": run("next") }] }),
-            );
-            let info = json!({ "type": "Stack", "props": { "direction": "vertical", "gap": 12 }, "children": [
-                el("Heading", json!({ "key": "title", "text": "{{title}}", "level": 2 })),
-                el("Text", json!({ "key": "artist", "text": "{{artist}}", "tone": "muted" })),
-                el("Progress", json!({ "key": "pos", "value": "{{progress}}", "style": "bar" })),
-                el("Text", json!({ "key": "time", "text": "{{time}}", "tone": "muted", "size": "sm" })),
-                keys] });
-            row(vec![(5, art), (7, info)])
+    let run = |cmd: &str| {
+        let mut argv = vec![json!("playerctl")];
+        if !player.is_empty() {
+            argv.extend([json!("-p"), json!(player)]);
         }
+        argv.push(json!(cmd));
+        Value::Array(argv)
+    };
+    // Icon first: the words are the keys' tooltips.
+    let keys = el(
+        "Actions",
+        json!({ "key": "keys", "items": [
+            { "label": cx.t("Previous", "Önceki"), "icon": "skip-back", "run": run("previous") },
+            { "label": "{{toggle}}", "icon": "{{= data.playing ? 'pause' : 'play'}}", "run": run("play-pause") },
+            { "label": cx.t("Next", "Sonraki"), "icon": "skip-forward", "run": run("next") }] }),
+    );
+    // Title, artist, the position (a live stream has no length: no position line, the title stays), keys.
+    let info = json!({ "type": "Stack", "props": { "direction": "vertical", "gap": 12 }, "children": [
+        el("Heading", json!({ "key": "title", "text": "{{title}}", "level": 2 })),
+        el("Text", json!({ "key": "artist", "text": "{{artist}}", "tone": "muted" })),
+        when(el("Progress", json!({ "key": "pos", "value": "{{progress}}", "style": "bar" })), "data.timed"),
+        when(el("Text", json!({ "key": "time", "text": "{{time}}", "tone": "muted", "size": "sm" })), "data.timed"),
+        keys] });
+    match (cx.rows, cx.cols) {
+        (1, _) => now(json!(true)),
+        // The cover large above the track, which then leaves its own small one out.
+        (_, 2) => col(vec![when(art, "data.art != ''"), now(json!("{{= data.art == ''}}"))]),
+        _ => col(vec![when(now(json!(true)), "data.status == 'none'"), when(row(vec![(5, art), (7, info)]), "data.status != 'none'")]),
     }
 }
 
@@ -1096,7 +1105,7 @@ mod tests {
             ),
             "media" => (
                 json!({ "player": "spotify" }),
-                Some(json!({ "title": "Test tone", "artist": "Signal generator", "art": "assets/ramp.png", "progress": 42,
+                Some(json!({ "status": "playing", "timed": true, "title": "Test tone", "artist": "Signal generator", "art": "assets/ramp.png", "progress": 42,
                     "time": "1:24 / 3:20", "playing": true, "toggle": "Pause" })),
             ),
             "system" => (

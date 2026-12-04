@@ -124,12 +124,25 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// Cover art, title, artist, a hairline position and previous / play-pause / next keys that run
-    /// playerctl directly (for `player` when given).
+    /// playerctl directly (for `player` when given). `idle` (no player) shows the empty state with the
+    /// title as its line; `cover: false` leaves the art out (a tile that shows it large); without a
+    /// `time` (a live stream) the position line is left out and the title stays.
     pub(crate) fn now_playing(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
         let h = if self.sc.compact { NOW_PLAYING } else { NOW_PLAYING_FULL };
-        // Cover art is printed like every other picture (`tone: "color"` keeps its colours).
-        let art = self.picture(props::s(el, "art"), Look::of(el), h, h, 10.0);
+        if props::get(el, "idle").is_some_and(crate::expr::truthy) {
+            let bh = self.host.body().1;
+            return crate::notice::notice(&pal, crate::Notice::Empty, &props::text(el, "title"), bh < 100.0).h(px(bh.clamp(h, 160.0))).into_any_element();
+        }
+        // Cover art is printed like every other picture (`tone: "color"` keeps its colours); with
+        // none, a note glyph in the empty frame.
+        let src = props::s(el, "art");
+        let art = if is_blank(src) {
+            div().flex_none().size(px(h)).rounded(px(10.0)).bg(pal.key).flex().items_center().justify_center().child(icon(Icon::Music, h * 0.3, pal.faint)).into_any_element()
+        } else {
+            self.picture(src, Look::of(el), h, h, 10.0)
+        };
+        let cover = props::get(el, "cover").map_or(true, crate::expr::truthy);
         let player = props::s(el, "player");
         let lang = self.sc.lang;
         // Icon first: each key is the icon alone, its word the tooltip.
@@ -159,12 +172,14 @@ impl<H: GenuiHost> Ren<'_, H> {
         // `marquee` scrolls a title too long for its line (inside a tile).
         let title = match marquee_speed(el).filter(|_| self.sc.compact) {
             Some(speed) => {
-                let room = self.host.body().0 - h - ART_GAP;
+                let room = self.host.body().0 - if cover { h + ART_GAP } else { 0.0 };
                 let key = format!("{}~marquee", self.memory_key(el, path));
                 div().line_height(px(18.0)).child(self.marquee(props::text(el, "title"), 15.0, pal.fg, key, speed, room, cx))
             }
             None => line(props::text(el, "title"), 15.0, pal.fg),
         };
+        let time = props::text(el, "time");
+        let timed = !time.is_empty();
         let info = div()
             .flex_1()
             .min_w_0()
@@ -178,18 +193,18 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .child(bar)
+                    .when(timed, |d| d.child(bar))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .child(div().flex_none().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(props::text(el, "time")))
+                            .child(div().flex_none().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(time))
                             .child(keys),
                     ),
             );
-        div().flex().gap(px(ART_GAP)).child(art).child(info).into_any_element()
+        div().flex().gap(px(ART_GAP)).when(cover, |d| d.child(art)).child(info).into_any_element()
     }
 
     /// A link preview: thumbnail, title, host and a line of text. A press opens the link the way the

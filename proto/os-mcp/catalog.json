@@ -343,7 +343,9 @@
         "time": { "type": "text" },
         "playing": { "type": "boolean" },
         "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "scrolls a title too long for its line; true, or px/s" },
-        "player": { "type": "string", "desc": "the player the keys control, e.g. spotify (default: the first one)" }
+        "player": { "type": "string", "desc": "the player the keys control, e.g. spotify (default: the one playing)" },
+        "idle": { "type": "boolean", "desc": "no player: the empty state, its line the title" },
+        "cover": { "type": "boolean", "desc": "false leaves the art out (the tile shows it large)" }
       }
     },
     "LinkCard": {

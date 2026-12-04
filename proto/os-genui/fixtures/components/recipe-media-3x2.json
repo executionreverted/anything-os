@@ -4,7 +4,9 @@
     "artist": "Signal generator",
     "playing": true,
     "progress": 42,
+    "status": "playing",
     "time": "1:24 / 3:20",
+    "timed": true,
     "title": "Test tone",
     "toggle": "Pause"
   },
@@ -13,99 +15,129 @@
     "children": [
       {
         "props": {
-          "fit": "cover",
-          "key": "art",
-          "span": 5,
-          "src": "{{art}}",
-          "tone": "color"
+          "art": "{{art}}",
+          "artist": "{{artist}}",
+          "cover": true,
+          "idle": "{{= data.status == 'none'}}",
+          "key": "now",
+          "marquee": true,
+          "player": "spotify",
+          "playing": "{{playing}}",
+          "progress": "{{progress}}",
+          "time": "{{time}}",
+          "title": "{{title}}",
+          "when": "data.status == 'none'"
         },
-        "type": "Image"
+        "type": "NowPlaying"
       },
       {
         "children": [
           {
             "props": {
-              "key": "title",
-              "level": 2,
-              "text": "{{title}}"
+              "fit": "cover",
+              "key": "art",
+              "span": 5,
+              "src": "{{art}}",
+              "tone": "color"
             },
-            "type": "Heading"
+            "type": "Image"
           },
           {
-            "props": {
-              "key": "artist",
-              "text": "{{artist}}",
-              "tone": "muted"
-            },
-            "type": "Text"
-          },
-          {
-            "props": {
-              "key": "pos",
-              "style": "bar",
-              "value": "{{progress}}"
-            },
-            "type": "Progress"
-          },
-          {
-            "props": {
-              "key": "time",
-              "size": "sm",
-              "text": "{{time}}",
-              "tone": "muted"
-            },
-            "type": "Text"
-          },
-          {
-            "props": {
-              "items": [
-                {
-                  "icon": "skip-back",
-                  "label": "Previous",
-                  "run": [
-                    "playerctl",
-                    "-p",
-                    "spotify",
-                    "previous"
-                  ]
+            "children": [
+              {
+                "props": {
+                  "key": "title",
+                  "level": 2,
+                  "text": "{{title}}"
                 },
-                {
-                  "label": "{{toggle}}",
-                  "run": [
-                    "playerctl",
-                    "-p",
-                    "spotify",
-                    "play-pause"
-                  ]
+                "type": "Heading"
+              },
+              {
+                "props": {
+                  "key": "artist",
+                  "text": "{{artist}}",
+                  "tone": "muted"
                 },
-                {
-                  "icon": "skip-forward",
-                  "label": "Next",
-                  "run": [
-                    "playerctl",
-                    "-p",
-                    "spotify",
-                    "next"
-                  ]
-                }
-              ],
-              "key": "keys"
+                "type": "Text"
+              },
+              {
+                "props": {
+                  "key": "pos",
+                  "style": "bar",
+                  "value": "{{progress}}",
+                  "when": "data.timed"
+                },
+                "type": "Progress"
+              },
+              {
+                "props": {
+                  "key": "time",
+                  "size": "sm",
+                  "text": "{{time}}",
+                  "tone": "muted",
+                  "when": "data.timed"
+                },
+                "type": "Text"
+              },
+              {
+                "props": {
+                  "items": [
+                    {
+                      "icon": "skip-back",
+                      "label": "Previous",
+                      "run": [
+                        "playerctl",
+                        "-p",
+                        "spotify",
+                        "previous"
+                      ]
+                    },
+                    {
+                      "icon": "{{= data.playing ? 'pause' : 'play'}}",
+                      "label": "{{toggle}}",
+                      "run": [
+                        "playerctl",
+                        "-p",
+                        "spotify",
+                        "play-pause"
+                      ]
+                    },
+                    {
+                      "icon": "skip-forward",
+                      "label": "Next",
+                      "run": [
+                        "playerctl",
+                        "-p",
+                        "spotify",
+                        "next"
+                      ]
+                    }
+                  ],
+                  "key": "keys"
+                },
+                "type": "Actions"
+              }
+            ],
+            "props": {
+              "direction": "vertical",
+              "gap": 12,
+              "span": 7
             },
-            "type": "Actions"
+            "type": "Stack"
           }
         ],
         "props": {
-          "direction": "vertical",
-          "gap": 12,
-          "span": 7
+          "columns": 12,
+          "gap": 16,
+          "when": "data.status != 'none'"
         },
-        "type": "Stack"
+        "type": "Grid"
       }
     ],
     "props": {
-      "columns": 12,
+      "direction": "vertical",
       "gap": 16
     },
-    "type": "Grid"
+    "type": "Stack"
   }
 }

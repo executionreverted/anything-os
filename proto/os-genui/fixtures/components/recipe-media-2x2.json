@@ -4,7 +4,9 @@
     "artist": "Signal generator",
     "playing": true,
     "progress": 42,
+    "status": "playing",
     "time": "1:24 / 3:20",
+    "timed": true,
     "title": "Test tone",
     "toggle": "Pause"
   },
@@ -16,7 +18,8 @@
           "fit": "cover",
           "key": "art",
           "src": "{{art}}",
-          "tone": "color"
+          "tone": "color",
+          "when": "data.art != ''"
         },
         "type": "Image"
       },
@@ -24,6 +27,8 @@
         "props": {
           "art": "{{art}}",
           "artist": "{{artist}}",
+          "cover": "{{= data.art == ''}}",
+          "idle": "{{= data.status == 'none'}}",
           "key": "now",
           "marquee": true,
           "player": "spotify",
