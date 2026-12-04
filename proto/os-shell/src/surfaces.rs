@@ -1,6 +1,16 @@
 //! Windows and frame pacing: the layer-shell surfaces (os-desktop, os-dock, os-bar) or the single dev window,
 //! the root element of each surface, the 20 Hz shared ticker, and when each surface asks for frames
 //! (the OR of its parts' `animating`).
+//!
+//! Stacking. Surfaces, bottom to top: os-backdrop (Background layer), os-desktop (Bottom), os-dock
+//! (Top), os-bar (Top, opened after the dock, so a bar dropdown lies over a tall dock panel). Desktop
+//! menus stay between the bar's strip and the dock's reserved band (menu.rs), so nothing on the
+//! desktop is ever drawn under the Top-layer surfaces. Inside a surface, children paint in order
+//! (no z-index): desktop: tiles, lifted tiles, detail view, input catcher, menu catcher, context
+//! menu; dock: input scrim and light, the Island's silhouette, its segments bottom to top, window
+//! shelf, voice panel, workspace layer; bar: catcher, dropdown, strip (topbar.rs). The only deferred
+//! element is a text field's edit menu (os_ui::textmenu, priority 1), drawn over its whole surface;
+//! tooltips paint after it. The single dev window stacks the same: desktop, dock layer, bar, menus.
 use crate::desktop::{pixels, Part};
 use crate::keys::InputKey;
 use crate::{style, Shell};
@@ -278,6 +288,9 @@ impl Shell {
     }
 }
 
+/// The band the dock reserves at the bottom of the screen.
+pub(crate) const DOCK_ZONE: f32 = 112.0;
+
 /// Opens the shell's windows: layer-shell surfaces when available, otherwise one normal window.
 pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     input::bind_keys(cx);
@@ -344,7 +357,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
             namespace: "os-dock".into(),
             layer: Layer::Top,
             anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            exclusive_zone: Some(px(112.0)),
+            exclusive_zone: Some(px(DOCK_ZONE)),
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             ..Default::default()
         }),
@@ -363,9 +376,10 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
 
     // The top bar: its own surface, so its clock and status redraws never repaint the desktop. It reserves
     // the strip's height (the desktop ignores reserved space and already lays its grid out below it).
-    // A dropdown grows the surface while it is open (topbar.rs).
+    // The surface is as tall as the tallest dropdown and never resizes; its input region is the strip
+    // unless a dropdown is open (topbar.rs).
     let bar = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(crate::topbar::BAR_H))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(crate::topbar::SURFACE_H))))),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "os-bar".into(),
             layer: Layer::Top,

@@ -2,7 +2,7 @@
 //! Leaf components live in prose.rs, numbers.rs, lists.rs and the visual modules.
 use crate::check::{self, Lint};
 use crate::props::{self, children, ty};
-use crate::{layout, GenuiHost, Lang, MenuExtra, Palette, RunState};
+use crate::{layout, GenuiHost, Lang, MenuExtra, Palette, RunState, Update};
 use gpui::{div, prelude::*, px, relative, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
 use serde_json::Value;
@@ -79,25 +79,25 @@ pub struct Scope<'a> {
     pub pal: Palette,
     pub lang: Lang,
     pub stage: Stage,
+    /// What changed values do (the tile's `motion.update`).
+    pub update: Update,
 }
 
 /// Renders one spec (a tile body or a slide). The red budget is applied first: only the first red
-/// source keeps its red. Root `motion.update: "none"` turns off the changed-dot flash.
+/// source keeps its red.
 pub fn render_spec<H: GenuiHost>(host: &H, spec: &Value, path: &str, scope: &Scope, cx: &mut Context<H>) -> AnyElement {
     let (spec, reds) = check::red_budget(spec.clone());
     if reds > 1 {
         host.lint(Lint::Accents(reds));
     }
-    let flash = spec.pointer("/motion/update").and_then(Value::as_str) != Some("none");
     let leaves = if scope.stage == Stage::Done { 0 } else { leaves(&spec) };
-    Ren { host, sc: scope, flash, leaves, leaf: Cell::new(0), resolved: Cell::new(1.0), form: RefCell::new(None) }.el(&spec, path, cx)
+    Ren { host, sc: scope, leaves, leaf: Cell::new(0), resolved: Cell::new(1.0), form: RefCell::new(None) }.el(&spec, path, cx)
 }
 
 /// One render pass over a spec.
 pub(crate) struct Ren<'a, H> {
     pub host: &'a H,
     pub sc: &'a Scope<'a>,
-    pub flash: bool,
     /// Live generation: the spec's leaves, the next leaf's index, and how far the leaf being
     /// rendered has resolved (1 outside live generation).
     leaves: usize,
@@ -146,17 +146,17 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Card" => self.card(el, path, cx),
             "Grid" => self.grid(el, path, cx),
             "Button" => self.button(el, path, cx),
-            "Heading" => self.heading(el),
-            "Text" | "Markdown" => self.text(el),
-            "Quote" => self.quote(el),
+            "Heading" => self.heading(el, path, cx),
+            "Text" | "Markdown" => self.text(el, path, cx),
+            "Quote" => self.quote(el, path),
             "Code" => self.code(el),
             "Callout" => self.callout(el),
-            "Badge" => self.badge(el),
+            "Badge" => self.badge(el, path),
             "Divider" => div().h(px(1.0)).w_full().bg(self.pal().rule).into_any_element(),
             "Metric" => self.metric(el, path),
             "Display" => self.display(el, path),
             "Gauge" => self.gauge(el),
-            "Progress" => self.progress(el),
+            "Progress" => self.progress(el, path),
             "List" => self.list(el, path, cx),
             "KeyValue" => self.key_value(el),
             "Table" => self.table(el),
@@ -168,7 +168,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Glyph" => self.glyph(el),
             "Shape" => self.shape(el),
             "Sparkline" => self.sparkline(el),
-            "Ring" => self.ring(el),
+            "Ring" => self.ring(el, path),
             "Heatmap" => self.heatmap(el),
             "Delta" => self.delta(el, path),
             "Countdown" => self.countdown(el, path),

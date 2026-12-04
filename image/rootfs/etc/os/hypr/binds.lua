@@ -29,9 +29,11 @@ local function osctl(args)
     return exec(OSCTL .. " " .. args)
 end
 
--- Windows open floating: keyboard moves nudge a floating window by STEP px and move a tiled one to the
--- neighbouring slot; resizes grow or shrink the active window by STEP px.
+-- Windows tile (Omarchy's bindings are the reference). Keyboard moves nudge a floating window by STEP px
+-- and swap a tiled one with its neighbour; Super+minus/equal (the two keys right of 0, by key code so
+-- they sit there on every layout) move the split by SIZE px.
 local STEP = 40
+local SIZE = 100
 local DELTA = { left = { -STEP, 0 }, right = { STEP, 0 }, up = { 0, -STEP }, down = { 0, STEP } }
 local function move(key)
     local d = DELTA[key]
@@ -40,7 +42,7 @@ local function move(key)
         if w and w.floating then
             hl.dispatch(hl.dsp.window.move({ x = d[1], y = d[2], relative = true }))
         else
-            hl.dispatch(hl.dsp.window.move({ direction = key }))
+            hl.dispatch(hl.dsp.window.swap({ direction = key }))
         end
     end
 end
@@ -48,15 +50,42 @@ local function resize(key)
     local d = DELTA[key]
     return hl.dsp.window.resize({ x = d[1], y = d[2], relative = true })
 end
+local function size_by(x, y)
+    return function()
+        return hl.dsp.window.resize({ x = x, y = y, relative = true })
+    end
+end
+
+-- Super+V: a tiled window floats at the size it has, centred; a floating one tiles again.
+local function toggle_float()
+    local w = hl.get_active_window()
+    if not w then
+        return
+    end
+    if w.floating then
+        hl.dispatch(hl.dsp.window.float({ action = "unset" }))
+        return
+    end
+    local size = w.size
+    hl.dispatch(hl.dsp.window.float({ action = "set" }))
+    if size and size.x > 0 and size.y > 0 then
+        hl.dispatch(hl.dsp.window.resize({ x = size.x, y = size.y }))
+    end
+    hl.dispatch(hl.dsp.window.center())
+end
 
 -- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
 -- Always address workspaces by id: focus({ workspace = "name:x" }) creates a second workspace.
 local ACTIONS = {
     { id = "apps.terminal", keys = { "SUPER + Return" }, run = exec("os-term") },
-    { id = "apps.browser", keys = { "SUPER + B" }, run = exec("firefox") },
-    { id = "window.close", keys = { "SUPER + Q" }, run = function() return hl.dsp.window.close() end },
+    { id = "apps.browser", keys = { "SUPER + B", "SUPER + SHIFT + Return" }, run = exec("firefox") },
+    { id = "apps.files", keys = { "SUPER + SHIFT + F" }, run = exec("os-files") },
+    { id = "window.close", keys = { "SUPER + W", "SUPER + Q" }, run = function() return hl.dsp.window.close() end },
     { id = "window.fullscreen", keys = { "SUPER + F" }, run = function() return hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }) end },
-    { id = "window.float", keys = { "SUPER + SHIFT + F" }, run = function() return hl.dsp.window.float({ action = "toggle" }) end },
+    { id = "window.maximize", keys = { "SUPER + ALT + F" }, run = function() return hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }) end },
+    { id = "window.float", keys = { "SUPER + V" }, run = function() return toggle_float end },
+    { id = "window.split", keys = { "SUPER + J" }, run = function() return hl.dsp.layout("togglesplit") end },
+    { id = "window.pseudo", keys = { "SUPER + P" }, run = function() return hl.dsp.window.pseudo({ action = "toggle" }) end },
     { id = "apps.launcher", keys = { "SUPER + Space" }, run = osctl("launcher") },
     { id = "capture.ask", keys = { "SUPER + A" }, run = osctl("ask") },
     { id = "apps.settings", keys = { "SUPER + comma" }, run = osctl("settings") },
@@ -64,12 +93,20 @@ local ACTIONS = {
     { id = "window.focus", keys = { "SUPER" }, each = "arrows", run = function(k) return hl.dsp.focus({ direction = k }) end },
     { id = "workspace.go", keys = { "SUPER" }, each = "digits", run = function(k) return hl.dsp.focus({ workspace = tonumber(k) }) end },
     { id = "workspace.send", keys = { "SUPER + SHIFT" }, each = "digits", run = function(k) return hl.dsp.window.move({ workspace = tonumber(k) }) end },
+    { id = "workspace.send_silent", keys = { "SUPER + ALT + SHIFT" }, each = "digits", run = function(k) return hl.dsp.window.move({ workspace = tonumber(k), follow = false }) end },
+    { id = "workspace.next", keys = { "SUPER + Tab" }, run = function() return hl.dsp.focus({ workspace = "m+1" }) end },
+    { id = "workspace.prev", keys = { "SUPER + SHIFT + Tab" }, run = function() return hl.dsp.focus({ workspace = "m-1" }) end },
+    { id = "workspace.last", keys = { "SUPER + CTRL + Tab" }, run = function() return hl.dsp.focus({ workspace = "previous" }) end },
     { id = "window.drag", keys = { "SUPER" }, each = "mouse:272", mouse = true, run = function() return hl.dsp.window.drag() end },
     { id = "window.drag_resize", keys = { "SUPER" }, each = "mouse:273", mouse = true, run = function() return hl.dsp.window.resize() end },
     { id = "window.move", keys = { "SUPER + SHIFT" }, each = "arrows", repeating = true, run = move },
     { id = "window.resize", keys = { "SUPER + CTRL" }, each = "arrows", repeating = true, run = resize },
+    { id = "window.narrower", keys = { "SUPER + code:20" }, repeating = true, run = size_by(-SIZE, 0) },
+    { id = "window.wider", keys = { "SUPER + code:21" }, repeating = true, run = size_by(SIZE, 0) },
+    { id = "window.shorter", keys = { "SUPER + SHIFT + code:20" }, repeating = true, run = size_by(0, -SIZE) },
+    { id = "window.taller", keys = { "SUPER + SHIFT + code:21" }, repeating = true, run = size_by(0, SIZE) },
     { id = "window.minimize", keys = { "SUPER + M" }, run = osctl("minimize") },
-    { id = "window.switch", keys = { "ALT + Tab", "SUPER + Tab" }, switch = true },
+    { id = "window.switch", keys = { "ALT + Tab" }, switch = true },
     { id = "media.volume_up", keys = { "XF86AudioRaiseVolume" }, locked = true, repeating = true, run = osctl("volume up") },
     { id = "media.volume_down", keys = { "XF86AudioLowerVolume" }, locked = true, repeating = true, run = osctl("volume down") },
     { id = "media.mute", keys = { "XF86AudioMute" }, locked = true, run = osctl("volume mute") },

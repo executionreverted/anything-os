@@ -156,7 +156,7 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         name: "feed",
-        about: "headlines or any list: items (strings, or objects with `key` naming the text field)",
+        about: "headlines or any list: items (strings, or objects with `key` naming the text field); a one-row tile rotates them",
         fields: &[req("items", Kind::Items), f("key", Kind::Words)],
         sizes: &["2x1", "3x1", "2x2", "3x2"],
         default_size: "2x2",
@@ -710,7 +710,7 @@ fn media(cx: &Cx) -> Value {
     let playing = el(
         "NowPlaying",
         json!({ "key": "now", "title": "{{title}}", "artist": "{{artist}}", "art": "{{art}}", "progress": "{{progress}}",
-            "time": "{{time}}", "playing": "{{playing}}", "player": player.clone() }),
+            "time": "{{time}}", "playing": "{{playing}}", "player": player.clone(), "marquee": true }),
     );
     let art = el("Image", json!({ "key": "art", "src": "{{art}}", "tone": "color", "fit": "cover" }));
     match (cx.rows, cx.cols) {
@@ -842,9 +842,11 @@ fn big(hero: &Value) -> Value {
     el("Display", json!({ "key": p["key"], "label": p["label"], "value": value }))
 }
 
+/// A one-row feed shows one headline at a time (rotating through eight); taller ones list seven.
 fn feed(cx: &Cx) -> Value {
     let key = cx.word("key");
-    let n = if cx.rows == 1 { 2 } else { 7 };
+    let one_row = cx.rows == 1;
+    let n = if one_row { 8 } else { 7 };
     let items = match (cx.get("items"), key.is_empty()) {
         (Some(Val::Lit(Value::Array(a))), _) => Value::Array(
             a.iter().take(n).map(|it| if key.is_empty() { it.clone() } else { it.get(key.as_str()).cloned().unwrap_or(Value::Null) }).collect(),
@@ -852,7 +854,11 @@ fn feed(cx: &Cx) -> Value {
         (_, true) => cx.take("items", n),
         (_, false) => cx.v("items", &format!("take:{n}|pluck:{key}"), ""),
     };
-    el("List", json!({ "key": "items", "items": items }))
+    let mut list = json!({ "key": "items", "items": items });
+    if one_row {
+        list["rotate"] = json!(6);
+    }
+    el("List", list)
 }
 
 /// The calculator's keys: what each appends to the expression, or does.

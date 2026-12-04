@@ -27,8 +27,9 @@
   "size": "2x1",
   "spec": {
     "props": {
-      "items": "{{hits|take:2|pluck:title}}",
-      "key": "items"
+      "items": "{{hits|take:8|pluck:title}}",
+      "key": "items",
+      "rotate": 6
     },
     "type": "List"
   }

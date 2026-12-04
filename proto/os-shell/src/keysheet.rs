@@ -137,10 +137,15 @@ pub(crate) fn rows(binds: &serde_json::Value) -> Vec<Row> {
         if desc.is_empty() || !b["submap"].as_str().unwrap_or("").is_empty() {
             continue;
         }
-        let key = b["key"].as_str().unwrap_or("");
-        if key.is_empty() {
-            continue;
-        }
+        // A bind by key code ("code:20") reports an empty key and its code.
+        let code = b["keycode"].as_u64().filter(|c| *c > 0).map(|c| format!("code:{c}"));
+        let key = match b["key"].as_str().filter(|k| !k.is_empty()) {
+            Some(k) => k.to_string(),
+            None => match code {
+                Some(c) => c,
+                None => continue,
+            },
+        };
         let mask = b["modmask"].as_u64().unwrap_or(0);
         let i = match out.iter().position(|(d, _, _)| d == desc) {
             Some(i) => i,
@@ -153,7 +158,7 @@ pub(crate) fn rows(binds: &serde_json::Value) -> Vec<Row> {
             }
         };
         let masks = &mut out[i].2;
-        let name = os_keybinds::cap(key);
+        let name = os_keybinds::cap(&key);
         match masks.iter_mut().find(|(m, _)| *m == mask) {
             Some((_, keys)) if !keys.contains(&name) => keys.push(name),
             Some(_) => {}
@@ -296,8 +301,11 @@ mod tests {
         binds.push(bind(8, "Tab", "window.switch", "os-switch"));
         binds.push(bind(64, "Print", "capture.screen_region", ""));
         binds.push(bind(65, "X", "Run my script", ""));
+        let mut wider = bind(64, "", "window.wider", "");
+        wider["keycode"] = json!(21);
+        binds.push(wider);
         let rows = rows(&json!(binds));
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert_eq!(rows[0].combos, vec![(vec!["SUPER"], "ENTER".to_string())]);
         assert_eq!(rows[1].group, "workspace");
         assert_eq!(rows[1].combos, vec![(vec!["SUPER"], "1–9".to_string())]);
@@ -308,6 +316,8 @@ mod tests {
         assert_eq!((rows[4].group, rows[4].label.as_str()), ("capture", "Screen region"));
         assert_eq!((rows[5].group, rows[5].label.as_str()), ("other", "Run my script"));
         assert_eq!(rows[5].combos[0].0, vec!["SUPER", "SHIFT"]);
+        // A bind by key code shows the key's keycap.
+        assert_eq!(rows[6].combos, vec![(vec!["SUPER"], "=".to_string())]);
     }
 
     #[test]

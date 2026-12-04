@@ -1,0 +1,11 @@
+{
+  "size": "2x1",
+  "spec": {
+    "type": "List",
+    "props": {
+      "key": "headlines",
+      "rotate": 6,
+      "items": ["Rust 2026 released with a faster compiler", "A quieter GPU for small machines", "Mesa adds a new driver", "Wayland turns 18"]
+    }
+  }
+}

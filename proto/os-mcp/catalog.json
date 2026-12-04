@@ -1,5 +1,5 @@
 {
-  "about": "Generative-UI component schema, matched to what os-genui renders. os-mcp validates and lints against it. Prop types: string, text (string or number), number, integer, boolean, strings (array of string/number), numbers (array of numbers), rows (array of strings, numbers or {at?, text} objects), series (array of numbers, numeric strings or {y|value} objects), array, object, tone, icon (a name from the OS icon set). A string that contains a {{binding}} is accepted for any type.",
+  "about": "Generative-UI component schema, matched to what os-genui renders. os-mcp validates and lints against it. Prop types: string, text (string or number), number, integer, boolean, strings (array of string/number), numbers (array of numbers), rows (array of strings, numbers or {at?, text} objects), series (array of numbers, numeric strings or {y|value} objects), array, object, switch (true, or a number), tone, icon (a name from the OS icon set). A string that contains a {{binding}} is accepted for any type.",
   "tones": ["default", "muted", "accent", "good", "warn", "bad"],
   "red_tones": ["accent", "warn", "bad"],
   "common": {
@@ -38,7 +38,10 @@
       "desc": "heading",
       "props": {
         "text": { "type": "text", "required": true },
-        "level": { "type": "integer", "enum": [1, 2, 3] }
+        "level": { "type": "integer", "enum": [1, 2, 3] },
+        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "inside a tile: one line that scrolls when it overflows; true, or px/s" },
+        "typewriter": { "type": "boolean", "desc": "types in once when it first shows (and when it changes)" },
+        "pulse": { "type": "boolean", "desc": "lights up for a beat when the value changes (bound data)" }
       }
     },
     "Text": {
@@ -46,7 +49,10 @@
       "props": {
         "text": { "type": "text", "required": true },
         "tone": { "type": "tone" },
-        "size": { "type": "string", "enum": ["sm", "md", "lg"] }
+        "size": { "type": "string", "enum": ["sm", "md", "lg"] },
+        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "inside a tile: one line that scrolls when it overflows; true, or px/s" },
+        "typewriter": { "type": "boolean", "desc": "types in once when it first shows (and when it changes)" },
+        "pulse": { "type": "boolean", "desc": "lights up for a beat when the value changes (bound data)" }
       }
     },
     "Markdown": {
@@ -85,7 +91,8 @@
       "props": {
         "text": { "type": "text", "required": true },
         "tone": { "type": "tone" },
-        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" },
+        "pulse": { "type": "boolean", "desc": "lights up for a beat when the value changes (bound data)" }
       }
     },
     "Progress": {
@@ -128,7 +135,9 @@
       "desc": "list rows (numbered, or marked with `icon`)",
       "props": {
         "items": { "type": "strings", "required": true },
-        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" },
+        "rotate": { "type": "switch", "min": 3, "max": 60, "desc": "inside a tile: one item at a time, the next every N s (true = 6)" },
+        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "inside a tile: one line that scrolls when it overflows; true, or px/s" }
       }
     },
     "KeyValue": {
@@ -162,7 +171,8 @@
       "desc": "a quotation",
       "props": {
         "text": { "type": "text", "required": true },
-        "by": { "type": "text" }
+        "by": { "type": "text" },
+        "typewriter": { "type": "boolean", "desc": "types in once when it first shows (and when it changes)" }
       }
     },
     "Callout": {
@@ -331,6 +341,7 @@
         "progress": { "type": "number", "min": 0, "max": 100 },
         "time": { "type": "text" },
         "playing": { "type": "boolean" },
+        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "scrolls a title too long for its line; true, or px/s" },
         "player": { "type": "string", "desc": "the player the keys control, e.g. spotify (default: the first one)" }
       }
     },

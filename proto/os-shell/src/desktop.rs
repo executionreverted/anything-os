@@ -51,6 +51,10 @@ pub struct Desktop {
     pub flash_live: std::cell::Cell<bool>,
     /// A running Timer was drawn: the ticker redraws once a second while one is.
     pub ticking: std::cell::Cell<bool>,
+    /// Element motion clocks (marquee, rotate, typewriter) by element key, and the earliest next frame
+    /// the elements drawn in this desktop frame asked for (canvas.rs).
+    pub clocks: std::cell::RefCell<HashMap<String, crate::canvas::ElementClock>>,
+    pub clock_wake: std::cell::Cell<Option<f32>>,
     /// Backspace on an empty input arms the last chip; a second one removes it.
     pub armed_ref: bool,
     /// Keyboard focus to move at the next frame of the input's surface: to the input (true) or back to
@@ -63,6 +67,8 @@ pub struct Desktop {
     pub expanded: Option<Expanded>,
     /// Open context menu, and items that inner elements contributed to the next one (innermost first).
     pub menu: Option<crate::menu::Menu>,
+    /// The last desktop menu folding away after it closed.
+    pub(crate) menu_trail: Option<crate::menu::MenuTrail>,
     pub menu_extra: Vec<crate::menu::Item>,
     /// Edit mode drag (move or corner resize), pointer position and this frame's target tile rects.
     pub drag: Option<Drag>,
@@ -139,12 +145,15 @@ impl Desktop {
             dot_memory: std::cell::RefCell::new(HashMap::new()),
             flash_live: std::cell::Cell::new(false),
             ticking: std::cell::Cell::new(false),
+            clocks: std::cell::RefCell::new(HashMap::new()),
+            clock_wake: std::cell::Cell::new(None),
             armed_ref: false,
             focus_input: None,
             input_shown: false,
             orb: crate::orb::Orb::new(),
             expanded: None,
             menu: None,
+            menu_trail: None,
             menu_extra: Vec::new(),
             drag: None,
             pointer: (0.0, 0.0),
@@ -220,18 +229,20 @@ impl Shell {
         self.motion_begin_frame();
         let mut out = self.render_grid(vw, vh, cx);
         self.motion_end_frame(cx);
-        out.extend(self.embedded_bar(part));
         // While the input is open, a click anywhere on the desktop closes it (the draft is kept).
         // It sits under the dock, so clicks on the dock itself still reach it.
         out.extend(self.render_input_catcher(cx));
         if part == Part::All {
             out.extend(self.render_dock_layer(vw, vh, t, cx));
         }
+        // Over the dock, as os-bar is over os-dock with layer-shell (surfaces.rs "Stacking").
+        out.extend(self.embedded_bar(part));
         // The catcher lives on the desktop even for dock menus, so clicking anywhere else closes them.
         out.extend(self.render_menu_catcher(cx));
         if let Some(menu) = self.render_menu(part, vw, vh, cx) {
             out.push(menu);
         }
+        out.extend(self.render_menu_trail(part));
         out
     }
 
@@ -412,6 +423,10 @@ impl Shell {
 
         if self.desk.expanded.is_some() {
             out.extend(self.render_expanded(vw, vh, cx));
+        }
+        // Element motion drawn this frame (a marquee pass, a rotation's switch) asked for its next frame.
+        if let Some(secs) = self.desk.clock_wake.take() {
+            self.desk.motion.wake_in(secs);
         }
 
         if empty {

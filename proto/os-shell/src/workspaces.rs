@@ -201,8 +201,14 @@ impl Ws {
         if mtime == self.defs_mtime {
             return false;
         }
+        // No file: no intent workspaces. A file that does not read or parse (caught mid-write) keeps the
+        // last definitions and is read again next second: empty definitions would show every
+        // workspace's tiles at once for that time.
+        let read = || std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| parse_defs(&v));
+        let Some(defs) = (if mtime.is_none() { Some(Vec::new()) } else { read() }) else {
+            return false;
+        };
         self.defs_mtime = mtime;
-        let defs = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| parse_defs(&v)).unwrap_or_default();
         let changed = defs != self.defs;
         self.defs = defs;
         changed

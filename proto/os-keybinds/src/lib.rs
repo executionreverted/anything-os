@@ -8,7 +8,7 @@
 //! ```json
 //! { "binds": { "apps.terminal": ["SUPER + T"], "window.close": "none", "workspace.go": ["SUPER + ALT"] },
 //!   "custom": [ { "name": "Notes", "keys": "SUPER + N", "command": "mousepad" },
-//!               { "name": "Clipboard", "keys": "SUPER + V", "osctl": "launcher clipboard" },
+//!               { "name": "Clipboard", "keys": "SUPER + ALT + V", "osctl": "launcher clipboard" },
 //!               { "name": "Summary", "keys": "SUPER + Y", "ask": "Summarize my day" } ] }
 //! ```
 //!
@@ -228,6 +228,9 @@ pub fn cap(key: &str) -> String {
         "up" | "Up" => "↑",
         "down" | "Down" => "↓",
         "Print" => "PRINT",
+        // The two keys right of 0, bound by key code (Omarchy's resize keys); US legends.
+        "code:20" => "-",
+        "code:21" => "=",
         "mouse:272" => "LMB",
         "mouse:273" => "RMB",
         "mouse:274" => "MMB",
@@ -699,6 +702,7 @@ fn pair(id: &str) -> Option<(&'static str, &'static str)> {
     Some(match id {
         "apps.terminal" => ("Terminal", "Terminal"),
         "apps.browser" => ("Browser", "Tarayıcı"),
+        "apps.files" => ("Files", "Dosyalar"),
         "apps.launcher" => ("App launcher", "Uygulama başlatıcı"),
         "apps.settings" => ("Shell settings", "Kabuk ayarları"),
         "apps.keys" => ("Keyboard shortcuts", "Klavye kısayolları"),
@@ -711,16 +715,27 @@ fn pair(id: &str) -> Option<(&'static str, &'static str)> {
         "capture.emoji" => ("Emoji and symbols", "Emoji ve semboller"),
         "window.close" => ("Close window", "Pencereyi kapat"),
         "window.fullscreen" => ("Fullscreen", "Tam ekran"),
+        "window.maximize" => ("Maximize", "Ekranı kapla"),
         "window.float" => ("Float or tile", "Yüzdür ya da döşe"),
+        "window.split" => ("Turn the split", "Bölmeyi döndür"),
+        "window.pseudo" => ("Keep the window's own size in its tile", "Pencere döşemede kendi boyunda kalsın"),
         "window.focus" => ("Move focus", "Odağı taşı"),
-        "window.move" => ("Move window", "Pencereyi taşı"),
+        "window.move" => ("Move or swap window", "Pencereyi taşı ya da yer değiştir"),
         "window.resize" => ("Resize window", "Pencereyi boyutlandır"),
+        "window.narrower" => ("Narrower", "Daralt"),
+        "window.wider" => ("Wider", "Genişlet"),
+        "window.shorter" => ("Shorter", "Kısalt"),
+        "window.taller" => ("Taller", "Uzat"),
         "window.minimize" => ("Minimize to the shelf", "Rafa küçült"),
         "window.switch" => ("Switch windows", "Pencereler arasında geç"),
         "window.drag" => ("Drag window", "Pencereyi sürükle"),
         "window.drag_resize" => ("Resize with the mouse", "Fareyle boyutlandır"),
         "workspace.go" => ("Go to workspace", "Çalışma alanına git"),
         "workspace.send" => ("Send window to workspace", "Pencereyi çalışma alanına gönder"),
+        "workspace.send_silent" => ("Send window to workspace, stay here", "Pencereyi çalışma alanına gönder, burada kal"),
+        "workspace.next" => ("Next workspace", "Sonraki çalışma alanı"),
+        "workspace.prev" => ("Previous workspace", "Önceki çalışma alanı"),
+        "workspace.last" => ("Last used workspace", "Son kullanılan çalışma alanı"),
         "media.volume_up" => ("Volume up", "Sesi aç"),
         "media.volume_down" => ("Volume down", "Sesi kıs"),
         "media.mute" => ("Mute", "Sessize al"),
@@ -903,16 +918,19 @@ mod tests {
         // SUPER + Q belongs to window.close.
         let me = Owner::Action("apps.terminal".into());
         assert_eq!(s.conflicts(&me, "SUPER + Q"), vec![(Owner::Action("window.close".into()), "SUPER + Q".to_string())]);
-        // SUPER + 3 is one of workspace.go's; SUPER + SHIFT + Tab is the switcher's way back.
+        // SUPER + 3 is one of workspace.go's; SUPER + SHIFT + Tab goes to the previous workspace.
         assert_eq!(s.conflicts(&me, "SUPER + 3"), vec![(Owner::Action("workspace.go".into()), "SUPER".to_string())]);
         assert_eq!(s.conflicts(&me, "SUPER + SHIFT + Tab").len(), 1);
         // Modifiers for workspaces that would take SUPER + ALT + 1..9: free.
         assert!(s.conflicts(&Owner::Action("workspace.go".into()), "SUPER + ALT").is_empty());
 
-        // Replace: window.close loses SUPER + Q, the terminal takes it.
+        // ALT + SHIFT + Tab is the switcher's way back.
+        assert_eq!(s.conflicts(&me, "ALT + SHIFT + Tab"), vec![(Owner::Action("window.switch".into()), "ALT + Tab".to_string())]);
+
+        // Replace: window.close loses SUPER + Q (keeps SUPER + W), the terminal takes it.
         s.replace(&Owner::Action("window.close".into()), "SUPER + Q", None).unwrap();
         s.replace(&me, "SUPER + Return", Some("SUPER + Q")).unwrap();
-        assert_eq!(s.keys("window.close"), Vec::<String>::new());
+        assert_eq!(s.keys("window.close"), vec!["SUPER + W"]);
         assert_eq!(s.keys("apps.terminal"), vec!["SUPER + Q"]);
         assert!(s.can_swap(&me, &Owner::Action("window.close".into())));
         assert!(!s.can_swap(&me, &Owner::Action("workspace.go".into())));
@@ -924,7 +942,7 @@ mod tests {
         assert_eq!(s.label(&Owner::Custom(0), false), "Notes");
 
         s.reset_all();
-        assert_eq!(s.keys("window.close"), vec!["SUPER + Q"]);
+        assert_eq!(s.keys("window.close"), vec!["SUPER + W", "SUPER + Q"]);
         assert_eq!(s.user.custom.len(), 1);
     }
 
@@ -934,6 +952,7 @@ mod tests {
         assert_eq!(label("custom.My notes", false), "My notes");
         assert_eq!(label("capture.screen_region", false), "Screen region");
         assert_eq!(cap("comma"), ",");
+        assert_eq!(cap("code:20"), "-");
         assert_eq!(cap("XF86Calculator"), "CALCULATOR");
         assert_eq!(group_title("custom", false), "YOUR SHORTCUTS");
         assert_eq!(verb_label("launcher clipboard", true), "Pano geçmişi");

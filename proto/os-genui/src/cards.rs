@@ -8,6 +8,7 @@ use crate::action;
 use crate::image::is_blank;
 use crate::interact::Act;
 use crate::layout::VISUAL_MIN;
+use crate::motion::marquee_speed;
 use crate::props;
 use crate::render::Ren;
 use crate::text::{word, Word};
@@ -22,6 +23,8 @@ pub(crate) const AVATAR: f32 = 36.0;
 /// A NowPlaying card inside a tile, and in the focus view.
 pub(crate) const NOW_PLAYING: f32 = 72.0;
 pub(crate) const NOW_PLAYING_FULL: f32 = 132.0;
+/// Space between a NowPlaying's cover art and its text.
+const ART_GAP: f32 = 14.0;
 /// A LinkCard's thumbnail.
 pub(crate) const LINK_THUMB: f32 = 56.0;
 /// LinkCard lines: title, host and the optional description, with 4 px between them.
@@ -145,6 +148,15 @@ impl<H: GenuiHost> Ren<'_, H> {
         let line = |text: String, size: f32, ink| {
             div().truncate().font_family(style::sans()).text_size(px(size)).line_height(px(size + 3.0)).text_color(ink).child(text)
         };
+        // `marquee` scrolls a title too long for its line (inside a tile).
+        let title = match marquee_speed(el).filter(|_| self.sc.compact) {
+            Some(speed) => {
+                let room = self.host.body().0 - h - ART_GAP;
+                let key = format!("{}~marquee", self.memory_key(el, path));
+                div().line_height(px(18.0)).child(self.marquee(props::text(el, "title"), 15.0, pal.fg, key, speed, room, cx))
+            }
+            None => line(props::text(el, "title"), 15.0, pal.fg),
+        };
         let info = div()
             .flex_1()
             .min_w_0()
@@ -152,7 +164,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .flex()
             .flex_col()
             .justify_between()
-            .child(div().flex().flex_col().min_w_0().child(line(props::text(el, "title"), 15.0, pal.fg)).child(line(props::text(el, "artist"), 12.0, pal.muted)))
+            .child(div().flex().flex_col().min_w_0().child(title).child(line(props::text(el, "artist"), 12.0, pal.muted)))
             .child(
                 div()
                     .flex()
@@ -169,7 +181,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                             .child(keys),
                     ),
             );
-        div().flex().gap(px(14.0)).child(art).child(info).into_any_element()
+        div().flex().gap(px(ART_GAP)).child(art).child(info).into_any_element()
     }
 
     /// A link preview: thumbnail, title, host and a line of text. A press opens the link the way the

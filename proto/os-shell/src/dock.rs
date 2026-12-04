@@ -268,7 +268,9 @@ impl Shell {
     }
 
     /// One segment: its content laid out at the segment's target size inside its current rect,
-    /// anchored to the bottom (it is revealed as the segment grows). The dock lays itself out live.
+    /// anchored to the bottom (it is revealed as the segment grows, rising the last few px into
+    /// place). A top segment that switched kind also draws the old kind's content, fading out under
+    /// the new one. The dock lays itself out live.
     fn render_segment(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
         let content = match p.slot {
             Slot::Dock => return self.render_dock(p, t, cx),
@@ -279,26 +281,15 @@ impl Shell {
             Slot::Toast => self.render_toast(cx),
             Slot::Tray => self.render_chip_tray(p.content_w, cx),
             Slot::Top => match self.island.top() {
-                Some(Top::Permission) => self.render_permission(cx),
-                Some(Top::Menu) => self.render_menu_rows(cx),
-                Some(Top::Launcher) => self.render_launcher(cx),
-                Some(Top::Settings) => {
-                    // Measured: the panel decides its height, the Island follows it next frame.
-                    let measured = self.island.settings_h.clone();
-                    let panel = self.render_settings(p.content_w + 120.0, cx);
-                    div()
-                        .w(px(p.content_w))
-                        .child(panel)
-                        .child(canvas(move |b, _, _| measured.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                        .into_any_element()
-                }
-                Some(Top::Picker) => self.render_picker(cx),
-                Some(Top::Switcher) => self.render_switcher(cx),
-                Some(Top::Keys) => self.render_keysheet(p.content_w + 120.0),
+                Some(kind) => self.render_top(kind, p.content_w, true, cx),
                 None => div().into_any_element(),
             },
         };
         let measured = matches!(self.island.top(), Some(Top::Settings)) && p.slot == Slot::Top;
+        let prev = self.island.prev_top().filter(|_| p.slot == Slot::Top).map(|(kind, at, alpha)| {
+            let content = self.render_top(kind, at.w, false, cx);
+            layer(p.w, at.w, (kind != Top::Settings).then_some(at.h), alpha).child(content)
+        });
         div()
             .id(("island-seg", p.slot as usize))
             .absolute()
@@ -307,17 +298,31 @@ impl Shell {
             .w(px(p.w))
             .h(px(p.h))
             .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left(px((p.w - p.content_w) / 2.0))
-                    .w(px(p.content_w))
-                    .when(!measured, |d| d.h(px(p.content_h)))
-                    .opacity(p.alpha)
-                    .child(content),
-            )
+            .children(prev)
+            .child(layer(p.w, p.content_w, (!measured).then_some(p.content_h), p.alpha).child(content))
             .into_any_element()
+    }
+
+    /// The top segment's content of one kind, `w` wide. `measure`: the settings panel reports its
+    /// height (the Island follows it next frame); only the current kind does.
+    fn render_top(&mut self, kind: Top, w: f32, measure: bool, cx: &mut Context<Self>) -> AnyElement {
+        match kind {
+            Top::Permission => self.render_permission(cx),
+            Top::Menu => self.render_menu_rows(cx),
+            Top::Launcher => self.render_launcher(cx),
+            Top::Settings => {
+                let measured = self.island.settings_h.clone();
+                let panel = self.render_settings(w + 120.0, cx);
+                div()
+                    .w(px(w))
+                    .child(panel)
+                    .when(measure, |d| d.child(canvas(move |b, _, _| measured.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()))
+                    .into_any_element()
+            }
+            Top::Picker => self.render_picker(cx),
+            Top::Switcher => self.render_switcher(cx),
+            Top::Keys => self.render_keysheet(w + 120.0),
+        }
     }
 
     /// The window shelf shows above the closed dock while the pointer is over the dock or the shelf.
@@ -587,7 +592,9 @@ impl Shell {
         let well = orb_size + 6.0;
         let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
 
-        // The orb sits in a recessed well, like a grille set into the module.
+        // The orb is a round key: the keys' face and edge, its lit top edge a hairline crescent (the
+        // face over the bevel, 1 px lower), the dot sphere set into it.
+        let face = |top: f32, color| div().absolute().top(px(top)).left_0().size(px(well - 2.0)).rounded_full().bg(color);
         let orb_el = div()
             .id("orb")
             .absolute()
@@ -595,12 +602,14 @@ impl Shell {
             .top(px((h - well) / 2.0))
             .size(px(well))
             .rounded_full()
-            .bg(style::bg())
+            .bg(style::key())
             .border_1()
             .border_color(style::edge())
             .flex()
             .items_center()
             .justify_center()
+            .child(face(0.0, style::bevel()))
+            .child(face(1.0, style::key()))
             .child(self.desk.orb.sphere(t, mode, orb_size))
             .cursor_pointer()
             .on_mouse_down(
@@ -708,4 +717,17 @@ impl Shell {
             || self.ws.ui.moving()
             || matches!(self.state, AgentState::Thinking | AgentState::Connecting | AgentState::Permission)
     }
+}
+
+/// A segment's content layer: `w` wide (and `h` tall unless it measures itself), centered in a
+/// segment `seg_w` wide and anchored to its bottom, at `alpha`; it rises the last `REVEAL_SHIFT` px
+/// into place as it is revealed.
+fn layer(seg_w: f32, w: f32, h: Option<f32>, alpha: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom(px(-(1.0 - alpha) * os_ui::motion::REVEAL_SHIFT))
+        .left(px((seg_w - w) / 2.0))
+        .w(px(w))
+        .when_some(h, |d, h| d.h(px(h)))
+        .opacity(alpha)
 }

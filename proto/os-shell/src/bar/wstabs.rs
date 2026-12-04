@@ -24,6 +24,10 @@ pub(crate) struct Pill {
     w: Spring,
     clock: Clock,
     shown: bool,
+    /// The pill was placed (not slid) in the last frame.
+    placed: bool,
+    /// A tab's laid-out rect changed in the last paint (the rects read this frame are a frame old).
+    relaid: Rc<Cell<bool>>,
     tabs: Rc<RefCell<HashMap<i64, (f32, f32)>>>,
     origin: Rc<Cell<f32>>,
 }
@@ -35,6 +39,8 @@ impl Pill {
             w: Spring::px(Preset::Slab, 0.0),
             clock: Clock::new(),
             shown: false,
+            placed: false,
+            relaid: Rc::default(),
             tabs: Rc::default(),
             origin: Rc::default(),
         }
@@ -79,17 +85,20 @@ impl Bar {
         let p = &mut self.ws_pill;
         let dt = p.clock.tick();
         let active = tabs.iter().find(|t| t.active).and_then(|t| p.tabs.borrow().get(&t.index).copied());
+        let relaid = p.relaid.replace(false);
         match active {
+            // Slides only from a place it was really drawn at: a pill that appears (or was placed from
+            // rects that the next paint moved) is placed again, never sent flying from a stale rect.
+            Some((x, w)) if p.shown && !(p.placed && relaid) => {
+                p.x.to(x - p.origin.get());
+                p.w.to(w);
+                p.placed = false;
+            }
             Some((x, w)) => {
-                let x = x - p.origin.get();
-                if p.shown {
-                    p.x.to(x);
-                    p.w.to(w);
-                } else {
-                    p.x.snap(x);
-                    p.w.snap(w);
-                    p.shown = true;
-                }
+                p.x.snap(x - p.origin.get());
+                p.w.snap(w);
+                p.shown = true;
+                p.placed = true;
             }
             None => p.shown = false,
         }
@@ -102,6 +111,7 @@ impl Bar {
         let pill = p.shown.then(|| div().absolute().top_0().left(px(p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(style::text()));
         let origin = p.origin.clone();
         let measured = p.tabs.clone();
+        let relaid = p.relaid.clone();
         let items = tabs.iter().map(|t| {
             let ink = if t.active { style::bg() } else { style::muted() };
             let mark = match (mark_rows(t), usize::try_from(t.index).ok().filter(|i| (1..=9).contains(i))) {
@@ -109,7 +119,7 @@ impl Bar {
                 (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], ink, dim()).into_any_element(),
                 (None, None) => div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.index.to_string()).into_any_element(),
             };
-            let (index, active, rects) = (t.index, t.active, measured.clone());
+            let (index, active, rects, relaid) = (t.index, t.active, measured.clone(), relaid.clone());
             div()
                 .id(("ws-tab", t.index as usize))
                 .relative()
@@ -129,6 +139,7 @@ impl Bar {
                         move |b, window, _| {
                             let r = (f32::from(b.origin.x), f32::from(b.size.width));
                             if rects.borrow_mut().insert(index, r) != Some(r) {
+                                relaid.set(true);
                                 window.request_animation_frame();
                             }
                         },

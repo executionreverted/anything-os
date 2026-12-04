@@ -22,6 +22,7 @@
 //! | POP      | 0.26 s   | 0.72 | 125 ms | 4%        | menus, chips, buds: small things appearing from a point |
 //! | MORPH    | 0.32 s   | 0.82 | 179 ms | 1%        | one shape becoming another (dock↔input, island segments, dropdowns) |
 //! | CLOSE    | 0.30 s   | 1.00 | 226 ms | 0         | anything collapsing or returning home (lands exactly, no bounce) |
+//! | TUCK     | 0.22 s   | 1.00 | 166 ms | 0         | a dropdown, menu or segment folding back into what it grew from |
 //! | OPEN     | 0.39 s   | 0.81 | 213 ms | 1.3%      | a shared element growing into a view (tile→detail); Hyprland windows |
 //! | LAYOUT   | 0.36 s   | 0.92 | 233 ms | 0.1%      | grid reflow, reorder, `arrange`, the scrim |
 //! | DATA     | 0.28 s   | 1.00 | 212 ms | 0         | number roll, bars, gauges |
@@ -33,7 +34,7 @@
 //! | BREATH   | 0.21 s   | 0.35 | 263 ms | 31%       | the submit kick only |
 //!
 //! Picking one: ask what the motion *means*. Growing into a view: OPEN. Going back: CLOSE (a close
-//! must land on a live target without overshoot). Things rearranging: LAYOUT. Something arriving:
+//! must land on a live target without overshoot; a dropdown or menu folding into its key: TUCK). Things rearranging: LAYOUT. Something arriving:
 //! SETTLE. A big panel sliding: GLIDE. Fading content: SNAP. Never invent a spring inline; add a
 //! preset here (with a row above and a t95 test) if none fits. Hyprland's curves are the same
 //! springs (`hl.curve("os-open", ...)` etc. in hyprland.lua; a test keeps them in sync).
@@ -49,8 +50,16 @@
 //! **Choreography.** One leader, then followers: the element the user touched moves first, the
 //! rest follow with `Stagger` (12–20 ms per item, capped at 120 ms total) or `Cascade` (delay by
 //! distance from the origin of the action). Closing is quicker than opening (CLOSE vs OPEN) and
-//! its content leaves first (opacity out over SNAP before the shape collapses). Entrances overlap:
-//! start the next stage at ~60% of the previous one's travel, never after it settles.
+//! its content leaves first. Entrances overlap: start the next stage at ~60% of the previous one's
+//! travel, never after it settles.
+//!
+//! **Morphing containers** (top bar dropdowns, Island segments, context and text menus). One model:
+//! the container's geometry springs first (MORPH, POP for a bud); its content is laid out at its
+//! final size and fades in with `reveal` of the container's progress (from 40% of the travel,
+//! travelling the last `REVEAL_SHIFT` px along the container's growth as it comes). A move to another container (one dropdown to the next) crossfades:
+//! the old content leaves with `conceal` while the new one reveals. Closing starts the collapse at
+//! once (TUCK) and the content is gone by a third of it (`conceal`); the empty shape melts into
+//! what it grew from (`melt`), so nothing pops away at the end.
 //!
 //! **Lean (CPU rendering).** Same springs, fewer frames. A surface that is rendered on the CPU does
 //! not request vsync frames; it draws at `Keyframes` instants, chosen where the spring's step
@@ -96,10 +105,11 @@ pub enum Preset {
     Drift,
     Emphasis,
     Breath,
+    Tuck,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 15] = [
+    pub const ALL: [Preset; 16] = [
         Preset::Snap,
         Preset::Press,
         Preset::Slab,
@@ -115,6 +125,7 @@ impl Preset {
         Preset::Drift,
         Preset::Emphasis,
         Preset::Breath,
+        Preset::Tuck,
     ];
 
     /// `(response in seconds, damping ratio)`.
@@ -135,6 +146,7 @@ impl Preset {
             Preset::Drift => (0.57, 1.0),
             Preset::Emphasis => (0.34, 0.55),
             Preset::Breath => (0.21, 0.35),
+            Preset::Tuck => (0.22, 1.0),
         }
     }
 
@@ -738,6 +750,31 @@ pub fn ramp(t: f32, a: f32, b: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Where a morphing container's content starts to appear (fraction of the container's travel).
+pub const REVEAL_FROM: f32 = 0.4;
+/// Where a collapsing container's content is gone (fraction of the collapse).
+pub const CONCEAL_BY: f32 = 0.33;
+/// How far (px) revealed content travels into place, along the way its container grows.
+pub const REVEAL_SHIFT: f32 = 6.0;
+
+/// Opacity of a morphing container's content at `progress` (0 at the start of the container's
+/// travel, 1 at its target): 0 until `REVEAL_FROM`, then a smoothstep to 1.
+pub fn reveal(progress: f32) -> f32 {
+    ramp(progress, REVEAL_FROM, 1.0)
+}
+
+/// Opacity of a collapsing (or replaced) container's content at `progress` of the collapse: gone
+/// by `CONCEAL_BY`.
+pub fn conceal(progress: f32) -> f32 {
+    1.0 - ramp(progress, 0.0, CONCEAL_BY)
+}
+
+/// Opacity of the empty shape itself over the end of its collapse: it melts into the key it
+/// folds into instead of vanishing in one frame.
+pub fn melt(progress: f32) -> f32 {
+    1.0 - ramp(progress, 0.6, 1.0)
+}
+
 /// Linear blend.
 pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -749,9 +786,9 @@ mod tests {
     use std::time::Duration;
 
     /// Documented t95 in ms, in `Preset::ALL` order.
-    const T95_MS: [f32; 15] = [128.0, 172.0, 134.0, 125.0, 179.0, 226.0, 213.0, 233.0, 212.0, 318.0, 340.0, 196.0, 432.0, 279.0, 263.0];
+    const T95_MS: [f32; 16] = [128.0, 172.0, 134.0, 125.0, 179.0, 226.0, 213.0, 233.0, 212.0, 318.0, 340.0, 196.0, 432.0, 279.0, 263.0, 166.0];
     /// Documented overshoot of a step, in `Preset::ALL` order.
-    const OVERSHOOT: [f32; 15] = [0.0, 0.08, 0.002, 0.04, 0.01, 0.0, 0.013, 0.001, 0.0, 0.0, 0.0, 0.03, 0.0, 0.12, 0.31];
+    const OVERSHOOT: [f32; 16] = [0.0, 0.08, 0.002, 0.04, 0.01, 0.0, 0.013, 0.001, 0.0, 0.0, 0.0, 0.03, 0.0, 0.12, 0.31, 0.0];
 
     /// Steps a 0 → 1 move at `hz` until rest; returns the trajectory sampled per frame.
     fn run(p: Preset, hz: f32) -> Vec<f32> {

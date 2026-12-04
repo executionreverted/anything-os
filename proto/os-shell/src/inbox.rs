@@ -65,6 +65,7 @@ impl Shell {
             // "/effort": the agent's thinking effort, one step round (Shift+Tab, the orb menu).
             "/effort" => self.cycle_effort(),
             "/heartbeat" => self.queue.push_back((PromptKind::Heartbeat, Self::heartbeat_prompt())),
+            "/newday" => self.queue.push_back((PromptKind::Heartbeat, Self::new_day_prompt())),
             "/settings" => {
                 self.settings_open = !self.settings_open;
                 self.settings_filter.clear();
@@ -73,7 +74,7 @@ impl Shell {
             // "/osd <what> [value] [muted]": a hardware key changed something (os-ctl volume, mic,
             // brightness, media): the OSD shows it on the Island.
             _ if text.starts_with("/osd ") => self.osd(&text["/osd ".len()..]),
-            // "/switch next|prev|commit|cancel": the window switcher (Alt+Tab, Super+Tab).
+            // "/switch next|prev|commit|cancel": the window switcher (Alt+Tab).
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
             // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).
             "/keys" => self.toggle_keysheet(),

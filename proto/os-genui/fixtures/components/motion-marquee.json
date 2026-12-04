@@ -1,0 +1,11 @@
+{
+  "size": "2x1",
+  "spec": {
+    "type": "Stack",
+    "props": { "gap": 8 },
+    "children": [
+      { "type": "Text", "props": { "text": "Now reading", "size": "sm", "tone": "muted" } },
+      { "type": "Heading", "props": { "key": "title", "level": 3, "text": "The quiet return of dot-matrix displays in everyday objects", "marquee": true } }
+    ]
+  }
+}

@@ -1,9 +1,10 @@
 //! Text components: Heading, Text (Markdown), Quote, Code, Callout and Badge.
 use crate::layout::{heading_size, quote_size, text_size, CODE_LINES};
+use crate::motion::marquee_speed;
 use crate::props;
 use crate::render::Ren;
 use crate::GenuiHost;
-use gpui::{div, prelude::*, px, AnyElement, FontWeight};
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 use os_ui::style;
 use serde_json::Value;
 
@@ -27,31 +28,39 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
     }
 
-    pub(crate) fn heading(&self, el: &Value) -> AnyElement {
-        let d = div()
-            .min_w_0()
-            .font_family(style::sans())
-            .text_size(px(heading_size(el)))
-            .text_color(self.pal().fg)
-            .child(props::text(el, "text"));
-        self.clamp(d, 2).into_any_element()
+    pub(crate) fn heading(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let size = heading_size(el);
+        let text = props::text(el, "text");
+        let (ink, plate) = self.pulse(el, path, &text, self.pal().fg);
+        if let Some(speed) = marquee_speed(el).filter(|_| self.sc.compact) {
+            let key = format!("{}~marquee", self.memory_key(el, path));
+            return self.plate(div().min_w_0(), plate).child(self.marquee(text, size, ink, key, speed, self.host.body().0, cx)).into_any_element();
+        }
+        let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(ink).child(self.typed(el, path, text));
+        self.clamp(self.plate(d, plate), 2).into_any_element()
     }
 
-    pub(crate) fn text(&self, el: &Value) -> AnyElement {
-        let d =
-            div().min_w_0().font_family(style::sans()).text_size(px(text_size(el))).text_color(self.ink(el)).child(props::text(el, "text"));
-        self.clamp(d, 3).into_any_element()
+    pub(crate) fn text(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let size = text_size(el);
+        let text = props::text(el, "text");
+        let (ink, plate) = self.pulse(el, path, &text, self.ink(el));
+        if let Some(speed) = marquee_speed(el).filter(|_| self.sc.compact) {
+            let key = format!("{}~marquee", self.memory_key(el, path));
+            return self.plate(div().min_w_0(), plate).child(self.marquee(text, size, ink, key, speed, self.host.body().0, cx)).into_any_element();
+        }
+        let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(ink).child(self.typed(el, path, text));
+        self.clamp(self.plate(d, plate), 3).into_any_element()
     }
 
     /// A pull quote: large text, attribution as a mono label.
-    pub(crate) fn quote(&self, el: &Value) -> AnyElement {
+    pub(crate) fn quote(&self, el: &Value, path: &str) -> AnyElement {
         let body = div()
             .min_w_0()
             .font_family(style::sans())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(quote_size(self.sc.compact)))
             .text_color(self.pal().fg)
-            .child(props::text(el, "text"));
+            .child(self.typed(el, path, props::text(el, "text")));
         let mut d = div().flex().flex_col().gap(px(8.0)).child(self.clamp(body, 4));
         if !props::s(el, "by").is_empty() {
             d = d.child(self.label(&props::text(el, "by")));
@@ -98,10 +107,11 @@ impl<H: GenuiHost> Ren<'_, H> {
             .into_any_element()
     }
 
-    pub(crate) fn badge(&self, el: &Value) -> AnyElement {
+    pub(crate) fn badge(&self, el: &Value, path: &str) -> AnyElement {
         let red = props::red_tone(el) && !props::demoted(el);
         let pal = self.pal();
-        let ink = if red { style::red() } else { pal.muted }; // red: KEY-DATUM
+        let text = self.upper(&props::text(el, "text"));
+        let (ink, plate) = self.pulse(el, path, &text, if red { style::red() } else { pal.muted }); // red: KEY-DATUM
         div()
             .self_start()
             .flex()
@@ -115,8 +125,9 @@ impl<H: GenuiHost> Ren<'_, H> {
             .font_family(style::mono())
             .text_size(px(10.0))
             .text_color(ink)
+            .when(plate > 0.0, |d| d.bg(crate::paint::alpha(pal.key_hover, plate)))
             .children(self.prop_icon(el, 12.0, ink))
-            .child(self.upper(&props::text(el, "text")))
+            .child(text)
             .into_any_element()
     }
 }

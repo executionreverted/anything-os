@@ -153,10 +153,13 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// A ring of dots: one value of `max`, or up to four segments in four grays. A single value past
-    /// `warn` (or with a red tone) lights in the key-datum red.
-    pub(crate) fn ring(&self, el: &Value) -> AnyElement {
-        let parts = ring_parts(el);
+    /// `warn` (or with a red tone) lights in the key-datum red. A single value eases to a new one.
+    pub(crate) fn ring(&self, el: &Value, path: &str) -> AnyElement {
+        let mut parts = ring_parts(el);
         let single = props::items(el, "segments").is_empty();
+        if single {
+            parts[0].0 = self.eased(el, path, "ring", parts[0].0 as f64) as f32;
+        }
         let past_warn = single && props::num(el, "warn").is_some_and(|w| props::num(el, "value").is_some_and(|v| v >= w));
         let lead = self.value_ink(el, past_warn || props::red_tone(el));
         let pal = *self.pal();

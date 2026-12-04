@@ -95,6 +95,13 @@ fn describe_render_ui_full(dashboard: &str) -> String {
          click. Allowed: {}.\n\
          INTERACTIVE: Checklist, Toggle, Slider, Segmented and Input need a key; what the user sets is kept in the \
          tile state ({{{{state.<key>}}}}); on_change:\"agent\" also sends you a line about it.\n\
+         APPS: a Button's, Keypad key's or chip's `do` is one operation or a list (at most 12) the OS applies to the \
+         tile state without you: {{\"set\": {{\"n\": \"=state.n + 1\"}}}} (a string starting with = is an expression), \
+         toggle, clear, append (value), remove (at), submit and load (Form records); and bridges: copy, paste \
+         ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
+         never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
+         under ~, asked once), run (an allowed argv) and ask (a prompt to you). The calculator, tasks, quicknote and \
+         pomodoro recipes are built this way.\n\
          The result lists FIXED (applied for you) and LINT, and ends with LANG: the language to write in. A refusal \
          says exactly what to change.",
         brief::DESIGN_BRIEF,
@@ -200,8 +207,8 @@ fn check_enum(args: &Value, key: &str, allowed: &[&str]) -> Result<Option<String
 }
 
 /// Refresh interval in seconds, as the shell applies it (os-shell datasrc.rs): urls 30..86400
-/// (default 600), media 1.. (1), a file 5.. (30), the clipboard and the window list 2.. (5), a
-/// command 1.. (600); never above 86400.
+/// (default 600), media 1.. (1), a file 5.. (30), the window list 2.. (5), a command 1.. (600); never
+/// above 86400.
 pub fn source_every(src: &Value) -> u64 {
     let (min, default) = if src.get("url").is_some() {
         (30, 600)
@@ -209,7 +216,7 @@ pub fn source_every(src: &Value) -> u64 {
         (1, 1)
     } else if src.get("file").is_some() {
         (5, 30)
-    } else if src.get("clipboard").is_some() || src.get("windows").is_some() {
+    } else if src.get("windows").is_some() {
         (2, 5)
     } else {
         (1, 600)
@@ -218,12 +225,25 @@ pub fn source_every(src: &Value) -> u64 {
 }
 
 /// The kinds of source, exactly one per source.
-const SOURCE_KINDS: [&str; 6] = ["url", "command", "media", "file", "clipboard", "windows"];
+const SOURCE_KINDS: [&str; 5] = ["url", "command", "media", "file", "windows"];
+
+/// Why the clipboard is not a source, and what to do instead.
+const NO_CLIPBOARD_SOURCE: &str = "source: the OS never polls the clipboard (a copied password would show on the desktop). \
+    Read it when the user presses a key instead: a Button {\"label\": \"Paste\", \"do\": {\"paste\": \"clip\"}} puts its \
+    text in {{state.clip}}";
+
+/// A command that reads the clipboard or its history (polled, it would show whatever is copied).
+fn reads_clipboard(cmd: &str) -> bool {
+    ["wl-paste", "xclip", "xsel", "cliphist", "copyq", "clipman", "os-ctl clip", "state/os/clipboard"].iter().any(|r| cmd.contains(r))
+}
 
 /// A source is exactly one of: url (http/https), command (a shell command printing JSON), media (true;
-/// optional player), file (a file under ~), clipboard (true) or windows (true). Returns lint lines for
-/// values the shell will adjust.
+/// optional player), file (a file under ~) or windows (true). Returns lint lines for values the shell
+/// will adjust.
 fn check_source(src: &Value) -> Result<Vec<String>, String> {
+    if src.get("clipboard").is_some_and(|v| !v.is_null()) || src.get("command").and_then(Value::as_str).is_some_and(reads_clipboard) {
+        return Err(NO_CLIPBOARD_SOURCE.into());
+    }
     let kinds: Vec<&str> = SOURCE_KINDS.into_iter().filter(|k| src.get(*k).is_some_and(|v| !v.is_null())).collect();
     let one = || format!("source needs exactly one of: {}", SOURCE_KINDS.join(", "));
     let [kind] = kinds.as_slice() else { return Err(one()) };
@@ -235,12 +255,11 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
             let f = src["file"].as_str().unwrap_or("");
             spec::ops::home_file(f).map_err(|e| format!("source.file: {e}"))?;
         }
-        "clipboard" | "windows" if src[*kind] != Value::Bool(true) => return Err(format!("source.{kind}: true")),
-        "clipboard" | "windows" => {}
+        "windows" if src[*kind] != Value::Bool(true) => return Err("source.windows: true".into()),
         _ => {}
     }
     match (url, cmd, media) {
-        _ if ["file", "clipboard", "windows"].contains(kind) => {}
+        _ if ["file", "windows"].contains(kind) => {}
         (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
         (None, Some(c), None) if !c.trim().is_empty() => {}
         (None, None, Some(Value::Bool(true))) => {
@@ -262,7 +281,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         Some(e) => {
             let (asked, used) = (e.as_u64().unwrap_or(0), source_every(src));
             if asked != used {
-                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, the clipboard and windows 2-, command and media 1-86400)"));
+                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, windows 2-, command and media 1-86400)"));
             }
         }
     }
@@ -727,4 +746,21 @@ fn list_ui(args: &Value) -> Outcome {
         Some(map) => format!("{list}\n{map}"),
         None => list,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_clipboard_is_never_a_source() {
+        for src in [json!({ "clipboard": true }), json!({ "command": "wl-paste -n", "every": 2 }), json!({ "command": "cat ~/.local/state/os/clipboard/*.txt" })] {
+            let err = check_source(&src).unwrap_err();
+            assert!(err.contains("never polls the clipboard") && err.contains("\"paste\""), "{src}: {err}");
+        }
+        assert!(check_source(&json!({ "windows": true })).is_ok());
+        assert!(check_source(&json!({ "command": "date +%s" })).is_ok());
+        assert_eq!(check_source(&json!({ "windows": true, "every": 1 })).unwrap(), vec!["SOURCE EVERY 1 s becomes 2 s (urls 30-86400, a file 5-, windows 2-, command and media 1-86400)"]);
+    }
 }

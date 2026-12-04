@@ -7,7 +7,7 @@ use crate::i18n::Upper;
 use crate::menu::{Action, Item};
 use crate::Shell;
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Window};
-use os_genui::{action::Run, Change, Field, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Stage, Tier};
+use os_genui::{action::Run, Change, Clock, Field, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, RunState, Scope, Stage, Tier};
 use os_ui::input::{TextInput, TextInputEvent};
 use std::cell::RefCell;
 use serde_json::{json, Value};
@@ -49,7 +49,21 @@ pub struct ArtifactView {
     pub modified: SystemTime,
     /// What the user set with the tile's interactive components (state.json, by element key).
     pub state: Value,
+    /// What its changed values do (`"motion": {"update": "roll|flash|none"}`).
+    pub update: os_genui::Update,
 }
+
+/// One element's motion clock (see `GenuiHost::clock`).
+pub struct ElementClock {
+    start: Instant,
+    /// The age it stands still at while the pointer is on the element.
+    held: Option<f32>,
+    /// Last drawn (clocks of elements gone for a minute are dropped).
+    seen: Instant,
+}
+
+/// Clocks kept before the unseen ones are dropped.
+const CLOCKS_KEPT: usize = 256;
 
 pub struct Canvas {
     dir: PathBuf,
@@ -220,6 +234,7 @@ impl Canvas {
                         },
                         modified,
                         // os-mcp writes state.json before view.json, so both are read together.
+                        update: os_genui::Update::parse(v["motion"]["update"].as_str().unwrap_or("")),
                         state: std::fs::read_to_string(e.path().join("state.json"))
                             .ok()
                             .and_then(|t| serde_json::from_str(&t).ok())
@@ -384,6 +399,50 @@ impl GenuiHost for Shell {
 
     fn ticking(&self) {
         self.desk.ticking.set(true);
+    }
+
+    /// Clocks start when an element is first drawn where it can be seen; one moves only while its tile
+    /// is on screen, nothing covers the desktop, no other tile is open in the focus view and the
+    /// pointer is not on it (tiles off screen are not drawn at all).
+    fn clock(&self, artifact: &str, key: &str) -> Option<Clock> {
+        let visible = !self.running.desktop_covered() && self.desk.expanded.as_ref().map_or(true, |e| e.id == artifact);
+        let reduce = os_ui::motion::mode().reduce;
+        let now = Instant::now();
+        let mut clocks = self.desk.clocks.borrow_mut();
+        if !clocks.contains_key(key) {
+            if !visible {
+                return Some(Clock { age: 0.0, live: false, reduce });
+            }
+            if clocks.len() >= CLOCKS_KEPT {
+                clocks.retain(|_, c| c.seen.elapsed().as_secs() < 60);
+            }
+            clocks.insert(key.to_string(), ElementClock { start: now, held: None, seen: now });
+        }
+        let c = clocks.get_mut(key)?;
+        c.seen = now;
+        let age = c.held.unwrap_or_else(|| (now - c.start).as_secs_f32());
+        Some(Clock { age, live: visible && c.held.is_none(), reduce })
+    }
+
+    fn frame_in(&self, secs: f32) {
+        let wake = self.desk.clock_wake.get().map_or(secs, |w| w.min(secs));
+        self.desk.clock_wake.set(Some(wake));
+    }
+
+    /// The pointer on an element holds its clock where it is; leaving lets it run on from there.
+    fn on_hover(&mut self, key: String, hovered: bool, cx: &mut Context<Self>) {
+        let mut clocks = self.desk.clocks.borrow_mut();
+        let Some(c) = clocks.get_mut(&key) else { return };
+        match (hovered, c.held) {
+            (true, None) => c.held = Some(c.start.elapsed().as_secs_f32()),
+            (false, Some(age)) => {
+                c.held = None;
+                c.start = Instant::now().checked_sub(std::time::Duration::from_secs_f32(age)).unwrap_or(c.start);
+            }
+            _ => return,
+        }
+        drop(clocks);
+        cx.notify();
     }
 
     fn on_item(&mut self, text: String, cx: &mut Context<Self>) {
@@ -588,7 +647,8 @@ impl Shell {
     /// `render_el` for a tile the agent is writing (live.rs): its skeleton, or its content resolving.
     pub(crate) fn render_staged(&self, el: &Value, path: &str, compact: bool, pal: &Palette, stage: Stage, cx: &mut Context<Self>) -> AnyElement {
         let artifact = path.strip_prefix("x-").unwrap_or(path);
-        let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang(), stage };
+        let update = self.canvas.views.get(artifact).map_or_else(Default::default, |v| v.update);
+        let scope = Scope { artifact, compact, pal: *pal, lang: genui_lang(), stage, update };
         os_genui::render_spec(self, el, path, &scope, cx)
     }
 }

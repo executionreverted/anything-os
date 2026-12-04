@@ -26,6 +26,7 @@ pub mod weather;
 pub mod apps;
 mod cards;
 mod lists;
+mod motion;
 mod numbers;
 mod paint;
 mod props;
@@ -66,6 +67,38 @@ pub enum MenuExtra {
     Item(String),
 }
 
+/// An element's own motion clock, kept by the host per element key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    /// Seconds since the element was first drawn live; it stands still while the clock holds.
+    pub age: f32,
+    /// The element may move: it is on screen, nothing covers the desktop and the pointer is not on
+    /// it. A held clock asks for no frames.
+    pub live: bool,
+    /// Reduce motion: nothing slides, scrolls or types; a rotation still switches, at once.
+    pub reduce: bool,
+}
+
+/// What a changed value does (a tile's `motion.update`): roll its digits and flash (the default),
+/// flash only, or neither. Bars and rings ease to a new value only with `Roll`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Update {
+    #[default]
+    Roll,
+    Flash,
+    None,
+}
+
+impl Update {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "flash" => Update::Flash,
+            "none" => Update::None,
+            _ => Update::Roll,
+        }
+    }
+}
+
 /// Where a Button's direct action (`run`) stands, as its key shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum RunState {
@@ -104,6 +137,15 @@ pub trait GenuiHost: Sized + 'static {
     fn on_ops(&mut self, _artifact: String, _key: String, _ops: Vec<ops::Op>, _cx: &mut Context<Self>) {}
     /// A Timer that is running is being drawn: the host redraws once a second while one is.
     fn ticking(&self) {}
+    /// The motion clock of element `key` in `artifact` (marquee, rotate, typewriter). None: the host
+    /// has no element motion and the element draws its static fallback.
+    fn clock(&self, _artifact: &str, _key: &str) -> Option<Clock> {
+        None
+    }
+    /// An element with a live clock wants to be drawn again in `secs` (the host keeps the earliest).
+    fn frame_in(&self, _secs: f32) {}
+    /// The pointer entered or left element `key`: its clock holds while the pointer is on it.
+    fn on_hover(&mut self, _key: String, _hovered: bool, _cx: &mut Context<Self>) {}
     /// The state of the button `key`'s last run.
     fn run_state(&self, _key: &str) -> RunState {
         RunState::Idle

@@ -39,12 +39,10 @@ impl<H: GenuiHost> Ren<'_, H> {
             // Live generation: the number rolls in from blank as its element resolves.
             let (prev, roll) = match self.resolving() {
                 Some(q) => (Some(String::new()), q),
-                None => {
-                    let key = self.memory_key(el, path);
-                    let prev = if self.flash { self.host.changed_prev(&key, value) } else { None };
-                    let roll = if prev.is_some() { self.host.changed_roll(&key) } else { 1.0 };
-                    (prev, roll)
-                }
+                None => match self.changed(&self.memory_key(el, path), value) {
+                    Some((prev, roll)) => (Some(prev), roll),
+                    None => (None, 1.0),
+                },
             };
             let hot = match self.host.tier() {
                 Tier::Full => style::flash(),
@@ -215,9 +213,11 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// `style`: the dot row (default), `bar` (a hairline track) or `segments` (ten capsules).
-    pub(crate) fn progress(&self, el: &Value) -> AnyElement {
+    /// The meter eases to a new value (the label shows the new value at once).
+    pub(crate) fn progress(&self, el: &Value, path: &str) -> AnyElement {
         let v = props::num(el, "value").unwrap_or(0.0).clamp(0.0, 100.0);
         let past_warn = props::num(el, "warn").is_some_and(|w| v >= w);
+        let shown = self.eased(el, path, "bar", v);
         let on = self.value_ink(el, past_warn || props::red_tone(el));
         let off = self.pal().off;
         let mut d = div().flex().flex_col().gap(px(6.0));
@@ -237,13 +237,13 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .w_full()
                 .rounded_full()
                 .bg(off)
-                .child(div().absolute().left_0().top_0().h_full().w(relative((v / 100.0) as f32)).rounded_full().bg(on)),
+                .child(div().absolute().left_0().top_0().h_full().w(relative((shown / 100.0) as f32)).rounded_full().bg(on)),
             "segments" => {
-                let lit = (v / 10.0).round() as usize;
+                let lit = (shown / 10.0).round() as usize;
                 div().flex().gap(px(3.0)).w_full().children((0..10).map(move |i| div().flex_1().h(px(8.0)).rounded_full().bg(if i < lit { on } else { off })))
             }
             _ => {
-                let lit = ((v / 100.0) * 16.0).round() as usize;
+                let lit = ((shown / 100.0) * 16.0).round() as usize;
                 div().flex().gap(px(4.0)).children((0..16).map(move |i| div().size(px(6.0)).rounded_full().bg(if i < lit { on } else { off })))
             }
         };

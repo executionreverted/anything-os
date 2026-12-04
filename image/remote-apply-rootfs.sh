@@ -12,5 +12,10 @@ sudo chown root:polkitd /etc/polkit-1/rules.d 2>/dev/null && sudo chmod 750 /etc
 sudo chmod 755 /usr/local/bin/* /usr/local/sbin/*
 sudo chown root:root /etc/os/opencode.json 2>/dev/null || true
 sudo systemctl daemon-reload
+# tar replaces hyprland.lua by unlink + create; Hyprland's file watcher can reload in that gap and keep
+# showing "cannot open /etc/os/hypr/hyprland.lua". Reload once the files are in place.
+if sig=$(ls -t "/run/user/$(id -u)/hypr" 2>/dev/null | head -1) && [ -n "$sig" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null || true
+fi
 echo "rootfs applied: $(grep -c . /tmp/rootfs.list) entries"
 echo "note: os-session changes take effect when the shell session restarts (when os-session runs again)"

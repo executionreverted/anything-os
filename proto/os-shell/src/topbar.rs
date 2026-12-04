@@ -9,9 +9,18 @@
 //! mode change, and every frame only while its dropdown morphs.
 //!
 //! One dropdown at a time. It grows out of its module (a RectSpring from the module's rect to the
-//! panel's), morphs across when another module is clicked, and collapses back into the module on
-//! Esc, a click outside, or when the surface loses focus. While it is open the surface grows to hold it
-//! and takes all pointer input; closed, it is a strip that takes input only on itself.
+//! panel's), morphs across when another module is clicked (the old rows fade out as the new ones
+//! fade in), and tucks back into the module on Esc, a click outside, or when the surface loses focus
+//! (os_ui::motion "Morphing containers"). The surface is always tall enough for the tallest panel
+//! (`SURFACE_H`, only the strip's height reserved) and never changes size: a layer surface that
+//! resizes as a dropdown opens can present a frame before it is painted at the new size (a flash
+//! in the bar). Only its input region changes: while a dropdown is open the whole surface takes
+//! the pointer (a click beside the panel closes it); closed, and from the moment it starts closing,
+//! only the strip does, so clicks never land on a panel that is going away and the transparent
+//! rest passes them to the windows below.
+//!
+//! Z-order of the surface, bottom to top: the click catcher, the dropdown, the strip. The dropdown
+//! grows out from under its module, whose key stays on top while the glass forms beneath it.
 use crate::bar::{self, net, Hub, Status};
 use crate::{i18n, style, AgentState, Shell};
 use gpui::{
@@ -19,19 +28,17 @@ use gpui::{
     Pixels, Subscription, Window,
 };
 use os_ui::input::{TextInput, TextInputEvent};
-use os_ui::motion::{Animated, Clock, Preset, RectSpring};
+use os_ui::motion::{conceal, melt, reveal, Animated, Clock, Preset, RectSpring, REVEAL_SHIFT};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Height of the strip (and of the space it reserves at the top of the screen).
 pub const BAR_H: f32 = 56.0;
-/// Height of the bar surface while a dropdown is open: the tallest panel and its shadow.
-const OPEN_H: f32 = 700.0;
-/// Content fades out this fast before the panel collapses.
-const FADE_OUT: f32 = 0.08;
+/// Height of the bar's layer surface: the strip and room for the tallest panel and its shadow.
+pub const SURFACE_H: f32 = 700.0;
 /// The radius a module's highlight has (the panel starts as this pill).
 const MODULE_R: f32 = 10.0;
 /// A panel target that moved less than this (sum of the edges' travel, px) is not a new target.
@@ -99,11 +106,30 @@ impl Usage {
 struct Panel {
     module: Module,
     rect: RectSpring,
-    /// Where the current morph started (content fades in over its last 40%).
+    /// Where the current morph started (the content is revealed over the travel from here).
     from: Bounds<Pixels>,
     /// The content reached full opacity once; later size changes don't fade it again.
     shown: bool,
-    closing: Option<Instant>,
+    /// After a morph across: the module shown before, where its rows were laid out and their
+    /// opacity then. They fade out over the start of the new travel.
+    prev: Option<(Module, Bounds<Pixels>, f32)>,
+    /// Tucking back into its module: the rect and the content's opacity when the collapse began.
+    closing: Option<(Bounds<Pixels>, f32)>,
+    /// The content's opacity in the last frame.
+    alpha: f32,
+}
+
+impl Panel {
+    /// 0 at `from`, 1 at the rect's target.
+    fn travel(&self) -> f32 {
+        let target = self.rect.target_bounds();
+        let total = distance(self.from, target);
+        if total < 1.0 {
+            1.0
+        } else {
+            (1.0 - distance(self.rect.bounds(), target) / total).clamp(0.0, 1.0)
+        }
+    }
 }
 
 /// What the bar shows from the shell; the bar redraws only when this changes.
@@ -136,8 +162,6 @@ pub struct Bar {
     focus: FocusHandle,
     /// The bar has its own layer-shell surface (false: embedded in the single dev window).
     own_surface: bool,
-    /// The surface is currently tall enough for a dropdown.
-    surface_open: bool,
     panel: Option<Panel>,
     clock: Clock,
     /// Where each module was drawn (window coordinates), for the morph's start and end.
@@ -256,7 +280,6 @@ impl Bar {
             hub,
             focus: cx.focus_handle(),
             own_surface,
-            surface_open: false,
             panel: None,
             clock: Clock::new(),
             rects: Rc::new(RefCell::new(HashMap::new())),
@@ -291,6 +314,8 @@ impl Bar {
                     self.bell_seen(cx);
                 }
                 let p = self.panel.as_mut().expect("panel");
+                // Rows still on show cross-fade out; a panel that was tucking away has none.
+                p.prev = (p.closing.is_none() && p.module != m && p.alpha > 0.0).then(|| (p.module, p.rect.target_bounds(), p.alpha));
                 p.module = m;
                 p.from = p.rect.bounds();
                 p.shown = false;
@@ -298,7 +323,7 @@ impl Bar {
             }
             None => {
                 let start = self.module_rect(m);
-                self.panel = Some(Panel { module: m, rect: RectSpring::new(Preset::Morph, start, MODULE_R), from: start, shown: false, closing: None });
+                self.panel = Some(Panel { module: m, rect: RectSpring::new(Preset::Morph, start, MODULE_R), from: start, shown: false, prev: None, closing: None, alpha: 0.0 });
             }
         }
         self.password_for = None;
@@ -306,11 +331,6 @@ impl Bar {
         self.power_armed = None;
         if m == Module::Net {
             net::scan(&self.hub);
-        }
-        if self.own_surface && !self.surface_open {
-            self.surface_open = true;
-            let w = window.viewport_size().width;
-            window.resize(size(w, px(OPEN_H)));
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -322,12 +342,13 @@ impl Bar {
         if p.closing.is_some() {
             return;
         }
-        p.closing = Some(Instant::now());
+        p.closing = Some((p.rect.bounds(), p.alpha));
+        p.prev = None;
         let bell = p.module == Module::Bell;
         self.model_pick = false;
         self.power_armed = None;
         let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
-        p.rect.to_with(home, MODULE_R, Preset::Close);
+        p.rect.to_with(home, MODULE_R, Preset::Tuck);
         self.password_for = None;
         self.dragging = false;
         if bell {
@@ -579,16 +600,14 @@ impl Bar {
     // ----- the dropdown ------------------------------------------------------------------------
 
     /// Steps the morph and draws the panel. Returns it and whether it still moves.
-    fn render_panel(&mut self, shell: &Snap, st: &Status, vw: f32, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
-        let Some(module) = self.panel.as_ref().map(|p| p.module) else { return (None, false) };
-        let content = self.panel_content(module, shell, st, cx);
-        let Some((rows, w, h)) = content else {
+    fn render_panel(&mut self, shell: &Snap, st: &Status, vw: f32, dt: f32, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
+        let Some((module, prev)) = self.panel.as_ref().map(|p| (p.module, p.prev)) else { return (None, false) };
+        let Some((rows, w, h)) = self.panel_content(module, shell, st, cx) else {
             // The module went away (no battery any more, the place was removed).
-            if let Some(p) = self.panel.as_mut() {
-                p.closing.get_or_insert_with(Instant::now);
-            }
-            return (None, self.finish_close(window, cx));
+            return (None, self.finish_close());
         };
+        // The rows of the module this panel morphs away from, at their old place.
+        let prev_rows = prev.and_then(|(m, at, _)| self.panel_content(m, shell, st, cx).map(|(rows, _, _)| (rows, at)));
         let anchor = self.module_rect(module);
         // A module on the right half hangs its panel from its right edge, one on the left from its left.
         let left = f32::from(anchor.origin.x);
@@ -598,32 +617,35 @@ impl Bar {
         let target = Bounds::new(point(px(x), px(BAR_H - 6.0)), size(px(w), px(h)));
         let reduce = os_ui::look::look().reduce_motion;
         let p = self.panel.as_mut().expect("panel");
-        // The surface grows to OPEN_H first (gpui applies the resize on its next tick): a morph started
-        // in the strip-high surface would be cut off at the strip's edge for its first frames.
-        if self.own_surface && p.closing.is_none() && f32::from(window.viewport_size().height) < OPEN_H - 1.0 {
-            return (None, false);
-        }
-        // Later changes (a scan's networks, a measured module) morph on from where the panel is.
         if p.closing.is_none() && distance(p.rect.target_bounds(), target) > RETARGET_EPS {
-            p.rect.to_with(target, style::RADIUS_PANEL, Preset::Morph);
+            // Out of its module: MORPH. Across to another module, or a later change of size (a scan's
+            // networks): LAYOUT, which never swings past the new place.
+            let preset = if p.prev.is_some() || p.shown { Preset::Layout } else { Preset::Morph };
+            p.rect.to_with(target, style::RADIUS_PANEL, preset);
         }
         let moving = p.rect.step(dt, reduce);
         let cur = p.rect.bounds();
-        let opacity = match p.closing {
-            Some(t) => (1.0 - t.elapsed().as_secs_f32() / FADE_OUT).max(0.0),
-            None if p.shown || reduce => 1.0,
-            None => {
-                let total = distance(p.from, target);
-                let travel = if total < 1.0 { 1.0 } else { 1.0 - distance(cur, target) / total };
-                let o = ((travel - 0.6) / 0.4).clamp(0.0, 1.0);
-                p.shown = o >= 1.0;
-                o
+        let travel = p.travel();
+        // The rows' opacity and the glass's own (it melts into the module at the end of a tuck).
+        let (alpha, glass_alpha) = match p.closing {
+            Some((start, from_alpha)) => {
+                let home = p.rect.target_bounds();
+                let total = distance(start, home);
+                let done = if total < 1.0 { 1.0 } else { (1.0 - distance(cur, home) / total).clamp(0.0, 1.0) };
+                (from_alpha * conceal(done), melt(done))
             }
+            None if p.shown || reduce => (1.0, 1.0),
+            None => (reveal(travel), 1.0),
         };
-        let fading = p.closing.map_or(false, |t| t.elapsed().as_secs_f32() < FADE_OUT);
+        p.shown |= p.closing.is_none() && alpha >= 1.0;
+        p.alpha = alpha;
+        let prev_alpha = p.prev.map_or(0.0, |(_, _, a)| a * conceal(travel));
+        if prev_alpha <= 0.0 {
+            p.prev = None;
+        }
         let radius = p.rect.radius();
         if p.closing.is_some() && !moving {
-            return (None, self.finish_close(window, cx));
+            return (None, self.finish_close());
         }
         let glass = style::g2(os_ui::look::look().tier, false);
         let mut el = div()
@@ -638,6 +660,7 @@ impl Bar {
             .bg(glass.fill)
             .border_1()
             .border_color(glass.edge)
+            .when(glass_alpha < 1.0, |d| d.opacity(glass_alpha))
             // Clicks inside the panel never reach the catcher behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -650,18 +673,24 @@ impl Bar {
                 inset: false,
             }]);
         }
-        // Content is laid out at its final place and size; the growing rect reveals it.
-        let content = div()
-            .absolute()
-            .left(px(x) - cur.origin.x)
-            .top(px(BAR_H - 6.0) - cur.origin.y)
-            .w(px(w))
-            .h(px(h))
-            .p(px(PAD))
-            .flex()
-            .flex_col()
-            .opacity(opacity)
-            .children(rows);
+        // Rows are laid out at their final place and size; the growing rect reveals them as they come
+        // down the last few px into place.
+        let layer = |rows: Vec<AnyElement>, at: Bounds<Pixels>, alpha: f32| {
+            div()
+                .absolute()
+                .left(at.origin.x - cur.origin.x)
+                .top(at.origin.y - cur.origin.y - px((1.0 - alpha) * REVEAL_SHIFT))
+                .w(at.size.width)
+                .h(at.size.height)
+                .p(px(PAD))
+                .flex()
+                .flex_col()
+                .opacity(alpha)
+                .children(rows)
+        };
+        if let Some((rows, at)) = prev_rows.filter(|_| prev_alpha > 0.0) {
+            el = el.child(layer(rows, at, prev_alpha));
+        }
         let bevel = div()
             .absolute()
             .top_0()
@@ -669,17 +698,13 @@ impl Bar {
             .right(px(radius))
             .h(px(1.0))
             .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0)));
-        (Some(el.child(content).child(bevel).into_any_element()), moving || fading)
+        (Some(el.child(layer(rows, target, alpha)).child(bevel).into_any_element()), moving)
     }
 
-    /// The panel finished collapsing: drop it and give the surface back its strip height.
-    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The panel finished collapsing: drop it.
+    fn finish_close(&mut self) -> bool {
         self.panel = None;
         self.track.set(None);
-        if self.own_surface && self.surface_open {
-            self.surface_open = false;
-            cx.defer_in(window, |_, window, _| window.resize(size(window.viewport_size().width, px(BAR_H))));
-        }
         false
     }
 }
@@ -765,7 +790,7 @@ impl Render for Bar {
         self.snap = Some(shell.clone());
         let left = self.render_left(&shell, window, cx);
         let right = self.render_right(&shell, &st, cx);
-        let (panel, moving) = self.render_panel(&shell, &st, vw, dt, window, cx);
+        let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
         if moving {
             window.request_animation_frame();
         } else {
@@ -788,10 +813,10 @@ impl Render for Bar {
             self.focus_password = false;
             window.focus(&self.password.focus_handle(cx), cx);
         }
+        // Open: the whole (grown) surface takes the pointer, so a click beside the panel closes it.
+        // Closed, and from the moment it starts tucking away: only the strip.
+        let open = self.panel.as_ref().map_or(false, |p| p.closing.is_none());
         if self.own_surface {
-            // Closed: only the strip takes input. Open: the whole (grown) surface, so a click beside the
-            // panel closes it.
-            let open = self.panel.is_some();
             let strip = [Bounds::new(point(px(0.0), px(0.0)), size(px(vw), px(BAR_H)))];
             window.set_input_region(if open { None } else { Some(&strip) });
         }
@@ -807,7 +832,7 @@ impl Render for Bar {
             .justify_between()
             .child(left)
             .child(right);
-        let catcher = self.panel.as_ref().map(|_| {
+        let catcher = open.then(|| {
             div()
                 .id("bar-catcher")
                 .absolute()
@@ -827,9 +852,10 @@ impl Render for Bar {
             .size_full()
             .font_family(style::sans())
             .text_color(style::text())
+            // Z-order: catcher, dropdown, strip (module doc).
             .children(catcher)
-            .child(strip)
-            .children(panel);
+            .children(panel)
+            .child(strip);
         if self.dragging {
             root = root
                 .on_mouse_move(cx.listener(|bar, e: &MouseMoveEvent, _, cx| {

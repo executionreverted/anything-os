@@ -22,6 +22,8 @@ const GAP: f32 = 14.0;
 /// content fits one, else it warns; below `FILL_REJECT` it is refused.
 const FILL_MIN: f32 = 0.6;
 const FILL_REJECT: f32 = 0.4;
+/// Continuous animations (marquee, rotate) one tile may run.
+const MOTION_MAX: usize = 2;
 /// Distinct text styles (size and tone of Text, Heading levels) one tile may use.
 const STYLES_MAX: usize = 3;
 
@@ -555,6 +557,7 @@ pub fn judge(spec: &Value, path: &str, size: &str, fill: bool) -> Verdict {
             heroes.join(", ")
         ));
     }
+    v.lints.extend(motion_lints(spec, path, size));
     if !fill {
         return v;
     }
@@ -587,6 +590,44 @@ pub fn judge(spec: &Value, path: &str, size: &str, fill: bool) -> Verdict {
         v.lints.push(format!("FILL {pct}%: {advice}"));
     }
     v
+}
+
+/// Is a motion option on (`true`, or a number for a marquee's speed or a rotation's seconds)?
+fn moves(el: &Value, k: &str) -> bool {
+    matches!(prop(el, k), Value::Bool(true) | Value::Number(_))
+}
+
+/// Paths of the element motion in a tree: (continuous: marquee and rotate, one-shot: typewriter).
+fn motions(el: &Value, path: &str, out: &mut (Vec<String>, Vec<String>)) {
+    for k in ["marquee", "rotate"] {
+        if moves(el, k) {
+            out.0.push(format!("{path}.props.{k}"));
+        }
+    }
+    if moves(el, "typewriter") {
+        out.1.push(format!("{path}.props.typewriter"));
+    }
+    for (i, c) in kids(el).iter().enumerate() {
+        motions(c, &format!("{path}.children[{i}]"), out);
+    }
+}
+
+/// Motion is a garnish: at most two continuous animations in a tile, none in a 1x1.
+fn motion_lints(spec: &Value, path: &str, size: &str) -> Vec<String> {
+    let mut m = (Vec::new(), Vec::new());
+    motions(spec, path, &mut m);
+    let mut out = Vec::new();
+    if m.0.len() > MOTION_MAX {
+        out.push(format!(
+            "MOTION {} continuous animations ({}); at most {MOTION_MAX} per tile: keep the one that carries the news",
+            m.0.len(),
+            m.0.join(", ")
+        ));
+    }
+    if dims(size) == (1, 1) && !(m.0.is_empty() && m.1.is_empty()) {
+        out.push(format!("MOTION in a 1x1 ({}): too small to move; drop it", [m.0, m.1].concat().join(", ")));
+    }
+    out
 }
 
 /// The content fits a tile of `size` without clipping: the layout may shrink the tile to it.
@@ -792,6 +833,16 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
             }
             row_h.iter().sum::<f32>() + gap * (row_h.len() as f32 - 1.0).max(0.0)
         }
+        // A marquee is one line that scrolls: never cut.
+        "Heading" if moves(el, "marquee") => (if prop(el, "level").as_u64().unwrap_or(2) <= 2 { 24.0 } else { 17.0 }) * 1.45,
+        "Text" | "Markdown" if moves(el, "marquee") => {
+            let size = match s(el, "size") {
+                "sm" => 13.0,
+                "lg" => 17.0,
+                _ => 14.0,
+            };
+            size * 1.45
+        }
         "Heading" => {
             let size = if prop(el, "level").as_u64().unwrap_or(2) <= 2 { 24.0 } else { 17.0 };
             text_h(el, path, "text", size, w, 2, size * 1.45 * 0.9, cuts)
@@ -858,11 +909,16 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         "Timer" if h < 110.0 => LABEL_LINE + 8.0 + 31.0,
         "Timer" => metric_h(el, w, h - 34.0, "25:00", false) + 34.0,
         "Skeleton" => 48.0,
+        // A rotating list: one item in a box two lines tall (one with marquee) over its position dots.
+        "List" if moves(el, "rotate") && rows(el, "items") > 1.0 => {
+            let n = if moves(el, "marquee") { 1.0 } else { 2.0 };
+            n * 14.0 * 1.45 + 14.0
+        }
         "List" => {
             let r = rows(el, "items");
             for (i, it) in prop(el, "items").as_array().into_iter().flatten().enumerate() {
                 let t = text_of(it);
-                if !t.contains("{{") && lines(shown_chars(&t), 14.0, w - 32.0) > 1 {
+                if !t.contains("{{") && !moves(el, "marquee") && lines(shown_chars(&t), 14.0, w - 32.0) > 1 {
                     cuts.push(format!("TRUNCATED {path}.props.items[{i}]: about {} characters fit a row", fits(14.0, w - 32.0)));
                 }
             }
@@ -988,6 +1044,32 @@ mod tests {
         assert!(!buries_numbers("Released in 2024"));
         assert!(!buries_numbers("Updated {{ts|ago}}"));
         assert!(!buries_numbers("{{desc}}"));
+    }
+
+    #[test]
+    fn motion_is_a_garnish() {
+        let long = "a headline much longer than any tile is wide, about a quiet machine ".repeat(4);
+        let line = |k: &str| json!({ "type": "Text", "props": { "text": long, (k): true } });
+        // A marquee line is never cut; the same text without one is.
+        let cut = |el: &Value| {
+            let mut cuts = Vec::new();
+            est(el, "spec", 390.0, 76.0, &mut cuts);
+            cuts.len()
+        };
+        assert_eq!(cut(&line("marquee")), 0);
+        assert_eq!(cut(&line("typewriter")), 1);
+        let three = json!({ "type": "Stack", "children": [line("marquee"), line("marquee"),
+            { "type": "List", "props": { "items": ["a", "b"], "rotate": 6 } }] });
+        let v = judge(&three, "spec", "3x2", false);
+        assert!(v.lints.iter().any(|l| l.starts_with("MOTION 3 continuous")), "{:?}", v.lints);
+        let v = judge(&json!({ "type": "Text", "props": { "text": "Hi", "typewriter": true } }), "spec", "1x1", false);
+        assert!(v.lints.iter().any(|l| l.starts_with("MOTION in a 1x1 (spec.props.typewriter)")), "{:?}", v.lints);
+        let v = judge(&json!({ "type": "Text", "props": { "text": "Hi", "marquee": false } }), "spec", "1x1", false);
+        assert!(v.lints.is_empty(), "{:?}", v.lints);
+        // A rotating feed fills a one-row tile with one item at a time.
+        let feed = json!({ "type": "List", "props": { "items": "{{hits|take:8|pluck:title}}", "rotate": 6 } });
+        let v = judge(&feed, "spec", "2x1", true);
+        assert!(v.lints.is_empty() && v.errors.is_empty() && v.size == "2x1", "{v:?}");
     }
 
     /// The weather tile the owner called ugly: its chained sentence becomes rows; what is not a chain,

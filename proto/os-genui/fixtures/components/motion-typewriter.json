@@ -1,0 +1,4 @@
+{
+  "size": "2x1",
+  "spec": { "type": "Quote", "props": { "key": "q", "text": "Simplicity is prerequisite for reliability.", "by": "Edsger Dijkstra", "typewriter": true } }
+}

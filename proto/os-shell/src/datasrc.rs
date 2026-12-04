@@ -4,12 +4,13 @@
 //!        or {"media": true, "player": "spotify"}     (the now-playing state of an MPRIS player)
 //!        or {"file": "~/notes/x.md", "every": 30}    (a text file under ~ as {text, lines, tail, count},
 //!           a .json file as itself; no hidden folders but ~/.config/os/, see os_genui::ops::home_file)
-//!        or {"clipboard": true}                      (the clipboard's text: {text, lines})
 //!        or {"windows": true}                        (open windows: {windows: [{class, title, workspace}],
 //!           count, active})
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
+//! The clipboard is never a source: a tile reads it only when the user presses its key (the `paste`
+//! operation, tileapps.rs), so nothing copied shows on the desktop by itself.
 //!
 //! Refresh intervals (`every`, seconds): urls 30..86400 (default 600); local sources (command, media)
 //! 1..86400 (defaults 600 and 1). A source faster than [`SLOW`] polls only while its tile is on
@@ -89,12 +90,10 @@ fn fetch(source: &Value) -> Result<Value, String> {
         media::now_playing(source["player"].as_str())
     } else if let Some(f) = source["file"].as_str() {
         read_file(f)
-    } else if source["clipboard"].as_bool() == Some(true) {
-        clipboard()
     } else if source["windows"].as_bool() == Some(true) {
         windows()
     } else {
-        Err("source needs a url, a command, media, a file, the clipboard or the windows".into())
+        Err("source needs a url, a command, media, a file or the windows".into())
     }
 }
 
@@ -103,13 +102,6 @@ fn local(argv: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = std::process::Command::new(argv[0]);
     crate::childenv::for_app(&mut cmd).args(&argv[1..]);
     crate::actions::run_with_timeout(cmd, Duration::from_secs(2))
-}
-
-/// The clipboard's text as {text, lines} (at most 2000 characters, 40 lines).
-fn clipboard() -> Result<Value, String> {
-    let text: String = String::from_utf8_lossy(&local(&["wl-paste", "-n", "-t", "text"]).unwrap_or_default()).chars().take(2000).collect();
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(40).collect();
-    Ok(serde_json::json!({ "text": text.trim(), "lines": lines }))
 }
 
 /// The open windows (Hyprland), and the focused one's class.
@@ -152,7 +144,7 @@ pub fn every(source: &Value) -> Duration {
         (1, 1)
     } else if source.get("file").is_some() {
         (5, 30)
-    } else if source.get("clipboard").is_some() || source.get("windows").is_some() {
+    } else if source.get("windows").is_some() {
         (2, 5)
     } else {
         (1, 600)
@@ -280,7 +272,7 @@ mod tests {
         assert_eq!(every(&json!({ "media": true })), Duration::from_secs(1));
         assert_eq!(every(&json!({ "media": true, "every": 5 })), Duration::from_secs(5));
         assert_eq!(every(&json!({ "command": "x", "every": 999_999 })), Duration::from_secs(86_400));
-        assert_eq!(every(&json!({ "clipboard": true, "every": 1 })), Duration::from_secs(2));
+        assert_eq!(every(&json!({ "windows": true, "every": 1 })), Duration::from_secs(2));
         assert_eq!(every(&json!({ "windows": true })), Duration::from_secs(5));
     }
 

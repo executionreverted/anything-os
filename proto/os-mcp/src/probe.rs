@@ -17,7 +17,7 @@ pub fn player_running() -> bool {
 }
 
 /// The source's current data, as the shell will see it (non-JSON output becomes {"text": ..}).
-/// None when the source is not probed: media, the clipboard, the window list, or ${SECRET} values
+/// None when the source is not probed: media, the window list, or ${SECRET} values
 /// only the shell fills in.
 pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if src.to_string().contains("${") {

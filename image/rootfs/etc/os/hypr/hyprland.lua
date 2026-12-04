@@ -87,8 +87,8 @@ load_if_exists(home .. "/.config/os/display.lua")
 -- The field and the desktop must not fade in: a restarted one would flash over the other.
 hl.layer_rule({ name = "os-backdrop", match = { namespace = "^os-backdrop$" }, no_anim = true })
 hl.layer_rule({ name = "os-desktop", match = { namespace = "^os-desktop$" }, no_anim = true })
--- The bar's surface grows while a dropdown is open and shrinks after it; the shell animates the dropdown
--- itself, so the compositor must not also animate (stretch) the surface's size changes.
+-- The bar's surface has a fixed height (dropdowns included, only its input region changes) and the shell
+-- animates the dropdowns itself, so the compositor must not animate the surface.
 hl.layer_rule({ name = "os-bar", match = { namespace = "^os-bar$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
@@ -186,7 +186,9 @@ hl.animation({ leaf = "layersOut", enabled = true, speed = 4, spring = "os-close
 hl.animation({ leaf = "workspaces", enabled = true, speed = 4, spring = "os-glide", style = "slidefade 10%" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "os-glide", style = "slidefadevert 12%" })
 
-hl.config({ dwindle = { preserve_split = true } })
+-- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
+-- their direction (Super+J toggles it); Super+P pseudotiles.
+hl.config({ dwindle = { preserve_split = true, force_split = 2, precise_mouse_move = true } })
 
 -- The debug log grows ~2 MB/min into /run/user (the tmpfs that holds the sockets) and records window titles.
 hl.config({ debug = { disable_logs = true } })
@@ -213,15 +215,47 @@ hl.config({
 -- Keyboard and mouse as set in Settings (written by os-settings, overrides the defaults above).
 load_if_exists(home .. "/.config/os/input.lua")
 
--- Windows open floating by default (above the bento tiles on the desktop).
+-- Windows tile (dwindle; each intent workspace picks its layout in os-slots.lua). Dialogs float on their
+-- own: Hyprland floats a toplevel with a parent or a fixed size. These rules float the rest of the
+-- transient windows: portal pickers and prompts, polkit and keyring prompts, file dialogs that come
+-- without a parent, picture-in-picture and small utility windows.
+hl.window_rule({ name = "os-float-modal", match = { modal = true }, float = true, center = true })
 hl.window_rule({
-    name = "os-float-all",
-    match = { class = ".*" },
+    name = "os-float-prompts",
+    match = { class = "^(xdg-desktop-portal-.*|hyprpolkitagent|hyprland-polkit-agent|polkit-gnome-authentication-agent-1|org\\.kde\\.polkit-kde-authentication-agent-1|gcr-prompter|pinentry-.*)$" },
     float = true,
-    size = "1280 820",
     center = true,
 })
+hl.window_rule({
+    name = "os-float-file-dialogs",
+    match = { title = "^(Open|Open File|Open Files|Open Folder|Select a File|Select Folder|Choose Files?|Save|Save As|Save File|Save Image|File Upload|Enter name of file to save to.*)$" },
+    float = true,
+    center = true,
+})
+hl.window_rule({
+    name = "os-float-utilities",
+    match = { class = "^(org\\.pulseaudio\\.pavucontrol|pavucontrol|blueman-manager|nm-connection-editor|nm-applet|org\\.gnome\\.Calculator|qalculate-gtk)$" },
+    float = true,
+    center = true,
+    size = { 875, 600 },
+})
+hl.window_rule({
+    name = "os-pip",
+    match = { title = "^(Picture.?in.?[Pp]icture)$" },
+    float = true,
+    pin = true,
+    keep_aspect_ratio = true,
+    size = { 600, 338 },
+    move = { "(monitor_w-window_w-40)", "(monitor_h*0.04)" },
+})
 
+-- Dragging a tiled window (Super+drag or the app's own title bar) lifts it out of the layout and drops
+-- it where the pointer lets go. Hyprland centres the lifted window on the pointer by default
+-- (binds:drag_center_window), which throws a window grabbed by its title bar up by half its height;
+-- keep the grab point instead. The threshold keeps a click from lifting (and re-inserting) the window.
+hl.config({ binds = { drag_center_window = false, drag_threshold = 8 } })
+
+-- Apps do not maximize themselves over the layout (Super+Alt+F maximizes the active window).
 hl.window_rule({
     name = "os-no-maximize",
     match = { class = ".*" },

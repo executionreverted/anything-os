@@ -127,6 +127,7 @@ fn type_ok(ty: &str, v: &Value) -> bool {
         "number" => v.is_number(),
         "integer" => v.as_f64().map_or(false, |n| n.fract() == 0.0),
         "boolean" => v.is_boolean(),
+        "switch" => v.is_boolean() || v.is_number(),
         "strings" => each(|x| x.is_string() || x.is_number()),
         "numbers" => each(Value::is_number),
         "rows" => each(|x| x.is_string() || x.is_number() || x.get("text").map_or(false, |t| t.is_string() || t.is_number())),

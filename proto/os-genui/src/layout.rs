@@ -1,6 +1,7 @@
 //! Layout estimation without a window: how tall an element tree is at a width, and whether the
 //! compact (in-tile) rendering cuts anything off. Text widths come from a [`Measure`].
 use crate::glyph::{MAX_SIDE, MIN_DOT as GLYPH_MIN_DOT, PITCH as GLYPH_PITCH};
+use crate::motion::{marquee_speed, rotate_every};
 use crate::props::{self, children, ty};
 use crate::{apps, cards, interact, time, viz};
 use os_ui::{dotmatrix, style};
@@ -111,6 +112,11 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             }
             stacked(rows.into_iter(), gap)
         }
+        // A marquee line inside a tile is one line, never cut.
+        "Heading" | "Text" | "Markdown" if compact && marquee_speed(el).is_some() => {
+            let size = if ty(el) == "Heading" { heading_size(el) } else { text_size(el) };
+            Est::fixed(m.line_height(size))
+        }
         "Heading" => {
             let size = heading_size(el);
             clamped(m, &props::text(el, "text"), size, width, m.line_height(size) * 0.9, clamp(2))
@@ -151,11 +157,20 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
         "Progress" => Est::fixed(8.0 + if props::s(el, "label").is_empty() { 0.0 } else { label_h }),
         "Divider" => Est::fixed(1.0),
         "Button" => Est::fixed(34.0),
+        // A rotating list shows one item in a box two lines tall (one with marquee) over a row of
+        // position dots.
+        "List" if compact && rotate_every(el).is_some() && props::strings(el, "items").len() > 1 => {
+            let marquee = marquee_speed(el).is_some();
+            let cut = !marquee && props::strings(el, "items").iter().any(|t| lines(m, t, style::size::BODY, width, false) > 2);
+            let n = if marquee { 1.0 } else { 2.0 };
+            Est { h: n * m.line_height(style::size::BODY) + ROTATOR_DOTS, cut }
+        }
         "List" => {
             let items = props::strings(el, "items");
             let n = items.len() as f32;
             if compact {
-                let cut = items.iter().any(|t| lines(m, t, style::size::BODY, width - 32.0, false) > 1);
+                let marquee = marquee_speed(el).is_some();
+                let cut = !marquee && items.iter().any(|t| lines(m, t, style::size::BODY, width - 32.0, false) > 1);
                 Est { h: n * 20.0 + (n - 1.0).max(0.0) * 10.0, cut }
             } else {
                 let h: f32 = items.iter().map(|t| 16.0 + lines(m, t, style::size::BODY, width - 62.0, false) as f32 * 20.0).sum();
@@ -373,6 +388,9 @@ pub(crate) fn gauge_beside(body_h: f32) -> bool {
 /// Code blocks show this many lines inside a tile.
 pub(crate) const CODE_LINES: usize = 6;
 
+/// A rotating List's row of position dots under its item: the gap and the dot.
+pub(crate) const ROTATOR_DOTS: f32 = 10.0 + 4.0;
+
 pub(crate) fn heading_size(el: &Value) -> f32 {
     match props::num(el, "level").unwrap_or(2.0) as u64 {
         1 | 2 => style::size::TITLE,
@@ -433,6 +451,19 @@ mod tests {
         assert_eq!(a.h, 3.0 * 14.0 * 1.45);
         let full = estimate(&el, 300.0, false, &m);
         assert!(!full.cut && full.h > a.h);
+    }
+
+    #[test]
+    fn motion_options_change_the_shape() {
+        let m = FixedMeasure::default();
+        let long = "a headline much longer than the tile is wide ".repeat(3);
+        let line = json!({ "type": "Text", "props": { "text": long, "marquee": true } });
+        assert_eq!(estimate(&line, 300.0, true, &m), Est::fixed(14.0 * 1.45));
+        assert!(estimate(&line, 300.0, false, &m).h > 14.0 * 1.45, "the focus view wraps it");
+        let feed = json!({ "type": "List", "props": { "items": ["one", "two", "three", "four"], "rotate": 6 } });
+        assert_eq!(estimate(&feed, 300.0, true, &m), Est::fixed(2.0 * 14.0 * 1.45 + ROTATOR_DOTS));
+        let scrolling = json!({ "type": "List", "props": { "items": [long.clone(), "two"], "marquee": true } });
+        assert!(!estimate(&scrolling, 300.0, true, &m).cut);
     }
 
     #[test]

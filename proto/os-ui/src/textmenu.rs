@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::icons::{icon, Icon};
 use crate::look::{look, Tier};
-use crate::motion::{Animated, Clock, Preset, RectSpring, Spring};
+use crate::motion::{reveal, Animated, Clock, Preset, RectSpring, Spring, REVEAL_SHIFT};
 use crate::style;
 
 const MENU_W: f32 = 236.0;
@@ -269,6 +269,7 @@ impl TextMenu {
         on_dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
     ) -> AnyElement {
         let (cur, radius, travel) = self.step();
+        let alpha = reveal(travel);
         let tier = look().tier;
         let glass = style::surface(style::Level::Popover, tier);
         let slab_y = self.slab.get();
@@ -352,16 +353,19 @@ impl TextMenu {
                     .h(px(1.0))
                     .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0))),
             )
-            // Laid out at its final size, anchored to the corner it grows from; it shows from 60% of the travel.
+            // Laid out at its final size, anchored to the corner it grows from (motion.rs "Morphing
+            // containers": revealed from 40% of the travel).
             .child(
                 div()
                     .absolute()
                     .left(self.target.origin.x - cur.origin.x)
-                    .when(self.down, |d| d.top_0())
-                    .when(!self.down, |d| d.bottom_0())
-                    .opacity(((travel - 0.6) / 0.4).clamp(0.0, 1.0))
+                    .when(self.down, |d| d.top(px(-(1.0 - alpha) * REVEAL_SHIFT)))
+                    .when(!self.down, |d| d.bottom(px(-(1.0 - alpha) * REVEAL_SHIFT)))
+                    .opacity(alpha)
                     .child(content),
             );
+        // Priority 1: the shell's one deferred element (surfaces.rs "Stacking"); it draws over every
+        // other element of its surface, tooltips excepted.
         deferred(anchored().position(cur.origin).child(menu)).with_priority(1).into_any_element()
     }
 }

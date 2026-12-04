@@ -22,7 +22,10 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 8 Glass for data, ceramic only for today's most important fact. Prefer a live `source`; give elements stable keys.
 9 A tile is an answer or a small app: the user acts in place (Checklist, Toggle, Slider, Segmented, Input). Next
   steps: `actions`, one row of 1-3 verb chips (Reply, Snooze, Summarize); tile-specific extras go in `menu`.
-10 Write in the language the last result names (LANG). Sound and motion are automatic.";
+10 Write in the language the last result names (LANG). Sound and motion are automatic; opt in only where it helps:
+  marquee:true (Text, Heading, List, NowPlaying) scrolls a line too long for its tile; List rotate:6 shows one item at a
+  time (a feed or quotes in a 2x1); typewriter:true types a short text in once; pulse:true lights a changed value. At most
+  two marquee/rotate per tile, none in a 1x1: {\"type\":\"List\",\"props\":{\"items\":\"{{hits|take:8|pluck:title}}\",\"rotate\":6}}";
 
 /// How a set of tiles is built (render_ui and render_many only).
 pub const DASHBOARD: &str = "\

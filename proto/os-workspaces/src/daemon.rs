@@ -24,6 +24,9 @@ use crate::util;
 const POLL: Duration = Duration::from_secs(2);
 const BACKGROUND_EVERY: Duration = Duration::from_secs(600);
 const EXPECT_FLOAT_MS: u64 = 1500;
+/// A float change is judged this long after the last one: dragging a tiled window floats it while it
+/// moves and tiles it again where it is dropped.
+const FLOAT_SETTLE: Duration = Duration::from_secs(5);
 const SPAWN_WATCH: Duration = Duration::from_secs(20);
 
 pub fn run(paths: &Paths, supervise: bool) -> i32 {
@@ -120,6 +123,8 @@ struct Daemon {
     mcp_mtime: u128,
     /// (address, event, deadline): events caused by our own actions.
     expected: Vec<(String, &'static str, Instant)>,
+    /// (address, when to judge it): float changes waiting to settle (FLOAT_SETTLE).
+    float_checks: Vec<(String, Instant)>,
     spawn_watch: Option<Instant>,
     last_activity: Instant,
     /// Workspaces left most recently first (background preference).
@@ -149,6 +154,7 @@ impl Daemon {
             mcp_caps: Vec::new(),
             mcp_mtime: 0,
             expected: Vec::new(),
+            float_checks: Vec::new(),
             spawn_watch: None,
             last_activity: now,
             left: Vec::new(),
@@ -246,6 +252,9 @@ impl Daemon {
         if let Some((_, c)) = self.compose_at {
             t = t.min(c);
         }
+        if let Some(f) = self.float_checks.iter().map(|(_, at)| *at).min() {
+            t = t.min(f);
+        }
         t
     }
 
@@ -266,6 +275,11 @@ impl Daemon {
                     self.maybe_compose(id, "entry", false);
                 }
             }
+        }
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.float_checks).into_iter().partition(|(_, at)| now >= *at);
+        self.float_checks = waiting;
+        for (addr, _) in due {
+            self.on_user_signal(&addr, "changefloatingmode");
         }
         if now >= self.next_poll {
             self.next_poll = now + POLL;
@@ -307,7 +321,11 @@ impl Daemon {
             }
             "changefloatingmode" => {
                 let addr = hypr::norm_addr(data.split(',').next().unwrap_or(""));
-                self.on_user_signal(&addr, "changefloatingmode");
+                if !self.take_expected(&addr, "changefloatingmode") {
+                    let at = Instant::now() + FLOAT_SETTLE;
+                    self.float_checks.retain(|(a, _)| *a != addr);
+                    self.float_checks.push((addr, at));
+                }
             }
             "configreloaded" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {
                 self.need_sync = true;
@@ -377,17 +395,27 @@ impl Daemon {
                 st.windows.push(state::WinRec { address: addr_s.clone(), app: app.clone(), entry: st.entry_seq, opened_at_ms: now_ms });
             }
         });
-        // The window.open hook tiles it, which emits changefloatingmode right after openwindow.
+        // On a floating workspace the window.open hook may float it: changefloatingmode right after openwindow.
         self.expected.push((addr.to_string(), "changefloatingmode", Instant::now() + Duration::from_millis(EXPECT_FLOAT_MS)));
         self.log(&format!("recorded window ws={} app={app} on ws {}", def.name, c.ws));
     }
 
-    /// Close/float of a window os-ws launched = user override, unless we caused it.
-    fn on_user_signal(&mut self, addr: &str, ev: &'static str) {
+    /// Consumes an expectation for an event our own action caused.
+    fn take_expected(&mut self, addr: &str, ev: &'static str) -> bool {
         let now = Instant::now();
         self.expected.retain(|(_, _, t)| *t > now);
-        if let Some(pos) = self.expected.iter().position(|(a, e, _)| a == addr && *e == ev) {
-            self.expected.remove(pos);
+        match self.expected.iter().position(|(a, e, _)| a == addr && *e == ev) {
+            Some(pos) => {
+                self.expected.remove(pos);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Close/float of a window os-ws launched = user override, unless we caused it.
+    fn on_user_signal(&mut self, addr: &str, ev: &'static str) {
+        if self.take_expected(addr, ev) {
             return;
         }
         let defs: Vec<String> = self.loaded.defs.iter().map(|d| d.name.clone()).collect();
@@ -401,10 +429,11 @@ impl Daemon {
             }
             let mut was_expected = st.expected_closes.iter().any(|e| e.address == addr && e.until_ms > now_ms);
             if ev == "changefloatingmode" && !was_expected {
-                // The os-slots hooks float/tile windows when they open or move. A floating state that
-                // matches what the window's current workspace wants is the hook's doing, not the user's.
+                // The os-slots hooks float/tile windows when they open or move, and a dragged window
+                // floats until it is dropped. A floating state that matches what the window's current
+                // workspace wants (windows tile everywhere but on floating workspaces) is not the user's.
                 if let Some(c) = self.hypr.clients().ok().and_then(|cs| cs.into_iter().find(|c| c.address == addr)) {
-                    let want_tiled = self.loaded.by_index(c.ws).map(|d| d.mode != crate::defs::Mode::Floating).unwrap_or(false);
+                    let want_tiled = self.loaded.by_index(c.ws).map(|d| d.mode != crate::defs::Mode::Floating).unwrap_or(true);
                     was_expected = c.floating != want_tiled;
                 }
             }

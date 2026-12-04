@@ -1,5 +1,6 @@
 //! Row components: List, KeyValue, Table, Timeline and Steps.
 use crate::layout::row_text;
+use crate::motion::marquee_speed;
 use crate::props;
 use crate::render::Ren;
 use crate::{GenuiHost, MenuExtra};
@@ -19,10 +20,18 @@ impl<H: GenuiHost> Ren<'_, H> {
 
     /// Rows, each led by the element's icon or a small dot. Right-click offers the host's item actions; in the focus view each row is a
     /// key that asks the agent about it.
+    /// Inside a tile, `rotate` shows one item at a time and `marquee` scrolls items that overflow.
     pub(crate) fn list(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        if let Some(rotator) = self.rotator(el, path, cx) {
+            return rotator;
+        }
         let compact = self.sc.compact;
         let pal = *self.pal();
         let mark = props::s(el, "icon");
+        let marquee = marquee_speed(el).filter(|_| compact);
+        let key = self.memory_key(el, path);
+        // The text's room in a row: the body less the mark (an icon or a dot) and its gap.
+        let room = self.host.body().0 - if mark.is_empty() { 4.0 } else { 14.0 } - 12.0;
         let rows: Vec<AnyElement> = props::strings(el, "items")
             .into_iter()
             .enumerate()
@@ -39,6 +48,10 @@ impl<H: GenuiHost> Ren<'_, H> {
                         None => div().flex_none().pt(px(8.0)).child(div().size(px(4.0)).rounded_full().bg(pal.faint)),
                     })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut H, _e, _w, _cx| this.on_menu(MenuExtra::Item(menu_text.clone()))));
+                if let Some(speed) = marquee {
+                    let line = div().flex_1().min_w_0().child(self.marquee(t, style::size::BODY, pal.fg, format!("{key}~marquee.{i}"), speed, room, cx));
+                    return row.child(line).into_any_element();
+                }
                 if compact {
                     return row.child(text.truncate()).into_any_element();
                 }

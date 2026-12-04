@@ -13,10 +13,11 @@
 //! with a red source shows some. A failed check makes the run exit 1 (2 when it cannot run).
 //! No display is needed: GPUI's headless app renders with wgpu (lavapipe works). `GENUI_TIER=lean`
 //! renders the Lean tier; `GENUI_STAGE=skeleton` or `GENUI_STAGE=0.4` renders live generation (the
-//! skeleton, or the content resolving at that progress).
+//! skeleton, or the content resolving at that progress). `GENUI_CLOCK=2.5` draws element motion
+//! (marquee, rotate, typewriter) as it stands 2.5 s into its clock; without it elements are still.
 use gpui::{div, prelude::*, px, size, AnyWindowHandle, AppContext, Context, HeadlessAppContext, PlatformTextSystem, Window};
 use image::RgbaImage;
-use os_genui::{check, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, Palette, Scope, Stage, Tier, COMPONENTS};
+use os_genui::{check, Clock, FixedMeasure, GenuiHost, ImageCache, ImageState, Lang, Lint, Look, MenuExtra, Palette, Scope, Stage, Tier, COMPONENTS};
 use os_ui::style;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -69,6 +70,10 @@ impl GenuiHost for Tile {
         None
     }
 
+    fn clock(&self, _artifact: &str, _key: &str) -> Option<Clock> {
+        std::env::var("GENUI_CLOCK").ok()?.parse().ok().map(|age| Clock { age, live: false, reduce: false })
+    }
+
     fn on_prompt(&mut self, _artifact: String, _prompt: String, _confirm: Option<String>, _cx: &mut Context<Self>) {}
 
     fn on_item(&mut self, _text: String, _cx: &mut Context<Self>) {}
@@ -102,7 +107,7 @@ impl Render for Tile {
         let (w, h) = self.tile;
         let (bw, bh) = self.body_box();
         self.body.set((bw, bh));
-        let scope = Scope { artifact: &self.name, compact: true, pal, lang: self.lang, stage: stage() };
+        let scope = Scope { artifact: &self.name, compact: true, pal, lang: self.lang, stage: stage(), update: os_genui::Update::Roll };
         let body = os_genui::render_spec(&*self, &self.spec, &self.name, &scope, cx);
         let title = div()
             .h(px(14.0))

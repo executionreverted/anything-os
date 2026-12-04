@@ -25,6 +25,7 @@
           "art": "{{art}}",
           "artist": "{{artist}}",
           "key": "now",
+          "marquee": true,
           "player": "spotify",
           "playing": "{{playing}}",
           "progress": "{{progress}}",

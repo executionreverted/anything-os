@@ -16,7 +16,7 @@ use gpui::{div, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem, 
 use os_genui::Local;
 use os_ui::icons::{icon, Icon};
 use os_ui::look::{look, Tier};
-use os_ui::motion::{Animated, Clock, Preset, RectSpring};
+use os_ui::motion::{melt, reveal, Animated, Clock, Preset, RectSpring, REVEAL_SHIFT};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,15 @@ impl Item {
     pub fn sep() -> Self {
         Self { label: String::new(), action: None, danger: false, icon: None }
     }
+}
+
+/// A closed desktop menu tucking back into the point it grew from: its rows leave at once, the
+/// empty glass folds in (TUCK) and melts away. Full tier only; Lean menus close in one frame.
+pub struct MenuTrail {
+    part: Part,
+    rect: RectSpring,
+    start: Bounds<gpui::Pixels>,
+    clock: Clock,
 }
 
 pub struct Menu {
@@ -476,9 +485,11 @@ impl Shell {
         }
         let h = height(&m.items);
         let x = m.x.min(vw - MENU_W - 8.0).max(8.0);
-        // Open downwards when there is room, otherwise upwards.
-        let down = m.y + h + 8.0 < vh;
-        let y = if down { m.y } else { (m.y - h).max(8.0) };
+        // Open downwards when there is room, otherwise upwards; always between the bar's strip and the
+        // dock's band, whose surfaces lie above the desktop's (surfaces.rs "Stacking").
+        let (ceil, floor) = (crate::topbar::BAR_H + 8.0, vh - crate::surfaces::DOCK_ZONE - 8.0);
+        let down = m.y + h < floor;
+        let y = if down { m.y.max(ceil) } else { (m.y - h).clamp(ceil, (floor - h).max(ceil)) };
         let target = Bounds::new(point(px(x), px(y)), size(px(MENU_W), px(h)));
         let bud_x = m.x.clamp(x, x + MENU_W - BUD);
         let bud = Bounds::new(point(px(bud_x), px(if down { m.y } else { m.y - BUD / 2.0 })), size(px(BUD), px(BUD / 2.0)));
@@ -486,6 +497,12 @@ impl Shell {
         if m.moving {
             self.desk.busy = true;
         }
+        let trail = m.rect.filter(|_| look().tier == Tier::Full).map(|mut rect| {
+            rect.to_with(bud, style::RADIUS, Preset::Tuck);
+            MenuTrail { part: m.part, rect, start: cur, clock: Clock::new() }
+        });
+        self.desk.menu_trail = trail;
+        let alpha = reveal(travel);
         let tier = look().tier;
         let glass = style::surface(style::Level::Popover, tier);
         let rows = self.render_menu_rows(cx);
@@ -527,13 +544,46 @@ impl Shell {
                 div()
                     .absolute()
                     .left(px(x - f32::from(cur.origin.x)))
-                    .when(down, |d| d.top_0())
-                    .when(!down, |d| d.bottom_0())
-                    .opacity(((travel - 0.6) / 0.4).clamp(0.0, 1.0))
+                    .when(down, |d| d.top(px(-(1.0 - alpha) * REVEAL_SHIFT)))
+                    .when(!down, |d| d.bottom(px(-(1.0 - alpha) * REVEAL_SHIFT)))
+                    .opacity(alpha)
                     .child(rows),
             )
             .into_any_element();
         Some(el)
+    }
+
+    /// The glass of a desktop menu that just closed, tucking into its bud (`MenuTrail`).
+    pub(crate) fn render_menu_trail(&mut self, part: Part) -> Option<AnyElement> {
+        if self.desk.menu.is_some() {
+            return None;
+        }
+        let t = self.desk.menu_trail.as_mut().filter(|t| t.part == part || part == Part::All)?;
+        let moving = t.rect.step(t.clock.tick(), look().reduce_motion);
+        let cur = t.rect.bounds();
+        let total = spread(t.start, t.rect.target_bounds());
+        let done = if total < 1.0 { 1.0 } else { 1.0 - spread(cur, t.rect.target_bounds()) / total };
+        let radius = t.rect.radius();
+        if !moving {
+            self.desk.menu_trail = None;
+            return None;
+        }
+        self.desk.busy = true;
+        let glass = style::surface(style::Level::Popover, look().tier);
+        Some(
+            div()
+                .absolute()
+                .left(cur.origin.x)
+                .top(cur.origin.y)
+                .w(cur.size.width)
+                .h(cur.size.height)
+                .rounded(px(radius))
+                .bg(glass.fill)
+                .border_1()
+                .border_color(glass.edge)
+                .opacity(melt(done))
+                .into_any_element(),
+        )
     }
 
     /// The open menu's title and rows over the shared slab (also the dock menus' Island content).

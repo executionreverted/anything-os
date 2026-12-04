@@ -4,8 +4,10 @@
 //! silhouette (design §6.3).
 //!
 //! Every segment has a width and a height spring, a gap below it (0 attached, 8 detached) and a content
-//! opacity. Segments are stacked from the dock upwards on their *current* heights, so the body never
-//! tears while it moves. The outline of each attached run is one rounded orthogonal polygon with
+//! opacity that follows its geometry (os_ui::motion "Morphing containers": content is revealed from
+//! 40% of the growth, a closing segment tucks away at once and its content is gone by a third of the
+//! way, a top segment switching kind crossfades the old content out). Segments are stacked from the
+//! dock upwards on their *current* heights, so the body never tears while it moves. The outline of each attached run is one rounded orthogonal polygon with
 //! concave fillets at the joins; the whole Island is painted as one path fill (plus the ice tint, the
 //! same path again), one 1 px path stroke and a bevel quad on the top of each run. There are no
 //! per-segment fills, so a join can never show a doubled-alpha seam. Paths are antialiased
@@ -15,7 +17,7 @@
 //! at rest the Island costs nothing.
 use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size, AnyElement, Bounds, PathBuilder, Rgba};
 use os_ui::look::{look, Tier};
-use os_ui::motion::{Animated, Clock, Preset, Spring};
+use os_ui::motion::{conceal, reveal, Animated, Clock, Preset, Spring};
 use os_ui::style;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -87,8 +89,6 @@ pub(crate) struct Placed {
 const DETACH: f32 = 8.0;
 /// A new segment buds out of the one below as a pill this wide.
 const BUD_W: f32 = 96.0;
-/// Content fades out this fast before its segment collapses.
-const FADE_OUT: Duration = Duration::from_millis(80);
 /// The largest concave fillet at a join.
 const FILLET: f32 = 10.0;
 /// Bezier handle length for a quarter circle, as a fraction of the radius.
@@ -98,13 +98,15 @@ struct Seg {
     w: Spring,
     h: Spring,
     gap: Spring,
-    alpha: Spring,
+    /// The content's opacity this frame.
+    alpha: f32,
     target: Option<Target>,
     /// The last wanted target (a closing segment keeps its content laid out at it).
     last: Target,
     live: bool,
-    closing: Option<Instant>,
-    /// Size when the current move started (content fades in over the last 40% of the travel).
+    /// Tucking away: its size and its content's opacity when the collapse began.
+    closing: Option<((f32, f32), f32)>,
+    /// Size when the current move started (the content is revealed over the travel from here).
     from: (f32, f32),
     shown: bool,
 }
@@ -115,7 +117,7 @@ impl Seg {
             w: Spring::px(Preset::Pop, 0.0),
             h: Spring::px(Preset::Pop, 0.0),
             gap: Spring::px(Preset::Morph, 0.0),
-            alpha: Spring::ratio(Preset::Snap, 0.0),
+            alpha: 0.0,
             target: None,
             last: Target::new(0.0, 0.0, 0.0),
             live: false,
@@ -135,12 +137,36 @@ impl Seg {
     /// 0 at the start of the current move, 1 at its target.
     fn travel(&self) -> f32 {
         let Some(t) = self.target else { return 1.0 };
-        let total = (t.w - self.from.0).abs().max((t.h - self.from.1).abs());
-        if total < 1.0 {
-            return 1.0;
-        }
-        1.0 - (t.w - self.w.get()).abs().max((t.h - self.h.get()).abs()) / total
+        progress(self.from, (t.w, t.h), (self.w.get(), self.h.get()))
     }
+
+    /// Starts tucking away: the shape collapses into a bud on the seam at once (TUCK) while the
+    /// content fades over the first third of it.
+    fn tuck(&mut self) {
+        self.closing = Some(((self.w.get(), self.h.get()), self.alpha));
+        self.target = None;
+        self.w.to_with(self.last.w.min(BUD_W), Preset::Tuck);
+        self.h.to_with(0.0, Preset::Tuck);
+    }
+}
+
+/// How far a size has come from `from` to `to` (0..1, by its larger axis).
+fn progress(from: (f32, f32), to: (f32, f32), now: (f32, f32)) -> f32 {
+    let total = (to.0 - from.0).abs().max((to.1 - from.1).abs());
+    if total < 1.0 {
+        return 1.0;
+    }
+    (1.0 - (to.0 - now.0).abs().max((to.1 - now.1).abs()) / total).clamp(0.0, 1.0)
+}
+
+/// The top segment's previous kind while it fades out after a switch: its content size, the
+/// opacity it had at the switch, and its opacity this frame.
+#[derive(Clone, Copy)]
+struct PrevTop {
+    kind: Top,
+    target: Target,
+    from_alpha: f32,
+    alpha: f32,
 }
 
 /// The highlight slab shared by menu and launcher rows: one rounded quad that slides to the hovered
@@ -333,6 +359,7 @@ pub struct Island {
     clock: Clock,
     segs: [Seg; 8],
     top: Option<Top>,
+    prev_top: Option<PrevTop>,
     moving: bool,
     /// The app keys' opacity on the dock (they fade with SNAP as the dock opens).
     pub(crate) keys: Spring,
@@ -359,6 +386,7 @@ impl Island {
             clock: Clock::new(),
             segs: std::array::from_fn(|_| Seg::new()),
             top: None,
+            prev_top: None,
             moving: false,
             keys: Spring::ratio(Preset::Snap, 1.0),
             breath: Spring::px(Preset::Breath, 0.0),
@@ -390,8 +418,7 @@ impl Island {
         let s = &mut self.segs[slot as usize];
         let Some(t) = t else {
             if s.live && s.closing.is_none() {
-                s.closing = Some(Instant::now());
-                s.target = None;
+                s.tuck();
             }
             return;
         };
@@ -399,7 +426,7 @@ impl Island {
             // The dock is there from the first frame.
             s.w.snap(t.w);
             s.h.snap(t.h);
-            s.alpha.snap(1.0);
+            s.alpha = 1.0;
             s.shown = true;
             s.live = true;
         } else if !s.live {
@@ -407,7 +434,7 @@ impl Island {
             let bud = t.w.min(BUD_W);
             s.w.snap(bud);
             s.h.snap(0.0);
-            s.alpha.snap(0.0);
+            s.alpha = 0.0;
             s.gap.snap(t.gap);
             s.from = (bud, 0.0);
             s.shown = false;
@@ -430,16 +457,21 @@ impl Island {
         s.last = t;
     }
 
-    /// The top segment: another kind morphs the segment across and fades the new content in.
+    /// The top segment: another kind morphs the segment across, fading the old content out while the
+    /// new one is revealed.
     pub(crate) fn want_top(&mut self, top: Option<(Top, Target)>) {
-        if let Some((kind, _)) = top {
-            let s = &mut self.segs[Slot::Top as usize];
-            if self.top != Some(kind) && s.live && s.closing.is_none() {
-                s.from = (s.w.get(), s.h.get());
-                s.shown = false;
-                s.alpha.snap(0.0);
+        match top {
+            Some((kind, _)) => {
+                let s = &mut self.segs[Slot::Top as usize];
+                if let Some(old) = self.top.filter(|old| *old != kind && s.live && s.closing.is_none()) {
+                    self.prev_top = (s.alpha > 0.0).then(|| PrevTop { kind: old, target: s.last, from_alpha: s.alpha, alpha: s.alpha });
+                    s.from = (s.w.get(), s.h.get());
+                    s.shown = false;
+                    s.alpha = 0.0;
+                }
+                self.top = Some(kind);
             }
-            self.top = Some(kind);
+            None => self.prev_top = None,
         }
         self.want(Slot::Top, top.map(|(_, t)| t));
     }
@@ -447,6 +479,11 @@ impl Island {
     /// The kind of content the top segment shows (also while it collapses).
     pub(crate) fn top(&self) -> Option<Top> {
         self.top.filter(|_| self.segs[Slot::Top as usize].live)
+    }
+
+    /// The top segment's previous kind fading out after a switch: its content size and opacity.
+    pub(crate) fn prev_top(&self) -> Option<(Top, Target, f32)> {
+        self.prev_top.map(|p| (p.kind, p.target, p.alpha))
     }
 
     /// The dock's current width and height.
@@ -462,29 +499,25 @@ impl Island {
         let dt = self.clock.tick();
         let mut moving = false;
         for s in self.segs.iter_mut().filter(|s| s.live) {
-            if let Some(c) = s.closing {
-                let fade = if reduce { 1.0 } else { c.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32() };
-                s.alpha.snap((1.0 - fade).max(0.0));
-                if fade >= 1.0 && s.h.target() != 0.0 {
-                    s.w.to_with(s.last.w.min(BUD_W), Preset::Close);
-                    s.h.to_with(0.0, Preset::Close);
-                }
-                moving |= fade < 1.0;
-            }
             moving |= s.w.step(dt, reduce) | s.h.step(dt, reduce) | s.gap.step(dt, reduce);
-            if s.closing.is_some() {
-                if s.h.target() == 0.0 && s.h.at_rest() {
+            if let Some((start, from_alpha)) = s.closing {
+                let done = progress(start, (s.w.target(), 0.0), (s.w.get(), s.h.get()));
+                s.alpha = from_alpha * conceal(done);
+                if s.h.at_rest() {
                     s.live = false;
                     s.closing = None;
                 }
                 continue;
             }
-            if s.shown || s.travel() >= 0.6 {
-                s.alpha.to(1.0);
-            }
-            moving |= s.alpha.step(dt, reduce);
-            s.shown |= s.alpha.get() >= 0.999;
+            s.alpha = if s.shown || reduce { 1.0 } else { reveal(s.travel()) };
+            s.shown |= s.alpha >= 1.0;
         }
+        // The old kind's content leaves over the first third of the switch's travel.
+        let top = &self.segs[Slot::Top as usize];
+        self.prev_top = self.prev_top.filter(|_| top.live && top.closing.is_none()).and_then(|mut p| {
+            p.alpha = p.from_alpha * conceal(top.travel());
+            (p.alpha > 0.0).then_some(p)
+        });
         moving |= self.keys.step(dt, reduce) | self.breath.step(dt, reduce) | self.launcher.slab.step(dt, reduce);
         moving |= self.osd.step(dt, reduce) | self.switcher.step(dt, reduce);
         if !self.segs[Slot::Top as usize].live {
@@ -514,7 +547,7 @@ impl Island {
                 r: s.last.r.min(w / 2.0).min(h / 2.0).max(0.0),
                 content_w: content.w,
                 content_h: content.h,
-                alpha: s.alpha.get().clamp(0.0, 1.0),
+                alpha: s.alpha.clamp(0.0, 1.0),
             });
             bottom = y;
         }
@@ -522,7 +555,8 @@ impl Island {
     }
 
     /// Pointer areas: every segment's current rect joined with where it is going, so a click on a
-    /// growing segment lands even mid-morph.
+    /// growing segment lands even mid-morph. A segment tucking away takes no clicks (its fading content
+    /// is not there any more).
     pub(crate) fn hits(&self, placed: &[Placed], center_x: f32, base_y: f32) -> Vec<(f32, f32, f32, f32)> {
         let mut bottom = base_y;
         let mut out = Vec::new();
@@ -534,7 +568,7 @@ impl Island {
             bottom = ty;
             let (x0, y0) = (p.x.min(tx), p.y.min(ty));
             let (x1, y1) = ((p.x + p.w).max(tx + t.w), (p.y + p.h).max(ty + t.h));
-            if x1 - x0 > 0.5 && y1 - y0 > 0.5 {
+            if s.closing.is_none() && x1 - x0 > 0.5 && y1 - y0 > 0.5 {
                 out.push((x0, y0, x1 - x0, y1 - y0));
             }
         }

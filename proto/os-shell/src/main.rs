@@ -156,6 +156,23 @@ pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The local date (YYYY-MM-DD) the last new-day review was queued for.
+fn day_file() -> PathBuf {
+    session_file().with_file_name("last_day")
+}
+
+/// True once per local date: the first call on a new day records it and answers true. A first run
+/// (no file yet) only records the date, so a fresh install doesn't start with a review.
+fn day_changed(today: &str) -> bool {
+    let path = day_file();
+    let last = std::fs::read_to_string(&path).ok();
+    if last.as_deref().map(str::trim) == Some(today) {
+        return false;
+    }
+    let _ = std::fs::write(&path, today);
+    last.is_some()
+}
+
 fn session_file() -> PathBuf {
     let dir = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home_dir).join("os-shell")
@@ -497,6 +514,15 @@ impl Shell {
              bar). Tiles with ids starting ws- belong to a workspace \
              and are managed there; leave them alone. If nothing needs to change, do nothing. Finish \
              with one short sentence, in {}, saying what you did.",
+            i18n::lang_name()
+        )
+    }
+
+    /// The first heartbeat of a new local day: a morning review of what the user planned or asked to be
+    /// reminded of, told through tiles and one short message.
+    fn new_day_prompt() -> String {
+        format!(
+            "[OS heartbeat: new day] The local date changed (see [OS context] below). Before anything else, look              for what the user planned or wanted to remember: your memory and notes from earlier sessions,              reminders and plans the user gave you, tiles that hold records or tasks (todo lists, habit logs,              notes; their state is bound as state.*), files the user keeps for this (for example ~/todo.md or              notes the tiles write to) and dated items in calendars or feeds already on the desktop. Then: if              something is due today, overdue, or worth knowing this morning, show it: update the tile that              already holds it, or add one small tile for today (2x1 or smaller, one per topic, never one that              repeats a listed tile or the top bar), and roll over yesterday's tiles that only made sense              yesterday (update or remove_ui; pinned tiles stay; tiles with ids starting ws- belong to their              workspace). If you need the user to do or decide something, say it. If nothing needs attention,              change nothing. Finish with one or two short sentences, in {}, telling the user what today holds              or what you changed; no greeting padding.",
             i18n::lang_name()
         )
     }
@@ -961,6 +987,12 @@ impl Shell {
         if self.last_purge.elapsed() >= Duration::from_secs(3600) {
             self.last_purge = Instant::now();
             attic::purge();
+        }
+        // A new local day gets one review of plans and reminders, whatever the desktop holds.
+        if self.session_id.is_some() && day_changed(&chrono::Local::now().format("%Y-%m-%d").to_string()) {
+            self.queue.retain(|(k, _)| *k != PromptKind::Heartbeat);
+            self.queue.push_back((PromptKind::Heartbeat, Self::new_day_prompt()));
+            self.last_heartbeat = Instant::now();
         }
         if self.last_heartbeat.elapsed() >= self.heartbeat_every {
             self.last_heartbeat = Instant::now();

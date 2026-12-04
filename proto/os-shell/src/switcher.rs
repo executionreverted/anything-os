@@ -1,4 +1,4 @@
-//! The window switcher: Alt+Tab / Super+Tab as an Island strip of every window across workspaces
+//! The window switcher: Alt+Tab as an Island strip of every window across workspaces
 //! (the most recently focused first, minimized ones last), app icons and titles, with a highlight that
 //! slides between them. Hyprland holds the keys: the first Tab enters the `os-switch` submap and sends
 //! `/switch next`; Tab / Shift+Tab inside it send next / prev, releasing the modifier sends
