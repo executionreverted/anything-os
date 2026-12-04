@@ -28,6 +28,8 @@ schema is what `tools/list` returns; the names:
   `collection_upsert`, `collection_delete`
 - Automations: `rule_create`, `rule_list`, `rule_update`, `rule_delete`, `rule_test`
 - Settings sections for installed apps: `settings_section_add`, `settings_section_list`, `settings_section_remove`
+- Bays (isolated repo copies for coding tasks, [bays.md](bays.md)): `bay_create`, `bay_list`, `bay_status`,
+  `bay_diff`, `bay_land`, `bay_discard` (asks)
 - Workspaces: `workspace_update`, `workspace_create` (proposals), `workspace_refresh`
 
 "(asks)": the shell asks the user before it runs (the `os_*` permissions in /etc/os/opencode.json).

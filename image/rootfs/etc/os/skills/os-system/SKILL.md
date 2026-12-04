@@ -1,6 +1,6 @@
 ---
 name: os-system
-description: How this OS is put together and how to change it safely. Use when the user asks to customise, configure or explain the system (look and theme, keyboard shortcuts, workspaces, desktop tiles, automations, reminders, memory, the agent's models and providers, displays, keyboard and mouse), and before touching anything under /etc/os, ~/.config/os or ~/.config/hypr or running os-ctl, os-theme, os-mcp, os-ws or hyprctl.
+description: How this OS is put together and how to change it safely. Use when the user asks to customise, configure or explain the system (look and theme, keyboard shortcuts, workspaces, desktop tiles, automations, reminders, memory, the agent's models and providers, displays, keyboard and mouse, bays for risky or parallel coding work), and before touching anything under /etc/os, ~/.config/os or ~/.config/hypr or running os-ctl, os-theme, os-mcp, os-ws, os-bay or hyprctl.
 metadata:
   os-display-name: "this OS"
 ---
@@ -57,6 +57,7 @@ Claude Code and Codex optional; Settings > Agent).
 | Which models the agent uses, free first | Settings > Agent (providers.json) | [reference/agent.md](reference/agent.md) |
 | Display mode, keyboard layout, mouse | Settings > Display, Settings > Input | [reference/files.md](reference/files.md) |
 | You installed an app that has settings | add a section: `settings_section_add` (it shows in Settings > Installed; the user enables it there first) | [reference/files.md](reference/files.md) |
+| Risky or parallel coding work on a repo (refactor, experiment, upgrade, several agents) | a bay: `bay_create`, work in its tree, `bay_land` for review | [reference/bays.md](reference/bays.md) |
 | Something is broken | | the `os-diagnose` skill |
 
 ## Verbs at a glance
