@@ -1,0 +1,19 @@
+{
+  "size": "2x2",
+  "spec": {
+    "type": "Records",
+    "props": { "collection": "expenses", "items": "{{records}}", "fields": ["note", "amount", "date"], "delete": true, "load": "entry", "empty": "No expenses yet" }
+  },
+  "data": {
+    "count": 5,
+    "total": 5,
+    "sum": { "amount": 1705.25 },
+    "records": [
+      { "id": "mx8cz0ie5h", "note": "lamp", "amount": 310, "kind": "home", "date": "2026-12-04", "created": 1796350945, "updated": 1796350945, "ts": 1796350945 },
+      { "id": "mx8cz0idf1", "note": "cinema", "amount": 42, "kind": "fun", "date": "2026-12-03", "created": 1796350945, "updated": 1796350945, "ts": 1796350945 },
+      { "id": "mx8cz0id64", "note": "coffee beans", "amount": 18.75, "kind": "food", "date": "2026-12-03", "created": 1796350945, "updated": 1796350945, "ts": 1796350945 },
+      { "id": "mx8cz0iduy", "note": "rent share", "amount": 1250, "kind": "home", "date": "2026-12-02", "created": 1796350945, "updated": 1796350945, "ts": 1796350945 },
+      { "id": "mx8cz0idbo", "note": "groceries", "amount": 84.5, "kind": "food", "date": "2026-12-01", "created": 1796350945, "updated": 1796350945, "ts": 1796350945 }
+    ]
+  }
+}

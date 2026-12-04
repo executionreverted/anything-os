@@ -139,3 +139,44 @@ fn memory_off_refuses() {
     }
     assert!(!home.join(".local/share/os/memory").exists());
 }
+
+#[test]
+fn collection_tools_and_tiles_share_one_store() {
+    let (replies, home) = run("collections.jsonl");
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    let error = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(err, "request {id} should fail: {t}");
+        t
+    };
+    assert!(text(2).starts_with("Made collection \"expenses\": amount number*, note text, date date"), "{}", text(2));
+    assert!(text(3).starts_with("Added record ") && text(3).contains("\"amount\":12.5"), "{}", text(3));
+    let refused = error(4);
+    assert!(refused.contains("colour: no such field") && refused.contains("amount: \"a lot\" is not a number"), "{refused}");
+    assert!(text(5).starts_with("Added record rent"), "{}", text(5));
+    let q = text(6);
+    assert!(q.starts_with("1 of 2 records match; sum: amount 900") && q.contains("\"id\":\"rent\""), "{q}");
+    assert!(text(7).contains("Tile \"expense-add\" placed"), "{}", text(7));
+    let month = text(8);
+    assert!(month.contains("Tile \"expense-month\" placed") && !month.contains("UNBOUND"), "{month}");
+    assert!(error(9).contains("field key \"price\" is not in \"expenses\""), "{}", error(9));
+    assert!(text(10).starts_with("Deleted record rent"), "{}", text(10));
+    assert!(error(11).contains("has no record \"rent\""));
+    assert!(text(12).starts_with("- expenses (1 records): amount number*, note text, date date
+"), "{}", text(12));
+    let names: Vec<&str> = replies.iter().find(|r| r["id"] == 13).unwrap()["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for name in ["collection_create", "collection_query", "collection_upsert", "collection_delete"] {
+        assert!(names.contains(&name), "{name} listed");
+    }
+    let dir = home.join(".local/share/os/collections");
+    let records = std::fs::read_to_string(dir.join("expenses.jsonl")).unwrap();
+    assert_eq!(records.lines().count(), 1);
+    let view: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/expense-month/view.json")).unwrap()).unwrap();
+    assert_eq!(view["source"]["collection"], "expenses");
+    let journal = std::fs::read_to_string(dir.join(".journal.jsonl")).unwrap();
+    assert_eq!(journal.lines().count(), 4, "create, two inserts and a delete: {journal}");
+}

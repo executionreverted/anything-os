@@ -25,6 +25,8 @@ os-keybinds = { path = "../os-keybinds" }
 os-bento = { path = "../os-bento" }
 # The agent's memory: the [Memory] block of each turn and the ledger's undo of a save (memory.rs, ledger.rs).
 os-memory = { path = "../os-memory" }
+# Collections: typed record stores tiles share (datasrc.rs sources, tileapps.rs writes, ledger.rs undo).
+os-collections = { path = "../os-collections" }
 # UI sounds (sfx.rs); the engine runs on its own thread.
 os-sound = { path = "../os-sound" }
 libc = "0.2"

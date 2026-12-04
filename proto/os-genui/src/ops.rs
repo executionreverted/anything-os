@@ -12,6 +12,12 @@
 //!   {"submit": "entry", "to": "notes"}   a Form's draft becomes a record {…fields, ts} in the list (or
 //!                                        replaces the record it was loaded from), and the draft clears
 //!   {"load": "entry", "from": "notes", "at": 2}   fills the draft from a record, to edit it
+//! Collections (os-collections, shared by tiles and the agent; the shell writes them before it saves the
+//! state, and a refused write keeps the state as it was):
+//!   {"submit": "entry", "to": "@expenses"}   the draft becomes a record of the collection (or changes
+//!                                            the record it was loaded from, its `_id`), then clears
+//!   {"insert": "expenses", "value": {"amount": "=state.n", "note": "tip"}}
+//!   {"update": "expenses", "id": V, "value": {"paid": true}}   {"delete": "expenses", "id": V}
 //! Bridges (to the OS and other apps; the shell carries them out after the state is saved):
 //!   {"copy": V} the clipboard · {"paste": "key"} the clipboard into the state · {"notify": V, "body": V}
 //!   {"open": "https://…"} · {"launch": "firefox"} an installed app by desktop id · {"focus": "class"}
@@ -53,6 +59,11 @@ pub enum Op {
     /// `defaults`: what the form's fields show before the user touches them (the renderer fills them in).
     Submit { form: Path, to: Path, defaults: Map<String, Value> },
     Load { form: Path, from: Path, at: Arg },
+    /// A Form's draft saved into a collection (`to: "@name"`).
+    Save { form: Path, collection: String, defaults: Map<String, Value> },
+    Insert { collection: String, value: Vec<(String, Arg)> },
+    Update { collection: String, id: Arg, value: Vec<(String, Arg)> },
+    Delete { collection: String, id: Arg },
     Copy(Arg),
     Paste(Path),
     Notify(Arg, Option<Arg>),
@@ -74,10 +85,15 @@ pub enum Effect {
     Write { file: String, line: String },
     Run(Run),
     Ask(String),
+    /// A collection write: a new record (`id` None), a change to one (only the given fields), or a
+    /// delete (`fields` None).
+    Collection { name: String, id: Option<String>, fields: Option<Map<String, Value>> },
 }
 
-const VERBS: [&str; 16] =
-    ["set", "toggle", "append", "remove", "clear", "submit", "load", "copy", "paste", "notify", "open", "launch", "focus", "write", "run", "ask"];
+const VERBS: [&str; 19] = [
+    "set", "toggle", "append", "remove", "clear", "submit", "load", "copy", "paste", "notify", "open", "launch", "focus", "write", "run", "ask", "insert",
+    "update", "delete",
+];
 
 /// Reads a `do`: one operation or a list of them.
 pub fn parse(v: &Value) -> Result<Vec<Op>, String> {
@@ -105,6 +121,9 @@ fn parse_op(v: &Value) -> Result<Op, String> {
         "load" => &["from", "at"],
         "notify" => &["body"],
         "write" => &["line"],
+        "insert" => &["value"],
+        "update" => &["id", "value"],
+        "delete" => &["id"],
         _ => &[],
     };
     if let Some(extra) = m.keys().find(|k| k.as_str() != *verb && !allowed.contains(&k.as_str())) {
@@ -122,7 +141,13 @@ fn parse_op(v: &Value) -> Result<Op, String> {
         "append" => Op::Append(path_of(main)?, arg(need("value")?)?),
         "remove" => Op::Remove(path_of(main)?, arg(need("at")?)?),
         "clear" => Op::Clear(path_of(main)?),
-        "submit" => Op::Submit { form: path_of(main)?, to: path_of(need("to")?)?, defaults: Map::new() },
+        "submit" => match need("to")?.as_str().and_then(|t| t.strip_prefix('@')) {
+            Some(name) => Op::Save { form: path_of(main)?, collection: collection_name(name)?, defaults: Map::new() },
+            None => Op::Submit { form: path_of(main)?, to: path_of(need("to")?)?, defaults: Map::new() },
+        },
+        "insert" => Op::Insert { collection: collection_name(main.as_str().unwrap_or(""))?, value: field_args(need("value")?)? },
+        "update" => Op::Update { collection: collection_name(main.as_str().unwrap_or(""))?, id: arg(need("id")?)?, value: field_args(need("value")?)? },
+        "delete" => Op::Delete { collection: collection_name(main.as_str().unwrap_or(""))?, id: arg(need("id")?)? },
         "load" => Op::Load { form: path_of(main)?, from: path_of(need("from")?)?, at: arg(need("at")?)? },
         "copy" => Op::Copy(arg(main)?),
         "paste" => Op::Paste(path_of(main)?),
@@ -159,6 +184,25 @@ fn arg(v: &Value) -> Result<Arg, String> {
         Some(s) if s.starts_with('=') => Ok(Arg::Expr(expr::parse(s)?)),
         _ => Ok(Arg::Lit(v.clone())),
     }
+}
+
+/// A collection's name (os-collections' rule: 1 to 40 of a-z, 0-9, _ and -).
+pub fn collection_name(s: &str) -> Result<String, String> {
+    let ok = !s.is_empty()
+        && s.len() <= 40
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(format!("\"{s}\" is not a collection name (a-z, 0-9, _ and -, e.g. \"expenses\")"))
+    }
+}
+
+/// A record's fields: {"field": value or "=expression", ...}.
+fn field_args(v: &Value) -> Result<Vec<(String, Arg)>, String> {
+    let Some(m) = v.as_object().filter(|m| !m.is_empty()) else { return Err("value: the record's fields, {\"amount\": \"=state.n\"}".into()) };
+    m.iter().map(|(k, v)| Ok((k.clone(), arg(v)?))).collect()
 }
 
 /// "draft.title" or "notes.0.done": keys of letters, digits, _ and -, and list indexes.
@@ -362,6 +406,26 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
                 draft.insert("_i".into(), Value::from(i));
                 put(&mut next, form, Value::Object(draft))?;
             }
+            Op::Save { form, collection, defaults } => {
+                let draft = get(&next, form).and_then(Value::as_object).cloned().unwrap_or_default();
+                let id = draft.get("_id").and_then(Value::as_str).map(str::to_string);
+                let mut fields = if id.is_some() { Map::new() } else { defaults.clone() };
+                fields.extend(draft.into_iter().filter(|(k, _)| k != "_i" && k != "_id"));
+                if !fields.values().any(expr::truthy) {
+                    return Err("the form is empty".into());
+                }
+                effects.push(Effect::Collection { name: collection.clone(), id, fields: Some(fields) });
+                take(&mut next, form);
+            }
+            Op::Insert { collection, value: pairs } | Op::Update { collection, value: pairs, .. } => {
+                let fields = pairs.iter().map(|(k, a)| Ok((k.clone(), value(a)?))).collect::<Result<Map<_, _>, String>>()?;
+                let id = match op {
+                    Op::Update { id, .. } => Some(record_id(&value(id)?)?),
+                    _ => None,
+                };
+                effects.push(Effect::Collection { name: collection.clone(), id, fields: Some(fields) });
+            }
+            Op::Delete { collection, id } => effects.push(Effect::Collection { name: collection.clone(), id: Some(record_id(&value(id)?)?), fields: None }),
             Op::Copy(a) => effects.push(Effect::Copy(words(a)?)),
             Op::Paste(path) => effects.push(Effect::Paste(path.clone())),
             Op::Notify(title, body) => {
@@ -385,6 +449,15 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
     }
     *state = next;
     Ok(effects)
+}
+
+/// A record id from a value (text, or a number written as text).
+fn record_id(v: &Value) -> Result<String, String> {
+    let id = expr::text(v);
+    if id.is_empty() || id.len() > 40 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("id: {v} is not a record id"));
+    }
+    Ok(id)
 }
 
 /// Notification text: one line, short, never read as an option.
@@ -437,7 +510,7 @@ pub fn written(ops: &[Op]) -> Vec<String> {
             Op::Set(pairs) => out.extend(pairs.iter().map(|(p, _)| p.join("."))),
             Op::Toggle(p) | Op::Append(p, _) | Op::Remove(p, _) | Op::Clear(p) | Op::Paste(p) => out.push(p.join(".")),
             Op::Submit { form, to, .. } => out.extend([form.join("."), to.join(".")]),
-            Op::Load { form, .. } => out.push(form.join(".")),
+            Op::Load { form, .. } | Op::Save { form, .. } => out.push(form.join(".")),
             _ => {}
         }
     }
@@ -604,6 +677,26 @@ c", "lines": ["a", "b", "c"], "tail": ["a", "b", "c"], "count": 3 }));
         assert_eq!((d["lines"][0].clone(), d["tail"][0].clone(), d["tail"][39].clone()), (json!("0"), json!("10"), json!("49")));
         assert_eq!(file_data("plan.json", "{\"a\": 1}"), json!({ "a": 1 }));
         assert_eq!(file_data("bad.json", "{")["text"], "{");
+    }
+
+    #[test]
+    fn collection_writes_are_effects() {
+        let save = json!({ "submit": "entry", "to": "@expenses" });
+        let (st, fx) = run(json!({ "entry": { "amount": "12", "note": "lunch" }, "keep": 1 }), save.clone()).unwrap();
+        assert_eq!(st, json!({ "keep": 1 }), "the draft clears");
+        assert_eq!(fx, [Effect::Collection { name: "expenses".into(), id: None, fields: Some(json!({ "amount": "12", "note": "lunch" }).as_object().cloned().unwrap()) }]);
+        let (_, fx) = run(json!({ "entry": { "note": "dinner", "_id": "k3x", "_i": 2 } }), save.clone()).unwrap();
+        assert_eq!(fx, [Effect::Collection { name: "expenses".into(), id: Some("k3x".into()), fields: Some(json!({ "note": "dinner" }).as_object().cloned().unwrap()) }], "a loaded record is changed");
+        assert!(run(json!({}), save).unwrap_err().contains("empty"));
+        let (_, fx) = run(json!({ "n": 4 }), json!({ "insert": "log", "value": { "n": "=state.n * 2", "what": "tip" } })).unwrap();
+        assert_eq!(fx, [Effect::Collection { name: "log".into(), id: None, fields: Some(json!({ "n": 8, "what": "tip" }).as_object().cloned().unwrap()) }]);
+        let (_, fx) = run(json!({ "sel": "abc" }), json!([{ "update": "log", "id": "=state.sel", "value": { "paid": true } }, { "delete": "log", "id": "zz9" }])).unwrap();
+        assert_eq!(fx[0], Effect::Collection { name: "log".into(), id: Some("abc".into()), fields: Some(json!({ "paid": true }).as_object().cloned().unwrap()) });
+        assert_eq!(fx[1], Effect::Collection { name: "log".into(), id: Some("zz9".into()), fields: None });
+        assert!(parse(&json!({ "insert": "Bad Name", "value": { "a": 1 } })).unwrap_err().contains("not a collection name"));
+        assert!(parse(&json!({ "submit": "e", "to": "@" })).is_err());
+        assert!(parse(&json!({ "delete": "log" })).unwrap_err().contains("needs \"id\""));
+        assert!(run(json!({}), json!({ "delete": "log", "id": "=state.none" })).unwrap_err().contains("not a record id"));
     }
 
     #[test]

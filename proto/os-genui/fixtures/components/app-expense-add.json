@@ -1,0 +1,13 @@
+{
+  "size": "2x2",
+  "spec": {
+    "type": "Form",
+    "props": { "key": "entry", "to": "@expenses", "submit": "Add" },
+    "children": [
+      { "type": "Input", "props": { "key": "amount", "placeholder": "Amount" } },
+      { "type": "Input", "props": { "key": "note", "placeholder": "What for" } },
+      { "type": "Segmented", "props": { "key": "kind", "options": ["food", "home", "fun"], "value": "food" } }
+    ]
+  },
+  "state": { "entry": { "amount": "24.90", "note": "lunch with Ada" } }
+}

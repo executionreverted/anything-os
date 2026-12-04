@@ -1,0 +1,12 @@
+{
+  "size": "2x1",
+  "spec": {
+    "type": "Grid",
+    "props": { "columns": 12, "gap": 16 },
+    "children": [
+      { "type": "Metric", "props": { "span": 7, "key": "total", "label": "Spent", "value": "{{sum.amount}}", "unit": "TRY" } },
+      { "type": "Metric", "props": { "span": 5, "key": "n", "label": "Entries", "value": "{{count}}" } }
+    ]
+  },
+  "data": { "count": 5, "total": 5, "sum": { "amount": 1705.25 }, "records": [] }
+}

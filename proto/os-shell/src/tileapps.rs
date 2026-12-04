@@ -4,6 +4,9 @@
 //! only after the user allowed that tile and file once (Island chips; remembered in tile-writes.json
 //! beside the session file), and every write is an activity ledger entry whose undo cuts the line off
 //! again. Running countdowns that reach zero are stopped here, once a second, and their `on_done` runs.
+//! Collection writes (a Form saving to "@name", insert/update/delete) are made before the state is
+//! saved: all are checked against their schemas first, and a refused one changes nothing and says why.
+//! Tiles bound to the collection read it again at once; a delete is a ledger entry the user can undo.
 use crate::Shell;
 use gpui::{Context, Window};
 use os_genui::ops::{self, Effect, Op};
@@ -128,10 +131,17 @@ impl Shell {
     /// effects. A failure marks the key red (run_state) and changes nothing.
     pub(crate) fn apply_ops(&mut self, artifact: &str, key: &str, ops: &[Op]) {
         let data = self.source_data(artifact).cloned().unwrap_or(Value::Null);
-        let Some(view) = self.canvas.views.get_mut(artifact) else { return };
-        let mut state = view.state.clone();
+        let Some(mut state) = self.canvas.views.get(artifact).map(|v| v.state.clone()) else { return };
         match ops::apply(&mut state, ops, &data, os_genui::apps::clock_now()) {
             Ok(effects) => {
+                let (writes, effects): (Vec<Effect>, Vec<Effect>) = effects.into_iter().partition(|e| matches!(e, Effect::Collection { .. }));
+                if let Err(why) = self.write_collections(artifact, &writes) {
+                    log::warn!("[tileapps] {artifact} {key}: {why}");
+                    self.show_caption(crate::i18n::t("m_not_saved"), &why, false, 4.0);
+                    self.actions.fail(key.to_string(), why);
+                    return;
+                }
+                let Some(view) = self.canvas.views.get_mut(artifact) else { return };
                 view.state = state;
                 view.changed_at = std::time::Instant::now();
                 self.canvas.save_state(artifact);
@@ -145,6 +155,34 @@ impl Shell {
                 self.actions.fail(key.to_string(), why);
             }
         }
+    }
+
+    /// Makes a key's collection writes: every one is checked first, so a refused one leaves all as they
+    /// were. Tiles bound to a written collection read it again; deletes go to the ledger (undo).
+    fn write_collections(&mut self, artifact: &str, writes: &[Effect]) -> Result<(), String> {
+        let store = os_collections::Store::open();
+        for w in writes {
+            if let Effect::Collection { name, id, fields: Some(f) } = w {
+                // An id that is not there yet is a new record with that id.
+                let id = id.as_deref().filter(|id| store.get(name, id).is_ok());
+                store.check(name, id, f)?;
+            }
+        }
+        for w in writes {
+            let Effect::Collection { name, id, fields } = w else { continue };
+            match fields {
+                Some(f) => {
+                    store.upsert(name, id.as_deref(), f)?;
+                }
+                None => {
+                    let id = id.as_deref().unwrap_or_default();
+                    let gone = store.delete(name, id)?;
+                    self.ledger_record_deleted(artifact, name, &gone);
+                }
+            }
+            self.sources.refresh_collection(name);
+        }
+        Ok(())
     }
 
     fn carry_out(&mut self, artifact: &str, key: &str, effect: Effect) {
@@ -172,6 +210,8 @@ impl Shell {
             }
             Effect::Run(run) => self.actions.start(artifact.to_string(), key.to_string(), run),
             Effect::Ask(text) => self.tile_prompt(artifact, text, None),
+            // Written before the state was saved (write_collections).
+            Effect::Collection { .. } => {}
         }
     }
 

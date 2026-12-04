@@ -11,5 +11,7 @@ os-bento = { path = "../os-bento" }
 os-keybinds = { path = "../os-keybinds" }
 # The agent's memory store (memory.rs); the shell and Settings read and write the same files.
 os-memory = { path = "../os-memory" }
+# Collections: typed record stores tiles and the agent share (collections.rs).
+os-collections = { path = "../os-collections" }
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

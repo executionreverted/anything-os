@@ -1,0 +1,9 @@
+[package]
+name = "os-collections"
+version = "0.1.0"
+edition = "2021"
+description = "Collections: named, typed record stores shared by tiles, the agent, Settings and rules (~/.local/share/os/collections)"
+
+[dependencies]
+serde_json = "1"
+chrono = "0.4"

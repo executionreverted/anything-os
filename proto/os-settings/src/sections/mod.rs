@@ -8,6 +8,7 @@ mod agent;
 mod appearance;
 mod apps;
 mod bluetooth;
+pub mod collections;
 mod data;
 mod datetime;
 pub mod display;
@@ -125,6 +126,7 @@ impl Settings {
             "workspaces" => b.out.extend(self.workspaces_section(cx)),
             "agent" => self.agent_section(&mut b, cx),
             "memory" => self.memory_section(&mut b, cx),
+            "collections" => self.collections_section(&mut b, cx),
             "permissions" => self.permissions(&mut b, cx),
             "user" => self.user_section(&mut b, cx),
             "data" => self.data_section(&mut b, cx),
@@ -139,6 +141,7 @@ impl Settings {
         match self.section_id() {
             "agent" => self.load_agent(cx),
             "memory" => self.load_memory(cx),
+            "collections" => self.load_collections(cx),
             "shortcuts" => self.load_shortcuts(cx),
             "data" => self.load_data(cx),
             "display" => self.load_display(cx),
@@ -168,6 +171,7 @@ impl Settings {
             "workspaces" => Ctl::Open(String::new()),
             "agent" => self.agent_ctl(id),
             "memory" => self.memory_ctl(id),
+            "collections" => self.collections_ctl(id),
             "permissions" => self.permissions_ctl(id),
             "user" => self.user_ctl(id),
             "data" => self.data_ctl(id),
@@ -195,6 +199,7 @@ impl Settings {
             "apps" => self.apps_set(id, v, cx),
             "agent" => self.agent_set(id, v, cx),
             "memory" => self.memory_set(id, v, cx),
+            "collections" => self.collections_set(id, v, cx),
             "permissions" => self.permissions_set(id, v, cx),
             "user" => self.user_set(id, v, cx),
             "data" => self.data_set(id, v, cx),

@@ -3883,6 +3883,14 @@ name = "os-bento"
 version = "0.1.0"
 
 [[package]]
+name = "os-collections"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-genui"
 version = "0.1.0"
 dependencies = [
@@ -3924,6 +3932,7 @@ dependencies = [
  "libc",
  "log",
  "os-bento",
+ "os-collections",
  "os-genui",
  "os-keybinds",
  "os-memory",

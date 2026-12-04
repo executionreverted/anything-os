@@ -247,6 +247,8 @@ pub struct Settings {
     pub keys: sections::shortcuts::KeysPage,
     // the agent's memory
     pub mem: sections::memory::MemPage,
+    // collections (os-collections)
+    pub coll: sections::collections::CollPage,
     // user, updates
     pub user: Load<account::User>,
     /// None until checked.
@@ -363,6 +365,7 @@ impl Settings {
             ws: Default::default(),
             keys: Default::default(),
             mem: Default::default(),
+            coll: Default::default(),
             user: Load::Loading,
             updates: None,
             attic_days: 7,
@@ -387,6 +390,7 @@ impl Settings {
         s.load_workspaces(cx);
         s.load_shortcuts(cx);
         s.load_memory(cx);
+        s.load_collections(cx);
         s.load_user(cx);
         s.load_data(cx);
         s.load_about(cx);
@@ -485,6 +489,8 @@ impl Settings {
             "power" => 15,
             // The agent saves memories while the section is open.
             "memory" => 4,
+            // Tiles and the agent write collections while the section is open.
+            "collections" => 4,
             _ => return,
         };
         self.poll = Some(cx.spawn(async move |this, cx| loop {
@@ -504,6 +510,7 @@ impl Settings {
             "power" => self.load_power(cx),
             "user" => self.load_user(cx),
             "memory" => self.load_memory(cx),
+            "collections" => self.load_collections(cx),
             _ => {}
         }
     }

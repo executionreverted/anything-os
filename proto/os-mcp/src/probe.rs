@@ -26,6 +26,9 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if let Some(f) = src["file"].as_str() {
         return Some(read_file(f));
     }
+    if src.get("collection").is_some_and(|c| !c.is_null()) {
+        return Some(crate::collections::fetch(src));
+    }
     let out = if let Some(url) = src["url"].as_str() {
         let mut c = Command::new("curl");
         c.args(["-sSLf", "--max-time", LIMIT, "-A", "llm-first-os"]);

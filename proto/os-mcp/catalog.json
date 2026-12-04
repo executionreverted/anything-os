@@ -426,20 +426,22 @@
       }
     },
     "Form": {
-      "desc": "fields (Input, Segmented, Toggle, Slider) kept in a draft under `key`; its save key appends the draft as a record {...fields, ts} to the state list `to`",
+      "desc": "fields (Input, Segmented, Toggle, Slider) kept in a draft under `key`; its save key appends the draft as a record {...fields, ts} to the state list `to`, or saves it into a collection with to:\"@name\" (field keys = the collection's fields)",
       "children": true,
       "props": {
         "key": { "type": "string", "required": true, "desc": "the draft's state key; fields write <key>.<field key>" },
-        "to": { "type": "string", "required": true, "desc": "the state list the records go to" },
+        "to": { "type": "string", "required": true, "desc": "the state list the records go to, or @collection" },
         "submit": { "type": "text", "desc": "the save key's label (default Save)" },
         "do": { "type": "ops", "desc": "operations run after a save" },
         "gap": { "type": "number", "min": 0, "max": 96 }
       }
     },
     "Records": {
-      "desc": "the records of a state list, newest first; a press loads one into a Form (`load`), x deletes, `check` ticks a field",
+      "desc": "the records of a state list, newest first; a press loads one into a Form (`load`), x deletes, `check` ticks a field. For a collection: collection + items:\"{{records}}\" from the tile's collection source",
       "props": {
-        "key": { "type": "string", "required": true, "desc": "the state list" },
+        "key": { "type": "string", "desc": "the state list (not with collection)" },
+        "collection": { "type": "string", "desc": "a collection whose records the tile's collection source yields; keys change and delete them" },
+        "items": { "type": "array", "desc": "with collection: \"{{records}}\"" },
         "fields": { "type": "strings", "desc": "record fields shown: the first as the row's text, the rest small (ts reads as 5 MIN AGO)" },
         "load": { "type": "string", "desc": "the Form key a pressed row fills, to edit it" },
         "delete": { "type": "boolean" },

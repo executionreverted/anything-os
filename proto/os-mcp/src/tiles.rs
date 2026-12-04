@@ -101,7 +101,7 @@ fn describe_render_ui_full(dashboard: &str) -> String {
          ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
          never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
          under ~, asked once), run (an allowed argv) and ask (a prompt to you). The calculator, tasks, quicknote and \
-         pomodoro recipes are built this way.\n\
+         pomodoro recipes are built this way.\n{}\n\
          The result lists FIXED (applied for you) and LINT, and ends with LANG: the language to write in. A refusal \
          says exactly what to change.",
         brief::DESIGN_BRIEF,
@@ -110,6 +110,7 @@ fn describe_render_ui_full(dashboard: &str) -> String {
         spec::tones().join(", "),
         SIZES.join(", "),
         brief::ACTION_RULES,
+        crate::collections::BRIEF,
     )
 }
 
@@ -147,14 +148,18 @@ pub(crate) fn schema_render_ui() -> Value {
             },
             "source": {
                 "type": "object",
-                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every} or {media: true, player}",
+                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player} or {collection, where, sort, limit}",
                 "properties": {
                     "url": { "type": "string" },
                     "command": { "type": "string" },
                     "media": { "type": "boolean", "description": "true: what an MPRIS player is playing (see MEDIA in the description)" },
                     "player": { "type": "string", "description": "with media: the player to follow, e.g. spotify (default: the first player)" },
                     "every": { "type": "integer", "description": "seconds between refreshes: url 30-86400 (default 600), command 1-86400 (default 600), media 1-86400 (default 1)" },
-                    "headers": { "type": "object" }
+                    "headers": { "type": "object" },
+                    "collection": { "type": "string", "description": "a collection (see COLLECTIONS): its records, count, total and sums; with where, sort, limit" },
+                    "where": { "type": "string" },
+                    "sort": { "type": "string" },
+                    "limit": { "type": "integer" }
                 }
             },
             "data_file": { "type": "string", "description": "the file the user named that the tile's numbers come from" },
@@ -225,7 +230,7 @@ pub fn source_every(src: &Value) -> u64 {
 }
 
 /// The kinds of source, exactly one per source.
-const SOURCE_KINDS: [&str; 5] = ["url", "command", "media", "file", "windows"];
+const SOURCE_KINDS: [&str; 6] = ["url", "command", "media", "file", "windows", "collection"];
 
 /// Why the clipboard is not a source, and what to do instead.
 const NO_CLIPBOARD_SOURCE: &str = "source: the OS never polls the clipboard (a copied password would show on the desktop). \
@@ -247,6 +252,9 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
     let kinds: Vec<&str> = SOURCE_KINDS.into_iter().filter(|k| src.get(*k).is_some_and(|v| !v.is_null())).collect();
     let one = || format!("source needs exactly one of: {}", SOURCE_KINDS.join(", "));
     let [kind] = kinds.as_slice() else { return Err(one()) };
+    if *kind == "collection" {
+        return crate::collections::check_source(src);
+    }
     let url = src.get("url").and_then(Value::as_str);
     let cmd = src.get("command").and_then(Value::as_str);
     let media = src.get("media").filter(|v| !v.is_null());
@@ -388,6 +396,9 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let report = Report::check(&spec, "spec");
     let detail_report = detail.as_ref().map(|d| Report::check(d, "detail"));
     let mut errors = report.errors.clone();
+    let trees: Vec<&Value> = std::iter::once(&spec).chain(detail.as_ref()).collect();
+    let (collection_errors, collection_lints) = crate::collections::check_tile(&trees, source.as_ref());
+    errors.extend(collection_errors);
     errors.extend(detail_report.iter().flat_map(|r| r.errors.clone()));
     errors.extend(decoration(&spec, title.as_str().unwrap_or(id), source.is_some() || opt(args, "actions").is_some()));
     if let Some(now) = spec::Clock::now() {
@@ -432,6 +443,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     lints.extend(verdict.lints);
     lints.extend(detail_verdict.into_iter().flat_map(|v| v.lints));
     lints.extend(source_lints);
+    lints.extend(collection_lints);
     lints.extend(detail_report.iter().flat_map(|r| r.lints.clone()));
     let trees: Vec<&Value> = std::iter::once(&spec).chain(detail.as_ref()).collect();
     lints.extend(probe::lint(&probed, &trees));

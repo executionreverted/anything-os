@@ -190,6 +190,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "act_clipboard" => ("Copied", "Kopyalandı"),
         "act_remembered" => ("Remembered", "Hatırlandı"),
         "act_forgot" => ("Forgot", "Unutuldu"),
+        "act_collection" => ("Collection", "Koleksiyon"),
+        "act_record_saved" => ("Record saved", "Kayıt kaydedildi"),
+        "act_record_deleted" => ("Record deleted", "Kayıt silindi"),
         "voice_latest" => ("LATEST", "EN SON"),
         "setting" => ("SETTING", "AYAR"),
         // Settings panel
@@ -240,6 +243,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "sessions_load_failed" => ("Could not open that conversation: {}", "Bu konuşma açılamadı: {}"),
         "m_new_window" => ("New window", "Yeni pencere"),
         "m_copied" => ("COPIED", "KOPYALANDI"),
+        "m_not_saved" => ("NOT SAVED", "KAYDEDİLMEDİ"),
         "tile_write_ask" => ("Add to {}?", "{} dosyasına eklensin mi?"),
         "tile_write_allow" => ("ALLOW", "İZİN VER"),
         "m_tell_more" => ("Tell me more", "Daha fazla anlat"),

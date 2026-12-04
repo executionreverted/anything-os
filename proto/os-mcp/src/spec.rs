@@ -314,9 +314,19 @@ impl Report {
             "Form" => {
                 if let Some(to) = props.get("to").and_then(Value::as_str) {
                     self.written.push(to.to_string());
-                    if let Err(why) = ops::key_path(to) {
+                    // "@name" saves into a collection (checked against its schema in collections.rs).
+                    let checked = match to.strip_prefix('@') {
+                        Some(name) => ops::collection_name(name).map(|_| Vec::new()),
+                        None => ops::key_path(to),
+                    };
+                    if let Err(why) = checked {
                         self.errors.push(format!("{path}.props.to: {why}"));
                     }
+                }
+            }
+            "Records" if props.get("collection").is_some_and(|c| !c.is_null()) => {
+                if props.get("key").is_some_and(|k| !k.is_null()) {
+                    self.errors.push(format!("{path}: a Records has key (a state list) or collection, not both"));
                 }
             }
             "Records" => {
@@ -346,7 +356,8 @@ impl Report {
             }
             _ => {}
         }
-        if INTERACTIVE.contains(&ty) || KEYED.contains(&ty) {
+        let collection_rows = ty == "Records" && props.get("collection").is_some_and(|c| !c.is_null());
+        if (INTERACTIVE.contains(&ty) || KEYED.contains(&ty)) && !collection_rows {
             self.tools += usize::from(ty != "Records");
             match props.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && !k.contains("{{")) {
                 None => self.errors.push(format!("{path}: {ty} needs props.key (the user's value is kept in the tile state under it)")),

@@ -1,0 +1,14 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "collection_create", "arguments": {"name": "expenses", "fields": [{"name": "amount", "type": "number", "required": true}, {"name": "note", "type": "text"}, {"name": "date", "type": "date", "default": "today"}]}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "collection_upsert", "arguments": {"name": "expenses", "record": {"amount": "12,5", "note": "lunch", "date": "2026-12-01"}}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "collection_upsert", "arguments": {"name": "expenses", "record": {"amount": "a lot", "colour": "red"}}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "collection_upsert", "arguments": {"name": "expenses", "record": {"id": "rent", "amount": 900, "note": "rent"}}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "collection_query", "arguments": {"name": "expenses", "where": "data.amount > 20", "sort": "-amount"}}}
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "expense-add", "title": "Add expense", "size": "2x1", "spec": {"type": "Form", "props": {"key": "entry", "to": "@expenses"}, "children": [{"type": "Input", "props": {"key": "amount", "placeholder": "Amount"}}, {"type": "Input", "props": {"key": "note", "placeholder": "What for"}}]}}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "expense-month", "title": "This month", "size": "1x1", "source": {"collection": "expenses", "where": "slice(data.date, 0, 7) == $month"}, "spec": {"type": "Metric", "props": {"key": "total", "label": "Spent", "value": "{{sum.amount}}", "unit": "TRY"}}}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "render_ui", "arguments": {"id": "expense-bad", "title": "Bad", "size": "2x1", "spec": {"type": "Form", "props": {"key": "entry", "to": "@expenses"}, "children": [{"type": "Input", "props": {"key": "price", "placeholder": "Price"}}]}}}}
+{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "collection_delete", "arguments": {"name": "expenses", "id": "rent"}}}
+{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "collection_delete", "arguments": {"name": "expenses", "id": "rent"}}}
+{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "collection_query", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 13, "method": "tools/list"}

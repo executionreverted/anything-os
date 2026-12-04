@@ -11,6 +11,12 @@
 //! A Form's fields keep their values in a draft under the form's key (`entry.note`); saving appends the
 //! draft as a record {…fields, ts} to the list `to` (or puts it back where it was loaded from) and clears
 //! it. Records lists such a list, newest first; pressing a row loads it into the form named by `load`.
+//!
+//! Data that other tiles or the agent share lives in a collection (os-collections) instead: a Form with
+//! `"to": "@expenses"` saves its draft as a record there, and a Records with `"collection": "expenses"`
+//! lists the records its tile's `collection` source yields (`"items": "{{records}}"`, already sorted);
+//! its keys change and delete those records by id, and a pressed row loads one into the form to edit.
+//!   {"type":"Records","props":{"collection":"expenses","items":"{{records}}","fields":["note","amount"],"load":"entry","delete":true}}
 //! A Timer keeps {start, acc} (unix seconds) under its key: no frames while it is stopped, one a second
 //! while it runs (Lean draws whole minutes until the last one).
 use crate::interact::{Act, CHIP_H};
@@ -198,13 +204,19 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// Fields that keep a draft, and a key that saves it as a record.
     pub(crate) fn form(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let key = props::text(el, "key");
-        let (Ok(form), Ok(to)) = (ops::key_path(&key), ops::key_path(props::s(el, "to"))) else {
-            self.host.lint(crate::Lint::Action(format!("Form {key}: needs key and to (state keys)")));
-            return div().into_any_element();
-        };
         let mut defaults = Map::new();
         field_defaults(el, &mut defaults);
-        let mut submit = vec![Op::Submit { form, to, defaults }];
+        let to = props::s(el, "to");
+        let save = match (ops::key_path(&key), to.strip_prefix('@')) {
+            (Ok(form), Some(name)) => ops::collection_name(name).map(|collection| Op::Save { form, collection, defaults }),
+            (Ok(form), None) => ops::key_path(to).map(|to| Op::Submit { form, to, defaults }),
+            (Err(e), _) => Err(e),
+        };
+        let Ok(save) = save else {
+            self.host.lint(crate::Lint::Action(format!("Form {key}: needs key (a state key) and to (a state list or @collection)")));
+            return div().into_any_element();
+        };
+        let mut submit = vec![save];
         if let Some(then) = props::get(el, "do") {
             match ops::parse(then) {
                 Ok(more) => submit.extend(more),
@@ -227,13 +239,21 @@ impl<H: GenuiHost> Ren<'_, H> {
         div().flex().flex_col().gap(px(gap)).children(kids).child(div().flex().child(save)).into_any_element()
     }
 
-    /// Saved records of a state list, newest first: a press loads one into a form, × deletes it, the
-    /// tick flips its `check` field.
+    /// Saved records of a state list, newest first, or a collection's records in the order its source
+    /// gave them: a press loads one into a form, × deletes it, the tick flips its `check` field.
     pub(crate) fn records(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
         let key = props::text(el, "key");
-        let Ok(list_path) = ops::key_path(&key) else { return div().into_any_element() };
-        let list = self.state_at(&key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let collection = props::text(el, "collection");
+        let src = if collection.is_empty() {
+            let Ok(list_path) = ops::key_path(&key) else { return div().into_any_element() };
+            let list = self.state_at(&key).and_then(Value::as_array).cloned().unwrap_or_default();
+            RecordRows::State { order: (0..list.len()).rev().collect(), list, path: list_path }
+        } else {
+            let list: Vec<Value> = props::items(el, "items").iter().filter(|r| r.get("id").and_then(Value::as_str).is_some()).cloned().collect();
+            RecordRows::Collection { order: (0..list.len()).collect(), list, name: collection }
+        };
+        let list = src.list().to_vec();
         if list.is_empty() {
             let empty = props::text(el, "empty");
             return div().h(px(RECORD_ROW)).flex().items_center().child(self.label(&empty)).into_any_element();
@@ -245,7 +265,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let limit = props::num(el, "limit").map_or(RECORDS_MAX, |n| (n as usize).clamp(1, RECORDS_MAX));
         let (now, lang) = (unix_now(), self.sc.lang);
         let artifact = self.sc.artifact.to_string();
-        let rows = (0..list.len()).rev().take(limit).map(|i| {
+        let order = src.order().to_vec();
+        let rows = order.into_iter().take(limit).map(|i| {
             let rec = &list[i];
             let field = |name: &str| rec.get(name).map(|v| shown(name, v, now, lang)).unwrap_or_default();
             let (main, rest) = match fields.split_first() {
@@ -255,7 +276,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             let done = !check.is_empty() && rec.get(check.as_str()).is_some_and(crate::expr::truthy);
             let mut row = div().id(SharedString::from(format!("rec-{path}-{i}"))).h(px(RECORD_ROW)).flex().items_center().gap(px(10.0)).rounded(px(6.0));
             if !check.is_empty() {
-                let flip = vec![Op::Toggle(sub(&sub(&list_path, &i.to_string()), &check))];
+                let flip = vec![src.flip(i, &check, done)];
                 let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
                 let tick = if done { tick.bg(pal.fg).border_color(pal.fg).child(icon(Icon::Check, 11.0, pal.bg)) } else { tick.border_color(pal.faint) };
                 let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}-check"));
@@ -274,7 +295,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
             if delete {
                 let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}-del"));
-                let remove = vec![Op::Remove(list_path.clone(), Arg::Lit(Value::from(i)))];
+                let remove = vec![src.remove(i)];
                 row = row.child(
                     div()
                         .id(SharedString::from(id.clone()))
@@ -298,7 +319,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
             if let Some(form) = &load {
                 let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}"));
-                let fill = vec![Op::Load { form: form.clone(), from: list_path.clone(), at: Arg::Lit(Value::from(i)) }];
+                let fill = vec![src.load(form, i)];
                 row = row.cursor_pointer().hover(move |s| s.bg(pal.key)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this: &mut H, _e, _w, cx| {
@@ -439,6 +460,63 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 }
 
+/// Where a Records list's rows come from, and the operations its keys make for a row.
+enum RecordRows {
+    /// A state list, shown newest first.
+    State { list: Vec<Value>, order: Vec<usize>, path: ops::Path },
+    /// A collection's records (flat, with `id`), in the source's order.
+    Collection { list: Vec<Value>, order: Vec<usize>, name: String },
+}
+
+impl RecordRows {
+    fn list(&self) -> &[Value] {
+        match self {
+            RecordRows::State { list, .. } | RecordRows::Collection { list, .. } => list,
+        }
+    }
+
+    fn order(&self) -> &[usize] {
+        match self {
+            RecordRows::State { order, .. } | RecordRows::Collection { order, .. } => order,
+        }
+    }
+
+    fn id(&self, i: usize) -> Arg {
+        Arg::Lit(self.list()[i].get("id").cloned().unwrap_or(Value::Null))
+    }
+
+    /// The tick: flips the row's `check` field.
+    fn flip(&self, i: usize, check: &str, done: bool) -> Op {
+        match self {
+            RecordRows::State { path, .. } => Op::Toggle(sub(&sub(path, &i.to_string()), check)),
+            RecordRows::Collection { name, .. } => Op::Update { collection: name.clone(), id: self.id(i), value: vec![(check.to_string(), Arg::Lit(Value::Bool(!done)))] },
+        }
+    }
+
+    fn remove(&self, i: usize) -> Op {
+        match self {
+            RecordRows::State { path, .. } => Op::Remove(path.clone(), Arg::Lit(Value::from(i))),
+            RecordRows::Collection { name, .. } => Op::Delete { collection: name.clone(), id: self.id(i) },
+        }
+    }
+
+    /// Fills a form's draft from the row (a collection record keeps its id as `_id`, so saving changes it).
+    fn load(&self, form: &ops::Path, i: usize) -> Op {
+        match self {
+            RecordRows::State { path, .. } => Op::Load { form: form.clone(), from: path.clone(), at: Arg::Lit(Value::from(i)) },
+            RecordRows::Collection { list, .. } => {
+                let mut draft = list[i].as_object().cloned().unwrap_or_default();
+                let id = draft.remove("id").unwrap_or(Value::Null);
+                for k in ["created", "updated", "ts"] {
+                    draft.remove(k);
+                }
+                draft.insert("_id".into(), id);
+                Op::Set(vec![(form.clone(), Arg::Lit(Value::Object(draft)))])
+            }
+        }
+    }
+}
+
 /// The height a Keypad's keys want in a column (34 px keys).
 pub(crate) fn keypad_want(el: &Value) -> f32 {
     let cols = keypad_columns(el);
@@ -545,6 +623,22 @@ mod tests {
         assert_eq!(keypad_rows(&[1; 20], 4), 5);
         assert_eq!(keypad_rows(&[1, 1, 1, 1, 2, 1, 1], 4), 2);
         assert_eq!(keypad_rows(&[], 4), 1);
+    }
+
+    #[test]
+    fn collection_rows_make_collection_writes() {
+        let list = vec![json!({ "id": "k1", "note": "lunch", "paid": false, "created": 5, "updated": 5, "ts": 5 })];
+        let rows = RecordRows::Collection { order: vec![0], list, name: "expenses".into() };
+        assert_eq!(rows.remove(0), Op::Delete { collection: "expenses".into(), id: Arg::Lit(json!("k1")) });
+        assert_eq!(rows.flip(0, "paid", false), Op::Update { collection: "expenses".into(), id: Arg::Lit(json!("k1")), value: vec![("paid".into(), Arg::Lit(json!(true)))] });
+        let mut st = json!({});
+        let load = rows.load(&vec!["entry".to_string()], 0);
+        ops::apply(&mut st, &[load], &Value::Null, ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert_eq!(st, json!({ "entry": { "_id": "k1", "note": "lunch", "paid": false } }));
+        // Saving the loaded draft changes that record.
+        let save = ops::parse(&json!({ "submit": "entry", "to": "@expenses" })).unwrap();
+        let fx = ops::apply(&mut st, &save, &Value::Null, ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert!(matches!(&fx[0], ops::Effect::Collection { id: Some(id), .. } if id == "k1"));
     }
 
     #[test]

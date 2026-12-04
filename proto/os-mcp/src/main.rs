@@ -12,6 +12,7 @@ mod artifact;
 mod attic;
 mod brief;
 mod bulk;
+mod collections;
 mod deck;
 mod deck_lint;
 mod desktop;

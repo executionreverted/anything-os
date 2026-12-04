@@ -6,6 +6,8 @@
 //!           a .json file as itself; no hidden folders but ~/.config/os/, see os_genui::ops::home_file)
 //!        or {"windows": true}                        (open windows: {windows: [{class, title, workspace}],
 //!           count, active})
+//!        or {"collection": "expenses", "where": "…", "sort": "-date", "limit": 20}   (os-collections: {records,
+//!           count, total, sum}; read again as soon as anyone writes the collection, see [`Sources::tick`])
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
 //! {{hourly|pluck:temp|take:24}}); a string that is exactly "{{path}}" becomes the raw value.
 //! ${NAME} in urls, headers and commands is filled from the environment (secrets.env), never stored.
@@ -24,10 +26,14 @@ use std::time::{Duration, Instant};
 
 /// Sources at least this slow keep polling while hidden (they are cheap and should not go stale).
 pub const SLOW: Duration = Duration::from_secs(30);
+/// How often the collection files are looked at while a tile shows one.
+const WATCH_EVERY: Duration = Duration::from_millis(500);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct SourceState {
     pub data: Option<Value>,
+    /// The collection a `collection` source reads.
+    collection: Option<String>,
     pub last_ok: Option<Instant>,
     pub error: Option<String>,
     next_at: Instant,
@@ -37,6 +43,11 @@ pub struct SourceState {
 
 pub struct Sources {
     pub states: HashMap<String, SourceState>,
+    /// Notices collection writes by any process (made when the first collection source appears).
+    watcher: Option<os_collections::Watcher>,
+    watched: Instant,
+    /// Where the collections are (os_collections::dir(); a scratch folder in tests).
+    collections: std::path::PathBuf,
     tx: Sender<(String, Result<Value, String>)>,
     rx: Receiver<(String, Result<Value, String>)>,
 }
@@ -66,7 +77,7 @@ fn parse_body(body: &str) -> Value {
     serde_json::from_str(body).unwrap_or_else(|_| serde_json::json!({ "text": body.trim() }))
 }
 
-fn fetch(source: &Value) -> Result<Value, String> {
+fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String> {
     if let Some(url) = source["url"].as_str() {
         let url = expand_env(url);
         if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -92,8 +103,11 @@ fn fetch(source: &Value) -> Result<Value, String> {
         read_file(f)
     } else if source["windows"].as_bool() == Some(true) {
         windows()
+    } else if let Some(name) = source["collection"].as_str() {
+        let q = os_collections::Query::from_json(source)?;
+        os_collections::Store::at(collections).query(name, &q, os_collections::Clock::now())
     } else {
-        Err("source needs a url, a command, media, a file or the windows".into())
+        Err("source needs a url, a command, media, a file, the windows or a collection".into())
     }
 }
 
@@ -146,6 +160,9 @@ pub fn every(source: &Value) -> Duration {
         (5, 30)
     } else if source.get("windows").is_some() {
         (2, 5)
+    } else if source.get("collection").is_some() {
+        // Writes are noticed at once (the watcher); this only re-reads now and then.
+        (60, 3600)
     } else {
         (1, 600)
     };
@@ -162,8 +179,32 @@ pub fn is_stale(st: &SourceState, source: &Value) -> bool {
 
 impl Sources {
     pub fn new() -> Self {
+        Self::with_collections(os_collections::dir())
+    }
+
+    fn with_collections(collections: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        Self { states: HashMap::new(), tx, rx }
+        Self { states: HashMap::new(), watcher: None, watched: Instant::now(), collections, tx, rx }
+    }
+
+    /// Re-reads every tile bound to this collection now (a tile wrote it).
+    pub fn refresh_collection(&mut self, name: &str) {
+        for st in self.states.values_mut().filter(|st| st.collection.as_deref() == Some(name)) {
+            st.next_at = Instant::now();
+        }
+    }
+
+    /// Collections someone changed since the last look (at most every WATCH_EVERY): their tiles read
+    /// them again.
+    fn watch_collections(&mut self, now: Instant) {
+        if !self.states.values().any(|st| st.collection.is_some()) || now.duration_since(self.watched) < WATCH_EVERY {
+            return;
+        }
+        self.watched = now;
+        let Some(w) = self.watcher.as_mut() else { return };
+        for name in w.changed() {
+            self.refresh_collection(&name);
+        }
     }
 
     /// Schedules an immediate refetch. Returns false if the tile has no source.
@@ -182,10 +223,16 @@ impl Sources {
     pub fn tick(&mut self, sources: &BTreeMap<String, Value>, visible: &HashSet<String>) -> Vec<String> {
         let now = Instant::now();
         self.states.retain(|id, _| sources.contains_key(id));
+        // The watcher starts before the first read, so no write after that read goes unseen.
+        if self.watcher.is_none() && sources.values().any(|s| s["collection"].is_string()) {
+            self.watcher = Some(os_collections::Watcher::new(&self.collections));
+            self.watched = now;
+        }
         for (id, source) in sources {
             let signature = source.to_string();
             let st = self.states.entry(id.clone()).or_insert(SourceState {
                 data: None,
+                collection: None,
                 last_ok: None,
                 error: None,
                 next_at: now,
@@ -197,16 +244,18 @@ impl Sources {
                 st.signature = signature;
                 st.next_at = now;
             }
+            st.collection = source["collection"].as_str().map(str::to_string);
             let interval = every(source);
             if due(st, now, interval, visible.contains(id)) {
                 st.in_flight = true;
                 st.next_at = now + interval;
-                let (tx, id, source) = (self.tx.clone(), id.clone(), source.clone());
+                let (tx, id, source, root) = (self.tx.clone(), id.clone(), source.clone(), self.collections.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send((id, fetch(&source)));
+                    let _ = tx.send((id, fetch(&source, &root)));
                 });
             }
         }
+        self.watch_collections(now);
         let mut changed = Vec::new();
         while let Ok((id, result)) = self.rx.try_recv() {
             let Some(st) = self.states.get_mut(&id) else { continue };
@@ -279,7 +328,7 @@ mod tests {
     #[test]
     fn fast_sources_poll_only_when_visible_and_never_overlap() {
         let now = Instant::now();
-        let mut st = SourceState { data: None, last_ok: None, error: None, next_at: now, in_flight: false, signature: String::new() };
+        let mut st = SourceState { data: None, collection: None, last_ok: None, error: None, next_at: now, in_flight: false, signature: String::new() };
         let fast = Duration::from_secs(1);
         assert!(due(&st, now, fast, true));
         assert!(!due(&st, now, fast, false));
@@ -289,6 +338,37 @@ mod tests {
         st.in_flight = false;
         st.next_at = now + fast;
         assert!(!due(&st, now, fast, true));
+    }
+
+    #[test]
+    fn a_collection_tile_follows_writes_from_anywhere() {
+        let root = std::env::temp_dir().join(format!("os-shell-coll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = os_collections::Store::at(&root);
+        store.create("expenses", &os_collections::schema::parse_fields(&json!([{ "name": "amount", "type": "number" }])).unwrap()).unwrap();
+        let mut s = Sources::with_collections(root.clone());
+        let sources = BTreeMap::from([("month".to_string(), json!({ "collection": "expenses" }))]);
+        let spec = json!({ "type": "Metric", "props": { "value": "{{sum.amount}}", "label": "{{count}} records" } });
+        let lang = os_genui::Lang::En;
+        // Ticks until the source's data changes (each tick is one 50 ms frame of the shell).
+        let settle = |s: &mut Sources| {
+            for _ in 0..100 {
+                if s.tick(&sources, &HashSet::new()).contains(&"month".to_string()) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        assert!(settle(&mut s), "the first read");
+        assert_eq!(os_genui::bind::bind(&spec, s.states["month"].data.as_ref(), None, lang)["props"], json!({ "value": 0, "label": "0 records" }));
+        // Another process (os-mcp, Settings) writes the collection: the tile reads it again by itself.
+        let mut f = serde_json::Map::new();
+        f.insert("amount".into(), json!(12.5));
+        store.upsert("expenses", None, &f).unwrap();
+        assert!(settle(&mut s), "the write is noticed");
+        assert_eq!(os_genui::bind::bind(&spec, s.states["month"].data.as_ref(), None, lang)["props"], json!({ "value": 12.5, "label": "1 records" }));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

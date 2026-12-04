@@ -7,7 +7,8 @@
 //! Undo paths: a tile the call changed goes back to the version it replaced (os-mcp tile-revert), a tile
 //! it created goes to the attic, something it moved to the attic comes back; a command that changed the
 //! system or a changed setting is handed to the agent (snapper snapshots, theme_reset), a memory the
-//! call saved is forgotten again.
+//! call saved is forgotten again, a collection record a call (or a tile's delete key) wrote goes back to
+//! what it was (os-collections' journal holds the record before the write).
 use crate::{i18n, Shell};
 use os_ui::icons::Icon;
 use serde_json::{json, Value};
@@ -42,9 +43,13 @@ pub(crate) enum Act {
     /// The agent saved or changed a memory (os-memory).
     Remembered,
     Forgot,
+    /// A collection was made or got new fields (os-collections).
+    Collection,
+    RecordSaved,
+    RecordDeleted,
 }
 
-const ACTS: [(Act, &str); 18] = [
+const ACTS: [(Act, &str); 21] = [
     (Act::TileCreated, "tile_created"),
     (Act::TileUpdated, "tile_updated"),
     (Act::TileRemoved, "tile_removed"),
@@ -63,6 +68,9 @@ const ACTS: [(Act, &str); 18] = [
     (Act::Prepared, "prepared"),
     (Act::Remembered, "remembered"),
     (Act::Forgot, "forgot"),
+    (Act::Collection, "collection"),
+    (Act::RecordSaved, "record_saved"),
+    (Act::RecordDeleted, "record_deleted"),
 ];
 
 impl Act {
@@ -92,6 +100,8 @@ impl Act {
             Act::Clipboard => Icon::Copy,
             Act::Remembered => Icon::ScrollText,
             Act::Forgot => Icon::Erase,
+            Act::Collection | Act::RecordSaved => Icon::Database,
+            Act::RecordDeleted => Icon::Trash,
         }
     }
 
@@ -115,6 +125,9 @@ impl Act {
             Act::Clipboard => "act_clipboard",
             Act::Remembered => "act_remembered",
             Act::Forgot => "act_forgot",
+            Act::Collection => "act_collection",
+            Act::RecordSaved => "act_record_saved",
+            Act::RecordDeleted => "act_record_deleted",
         })
     }
 }
@@ -134,6 +147,8 @@ pub(crate) enum Undo {
     Ask,
     /// The call saved this memory: it is forgotten.
     Forget { id: String },
+    /// A collection record goes back to `before` (None: the write made it, so it is removed).
+    Record { name: String, id: String, before: Option<Value> },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -156,6 +171,7 @@ impl Entry {
             Undo::Truncate { path, from, to } => json!({ "truncate": path, "from": from, "to": to }),
             Undo::Ask => json!("ask"),
             Undo::Forget { id } => json!({ "forget": id }),
+            Undo::Record { name, id, before } => json!({ "collection": name, "id": id, "before": before }),
         };
         json!({ "call": self.call, "at": self.at, "act": self.act.name(), "target": self.target, "undo": undo })
     }
@@ -171,6 +187,8 @@ impl Entry {
             Undo::Retire { id }
         } else if let Some(id) = s("forget") {
             Undo::Forget { id }
+        } else if let (Some(name), Some(id)) = (s("collection"), s("id")) {
+            Undo::Record { name, id, before: Some(u["before"].clone()).filter(|b| !b.is_null()) }
         } else if let Some(path) = s("restore") {
             Undo::Restore { path }
         } else if let (Some(path), Some(from), Some(to)) = (s("truncate"), u["from"].as_u64(), u["to"].as_u64()) {
@@ -437,8 +455,27 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
             (Act::Remembered, if text.is_empty() { s("id") } else { text }, Undo::None)
         }
         "memory_forget" => (Act::Forgot, s("id"), Undo::None),
+        // A record write's undo is settled when it finishes, from the collections journal.
+        "collection_create" => (Act::Collection, s("name"), Undo::None),
+        "collection_upsert" => {
+            let fields: Vec<String> = input["record"].as_object().into_iter().flatten().filter(|(k, _)| *k != "id").map(|(_, v)| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect();
+            (Act::RecordSaved, short(&format!("{}: {}", s("name"), fields.join(" ")), 60), Undo::None)
+        }
+        "collection_delete" => (Act::RecordDeleted, format!("{} {}", s("name"), s("id")), Undo::None),
         _ => return None,
     })
+}
+
+/// The undo of a collection_upsert or collection_delete call that started at `since`: its write in the
+/// collections journal, with the record as it was before.
+fn record_undo(input: &Value, since: u64) -> Option<Undo> {
+    let name = input["name"].as_str()?.trim();
+    let id = input["id"].as_str().or_else(|| input["record"]["id"].as_str()).map(str::trim);
+    let change = os_collections::Store::open().journal().latest(name, id, since)?;
+    if !matches!(change.op, os_collections::Op::Insert | os_collections::Op::Update | os_collections::Op::Delete) {
+        return None;
+    }
+    Some(Undo::Record { name: name.to_string(), id: change.id?, before: change.before.map(|b| b.to_json()) })
 }
 
 /// The history version a call that started at `since` pushed for tile `id` (the version it replaced).
@@ -497,6 +534,9 @@ impl Shell {
                 undo = Undo::Forget { id };
             }
         }
+        if matches!(tool_name(&r.title), "collection_upsert" | "collection_delete") {
+            undo = record_undo(&r.input, r.at).unwrap_or(Undo::None);
+        }
         let entry = Entry { call, at: crate::keep::now_secs(), act, target, undo, undone: false };
         self.ledger.roll();
         append(&self.ledger.day, &entry.to_json());
@@ -523,6 +563,23 @@ impl Shell {
             act: Act::FileWritten,
             target: format!("{shown} ({title})"),
             undo: Undo::Truncate { path: path.to_string_lossy().to_string(), from, to },
+            undone: false,
+        };
+        self.ledger.roll();
+        append(&self.ledger.day, &entry.to_json());
+        self.ledger.today.push(entry);
+    }
+
+    /// A tile's delete key removed a collection record; the undo puts it back.
+    pub(crate) fn ledger_record_deleted(&mut self, artifact: &str, name: &str, gone: &os_collections::Record) {
+        let at = crate::keep::now_secs();
+        let title = self.canvas.views.get(artifact).map_or(artifact, |v| v.title.as_str());
+        let entry = Entry {
+            call: format!("tile-{artifact}-{at}-{}", gone.id),
+            at,
+            act: Act::RecordDeleted,
+            target: format!("{name} {} ({title})", gone.id),
+            undo: Undo::Record { name: name.to_string(), id: gone.id.clone(), before: Some(gone.to_json()) },
             undone: false,
         };
         self.ledger.roll();
@@ -571,6 +628,19 @@ impl Shell {
                     false
                 }
             },
+            Undo::Record { name, id, before } => {
+                let before = before.as_ref().and_then(os_collections::Record::from_json);
+                match os_collections::Store::open().restore(name, id, before.as_ref()) {
+                    Ok(()) => {
+                        self.sources.refresh_collection(name);
+                        true
+                    }
+                    Err(err) => {
+                        log::warn!("[ledger] undo record {name} {id}: {err}");
+                        false
+                    }
+                }
+            }
             Undo::Ask => {
                 let time = self.ledger.rows().into_iter().find(|r| r.call == e.call).map(|r| r.time).unwrap_or_default();
                 self.user_prompt(format!(
@@ -630,9 +700,19 @@ mod tests {
     }
 
     #[test]
+    fn collection_calls_become_acts() {
+        let home = Path::new("/home/u");
+        let c = |title: &str, input: Value| classify(title, "other", &input, home, &home.join("artifacts"));
+        assert_eq!(c("os_collection_create", json!({ "name": "expenses", "fields": [] })).map(|x| (x.0, x.1)), Some((Act::Collection, "expenses".into())));
+        assert_eq!(c("os_collection_upsert", json!({ "name": "expenses", "record": { "amount": 12, "note": "lunch" } })).map(|x| (x.0, x.1)), Some((Act::RecordSaved, "expenses: 12 lunch".into())));
+        assert_eq!(c("os_collection_delete", json!({ "name": "expenses", "id": "k1" })).map(|x| (x.0, x.1)), Some((Act::RecordDeleted, "expenses k1".into())));
+        assert_eq!(c("os_collection_query", json!({ "name": "expenses" })), None);
+    }
+
+    #[test]
     fn entries_round_trip() {
-        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }] {
-            let e = Entry { call: "c1".into(), at: 9, act: Act::TileCreated, target: "T".into(), undo, undone: false };
+        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: None }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: Some(json!({ "id": "k1", "created": 1, "updated": 1, "fields": { "amount": 3 } })) }] {
+            let e = Entry { call: "c1".into(), at: 9, act: Act::RecordSaved, target: "T".into(), undo, undone: false };
             assert_eq!(Entry::from_json(&e.to_json()), Some(e));
         }
     }
