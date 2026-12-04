@@ -282,6 +282,7 @@ impl Shell {
                 self.island.scrub.wake_at(),
                 self.play_wake(),
                 self.focus_wake(),
+                self.away.saver_wake(),
             ]
             .into_iter()
             .flatten(),

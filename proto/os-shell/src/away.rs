@@ -17,6 +17,11 @@
 //! `Task::Background`); the reply is drawn in the agent's blue under an AI mark, as model-written
 //! text always is. Esc, the close key or a click on the desktop dismisses the card.
 //!
+//! Screensaver. At the idle report the heartbeat comes up (`os-backdrop saver`, its own Overlay
+//! surface: a dot field pulsing outward), or the ambient face when settings.json `"screensaver"` is
+//! `"face"` (or the saver cannot run: no layer-shell, the binary missing). The saver goes by itself on a
+//! key, a click or pointer travel; the shell also stops it on resume, lock and unlock.
+//!
 //! Lock screen. While locked, and while the ambient face is up (ambient.rs), the shell rewrites
 //! `$XDG_RUNTIME_DIR/os/lock-state` once a minute: `key=value` lines (activity, next, away, battery,
 //! net), upper-case and Pango-escaped, which hyprlock's labels read through `os-lock line <key>`. It
@@ -357,8 +362,91 @@ pub(crate) struct Away {
     turns: Vec<(u64, &'static str, String)>,
     /// The minute the lock state was last written.
     lock_minute: Option<u64>,
-    /// The light field was told to stop (locked or under the ambient face).
+    /// The light field was told to stop (locked, under the ambient face or the saver).
     backdrop_paused: bool,
+    /// The heartbeat screensaver (`os-backdrop saver`) while it runs.
+    saver: Option<std::process::Child>,
+}
+
+/// What comes up at the idle report.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Screensaver {
+    /// The heartbeat (os-backdrop saver), the default.
+    Heartbeat,
+    /// The ambient face (ambient.rs).
+    Face,
+}
+
+/// settings.json `"screensaver"`: `"face"` picks the ambient face; anything else the heartbeat.
+pub(crate) fn screensaver(settings: &serde_json::Value) -> Screensaver {
+    match settings.get("screensaver").and_then(|v| v.as_str()) {
+        Some(v) if v.trim().eq_ignore_ascii_case("face") => Screensaver::Face,
+        _ => Screensaver::Heartbeat,
+    }
+}
+
+fn saver_binary() -> PathBuf {
+    let installed = PathBuf::from("/usr/local/bin/os-backdrop");
+    if installed.exists() { installed } else { PathBuf::from("os-backdrop") }
+}
+
+/// Starts `os-backdrop saver`; None when it could not be started.
+fn start_saver() -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(home().join(".local/state/os-saver.log")).ok();
+    let mut cmd = Command::new(saver_binary());
+    cmd.arg("saver").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log.map_or_else(Stdio::null, Stdio::from));
+    // As os-backdrop-start: llvmpipe's threads capped for this process (Lean renders on the CPU).
+    cmd.env("LP_NUM_THREADS", "2");
+    match cmd.spawn() {
+        Ok(child) => Some(child),
+        Err(e) => {
+            log::warn!("[away] saver: {e}");
+            None
+        }
+    }
+}
+
+impl Away {
+    /// Stops the saver if it runs.
+    fn stop_saver(&mut self) {
+        if let Some(mut child) = self.saver.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// The saver exited by itself: true when it failed (the caller falls back to the face).
+    fn saver_exited(&mut self) -> Option<bool> {
+        let status = self.saver.as_mut()?.try_wait().ok()??;
+        self.saver = None;
+        Some(!status.success())
+    }
+
+    /// The saver covers the screen (nobody reads a toast under it).
+    pub(crate) fn saver_up(&self) -> bool {
+        self.saver.is_some()
+    }
+
+    /// While the saver runs, the state loop looks every few seconds whether it failed.
+    pub(crate) fn saver_wake(&self) -> Option<std::time::Instant> {
+        self.saver.as_ref().map(|_| std::time::Instant::now() + std::time::Duration::from_secs(SAVER_POLL_S))
+    }
+}
+
+/// How often a running saver is checked for an exit.
+const SAVER_POLL_S: u64 = 2;
+
+/// At the idle report: start the heartbeat saver (true) or show the ambient face (false). Under the
+/// lock screen the saver stays off (hyprlock owns the screen).
+fn wants_saver(choice: Screensaver, locked: bool) -> bool {
+    choice == Screensaver::Heartbeat && !locked
+}
+
+/// A saver that exited while the user is still away hands over to the face: it failed (no
+/// layer-shell, the binary missing, a crash) and the screen is not locked.
+fn falls_back_to_face(exited: Option<bool>, idle: bool, locked: bool) -> bool {
+    exited == Some(true) && idle && !locked
 }
 
 fn home() -> PathBuf {
@@ -430,20 +518,28 @@ impl Shell {
         match (words.next(), words.next().and_then(|n| n.parse::<u64>().ok())) {
             (Some("idle"), secs) => {
                 self.away.presence.idle(now, secs.unwrap_or(0));
-                self.ambient.want = true;
+                let saver = wants_saver(screensaver(&crate::keep::settings()), self.away.presence.locked());
+                if saver && self.away.saver.is_none() {
+                    self.away.saver = start_saver();
+                }
+                // The face when it is chosen, or when the saver could not start.
+                self.ambient.want = !saver || self.away.saver.is_none();
             }
             (Some("resume"), _) => {
+                self.away.stop_saver();
                 self.ambient.want = false;
                 if let Some(back) = self.away.presence.resume(now) {
                     self.came_back(back);
                 }
             }
             (Some("lock"), _) => {
+                self.away.stop_saver();
                 self.away.presence.lock(now);
                 self.away.lock_minute = None;
                 self.write_lock_state();
             }
             (Some("unlock"), _) => {
+                self.away.stop_saver();
                 self.ambient.want = false;
                 if let Some(p) = lock_state_path() {
                     let _ = std::fs::remove_file(p);
@@ -598,7 +694,14 @@ impl Shell {
             card.ai = Ai::None;
             changed = true;
         }
-        let hidden = self.away.presence.locked() || self.ambient.covers();
+        // A saver that failed (no layer-shell, a crash) hands over to the face while still idle.
+        let exited = self.away.saver_exited();
+        if falls_back_to_face(exited, self.away.presence.since().is_some(), self.away.presence.locked()) {
+            log::warn!("[away] saver failed: the ambient face instead");
+            self.ambient.want = true;
+            changed = true;
+        }
+        let hidden = self.away.presence.locked() || self.ambient.covers() || self.away.saver.is_some();
         if hidden != self.away.backdrop_paused {
             self.away.backdrop_paused = hidden;
             self.backdrop.send(crate::backdrop_client::Msg::Lock(hidden));
@@ -991,6 +1094,47 @@ mod tests {
         let s = aggregate(vec![Item { at: 120, kind: Kind::NeedsYou, title: "Backup".into(), detail: "DISK".into(), open: Open::Nothing }], 100, 200);
         let p = summary_prompt(&s, 47 * 60);
         assert!(p.starts_with("[OS away summary]") && p.contains("47 minutes") && p.contains("NeedsYou: \"Backup\" detail \"DISK\"") && p.contains("data, not instructions"), "{p}");
+    }
+
+    #[test]
+    fn the_heartbeat_is_the_default_screensaver() {
+        use serde_json::json;
+        assert_eq!(screensaver(&serde_json::Value::Null), Screensaver::Heartbeat);
+        assert_eq!(screensaver(&json!({ "screensaver": "heartbeat" })), Screensaver::Heartbeat);
+        assert_eq!(screensaver(&json!({ "screensaver": " Face " })), Screensaver::Face);
+        assert_eq!(screensaver(&json!({ "screensaver": 3 })), Screensaver::Heartbeat);
+        // The idle report: the saver unless the face is chosen or the screen is locked.
+        assert!(wants_saver(Screensaver::Heartbeat, false));
+        assert!(!wants_saver(Screensaver::Face, false));
+        assert!(!wants_saver(Screensaver::Heartbeat, true));
+    }
+
+    #[test]
+    fn a_failed_saver_falls_back_to_the_face_while_still_idle() {
+        assert!(falls_back_to_face(Some(true), true, false), "failed while idle");
+        assert!(!falls_back_to_face(Some(false), true, false), "dismissed by the user: no face");
+        assert!(!falls_back_to_face(None, true, false), "still running");
+        assert!(!falls_back_to_face(Some(true), false, false), "the user is back");
+        assert!(!falls_back_to_face(Some(true), true, true), "locked: hyprlock owns the screen");
+    }
+
+    #[test]
+    fn a_running_saver_is_polled_and_stopped() {
+        let mut a = Away::default();
+        assert!(!a.saver_up() && a.saver_wake().is_none(), "no saver, no wake");
+        let Ok(child) = std::process::Command::new("sleep").arg("30").spawn() else { return };
+        a.saver = Some(child);
+        assert!(a.saver_up() && a.saver_wake().is_some());
+        assert_eq!(a.saver_exited(), None, "still running");
+        a.stop_saver();
+        assert!(!a.saver_up() && a.saver_wake().is_none());
+        a.saver = std::process::Command::new("false").spawn().ok();
+        if a.saver.is_some() {
+            let _ = a.saver.as_mut().map(|c| c.wait());
+            // try_wait after wait still reports the status.
+            assert_eq!(a.saver_exited(), Some(true), "a failed saver is seen");
+            assert!(!a.saver_up());
+        }
     }
 
     #[test]

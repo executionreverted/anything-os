@@ -340,7 +340,7 @@ impl Shell {
     pub(crate) fn on_notification(&mut self, n: Incoming) {
         // Under the ambient face nobody reads a toast: it waits like during do not disturb (away.rs counts it).
         // A focus session is do not disturb too (focus.rs).
-        let held = held(n.urgency, self.notices.dnd || self.ambient.want || self.focus_session.holds(), self.running.fullscreen());
+        let held = held(n.urgency, self.notices.dnd || self.ambient.want || self.away.saver_up() || self.focus_session.holds(), self.running.fullscreen());
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
         let (id, urgency) = (n.id, n.urgency);
