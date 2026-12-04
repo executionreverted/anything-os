@@ -1,6 +1,6 @@
 //! tile_patch: small edits to a tile without writing its spec again. The ops are a subset of RFC 6902
 //! JSON Patch (add, replace, remove) on the tile's document: {title, size, spec, detail, actions, menu,
-//! source, material, plate, tone, salience, motion} and, for a kit tile, {params} (changing a param
+//! source, material, plate, tone, salience, motion, views, every, keys, logic} and, for a kit tile, {params} (changing a param
 //! expands the kit again; the other ops then apply on top). What a patch does not touch carries over,
 //! a recipe tile's smaller designs (variants) too while its spec, size and source stay as they were. A path is a JSON pointer ("/spec/children/0/props/text")
 //! or the dotted form the checks print ("spec.children[0].props.text"). The result goes through the same
@@ -14,10 +14,10 @@ use serde_json::{json, Map, Value};
 
 const MAX_OPS: usize = 24;
 /// The parts of a tile a patch may touch.
-const ROOTS: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "params"];
+const ROOTS: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "params", "views", "every", "keys", "logic"];
 /// What carries over from the view into render_ui arguments (tone and variants are set on the view
 /// after the checks: render_ui does not take them).
-const CARRY: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "data_file", "workspace", "variants"];
+const CARRY: &[&str] = &["title", "size", "spec", "detail", "actions", "menu", "source", "material", "plate", "tone", "salience", "motion", "data_file", "workspace", "variants", "views", "every", "keys", "logic"];
 /// Ops on these make a recipe tile's variants stale.
 const RESHAPE: &[&str] = &["spec", "size", "source", "params"];
 

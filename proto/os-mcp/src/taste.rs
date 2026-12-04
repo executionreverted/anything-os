@@ -18,8 +18,8 @@ const COL_W: f32 = 208.0;
 const ROW_H: f32 = 168.0;
 const GAP: f32 = 14.0;
 
-/// Below this share of the body height a tile reads as empty: it moves to a smaller size when its
-/// content fits one, else it warns; below `FILL_REJECT` it is refused.
+/// Below this share of the body height a tile reads as empty (40% or more left blank): it moves to a
+/// smaller size when its content fits one, else it warns; below `FILL_REJECT` it is refused.
 const FILL_MIN: f32 = 0.6;
 const FILL_REJECT: f32 = 0.4;
 /// Continuous animations (marquee, rotate) one tile may run.
@@ -647,6 +647,26 @@ pub fn fits_tile(spec: &Value, size: &str) -> bool {
     est(spec, "spec", w, h, &mut cuts) <= h + 2.0 && cuts.is_empty()
 }
 
+/// Taller sizes for content a 2x1 cannot hold, smallest first.
+const TALLER: [&str; 3] = ["2x2", "3x2", "4x2"];
+
+/// The size a tile's content needs, from the default 2x1: a taller size when it does not hold the
+/// content (the first that does, else the largest), else the 2x1, which `judge` shrinks to a 1x1 when
+/// the content leaves it empty. (Estimates are of height at a given width: the width only grows with
+/// the height, so three metrics in a row are never squeezed into one column.) render_ui gives a spec
+/// tile this size when the agent did not choose one; the catalog checks its entries with it.
+pub fn best_size(spec: &Value) -> &'static str {
+    let holds = |s: &str| {
+        let (w, h) = body(s);
+        let mut cuts = Vec::new();
+        est(spec, "spec", w, h, &mut cuts) <= h * 1.08 && cuts.is_empty()
+    };
+    if holds("2x1") {
+        return "2x1";
+    }
+    TALLER.into_iter().find(|s| holds(s)).unwrap_or("4x2")
+}
+
 /// Smaller sizes to try, smallest first: a tall tile loses its second row; a one-row tile narrows.
 fn smaller(size: &str) -> Vec<&'static str> {
     match size {
@@ -883,7 +903,7 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
                 tall
             }
         }
-        "Chart" | "Image" | "Pattern" | "Shape" | "Heatmap" | "Glyph" => visual(48.0),
+        "Chart" | "Image" | "Pattern" | "Shape" | "Heatmap" | "Glyph" | "Cells" => visual(48.0),
         "Gauge" => visual(56.0),
         // A ring keeps its reading beside it, so its face is at most about half its box wide.
         "Ring" => h.min(w * 0.45).clamp(56.0, 160.0),
@@ -1111,6 +1131,21 @@ mod tests {
         assert!(all.contains("children[0].children[0]: a small colour picture"), "{all}");
         assert!(all.contains("children[1].children[0]: a remote icon picture"), "{all}");
         assert!(all.contains("Hissedilen"), "{all}");
+    }
+
+    #[test]
+    fn the_best_size_fits_and_fills() {
+        let metrics = json!({ "type": "Grid", "props": { "columns": 3 }, "children": [
+            { "type": "Metric", "props": { "label": "CPU", "value": "4", "unit": "%" } },
+            { "type": "Metric", "props": { "label": "RAM", "value": "5", "unit": "%" } },
+            { "type": "Metric", "props": { "label": "Disk", "value": "6", "unit": "%" } }] });
+        assert_eq!(best_size(&metrics), "2x1");
+        let lonely = json!({ "type": "Text", "props": { "text": "Nothing new today" } });
+        assert_eq!(best_size(&lonely), "2x1", "judge then shrinks it to a 1x1");
+        assert_eq!(judge(&lonely, "spec", best_size(&lonely), true).size, "1x1");
+        let list = |n: usize| json!({ "type": "List", "props": { "items": (0..n).map(|i| format!("Item {i}")).collect::<Vec<_>>() } });
+        assert_eq!(best_size(&list(6)), "2x2");
+        assert_eq!(best_size(&list(200)), "4x2", "the largest when nothing holds it");
     }
 
     #[test]

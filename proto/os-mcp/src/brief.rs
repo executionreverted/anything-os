@@ -8,7 +8,13 @@ use serde_json::{json, Value};
 
 pub const DESIGN_BRIEF: &str = "\
 DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing). Make it beautiful unless told otherwise.
-1 Tiles: a kit first (tile_kit), tile_patch to change one, a spec last (MAKE in render_ui). Kits fit every size.
+1 Tiles: a kit first (tile_kit: instant, local, no model), tile_patch to change one, a spec last (MAKE in render_ui).
+  Tiles are a layer under the windows (no tile column or region). A tile is as big as its content: two lines are a
+  2x1, never a 2x2; without a size the OS picks it, and an empty or overflowing tile is shrunk, refused or linted SIZE.
+  Tiles are responsive: give `views` for the other sizes it may take ({\"1x1\": glance value or icon, \"2x1\": value
+  and context, \"2x2\": list or chart, \"4x2\": the full tool}); spec is the view at `size`. At least the smallest.
+  Keys are icon-first: a Button, Keypad key or chip with an `icon` shows the icon alone (its label is the tooltip);
+  text only where an icon would be ambiguous.
 2 Compose: one hero, large (Display, Metric, Ring), from real data; supporting facts in a structured grid (KeyValue
   rows, a Metric row); a visual when the data allows (Chart, Sparkline, Ring, Calendar). Align left edges, one gap
   size. A 1x1 or 2x1 tile needs no hero: never add a Pattern, Glyph or a Display of the title to have one.
@@ -26,6 +32,27 @@ DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing)
 10 Write in the language the last result names (LANG). Motion is opt-in: marquee:true (Text, Heading, List,
   NowPlaying) scrolls a long line; List rotate:6 shows one item at a time; typewriter:true types a short text once;
   pulse:true lights a changed value. At most two marquee/rotate per tile, none in a 1x1.";
+
+/// Tiles that run by themselves and from the keyboard (render_ui's description).
+pub const PLATFORM: &str = "RUNNING TILES (games, simulations, live instruments; local, no model). They run only while the user has the tile
+open or focused (a click on it; Escape or a click elsewhere lets go), never in the background:
+- every: {\"ms\": 150, \"do\": [set|toggle|append|remove|clear ops], \"while\": \"=!state.over\"}, at most 15 ticks/s.
+- keys: {\"left\": ops, \"space\": true} or [\"left\", \"right\"] (true or a list: to logic). up down left right space
+  enter backspace tab a-z 0-9; never Escape or Ctrl/Alt/Super keys (they stay the OS's).
+- logic: Luau source defining function tick(s, dt) and/or key(s, k) that return the new state table (nil keeps it).
+  Sandbox: math string table bit32 utf8 only (no io, os, require, load), read-only globals, 8 ms and 200k steps a
+  call, 4 MB, 16 KB of source, math.random seeded per call. Lists are 1-based tables and come back as JSON arrays.
+  It is run once (tick, then each bound key) when rendered; at run time an error stops the tile and shows why.
+- Cells: a dot grid {cols, rows, points: [[x, y]] or {x, y, tone}, cells: [\"#.o\"], tone ink|muted|faint|action,
+  layers: [{points, tone}]}, max 64 a side and 2048 cells: boards, life grids, year dots.
+- expressions also: [a, b] lists, if(c, a, b), mod(a, b), includes(x, v), keys(o), values(o), random(),
+  random(n), random(a, b), map(list, x => expr), filter(list, x => expr).
+- source {\"watch\": \"~/notes/todo.md\"} or a folder (read again the moment it changes; a folder is {entries:
+  [{name, dir, size, modified}], count, files, folders}), or a read-only argv [\"df\", \"-h\", \"/\"] (df free date
+  uptime uname, playerctl status|metadata, wpctl get-volume, pactl get-*, brightnessctl get|info) every >= 2 s.
+Kits snake and life are ready-made games on Cells.
+WINDOWS: a window a tile opens (launch, open) floats centred on the workspace on screen; if it opens on another
+workspace, the OS switches there.";
 
 /// How a tile is made, fastest first (render_ui): kits, patches, recall, then the recipes no kit covers.
 pub fn make_order() -> String {

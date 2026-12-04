@@ -26,6 +26,9 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if let Some(f) = src["file"].as_str() {
         return Some(read_file(f));
     }
+    if let Some(w) = src.get("watch").filter(|w| !w.is_null()) {
+        return Some(watch(w));
+    }
     if src.get("collection").is_some_and(|c| !c.is_null()) {
         return Some(crate::collections::fetch(src));
     }
@@ -69,6 +72,49 @@ fn read_file(f: &str) -> Result<Value, String> {
         Ok(_) => std::fs::read_to_string(&path).map_err(|e| format!("{f}: {e}"))?,
     };
     Ok(crate::spec::ops::file_data(&rel, &text))
+}
+
+/// A `watch` source as the shell reads it: a file (as `file`), a folder listing (ops::dir_data) or a
+/// read-only command's output (action::check_read).
+fn watch(w: &Value) -> Result<Value, String> {
+    let home = crate::paths::home_dir();
+    let at = |p: &str| match p.strip_prefix("~/") {
+        Some(rest) => home.join(rest).to_string_lossy().into_owned(),
+        None if p == "~" => home.to_string_lossy().into_owned(),
+        None => p.to_string(),
+    };
+    if let Some(p) = w.as_str() {
+        let rest = crate::spec::ops::home_file(p.trim_end_matches('/'))?;
+        let full = home.join(&rest);
+        if !full.is_dir() {
+            return read_file(p);
+        }
+        let list = std::fs::read_dir(&full)
+            .map_err(|e| format!("{p}: {e}"))?
+            .flatten()
+            .take(5000)
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                Some((e.file_name().to_string_lossy().into_owned(), meta.is_dir(), meta.len(), modified))
+            })
+            .collect();
+        return Ok(crate::spec::ops::dir_data(list));
+    }
+    let argv: Vec<String> = w.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+    let run = crate::spec::action::check_read(&argv)?;
+    let out = Command::new("timeout")
+        .arg(LIMIT)
+        .args(run.argv.iter().map(|a| at(a)))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{} failed", run.argv[0]));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "text": text })))
 }
 
 /// Looks up "a.b[0].c" in a JSON value (the renderer's rule, os-genui bind.rs).

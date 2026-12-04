@@ -16,6 +16,10 @@ pub mod expr;
 #[allow(dead_code)]
 #[path = "../../os-genui/src/ops.rs"]
 pub mod ops;
+/// A tile's program (every, keys, logic), checked when the tile is rendered.
+#[allow(dead_code)]
+#[path = "../../os-genui/src/program.rs"]
+pub mod program;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -412,8 +416,14 @@ impl Report {
         for (i, k) in keys.iter().enumerate() {
             let at = format!("{path}.props.keys[{i}]");
             let label = k.get("label").map(plain).unwrap_or_default();
-            if label.trim().is_empty() || label.chars().count() > 8 {
-                self.errors.push(format!("{at}.label: 1 to 8 characters (a key, not a sentence)"));
+            // A key with an icon shows the icon alone; its label is the tooltip, so it may be longer.
+            let icon = k.get("icon").and_then(Value::as_str).filter(|i| !i.is_empty());
+            let max = if icon.is_some() { 24 } else { 8 };
+            if label.trim().is_empty() || label.chars().count() > max {
+                self.errors.push(format!("{at}.label: 1 to {max} characters (a key, not a sentence)"));
+            }
+            if let Some(i) = icon.filter(|i| !icon_names().contains(i)) {
+                self.errors.push(format!("{at}.icon: \"{i}\" is not an OS icon"));
             }
             let given: Vec<&str> = ["do", "run", "prompt", "url", "copy"].into_iter().filter(|x| k.get(*x).is_some_and(|v| !v.is_null())).collect();
             match given.as_slice() {
@@ -1051,8 +1061,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_has_49_components() {
-        assert_eq!(components().len(), 49);
+    fn catalog_has_50_components() {
+        assert_eq!(components().len(), 50);
     }
 
     #[test]

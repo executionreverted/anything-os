@@ -15,6 +15,8 @@ use serde_json::{json, Map, Value};
 
 /// The tile catalog's widgets (catalog.rs): kits the user adds from the shell's catalog.
 pub(crate) mod gallery;
+/// Games that run on a Cells grid (every, keys, logic).
+mod games;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum P {
@@ -110,6 +112,8 @@ pub const KITS: &[Kit] = &[
     Kit { id: "sysmon", about: "cpu, memory, disk", params: &[], sizes: &[], build: sysmon },
     Kit { id: "feed", about: "items (list path) and key (text field) of a JSON url", params: &[req("url", P::Text), p("items", P::Text), p("key", P::Text), p("every", P::Num)], sizes: &[], build: feed },
     Kit { id: "clock", about: "time and date", params: &[], sizes: &[], build: clock },
+    Kit { id: "snake", about: "the game on a dot grid; arrows play", params: &[], sizes: &["2x2", "3x2"], build: games::snake },
+    Kit { id: "life", about: "Game of Life on a dot grid; Space runs", params: &[], sizes: &["2x2", "3x2"], build: games::life },
 ];
 
 /// Every kit: the agent's own and the catalog's widgets.

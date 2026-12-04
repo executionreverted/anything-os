@@ -463,10 +463,24 @@
       }
     },
     "Keypad": {
-      "desc": "a grid of keys that fills its box (calculators, dialers, quick actions); each key {label, do | run | prompt | url, span?}",
+      "desc": "a grid of keys that fills its box (calculators, dialers, game pads, quick actions); each key {label, icon?, do | run | prompt | url, span?}; a key with an icon shows the icon alone (label = tooltip)",
       "props": {
         "keys": { "type": "array", "required": true, "items": { "label": "text" } },
         "columns": { "type": "integer", "min": 1, "max": 6 }
+      }
+    },
+    "Cells": {
+      "desc": "dot-matrix grid drawn from data (game boards, life grids, year dots): points and/or cells, layers drawn over; fills its box with crisp whole-pixel dots and steps without tweening",
+      "props": {
+        "cols": { "type": "integer", "min": 1, "max": 64, "desc": "grid width (default: the widest cells row); cols*rows <= 2048" },
+        "rows": { "type": "integer", "min": 1, "max": 64 },
+        "points": { "type": "array", "desc": "lit cells [[x, y], ...] or [{x, y, tone?}, ...]; x right and y down from 0" },
+        "cells": { "type": "array", "desc": "a grid: rows of strings ('.' off, '#' tone, 'o' faint, '*' action, '+' muted) or arrays (0 off, 1 tone, 2 faint, 3 action, 4 muted)" },
+        "tone": { "type": "string", "enum": ["ink", "muted", "faint", "action"], "desc": "tone of points and '#'/1 cells (default ink)" },
+        "layers": { "type": "array", "desc": "[{points|cells, tone}] drawn over in order" },
+        "grid": { "type": "boolean", "desc": "unlit cells as off dots (default true)" },
+        "shape": { "type": "string", "enum": ["round", "square"] },
+        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile it fills the body)" }
       }
     }
   }

@@ -101,7 +101,7 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          toggle, clear, append (value), remove (at), submit and load (Form records); and bridges: copy, paste \
          ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
          never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
-         under ~, asked once), run (an allowed argv) and ask (a prompt to you).\n{}\n\
+         under ~, asked once), run (an allowed argv) and ask (a prompt to you).\n{}\n{}\n\
          The result lists FIXED (applied for you, AutoFix included) and LINT, and ends with LANG. A refusal says \
          what to change; fix it with tile_patch.",
         brief::DESIGN_BRIEF,
@@ -110,6 +110,7 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
         SIZES.join(", "),
         brief::ACTION_RULES,
         crate::collections::BRIEF,
+        brief::PLATFORM,
     )
 }
 
@@ -145,8 +146,9 @@ pub(crate) fn schema_render_ui() -> Value {
             },
             "source": {
                 "type": "object",
-                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player} or {collection, where, sort, limit}",
+                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player}, {collection, where, sort, limit} or {watch: \"~/file-or-folder\" | [read-only argv], every}",
                 "properties": {
+                    "watch": { "description": "a file or folder under ~ (read again the moment it changes) or a read-only argv such as [\"df\", \"-h\", \"/\"]" },
                     "url": { "type": "string" },
                     "command": { "type": "string" },
                     "media": { "type": "boolean", "description": "true: what an MPRIS player is playing (see MEDIA in the description)" },
@@ -168,6 +170,21 @@ pub(crate) fn schema_render_ui() -> Value {
             "state": {
                 "type": "object",
                 "description": "values by element key; overrides what the user set (omit to keep them)"
+            },
+            "views": {
+                "type": "object",
+                "description": "the tile designed for its other sizes: {\"1x1\": spec, \"4x2\": spec}; same state, source and logic; a size without its own view shows the nearest smaller one"
+            },
+            "every": {
+                "type": "object",
+                "description": "ticks while the tile is open or focused: {ms (>= 67), do: state operations, while: \"=expr\"}"
+            },
+            "keys": {
+                "description": "keys while the tile is open or focused: {\"left\": ops, \"space\": true (to logic)} or [names] (to logic); up down left right space enter backspace tab a-z 0-9"
+            },
+            "logic": {
+                "type": "string",
+                "description": "Luau source: function tick(state, dt) / function key(state, k) returning the new state (sandboxed, no IO)"
             }
         }),
         &["id", "title"],
@@ -225,6 +242,10 @@ pub fn source_every(src: &Value) -> u64 {
         (5, 30)
     } else if src.get("windows").is_some() {
         (2, 5)
+    } else if src.get("watch").is_some_and(Value::is_string) {
+        (60, 600)
+    } else if src.get("watch").is_some() {
+        (2, 10)
     } else {
         (1, 600)
     };
@@ -232,7 +253,7 @@ pub fn source_every(src: &Value) -> u64 {
 }
 
 /// The kinds of source, exactly one per source.
-const SOURCE_KINDS: [&str; 6] = ["url", "command", "media", "file", "windows", "collection"];
+const SOURCE_KINDS: [&str; 7] = ["url", "command", "media", "file", "windows", "collection", "watch"];
 
 /// Why the clipboard is not a source, and what to do instead.
 const NO_CLIPBOARD_SOURCE: &str = "source: the OS never polls the clipboard (a copied password would show on the desktop). \
@@ -266,10 +287,20 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
             spec::ops::home_file(f).map_err(|e| format!("source.file: {e}"))?;
         }
         "windows" if src[*kind] != Value::Bool(true) => return Err("source.windows: true".into()),
+        "watch" => match &src["watch"] {
+            Value::String(p) => {
+                spec::ops::home_file(p.trim_end_matches('/')).map_err(|e| format!("source.watch: {e}"))?;
+            }
+            Value::Array(a) => {
+                let argv: Vec<String> = a.iter().map(|x| x.as_str().map(str::to_string).ok_or("source.watch: an argv of strings")).collect::<Result<_, _>>()?;
+                spec::action::check_read(&argv).map_err(|e| format!("source.{e}"))?;
+            }
+            _ => return Err("source.watch: a file or folder under ~ (\"~/notes/todo.md\", \"~/Downloads\") or a read-only argv ([\"df\", \"-h\", \"/\"])".into()),
+        },
         _ => {}
     }
     match (url, cmd, media) {
-        _ if ["file", "windows"].contains(kind) => {}
+        _ if ["file", "windows", "watch"].contains(kind) => {}
         (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
         (None, Some(c), None) if !c.trim().is_empty() => {}
         (None, None, Some(Value::Bool(true))) => {
@@ -291,7 +322,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         Some(e) => {
             let (asked, used) = (e.as_u64().unwrap_or(0), source_every(src));
             if asked != used {
-                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, windows 2-, command and media 1-86400)"));
+                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"));
             }
         }
     }
@@ -407,6 +438,14 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     }
     fixed.extend(autofixes.line());
     taste::repair(&mut spec, "spec", &mut fixed);
+    // No size given: a spec tile is as big as its content needs.
+    if arg(args, "size").is_empty() && recipe.is_none() {
+        let best = taste::best_size(&spec);
+        if best != size {
+            fixed.push(format!("size {best}: what the content needs (no size was given)"));
+            size = best.to_string();
+        }
+    }
     if let Some(d) = detail.as_mut() {
         taste::repair(d, "detail", &mut fixed);
     }
@@ -462,6 +501,8 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         f => return Err(format!("data_file {f} does not exist")),
     };
     let state = tile_state(id, &spec, detail.as_ref(), opt(args, "state"))?;
+    let program_lints = check_program(args, state.as_ref())?;
+    let (views, view_lints) = check_views(args, &size, &mut fixed)?;
 
     let title_text = title.as_str().unwrap_or(id).to_string();
     let source_every = source.as_ref().map(source_every);
@@ -470,6 +511,8 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     lints.extend(verdict.lints);
     lints.extend(detail_verdict.into_iter().flat_map(|v| v.lints));
     lints.extend(source_lints);
+    lints.extend(program_lints);
+    lints.extend(view_lints);
     lints.extend(collection_lints);
     lints.extend(detail_report.iter().flat_map(|r| r.lints.clone()));
     let trees: Vec<&Value> = std::iter::once(&spec).chain(detail.as_ref()).collect();
@@ -494,6 +537,10 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("workspace", workspace.map(Value::String)),
         ("recipe", recipe.map(|r| Value::String(r.name.to_string()))),
         ("variants", variants.map(Value::Object)),
+        ("views", views.map(Value::Object)),
+        ("every", opt(args, "every").cloned()),
+        ("keys", opt(args, "keys").cloned()),
+        ("logic", opt(args, "logic").cloned()),
     ] {
         if let Some(v) = value {
             view[key] = v;
@@ -510,6 +557,78 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let via = recipe.map_or("spec".to_string(), |r| format!("recipe {}", r.name));
     provenance::gen(&mut view, &via);
     Ok(Prepared { id: id.to_string(), view, state, fixed, lints, collection: None })
+}
+
+/// A tile's views: the same tile designed for other sizes (`{"1x1": spec, "4x2": spec}`), sharing its
+/// state, source and logic. The shell draws the view for the size the tile has, or the nearest smaller
+/// one. Each is checked like the spec, and judged at its own size: it must fill it (the density rule)
+/// without being cut. Returns the checked views and lint lines.
+fn check_views(args: &Value, size: &str, fixed: &mut Vec<String>) -> Result<(Option<serde_json::Map<String, Value>>, Vec<String>), String> {
+    let Some(given) = opt(args, "views") else { return Ok((None, Vec::new())) };
+    let refuse = |e: Vec<String>| format!("Invalid tile, fix it and try again:\n{}", e.join("\n"));
+    let given = given.as_object().ok_or_else(|| refuse(vec!["views: an object of size -> spec, {\"1x1\": {...}, \"4x2\": {...}}".into()]))?;
+    let (mut views, mut errors, mut lints) = (serde_json::Map::new(), Vec::new(), Vec::new());
+    for (at, spec) in given {
+        let path = format!("views.{at}");
+        if !SIZES.contains(&at.as_str()) {
+            errors.push(format!("{path}: not a tile size ({})", SIZES.join(", ")));
+            continue;
+        }
+        if at == size {
+            errors.push(format!("{path}: {size} is the tile's own size, so its view is `spec`"));
+            continue;
+        }
+        let mut spec = spec.clone();
+        spec::strip_emoji(&mut spec);
+        let mut autofixes = crate::autofix::Fixes::default();
+        crate::autofix::tree(&mut spec, &path, &mut autofixes);
+        fixed.extend(autofixes.line());
+        taste::repair(&mut spec, &path, fixed);
+        let report = Report::check(&spec, &path);
+        errors.extend(report.errors);
+        let verdict = taste::judge(&spec, &path, at, true);
+        errors.extend(verdict.errors);
+        lints.extend(verdict.lints);
+        if verdict.size != *at {
+            lints.push(format!("SIZE {path} would fit a {}: give the {at} view more (a chart, a list, a hero value)", verdict.size));
+        }
+        views.insert(at.clone(), spec);
+    }
+    if !errors.is_empty() {
+        return Err(refuse(errors));
+    }
+    Ok((Some(views).filter(|v| !v.is_empty()), lints))
+}
+
+/// A tile's program (`every`, `keys`, `logic`; os-genui program.rs): it parses, its logic loads and runs
+/// once (tick, then every bound key) within the limits on the tile's first state, and every part has
+/// something to run. Returns lint lines.
+fn check_program(args: &Value, state: Option<&Value>) -> Result<Vec<String>, String> {
+    let refuse = |e: String| format!("Invalid tile, fix it and try again:
+{e}");
+    let p = spec::program::parse(args).map_err(refuse)?;
+    let mut lints = Vec::new();
+    let keys: Vec<&str> = p.keys.iter().map(|(k, _)| k.as_str()).collect();
+    let checked = match &p.logic {
+        Some(src) => Some(os_logic::check(src, state.unwrap_or(&Value::Null), &keys).map_err(refuse)?),
+        None => None,
+    };
+    let (tick, key) = checked.as_ref().map_or((false, false), |c| (c.tick, c.key));
+    if let Some(e) = &p.every {
+        if e.ops.is_empty() && !tick {
+            return Err(refuse("every: give it `do` operations, or logic with function tick(state, dt)".into()));
+        }
+        let asked = opt(args, "every").and_then(|e| e["ms"].as_f64()).unwrap_or(0.0);
+        if asked < spec::program::TICK_MIN_MS as f64 {
+            lints.push(format!("EVERY {asked} ms becomes {} ms (at most 15 ticks a second)", spec::program::TICK_MIN_MS));
+        }
+    } else if tick {
+        lints.push("LOGIC tick() never runs: add every {\"ms\": 150}".into());
+    }
+    if p.keys.iter().any(|(_, ops)| ops.is_empty()) && !key {
+        return Err(refuse("keys: a key sent to logic (true, or in a list) needs function key(state, k)".into()));
+    }
+    Ok(lints)
 }
 
 /// What a tile shows, so that a second tile of the same thing can be refused: its recipe, or for a tile
@@ -856,6 +975,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn views_are_checked_at_their_own_size() {
+        let text = |t: &str| json!({ "type": "Text", "props": { "text": t } });
+        let mut fixed = Vec::new();
+        let (views, _) = check_views(&json!({ "views": { "1x1": text("Rain") } }), "2x2", &mut fixed).unwrap();
+        assert_eq!(views.unwrap()["1x1"]["props"]["text"], "Rain");
+        let err = check_views(&json!({ "views": { "9x9": text("a"), "2x2": text("b") } }), "2x2", &mut fixed).unwrap_err();
+        assert!(err.contains("views.9x9: not a tile size") && err.contains("views.2x2: 2x2 is the tile's own size"), "{err}");
+        assert_eq!(check_views(&json!({}), "2x1", &mut fixed).unwrap().0, None);
+    }
+
+    #[test]
+    fn programs_are_run_once_when_rendered() {
+        let state = json!({ "n": 0 });
+        let ok = json!({ "every": { "ms": 20 }, "keys": ["space"], "logic": "function tick(s) s.n += 1 return s end function key(s, k) return s end" });
+        assert_eq!(check_program(&ok, Some(&state)).unwrap(), vec!["EVERY 20 ms becomes 67 ms (at most 15 ticks a second)"]);
+        let idle = json!({ "logic": "function tick(s) return s end" });
+        assert!(check_program(&idle, Some(&state)).unwrap()[0].starts_with("LOGIC tick() never runs"));
+        let deaf = json!({ "keys": ["left"], "logic": "function tick(s) return s end", "every": { "ms": 100 } });
+        assert!(check_program(&deaf, Some(&state)).unwrap_err().contains("needs function key"));
+        let broken = json!({ "every": { "ms": 100 }, "logic": "function tick(s) return s.x.y end" });
+        assert!(check_program(&broken, Some(&state)).unwrap_err().starts_with("Invalid tile"));
+        let forever = json!({ "every": { "ms": 100 }, "logic": "function tick(s) while true do end end" });
+        assert!(check_program(&forever, Some(&state)).is_err());
+        assert!(check_program(&json!({}), None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn watch_sources_are_files_under_home_or_reading_commands() {
+        assert!(check_source(&json!({ "watch": "~/Downloads" })).is_ok());
+        assert!(check_source(&json!({ "watch": ["df", "-h", "/"] })).is_ok());
+        assert!(check_source(&json!({ "watch": "/etc/passwd" })).is_err());
+        assert!(check_source(&json!({ "watch": ["rm", "-rf", "~"] })).is_err());
+        assert_eq!(source_every(&json!({ "watch": ["df"] })), 10);
+    }
+
+    #[test]
     fn the_clipboard_is_never_a_source() {
         for src in [json!({ "clipboard": true }), json!({ "command": "wl-paste -n", "every": 2 }), json!({ "command": "cat ~/.local/state/os/clipboard/*.txt" })] {
             let err = check_source(&src).unwrap_err();
@@ -863,6 +1018,6 @@ mod tests {
         }
         assert!(check_source(&json!({ "windows": true })).is_ok());
         assert!(check_source(&json!({ "command": "date +%s" })).is_ok());
-        assert_eq!(check_source(&json!({ "windows": true, "every": 1 })).unwrap(), vec!["SOURCE EVERY 1 s becomes 2 s (urls 30-86400, a file 5-, windows 2-, command and media 1-86400)"]);
+        assert_eq!(check_source(&json!({ "windows": true, "every": 1 })).unwrap(), vec!["SOURCE EVERY 1 s becomes 2 s (urls 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"]);
     }
 }
