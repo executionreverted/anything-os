@@ -800,7 +800,7 @@ pub const ENTRIES: &[Entry] = &[
         name: ("Coffee", "Kahve"),
         about: ("Cups today, against a goal of four", "Bugünkü fincanlar, hedef dört"),
         category: "health",
-        sizes: &["2x1", "2x2"],
+        sizes: &["2x1"],
         params: |tr| json!({ "label": if tr { "Kahve" } else { "Coffee" }, "goal": 4 }),
         preview: none,
         plate: None,
