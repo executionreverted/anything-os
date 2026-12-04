@@ -37,12 +37,12 @@ fn repo_of(cx: &Cx) -> Result<String, String> {
 /// How often a gh tile reads (seconds; the shell never goes below two minutes).
 const EVERY: u64 = 300;
 
-/// The jq prelude: `ago` is "5m", "3h" or "2d" from an ISO time.
-const AGO: &str = r#"def ago: (now-fromdateiso8601) as $s | if $s<3600 then "\(($s/60|floor))m" elif $s<86400 then "\(($s/3600|floor))h" else "\(($s/86400|floor))d" end;"#;
+/// The jq prelude: `ago` is "5m", "3h" or "2d" from an ISO time; `cut(n)` shortens a text to n characters with an ellipsis.
+const PRELUDE: &str = r#"def ago: (now-fromdateiso8601) as $s | if $s<3600 then "\(($s/60|floor))m" elif $s<86400 then "\(($s/3600|floor))h" else "\(($s/86400|floor))d" end; def cut(n): if length>n then .[:n-1]+"…" else . end;"#;
 
 /// The `watch` source of a `gh api` read shaped by `jq`.
 fn api(path: &str, jq: &str) -> Value {
-    watch(&["gh", "api", path, "--jq", jq])
+    watch(&["gh", "api", path, "--jq", &format!("{PRELUDE} {jq}")])
 }
 
 fn watch(argv: &[&str]) -> Value {
@@ -62,7 +62,7 @@ fn failure(cx: &Cx) -> Value {
     let icon = el("Icon", json!({ "key": "why", "name": pick("download", "user", "clock", "wifi"), "size": 20 }));
     let text = el(
         "Text",
-        json!({ "key": "msg", "text": pick(cx.t("Install GitHub CLI", "GitHub CLI kur"), cx.t("Sign in: gh auth login", "Giriş: gh auth login"), cx.t("Rate limited, wait", "Sınır doldu, bekle"), cx.t("GitHub unreachable", "GitHub yanıt vermiyor")) }),
+        json!({ "key": "msg", "size": "lg", "text": pick(cx.t("Install GitHub CLI", "GitHub CLI kur"), cx.t("Sign in: gh auth login", "Giriş: gh auth login"), cx.t("Rate limited, wait", "Sınır doldu, bekle"), cx.t("GitHub unreachable", "GitHub yanıt vermiyor")) }),
     );
     let key = el(
         "Button",
@@ -122,7 +122,7 @@ fn repo(cx: &Cx) -> Result<Value, String> {
         ])
     } else {
         col(vec![
-            row(vec![(9, el("Display", json!({ "key": "stars", "label": cx.t("Stars", "Yıldız"), "value": "{{stars}}" }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &format!("https://github.com/{r}")))]),
+            row(vec![(10, el("Display", json!({ "key": "stars", "label": cx.t("Stars", "Yıldız"), "value": "{{stars}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &format!("https://github.com/{r}")))]),
             el(
                 "KeyValue",
                 json!({ "key": "stats", "items": [
@@ -148,7 +148,7 @@ fn prs(cx: &Cx) -> Result<Value, String> {
     } else {
         ("author:@me", cx.t("My pull requests", "PR'larım"), cx.t("Open", "Açık"))
     };
-    let jq = r##"{n:.total_count,items:[.items[]|((.repository_url|sub(".*/";""))+" #"+(.number|tostring)+" "+.title)|.[:46]],short:[.items[]|("#"+(.number|tostring)+" "+.title)|.[:30]]}"##;
+    let jq = r##"{n:.total_count,items:[.items[]|((.repository_url|sub(".*/";""))+" #"+(.number|tostring)+" "+.title)|cut(46)],short:[.items[]|("#"+(.number|tostring)+" "+.title)|cut(30)]}"##;
     let source = api(&format!("/search/issues?q=is:pr+is:open+{qualifier}&sort=updated&per_page=8"), jq);
     let empty = cx.t("Nothing waiting", "Bekleyen yok");
     let page = if review { "https://github.com/pulls/review-requested" } else { "https://github.com/pulls" };
@@ -164,7 +164,7 @@ fn prs(cx: &Cx) -> Result<Value, String> {
             (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), page)),
         ]),
         _ => col(vec![
-            row(vec![(9, el("Metric", json!({ "key": "n", "label": label, "value": "{{n}}" }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), page))]),
+            row(vec![(10, el("Metric", json!({ "key": "n", "label": label, "value": "{{n}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), page))]),
             el("List", json!({ "key": "prs", "items": "{{items|take:4}}", "empty": empty })),
         ]),
     };
@@ -178,7 +178,7 @@ fn prs(cx: &Cx) -> Result<Value, String> {
 fn runs(cx: &Cx) -> Result<Value, String> {
     let r = repo_of(cx)?;
     let jq = format!(
-        ".workflow_runs as $r | {{n:($r|length),last:($r[0].conclusion // $r[0].status // \"none\"),ok:([$r[]|if .conclusion==\"success\" then 1 else 0 end]|reverse),now:(if $r[0].conclusion==\"failure\" then (($r|length)-1) else null end),items:[$r[]|((.head_branch|.[:12])+\"  \"+(.name|.[:22])+\"  \"+({}[.conclusion // .status] // (.conclusion // .status)))|.[:46]]}}",
+        ".workflow_runs as $r | {{n:($r|length),last:($r[0].conclusion // $r[0].status // \"none\"),fails:([$r[]|if .conclusion==\"failure\" then 1 else 0 end]|reverse),now:(if $r[0].conclusion==\"failure\" then (($r|length)-1) else null end),items:[$r[]|((.head_branch|.[:12])+\"  \"+(.name|.[:22])+\"  \"+({}[.conclusion // .status] // (.conclusion // .status)))|cut(46)]}}",
         status_words(cx)
     );
     let source = api(&format!("/repos/{r}/actions/runs?per_page=10"), &jq);
@@ -189,7 +189,7 @@ fn runs(cx: &Cx) -> Result<Value, String> {
         cx.t("Running", "Çalışıyor")
     );
     let dots = |rows: u32, height: Option<u32>| {
-        let mut d = json!({ "key": "dots", "data": "{{ok}}", "rows": rows, "levels": 1, "max": 1, "highlight": "{{now}}" });
+        let mut d = json!({ "key": "dots", "data": "{{fails}}", "rows": rows, "levels": 1, "max": 1, "highlight": "{{now}}" });
         if let Some(h) = height {
             d["height"] = json!(h);
         }
@@ -199,7 +199,7 @@ fn runs(cx: &Cx) -> Result<Value, String> {
         row(vec![(5, el("Metric", json!({ "key": "last", "label": cx.t("Latest run", "Son çalışma"), "value": word }))), (7, dots(2, None))])
     } else {
         col(vec![
-            row(vec![(9, el("Metric", json!({ "key": "last", "label": cx.t("Latest run", "Son çalışma"), "value": word }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &format!("https://github.com/{r}/actions")))]),
+            row(vec![(10, el("Metric", json!({ "key": "last", "label": cx.t("Latest run", "Son çalışma"), "value": word }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &format!("https://github.com/{r}/actions")))]),
             dots(1, Some(24)),
             el("List", json!({ "key": "runs", "items": "{{items|take:4}}", "empty": cx.t("No runs yet", "Henüz çalışma yok") })),
         ])
@@ -213,7 +213,7 @@ fn runs(cx: &Cx) -> Result<Value, String> {
 
 fn issues(cx: &Cx) -> Result<Value, String> {
     let r = repo_of(cx)?;
-    let jq = r##"length as $all | [.[]|select(has("pull_request")|not)] as $i | {n:($i|length),more:($all>=30),items:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|.[:46]],short:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|.[:30]]}"##;
+    let jq = r##"length as $all | [.[]|select(has("pull_request")|not)] as $i | {n:($i|length),more:($all>=30),items:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|cut(46)],short:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|cut(30)]}"##;
     let source = api(&format!("/repos/{r}/issues?state=open&per_page=30"), jq);
     let n = "{{n}}{{= data.more ? '+' : ''}}";
     let label = cx.t("Open issues", "Açık sorun");
@@ -227,7 +227,7 @@ fn issues(cx: &Cx) -> Result<Value, String> {
         ])
     } else {
         col(vec![
-            row(vec![(9, el("Metric", json!({ "key": "n", "label": label, "value": n }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
+            row(vec![(10, el("Metric", json!({ "key": "n", "label": label, "value": n }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
             el("List", json!({ "key": "issues", "items": "{{items|take:4}}", "empty": empty })),
         ])
     };
@@ -241,18 +241,17 @@ fn issues(cx: &Cx) -> Result<Value, String> {
 
 fn releases(cx: &Cx) -> Result<Value, String> {
     let r = repo_of(cx)?;
-    let jq = r#"{tag:(.[0].tag_name // "-"),when:.[0].published_at,items:[.[]|((.tag_name|.[:16])+"  "+(.published_at[:10]))]}"#;
+    let jq = r#"{tag:(.[0].tag_name // "-"),when:.[0].published_at,n:length,items:[.[]|((.tag_name|.[:16])+"  "+(.published_at[:10]))]}"#;
     let source = api(&format!("/repos/{r}/releases?per_page=6"), jq);
     let url = format!("https://github.com/{r}/releases");
     let body = if cx.rows() == 1 {
         row(vec![
-            (5, el("Metric", json!({ "key": "tag", "label": cx.t("Latest", "Son"), "value": "{{tag}}" }))),
-            (5, el("Metric", json!({ "key": "when", "label": cx.t("Published", "Yayın"), "value": "{{when|ago}}" }))),
-            (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url)),
+            (6, el("Metric", json!({ "key": "tag", "label": cx.t("Latest", "Son"), "value": "{{tag}}" }))),
+            (6, el("KeyValue", json!({ "key": "when", "items": [kv(cx.t("Published", "Yayın"), "{{when|ago}}"), kv(cx.t("Date", "Tarih"), "{{when|date}}")] }))),
         ])
     } else {
         col(vec![
-            row(vec![(9, el("Display", json!({ "key": "tag", "label": cx.t("Latest release", "Son sürüm"), "value": "{{tag}}" }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
+            row(vec![(10, el("Display", json!({ "key": "tag", "label": cx.t("Latest release", "Son sürüm"), "value": "{{tag}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
             el("List", json!({ "key": "releases", "items": "{{items|take:4}}", "empty": cx.t("No releases yet", "Henüz sürüm yok") })),
         ])
     };
@@ -265,7 +264,7 @@ fn releases(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn notes(cx: &Cx) -> Result<Value, String> {
-    let jq = r#"{n:length,items:[.[:8][]|(.repository.name+" "+.subject.title)|.[:46]],short:[.[:8][]|.subject.title|.[:30]]}"#;
+    let jq = r#"{n:length,items:[.[:8][]|(.repository.name+" "+.subject.title)|cut(46)],short:[.[:8][]|.subject.title|cut(30)]}"#;
     let source = api("/notifications?per_page=10", jq);
     let url = "https://github.com/notifications";
     let empty = cx.t("All read", "Hepsi okundu");
@@ -278,7 +277,7 @@ fn notes(cx: &Cx) -> Result<Value, String> {
         ])
     } else {
         col(vec![
-            row(vec![(9, el("Display", json!({ "key": "n", "label": label, "value": "{{n}}" }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url))]),
+            row(vec![(10, el("Display", json!({ "key": "n", "label": label, "value": "{{n}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url))]),
             el("List", json!({ "key": "notes", "items": "{{items|take:4}}", "empty": empty })),
         ])
     };
@@ -310,8 +309,8 @@ fn activity(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn mine(cx: &Cx) -> Result<Value, String> {
-    let jq = format!("{AGO} {}", r#"{n:length,items:[.[]|((.name|.[:26])+"  "+(.pushed_at|ago))],short:[.[]|((.name|.[:18])+"  "+(.pushed_at|ago))]}"#);
-    let source = api("/user/repos?sort=pushed&per_page=8&affiliation=owner", &jq);
+    let jq = r#"{n:length,items:[.[]|((.name|cut(26))+"  "+(.pushed_at|ago))],short:[.[]|((.name|cut(18))+"  "+(.pushed_at|ago))]}"#;
+    let source = api("/user/repos?sort=pushed&per_page=8&affiliation=owner", jq);
     let url = "https://github.com?tab=repositories";
     let empty = cx.t("No repositories", "Depo yok");
     let body = match (cx.wide(), cx.rows()) {
@@ -321,12 +320,12 @@ fn mine(cx: &Cx) -> Result<Value, String> {
             (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url)),
         ]),
         (_, 1) => row(vec![
-            (8, two_of("repos", "short", empty)),
-            (4, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url)),
+            (10, two_of("repos", "short", empty)),
+            (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url)),
         ]),
         _ => col(vec![
-            row(vec![(9, el("Heading", json!({ "key": "head", "text": cx.t("Last pushed", "Son itilen"), "level": 3 }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url))]),
-            el("List", json!({ "key": "repos", "items": "{{items|take:6}}", "empty": empty })),
+            row(vec![(10, el("Metric", json!({ "key": "n", "label": cx.t("Recent repos", "Son depolar"), "value": "{{n}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), url))]),
+            el("List", json!({ "key": "repos", "items": "{{items|take:4}}", "empty": empty })),
         ]),
     };
     Ok(tile(cx, cx.t("My repos", "Depolarım"), source, body))
@@ -352,7 +351,7 @@ fn feed(cx: &Cx) -> Result<Value, String> {
     );
     let count = |t: &str| format!("([.[]|select(.type==\"{t}\")]|length)");
     let jq = format!(
-        "{AGO} def kind: ({kinds}[.type] // \"-\"); {{pushes:{},prs:{},issues:{},releases:{},items:[.[:8][]|((.created_at|ago)+\"  \"+kind+\"  \"+(.actor.login|.[:16]))]}}",
+        "def kind: ({kinds}[.type] // \"-\"); {{pushes:{},prs:{},issues:{},releases:{},items:[.[:8][]|((.created_at|ago)+\"  \"+kind+\"  \"+(.actor.login|.[:16]))]}}",
         count("PushEvent"),
         count("PullRequestEvent"),
         count("IssuesEvent"),
@@ -374,8 +373,8 @@ fn feed(cx: &Cx) -> Result<Value, String> {
         row(vec![(5, counts), (6, el("List", json!({ "key": "events", "items": "{{items|take:7}}", "empty": empty }))), (1, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))])
     } else {
         col(vec![
-            row(vec![(9, el("Heading", json!({ "key": "head", "text": cx.t("Latest events", "Son olaylar"), "level": 3 }))), (3, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
-            el("List", json!({ "key": "events", "items": "{{items|take:5}}", "empty": empty })),
+            row(vec![(10, el("Metric", json!({ "key": "pushes", "label": cx.t("Recent pushes", "Son itmeler"), "value": "{{pushes}}" }))), (2, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))]),
+            el("List", json!({ "key": "events", "items": "{{items|take:4}}", "empty": empty })),
         ])
     };
     let name = r.rsplit('/').next().unwrap_or(&r).to_string();
@@ -408,7 +407,7 @@ pub fn prs_preview(tr: bool, review: bool) -> Value {
 pub fn runs_preview(tr: bool) -> Value {
     let w = |en: &str, t: &str| if tr { t.to_string() } else { en.to_string() };
     json!({
-        "n": 10, "last": "failure", "ok": [1, 1, 1, 0, 1, 1, 1, 1, 1, 0], "now": 9,
+        "n": 10, "last": "failure", "fails": [0, 0, 0, 1, 0, 0, 0, 0, 0, 1], "now": 9,
         "items": [format!("main  CI  {}", w("fail", "hata")), format!("main  CI  {}", w("ok", "tamam")), format!("fix-timer  CI  {}", w("ok", "tamam")), format!("main  Release  {}", w("ok", "tamam"))],
     })
 }
@@ -422,7 +421,7 @@ pub fn issues_preview(_: bool) -> Value {
 }
 
 pub fn releases_preview(_: bool) -> Value {
-    json!({ "tag": "v2.14.0", "when": iso_ago(9 * 86400), "items": ["v2.14.0  2026-11-25", "v2.13.2  2026-11-02", "v2.13.1  2026-10-19", "v2.13.0  2026-10-04"] })
+    json!({ "tag": "v2.14.0", "when": iso_ago(9 * 86400), "n": 4, "items": ["v2.14.0  2026-11-25", "v2.13.2  2026-11-02", "v2.13.1  2026-10-19", "v2.13.0  2026-10-04"] })
 }
 
 pub fn notes_preview(_: bool) -> Value {

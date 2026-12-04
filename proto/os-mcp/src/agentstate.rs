@@ -8,7 +8,7 @@
 //!   memory    what the agent remembers: {on, count, pinned, due, items}
 //!   ledger    what the agent did today: {count, undoable, items}
 //!   sessions  Claude Code, Codex and OpenCode processes running: {claude, codex, opencode, total}
-//!   models    the model each kind of turn uses: {rows: [{key, value}], first}
+//!   models    the model each kind of turn uses: {rows: [{key, value}], first, chain: ["1  model", ...]}
 //! The words follow the UI language (OS_LANG, else Settings).
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde_json::{json, Value};
@@ -257,7 +257,8 @@ pub fn models(home: &Path, tr: bool) -> Value {
             json!({ "key": if tr { trk } else { en }, "value": value })
         })
         .collect();
-    json!({ "rows": rows, "first": first.unwrap_or_default() })
+    let chain: Vec<String> = v["chain"].as_array().into_iter().flatten().filter(|e| e["on"].as_bool() != Some(false)).filter_map(|e| e["model"].as_str()).take(4).enumerate().map(|(i, m)| format!("{}  {}", i + 1, name(m))).collect();
+    json!({ "rows": rows, "first": first.unwrap_or_default(), "chain": chain })
 }
 
 #[cfg(test)]
@@ -326,6 +327,7 @@ mod tests {
         assert_eq!(v["rows"][0], json!({ "key": "Chat", "value": "gpt-x" }));
         assert_eq!(v["rows"][1]["value"], "claude-sonnet");
         assert_eq!(v["first"], "claude-sonnet");
+        assert_eq!(v["chain"], json!(["1  claude-sonnet"]));
         let _ = std::fs::remove_dir_all(d);
     }
 
