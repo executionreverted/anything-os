@@ -25,9 +25,10 @@ usage: os-ws [--json] COMMAND
   prompt compose NAME --reason R [--lang en|tr]   print the compose prompt (exit 3 if not needed)
   mark-composed NAME [--by-shell] [--stop R] [--background]
   refresh NAME | override NAME [--clear] [--tile ID]
-  set NAME KEY VALUE | reset NAME  the user's plain settings (label.en label.tr hue layout.mode
+  set NAME KEY VALUE | reset NAME  the user's plain settings (label.en label.tr hue icon logo layout.mode
                                   tiles.policy tiles.show_global tiles.compose_hint); reset = defaults
-  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H]
+                                  icon: a Lucide name or dot; logo: an SVG file (sanitised), empty removes it
+  propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
   test-ctl-sink SOCK [...]        test stand-in for the shell control socket
@@ -636,9 +637,35 @@ fn propose_new(paths: &Paths, rest: &[String]) -> i32 {
         let loaded = defs::load_all(paths);
         defs::free_hue(loaded.defs.iter().filter(|d| d.name != *name).filter_map(|d| d.hue.as_deref())).to_string()
     });
+    // The logo of a proposed workspace: an icon name, or an SVG kept now (sanitised) and shown once the
+    // user accepts the proposal (a logo file alone changes nothing).
+    let icon = match (opt(rest, "--logo"), opt(rest, "--icon")) {
+        (Some(svg), _) => {
+            if !defs::name_ok(name) {
+                eprintln!("os-ws propose: invalid name");
+                return 2;
+            }
+            let written = crate::userset::read_svg(&svg)
+                .and_then(|clean| util::write_atomic(&os_wsfiles::logo::logo_path_in(&paths.logos, name), clean.as_bytes()).map_err(|e| e.to_string()));
+            if let Err(e) = written {
+                eprintln!("os-ws propose: {e}");
+                return 1;
+            }
+            Some(os_wsfiles::logo::CUSTOM.to_string())
+        }
+        (None, Some(i)) if os_wsfiles::logo::icon_word_ok(&i) && i != os_wsfiles::logo::CUSTOM => Some(i),
+        (None, Some(_)) => {
+            eprintln!("os-ws propose: --icon must be a Lucide icon name or dot");
+            return 2;
+        }
+        (None, None) => None,
+    };
     let mut doc = toml_edit::DocumentMut::new();
     doc["name"] = toml_edit::value(name.as_str());
     doc["index"] = toml_edit::value(index);
+    if let Some(i) = icon {
+        doc["icon"] = toml_edit::value(i);
+    }
     doc["hue"] = toml_edit::value(hue.as_str());
     doc["brief"] = toml_edit::value(brief.as_str());
     doc["layout"] = toml_edit::table();

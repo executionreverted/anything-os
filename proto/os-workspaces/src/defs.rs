@@ -514,7 +514,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         }
     }
     let icon = p.str("icon").unwrap_or_default();
-    if !icon.is_empty() && !(icon.len() <= 24 && icon.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
+    // A Lucide name ("gamepad-2"), "dot" or "custom" (the workspace's own SVG, os-wsfiles logo.rs).
+    if !icon.is_empty() && !(icon.len() <= 24 && icon.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')) {
         p.errs.push("icon must be a short lowercase word".into());
     }
     let hue = p.str("hue");

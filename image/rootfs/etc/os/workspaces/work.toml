@@ -1,9 +1,12 @@
+# Home: the first workspace, the main tile desktop. Its logo is the dot (the dotOS mark, drawn by the
+# shell). The internal name stays "work", the name of workspace 1 since the first release, so tiles,
+# user files and automations that say "work" stay on Home; only the label and the logo changed.
 name = "work"
 index = 1
-label = { en = "Work", tr = "İş" }
-icon = "briefcase"
-hue = "sky"
-brief = "Deep project work: my todo list and recent projects on the desktop, a terminal at hand."
+label = { en = "Home", tr = "Ev" }
+icon = "dot"
+hue = "stone"
+brief = "Home: my main desktop. My everyday tiles live here: my todo list and recent projects, a terminal at hand."
 compose = "on_entry"
 refresh_ttl = "daily"          # live tiles cover changes during the day
 background_refresh = false
@@ -27,7 +30,7 @@ relaunch = "once_per_day"
 
 [tiles]
 policy = "agent"                # the agent composes about compose_hint tiles (default 4); you add as many as you like
-show_global = false
+show_global = true              # Home is the main desktop: the tiles that belong to no workspace show here
 web = false
 local = ["todo", "projects"]
 hints = ["my todo list from ~/todo.md", "recent projects (git folders) with last change", "build or test status only if a project was found"]

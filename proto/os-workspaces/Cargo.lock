@@ -230,10 +230,20 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "libc",
+ "os-wsfiles",
  "serde",
  "serde_json",
  "sha2",
  "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "os-wsfiles"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
  "toml_edit",
 ]
 

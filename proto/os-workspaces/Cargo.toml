@@ -16,6 +16,8 @@ toml_edit = "0.22"
 sha2 = "0.10"
 libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Workspace logos: the custom SVG sanitiser and the curated names (shared with the shell).
+os-wsfiles = { path = "../os-wsfiles" }
 
 [profile.release]
 opt-level = "s"

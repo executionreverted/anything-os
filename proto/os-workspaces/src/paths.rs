@@ -54,6 +54,8 @@ pub struct Paths {
     pub applications: PathBuf,
     #[allow(dead_code)] // Undo of a definition change (shell side) moves files here
     pub attic: PathBuf,
+    /// Custom workspace logos (`<name>.svg`, sanitised; os-wsfiles logo.rs).
+    pub logos: PathBuf,
 }
 
 impl Paths {
@@ -76,6 +78,7 @@ impl Paths {
             mcp: env_path("OS_WS_MCP").unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-mcp")),
             applications: env_path("OS_WS_APPLICATIONS").unwrap_or_else(|| PathBuf::from("/usr/share/applications")),
             attic: env_path("OS_WS_ATTIC").unwrap_or_else(|| real_home.join("attic")),
+            logos: env_path("OS_WS_LOGOS_DIR").unwrap_or_else(|| real_home.join(".local/share/os/workspaces/logos")),
         }
     }
 

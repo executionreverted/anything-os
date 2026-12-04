@@ -3,17 +3,23 @@
 //! overrides the root default key by key (defs.rs `with_defaults`), so the file holds only what the user
 //! changed. None of these keys is sensitive (nothing here starts programs, opens URLs or reaches a
 //! prompt), so a change needs no review; brief, hints, URLs and apps stay with Settings and proposals.
+//!
+//! The logo: `icon` takes a Lucide name of the OS icon set or `dot` (the built-in round dot); `logo`
+//! takes the path of an SVG file, which is sanitised (os-wsfiles logo.rs) and kept as
+//! `~/.local/share/os/workspaces/logos/<name>.svg`, and sets `icon = "custom"`. An empty `logo` removes
+//! the file (and a `custom` icon); `reset` removes it too.
 use toml_edit::{value, DocumentMut, InlineTable, Item, Table};
 
 use crate::defs;
 use crate::paths::Paths;
 use crate::util;
+use os_wsfiles::logo;
 
 /// The keys `set` takes, as the shell's menu names them.
-pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
+pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
 
 /// Keys `reset` removes from the user file (`tiles.max` is the older name of `tiles.compose_hint`).
-const RESET_KEYS: &[&str] = &["label", "hue", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
+const RESET_KEYS: &[&str] = &["label", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
 
 fn bool_of(v: &str) -> Result<bool, String> {
     match v {
@@ -61,6 +67,18 @@ pub fn set_key(doc: &mut DocumentMut, key: &str, v: &str) -> Result<(), String> 
         }
         "hue" if defs::HUES.contains(&v) => doc["hue"] = value(v),
         "hue" => return Err(format!("hue must be one of {}", defs::HUES.join(", "))),
+        "icon" if v.is_empty() => {
+            doc.remove("icon");
+        }
+        "icon" if logo::icon_word_ok(v) => doc["icon"] = value(v),
+        "icon" => return Err("icon must be a Lucide icon name or dot (lowercase letters, digits and -)".into()),
+        // The file itself is written by `set` (it needs the workspace's paths); here only the marker.
+        "logo" if v.is_empty() => {
+            if doc.get("icon").and_then(Item::as_str) == Some(logo::CUSTOM) {
+                doc.remove("icon");
+            }
+        }
+        "logo" => doc["icon"] = value(logo::CUSTOM),
         "layout.mode" if ["floating", "tiled", "monocle"].contains(&v) => table(doc, "layout")["mode"] = value(v),
         "layout.mode" => return Err("layout.mode must be floating, tiled or monocle".into()),
         "tiles.policy" if ["agent", "fixed", "none"].contains(&v) => table(doc, "tiles")["policy"] = value(v),
@@ -133,12 +151,38 @@ pub fn set(paths: &Paths, name: &str, key: &str, v: &str) -> Result<(), String> 
         return Err(format!("unknown workspace {name}"));
     }
     let mut doc = base(paths, name)?;
+    let v = v.trim();
+    // `logo PATH`: the SVG is read and sanitised before anything is written.
+    let svg = match key {
+        "logo" if !v.is_empty() => Some(read_svg(v)?),
+        _ => None,
+    };
+    if key == "icon" && v == logo::CUSTOM && !logo::logo_path_in(&paths.logos, name).is_file() {
+        return Err("this workspace has no logo file; set logo to an SVG file first".into());
+    }
     set_key(&mut doc, key, v)?;
     let text = doc.to_string();
     check(paths, name, &text)?;
+    match (key, svg) {
+        (_, Some(svg)) => util::write_atomic(&logo::logo_path_in(&paths.logos, name), svg.as_bytes()).map_err(|e| e.to_string())?,
+        ("logo", None) => {
+            logo::remove_logo_in(&paths.logos, name);
+        }
+        _ => {}
+    }
     util::write_atomic(&paths.config.join(format!("{name}.toml")), text.as_bytes()).map_err(|e| e.to_string())?;
     util::log(paths, &format!("set ws={name} key={key}"));
     Ok(())
+}
+
+/// The SVG file at `path`, sanitised (refused when it is too large or not a clean drawing).
+pub fn read_svg(path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("logo: {e}"))?;
+    if !meta.is_file() || meta.len() as usize > logo::MAX_BYTES {
+        return Err(format!("logo: not a file of at most {} KB", logo::MAX_BYTES / 1024));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("logo: {e}"))?;
+    logo::sanitize(&text).map_err(|e| format!("logo: {e}"))
 }
 
 /// `os-ws reset NAME`: the plain settings back to the default. Nothing else in the user file changes;
@@ -147,9 +191,11 @@ pub fn reset(paths: &Paths, name: &str) -> Result<bool, String> {
     if !known(paths, name) {
         return Err(format!("unknown workspace {name}"));
     }
+    // The custom logo is a plain setting too.
+    let had_logo = logo::remove_logo_in(&paths.logos, name);
     let path = paths.config.join(format!("{name}.toml"));
     if !path.is_file() {
-        return Ok(false);
+        return Ok(had_logo);
     }
     let mut doc = base(paths, name)?;
     if reset_keys(&mut doc) {
@@ -231,6 +277,108 @@ mod tests {
         let t: toml::Table = d.to_string().parse().unwrap();
         assert_eq!(t["label"]["en"].as_str(), Some("Work"));
         assert_eq!(t["label"]["tr"].as_str(), Some("İş"));
+    }
+
+    #[test]
+    fn icon_and_logo_keys() {
+        let mut d = doc("name = \"work\"
+");
+        set_key(&mut d, "icon", "gamepad-2").unwrap();
+        assert_eq!(d["icon"].as_str(), Some("gamepad-2"));
+        set_key(&mut d, "icon", "dot").unwrap();
+        assert_eq!(d["icon"].as_str(), Some("dot"));
+        for bad in ["House", "../x", "a b", "x\"y", &"a".repeat(25)] {
+            assert!(set_key(&mut d, "icon", bad).is_err(), "{bad}");
+        }
+        set_key(&mut d, "logo", "/some/file.svg").unwrap();
+        assert_eq!(d["icon"].as_str(), Some("custom"), "a logo file is the custom icon");
+        set_key(&mut d, "logo", "").unwrap();
+        assert!(!d.contains_key("icon"), "no logo: the default icon again");
+        set_key(&mut d, "icon", "code").unwrap();
+        set_key(&mut d, "logo", "").unwrap();
+        assert_eq!(d["icon"].as_str(), Some("code"), "clearing the logo keeps an icon that is not custom");
+        set_key(&mut d, "icon", "").unwrap();
+        assert!(!d.contains_key("icon"));
+        assert!(reset_keys(&mut doc("name = \"work\"
+icon = \"code\"
+")), "the icon is a plain setting");
+    }
+
+    /// A scratch home: the image's root defaults, an empty config, logos and state.
+    fn scratch(tag: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("os-ws-userset-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let defaults = root.join("defaults");
+        std::fs::create_dir_all(&defaults).unwrap();
+        let etc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image/rootfs/etc/os/workspaces");
+        for f in ["work.toml", "focus.toml", "fun.toml", "apps.toml"] {
+            std::fs::copy(etc.join(f), defaults.join(f)).unwrap();
+        }
+        Paths {
+            home: root.clone(),
+            defaults,
+            config: root.join("config"),
+            state: root.join("state"),
+            ctl: root.join("ctl.sock"),
+            consent: root.join("consent.json"),
+            confirmed_hashes: root.join("confirmed.json"),
+            artifacts: root.join("artifacts"),
+            mcp: root.join("os-mcp"),
+            applications: root.join("applications"),
+            attic: root.join("attic"),
+            logos: root.join("logos"),
+        }
+    }
+
+    #[test]
+    fn set_writes_the_logo_file_and_reset_removes_it() {
+        let p = scratch("logo");
+        let svg = p.home.join("leaf.svg");
+        std::fs::write(&svg, "<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><title>x</title></svg>").unwrap();
+        assert!(set(&p, "focus", "icon", "custom").is_err(), "custom needs a logo file first");
+        set(&p, "focus", "logo", svg.to_str().unwrap()).unwrap();
+        let file = logo::logo_path_in(&p.logos, "focus");
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(kept.contains("<circle") && !kept.contains("title"), "{kept}");
+        let loaded = defs::load_all(&p);
+        assert_eq!(loaded.by_name("focus").unwrap().icon, "custom");
+        // A bad SVG is refused and changes nothing.
+        let bad = p.home.join("bad.svg");
+        std::fs::write(&bad, "<svg viewBox=\"0 0 1 1\"><script>x</script></svg>").unwrap();
+        assert!(set(&p, "focus", "logo", bad.to_str().unwrap()).unwrap_err().contains("not allowed"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+        // An icon from the set, then back to the logo file, then the default.
+        set(&p, "focus", "icon", "music").unwrap();
+        assert_eq!(defs::load_all(&p).by_name("focus").unwrap().icon, "music");
+        set(&p, "focus", "icon", "custom").unwrap();
+        assert!(reset(&p, "focus").unwrap());
+        assert!(!file.exists(), "reset removes the logo");
+        assert_eq!(defs::load_all(&p).by_name("focus").unwrap().icon, "target");
+        assert!(set(&p, "nope", "icon", "dot").is_err());
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    #[test]
+    fn home_is_index_one_and_keeps_the_name_work() {
+        // The first workspace is Home with the dot, under its old internal name: tiles and user files
+        // that say "work" stay on it.
+        let p = scratch("home");
+        let home = defs::load_all(&p);
+        let d = home.by_index(1).unwrap();
+        assert_eq!((d.name.as_str(), d.label("en"), d.icon.as_str()), ("work", "Home", "dot"));
+        assert!(d.show_global, "Home holds the main tile desktop");
+        // An older user file (a rename and a hue from the tab menu) still applies over the new default.
+        std::fs::create_dir_all(&p.config).unwrap();
+        std::fs::write(p.config.join("work.toml"), "name = \"work\"
+label = { en = \"Desk\" }
+hue = \"mint\"
+").unwrap();
+        let loaded = defs::load_all(&p);
+        let d = loaded.by_name("work").unwrap();
+        assert_eq!((d.index, d.label("en"), d.icon.as_str(), d.hue.as_deref()), (1, "Desk", "dot", Some("mint")));
+        assert!(d.confirmed, "plain settings need no review");
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let _ = std::fs::remove_dir_all(&p.home);
     }
 
     #[test]

@@ -206,7 +206,8 @@ mod tests {
             artifacts: none.clone(),
             mcp: none.clone(),
             applications: none.clone(),
-            attic: none,
+            attic: none.clone(),
+            logos: none,
         };
         let def = parse_def("read", "name = \"read\"\nindex = 2\nbrief = \"Reading\"\n",&Allowlist::default()).unwrap();
         let p = build(&paths, &def, &WsState::default(), "entered", "en");
