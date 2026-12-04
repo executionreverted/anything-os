@@ -80,6 +80,8 @@ fn shot(args: &[String]) -> Result<(), String> {
     let mut passes = Passes::new(device, queue, FORMAT);
     let (w, h) = a.size;
     passes.resize((w as f32, h as f32));
+    // The backdrop photo, as the running backdrop prints it (OS_BACKDROP_PHOTO or settings.json).
+    passes.set_photo(crate::theme::photo().and_then(|p| crate::photo::load(&p, (w as f32, h as f32), !crate::theme::paper())).as_ref());
 
     // The field, run up to the shot as its tier would (Lean snaps its springs).
     let mut field = Field::new(tier).with_paper(crate::theme::paper());

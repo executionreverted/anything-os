@@ -59,8 +59,9 @@ impl Grid {
     }
 }
 
-/// Renders the field into `canvas` (XRGB8888, little endian, `w`×`h` px at scale 1).
-pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
+/// Renders the field into `canvas` (XRGB8888, little endian, `w`×`h` px at scale 1), with the
+/// backdrop photo printed over the base when there is one.
+pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, canvas: &mut [u8], w: usize, h: usize) {
     let grid = Grid::new(u);
     let (dim, ice) = (u.misc[1], u.misc[2]);
     let paper = paper(u);
@@ -79,6 +80,14 @@ pub fn paint(u: &Uniforms, canvas: &mut [u8], w: usize, h: usize) {
                 } else {
                     let base = TOP[c] + (BOTTOM[c] - TOP[c]) * t;
                     px[c] = base + dim * (l * POOL + share * l * ice * (ICE[c] - POOL));
+                }
+            }
+            // The photo, as in field.wgsl: ink on paper, the light dot tone in the dark.
+            let ink = crate::photo::ink_at(photo, x as f32 + 0.5, y as f32 + 0.5);
+            if ink > 0.0 {
+                let (to, k) = if paper { (PAPER_INK, crate::photo::INK[0]) } else { ([POOL; 3], crate::photo::INK[1]) };
+                for c in 0..3 {
+                    px[c] += (to[c] - px[c]) * ink * k;
                 }
             }
         }
@@ -295,12 +304,30 @@ mod tests {
         f.resize(480.0, 270.0);
         let u = f.uniforms(0.0, 1.0);
         let mut canvas = vec![0u8; 480 * 270 * 4];
-        paint(&u, &mut canvas, 480, 270);
+        paint(&u, None, &mut canvas, 480, 270);
         let worst = canvas
             .chunks_exact(4)
             .map(|px| (px[2] as i32 - px[1] as i32).abs().max((px[1] as i32 - px[0] as i32).abs()))
             .max();
         assert!(worst.unwrap() <= 2, "channel spread {worst:?}");
+    }
+
+    #[test]
+    fn the_photo_prints_in_ink_on_its_dots_only() {
+        let mut f = Field::new(Tier::Still).with_paper(true);
+        f.resize(480.0, 270.0);
+        let u = f.uniforms(0.0, 1.0);
+        // Black left half, white right half.
+        let lum: Vec<u8> = (0..480 * 270).map(|i| if i % 480 < 240 { 0 } else { 255 }).collect();
+        let (dw, dh) = crate::photo::dots((480.0, 270.0));
+        let print = crate::photo::print(&lum, 480, 270, dw, dh, false);
+        let (mut bare, mut printed) = (vec![0u8; 480 * 270 * 4], vec![0u8; 480 * 270 * 4]);
+        paint(&u, None, &mut bare, 480, 270);
+        paint(&u, Some(&print), &mut printed, 480, 270);
+        let g = |c: &[u8], x: usize, y: usize| c[(y * 480 + x) * 4 + 1] as i32;
+        // Away from the grille dots: darker on the black half, untouched on the white one.
+        assert!(g(&printed, 100, 101) < g(&bare, 100, 101) - 20, "{} vs {}", g(&printed, 100, 101), g(&bare, 100, 101));
+        assert_eq!(g(&printed, 400, 101), g(&bare, 400, 101));
     }
 
     #[test]
@@ -311,7 +338,7 @@ mod tests {
         let grid = Grid { x: 20.6, y: 49.4, dx: 100.0, dy: 90.0, cols: 4, top: 60.0, edit: false };
         f.apply(&ClientMsg::Grid(grid), 0.0);
         let mut canvas = vec![0u8; 480 * 270 * 4];
-        paint(&f.uniforms(0.0, 1.0), &mut canvas, 480, 270);
+        paint(&f.uniforms(0.0, 1.0), None, &mut canvas, 480, 270);
         let g = |x: usize, y: usize| canvas[(y * 480 + x) * 4 + 1];
         // Row 0 (y 49) is above the top limit; row 1 is at y 139, the first column at x 21.
         assert!(g(21, 139) > g(21, 134) + 10, "centre {} vs off {}", g(21, 139), g(21, 134));

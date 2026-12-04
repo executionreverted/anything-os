@@ -27,6 +27,9 @@ pub struct Passes {
     sampler: wgpu::Sampler,
     /// Field texture view and the composite bind group that reads it (rebuilt on resize).
     field: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// The dithered backdrop photo, one R8 texel per print dot, 255 = ink (photo.rs); 1 × 1 blank
+    /// without one.
+    photo: wgpu::TextureView,
 }
 
 #[derive(Debug)]
@@ -138,6 +141,11 @@ impl Gpu {
         self.passes.resize(logical);
     }
 
+    /// Shows the backdrop photo's print (or none) from the next frame on.
+    pub fn set_photo(&mut self, print: Option<&crate::photo::Print>) {
+        self.passes.set_photo(print);
+    }
+
     /// Draws one frame. `before_present` runs just before the present commits the surface.
     /// Returns false when the frame was skipped (nothing committed; the caller retries later).
     pub fn draw(&mut self, u: &Uniforms, before_present: impl FnOnce()) -> bool {
@@ -212,6 +220,16 @@ impl Passes {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let field_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -229,6 +247,7 @@ impl Passes {
         });
         let field_pipe = pipeline(&device, &module, &field_layout, "field_fs", FIELD_FORMAT);
         let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", target_format);
+        let photo = photo_texture(&device, &queue, None);
         Self {
             device,
             queue,
@@ -239,7 +258,30 @@ impl Passes {
             comp_layout,
             sampler,
             field: None,
+            photo,
         }
+    }
+
+    /// Shows `print` (or no photo) from the next frame on.
+    pub fn set_photo(&mut self, print: Option<&crate::photo::Print>) {
+        self.photo = photo_texture(&self.device, &self.queue, print);
+        if let Some((view, _)) = self.field.take() {
+            let group = self.comp_group(&view);
+            self.field = Some((view, group));
+        }
+    }
+
+    fn comp_group(&self, field: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("composite"),
+            layout: &self.comp_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(field) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.photo) },
+            ],
+        })
     }
 
     /// The field texture for this logical size.
@@ -260,15 +302,7 @@ impl Passes {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composite"),
-            layout: &self.comp_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
+        let group = self.comp_group(&view);
         self.field = Some((view, group));
     }
 
@@ -305,9 +339,40 @@ impl Passes {
     }
 }
 
+/// The photo's mask as an R8 texture (a blank texel without one).
+fn photo_texture(device: &wgpu::Device, queue: &wgpu::Queue, print: Option<&crate::photo::Print>) -> wgpu::TextureView {
+    let (w, h, data) = print.map_or((1, 1, &[0u8][..]), |p| (p.w, p.h, &p.mask[..]));
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("photo"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+        size,
+    );
+    texture.create_view(&Default::default())
+}
+
 #[cfg(test)]
 mod tests {
     use wgpu::naga;
+
+    #[test]
+    fn the_shader_prints_the_photo_as_photo_rs_says() {
+        let src = include_str!("field.wgsl");
+        let [paper, dark] = crate::photo::INK;
+        assert!(src.contains(&format!("const PHOTO_DOT: f32 = {:.1};", crate::photo::DOT)));
+        assert!(src.contains(&format!("const PHOTO_INK: vec2f = vec2f({paper:.2}, {dark:.2});")));
+    }
 
     #[test]
     fn shader_parses_and_validates() {

@@ -3,7 +3,8 @@
 // A = the edge light's falloff (it is smooth, so the low-res texture carries it for free).
 // Pass 2 composites the base gradient, the achromatic pools (ice only on the agent's share)
 // and the dot grille, then the crop marks on the shell's tile grid, then the agent's edge light (the
-// field's one coloured element, edge.rs), then dithers before the 8-bit store. Parallax shifts the
+// field's one coloured element, edge.rs), then dithers before the 8-bit store. An optional photo
+// (photo.rs, dithered on the CPU to one texel per print dot) is printed in the ink over the base. Parallax shifts the
 // light layer and, less, the grille and marks. Keep in step with params.rs and still.rs.
 
 struct U {
@@ -23,6 +24,7 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var field_tex: texture_2d<f32>;
 @group(0) @binding(2) var field_samp: sampler;
+@group(0) @binding(3) var photo_tex: texture_2d<f32>;
 
 const CELL: f32 = 6.0;
 const PITCH: f32 = 24.0;
@@ -53,6 +55,10 @@ const RIPPLE_PEAK: f32 = 0.04;
 const EDGE_CORE: f32 = 22.0;
 const EDGE_HALO: f32 = 90.0;
 const EDGE_REACH: f32 = 360.0;
+// The backdrop photo: logical px per print dot, and the ink a dot lays down (paper, dark), as in
+// photo.rs.
+const PHOTO_DOT: f32 = 2.0;
+const PHOTO_INK: vec2f = vec2f(0.20, 0.14);
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -169,6 +175,16 @@ fn marks(p: vec2f, span: vec2f) -> f32 {
     return min(rest + 0.45 * min(f.x, L_MAX) + 2.0 * f.z + 0.22 * lit, 0.6);
 }
 
+// The photo's ink at logical point p: 1 on a printed dot, 0 elsewhere and without a photo.
+fn photo_ink(p: vec2f) -> f32 {
+    let d = vec2i(floor(p / PHOTO_DOT));
+    let dims = vec2i(textureDimensions(photo_tex));
+    if (any(d < vec2i(0)) || any(d >= dims)) {
+        return 0.0;
+    }
+    return textureLoad(photo_tex, d, 0).r;
+}
+
 fn bayer4(c: vec2u) -> f32 {
     var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
                            3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
@@ -195,6 +211,9 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     } else {
         col += dim * (l * POOL + f.y * l * u.misc.z * (ICE - POOL));
     }
+    // The photo prints under the grille and the marks: ink on paper, the light dot tone in the dark.
+    let ink = photo_ink(p);
+    col = select(mix(col, POOL, ink * PHOTO_INK.y), mix(col, PAPER_INK, ink * PHOTO_INK.x), paper);
 
     // Grille: each dot takes the field at its own centre, so it reads as one discrete element.
     let c = (floor(pg / PITCH) + 0.5) * PITCH;

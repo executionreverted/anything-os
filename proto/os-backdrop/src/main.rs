@@ -11,6 +11,7 @@ mod hypr_events;
 mod ipc;
 mod pacing;
 mod params;
+mod photo;
 mod render;
 mod scale;
 mod shot;
@@ -86,6 +87,9 @@ struct App {
     battery_checked: Option<Instant>,
     /// The colour theme (settings.json), re-read when the file changes.
     theme: theme::Watch,
+    /// The backdrop photo printed for the current size (photo.rs); remade when the setting or the
+    /// size changes.
+    print: Option<photo::Print>,
     /// Logical size from the last configure; 0 until the first one.
     size: (u32, u32),
     /// Physical px per logical px (Full only; Lean renders at logical size).
@@ -221,8 +225,14 @@ impl App {
         if self.field.tick(self.now_s(now)) {
             self.pacer.changed(now);
         }
-        if let Some(paper) = self.theme.poll(now) {
+        let change = self.theme.poll(now);
+        if let Some(paper) = change.paper {
             self.field.paper = paper;
+            self.pacer.changed(now);
+        }
+        // The print follows the theme too: its ink is dark on paper, light in the dark themes.
+        if (change.photo.is_some() || change.paper.is_some() && self.print.is_some()) && self.size.0 > 0 {
+            self.reprint();
             self.pacer.changed(now);
         }
         if self.tier == Tier::Gpu && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
@@ -258,7 +268,7 @@ impl App {
                 let pool = pool.get_or_insert_with(|| SlotPool::new((w * h * 4) as usize, shm).expect("shm pool"));
                 match pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) {
                     Ok((buffer, canvas)) => {
-                        still::paint(&u, canvas, w as usize, h as usize);
+                        still::paint(&u, self.print.as_ref(), canvas, w as usize, h as usize);
                         let attached = buffer.attach_to(&surface).is_ok();
                         if attached {
                             surface.damage_buffer(0, 0, w, h);
@@ -293,6 +303,15 @@ impl App {
         }
     }
 
+    /// Prints the photo setting for the current size and hands it to the painter.
+    fn reprint(&mut self) {
+        let (w, h) = self.size;
+        self.print = self.theme.photo().and_then(|p| photo::load(&p, (w as f32, h as f32), !self.field.paper));
+        if let Painter::Gpu(gpu) = &mut self.painter {
+            gpu.set_photo(self.print.as_ref());
+        }
+    }
+
     /// Re-applies size and scale to the field and the painter.
     fn reconfigure(&mut self) {
         let (w, h) = self.size;
@@ -313,6 +332,9 @@ impl App {
                 gpu.resize(physical(w), physical(h), (w as f32, h as f32));
             }
             Painter::Still { pool, .. } => *pool = None,
+        }
+        if self.print.as_ref().is_none_or(|p| (p.w, p.h) != photo::dots((w as f32, h as f32))) && self.theme.photo().is_some() {
+            self.reprint();
         }
         self.pacer.changed(Instant::now());
     }
@@ -459,6 +481,7 @@ fn run() -> i32 {
         last_step: start,
         battery_checked: None,
         theme: theme::Watch::new(),
+        print: None,
         size: (0, 0),
         scale: 1.0,
         scaler,
