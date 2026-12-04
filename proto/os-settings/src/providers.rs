@@ -229,7 +229,7 @@ fn cache_path() -> PathBuf {
 }
 
 /// OpenCode's models.dev cache (Null when missing).
-fn cache() -> Value {
+pub fn cache() -> Value {
     std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 

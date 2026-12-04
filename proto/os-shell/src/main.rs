@@ -50,6 +50,8 @@ mod menu;
 mod notices;
 mod notifyd;
 mod offline;
+mod onboard;
+mod onboardui;
 mod orb;
 mod osd;
 mod overview;
@@ -64,6 +66,7 @@ mod sessions;
 mod settings;
 mod sfx;
 mod skills;
+mod starter;
 mod surfaces;
 mod switcher;
 mod tile;
@@ -346,6 +349,8 @@ pub struct Shell {
     rules: Option<rules::Rules>,
     /// Reminder delivery (reminders.rs).
     reminders: Option<reminders::Reminders>,
+    /// First-run setup (onboard.rs, onboardui.rs).
+    onboard: onboardui::Onboard,
     /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
     away: away::Away,
     ambient: ambient::Ambient,
@@ -434,6 +439,7 @@ impl Shell {
             overview: overview::Overview::new(),
             rules: None,
             reminders: None,
+            onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
             ambient: ambient::Ambient::default(),
         };
@@ -442,6 +448,7 @@ impl Shell {
         shell.connect();
         shell.start_rules();
         shell.start_reminders();
+        shell.start_onboarding();
         shell.scan_skills(cx);
         surfaces::start_ticker(cx);
         shell
@@ -542,6 +549,15 @@ impl Shell {
             lang = i18n::lang_name(),
             host = host_name(),
             memory = memory::boot_lines()
+        )
+    }
+
+    /// The first prompt of a session loaded after a restart.
+    fn restart_prompt() -> String {
+        format!(
+            "[OS event] The system restarted. The data on the desktop tiles may be stale; update what needs it. \
+             Greet the user again in one short sentence, in {}.",
+            i18n::lang_name()
         )
     }
 
@@ -709,18 +725,13 @@ impl Shell {
                 self.usage = topbar::Usage::default();
                 self.on_config_options(&result["configOptions"]);
                 self.sys("new session opened");
-                let boot = self.boot_prompt();
-                self.send_prompt(PromptKind::Os, &boot);
+                // First-run setup holds it until it ends (onboardui.rs).
+                self.session_prompt(onboardui::Held::Boot);
             }
             Pending::LoadSession => {
                 self.loaded_replay(&result);
                 self.sys("session loaded");
-                let text = format!(
-                    "[OS event] The system restarted. The data on the desktop tiles may be stale; update what needs it. \
-                     Greet the user again in one short sentence, in {}.",
-                    i18n::lang_name()
-                );
-                self.send_prompt(PromptKind::Os, &text);
+                self.session_prompt(onboardui::Held::Restart);
             }
             Pending::SwitchSession => self.on_switched(&result),
             Pending::ListSessions => self.on_session_list(Some(&result)),
@@ -1005,6 +1016,7 @@ impl Shell {
         if self.offline.is_some() {
             self.retry_with_new_message();
         }
+        self.release_held();
         // The QUEUED notice never covers an alert (a permission ask must stay visible until answered).
         let alert_up = self.caption.as_ref().map_or(false, |c| c.alert && c.visible());
         if (self.state != AgentState::Idle || self.session_id.is_none()) && !alert_up {
@@ -1091,7 +1103,7 @@ impl Shell {
             self.sync_switcher();
             changed = true;
         }
-        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_sessions();
+        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_sessions() | self.tick_onboard();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         changed |= self.tick_live();
         let added = self.scan_tiles();

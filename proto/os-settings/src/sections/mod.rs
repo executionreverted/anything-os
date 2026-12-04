@@ -208,6 +208,7 @@ impl Settings {
             "user" => self.user_set(id, v, cx),
             "data" => self.data_set(id, v, cx),
             "updates" => self.updates_set(id, v, cx),
+            "about" => self.about_set(id, v, cx),
             _ => {}
         }
     }

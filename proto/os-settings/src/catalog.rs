@@ -166,6 +166,7 @@ pub const ITEMS: &[Item] = items![
     "memory", "about", "l_memory", "", "ram bellek";
     "gpu", "about", "l_gpu", "", "graphics card ekran kartı";
     "uptime", "about", "l_uptime", "", "running since açık kalma";
+    "run_setup", "about", "l_run_setup", "h_run_setup", "onboarding first run setup welcome tour kurulum ilk açılış tanıtım";
 ];
 
 pub fn item(id: &str) -> Option<&'static Item> {

@@ -56,6 +56,8 @@ pub(crate) enum Top {
     Sessions,
     /// While you were away (away.rs).
     Away,
+    /// First-run setup (onboardui.rs).
+    Onboard,
 }
 
 /// A segment's wanted size, corner radius and gap below it.

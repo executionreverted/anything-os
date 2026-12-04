@@ -178,6 +178,10 @@ impl Shell {
             let w = if matches!(self.picker.mention, Some(('$', _))) { 480.0 } else { 380.0 };
             return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
         }
+        // First-run setup waits under anything it opens (the tour's launcher, conversations).
+        if let Some(t) = self.onboard_target(vw) {
+            return Some((Top::Onboard, t));
+        }
         // The away card waits under anything the user opens.
         if let Some(t) = self.away_target(vw).filter(|_| !self.desk.typing) {
             return Some((Top::Away, t));
@@ -338,6 +342,7 @@ impl Shell {
             Top::Keys => self.render_keysheet(w + 120.0),
             Top::Sessions => self.render_sessions(cx),
             Top::Away => self.render_away(cx),
+            Top::Onboard => self.render_onboard(cx),
         }
     }
 

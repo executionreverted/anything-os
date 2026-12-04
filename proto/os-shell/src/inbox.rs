@@ -44,7 +44,13 @@ impl Shell {
 
     /// Handles slash commands; anything else is queued as a user message.
     pub(crate) fn command_or_prompt(&mut self, text: String) {
+        // First-run setup's tour waits for some of these (the compositor's binds send them).
+        if let Some(seen) = crate::onboard::seen_command(&text) {
+            self.onboard_seen(seen);
+        }
         match text.as_str() {
+            // "/onboarding": first-run setup again (Settings > About, os-ctl onboarding).
+            "/onboarding" => self.restart_onboarding(),
             "/new" | "/clear" => {
                 self.messages.clear();
                 let _ = std::fs::remove_file(session_file());

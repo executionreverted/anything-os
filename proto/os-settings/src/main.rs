@@ -10,11 +10,12 @@
 //! and redraw only when the snapshot differs.
 //!
 //! `os-settings <section id>` (or OS_SETTINGS_SECTION) opens a section directly; any other argument
-//! starts a search with it.
+//! starts a search with it. `os-settings key-set|key-test <provider>` are commands (cli.rs).
 mod account;
 mod agent;
 mod apps;
 mod audio;
+mod cli;
 mod bt;
 mod catalog;
 mod firewall;
@@ -1202,6 +1203,9 @@ impl Render for Settings {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     gpui_platform::application().run(|cx: &mut App| {
         // A theme change in Settings redraws every window at once (look.rs).
         os_ui::look::watch(cx);

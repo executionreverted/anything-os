@@ -1,5 +1,6 @@
 //! UI string table. Code is English; every user-visible string goes through `t(key)`.
 //! Language: OS_LANG env ("en" | "tr") or ~/.config/os/settings.json {"lang": "tr"}; default English.
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -9,8 +10,20 @@ pub enum Lang {
 }
 
 static LANG: OnceLock<Lang> = OnceLock::new();
+/// A language picked while the shell runs (first-run setup): 0 none, 1 English, 2 Turkish.
+static PICKED: AtomicU8 = AtomicU8::new(0);
+
+/// Switches the UI language at once (every string goes through `t`); setup saves it to settings.json.
+pub fn set_lang(l: Lang) {
+    PICKED.store(if l == Lang::Tr { 2 } else { 1 }, Ordering::Relaxed);
+}
 
 pub fn lang() -> Lang {
+    match PICKED.load(Ordering::Relaxed) {
+        1 => return Lang::En,
+        2 => return Lang::Tr,
+        _ => {}
+    }
     *LANG.get_or_init(|| {
         let from_env = std::env::var("OS_LANG").ok();
         let from_file = || {
@@ -493,6 +506,71 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "act_stop" => ("STOP", "DURDUR"),
         "act_open" => ("OPEN", "AÇ"),
         "act_screen" => ("Screen recording", "Ekran kaydı"),
+        // First-run setup (onboardui.rs)
+        "ob_setup" => ("Setup", "Kurulum"),
+        "ob_skip_all" => ("Skip setup", "Kurulumu geç"),
+        "ob_back" => ("Back", "Geri"),
+        "ob_skip" => ("Skip", "Geç"),
+        "ob_continue" => ("Continue", "Devam"),
+        "ob_save" => ("Save", "Kaydet"),
+        "ob_dont_save" => ("Don't save", "Kaydetme"),
+        "ob_test" => ("Save and test", "Kaydet ve dene"),
+        "ob_make" => ("Make them", "Oluştur"),
+        "ob_done" => ("Done", "Bitti"),
+        "ob_skip_key" => ("Skip this key", "Bu tuşu geç"),
+        "ob_lang_title" => ("Hello. Merhaba.", "Merhaba. Hello."),
+        "ob_lang_text" => ("Pick the language the OS and its agent speak. You can change it later in Settings.", "İşletim sisteminin ve ajanının konuşacağı dili seç. Sonra Ayarlar'dan değiştirebilirsin."),
+        "ob_theme_title" => ("Choose a look", "Bir görünüm seç"),
+        "ob_theme_text" => ("Paper is light, Graphite is dark, Signal is dark with bright accents. It changes as you pick.", "Paper açık, Graphite koyu, Signal parlak vurgulu koyu. Seçtikçe değişir."),
+        "ob_name_title" => ("What should I call you?", "Sana nasıl hitap edeyim?"),
+        "ob_name_text" => ("A first name or a nickname is enough.", "Bir ad ya da takma ad yeter."),
+        "ob_name_hint" => ("Your name", "Adın"),
+        "ob_name_consent" => ("Save keeps it as a pinned memory the agent sees in every conversation. It stays on this computer; Settings > Memory shows and deletes it.", "Kaydet, onu ajanın her konuşmada gördüğü sabit bir anı yapar. Bu bilgisayarda kalır; Ayarlar > Hafıza'da görünür ve silinir."),
+        "ob_memory_off" => ("Memory is off (Settings > Memory), so nothing was saved.", "Hafıza kapalı (Ayarlar > Hafıza), hiçbir şey kaydedilmedi."),
+        "ob_agent_title" => ("Your agent", "Ajanın"),
+        "ob_agent_text" => ("Free models work right away; your own key unlocks stronger ones.", "Ücretsiz modeller hemen çalışır; kendi anahtarın daha güçlü modeller açar."),
+        "ob_free_tag" => ("Free · default", "Ücretsiz · varsayılan"),
+        "ob_free_title" => ("OpenCode Zen free models", "OpenCode Zen ücretsiz modelleri"),
+        "ob_free_text" => ("No key, nothing to pay. Busy hours can be slower.", "Anahtar yok, ödeme yok. Yoğun saatlerde yavaşlayabilir."),
+        "ob_paid_tag" => ("Your key", "Kendi anahtarın"),
+        "ob_paid_title" => ("Anthropic, OpenAI and more", "Anthropic, OpenAI ve diğerleri"),
+        "ob_paid_text" => ("Chat uses your account's models; the provider bills you.", "Sohbet hesabının modelleriyle; ücreti sağlayıcı alır."),
+        "ob_background_free" => ("Background work (reviews, workspaces, automations) always uses free models.", "Arka plan işleri (gözden geçirme, çalışma alanları, otomasyonlar) hep ücretsiz modelleri kullanır."),
+        "ob_key_title" => ("Paste your key", "Anahtarını yapıştır"),
+        "ob_key_text" => ("Pick the provider, then Ctrl+V. Tab moves between providers.", "Sağlayıcıyı seç, sonra Ctrl+V. Tab sağlayıcılar arasında gezer."),
+        "ob_key_hint" => ("Ctrl+V pastes the key", "Ctrl+V anahtarı yapıştırır"),
+        "ob_key_len" => ("{} CHARACTERS", "{} KARAKTER"),
+        "ob_key_where" => ("It goes to ~/.config/os/secrets.env, readable only by you. It is never shown again.", "~/.config/os/secrets.env dosyasına gider, yalnız sen okuyabilirsin. Bir daha gösterilmez."),
+        "ob_key_saving" => ("Saving the key…", "Anahtar kaydediliyor…"),
+        "ob_key_testing" => ("Saved. Asking the provider for one short answer…", "Kaydedildi. Sağlayıcıdan kısa bir yanıt isteniyor…"),
+        "ob_key_works" => ("It works: the provider answered in {} ms.", "Çalışıyor: sağlayıcı {} ms'de yanıt verdi."),
+        "ob_key_failed" => ("Saved, but the test failed: {}", "Kaydedildi ama deneme başarısız: {}"),
+        "ob_intents_title" => ("What do you do?", "Ne yaparsın?"),
+        "ob_intents_text" => ("Pick up to two. Each becomes a workspace with starter tiles the agent can change.", "En fazla iki tane seç. Her biri hazır karolarla bir çalışma alanı olur."),
+        "ob_intents_none" => ("Space or a click picks one. Nothing picked: Continue makes nothing.", "Boşluk ya da tıklama seçer. Seçim yoksa Devam hiçbir şey oluşturmaz."),
+        "ob_making" => ("Making the workspaces…", "Çalışma alanları oluşturuluyor…"),
+        "ob_made" => ("Made {}.", "Oluşturuldu: {}."),
+        "ob_tiles" => ("{} tiles", "{} karo"),
+        "ob_made_rule" => (" Example automation \"{}\" is off (Settings > Automations).", " Örnek otomasyon \"{}\" kapalı (Ayarlar > Otomasyonlar)."),
+        "ob_make_failed" => ("Could not make them: {}", "Oluşturulamadı: {}"),
+        "ob_t_launcher" => ("Open anything", "Her şeyi aç"),
+        "ob_t_launcher_text" => ("The launcher finds apps, files and settings. Press it now; Esc closes it.", "Başlatıcı uygulamaları, dosyaları ve ayarları bulur. Şimdi bas; Esc kapatır."),
+        "ob_t_ask" => ("Ask about anything", "Her şeyi sor"),
+        "ob_t_ask_text" => ("Ask the agent about a selection or part of the screen. Esc just opens the input.", "Ajana bir seçimi ya da ekranın bir parçasını sor. Esc yalnız girişi açar."),
+        "ob_t_overview" => ("See everything", "Hepsini gör"),
+        "ob_t_overview_text" => ("Every workspace and its windows at once. The key left of 1.", "Tüm çalışma alanları ve pencereleri bir arada. 1'in solundaki tuş."),
+        "ob_t_workspaces" => ("Next workspace", "Sonraki çalışma alanı"),
+        "ob_t_workspaces_text" => ("Workspaces keep each activity apart. Super+1 to 9 goes straight to one.", "Çalışma alanları her işi ayrı tutar. Super+1-9 doğrudan birine gider."),
+        "ob_t_sessions" => ("Your conversations", "Konuşmaların"),
+        "ob_t_sessions_text" => ("Earlier conversations with the agent, to pick up where you left off.", "Ajanla önceki konuşmalar; kaldığın yerden devam etmek için."),
+        "ob_t_press" => ("Press it now", "Şimdi bas"),
+        "ob_t_done" => ("That's it", "İşte bu"),
+        "ob_finish_title" => ("You're set.", "Hazırsın."),
+        "ob_finish_title_name" => ("You're set, {}.", "Hazırsın, {}."),
+        "ob_finish_text" => ("The orb is your agent. Ask it for anything; it answers on the desktop.", "Küre ajanın. Ondan her şeyi iste; masaüstünde yanıtlar."),
+        "ob_finish_made" => ("Your workspaces: {}", "Çalışma alanların: {}"),
+        "ob_finish_orb" => ("The orb says hello once and points at one thing to try.", "Küre bir kez merhaba der ve denenecek bir şey gösterir."),
+        "ob_finish_again" => ("Settings > About runs this setup again.", "Ayarlar > Hakkında bu kurulumu yeniden çalıştırır."),
         _ => return None,
     })
 }

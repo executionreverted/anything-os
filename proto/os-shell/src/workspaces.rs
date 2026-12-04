@@ -333,6 +333,8 @@ impl Shell {
         let (hues, to) = ((self.ws.hue_of(before), self.ws.hue_of(self.ws.active.id)), self.ws.active.id);
         self.desk.motion.scene_change(before, to, self.ws.active.switched, hues);
         self.workspace_hint(before);
+        // First-run setup's tour waits for a switch (Super+Tab).
+        self.onboard_seen(crate::onboard::Seen::Workspace);
         true
     }
 

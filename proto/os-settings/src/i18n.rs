@@ -560,6 +560,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "l_memory" => ("Memory", "Bellek"),
         "l_gpu" => ("Graphics", "Grafik"),
         "l_uptime" => ("Up for", "Açık kalma süresi"),
+        "l_run_setup" => ("First-run setup", "İlk açılış kurulumu"),
+        "h_run_setup" => ("Language, look, your agent, starter workspaces and the key tour, in the Island.", "Dil, görünüm, ajanın, başlangıç çalışma alanları ve tuş turu; Ada'da."),
+        "run_setup" => ("RUN SETUP AGAIN", "KURULUMU YENİDEN ÇALIŞTIR"),
+        "setup_opened" => ("SETUP IS OPEN IN THE ISLAND", "KURULUM ADA'DA AÇIK"),
         // Values
         "look_auto" => ("AUTO", "OTOMATİK"),
         "theme_paper" => ("PAPER", "KAĞIT"),

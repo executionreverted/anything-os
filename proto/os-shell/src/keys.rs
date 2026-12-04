@@ -85,6 +85,19 @@ impl Shell {
             cx.notify();
             return;
         }
+        // First-run setup: a tour key that reached this surface (no compositor bind took it), then the
+        // setup panel's own keys while it is the top segment.
+        if self.onboard_tour_key(key, m.platform, m.shift) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.onboard_has_keys() {
+            self.onboard_key(key, typed.as_deref(), m.control, m.alt, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "enter" && (m.platform || m.control) {
             if self.desk.typing {
                 self.close_input();
