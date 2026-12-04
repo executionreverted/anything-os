@@ -945,18 +945,19 @@ fn tasks(cx: &Cx) -> Value {
 /// A countdown of `minutes` that notifies when it ends and logs the session; taller tiles count today's.
 fn pomodoro(cx: &Cx) -> Value {
     let minutes = cx.num("minutes").filter(|m| *m > 0.0 && *m <= 600.0).unwrap_or(25.0);
-    let label = match cx.word("label") {
-        l if l.is_empty() => cx.t("Focus", "Odak").to_string(),
-        l => l,
-    };
+    // The tile's header already says "Focus": the face shows a label only when one was asked for.
+    let asked = cx.word("label");
+    let label = if asked.is_empty() { cx.t("Focus", "Odak").to_string() } else { asked.clone() };
     let done = cx.t("Break", "Mola");
-    let timer = el("Timer", json!({
+    let mut timer = el("Timer", json!({
         "key": "pomo",
         "seconds": (minutes * 60.0).round() as i64,
-        "label": label,
         "done": done,
         "on_done": [{ "notify": format!("{label}: {}", cx.t("time for a break", "mola zamanı")) }, { "append": "sessions", "value": "=now" }]
     }));
+    if !asked.is_empty() {
+        timer["props"]["label"] = json!(asked);
+    }
     if cx.rows == 1 {
         return timer;
     }

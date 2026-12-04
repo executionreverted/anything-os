@@ -574,7 +574,8 @@ pub(crate) fn face(a: &Activity, now: f64) -> orb::Face {
     let mask = match a.reading(now) {
         Reading::Done => orb::Mask::Check,
         Reading::Left(s) if s < 60 => orb::Mask::Digits(s as u8),
-        Reading::Left(s) => orb::Mask::Digits(s.div_ceil(60).min(99) as u8),
+        // The leading minute digits of the Island's mm:ss clock (8:51 left reads 8).
+        Reading::Left(s) => orb::Mask::Digits((s / 60).min(99) as u8),
         Reading::Percent(p) => orb::Mask::Digits(percent(p).min(99) as u8),
         Reading::Elapsed(_) | Reading::Live => match a.kind {
             Kind::Recording => orb::Mask::Rec,
@@ -1007,7 +1008,17 @@ mod tests {
         assert_eq!(tea.fraction(T0 + 300.0), Some(0.5));
         // In the last minute the ring is that minute.
         assert_eq!(tea.fraction(T0 + 570.0), Some(0.5));
-        assert_eq!(face(&tea, T0 + 1.0).mask, orb::Mask::Digits(10));
+        assert_eq!(face(&tea, T0).mask, orb::Mask::Digits(10));
+        // Minutes are the Island clock's leading digits: 08:59 left reads 8, 08:51 too.
+        assert_eq!(face(&tea, T0 + 1.0).mask, orb::Mask::Digits(9));
+        assert_eq!(face(&tea, T0 + 69.0).mask, orb::Mask::Digits(8));
+        assert_eq!(clock(531), "08:51");
+        assert_eq!(face(&tea, T0 + 69.0).mask, orb::Mask::Digits((531 / 60) as u8));
+        // The last minute counts seconds down from 59, as the clock does.
+        assert_eq!(face(&tea, T0 + 540.5).mask, orb::Mask::Digits(1));
+        assert_eq!(face(&tea, T0 + 541.0).mask, orb::Mask::Digits(59));
+        assert_eq!(face(&tea, T0 + 543.4).mask, orb::Mask::Digits(57));
+        assert_eq!(face(&tea, T0 + 599.5).mask, orb::Mask::Digits(1));
         assert_eq!(face(&tea, T0 + 555.0).mask, orb::Mask::Digits(45));
         assert_eq!(tea.reading(T0 + 600.0), Reading::Done);
         assert_eq!(face(&tea, T0 + 600.0).mask, orb::Mask::Check);

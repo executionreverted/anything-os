@@ -6,7 +6,8 @@
 //! Conventions:
 //! - `span` is a byte range into the input, `text` is the matched slice (masked for sensitive kinds).
 //! - Dates are normalized to ISO (`2026-12-05`, `2026-12-05T15:00`, `15:00`), relative to `now`.
-//! - A bare weekday ("friday") means its next occurrence including today; "next friday" is strictly after today.
+//! - A weekday ("on friday") means its next occurrence including today; "next friday" is strictly after today.
+//!   A bare one with no modifier, time or preposition ("Agenda for Friday") is a title word, not a date.
 //! - A date written without a year resolves to its next occurrence on or after today.
 
 use chrono::NaiveDateTime;

@@ -22,6 +22,8 @@ pub struct AutoPage {
     /// The rule whose history is open, and its lines (newest first).
     pub open: Option<String>,
     pub history: Vec<Entry>,
+    /// (workspace name, label en, label tr) from defs.json, to name workspaces by their labels.
+    pub labels: Vec<(String, String, String)>,
     pub msg: crate::Msg,
 }
 
@@ -30,6 +32,13 @@ fn lang() -> Lang {
         i18n::Lang::Tr => Lang::Tr,
         _ => Lang::En,
     }
+}
+
+/// A workspace's label in the current language, if defs.json has one.
+fn ws_label(labels: &[(String, String, String)], name: &str) -> Option<String> {
+    let (_, en, tr) = labels.iter().find(|(n, _, _)| n == name)?;
+    let l = if i18n::lang() == i18n::Lang::Tr && !tr.is_empty() { tr } else { en };
+    (!l.is_empty()).then(|| l.clone())
 }
 
 /// "09:00" today, "3.12 09:00" before.
@@ -61,10 +70,12 @@ impl Settings {
                 let home = sys::home_dir();
                 let l = store::load(&home);
                 let history = open.map(|id| store::history(&home, &id, HISTORY_SHOWN)).unwrap_or_default();
-                (l.rules, l.broken, history)
+                let labels = os_wsfiles::listed().into_iter().map(|(n, _, en, tr)| (n, en, tr)).collect::<Vec<_>>();
+                (l.rules, l.broken, history, labels)
             },
-            |this, (rules, broken, history), _| {
-                let changed = this.auto.list.as_ref() != Some(&rules) || this.auto.broken != broken || this.auto.history != history;
+            |this, (rules, broken, history, labels), _| {
+                let changed = this.auto.list.as_ref() != Some(&rules) || this.auto.broken != broken || this.auto.history != history || this.auto.labels != labels;
+                this.auto.labels = labels;
                 this.auto.list = Some(rules);
                 this.auto.broken = broken;
                 this.auto.history = history;
@@ -112,8 +123,9 @@ impl Settings {
     fn automation_row(&mut self, r: &Rule, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let l = lang();
         let id = r.id.clone();
-        let does: Vec<String> = r.actions.iter().map(|a| describe::action(a, l)).collect();
-        let result = r.last_result.clone().filter(|_| r.last_run.is_some());
+        let label = |n: &str| ws_label(&self.auto.labels, n);
+        let does: Vec<String> = r.actions.iter().map(|a| describe::action_with(a, l, &label)).collect();
+        let result = r.last_result.as_deref().filter(|_| r.last_run.is_some()).map(|t| describe::result(t, l, &label));
         let left = div()
             .flex_1()
             .min_w_0()
@@ -168,13 +180,15 @@ impl Settings {
     }
 
     fn automation_history(&self) -> AnyElement {
+        let l = lang();
+        let label = |n: &str| ws_label(&self.auto.labels, n);
         let mut h = div().pl(px(16.0)).pb(px(10.0)).flex().flex_col().gap(px(4.0));
         if self.auto.history.is_empty() {
             return h.child(ui::status(i18n::t("auto_no_history"))).into_any_element();
         }
         for e in &self.auto.history {
             let mark = if !e.ran { i18n::t("auto_skipped") } else if e.ok { i18n::t("auto_ok") } else { i18n::t("auto_failed") };
-            let line = format!("{}   {mark}   {}   {}", when(e.at), e.cause, e.result);
+            let line = format!("{}   {mark}   {}   {}", when(e.at), describe::cause(&e.cause, l), describe::result(&e.result, l, &label));
             h = h.child(ui::mono(line).truncate().text_color(if e.ran && !e.ok { style::text() } else { style::muted() }));
         }
         h.into_any_element()

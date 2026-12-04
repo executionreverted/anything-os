@@ -295,6 +295,26 @@ fn lock_state_path() -> Option<PathBuf> {
 
 // ----- next up -------------------------------------------------------------------------------------
 
+/// The ledger's entries since `since` as card items: reminders that fired, and the agent's other
+/// actions for the user. Left out: automation runs (os-rules' history says more), collection writes
+/// (data the agent keeps for itself) and a remind call whose reminder has since fired (counted once).
+fn ledger_items(entries: &[crate::ledger::Entry], since: u64) -> Vec<Item> {
+    use crate::ledger::Act;
+    let fired = |e: &crate::ledger::Entry| e.act == Act::Reminder && e.call.starts_with("reminder-");
+    let fired_texts: Vec<&str> = entries.iter().filter(|e| e.at >= since && !e.undone && fired(e)).map(|e| e.target.as_str()).collect();
+    let mut items = Vec::new();
+    for e in entries.iter().filter(|e| e.at >= since && !e.undone) {
+        let (kind, detail, open) = match e.act {
+            Act::Reminder if fired(e) => (Kind::Reminder, i18n::t("away_reminder").to_string(), "/bell"),
+            Act::Reminder if fired_texts.contains(&e.target.as_str()) => continue,
+            Act::Automation | Act::Collection | Act::RecordSaved | Act::RecordDeleted => continue,
+            act => (Kind::Change, act.label().upper(), "/ledger"),
+        };
+        items.push(Item { at: e.at, kind, title: clip(&e.target), detail, open: Open::Command(open.into()) });
+    }
+    items
+}
+
 /// The next timed thing within a day: (unix seconds, title, a reminder rather than an event).
 pub(crate) fn next_up(events: &[(i64, String)], reminders: &[(i64, String)], now: i64) -> Option<(i64, String, bool)> {
     let horizon = now + 24 * 3600;
@@ -484,15 +504,7 @@ impl Shell {
             detail: i18n::t("away_finished").to_string(),
             open: f.open.map_or(Open::Nothing, Open::Command),
         }));
-        for e in self.ledger.today.iter().filter(|e| e.at >= since && !e.undone) {
-            let (kind, detail, open) = match e.act {
-                crate::ledger::Act::Reminder if e.call.starts_with("reminder-") => (Kind::Reminder, i18n::t("away_reminder").to_string(), "/bell"),
-                // os-rules' own history says more about a run.
-                crate::ledger::Act::Automation => continue,
-                act => (Kind::Change, act.label().upper(), "/ledger"),
-            };
-            items.push(Item { at: e.at, kind, title: clip(&e.target), detail, open: Open::Command(open.into()) });
-        }
+        items.extend(ledger_items(&self.ledger.today, since));
         items.extend(self.away.turns.iter().filter(|(at, _, _)| *at >= since).map(|(at, label, text)| Item {
             at: *at,
             kind: Kind::Agent,
@@ -878,6 +890,23 @@ mod tests {
         p.idle(1_000, 300);
         p.idle(1_100, 180);
         assert_eq!(p.resume(2_000).map(|b| b.since), Some(700));
+    }
+
+    #[test]
+    fn a_reminder_counts_once_and_collection_writes_not_at_all() {
+        use crate::ledger::{Act, Entry, Undo};
+        let e = |call: &str, at, act, target: &str| Entry { call: call.into(), at, act, target: target.into(), undo: Undo::None, undone: false };
+        let entries = vec![
+            e("c1", 110, Act::Reminder, "call mum"),
+            e("reminder-7-120", 120, Act::Reminder, "call mum"),
+            e("c2", 130, Act::Reminder, "buy milk"),
+            e("c3", 140, Act::RecordSaved, "expenses: 12 lunch"),
+            e("c4", 150, Act::Collection, "expenses"),
+            e("c5", 160, Act::Setting, "dnd"),
+        ];
+        let items = ledger_items(&entries, 100);
+        let kinds: Vec<(u64, Kind)> = items.iter().map(|i| (i.at, i.kind)).collect();
+        assert_eq!(kinds, vec![(120, Kind::Reminder), (130, Kind::Change), (160, Kind::Change)]);
     }
 
     #[test]

@@ -145,24 +145,134 @@ pub fn condition(c: &Condition, lang: Lang) -> String {
     }
 }
 
-pub fn action(a: &Action, lang: Lang) -> String {
+/// Placeholders in words, so a rule's text never shows "{time}" raw: "time" / "saat".
+pub fn words(text: &str, lang: Lang) -> String {
+    const NAMES: [(&str, &str, &str); 9] = [
+        ("time", "time", "saat"),
+        ("date", "date", "tarih"),
+        ("file", "file", "dosya"),
+        ("filename", "file name", "dosya adı"),
+        ("app", "app", "uygulama"),
+        ("workspace", "workspace", "alan"),
+        ("collection", "collection", "koleksiyon"),
+        ("battery", "battery", "pil"),
+        ("rule", "rule", "kural"),
+    ];
+    NAMES.iter().fold(text.to_string(), |t, (k, en, tr)| t.replace(&format!("{{{k}}}"), if lang == Lang::Tr { tr } else { en }))
+}
+
+/// The action in words; a workspace is named by its label (`ws` maps a workspace name to it).
+pub fn action_with(a: &Action, lang: Lang, ws: &dyn Fn(&str) -> Option<String>) -> String {
+    let w = |s: &str| words(s, lang);
     match a {
         Action::Notify { title, text, quiet } => {
-            let shown = title.as_ref().map_or(text.clone(), |ti| format!("{ti}: {text}"));
+            let shown = title.as_ref().map_or(w(text), |ti| format!("{}: {}", w(ti), w(text)));
             fill(t(if *quiet { "a_notify_quiet" } else { "a_notify" }, lang), &[&shown])
         }
         Action::OsCtl(v) => fill(t("a_os_ctl", lang), &[v]),
-        Action::Workspace(w) => fill(t("a_workspace", lang), &[w]),
+        Action::Workspace(n) => fill(t("a_workspace", lang), &[&ws(n).unwrap_or_else(|| n.clone())]),
         Action::Launch(app) => fill(t("a_launch", lang), &[app]),
         Action::Tile { op, id } => fill(t("a_tile", lang), &[op, id]),
-        Action::MoveFile { from: Some(f), to } => fill(t("a_move", lang), &[f, to]),
-        Action::MoveFile { from: None, to } => fill(t("a_move_it", lang), &[to]),
-        Action::CopyFile { from: Some(f), to } => fill(t("a_copy", lang), &[f, to]),
-        Action::CopyFile { from: None, to } => fill(t("a_copy_it", lang), &[to]),
+        Action::MoveFile { from: Some(f), to } => fill(t("a_move", lang), &[&w(f), &w(to)]),
+        Action::MoveFile { from: None, to } => fill(t("a_move_it", lang), &[&w(to)]),
+        Action::CopyFile { from: Some(f), to } => fill(t("a_copy", lang), &[&w(f), &w(to)]),
+        Action::CopyFile { from: None, to } => fill(t("a_copy_it", lang), &[&w(to)]),
         Action::Setting { key, value } => fill(t("a_setting", lang), &[key, value]),
-        Action::Activity { title, minutes: Some(m), .. } => fill(t("a_activity_for", lang), &[&m.to_string(), title]),
-        Action::Activity { title, .. } => fill(t("a_activity", lang), &[title]),
-        Action::Agent(p) => fill(t("a_agent", lang), &[p]),
+        Action::Activity { title, minutes: Some(m), .. } => fill(t("a_activity_for", lang), &[&m.to_string(), &w(title)]),
+        Action::Activity { title, .. } => fill(t("a_activity", lang), &[&w(title)]),
+        Action::Agent(p) => fill(t("a_agent", lang), &[&w(p)]),
+    }
+}
+
+pub fn action(a: &Action, lang: Lang) -> String {
+    action_with(a, lang, &|_| None)
+}
+
+/// A run's result as the engine logged it (English), in `lang`; a workspace is named by its label.
+/// Parts the table does not know stay as logged.
+pub fn result(text: &str, lang: Lang, ws: &dyn Fn(&str) -> Option<String>) -> String {
+    text.split("; ").map(|part| result_part(part, lang, ws)).collect::<Vec<_>>().join("; ")
+}
+
+fn result_part(p: &str, lang: Lang, ws: &dyn Fn(&str) -> Option<String>) -> String {
+    let tr = lang == Lang::Tr;
+    let label = |n: &str| ws(n).unwrap_or_else(|| n.to_string());
+    if let Some(n) = p.strip_prefix("switched to ") {
+        return if tr { format!("{} alanına geçildi", label(n)) } else { format!("switched to {}", label(n)) };
+    }
+    if !tr {
+        return p.to_string();
+    }
+    let split = |s: &str, sep: &str| s.split_once(sep).map(|(a, b)| (a.to_string(), b.to_string()));
+    match p {
+        "notified" => return "bildirildi".into(),
+        "asked the agent" => return "ajana soruldu".into(),
+        "missed: the computer was asleep" => return "kaçırıldı: bilgisayar uykudaydı".into(),
+        _ => {}
+    }
+    if let Some(app) = p.strip_prefix("opened ") {
+        return format!("{app} açıldı");
+    }
+    if let Some(v) = p.strip_prefix("os-ctl ") {
+        return format!("çalıştırıldı: os-ctl {v}");
+    }
+    if let Some(t) = p.strip_prefix("activity ") {
+        return format!("etkinlik: {t}");
+    }
+    if let Some(r) = p.strip_prefix("tile ") {
+        return format!("kutu {r}");
+    }
+    for (verb, done) in [("moved ", "taşındı"), ("copied ", "kopyalandı")] {
+        if let Some((name, dir)) = p.strip_prefix(verb).and_then(|r| split(r, " to ")) {
+            return format!("{name}, {dir} klasörüne {done}");
+        }
+    }
+    if p.starts_with("held: not ") {
+        return "bekletildi: koşul sağlanmıyor".into();
+    }
+    if p.starts_with("skipped: the agent ran") {
+        return "atlandı: ajan bu kural için kısa süre önce çalıştı".into();
+    }
+    if let Some(r) = p.strip_prefix("failed: ") {
+        return format!("başarısız: {r}");
+    }
+    if let Some(r) = p.strip_prefix("stopped: ") {
+        return format!("durduruldu: {r}");
+    }
+    p.to_string()
+}
+
+/// What caused a run (the engine logs it in English), in `lang`.
+pub fn cause(text: &str, lang: Lang) -> String {
+    if lang == Lang::En {
+        return text.to_string();
+    }
+    match text {
+        "plugged in" => "şarja takıldı".into(),
+        "unplugged" => "şarjdan çıkarıldı".into(),
+        "online" => "internet geldi".into(),
+        "offline" => "internet gitti".into(),
+        "idle" => "boşta".into(),
+        "back from idle" => "geri dönüldü".into(),
+        "login" => "oturum açıldı".into(),
+        "new day" => "yeni gün".into(),
+        _ => {
+            if let Some(a) = text.strip_suffix(" opened") {
+                format!("{a} açıldı")
+            } else if let Some(a) = text.strip_suffix(" closed") {
+                format!("{a} kapandı")
+            } else if let Some(a) = text.strip_suffix(" arrived") {
+                format!("{a} geldi")
+            } else if let Some(w) = text.strip_prefix("workspace ") {
+                format!("alan {w}")
+            } else if let Some(c) = text.strip_prefix("collection ").and_then(|r| r.strip_suffix(" changed")) {
+                format!("{c} koleksiyonu değişti")
+            } else if let Some(b) = text.strip_prefix("battery ") {
+                format!("pil {b}")
+            } else {
+                text.to_string()
+            }
+        }
     }
 }
 
@@ -270,6 +380,24 @@ mod tests {
         for k in ["daily", "at", "file", "c_expr", "a_agent", "a_move_it", "a_copy_it", "a_activity", "a_activity_for"] {
             assert!(!t(k, Lang::En).is_empty() && !t(k, Lang::Tr).is_empty(), "{k}");
         }
+    }
+
+    #[test]
+    fn placeholders_labels_and_results_in_words() {
+        let n = Action::Notify { title: None, text: "Time to stand up ({time})".into(), quiet: false };
+        assert_eq!(action(&n, Lang::En), "Notify: Time to stand up (time)");
+        assert_eq!(action(&n, Lang::Tr), "Bildir: Time to stand up (saat)");
+        let ws = |n: &str| (n == "work").then(|| "İş".to_string());
+        assert_eq!(action_with(&Action::Workspace("work".into()), Lang::Tr, &ws), "İş alanına geç");
+        assert_eq!(action_with(&Action::Workspace("play".into()), Lang::En, &ws), "Switch to play");
+        assert_eq!(result("notified", Lang::Tr, &ws), "bildirildi");
+        assert_eq!(result("notified", Lang::En, &ws), "notified");
+        assert_eq!(result("switched to work; opened firefox", Lang::Tr, &ws), "İş alanına geçildi; firefox açıldı");
+        assert_eq!(result("moved a.pdf to ~/Docs", Lang::Tr, &ws), "a.pdf, ~/Docs klasörüne taşındı");
+        assert_eq!(result("something new", Lang::Tr, &ws), "something new");
+        assert_eq!(cause("login", Lang::Tr), "oturum açıldı");
+        assert_eq!(cause("firefox opened", Lang::Tr), "firefox açıldı");
+        assert_eq!(cause("09:00", Lang::Tr), "09:00");
     }
 
     #[test]

@@ -4,7 +4,6 @@
     "props": {
       "done": "Break",
       "key": "pomo",
-      "label": "Focus",
       "on_done": [
         {
           "notify": "Focus: time for a break"

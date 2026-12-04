@@ -464,9 +464,9 @@ fn timer(cx: &Cx) -> Result<Value, String> {
     }
     let label = cx.text_or("label", if mode == "stopwatch" { "Stopwatch" } else { "Timer" }, if mode == "stopwatch" { "Kronometre" } else { "Zamanlayıcı" });
     let timer = if mode == "stopwatch" {
-        el("Timer", json!({ "key": "watch", "mode": "stopwatch", "label": label }))
+        el("Timer", json!({ "key": "watch", "mode": "stopwatch" }))
     } else {
-        el("Timer", json!({ "key": "timer", "mode": "countdown", "seconds": (minutes * 60.0).round() as i64, "label": label,
+        el("Timer", json!({ "key": "timer", "mode": "countdown", "seconds": (minutes * 60.0).round() as i64,
             "done": cx.t("Done", "Bitti"), "on_done": { "notify": format!("{label}: {}", cx.t("time is up", "süre doldu")) } }))
     };
     // A tall countdown also counts today's finished runs.
@@ -478,6 +478,7 @@ fn timer(cx: &Cx) -> Result<Value, String> {
         t["props"]["on_done"] = json!([{ "notify": format!("{label}: {}", cx.t("time is up", "süre doldu")) }, { "append": "runs", "value": "=now" }]);
         col(vec![t, runs])
     };
+    // The tile's title is the label: the face does not repeat it.
     Ok(json!({ "title": label, "spec": spec }))
 }
 

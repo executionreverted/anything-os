@@ -57,8 +57,19 @@ fn en_next_friday_is_strictly_after_today() {
 
 #[test]
 fn en_plain_weekday_includes_today() {
-    assert_eq!(txt("friday", Kind::RelativeDay), "2026-12-04");
+    assert_eq!(txt("on friday", Kind::RelativeDay), "2026-12-04");
     assert_eq!(txt("on monday", Kind::RelativeDay), "2026-12-07");
+}
+
+#[test]
+fn a_bare_weekday_in_a_title_is_not_a_date() {
+    for t in ["Agenda for Friday", "friday", "Friday notes", "Pazartesi toplantı notları", "cuma"] {
+        assert!(!kinds(t).iter().any(|k| matches!(k, Kind::RelativeDay | Kind::Date | Kind::DateTime)), "{t}");
+    }
+    assert_eq!(txt("by friday", Kind::RelativeDay), "2026-12-04");
+    assert_eq!(txt("cuma günü", Kind::RelativeDay), "2026-12-04");
+    assert_eq!(txt("friday 5pm", Kind::DateTime), "2026-12-04T17:00");
+    assert_eq!(txt("this friday", Kind::RelativeDay), "2026-12-04");
 }
 
 #[test]
@@ -108,7 +119,7 @@ fn tr_bugun_dun_obur_gun() {
 
 #[test]
 fn tr_pazartesi_and_haftaya_sali() {
-    assert_eq!(txt("pazartesi", Kind::RelativeDay), "2026-12-07");
+    assert_eq!(txt("pazartesi günü", Kind::RelativeDay), "2026-12-07");
     assert_eq!(txt("haftaya salı", Kind::RelativeDay), "2026-12-08");
     assert_eq!(txt("gelecek cuma", Kind::RelativeDay), "2026-12-11");
     assert_eq!(txt("bu cuma", Kind::RelativeDay), "2026-12-04");

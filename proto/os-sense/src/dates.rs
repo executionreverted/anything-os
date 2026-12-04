@@ -148,12 +148,22 @@ pub fn detect(text: &str, now: NaiveDateTime, out: &mut Vec<Entity>) {
         push(text, m.start(), m.end(), today + Duration::days(off), true, out);
     }
 
-    // [next|this|gelecek|bu] weekday.
+    // [next|this|gelecek|bu] weekday. A bare weekday name ("Agenda for Friday") is a title word more
+    // often than a date: it counts only with a modifier, a time, a preposition before it (on, by,
+    // until...) or a Turkish "günü"/"saat" after it.
     for c in re!(format!(r"(?i)\b(?:(next|this|coming|gelecek|haftaya|[öo]n[üu]m[üu]zdeki|bu)[ \t]+)?({WEEKDAYS})\b")).captures_iter(text) {
         let m = c.get(0).unwrap();
         let Some(wd) = weekday_of(&c[2]) else { continue };
         let strict = c.get(1).is_some_and(|p| matches!(fold(p.as_str()).as_str(), "next" | "coming" | "gelecek" | "haftaya" | "onumuzdeki"));
+        let before = out.len();
         push(text, m.start(), m.end(), weekday_date(today, wd, strict), true, out);
+        let qualified = c.get(1).is_some()
+            || out.last().is_some_and(|e| e.kind == Kind::DateTime)
+            || re!(r"(?i)\b(?:on|by|until|till|before|after|from|at)[ \t]+$").is_match(&text[..m.start()])
+            || re!(r"(?i)^[ \t]+(?:g[üu]n[üu]|g[üu]n|ak[şs]am[ıi]|sabah[ıi]|saat)\b").is_match(&text[m.end()..]);
+        if !qualified {
+            out.truncate(before);
+        }
     }
 
     // in 3 days / 2 weeks, 3 gün sonra / 2 hafta sonra.
