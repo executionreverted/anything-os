@@ -174,6 +174,11 @@ fn as_secondary(el: &Value) -> Option<Value> {
             Some(json!({ "type": "Sparkline", "props": s }))
         }
         "Badge" | "Progress" => Some(bare(el)),
+        // A row stays a row: a second big number beside the hero would compete with it.
+        "KeyValue" => {
+            let row = p.get("items")?.as_array()?.first()?.clone();
+            Some(json!({ "type": "KeyValue", "props": { "items": [row] } }))
+        }
         _ => as_metric(el),
     }
 }
@@ -395,7 +400,7 @@ mod tests {
         let kv = json!({ "type": "KeyValue", "props": { "items": [{ "key": "Branch", "value": "{{branch}}" }, { "key": "Took", "value": "{{secs}} s" }] } });
         let d = derive(&kv);
         assert_eq!(d[0].1[0], json!({ "type": "Metric", "props": { "label": "Branch", "value": "{{branch}}" } }));
-        assert_eq!(d[1].1[0]["children"][1]["props"]["label"], "Took", "the next row is the secondary");
+        assert_eq!(d[1].1[0]["children"][1]["props"]["items"][0]["key"], "Took", "the next row is the secondary, as a row");
         let prose = json!({ "type": "Stack", "children": [{ "type": "Text", "props": { "text": "Call the bank." } }] });
         assert!(derive(&prose).is_empty(), "no hero, no made-up glance");
         let lone = metric("CPU", "{{cpu}}");
