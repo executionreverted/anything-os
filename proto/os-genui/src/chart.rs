@@ -94,7 +94,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let range = range(&data, props::num(el, "min"), props::num(el, "max"), kind == Kind::Bar);
         let highlight = props::num(el, "highlight").map(|h| h as usize).filter(|&h| h < data.len());
         let pal = *self.pal();
-        let hot = if props::demoted(el) { pal.fg } else { style::red() }; // red: KEY-DATUM
+        // The highlighted point is the one thing to look at: the action colour.
+        let hot = if props::demoted(el) { pal.fg } else { style::accent() };
         let labels = props::strings(el, "labels");
         let has_labels = !labels.is_empty();
         // Inside a tile the plot takes what the header and axis rows leave (each a label line + gap).

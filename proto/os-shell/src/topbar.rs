@@ -708,7 +708,7 @@ impl Bar {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
         if let Some(s) = style::shadow_island(os_ui::look::look().tier) {
             el = el.shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0.0, 0.0, 0.0, s.alpha),
+                color: style::shadow_color(s.alpha),
                 offset: point(px(s.x), px(s.y)),
                 blur_radius: px(s.blur),
                 spread_radius: px(0.0),

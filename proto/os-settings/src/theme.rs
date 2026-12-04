@@ -1,6 +1,7 @@
 //! The OS look outside the GPUI apps, through `os-theme` (it validates, backs up to ~/attic, writes
-//! ~/.config/os/theme.toml and reloads Hyprland, GTK, hypridle …). Colours are not offered: the
-//! palette is mono and the accent carries meaning, so only sizes, shape and idle times are exposed.
+//! ~/.config/os/theme.toml and reloads Hyprland, GTK, hypridle …). Colours are not offered one by one:
+//! picking a colour theme (Paper, Graphite, Signal) writes its whole palette (`set_palette`), so the
+//! lock screen, the launcher and GTK apps follow the GPUI apps. Sizes, shape and idle times are exposed.
 use crate::sys::{run, run_for, CmdErr};
 use std::collections::HashMap;
 
@@ -55,6 +56,32 @@ pub fn set_value(key: &str, value: &str) -> Result<(), CmdErr> {
     run_for("os-theme", &["set", &format!("{key}={value}")], 30).map(|_| ())
 }
 
+/// The os-theme palette keys for a colour theme: the os-ui tokens, so everything outside the GPUI
+/// apps (lock screen, fuzzel, GTK) matches them. `accent` is the alarm red, as in the shipped file.
+pub fn palette(theme: os_ui::look::Theme) -> Vec<(&'static str, String)> {
+    let t = os_ui::style::tokens_of(theme);
+    let hex = |c: u32| format!("#{c:06x}");
+    vec![
+        ("bg", hex(t.desk)),
+        ("tile", hex(t.panel)),
+        ("edge", hex(t.seam)),
+        ("edge_lit", hex(t.seam_lit)),
+        ("key", hex(t.well)),
+        ("text", hex(t.ink)),
+        ("muted", hex(t.ink2)),
+        ("faint", hex(t.ink3)),
+        ("accent", hex(t.needs)),
+        ("gtk_theme", if theme.is_light() { "adw-gtk3" } else { "adw-gtk3-dark" }.to_string()),
+    ]
+}
+
+/// Writes a colour theme's palette and applies it (one os-theme run, one reload).
+pub fn set_palette(theme: os_ui::look::Theme) -> Result<(), CmdErr> {
+    let args: Vec<String> = std::iter::once("set".to_string()).chain(palette(theme).into_iter().map(|(k, v)| format!("{k}={v}"))).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_for("os-theme", &args, 30).map(|_| ())
+}
+
 /// Drops every user override (backed up first) and applies the shipped look.
 pub fn reset() -> Result<(), CmdErr> {
     run_for("os-theme", &["reset"], 30).map(|_| ())
@@ -63,6 +90,17 @@ pub fn reset() -> Result<(), CmdErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palettes_follow_the_tokens() {
+        let paper = palette(os_ui::look::Theme::Paper);
+        assert!(paper.contains(&("bg", "#e3e1db".to_string())));
+        assert!(paper.contains(&("gtk_theme", "adw-gtk3".to_string())));
+        let graphite = palette(os_ui::look::Theme::Graphite);
+        assert!(graphite.contains(&("text", "#eceae4".to_string())));
+        assert!(graphite.contains(&("gtk_theme", "adw-gtk3-dark".to_string())));
+        assert!(paper.iter().all(|(k, v)| *k == "gtk_theme" || (v.len() == 7 && v.starts_with('#'))));
+    }
 
     #[test]
     fn parses_get_and_keys() {

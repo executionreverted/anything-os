@@ -453,8 +453,8 @@ impl Shell {
             .opacity(openness)
             .bg(gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.0),
-                gpui::linear_color_stop(gpui::rgba(0x000000b8), 1.0),
+                gpui::linear_color_stop(style::scrim_at(0.0), 0.0),
+                gpui::linear_color_stop(style::scrim_at(if style::is_light() { 0.9 } else { 1.0 }), 1.0),
             ));
         // Light: a hairline under the text whose glow falls towards the bottom of the screen.
         // A soft pool of cold light below the line: a blurred shadow cast downwards by an invisible bar, so
@@ -467,7 +467,7 @@ impl Shell {
             .h(px(8.0))
             .opacity(openness)
             .shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0.62, 0.55, 0.88, 0.26),
+                color: agent_light(0.26),
                 offset: gpui::point(px(0.0), px(40.0)),
                 blur_radius: px(80.0),
                 spread_radius: px(30.0),
@@ -480,18 +480,18 @@ impl Shell {
             .w(px(line_w))
             .h(px(1.0))
             .opacity(openness)
-            .bg(gpui::rgba(if dragging { 0xf4f7ffff } else { 0xe4ecff8c }))
+            .bg(if dragging { style::agent() } else { gpui::Rgba { a: 0.7, ..style::agent() } })
             .shadow(vec![
                 // A tight bright spill right under the line, and a wide faint one reaching the screen's edge.
                 gpui::BoxShadow {
-                    color: gpui::hsla(0.62, 0.6, 0.92, 0.32),
+                    color: agent_light(0.32),
                     offset: gpui::point(px(0.0), px(10.0)),
                     blur_radius: px(26.0),
                     spread_radius: px(2.0),
                     inset: false,
                 },
                 gpui::BoxShadow {
-                    color: gpui::hsla(0.62, 0.5, 0.9, 0.14),
+                    color: agent_light(0.14),
                     offset: gpui::point(px(0.0), px(44.0)),
                     blur_radius: px(90.0),
                     spread_radius: px(18.0),
@@ -771,4 +771,11 @@ fn layer(seg_w: f32, w: f32, h: Option<f32>, alpha: f32) -> gpui::Div {
         .w(px(w))
         .when_some(h, |d, h| d.h(px(h)))
         .opacity(alpha)
+}
+
+/// The agent's light under the input line: cold ice on the dark themes, the agent blue (fainter) on paper.
+fn agent_light(alpha: f32) -> gpui::Hsla {
+    let mut c = gpui::Hsla::from(style::agent());
+    c.a = if style::is_light() { alpha * 0.6 } else { alpha };
+    c
 }

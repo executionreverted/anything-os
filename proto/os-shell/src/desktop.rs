@@ -435,7 +435,7 @@ impl Shell {
                         .rounded(px(style::RADIUS))
                         .border_1()
                         .border_color(style::faint())
-                        .bg(gpui::rgba(0xffffff06))
+                        .bg(style::ink_alpha(0.03))
                         .into_any_element(),
                 );
                 on_top.push(self.render_tile(id, &d, cx));

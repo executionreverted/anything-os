@@ -983,7 +983,7 @@ impl Hub {
             .rounded(px(6.0))
             .bg(if open { style::key() } else { style::bg() })
             .border_1()
-            .border_color(if open { style::edge_lit() } else if error { gpui::rgba(0xff2a1a55) } else { style::edge() })
+            .border_color(if open { style::edge_lit() } else if error { gpui::Rgba { a: 0.35, ..style::red() } } else { style::edge() }) // red: NEEDS-YOU
             .cursor_pointer()
             .hover(|s| s.bg(style::key()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::key_hover()))
@@ -1042,10 +1042,10 @@ impl Hub {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::rgba(0xff2a1a40) } else { style::edge() }))
+            .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::Rgba { a: 0.25, ..style::red() } } else { style::edge() }))
             // red: NEEDS-YOU (an error the session hit)
             .child(label(text, color).when(clickable, |d| d.text_color(if *error { style::red() } else { style::muted() })))
-            .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::rgba(0xff2a1a40) } else { style::edge() }))
+            .child(div().flex_1().h(px(1.0)).bg(if *error { gpui::Rgba { a: 0.25, ..style::red() } } else { style::edge() }))
             .when(clickable, |d| {
                 d.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
@@ -1103,7 +1103,7 @@ impl Hub {
                 .flex_col()
                 .gap(px(4.0))
                 .child(stamp(harness.cap().to_string(), *ts))
-                .child(self.copyable(markdown(text, 13.0, gpui::rgba(0xdcdcdcff), &format!("a{ix}")), text, cx))
+                .child(self.copyable(markdown(text, 13.0, style::text(), &format!("a{ix}")), text, cx))
                 .into_any_element(),
             Item::Tool { .. } => self.tool_run(std::slice::from_ref(it), cx).into_any_element(),
             Item::Note { .. } => self.note_el(it, cx),

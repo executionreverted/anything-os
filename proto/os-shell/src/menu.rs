@@ -520,7 +520,7 @@ impl Shell {
             .border_color(glass.edge)
             .when_some(style::shadow_island(tier), |d, s| {
                 d.shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, s.alpha),
+                    color: style::shadow_color(s.alpha),
                     offset: point(px(s.x), px(s.y)),
                     blur_radius: px(s.blur),
                     spread_radius: px(0.0),

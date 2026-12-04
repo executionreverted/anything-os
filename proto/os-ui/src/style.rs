@@ -1,45 +1,241 @@
-//! Visual language: Nothing (black and white, dot matrix, a single red) +
-//! Teenage Engineering (chunky modules, numbered monospace labels, key-like buttons),
-//! in a room with light: modules are smoked acrylic slabs over a dim achromatic field.
+//! Visual language: Paper Instrument. The desktop is a light instrument panel (Teenage Engineering):
+//! warm paper surfaces, graphite ink, 1 px seams between modules, mono labels that carry real data, and
+//! colour only where it has a job: orange is the action / the active thing, blue is the agent (its
+//! presence and the text it wrote), red is only NEEDS-YOU (plus the key datum and destructive keys, the
+//! red ledger). Nothing's 7×7 dot glyphs stay the display voice, printed as ink on paper or on a plate.
+//! Tiles and workspaces may own one hue from the plate ring (`Plate`), at most two plates per scene.
+//!
+//! Three themes share one token table (`Tokens`): Paper (default, light), Graphite (its dark variant,
+//! never black) and Signal (graphite with acid poster blocks). The theme comes from settings.json
+//! `"theme"` (look.rs) and every function here reads it, so call sites stay theme-free.
 //!
 //! `text`, `muted`, `faint`, `red` (the theme's `accent`), the fonts and `RADIUS` mirror the
-//! shipped defaults in /etc/os/theme/theme.toml. Glass, field and motion tokens are not theme keys.
-use gpui::{rgb, rgba, Rgba};
+//! shipped defaults in /etc/os/theme/theme.toml (os-theme renders everything outside the GPUI apps).
+use gpui::{rgb, rgba, Hsla, Rgba};
 
-use crate::look::Tier;
+use crate::look::{self, Theme, Tier};
 
-pub fn bg() -> Rgba { rgb(0x000000) }
-pub fn tile() -> Rgba { rgb(0x0f0f0f) }
-pub fn tile_hover() -> Rgba { rgb(0x161616) }
-/// A module inside an app window (cards, the main pane, the search field): a light lift over the
-/// window glass (`Level::Window`), so it reads raised instead of a dark hole.
-pub fn card() -> Rgba { rgba(0xffffff08) }
-pub fn card_hover() -> Rgba { rgba(0xffffff10) }
-pub fn edge() -> Rgba { rgb(0x1a1a1a) }
-/// Hover / focus edge.
-pub fn edge_lit() -> Rgba { rgb(0x333333) }
+/// One theme's colours, as 0xRRGGBB. Every text pair used on these surfaces is checked against WCAG
+/// in the tests below: body ink ≥ 4.5:1, labels (`faint`) ≥ 3:1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tokens {
+    /// L0: the desk (the field behind everything, sunken wells inside a window).
+    pub desk: u32,
+    /// L1: tiles and app window bodies.
+    pub panel: u32,
+    /// L2: raised surfaces (the Island, menus, dropdowns, cards inside a window).
+    pub raised: u32,
+    /// L3: keys and wells.
+    pub well: u32,
+    pub well_hover: u32,
+    /// The 1 px seam between modules, and its hover / focus state.
+    pub seam: u32,
+    pub seam_lit: u32,
+    /// Keycap outlines.
+    pub cap: u32,
+    /// Ink levels: body, secondary, labels.
+    pub ink: u32,
+    pub ink2: u32,
+    pub ink3: u32,
+    /// Unlit matrix dots on a tile.
+    pub dot_off: u32,
+    /// Action / active: a fill (with `action_ink` on it) and a text-safe tone of it.
+    pub action: u32,
+    pub action_ink: u32,
+    pub action_text: u32,
+    /// The agent: presence fills and marks, and a text-safe tone for what it wrote.
+    pub agent: u32,
+    pub agent_text: u32,
+    /// NEEDS-YOU / destructive / the key datum (the red ledger).
+    pub needs: u32,
+    /// A healthy state (fills only, never text).
+    pub ok: u32,
+    /// The theme's opposite slab (the old ceramic): one important fact, opt-in by the agent.
+    pub slab: u32,
+    pub slab_ink: u32,
+    /// The shadow tint (light themes cast a warm, soft shadow; dark ones a black one).
+    pub shadow: u32,
+}
+
+/// Paper Instrument (TE-led, light). Values from the design research, §6.3 System A.
+pub const PAPER: Tokens = Tokens {
+    desk: 0xE3E1DB,
+    panel: 0xECEAE4,
+    raised: 0xF7F6F2,
+    // Keys are white caps with a seam (TE), not grey wells: the recess is the desk itself (`bg`).
+    well: 0xFBFAF7,
+    well_hover: 0xEEECE6,
+    seam: 0xCFCBC1,
+    seam_lit: 0x8C8980,
+    cap: 0xBDB9AF,
+    ink: 0x151513,
+    ink2: 0x57554F,
+    ink3: 0x78756C,
+    dot_off: 0xD3D0C8,
+    action: 0xFF5F1F,
+    action_ink: 0x151513,
+    action_text: 0xB23E00,
+    agent: 0x2F5BFF,
+    agent_text: 0x2A4FE0,
+    needs: 0xC21D15,
+    ok: 0x1FA463,
+    slab: 0x1F1F1D,
+    slab_ink: 0xECEAE4,
+    shadow: 0x3A332A,
+};
+
+/// Paper's dark variant: graphite, never black.
+pub const GRAPHITE: Tokens = Tokens {
+    desk: 0x191918,
+    panel: 0x1F1F1D,
+    raised: 0x2A2A27,
+    well: 0x34332F,
+    well_hover: 0x3D3C37,
+    seam: 0x3A3935,
+    seam_lit: 0x6B6963,
+    cap: 0x45443F,
+    ink: 0xECEAE4,
+    ink2: 0xA3A099,
+    ink3: 0x807D76,
+    dot_off: 0x2C2B28,
+    action: 0xFF6A2B,
+    action_ink: 0x151513,
+    action_text: 0xFF6A2B,
+    agent: 0x5C83FF,
+    agent_text: 0x6F92FF,
+    needs: 0xFF5A4A,
+    ok: 0x1FA463,
+    slab: 0xECEAE4,
+    slab_ink: 0x151513,
+    shadow: 0x000000,
+};
+
+/// Signal (Marathon-led): graphite with acid poster blocks.
+pub const SIGNAL: Tokens = Tokens {
+    desk: 0x17181B,
+    panel: 0x202226,
+    raised: 0x2A2D32,
+    well: 0x33363C,
+    well_hover: 0x3C4047,
+    seam: 0x383B42,
+    seam_lit: 0x6E727A,
+    cap: 0x4A4E56,
+    ink: 0xF1F1EC,
+    ink2: 0x9EA1A8,
+    ink3: 0x7E828A,
+    dot_off: 0x2E3136,
+    action: 0xC8FF2E,
+    action_ink: 0x111111,
+    action_text: 0xC8FF2E,
+    agent: 0x2EE6FF,
+    agent_text: 0x2EE6FF,
+    needs: 0xFF5784,
+    ok: 0x3DDC84,
+    slab: 0xC8FF2E,
+    slab_ink: 0x111111,
+    shadow: 0x000000,
+};
+
+pub fn tokens_of(theme: Theme) -> &'static Tokens {
+    match theme {
+        Theme::Paper => &PAPER,
+        Theme::Graphite => &GRAPHITE,
+        Theme::Signal => &SIGNAL,
+    }
+}
+
+/// The current theme's tokens.
+pub fn tokens() -> &'static Tokens {
+    tokens_of(look::theme())
+}
+
+pub fn theme() -> Theme {
+    look::theme()
+}
+
+/// Light surfaces with dark ink (Paper).
+pub fn is_light() -> bool {
+    look::theme().is_light()
+}
+
+/// `c` at alpha `a` (0..=255).
+fn with_alpha(c: u32, a: u32) -> Rgba {
+    rgba(c << 8 | a.min(255))
+}
+
+/// The ink at a given alpha: hairlines, washes and overlays that must follow the theme.
+pub fn ink_alpha(a: f32) -> Rgba {
+    with_alpha(tokens().ink, (a.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+
+pub fn bg() -> Rgba { rgb(tokens().desk) }
+pub fn tile() -> Rgba { rgb(tokens().panel) }
+pub fn tile_hover() -> Rgba { mix(tokens().panel, tokens().raised, 0.5) }
+/// A module inside an app window (cards, the main pane, the search field): one level up from the
+/// window body, so it reads raised instead of a hole.
+pub fn card() -> Rgba {
+    match theme() {
+        Theme::Paper => rgb(PAPER.raised),
+        _ => rgba(0xffffff08),
+    }
+}
+pub fn card_hover() -> Rgba {
+    match theme() {
+        Theme::Paper => rgb(0xFBFAF7),
+        _ => rgba(0xffffff10),
+    }
+}
+/// The 1 px seam.
+pub fn edge() -> Rgba { rgb(tokens().seam) }
+/// Hover / focus seam.
+pub fn edge_lit() -> Rgba { rgb(tokens().seam_lit) }
 /// Keycap outline (tile index, small keys).
-pub fn cap() -> Rgba { rgb(0x2a2a2a) }
-/// Lit top edge of a module: a 1px line that reads as light catching a machined surface.
-pub fn bevel() -> Rgba { rgba(0xffffff0d) }
-pub fn key() -> Rgba { rgb(0x1d1d1d) }
-pub fn key_hover() -> Rgba { rgb(0x262626) }
-pub fn text() -> Rgba { rgb(0xf2f2f2) }
-pub fn muted() -> Rgba { rgb(0x9a9da3) }
-/// Decorative only: never the sole carrier of information.
-pub fn faint() -> Rgba { rgb(0x5a5d63) }
-pub fn dot_off() -> Rgba { rgb(0x1c1c1c) }
+pub fn cap() -> Rgba { rgb(tokens().cap) }
+/// Lit top edge of a module. Paper has no bevel (print, not glass): it is transparent there.
+pub fn bevel() -> Rgba {
+    match theme() {
+        Theme::Paper => rgba(0x00000000),
+        _ => rgba(0xffffff0d),
+    }
+}
+pub fn key() -> Rgba { rgb(tokens().well) }
+pub fn key_hover() -> Rgba { rgb(tokens().well_hover) }
+pub fn text() -> Rgba { rgb(tokens().ink) }
+pub fn muted() -> Rgba { rgb(tokens().ink2) }
+/// Labels and decoration: ≥ 3:1, so it may carry a mono label but never body text.
+pub fn faint() -> Rgba { rgb(tokens().ink3) }
+pub fn dot_off() -> Rgba { rgb(tokens().dot_off) }
 /// Unlit dots on a tile: visible enough to read as matrix texture.
-pub fn dot_off_tile() -> Rgba { rgb(0x1f1f1f) }
-pub fn peg() -> Rgba { rgb(0x161616) }
-/// The single accent. It has exactly three meanings (the red ledger): NEEDS-YOU, KEY-DATUM,
-/// DESTRUCTIVE. Every call site carries a `// red: <meaning>` tag.
-pub fn red() -> Rgba { rgb(0xff2a1a) }
-/// Changed or fresh matrix dots flash at full white for one beat over the f2f2f2 rest ink.
-pub fn flash() -> Rgba { rgb(0xffffff) }
+pub fn dot_off_tile() -> Rgba { rgb(tokens().dot_off) }
+pub fn peg() -> Rgba { mix(tokens().panel, tokens().well, 0.5) }
+/// Red has exactly three meanings (the red ledger): NEEDS-YOU, KEY-DATUM, DESTRUCTIVE. Every call
+/// site carries a `// red: <meaning>` tag. The tone is text-safe on every surface of the theme.
+pub fn red() -> Rgba { rgb(tokens().needs) }
+/// Action / active, as a fill (`accent_ink` on it).
+pub fn accent() -> Rgba { rgb(tokens().action) }
+pub fn accent_ink() -> Rgba { rgb(tokens().action_ink) }
+/// Action / active as text or a 1 px mark.
+pub fn accent_text() -> Rgba { rgb(tokens().action_text) }
+/// The agent's presence (fills, dots, marks).
+pub fn agent() -> Rgba { rgb(tokens().agent) }
+/// Text the agent wrote, or a label that names it.
+pub fn agent_text() -> Rgba { rgb(tokens().agent_text) }
+/// A healthy state (fills only).
+pub fn ok() -> Rgba { rgb(tokens().ok) }
+/// The key datum's ink for a `tone`: red when the value is bad or a warning (it needs you), the action
+/// colour (text-safe tone) when it is simply the one thing to look at (`accent`).
+pub fn datum(tone: &str) -> Rgba {
+    match tone {
+        "bad" | "warn" => red(), // red: KEY-DATUM
+        _ => accent_text(),
+    }
+}
 
-/// A material: translucent fill, 1 px edge, and a lit top bevel running left → right
-/// (one key light at 11 o'clock, so the left end is brighter).
+/// Changed or fresh matrix dots flash in the action colour for one beat over the rest ink.
+pub fn flash() -> Rgba { rgb(tokens().action) }
+
+/// A material: fill, 1 px edge, and a top bevel running left → right (dark themes only: one key light at
+/// 11 o'clock, so the left end is brighter; on paper the bevel is transparent and a soft shadow lifts it).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glass {
     pub fill: Rgba,
@@ -49,36 +245,49 @@ pub struct Glass {
     pub edge_lit: Rgba,
     pub bevel_l: Rgba,
     pub bevel_r: Rgba,
-    /// The ice tint, painted over the fill only while the agent is active.
+    /// The agent tint, painted over the fill only while the agent is active.
     pub tint: Option<Rgba>,
 }
 
-/// G1 smoked acrylic: tiles (numbers, status, short labels). Fill α 0.72 on both tiers.
+/// An opaque material from the token table.
+fn solid_glass(fill: u32, hover: u32, t: &Tokens) -> Glass {
+    let clear = rgba(0x00000000);
+    Glass { fill: rgb(fill), fill_hover: rgb(hover), fill_dense: rgb(fill), edge: rgb(t.seam), edge_lit: rgb(t.seam_lit), bevel_l: clear, bevel_r: clear, tint: None }
+}
+
+/// G1: tiles (numbers, status, short labels).
 pub fn g1() -> Glass {
-    Glass {
-        fill: rgba(0x101113b8),
-        fill_hover: rgba(0x141518c7),
-        fill_dense: rgba(0x0f1012f0),
-        edge: rgba(0xffffff12),
-        edge_lit: rgba(0xffffff26),
-        bevel_l: rgba(0xffffff2e),
-        bevel_r: rgba(0xffffff0f),
-        tint: None,
+    match theme() {
+        Theme::Graphite => Glass {
+            fill: rgba(0x1F1F1Db8),
+            fill_hover: rgba(0x252523c7),
+            fill_dense: rgba(0x1F1F1Df0),
+            edge: rgba(0xffffff12),
+            edge_lit: rgba(0xffffff26),
+            bevel_l: rgba(0xffffff2e),
+            bevel_r: rgba(0xffffff0f),
+            tint: None,
+        },
+        t => {
+            let k = tokens_of(t);
+            solid_glass(k.panel, mix_u32(k.panel, k.raised, 0.5), k)
+        }
     }
 }
 
 /// G2: the surfaces the agent speaks through (dock, caption tab, chips, menus, @picker,
-/// permission keys, the shell's panels): the `Level::Panel` material. Ice only while the agent
-/// listens, thinks or runs a tool.
+/// permission keys, the shell's panels): the `Level::Panel` material. The agent tint shows only while
+/// the agent listens, thinks or runs a tool.
 pub fn g2(tier: Tier, agent_active: bool) -> Glass {
-    Glass { tint: agent_active.then(|| rgba(0xd6e2f00f)), ..surface(Level::Panel, tier) }
+    let tint = with_alpha(tokens().agent, if is_light() { 0x0d } else { 0x12 });
+    Glass { tint: agent_active.then_some(tint), ..surface(Level::Panel, tier) }
 }
 
-/// The surface material scale: how much of the living backdrop (os-backdrop's field and grid) shows
-/// through a surface. One theme value, `window_opacity` (look.rs), sets the window level; panels and
-/// popovers close part of the remaining gap each, so they stay readable over the window under them.
-/// On Full the compositor blurs app windows (Hyprland, switched on by the shell); on Lean there is
-/// no blur budget, so every level is lifted 40% of the way to opaque instead.
+/// The surface material scale. Paper and Signal are opaque printed surfaces (L1 window, L2 panel and
+/// popover). Graphite keeps the glass: one theme value, `window_opacity` (look.rs), sets the window
+/// level; panels and popovers close part of the remaining gap each, so they stay readable over the
+/// window under them. On Full the compositor blurs app windows; on Lean there is no blur budget, so
+/// every level is lifted 40% of the way to opaque instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// App windows (os-term, os-files, os-settings, os-agents): the whole window body.
@@ -90,23 +299,35 @@ pub enum Level {
     Popover,
 }
 
-/// The level's material for the current theme (`look().window_opacity`).
+/// The level's material for the current theme.
 pub fn surface(level: Level, tier: Tier) -> Glass {
-    scale(level, tier, crate::look::look().window_opacity)
+    surface_of(theme(), level, tier, look::look().window_opacity)
 }
 
-/// The scale itself: `opacity` is the theme's window opacity in percent.
+fn surface_of(theme: Theme, level: Level, tier: Tier, opacity: u8) -> Glass {
+    let k = tokens_of(theme);
+    match theme {
+        Theme::Graphite => scale(level, tier, opacity),
+        _ => match level {
+            Level::Window => solid_glass(k.panel, k.panel, k),
+            Level::Panel => solid_glass(k.raised, mix_u32(k.raised, k.panel, 0.4), k),
+            Level::Popover => solid_glass(k.raised, mix_u32(k.raised, k.panel, 0.5), k),
+        },
+    }
+}
+
+/// Graphite's glass scale: `opacity` is the theme's window opacity in percent.
 fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
     let window = f32::from(opacity.min(100)) / 100.0;
     let window = match tier {
         Tier::Full => window,
         Tier::Lean => window + (1.0 - window) * 0.4,
     };
-    // (share of the remaining gap closed, lifted tint, edge alpha): never black, slightly cool.
+    // (share of the remaining gap closed, lifted graphite tint, edge alpha): never black, warm.
     let (close, tint, edge) = match level {
-        Level::Window => (0.0, 0x1a1b1f, 0x14),
-        Level::Panel => (0.3, 0x1c1d21, 0x1a),
-        Level::Popover => (0.6, 0x202125, 0x1f),
+        Level::Window => (0.0, GRAPHITE.panel, 0x1a),
+        Level::Panel => (0.3, 0x252522, 0x22),
+        Level::Popover => (0.6, GRAPHITE.raised, 0x26),
     };
     let alpha = window + (1.0 - window) * close;
     let fill = |rgb: u32, a: f32| rgba(rgb << 8 | (a.clamp(0.0, 1.0) * 255.0).round() as u32);
@@ -124,52 +345,82 @@ fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
 
 /// G3 lens: things that hold (the orb well, keycap wells). Its inner ring is `g3_ring()`.
 pub fn g3() -> Glass {
-    Glass {
-        fill: rgba(0xffffff08),
-        fill_hover: rgba(0xffffff0d),
-        fill_dense: rgba(0xffffff08),
-        edge: rgba(0xffffff1f),
-        edge_lit: rgba(0xffffff33),
-        bevel_l: rgba(0xffffff40),
-        bevel_r: rgba(0xffffff00),
-        tint: None,
+    match theme() {
+        Theme::Paper => {
+            let clear = rgba(0x00000000);
+            Glass {
+                fill: rgba(0x1515130a),
+                fill_hover: rgba(0x15151312),
+                fill_dense: rgba(0x1515130a),
+                edge: rgb(PAPER.seam),
+                edge_lit: rgb(PAPER.seam_lit),
+                bevel_l: clear,
+                bevel_r: clear,
+                tint: None,
+            }
+        }
+        _ => Glass {
+            fill: rgba(0xffffff08),
+            fill_hover: rgba(0xffffff0d),
+            fill_dense: rgba(0xffffff08),
+            edge: rgba(0xffffff1f),
+            edge_lit: rgba(0xffffff33),
+            bevel_l: rgba(0xffffff40),
+            bevel_r: rgba(0xffffff00),
+            tint: None,
+        },
     }
 }
 
 /// The G3 inner ring, inset 3 px. Drawn only on the stage plate (the double edge).
-pub fn g3_ring() -> Rgba { rgba(0xffffff0d) }
-
-/// CERAMIC: the single most important fact today, opt-in by the agent. Ink is `ceramic_ink()`.
-pub fn ceramic() -> Glass {
-    let fill = rgba(0xe8e8e6ff);
-    Glass {
-        fill,
-        fill_hover: fill,
-        fill_dense: fill,
-        edge: rgba(0xffffffff),
-        edge_lit: rgba(0xffffffff),
-        bevel_l: rgba(0xffffffcc),
-        bevel_r: rgba(0xffffffcc),
-        tint: None,
-    }
+pub fn g3_ring() -> Rgba {
+    if is_light() { rgba(0x1515130f) } else { rgba(0xffffff0d) }
 }
 
-pub fn ceramic_ink() -> Rgba { rgb(0x111111) }
+/// The slab (was CERAMIC): the theme's opposite surface for the single most important fact, opt-in by
+/// the agent. Ink is `ceramic_ink()`.
+pub fn ceramic() -> Glass {
+    let k = tokens();
+    let fill = rgb(k.slab);
+    let clear = rgba(0x00000000);
+    Glass { fill, fill_hover: fill, fill_dense: fill, edge: fill, edge_lit: fill, bevel_l: clear, bevel_r: clear, tint: None }
+}
 
-/// The stage plate: solid, its only glass cue the G3 double edge.
-pub fn plate() -> Rgba { rgba(0x0b0b0cff) }
-/// Behind the detail view and the stage.
-pub fn scrim() -> Rgba { rgba(0x0000008c) }
+pub fn ceramic_ink() -> Rgba { rgb(tokens().slab_ink) }
 
-pub fn dot_off_glass() -> Rgba { rgba(0xffffff0f) }
-pub fn dot_off_lens() -> Rgba { rgba(0xffffff0a) }
-pub fn dot_off_ceramic() -> Rgba { rgba(0x0000001a) }
-/// The Glyph strip (the active top bevel). No glow.
-pub fn glyph() -> Rgba { rgba(0xf2f2f2e6) }
-/// Hovered bevel: the uniform bevel on Lean, the peak of the pointer split on Full.
-pub fn bevel_hover() -> Rgba { rgba(0xffffff4d) }
+/// The stage plate.
+pub fn plate() -> Rgba { rgb(tokens().panel) }
+/// Behind the detail view and the stage: an ink veil (lighter on paper, where a heavy dim reads dirty).
+pub fn scrim() -> Rgba {
+    scrim_at(1.0)
+}
+/// The scrim at a share of its full strength (fades).
+pub fn scrim_at(presence: f32) -> Rgba {
+    let a = if is_light() { 0.32 } else { 0.55 };
+    let k = tokens();
+    let base = if is_light() { k.shadow } else { 0x000000 };
+    with_alpha(base, (a * presence.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
 
-/// A drop shadow; it falls down-right from the 11 o'clock key light.
+pub fn dot_off_glass() -> Rgba {
+    if is_light() { rgba(0x1515131c) } else { rgba(0xffffff0f) }
+}
+pub fn dot_off_lens() -> Rgba {
+    if is_light() { rgba(0x15151312) } else { rgba(0xffffff0a) }
+}
+/// Unlit dots on the slab.
+pub fn dot_off_ceramic() -> Rgba {
+    if is_light() { rgba(0xffffff1a) } else { rgba(0x0000001a) }
+}
+/// The Glyph strip (the active top edge). No glow.
+pub fn glyph() -> Rgba { with_alpha(tokens().ink, 0xe6) }
+/// Hovered bevel: the uniform bevel on Lean, the peak of the pointer split on Full. Paper has none.
+pub fn bevel_hover() -> Rgba {
+    if is_light() { rgba(0x00000000) } else { rgba(0xffffff4d) }
+}
+
+/// A drop shadow; it falls down-right from the 11 o'clock key light. On paper it is the elevation
+/// itself (soft, warm, low), in place of the glass blur.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     pub x: f32,
@@ -178,22 +429,33 @@ pub struct Shadow {
     pub alpha: f32,
 }
 
+/// The shadow colour at `alpha`: warm ink on paper, black on the dark themes.
+pub fn shadow_color(alpha: f32) -> Hsla {
+    with_alpha(tokens().shadow, (alpha.clamp(0.0, 1.0) * 255.0).round() as u32).into()
+}
+
 /// A G1 tile while it is dragged. On Lean the caller draws a 2 px offset quad instead.
 pub fn shadow_drag(tier: Tier) -> Option<Shadow> {
-    (tier == Tier::Full).then_some(Shadow { x: 3.0, y: 14.0, blur: 28.0, alpha: 0.55 })
+    let alpha = if is_light() { 0.22 } else { 0.55 };
+    (tier == Tier::Full).then_some(Shadow { x: 3.0, y: 14.0, blur: 28.0, alpha })
 }
 
-/// The G2 island (Full only).
+/// The G2 island and the shell's floating panels. Paper keeps it on Lean too (a shadow is its only
+/// elevation cue); the dark themes keep it for Full.
 pub fn shadow_island(tier: Tier) -> Option<Shadow> {
-    (tier == Tier::Full).then_some(Shadow { x: 4.0, y: 18.0, blur: 40.0, alpha: 0.45 })
+    if is_light() {
+        Some(Shadow { x: 0.0, y: 10.0, blur: 30.0, alpha: 0.16 })
+    } else {
+        (tier == Tier::Full).then_some(Shadow { x: 4.0, y: 18.0, blur: 40.0, alpha: 0.45 })
+    }
 }
 
-/// The recessed G3 orb well (Full only).
+/// The recessed G3 orb well (Full only, dark themes).
 pub fn shadow_well(tier: Tier) -> Option<Shadow> {
-    (tier == Tier::Full).then_some(Shadow { x: 0.0, y: 4.0, blur: 10.0, alpha: 0.6 })
+    (tier == Tier::Full && !is_light()).then_some(Shadow { x: 0.0, y: 4.0, blur: 10.0, alpha: 0.6 })
 }
 
-/// Glass keycap colours. Pressed keys drop the bevel and travel +1 px (tiles +2 px) on Full.
+/// Keycap colours. Pressed keys drop the bevel and travel +1 px (tiles +2 px) on Full.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keycap {
     pub fill: Rgba,
@@ -202,42 +464,155 @@ pub struct Keycap {
     pub bevel: Rgba,
 }
 
+/// On paper a key is a white cap with a seam (TE's keys); on the dark themes a glass key.
 pub fn keycap() -> Keycap {
-    Keycap { fill: rgba(0xffffff0d), fill_pressed: rgba(0xffffff05), edge: rgba(0xffffff1a), bevel: rgba(0xffffff33) }
+    if is_light() {
+        Keycap { fill: rgb(PAPER.well), fill_pressed: rgb(PAPER.well_hover), edge: rgb(PAPER.seam), bevel: rgba(0x00000000) }
+    } else {
+        Keycap { fill: rgba(0xffffff0d), fill_pressed: rgba(0xffffff05), edge: rgba(0xffffff1a), bevel: rgba(0xffffff33) }
+    }
 }
 
 /// Capsule segment rows (6×3 px, gap 3): the current, past and future segment.
-pub fn segment_current() -> Rgba { rgb(0xf2f2f2) }
-pub fn segment_past() -> Rgba { rgba(0xf2f2f280) }
-pub fn segment_future() -> Rgba { rgba(0xffffff26) }
+pub fn segment_current() -> Rgba { rgb(tokens().ink) }
+pub fn segment_past() -> Rgba { with_alpha(tokens().ink, 0x80) }
+pub fn segment_future() -> Rgba { with_alpha(tokens().ink, 0x26) }
+
+/// Geist (OFL, /usr/share/fonts/geist) when it is installed, else the image's older faces.
+fn geist() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let mut dirs = vec![std::path::PathBuf::from("/usr/share/fonts/geist"), std::path::PathBuf::from("/usr/share/fonts/TTF")];
+        dirs.extend(home.map(|h| h.join(".local/share/fonts/geist")));
+        dirs.iter().any(|d| d.join("Geist-Regular.ttf").exists() || d.join("Geist-Regular.otf").exists())
+    })
+}
 
 pub fn mono() -> &'static str {
-    if cfg!(windows) { "Consolas" } else { "JetBrains Mono" }
+    if cfg!(windows) {
+        "Consolas"
+    } else if geist() {
+        "Geist Mono"
+    } else {
+        "JetBrains Mono"
+    }
 }
 
 pub fn sans() -> &'static str {
-    if cfg!(windows) { "Segoe UI" } else { "Inter" }
+    if cfg!(windows) {
+        "Segoe UI"
+    } else if geist() {
+        "Geist"
+    } else {
+        "Inter"
+    }
 }
 
-/// tone -> color. Color only when it carries meaning: the tile's key datum (bad/warn/accent) is red, the rest are grays.
+/// tone -> color. Color only when it carries meaning: bad/warn are the key datum (red), accent is
+/// the action colour, agent the agent's, the rest are inks.
 pub fn tone(t: &str) -> Rgba {
     match t {
-        "bad" | "warn" | "accent" => red(), // red: KEY-DATUM
+        "bad" | "warn" => red(), // red: KEY-DATUM
+        "accent" => accent_text(),
+        "agent" => agent_text(),
         "muted" => muted(),
         _ => text(),
     }
 }
 
-/// Type scale. Everything uses one of these roles.
+/// The plate ring: a tile or a workspace may own one hue (at most two plates per scene). Ink on a
+/// plate is dark, except on blue where it is paper. Red is not a plate: it stays the alarm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Plate {
+    Yellow,
+    Sky,
+    Mint,
+    Pink,
+    Stone,
+    Blue,
+    Orange,
+    Lilac,
+}
+
+impl Plate {
+    pub const ALL: [Plate; 8] = [Plate::Yellow, Plate::Sky, Plate::Mint, Plate::Pink, Plate::Stone, Plate::Blue, Plate::Orange, Plate::Lilac];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Plate::Yellow => "yellow",
+            Plate::Sky => "sky",
+            Plate::Mint => "mint",
+            Plate::Pink => "pink",
+            Plate::Stone => "stone",
+            Plate::Blue => "blue",
+            Plate::Orange => "orange",
+            Plate::Lilac => "lilac",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Plate> {
+        let s = s.trim().to_ascii_lowercase();
+        Plate::ALL.into_iter().find(|p| p.key() == s)
+    }
+
+    /// (fill, ink) as 0xRRGGBB.
+    pub fn colors(self) -> (u32, u32) {
+        match self {
+            Plate::Yellow => (0xFFD23F, 0x151513),
+            Plate::Sky => (0x8FD6FF, 0x151513),
+            Plate::Mint => (0xB7F0A0, 0x151513),
+            Plate::Pink => (0xFFB3C7, 0x151513),
+            Plate::Stone => (0xD9D4C7, 0x151513),
+            Plate::Blue => (0x2F5BFF, 0xF7F6F2),
+            Plate::Orange => (0xFF6A2B, 0x151513),
+            Plate::Lilac => (0xC9B8FF, 0x151513),
+        }
+    }
+
+    pub fn fill(self) -> Rgba { rgb(self.colors().0) }
+    pub fn ink(self) -> Rgba { rgb(self.colors().1) }
+    /// Secondary ink on the plate (≥ 4.5:1 on every plate, tested). Blue has no headroom under its paper
+    /// ink, so its secondary ink is the ink itself.
+    pub fn ink2(self) -> Rgba {
+        let t = if self == Plate::Blue { 0.0 } else { 0.22 };
+        mix(self.colors().1, self.colors().0, t)
+    }
+    /// Seams, unlit dots and keys on the plate: the ink at strength `a` over the plate.
+    pub fn wash(self, a: f32) -> Rgba { mix(self.colors().1, self.colors().0, 1.0 - a.clamp(0.0, 1.0)) }
+}
+
+/// Linear blend of two 0xRRGGBB colours.
+fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |c: u32, s: u32| ((c >> s) & 0xff) as f32;
+    let m = |s: u32| (ch(a, s) + (ch(b, s) - ch(a, s)) * t).round().clamp(0.0, 255.0) as u32;
+    m(16) << 16 | m(8) << 8 | m(0)
+}
+
+fn mix(a: u32, b: u32, t: f32) -> Rgba {
+    rgb(mix_u32(a, b, t))
+}
+
+/// Linear blend of two colours (alpha included): `t` 0 is `a`, 1 is `b`.
+pub fn blend(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let m = |x: f32, y: f32| x + (y - x) * t.clamp(0.0, 1.0);
+    Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
+}
+
+/// Type scale (px): 10 / 12 / 14 / 18 / 24 / 40 / 64 / 96. Everything uses one of these roles.
 pub mod size {
     /// LABEL: mono, uppercase.
     pub const LABEL: f32 = 10.0;
+    /// SMALL: secondary lines, captions.
+    pub const SMALL: f32 = 12.0;
     /// BODY: sans.
     pub const BODY: f32 = 14.0;
     /// LEAD: sans (large text, small headings).
-    pub const LEAD: f32 = 17.0;
+    pub const LEAD: f32 = 18.0;
     /// TITLE: sans, `FontWeight::MEDIUM` (headings).
     pub const TITLE: f32 = 24.0;
+    /// HEAD: a view's headline (sans, semibold).
+    pub const HEAD: f32 = 40.0;
 }
 
 /// Large figures (the `Display` component).
@@ -245,42 +620,96 @@ pub const DISPLAY: f32 = 48.0;
 /// The one big figure of a view.
 pub const HERO: f32 = 88.0;
 
-/// Module corner radius (tiles, menus, trays).
-pub const RADIUS: f32 = 16.0;
+/// The layout grid: 8 px base.
+pub const GRID: f32 = 8.0;
+/// Module corner radius (tiles, menus, trays, panels): small and machined.
+pub const RADIUS: f32 = 6.0;
 /// The detail panel.
-pub const RADIUS_PANEL: f32 = 20.0;
-/// The dock body and the stage plate.
+pub const RADIUS_PANEL: f32 = 8.0;
+/// The dock body and the stage plate: the Island stays a pill (its radius is half its height).
 pub const RADIUS_BODY: f32 = 24.0;
 /// Keys at 44–48 px.
-pub const RADIUS_KEY: f32 = 12.0;
+pub const RADIUS_KEY: f32 = 4.0;
 /// Keys at 22 px.
-pub const RADIUS_KEY_SMALL: f32 = 6.0;
+pub const RADIUS_KEY_SMALL: f32 = 4.0;
 /// The tile index keycap.
-pub const RADIUS_INDEX: f32 = 4.0;
+pub const RADIUS_INDEX: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// WCAG 2 relative luminance of 0xRRGGBB.
+    fn lum(c: u32) -> f64 {
+        let lin = |s: u32| {
+            let v = ((c >> s) & 0xff) as f64 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
+    }
+
+    fn ratio(a: u32, b: u32) -> f64 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
     fn hex(c: Rgba) -> u32 {
         let b = |v: f32| (v * 255.0).round() as u32;
-        b(c.r) << 24 | b(c.g) << 16 | b(c.b) << 8 | b(c.a)
+        b(c.r) << 16 | b(c.g) << 8 | b(c.b)
     }
 
-    fn hexes(g: Glass) -> [u32; 7] {
-        [g.fill, g.fill_hover, g.fill_dense, g.edge, g.edge_lit, g.bevel_l, g.bevel_r].map(hex)
-    }
+    const THEMES: [(&str, Tokens); 3] = [("paper", PAPER), ("graphite", GRAPHITE), ("signal", SIGNAL)];
 
-    #[test]
-    fn g1() {
-        let g = super::g1();
-        assert_eq!(hexes(g), [0x101113b8, 0x141518c7, 0x0f1012f0, 0xffffff12, 0xffffff26, 0xffffff2e, 0xffffff0f]);
-        assert!((g.fill.a - 0.72).abs() < 0.005);
-        assert_eq!(g.tint, None);
+    fn check(name: &str, what: &str, fg: u32, bg: u32, min: f64) {
+        let r = ratio(fg, bg);
+        assert!(r >= min, "{name}: {what} {fg:06x} on {bg:06x} is {r:.2}:1, needs {min}");
     }
 
     #[test]
-    fn surface_scale_by_level_and_tier() {
+    fn body_ink_on_every_surface() {
+        for (name, t) in THEMES {
+            for (s, bg) in [("desk", t.desk), ("panel", t.panel), ("raised", t.raised), ("well", t.well)] {
+                check(name, &format!("ink on {s}"), t.ink, bg, 4.5);
+                check(name, &format!("ink2 on {s}"), t.ink2, bg, 4.5);
+                check(name, &format!("ink3 (labels) on {s}"), t.ink3, bg, 3.0);
+            }
+            check(name, "ink on a hovered key", t.ink, t.well_hover, 4.5);
+        }
+        // Paper's keycap (white cap) carries ink and secondary ink.
+        check("paper", "ink2 on the keycap", PAPER.ink2, 0xFBFAF7, 4.5);
+    }
+
+    #[test]
+    fn role_tones_are_text_safe_on_panels() {
+        for (name, t) in THEMES {
+            for (s, bg) in [("panel", t.panel), ("raised", t.raised)] {
+                check(name, &format!("action text on {s}"), t.action_text, bg, 4.5);
+                check(name, &format!("agent text on {s}"), t.agent_text, bg, 4.5);
+                check(name, &format!("needs-you on {s}"), t.needs, bg, 4.5);
+            }
+            check(name, "needs-you on desk", t.needs, t.desk, 4.5);
+            check(name, "ink on the action fill", t.action_ink, t.action, 4.5);
+            check(name, "ink on the slab", t.slab_ink, t.slab, 4.5);
+            // Seams and unlit dots carry no text but must still read against the panel.
+            assert!(ratio(t.seam, t.panel) >= 1.15, "{name}: seam too faint ({:.2})", ratio(t.seam, t.panel));
+            assert!(ratio(t.dot_off, t.panel) >= 1.05 && ratio(t.ink, t.dot_off) >= 4.5, "{name}: dot contrast");
+        }
+    }
+
+    #[test]
+    fn plates_carry_readable_ink() {
+        for p in Plate::ALL {
+            let (fill, ink) = p.colors();
+            assert!(ratio(ink, fill) >= 4.5, "{} ink {:.2}", p.key(), ratio(ink, fill));
+            assert!(ratio(hex(p.ink2()), fill) >= 4.5, "{} ink2 {:.2}", p.key(), ratio(hex(p.ink2()), fill));
+            assert_eq!(Plate::parse(p.key()), Some(p));
+        }
+        assert_eq!(Plate::parse("red"), None);
+        assert_eq!(Plate::parse(" Yellow "), Some(Plate::Yellow));
+    }
+
+    #[test]
+    fn graphite_glass_scale_by_level_and_tier() {
         let a = |level, tier, o| (scale(level, tier, o).fill.a * 100.0).round() as u32;
         // The shipped 80%: Full 80 / 86 / 92, Lean (lifted 40% to opaque) 88 / 92 / 95.
         assert_eq!([Level::Window, Level::Panel, Level::Popover].map(|l| a(l, Tier::Full, 80)), [80, 86, 92]);
@@ -291,51 +720,40 @@ mod tests {
                 let [w, p, q] = [Level::Window, Level::Panel, Level::Popover].map(|l| scale(l, tier, o));
                 assert!(w.fill.a <= p.fill.a && p.fill.a <= q.fill.a);
                 assert!(w.fill.a <= w.fill_hover.a && w.fill_hover.a <= w.fill_dense.a);
-                // Lifted, never black: the tint alone is at least #1a1a1a.
-                assert!(w.fill.r >= 0x1a as f32 / 255.0 - 0.001);
-            }
-            assert!(scale(Level::Window, Tier::Lean, o).fill.a >= scale(Level::Window, Tier::Full, o).fill.a);
-        }
-        let g = scale(Level::Panel, Tier::Lean, 80);
-        assert_eq!(hexes(g)[3..], [0xffffff1a, 0xffffff2e, 0xffffff38, 0xffffff14]);
-        assert_eq!(g.tint, None);
-        assert_eq!(g2(Tier::Lean, true).tint.map(hex), Some(0xd6e2f00f));
-    }
-
-    #[test]
-    fn g3_ceramic_plate() {
-        assert_eq!(hexes(g3()), [0xffffff08, 0xffffff0d, 0xffffff08, 0xffffff1f, 0xffffff33, 0xffffff40, 0xffffff00]);
-        assert_eq!(hex(g3_ring()), 0xffffff0d);
-        let c = ceramic();
-        assert_eq!((hex(c.fill), hex(c.edge), hex(c.bevel_l), hex(c.bevel_r)), (0xe8e8e6ff, 0xffffffff, 0xffffffcc, 0xffffffcc));
-        assert_eq!(hex(ceramic_ink()), 0x111111ff);
-        assert_eq!(hex(plate()), 0x0b0b0cff);
-        assert_eq!(hex(scrim()), 0x0000008c);
-    }
-
-    #[test]
-    fn ink_and_dots() {
-        assert_eq!(hex(text()), 0xf2f2f2ff);
-        assert_eq!(hex(muted()), 0x9a9da3ff);
-        assert_eq!(hex(faint()), 0x5a5d63ff);
-        assert_eq!(hex(red()), 0xff2a1aff);
-        assert_eq!(hex(flash()), 0xffffffff);
-        assert_eq!(hex(glyph()), 0xf2f2f2e6);
-        assert_eq!([dot_off_glass(), dot_off_lens(), dot_off_ceramic()].map(hex), [0xffffff0f, 0xffffff0a, 0x0000001a]);
-    }
-
-    #[test]
-    fn no_hue_outside_red_and_ice() {
-        let near_gray = |c: Rgba| (c.r - c.b).abs() <= 0.04 && (c.g - c.b).abs() <= 0.04;
-        let levels = [Level::Window, Level::Panel, Level::Popover];
-        let surfaces = levels.into_iter().flat_map(|l| [scale(l, Tier::Full, 80), scale(l, Tier::Lean, 80)]);
-        for g in [super::g1(), g3(), ceramic()].into_iter().chain(surfaces) {
-            for c in [g.fill, g.fill_hover, g.fill_dense, g.edge, g.edge_lit, g.bevel_l, g.bevel_r] {
-                assert!(near_gray(c), "{c:?}");
+                // Graphite, never black.
+                assert!(w.fill.r >= 0x1f as f32 / 255.0 - 0.001);
             }
         }
-        for c in [text(), flash(), glyph(), dot_off_glass(), dot_off_lens(), dot_off_ceramic(), plate()] {
-            assert!(near_gray(c), "{c:?}");
+    }
+
+    #[test]
+    fn paper_surfaces_are_opaque_and_stepped() {
+        for level in [Level::Window, Level::Panel, Level::Popover] {
+            let g = surface_of(Theme::Paper, level, Tier::Lean, 60);
+            assert_eq!(g.fill.a, 1.0, "{level:?}");
+            assert_eq!(g.bevel_l.a, 0.0);
         }
+        // Raised panels are lighter than the window body, which is lighter than the desk.
+        assert!(lum(PAPER.raised) > lum(PAPER.panel) && lum(PAPER.panel) > lum(PAPER.desk));
+        assert!(lum(GRAPHITE.raised) > lum(GRAPHITE.panel) && lum(GRAPHITE.panel) > lum(GRAPHITE.desk));
+        // Graphite is never black.
+        assert!(GRAPHITE.desk > 0x101010 && SIGNAL.desk > 0x101010);
+    }
+
+    #[test]
+    fn surfaces_and_inks_are_neutral() {
+        // Hue lives only in the role tokens and the plates; surfaces, inks and seams stay neutral.
+        for (name, t) in THEMES {
+            for c in [t.desk, t.panel, t.raised, t.well, t.seam, t.ink, t.ink2, t.ink3, t.dot_off] {
+                let (r, g, b) = ((c >> 16) as i32, ((c >> 8) & 0xff) as i32, (c & 0xff) as i32);
+                assert!((r - g).abs() <= 12 && (r - b).abs() <= 24 && (g - b).abs() <= 24, "{name}: {c:06x} is not a neutral");
+            }
+        }
+    }
+
+    #[test]
+    fn mixing() {
+        assert_eq!(mix_u32(0x000000, 0xffffff, 0.5), 0x808080);
+        assert_eq!(mix_u32(0x102030, 0x102030, 0.3), 0x102030);
     }
 }

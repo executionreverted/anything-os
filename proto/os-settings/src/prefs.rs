@@ -1,5 +1,5 @@
 //! Interface preferences in ~/.config/os/settings.json, the file the shell, os-ui and the sound engine
-//! read: "look" (auto | full | lean, os-ui's tier), "reduce_motion", "ui_sounds" (quiet | full | off),
+//! read: "theme" (paper | graphite | signal, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion", "ui_sounds" (quiet | full | off),
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
 //! "desktop_cleanup_days" for custom. Writes merge one key and keep every other one.
@@ -7,6 +7,7 @@ use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
 
 pub const LOOKS: [&str; 3] = ["auto", "full", "lean"];
+pub const THEMES: [&str; 3] = ["paper", "graphite", "signal"];
 pub const UI_SOUNDS: [&str; 3] = ["quiet", "full", "off"];
 pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
 pub const CLEANUPS: [&str; 4] = ["off", "daily", "weekly", "custom"];
@@ -15,6 +16,7 @@ pub const CLEANUP_DAYS: (u64, u64, u64) = (1, 90, 14);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
+    pub theme: String,
     pub look: String,
     pub reduce_motion: bool,
     pub ui_sounds: String,
@@ -32,6 +34,7 @@ pub fn load() -> Prefs {
 pub fn from_value(v: &Value) -> Prefs {
     let pick = |key: &str, allowed: &[&str], default: &str| v[key].as_str().filter(|s| allowed.contains(s)).unwrap_or(default).to_string();
     Prefs {
+        theme: pick("theme", &THEMES, "paper"),
         look: pick("look", &LOOKS, "auto"),
         reduce_motion: v["reduce_motion"].as_bool().unwrap_or(false),
         ui_sounds: pick("ui_sounds", &UI_SOUNDS, "quiet"),

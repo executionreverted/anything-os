@@ -336,7 +336,7 @@ impl Shell {
             .flex_none()
             .w(px(KEY))
             .rounded(px(12.0))
-            .bg(gpui::rgb(0x0b0b0b))
+            .bg(style::cap())
             .pb(px(PLINTH))
             .cursor_pointer()
             // TE key travel: the face sinks 2px into its plinth while pressed (instant, no tween).

@@ -40,11 +40,6 @@ const MAX_FONT_SIZE: f32 = 32.0;
 const HEADER_H: f32 = 40.0;
 const PAD: f32 = 14.0;
 const BELL_MS: u64 = 400;
-/// Selected cells: gray background.
-const SEL_BG: u32 = 0x3a3a3a;
-/// Unfocused (hollow) cursor outline.
-const CURSOR_IDLE: u32 = 0x8a8a8a;
-
 /// Forwards terminal events (wakeups, title, clipboard...) to the UI thread.
 #[derive(Clone)]
 struct Listener(Sender<Event>);
@@ -55,13 +50,41 @@ impl EventListener for Listener {
     }
 }
 
-/// Calm 16-color palette: desaturated hues so output stays readable without turning the screen into a rainbow.
-const PALETTE: [u32; 16] = [
+/// Calm 16-color palettes: desaturated hues so output stays readable without turning the screen into a
+/// rainbow. The dark one sits on graphite; the paper one is printed ink (white maps to greys that still
+/// read on paper, bright white to the ink, so "bold white" output stays visible).
+const PALETTE_DARK: [u32; 16] = [
     0x1a1a1a, 0xff2a1a, 0x9cc58b, 0xe6c36a, 0x8fa8c8, 0xc0a0d0, 0x8cc4c4, 0xc8c8c8, // normal
     0x4a4a4a, 0xff5a4a, 0xb3dba2, 0xf2d68f, 0xa9c1e0, 0xd6bce3, 0xa8dcdc, 0xf2f2f2, // bright
 ];
-const FG: u32 = 0xdcdcdc;
-const BG: u32 = 0x000000;
+const PALETTE_PAPER: [u32; 16] = [
+    0x151513, 0xc21d15, 0x2e7d32, 0x8a5a00, 0x2a4fe0, 0x8a3fa0, 0x1f7272, 0x6b6963, // normal
+    0x57554f, 0xd8301e, 0x3a8f40, 0xa06c00, 0x3d63f0, 0x9c4fb4, 0x268585, 0x151513, // bright
+];
+
+fn palette() -> &'static [u32; 16] {
+    if style::is_light() { &PALETTE_PAPER } else { &PALETTE_DARK }
+}
+
+/// Default text and background: the theme's ink on the window body (the body shows through cells
+/// with the default background).
+fn term_fg() -> u32 {
+    if style::is_light() { style::tokens().ink } else { 0xdcdcdc }
+}
+
+fn term_bg() -> u32 {
+    style::tokens().panel
+}
+
+/// Selected cells.
+fn sel_bg() -> u32 {
+    if style::is_light() { 0xd6d3cb } else { 0x3a3a3a }
+}
+
+/// Unfocused (hollow) cursor outline.
+fn cursor_idle() -> u32 {
+    style::tokens().ink3
+}
 
 fn rgb_u32(c: Rgb) -> u32 {
     ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32
@@ -70,7 +93,7 @@ fn rgb_u32(c: Rgb) -> u32 {
 /// xterm 256-color table.
 fn indexed(i: u8) -> u32 {
     match i {
-        0..=15 => PALETTE[i as usize],
+        0..=15 => palette()[i as usize],
         16..=231 => {
             let i = i - 16;
             let step = |v: u8| if v == 0 { 0 } else { 55 + v as u32 * 40 };
@@ -93,14 +116,14 @@ fn resolve(color: Color, colors: &alacritty_terminal::term::color::Colors) -> u3
             }
             let idx = n as usize;
             match n {
-                NamedColor::Foreground | NamedColor::BrightForeground => FG,
-                NamedColor::Background => BG,
-                NamedColor::Cursor => style_u32(style::red()),
-                NamedColor::DimForeground => 0x9a9a9a,
-                _ if idx < 16 => PALETTE[idx],
+                NamedColor::Foreground | NamedColor::BrightForeground => term_fg(),
+                NamedColor::Background => term_bg(),
+                NamedColor::Cursor => style_u32(style::accent()),
+                NamedColor::DimForeground => style::tokens().ink2,
+                _ if idx < 16 => palette()[idx],
                 // Dim variants follow the named colors (DimBlack..DimWhite).
                 _ => {
-                    let base = PALETTE[(idx.saturating_sub(NamedColor::DimBlack as usize)) % 8];
+                    let base = palette()[(idx.saturating_sub(NamedColor::DimBlack as usize)) % 8];
                     dim(base)
                 }
             }
@@ -112,9 +135,14 @@ fn style_u32(c: Rgba) -> u32 {
     (((c.r * 255.0) as u32) << 16) | (((c.g * 255.0) as u32) << 8) | (c.b * 255.0) as u32
 }
 
+/// Dim text: 40% of the way into the background (darker on graphite, lighter on paper).
 fn dim(c: u32) -> u32 {
-    let f = |v: u32| v * 6 / 10;
-    (f(c >> 16 & 0xff) << 16) | (f(c >> 8 & 0xff) << 8) | f(c & 0xff)
+    let b = term_bg();
+    let f = |s: u32| {
+        let (x, y) = ((c >> s & 0xff) as f32, (b >> s & 0xff) as f32);
+        (x + (y - x) * 0.4).round() as u32
+    };
+    (f(16) << 16) | (f(8) << 8) | f(0)
 }
 
 /// Rough perceived brightness 0..255.
@@ -124,10 +152,6 @@ fn luma(c: u32) -> u32 {
 
 fn hsla(c: u32) -> Hsla {
     Hsla::from(rgb(c))
-}
-
-fn red() -> u32 {
-    style_u32(style::red())
 }
 
 /// Characters the mono font is known to draw at exactly one cell. Everything else is placed in its own
@@ -574,7 +598,7 @@ impl TermView {
                     self.write(format(&text).into_bytes());
                 }
                 Event::ColorRequest(index, format) => {
-                    let c = if index < 256 { indexed(index as u8) } else if index == 256 { FG } else { BG };
+                    let c = if index < 256 { indexed(index as u8) } else if index == 256 { term_fg() } else { term_bg() };
                     let rgb = Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 };
                     self.write(format(rgb).into_bytes());
                 }
@@ -1015,7 +1039,7 @@ impl TermView {
                 other => Some(resolve(other, content.colors)),
             };
             if cell.flags.contains(Flags::INVERSE) {
-                let b = bg.unwrap_or(BG);
+                let b = bg.unwrap_or(term_bg());
                 bg = Some(fg);
                 fg = b;
             }
@@ -1024,24 +1048,24 @@ impl TermView {
             }
             let hidden = cell.flags.contains(Flags::HIDDEN);
             if selection.is_some_and(|s| s.contains_cell(&item, cursor_point, cursor_shape)) {
-                bg = Some(SEL_BG);
+                bg = Some(sel_bg());
                 if luma(fg) < 0x70 {
-                    fg = FG;
+                    fg = term_fg();
                 }
             }
             let at_cursor = cursor_vp.is_some_and(|p| p.line == row && p.column.0 == col);
             if at_cursor {
                 let mark = match (focused, cursor_shape) {
                     (true, CursorShape::Block) => {
-                        // The one red thing on screen.
-                        bg = Some(red());
-                        fg = BG;
+                        // The active thing on screen: the action colour, its ink on it.
+                        bg = Some(style_u32(style::accent()));
+                        fg = style_u32(style::accent_ink());
                         None
                     }
                     (true, CursorShape::Beam) => Some(CursorMark::Beam),
                     (true, CursorShape::Underline) => Some(CursorMark::Underline),
-                    (true, _) => Some(CursorMark::Hollow(red())),
-                    (false, _) => Some(CursorMark::Hollow(CURSOR_IDLE)),
+                    (true, _) => Some(CursorMark::Hollow(style_u32(style::accent()))),
+                    (false, _) => Some(CursorMark::Hollow(cursor_idle())),
                 };
                 if let Some(mark) = mark {
                     rows[row].paint.cursor = Some((col, width, mark));
@@ -1128,14 +1152,14 @@ impl Render for TermView {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(mono().text_color(style::red()).child(format!("↑{}", frame.offset)))
+                .child(mono().text_color(style::accent_text()).child(format!("↑{}", frame.offset)))
                 .child(
                     div()
                         .relative()
                         .w(px(TRACK))
                         .h(px(2.0))
                         .bg(style::edge_lit())
-                        .child(div().absolute().top_0().left(px((TRACK - thumb) * pos)).w(px(thumb)).h(px(2.0)).bg(style::red())),
+                        .child(div().absolute().top_0().left(px((TRACK - thumb) * pos)).w(px(thumb)).h(px(2.0)).bg(style::accent())),
                 )
                 .child(mono().text_color(style::faint()).child(format!("{} LINES", frame.history)))
         });
@@ -1160,7 +1184,7 @@ impl Render for TermView {
                             div()
                                 .size(px(if bell { 10.0 } else { 6.0 }))
                                 .rounded_full()
-                                .bg(if bell || focused { style::red() } else { style::faint() }),
+                                .bg(if bell { style::red() } else if focused { style::accent() } else { style::faint() }), // red: NEEDS-YOU (the bell)
                         ),
                     )
                     .child(os_ui::icons::icon(os_ui::icons::Icon::Terminal, 14.0, if bell { style::red() } else { style::muted() }))
@@ -1187,7 +1211,7 @@ impl Render for TermView {
             .font_family(style::mono())
             .text_size(px(fs))
             .line_height(px(ch))
-            .text_color(hsla(FG))
+            .text_color(hsla(term_fg()))
             .cursor(if self.hover_url.is_some() {
                 CursorStyle::PointingHand
             } else if mouse_mode {
@@ -1205,8 +1229,8 @@ impl Render for TermView {
                 let cursor = row.cursor.map(|(col, w, mark)| {
                     let base = div().absolute().left(x(col));
                     match mark {
-                        CursorMark::Beam => base.top_0().w(px(2.0)).h(px(ch)).bg(style::red()),
-                        CursorMark::Underline => base.top(px(ch - 2.0)).w(px(w as f32 * cw)).h(px(2.0)).bg(style::red()),
+                        CursorMark::Beam => base.top_0().w(px(2.0)).h(px(ch)).bg(style::accent()),
+                        CursorMark::Underline => base.top(px(ch - 2.0)).w(px(w as f32 * cw)).h(px(2.0)).bg(style::accent()),
                         CursorMark::Hollow(c) => base.top_0().w(px(w as f32 * cw)).h(px(ch)).border_1().border_color(hsla(c)),
                     }
                 });
@@ -1235,6 +1259,8 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = parse_args();
     gpui_platform::application().run(move |cx: &mut App| {
+        // A theme change in Settings redraws every window at once (look.rs).
+        os_ui::look::watch(cx);
         let bounds = Bounds::centered(None, size(px(1000.0), px(640.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

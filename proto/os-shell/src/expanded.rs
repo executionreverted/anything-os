@@ -14,8 +14,6 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::motion::{mix, ramp, Animated, Mode, Preset, RectSpring, Spring};
 
-/// Scrim alpha at full presence (design §6.3).
-const SCRIM: f32 = 0.55;
 /// Panel padding when open; the tile's is 20.
 const PAD: f32 = 28.0;
 const TILE_PAD: f32 = 20.0;
@@ -142,8 +140,8 @@ impl Shell {
         // tile's chips under it.
         let spec = self.bound_detail(&id).unwrap_or_else(|| self.bound_spec(&id));
         let chips = self.bound_actions(&id);
-        let (inverse, title, pinnable) = (view.inverse, view.title.clone(), view.workspace.is_none() && !view.deck);
-        let pal = Palette::for_tile(inverse);
+        let (title, pinnable) = (view.title.clone(), view.workspace.is_none() && !view.deck);
+        let pal = Palette::for_view(view.inverse, view.plate);
         let scroll = self.desk.scroll;
         let tile = self.desk.motion.tiles.get(&id).map(|m| (m.rect.rect(), m.rect.target_rect()));
         // Sized to its content: width follows the tile (1.8x, clamped), height the estimated content.
@@ -217,7 +215,7 @@ impl Shell {
             .top_0()
             .left_0()
             .size_full()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, SCRIM * presence))
+            .bg(style::scrim_at(presence))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {
@@ -336,13 +334,13 @@ impl Shell {
             .bg(pal.bg)
             .border_1()
             // Inverse: a slightly darker rim reads as the edge of a light machined plate.
-            .border_color(if inverse { gpui::rgb(0xd2d2d2) } else { gpui::rgb(0x3a3a3a) })
+            .border_color(pal.edge)
             .overflow_hidden()
             .when(alpha < 1.0, |d| d.opacity(alpha))
             // Depth on Full only (design §5.2); Lean draws no shadows.
             .when(!lean, |d| {
                 d.shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, 0.6 * presence),
+                    color: style::shadow_color(if style::is_light() { 0.2 } else { 0.6 } * presence),
                     offset: gpui::point(px(0.0), px(24.0)),
                     blur_radius: px(64.0),
                     spread_radius: px(0.0),
@@ -360,7 +358,7 @@ impl Shell {
                 }),
             )
             // Lit top edge (white on the light plate too, where it reads as a polished chamfer).
-            .child(div().absolute().top_0().left(px(20.0)).right(px(20.0)).h(px(1.0)).bg(if inverse { gpui::rgb(0xffffff) } else { style::bevel() }))
+            .child(div().absolute().top_0().left(px(20.0)).right(px(20.0)).h(px(1.0)).bg(pal.bevel))
             .child(inner)
             .into_any_element();
         // The Info view's copy menu; it wants frames while it opens.

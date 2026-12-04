@@ -38,8 +38,8 @@ const LEAN_STEPS: u64 = 20;
 const TRAIL: f32 = 0.22;
 const TRAIL_MAX: f32 = 280.0;
 const PIECES: usize = 8;
-/// Window border while the agent drives it, and the theme's border it returns to.
-const WINDOW_LIT: &str = "rgba(ffffffee) rgba(ffffff38) 45deg";
+/// Window border while the agent drives it (the agent's blue, the same in every theme), and the theme's border it returns to.
+const WINDOW_LIT: &str = "rgba(2f5bffee) rgba(5c83ff55) 45deg";
 
 impl Presence {
     /// Tiles the agent is working on.
@@ -257,9 +257,10 @@ mod tests {
             assert!(address(bad).is_none(), "{bad:?}");
         }
         let [active, inactive] = window_dispatches("0x1f", true);
-        assert_eq!(active, r#"hl.dsp.window.set_prop({ prop = "active_border_color", value = "rgba(ffffffee) rgba(ffffff38) 45deg", window = "address:0x1f" })"#);
+        assert_eq!(active, r#"hl.dsp.window.set_prop({ prop = "active_border_color", value = "rgba(2f5bffee) rgba(5c83ff55) 45deg", window = "address:0x1f" })"#);
         assert!(inactive.contains(r#"prop = "inactive_border_color""#));
         let [active, inactive] = window_dispatches("0x1f", false);
-        assert!(active.contains("rgba(333333ff)") && inactive.contains("rgba(1a1a1aff)"), "{active} {inactive}");
+        // The theme's seams again (whatever the theme is).
+        assert!(active.contains(&hex(os_ui::style::edge_lit())) && inactive.contains(&hex(os_ui::style::edge())), "{active} {inactive}");
     }
 }

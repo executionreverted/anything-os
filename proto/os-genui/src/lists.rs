@@ -102,7 +102,8 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn timeline(&self, el: &Value) -> AnyElement {
         let pal = *self.pal();
         let now = props::num(el, "now").map(|n| n as usize);
-        let now_ink = if props::demoted(el) { pal.fg } else { style::red() }; // red: KEY-DATUM
+        // Now is the active row: the action colour.
+        let now_ink = if props::demoted(el) { pal.fg } else { style::accent() };
         let rows = props::items(el, "items").iter().enumerate().map(|(i, r)| {
             let (marker, ink) = match now {
                 Some(n) if i == n => (now_ink, pal.fg),

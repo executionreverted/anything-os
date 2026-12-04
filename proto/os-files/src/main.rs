@@ -1336,6 +1336,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let app_id = args.iter().position(|a| a == "--class").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "os-files".into());
     gpui_platform::application().run(move |cx: &mut App| {
+        // A theme change in Settings redraws every window at once (look.rs).
+        os_ui::look::watch(cx);
         os_ui::input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1120.0), px(700.0)), cx);
         let options = WindowOptions {

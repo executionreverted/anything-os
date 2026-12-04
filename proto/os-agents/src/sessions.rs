@@ -6,7 +6,7 @@ use crate::i18n::t;
 use crate::model::*;
 use crate::usage::{self, Limits};
 use crate::{hhmm, icon_key, keycap, label, module, title_of, transparent, Hub, View, BAR_H, GAP, INNER, MEMBER_LEAD, PAD, ROW_H, STRIP_H};
-use gpui::{div, prelude::*, px, rgba, uniform_list, AnyElement, Context, Div, MouseButton, ScrollStrategy, SharedString, Window};
+use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, Div, MouseButton, ScrollStrategy, SharedString, Window};
 use os_ui::icons::{icon, Icon};
 use os_ui::motion::{Preset, Spring};
 use os_ui::style;
@@ -362,7 +362,7 @@ impl Hub {
                         } else if tiny {
                             style::muted()
                         } else {
-                            rgba(0xd8d8d8ff)
+                            style::blend(style::text(), style::muted(), 0.25)
                         };
                         let gkey = key.clone();
                         div()

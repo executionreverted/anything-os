@@ -15,10 +15,11 @@ use serde_json::{json, Value};
 const ROW: f32 = 1.45;
 
 impl<H: GenuiHost> Ren<'_, H> {
-    /// The value's ink: red for an undemoted key datum, else the lit-dot ink.
+    /// The value's ink: the key-datum ink for an undemoted key datum (red for bad/warn, the action colour
+    /// for accent), else the lit-dot ink.
     pub(crate) fn value_ink(&self, el: &Value, red: bool) -> Rgba {
         if red && !props::demoted(el) {
-            style::red() // red: KEY-DATUM
+            style::datum(props::s(el, "tone"))
         } else {
             self.pal().dot
         }

@@ -34,8 +34,10 @@ pub struct ArtifactView {
     /// A deck (`"kind": "deck"`), not a tile.
     pub deck: bool,
     pub changed_at: Instant,
-    /// `"tone": "inverse"`: a light module (#f2f2f2, black ink) for the one or two most important tiles.
+    /// `"tone": "inverse"`: the theme's opposite slab for the one or two most important tiles.
     pub inverse: bool,
+    /// `"plate": "<hue>"`: the tile's own colour from the plate ring (at most two per scene).
+    pub plate: Option<os_ui::style::Plate>,
     /// The intent workspace the tile belongs to (`"workspace"` in view.json; none = global).
     pub workspace: Option<String>,
     /// The os-mcp recipe the tile was made from (`"recipe"` in view.json; none = a hand-written spec).
@@ -218,6 +220,7 @@ impl Canvas {
                         deck: v["kind"].as_str() == Some("deck"),
                         changed_at: Instant::now(),
                         inverse: v["tone"].as_str() == Some("inverse"),
+                        plate: os_genui::plate_for(&v),
                         workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
                         recipe: v["recipe"].as_str().map(String::from),
                         variants: v["variants"]

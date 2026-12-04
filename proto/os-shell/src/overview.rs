@@ -986,7 +986,7 @@ impl Shell {
         let (mx, my, mw, mh) = (mini.0 - card.0, mini.1 - card.1, mini.2, mini.3);
         let (cx0, cy0, cw, ch) = rel(card, panel);
 
-        let mut body = div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).rounded(px(8.0)).bg(gpui::rgba(0x00000059)).overflow_hidden();
+        let mut body = div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).rounded(px(8.0)).bg(style::bg()).overflow_hidden();
         // The workspace's tiles as faint blocks where they sit (its tile column, or the whole desktop).
         let order: Vec<String> = self.canvas.order.iter().filter(|t| self.canvas.views.contains_key(*t)).cloned().collect();
         let sizes: Vec<(u32, u32)> = visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t)).map(|v| v.size).collect();
@@ -994,7 +994,7 @@ impl Shell {
         let region = def.and_then(|d| d.region).unwrap_or_else(|| desktop_region(screen));
         for b in tile_blocks(&sizes, region) {
             let (bx, by, bw, bh) = scale_rect(b, screen, (0.0, 0.0, mw, mh));
-            body = body.child(div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh)).rounded(px(3.0)).bg(gpui::rgba(0xffffff0f)));
+            body = body.child(div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh)).rounded(px(2.0)).bg(style::tile()).border_1().border_color(style::edge()));
         }
         for w in &wins {
             let r = scale_rect(w.rect, screen, (0.0, 0.0, mw, mh));

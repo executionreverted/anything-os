@@ -171,11 +171,13 @@ mod tests {
 
     #[test]
     fn inks_are_the_os_ui_tokens() {
-        assert_eq!(Ink::Fg.rgb(false), 0xf2f2f2);
-        assert_eq!(Ink::Muted.rgb(false), 0x9a9da3);
-        assert_eq!(Ink::Red.rgb(true), 0xff2a1a);
-        assert_eq!(crate::page::plate(), 0x0b0b0c);
-        assert_eq!(crate::page::tile_bg(false), 0x0f0f0f);
+        // Proofs render in the user's theme: the inks are whatever os-ui's tokens say.
+        let t = os_ui::style::tokens();
+        assert_eq!(Ink::Fg.rgb(false), t.ink);
+        assert_eq!(Ink::Muted.rgb(false), t.ink2);
+        assert_eq!(Ink::Red.rgb(true), t.needs);
+        assert_eq!(crate::page::plate(), t.panel);
+        assert_eq!(crate::page::tile_bg(false), t.panel);
     }
 
     /// Tiles flow from the top by design: a plain 2x1 Metric is not off balance.
@@ -214,7 +216,10 @@ mod tests {
 
     #[test]
     fn text_over_a_bright_image_measures_against_the_image() {
-        let img = Item { role: Role::Image, rect: Rect::new(0.0, 0.0, 1000.0, 1000.0), ink: Ink::Fg, paint: Paint::Image { w: 10, h: 10, luma: vec![0xf2; 100] } };
+        // An image as light as the ink (whatever the theme): the text on it cannot be read.
+        let ink = Ink::Fg.rgb(false);
+        let luma = (((ink >> 16 & 0xff) + (ink >> 8 & 0xff) + (ink & 0xff)) / 3) as u8;
+        let img = Item { role: Role::Image, rect: Rect::new(0.0, 0.0, 1000.0, 1000.0), ink: Ink::Fg, paint: Paint::Image { w: 10, h: 10, luma: vec![luma; 100] } };
         let lints = lint(&page(vec![img, text_item(Rect::new(100.0, 400.0, 400.0, 100.0), Ink::Fg, 36.0, false)]));
         assert!(lints.iter().any(|l| l.starts_with("CONTRAST")), "{lints:?}");
     }

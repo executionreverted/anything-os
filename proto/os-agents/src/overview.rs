@@ -5,7 +5,7 @@ use crate::i18n::t;
 use crate::model::*;
 use crate::usage::{self, Account, Limits, SignIn, WinKind, Window as Win};
 use crate::{hhmm, keycap, label, module, title_of, Hub, View, GAP, INNER, PAD};
-use gpui::{div, prelude::*, px, rgba, AnyElement, Context, Div, MouseButton, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, MouseButton, SharedString, Window};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::style;
 
@@ -13,13 +13,14 @@ const CARD_H: f32 = 236.0;
 const CHART_H: f32 = 150.0;
 const ORDER: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::OpenCode, Harness::Os];
 
-/// The shade of a harness in the chart (grays: color is not used for identity).
+/// The shade of a harness in the chart (inks, strongest first: color is not used for identity).
 fn shade(h: Harness) -> gpui::Rgba {
+    let (ink, paper) = (style::text(), style::tile());
     match h {
-        Harness::Claude => rgba(0xf2f2f2ff),
-        Harness::Codex => rgba(0xa8abb0ff),
-        Harness::OpenCode => rgba(0x6a6d73ff),
-        Harness::Os => rgba(0x3c3e42ff),
+        Harness::Claude => ink,
+        Harness::Codex => style::blend(ink, paper, 0.3),
+        Harness::OpenCode => style::blend(ink, paper, 0.55),
+        Harness::Os => style::blend(ink, paper, 0.75),
     }
 }
 

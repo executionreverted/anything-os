@@ -1,9 +1,11 @@
-//! Appearance: the look tier and reduce motion (settings.json, read by every GPUI surface), and the
-//! theme's sizes, shape and window opacity through os-theme (applies to Hyprland, GTK/Qt apps, fuzzel,
-//! and every GPUI window's glass at its next frame).
+//! Appearance: the colour theme (three swatch cards), the look tier and reduce motion (settings.json,
+//! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
+//! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame).
 use super::{opts, Body, Ctl, Val};
-use crate::{i18n, prefs, sys, theme, Load, Settings};
-use gpui::Context;
+use crate::{i18n, prefs, sys, theme, ui, Load, Settings};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, FontWeight, SharedString};
+use os_ui::look::Theme;
+use os_ui::style;
 use serde_json::json;
 
 /// (theme key, step, unit).
@@ -24,6 +26,7 @@ impl Settings {
     }
 
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
+        self.theme_cards(b, cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["look", "reduce_motion"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
@@ -31,6 +34,10 @@ impl Settings {
 
     pub(super) fn appearance_ctl(&self, id: &str) -> Ctl {
         match id {
+            "theme" => Ctl::Choice(
+                opts(&[("paper", "theme_paper"), ("graphite", "theme_graphite"), ("signal", "theme_signal")]),
+                self.prefs.theme.clone(),
+            ),
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
@@ -53,6 +60,7 @@ impl Settings {
 
     pub(super) fn appearance_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
         match (id, v) {
+            ("theme", Val::Pick(t)) => self.set_color_theme(&t, cx),
             ("look", Val::Pick(l)) => {
                 self.prefs.look = l.clone();
                 // Hyprland reads the tier for its blur behind windows (hyprland.lua) at a reload.
@@ -75,6 +83,47 @@ impl Settings {
         }
     }
 
+    /// Switches the colour theme: settings.json first (every GPUI window follows within a second), then
+    /// the palette for everything outside them through os-theme (lock screen, launcher, GTK).
+    pub(crate) fn set_color_theme(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(t) = Theme::parse(key) else { return };
+        self.prefs.theme = t.key().to_string();
+        let work = move || {
+            prefs::set("theme", json!(t.key()))?;
+            os_ui::look::invalidate();
+            theme::set_palette(t).map_err(|e| e.text())
+        };
+        // The new theme shows at once in this window; os-theme's reload follows in the background.
+        os_ui::look::invalidate();
+        self.row_work("theme", Some(i18n::t("theme_applied").to_string()), cx, work, |this, cx| {
+            os_ui::look::invalidate();
+            this.load_theme(cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// The theme picker: three swatch cards, each a small print of the theme (desk, a tile with its
+    /// seam and dots, the Island, the action and agent colours).
+    fn theme_cards(&mut self, b: &mut Body, cx: &mut Context<Self>) {
+        let current = Theme::parse(&self.prefs.theme).unwrap_or_default();
+        let msg = self.row_msg.as_ref().filter(|(r, _)| *r == "theme").map(|(_, m)| m.clone());
+        let cards = Theme::ALL.into_iter().map(|t| {
+            let on = t == current;
+            swatch(t, on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if this.prefs.theme != t.key() {
+                    this.set_color_theme(t.key(), cx);
+                }
+            }))
+        });
+        b.push(
+            ui::module()
+                .child(ui::head(i18n::t("grp_theme")).child(ui::label(i18n::t("h_theme")).text_color(style::faint())))
+                .child(div().flex().gap(px(16.0)).children(cards))
+                .when_some(ui::message(&msg), |d, m| d.child(m)),
+        );
+    }
+
     /// Shows the new value at once; os-theme runs once the user stops stepping (it reloads a lot).
     pub(crate) fn set_theme_int(&mut self, id: &'static str, key: &'static str, value: i64, cx: &mut Context<Self>) {
         if let Load::Ready(t) = &mut self.theme {
@@ -84,4 +133,80 @@ impl Settings {
             this.row_work(id, None, cx, move || theme::set(key, value).map_err(|e| e.text()), |this, cx| this.load_theme(cx));
         });
     }
+}
+
+/// One swatch card: a print of the theme on top, its name and line below. The card in use carries a
+/// 2 px ink frame and an IN USE mark in the action colour.
+fn swatch(t: Theme, on: bool) -> gpui::Stateful<gpui::Div> {
+    let k = style::tokens_of(t);
+    let (name, line) = match t {
+        Theme::Paper => ("theme_paper", "theme_paper_h"),
+        Theme::Graphite => ("theme_graphite", "theme_graphite_h"),
+        Theme::Signal => ("theme_signal", "theme_signal_h"),
+    };
+    // A tile on the desk: a mono label, a row of lit and unlit dots, a short secondary line.
+    let dots = div().flex().gap(px(3.0)).children((0..9).map(move |i| {
+        let lit = matches!(i, 0 | 1 | 2 | 4 | 6 | 7);
+        div().size(px(4.0)).rounded_full().bg(rgb(if lit { k.ink } else { k.dot_off }))
+    }));
+    let tile = div()
+        .absolute()
+        .left(px(12.0))
+        .top(px(12.0))
+        .w(px(96.0))
+        .h(px(56.0))
+        .p(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .rounded(px(3.0))
+        .bg(rgb(k.panel))
+        .border_1()
+        .border_color(rgb(k.seam))
+        .child(div().w(px(30.0)).h(px(3.0)).bg(rgb(k.ink3)))
+        .child(dots)
+        .child(div().w(px(52.0)).h(px(3.0)).bg(rgb(k.ink2)));
+    // A plate tile beside it (the plate ring is shared by every theme), and the action key.
+    let plate = div().absolute().left(px(116.0)).top(px(12.0)).w(px(44.0)).h(px(56.0)).rounded(px(3.0)).bg(rgb(style::Plate::Yellow.colors().0)).child(
+        div().absolute().left(px(7.0)).top(px(8.0)).w(px(16.0)).h(px(3.0)).bg(rgb(style::Plate::Yellow.colors().1)),
+    );
+    let action = div().absolute().right(px(12.0)).top(px(12.0)).w(px(22.0)).h(px(12.0)).rounded(px(2.0)).bg(rgb(k.action));
+    let agent = div().absolute().right(px(16.0)).top(px(32.0)).size(px(6.0)).rounded_full().bg(rgb(k.agent));
+    // The Island: a pill on the raised surface.
+    let island = div()
+        .absolute()
+        .bottom(px(8.0))
+        .left(px(60.0))
+        .right(px(60.0))
+        .h(px(14.0))
+        .rounded_full()
+        .bg(rgb(k.raised))
+        .border_1()
+        .border_color(rgb(k.seam));
+    let print = div().relative().h(px(100.0)).rounded(px(4.0)).overflow_hidden().bg(rgb(k.desk)).child(tile).child(plate).child(action).child(agent).child(island);
+    let mark = div().flex().items_center().gap(px(6.0)).child(div().size(px(6.0)).rounded_full().bg(style::accent())).child(ui::label(i18n::t("theme_active")).text_color(style::text()));
+    div()
+        .id(SharedString::from(format!("theme-{}", t.key())))
+        .flex_1()
+        .min_w(px(180.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(8.0))
+        .pb(px(12.0))
+        .rounded(px(style::RADIUS))
+        .bg(style::card())
+        .when(on, |d| d.border_2().border_color(style::text()))
+        .when(!on, |d| d.border_1().border_color(style::edge()).m(px(1.0)).cursor_pointer().hover(|s| s.border_color(style::edge_lit())))
+        .child(print)
+        .child(
+            div()
+                .px(px(4.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().font_family(style::mono()).text_size(px(style::size::SMALL)).font_weight(FontWeight::MEDIUM).text_color(style::text()).child(i18n::t(name)))
+                .when(on, |d| d.child(mark)),
+        )
+        .child(div().px(px(4.0)).child(ui::note(i18n::t(line))))
 }

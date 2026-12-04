@@ -42,7 +42,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn icon(&self, el: &Value) -> AnyElement {
         let pal = self.pal();
         let ink = if props::red_tone(el) && !props::demoted(el) {
-            style::red() // red: KEY-DATUM
+            style::datum(props::s(el, "tone"))
         } else if props::s(el, "tone") == "muted" {
             pal.muted
         } else {

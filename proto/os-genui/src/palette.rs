@@ -3,7 +3,8 @@ use crate::props::{self, ty};
 use os_ui::style;
 use serde_json::Value;
 
-/// Ink and paper for one module. Dark tiles are the default; inverse tiles are light with black ink.
+/// Ink and paper for one module. Default tiles are the theme's paper (or graphite) card; an inverse
+/// tile is the theme's opposite slab; a plate tile is one hue of the plate ring with its own ink.
 /// Red is not part of the palette: it stays the same everywhere and only carries meaning.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -27,6 +28,7 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The theme's default module.
     pub fn dark() -> Self {
         Self {
             bg: style::tile(),
@@ -45,22 +47,36 @@ impl Palette {
         }
     }
 
-    pub fn inverse() -> Self {
+    /// A module printed in `ink` on `fill`: every other tone is the ink washed into the fill.
+    fn printed(fill: gpui::Rgba, ink: gpui::Rgba, muted: gpui::Rgba) -> Self {
+        let wash = |t: f32| style::blend(fill, ink, t);
         Self {
-            bg: gpui::rgb(0xf2f2f2),
-            fg: gpui::rgb(0x000000),
-            muted: gpui::rgb(0x5c5c5c),
-            faint: gpui::rgb(0x9a9a9a),
-            off: gpui::rgb(0xdcdcdc),
-            dot: gpui::rgb(0x000000),
-            edge: gpui::rgb(0xf2f2f2),
-            edge_lit: gpui::rgb(0xffffff),
-            key: gpui::rgb(0xe2e2e2),
-            key_hover: gpui::rgb(0xd6d6d6),
-            cap: gpui::rgb(0xbdbdbd),
-            bevel: gpui::rgba(0xffffffcc),
-            rule: gpui::rgb(0xdcdcdc),
+            bg: fill,
+            fg: ink,
+            muted,
+            faint: wash(0.62),
+            off: wash(0.14),
+            dot: ink,
+            edge: wash(0.16),
+            edge_lit: wash(0.45),
+            key: wash(0.1),
+            key_hover: wash(0.18),
+            cap: wash(0.3),
+            bevel: gpui::rgba(0x00000000),
+            rule: wash(0.2),
         }
+    }
+
+    /// The theme's opposite slab (graphite on paper, paper on graphite).
+    pub fn inverse() -> Self {
+        let ink = style::ceramic_ink();
+        let fill = style::ceramic().fill;
+        Self::printed(fill, ink, style::blend(ink, fill, 0.28))
+    }
+
+    /// A plate tile: the plate's hue with its ink.
+    pub fn plate(p: style::Plate) -> Self {
+        Self::printed(p.fill(), p.ink(), p.ink2())
     }
 
     pub fn for_tile(inverse: bool) -> Self {
@@ -71,10 +87,42 @@ impl Palette {
         }
     }
 
+    /// A tile's palette: its plate wins over `tone: inverse`.
+    pub fn for_view(inverse: bool, plate: Option<style::Plate>) -> Self {
+        match plate {
+            Some(p) => Self::plate(p),
+            None => Self::for_tile(inverse),
+        }
+    }
+
     /// Stale data: lit dots drop to the muted ink.
     pub fn stale(mut self) -> Self {
         self.dot = self.muted;
         self
+    }
+}
+
+/// The plate names a tile may carry (`"plate": "yellow"`), in ring order.
+pub const PLATES: [&str; 8] = ["yellow", "sky", "mint", "pink", "stone", "blue", "orange", "lilac"];
+
+/// At most this many plated tiles in one scene (desktop or workspace).
+pub const MAX_PLATES: usize = 2;
+
+/// A view's plate: `plate` on the view (or its spec root). None when absent or unknown.
+pub fn plate_for(view: &Value) -> Option<style::Plate> {
+    let v = view.get("plate").or_else(|| view.get("spec").and_then(|s| s.get("plate")))?;
+    style::Plate::parse(v.as_str()?)
+}
+
+/// Validates a `plate` argument: absent, null, `"none"` or one of `PLATES`.
+pub fn check_plate(v: Option<&Value>) -> Result<Option<&'static str>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s == "none" => Ok(None),
+        Some(Value::String(s)) => style::Plate::parse(s)
+            .map(|p| Some(p.key()))
+            .ok_or_else(|| format!("plate: {s:?} is not one of {} (red is never a plate)", PLATES.join(", "))),
+        Some(other) => Err(format!("plate: {other} is not a string")),
     }
 }
 
@@ -112,6 +160,21 @@ fn prose_words(el: &Value) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn plates() {
+        assert_eq!(plate_for(&json!({ "plate": "yellow" })), Some(style::Plate::Yellow));
+        assert_eq!(plate_for(&json!({ "spec": { "type": "Text", "plate": "sky" } })), Some(style::Plate::Sky));
+        assert_eq!(plate_for(&json!({ "plate": "red" })), None);
+        assert_eq!(check_plate(Some(&json!("mint"))), Ok(Some("mint")));
+        assert_eq!(check_plate(Some(&json!("none"))), Ok(None));
+        assert_eq!(check_plate(None), Ok(None));
+        assert!(check_plate(Some(&json!("red"))).is_err());
+        assert!(check_plate(Some(&json!(3))).is_err());
+        for name in PLATES {
+            assert_eq!(style::Plate::parse(name).map(|p| p.key()), Some(name));
+        }
+    }
 
     #[test]
     fn materials() {

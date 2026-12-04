@@ -9,10 +9,10 @@ use os_ui::style;
 use serde_json::Value;
 
 impl<H: GenuiHost> Ren<'_, H> {
-    /// Text ink: the key-datum red for an undemoted accent tone, muted, or the regular ink.
+    /// Text ink: the key-datum ink for an undemoted accent tone (style::datum), muted, or the regular ink.
     fn ink(&self, el: &Value) -> gpui::Rgba {
         if props::red_tone(el) && !props::demoted(el) {
-            style::red() // red: KEY-DATUM
+            style::datum(props::s(el, "tone"))
         } else if props::s(el, "tone") == "muted" {
             self.pal().muted
         } else {
@@ -90,7 +90,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// A note set apart by a 2 px bar: ink normally, red for an undemoted accent tone.
     pub(crate) fn callout(&self, el: &Value) -> AnyElement {
         let red = props::red_tone(el) && !props::demoted(el);
-        let bar = if red { style::red() } else { self.pal().fg }; // red: KEY-DATUM
+        let bar = if red { style::datum(props::s(el, "tone")) } else { self.pal().fg };
         let mut body = div().flex().flex_col().gap(px(6.0)).flex_1().min_w_0();
         if !props::s(el, "title").is_empty() {
             body = body.child(self.label(&props::text(el, "title")));
@@ -111,7 +111,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let red = props::red_tone(el) && !props::demoted(el);
         let pal = self.pal();
         let text = self.upper(&props::text(el, "text"));
-        let (ink, plate) = self.pulse(el, path, &text, if red { style::red() } else { pal.muted }); // red: KEY-DATUM
+        let datum = style::datum(props::s(el, "tone"));
+        let (ink, plate) = self.pulse(el, path, &text, if red { datum } else { pal.muted });
         div()
             .self_start()
             .flex()
@@ -121,7 +122,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .py(px(2.0))
             .rounded(px(6.0))
             .border_1()
-            .border_color(if red { style::red() } else { pal.faint }) // red: KEY-DATUM
+            .border_color(if red { datum } else { pal.faint })
             .font_family(style::mono())
             .text_size(px(10.0))
             .text_color(ink)

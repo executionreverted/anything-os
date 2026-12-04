@@ -42,7 +42,7 @@ pub fn message(m: &Option<Result<String, String>>) -> Option<Div> {
     }
 }
 
-/// A module: chunky tile, 16px radius, 1px edge and a 1px lit top bevel.
+/// A module: a card one level up from the window, 1 px seam (a lit top bevel on the dark themes).
 pub fn module() -> Div {
     div()
         .relative()
@@ -146,9 +146,10 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .rounded(px(9.0))
         .border_1()
         .cursor_pointer()
-        .when(on, |d| d.bg(style::text()).border_color(style::text()).justify_end())
+        // On is the action colour (an active control), its knob in the ink that reads on it.
+        .when(on, |d| d.bg(style::accent()).border_color(style::accent()).justify_end())
         .when(!on, |d| d.bg(style::bg()).border_color(style::cap()).justify_start().hover(|s| s.border_color(style::edge_lit())))
-        .child(div().w(px(18.0)).h(px(18.0)).rounded(px(6.0)).bg(if on { style::bg() } else { style::key_hover() }))
+        .child(div().w(px(18.0)).h(px(18.0)).rounded(px(4.0)).bg(if on { style::accent_ink() } else { style::key_hover() }))
 }
 
 /// Dot-matrix value with a regular-text fallback for unsupported characters.

@@ -35,7 +35,7 @@ mod wifi;
 
 use catalog::{Hit, SECTIONS};
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
+    div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::Upper;
@@ -1045,9 +1045,8 @@ impl Settings {
         let (x, y, w, h) = rect;
         let (pw, ph) = (self.viewport.0, self.viewport.1 - HEADER_H);
         let body = self.section_body(cx);
-        // From the key's colour to the page's as the slab grows.
-        let ink = (0x0f as f32 * (1.0 - fade)).round() as u32;
-        let shade = ink << 16 | ink << 8 | ink;
+        // From the key's colour to the page's (the desk) as the slab grows.
+        let shade = style::blend(style::tile(), style::bg(), fade);
         div()
             .absolute()
             .left(px(x))
@@ -1056,7 +1055,7 @@ impl Settings {
             .h(px(h))
             .rounded(px(radius))
             .overflow_hidden()
-            .bg(rgb(shade))
+            .bg(shade)
             .when(fade < 1.0, |d| d.border_1().border_color(style::edge()))
             .child(
                 div().absolute().left(px(-x)).top(px(-y)).w(px(pw)).h(px(ph)).opacity(fade).child(
@@ -1204,6 +1203,8 @@ impl Render for Settings {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     gpui_platform::application().run(|cx: &mut App| {
+        // A theme change in Settings redraws every window at once (look.rs).
+        os_ui::look::watch(cx);
         input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1040.0), px(720.0)), cx);
         let options = WindowOptions {

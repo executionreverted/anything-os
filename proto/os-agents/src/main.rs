@@ -750,6 +750,8 @@ fn main() {
     let wctl = ctl.clone();
     std::thread::Builder::new().name("os-agents-scan".into()).spawn(move || worker::run(tx, wctl)).expect("could not start the scanner");
     gpui_platform::application().run(move |cx: &mut App| {
+        // A theme change in Settings redraws every window at once (look.rs).
+        os_ui::look::watch(cx);
         os_ui::input::bind_keys(cx);
         composer::bind_keys(cx);
         sheet::bind_keys(cx);

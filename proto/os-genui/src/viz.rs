@@ -232,7 +232,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let levels = heat_level_count(el);
         let (rows, cols) = (heat_rows(el), heat_cols(el));
         let pal = *self.pal();
-        let hot = if props::demoted(el) { pal.fg } else { style::red() }; // red: KEY-DATUM
+        // The highlighted point is the one thing to look at: the action colour.
+        let hot = if props::demoted(el) { pal.fg } else { style::accent() };
         let highlight = props::num(el, "highlight").map(|h| h as usize).filter(|&h| h < cells.len());
         let (bw, _) = self.host.body();
         let room = if self.sc.compact { chart_rows(el) } else { 0.0 };

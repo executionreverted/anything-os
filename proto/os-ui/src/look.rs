@@ -9,13 +9,17 @@
 //! 4. first-boot guess: any `/dev/dri/renderD128..=135` → Full, otherwise Lean
 //!
 //! Reduce motion comes from settings.json `"reduce_motion": true` or env `OS_MOTION=off`.
+//! The colour theme comes from env `OS_THEME`, then settings.json `"theme": "paper"|"graphite"|"signal"`
+//! (default paper); style.rs reads it through `theme()` on every colour call, so a window follows a
+//! change at its next frame (`watch` makes that frame happen in apps that are otherwise idle).
 //! Window opacity is the theme key `window_opacity` (percent): `/etc/os/theme/theme.toml`, overridden by
 //! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
 //! `look()` is cached; call `refresh()` from an idle tick or a render (it re-reads only when settings.json,
 //! gfx-tier or a theme file changed) and `invalidate()` when the backdrop says hello.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -33,6 +37,45 @@ pub enum Backdrop {
     Absent,
 }
 
+/// The colour theme (style.rs holds its tokens).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Theme {
+    /// Paper Instrument: warm light paper, graphite ink, colour only as a role (the default).
+    #[default]
+    Paper,
+    /// The dark variant of Paper: graphite, never black.
+    Graphite,
+    /// Graphite with acid poster blocks (lime action, cyan agent).
+    Signal,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Paper, Theme::Graphite, Theme::Signal];
+
+    pub fn parse(s: &str) -> Option<Theme> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "paper" => Some(Theme::Paper),
+            "graphite" => Some(Theme::Graphite),
+            "signal" => Some(Theme::Signal),
+            _ => None,
+        }
+    }
+
+    /// The settings.json value.
+    pub fn key(self) -> &'static str {
+        match self {
+            Theme::Paper => "paper",
+            Theme::Graphite => "graphite",
+            Theme::Signal => "signal",
+        }
+    }
+
+    /// Light surfaces with dark ink.
+    pub fn is_light(self) -> bool {
+        self == Theme::Paper
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub tier: Tier,
@@ -41,6 +84,7 @@ pub struct Look {
     /// How opaque a window is on Full, in percent (`WINDOW_OPACITY` bounds it); style.rs derives every
     /// surface level and the Lean lift from it.
     pub window_opacity: u8,
+    pub theme: Theme,
 }
 
 /// The theme's `window_opacity` bounds (the os-theme schema) and its shipped default.
@@ -54,6 +98,16 @@ type Stamp = [Option<SystemTime>; 4];
 const THEME_DEFAULTS: &str = "/etc/os/theme/theme.toml";
 
 static CACHE: Mutex<Option<(Look, Stamp)>> = Mutex::new(None);
+/// The resolved theme for style.rs's hot path (0: not resolved yet, else `Theme as u8 + 1`).
+static THEME: AtomicU8 = AtomicU8::new(0);
+
+/// The current colour theme (one atomic load once the look is resolved).
+pub fn theme() -> Theme {
+    match THEME.load(Ordering::Relaxed) {
+        0 => look().theme,
+        n => Theme::ALL[(n as usize - 1).min(2)],
+    }
+}
 
 /// The current look (cached).
 pub fn look() -> Look {
@@ -63,25 +117,50 @@ pub fn look() -> Look {
     }
     let look = resolve(&Inputs::read());
     *cache = Some((look, stamp()));
+    THEME.store(look.theme as u8 + 1, Ordering::Relaxed);
     look
 }
 
-/// Drops the cached look; the next `look()` resolves again.
+/// Drops the cached look and resolves it again.
 pub fn invalidate() {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    look();
 }
 
-/// Invalidates the cache when settings.json or gfx-tier changed since it was filled.
+/// Resolves the look again when settings.json, gfx-tier or a theme file changed since it was filled.
 /// Returns true when it did, so the caller can redraw.
 pub fn refresh() -> bool {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    match *cache {
-        Some((_, cached)) if cached != stamp() => {
-            *cache = None;
-            true
+    let changed = {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        match *cache {
+            Some((_, cached)) if cached != stamp() => {
+                *cache = None;
+                true
+            }
+            _ => false,
         }
-        _ => false,
+    };
+    if changed {
+        look();
     }
+    changed
+}
+
+/// Redraws every window of the app when the look changes on disk (Settings, `os-theme`), so an idle
+/// window takes a new theme without waiting for input. One stat per file every second, no frames.
+pub fn watch(cx: &mut gpui::App) {
+    // A surface that refreshed the look itself (a render) consumed the change: compare the theme too.
+    let mut last = theme();
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let changed = refresh();
+        let now = theme();
+        if changed || now != last {
+            last = now;
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -119,6 +198,7 @@ fn theme_int(text: &str, key: &str) -> Option<i64> {
 struct Inputs {
     env_look: Option<String>,
     env_motion: Option<String>,
+    env_theme: Option<String>,
     settings: Option<serde_json::Value>,
     gfx_tier: Option<String>,
     render_node: bool,
@@ -132,6 +212,7 @@ impl Inputs {
         Inputs {
             env_look: std::env::var("OS_LOOK").ok(),
             env_motion: std::env::var("OS_MOTION").ok(),
+            env_theme: std::env::var("OS_THEME").ok(),
             settings: read(settings_path()).and_then(|s| serde_json::from_str(&s).ok()),
             gfx_tier: read(gfx_tier_path()),
             render_node: (128..=135).any(|n| std::path::Path::new(&format!("/dev/dri/renderD{n}")).exists()),
@@ -167,6 +248,12 @@ fn resolve(i: &Inputs) -> Look {
             Backdrop::Absent => None,
         })
         .unwrap_or(if i.render_node { Tier::Full } else { Tier::Lean });
+    let theme = i
+        .env_theme
+        .as_deref()
+        .and_then(Theme::parse)
+        .or_else(|| setting("theme").and_then(|v| v.as_str()).and_then(Theme::parse))
+        .unwrap_or_default();
     let reduce_motion = setting("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
         || i.env_motion.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("off"));
     let window_opacity = i
@@ -175,7 +262,7 @@ fn resolve(i: &Inputs) -> Look {
         .rev()
         .find_map(|t| theme_int(t.as_deref()?, "window_opacity"))
         .map_or(WINDOW_OPACITY_DEFAULT, |v| v.clamp(WINDOW_OPACITY.0 as i64, WINDOW_OPACITY.1 as i64) as u8);
-    Look { tier, reduce_motion, backdrop, window_opacity }
+    Look { tier, reduce_motion, backdrop, window_opacity, theme }
 }
 
 #[cfg(test)]
@@ -212,7 +299,7 @@ mod tests {
             ("still", Tier::Lean, Backdrop::Still),
         ] {
             let i = Inputs { gfx_tier: Some(file.into()), render_node: true, ..Default::default() };
-            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT }, "{file}");
+            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper }, "{file}");
         }
     }
 
@@ -235,7 +322,7 @@ mod tests {
         };
         assert_eq!(
             resolve(&i),
-            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT }
+            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper }
         );
     }
 
@@ -246,6 +333,21 @@ mod tests {
         let i = Inputs { env_motion: Some("OFF".into()), ..Default::default() };
         assert!(resolve(&i).reduce_motion);
         assert!(!resolve(&Inputs::default()).reduce_motion);
+    }
+
+    #[test]
+    fn theme_from_env_then_settings_default_paper() {
+        assert_eq!(resolve(&Inputs::default()).theme, Theme::Paper);
+        let mut i = Inputs { settings: Some(json!({"theme": "graphite"})), ..Default::default() };
+        assert_eq!(resolve(&i).theme, Theme::Graphite);
+        i.env_theme = Some("Signal".into());
+        assert_eq!(resolve(&i).theme, Theme::Signal);
+        i.env_theme = Some("neon".into());
+        i.settings = Some(json!({"theme": 7}));
+        assert_eq!(resolve(&i).theme, Theme::Paper);
+        for t in Theme::ALL {
+            assert_eq!(Theme::parse(t.key()), Some(t));
+        }
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let items = parse(el);
         let rows = props::num(el, "rows").map_or(6.0, |r| r as f32).clamp(1.0, 24.0);
         let ink = self.pal().fg;
-        let accent = if props::demoted(el) { ink } else { style::red() }; // red: KEY-DATUM
+        let accent = if props::demoted(el) { ink } else { style::accent() };
         canvas(
             |_, _, _| (),
             move |b, (), window, _| {

@@ -27,7 +27,7 @@ impl Shell {
         let id_open = id.to_string();
         let view = &self.canvas.views[id];
         let (src_error, stale) = self.source_health(id);
-        let base = Palette::for_tile(view.inverse);
+        let base = Palette::for_view(view.inverse, view.plate);
         let pal = if stale || src_error { base.stale() } else { base };
         let selected = self.desk.selected.as_deref() == Some(id);
         let referenced = self.refs.iter().any(|r| r == id);
@@ -213,7 +213,7 @@ impl Shell {
             .when(!self.desk.edit && !selected, |e| e.hover(move |s| s.border_color(pal.edge_lit)))
             .when(lean && !self.desk.edit, |e| e.active(move |s| s.top(px(y - grow + 2.0))))
             // Lifted: a faint sheen over the paper.
-            .when(d.lift > 0.01, |e| e.child(div().absolute().top_0().left_0().size_full().bg(gpui::hsla(0.0, 0.0, 1.0, 0.035 * d.lift.min(1.0)))))
+            .when(d.lift > 0.01, |e| e.child(div().absolute().top_0().left_0().size_full().bg(lift_sheen(d.lift))))
             // Lit top edge: light catching a machined surface.
             .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
             // Referenced in chat: a 2 px bar on the top edge.
@@ -377,4 +377,14 @@ impl Shell {
 fn mix_rgba(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
     let m = |x: f32, y: f32| x + (y - x) * t;
     gpui::Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
+}
+
+/// The faint sheen over a lifted tile's paper: a lighter paper on the light theme, a white veil on the dark ones.
+fn lift_sheen(lift: f32) -> gpui::Rgba {
+    let t = lift.clamp(0.0, 1.0);
+    if style::is_light() {
+        gpui::Rgba { a: 0.5 * t, ..style::card_hover() }
+    } else {
+        gpui::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.035 * t }
+    }
 }

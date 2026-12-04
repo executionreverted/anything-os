@@ -350,7 +350,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let dot = match &state {
             RunState::Failed(_) => style::red(), // red: NEEDS-YOU
             RunState::Pending => pal.fg,
-            RunState::Idle if accent => style::red(), // red: KEY-DATUM
+            RunState::Idle if accent => style::datum(props::s(el, "tone")),
             RunState::Idle => pal.muted,
         };
         if let (Some(Err(why)), _) | (_, Some(Err(why))) = (&run, &todo) {
