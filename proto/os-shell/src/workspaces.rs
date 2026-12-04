@@ -5,6 +5,7 @@
 use crate::ctl::Msg;
 use crate::hyprws::ActiveWs;
 use crate::wake::{channel, Sender};
+use crate::wstype::WsType;
 use crate::{i18n, Shell};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -24,6 +25,8 @@ pub struct WsDef {
     /// Its plate hue (the active tab, the desktop seam, the switch hint, peek and overview cards);
     /// None: neutral.
     pub hue: Option<os_ui::style::Plate>,
+    /// Tiles (a tile board) or apps (its apps open on entry; the desktop shows no tiles), wstype.rs.
+    pub kind: WsType,
     pub show_global: bool,
     pub pinned: Vec<String>,
     /// Its window layout ("tiled", "monocle", "floating").
@@ -98,6 +101,9 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
             let name = w["name"].as_str().filter(|n| os_wsfiles::name_ok(n))?.to_string();
             let index = w["index"].as_i64().filter(|i| (1..=9).contains(i))?;
             let t = &w["tiles"];
+            let apps: Vec<String> = w["apps"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default();
+            let policy = t["policy"].as_str().unwrap_or("agent").to_string();
+            let kind = w["type"].as_str().and_then(WsType::parse).unwrap_or_else(|| WsType::derive(&policy, !apps.is_empty()));
             Some(WsDef {
                 name,
                 index,
@@ -105,14 +111,15 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 label_tr: w["label"]["tr"].as_str().unwrap_or("").to_string(),
                 icon: w["icon"].as_str().unwrap_or("").to_string(),
                 hue: w["hue"].as_str().and_then(os_ui::style::Plate::parse),
+                kind,
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
                 mode: w["mode"].as_str().unwrap_or("tiled").to_string(),
-                policy: t["policy"].as_str().unwrap_or("agent").to_string(),
+                policy,
                 // A defs.json written before the rename says `max`.
                 compose_hint: t["compose_hint"].as_i64().or_else(|| t["max"].as_i64()).unwrap_or(4),
                 brief: w["brief"].as_str().unwrap_or("").to_string(),
-                apps: w["apps"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
+                apps,
             })
         })
         .collect();
@@ -131,6 +138,7 @@ pub fn owner<'a>(id: &str, field: Option<&'a str>, defs: &'a [WsDef]) -> Option<
 /// Tiles shown on the active workspace, in desktop order (section 9.4): its own tiles, its pinned ones,
 /// and the global ones only when it shows them (`show_global`): a workspace that hides them stays empty until it
 /// has tiles of its own, even after its last tile goes. Tiles of other intent workspaces never show elsewhere. Without workspace information everything shows.
+/// An app workspace (wstype.rs) shows none at all; its tiles are kept for when it is a tile board again.
 pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String>, active: Option<i64>, defs: &[WsDef]) -> Vec<&'a String> {
     let Some(active) = active.filter(|_| !defs.is_empty()) else { return order.iter().collect() };
     let def = defs.iter().find(|d| d.index == active);
@@ -139,6 +147,9 @@ pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String
         // A plain workspace: the global desktop.
         return order.iter().zip(&owners).filter(|(_, o)| o.is_none()).map(|(id, _)| id).collect();
     };
+    if !crate::wstype::shows_tiles(Some(def)) {
+        return Vec::new();
+    }
     let globals = def.show_global;
     order
         .iter()

@@ -110,6 +110,7 @@ mod wake;
 mod workspaces;
 mod wsui;
 mod wsmenu;
+mod wstype;
 use os_ui::{dotmatrix, style};
 
 use dock::Caption;
@@ -738,7 +739,13 @@ impl Shell {
             .ws
             .current()
             .map(|d| {
-                let own = if d.show_global { "" } else { ", new tiles go to it" };
+                let own = if d.kind == crate::wstype::WsType::Apps {
+                    ", an app workspace: its desktop shows no tiles"
+                } else if d.show_global {
+                    ""
+                } else {
+                    ", new tiles go to it"
+                };
                 format!(" (workspace {}{own})", d.name)
             })
             .unwrap_or_default();

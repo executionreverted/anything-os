@@ -687,7 +687,16 @@ impl Bar {
                     .into_any_element()
             })
             .collect();
-        let title = div().flex().items_center().gap(px(10.0)).child(hue_mark(tab)).child(value(card.title.clone(), style::text())).child(label(counts(windows.len(), tiles.len()), style::muted()));
+        // The type tag: its key glyph and TILES / APPS, in the quiet ink of the labels.
+        let kind = div().flex().items_center().gap(px(4.0)).child(icon(card.kind.icon(), 11.0, gpui::Hsla::from(style::muted()))).child(label(card.kind.tag(), style::muted()));
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(hue_mark(tab))
+            .child(value(card.title.clone(), style::text()))
+            .child(kind)
+            .child(label(counts(windows.len(), tiles.len()), style::muted()));
         // The keys keep clear of the notch.
         r.add(HEAD, div().size_full().flex().items_center().justify_between().pl(px(10.0)).pr(px(cart::CARD_NOTCH + 2.0)).child(title).child(div().flex().gap(px(4.0)).children(keys)));
         let (brief, ink) = match &card.brief {

@@ -407,8 +407,10 @@ impl Shell {
         if let Some((cell, size)) = placing {
             placed = crate::layout::put_new(&placed, PLACING, cell, size);
         }
-        // Nothing on this desktop: one quiet invitation at its center.
+        // Nothing on this desktop: one quiet invitation at its center. An app workspace (wstype.rs) shows
+        // no tiles at all: only the backdrop, without the invitation or the grid's marks.
         let empty = placed.is_empty();
+        let bare = !self.ws_shows_tiles();
         self.desk.layout.drawn = placed.iter().map(|p| (p.id.clone(), p.size())).collect();
         self.desk.index = tile_order(&placed);
         let rows = os_bento::used_rows(&placed);
@@ -480,7 +482,9 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        out.extend(self.grid_marks(left, col_w, top, rows.max(rows_fit), vh));
+        if !bare {
+            out.extend(self.grid_marks(left, col_w, top, rows.max(rows_fit), vh));
+        }
         for (d, title, hue, live) in self.motion_leaving() {
             out.push(match live {
                 Some(id) => self.render_tile(&id, &d, cx),
@@ -627,7 +631,7 @@ impl Shell {
             self.desk.motion.wake_in(secs);
         }
 
-        if empty {
+        if empty && !bare {
             out.push(self.render_empty(left, grid_w, (top + bottom) / 2.0, cx));
         }
         out

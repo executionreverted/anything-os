@@ -370,7 +370,7 @@ impl Shell {
 
     /// Home as defs.json has it now (None: os-ws has not listed it).
     fn home_now(&self) -> Option<HomeNow> {
-        self.ws.defs.iter().find(|d| d.name == starter::HOME).map(|d| HomeNow { label: d.label().to_string(), icon: d.icon.clone(), hue: d.hue.map(|h| h.key().to_string()) })
+        self.ws.defs.iter().find(|d| d.name == starter::HOME).map(|d| HomeNow { label: d.label().to_string(), icon: d.icon.clone(), hue: d.hue.map(|h| h.key().to_string()), kind: d.kind })
     }
 
     /// The workspaces step's rows follow the picks (edits made before stay).
@@ -462,6 +462,13 @@ impl Shell {
                 }
             }),
             "n" if ctrl => self.ws_add(),
+            // Tiles or apps for the row.
+            "t" if ctrl => self.ws_edit(|o| {
+                let sel = o.sel;
+                if let Some(d) = o.drafts.get_mut(sel) {
+                    d.toggle_kind();
+                }
+            }),
             "delete" => {
                 let sel = o.sel;
                 self.ws_remove(sel);
@@ -1415,6 +1422,38 @@ impl Shell {
                         cx.notify();
                     }),
                 );
+            // Tiles or apps: the key shows the row's type and switches it (Ctrl+T on the selected row).
+            let kind = d.kind;
+            let type_key = div()
+                .id(("ob-ws-type", i))
+                .flex_none()
+                .h(px(22.0))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .rounded(px(style::RADIUS_KEY))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::key_hover()))
+                .tooltip(tip(i18n::tf("ob_ws_type", kind.name()).upper()))
+                .child(icon(kind.icon(), 12.0, style::text()))
+                .child(mono(10.0, style::muted(), kind.tag()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.onboard.sel = i;
+                        this.ws_edit(|o| {
+                            if let Some(d) = o.drafts.get_mut(i) {
+                                d.toggle_kind();
+                            }
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
             let remove = (d.origin != Origin::Home).then(|| {
                 div()
                     .id(("ob-ws-remove", i))
@@ -1453,6 +1492,7 @@ impl Shell {
                 .child(div().flex_none().size(px(24.0)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).bg(logo_bg).child(pick_el(&d.logo, 14.0, logo_ink)))
                 .child(name.flex_1().min_w(px(0.0)))
                 .children((d.origin == Origin::Home).then(|| mono(10.0, style::faint(), i18n::t("ob_ws_home_tag").upper())))
+                .child(type_key)
                 .child(hue_key)
                 .children(remove)
                 .on_mouse_down(

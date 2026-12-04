@@ -240,6 +240,8 @@ pub(crate) enum CardKey {
 pub(crate) struct Card {
     /// The sticker: `02 FOCUS`.
     pub title: String,
+    /// Tiles or apps, a small tag beside the sticker.
+    pub kind: crate::wstype::WsType,
     /// The intent in plain sans (None: none written).
     pub brief: Option<String>,
     /// (label key, text): AUTO, ON ENTRY, DO NOT DISTURB, APPS, PINNED; RULES "None" without any rule.
@@ -288,7 +290,7 @@ pub(crate) fn card(d: &WsDef, label: &str, rules: &WsRules, active: bool, free: 
     if free.is_some() {
         keys.push(CardKey::Duplicate);
     }
-    Card { title: sticker(d.index, label, false), brief, facts, keys }
+    Card { title: sticker(d.index, label, false), kind: d.kind, brief, facts, keys }
 }
 
 /// The lowest number 1-9 no definition (in the bar or on the shelf) and no window uses.
@@ -796,6 +798,10 @@ mod tests {
         let r = ws_rules(&rules(), "focus", describe::Lang::En, &|_| None);
         let c = card(&def("Deep work on os-shell.\n  Silence everything."), "Focus", &r, false, Some(5));
         assert_eq!(c.title, "02 FOCUS");
+        assert_eq!(c.kind, crate::wstype::WsType::Tiles, "no type and the default policy: a tile board");
+        let mut apps = def("x");
+        apps.kind = crate::wstype::WsType::Apps;
+        assert_eq!(card(&apps, "Focus", &r, false, None).kind, crate::wstype::WsType::Apps);
         assert_eq!(c.brief.as_deref(), Some("Deep work on os-shell. Silence everything."), "plain text on one line");
         let labels: Vec<&str> = c.facts.iter().map(|(k, _)| *k).collect();
         assert_eq!(labels, ["card_schedule", "card_dnd", "card_on_entry", "card_apps", "card_pinned"]);

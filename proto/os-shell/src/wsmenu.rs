@@ -1,5 +1,5 @@
 //! A workspace tab's settings menu (right click on a tab in the top bar, bar/wstabs.rs): its name, colour,
-//! logo (the dot or one of the curated icons, os-wsfiles logo.rs; an agent-drawn SVG shows as "own"), window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
+//! its type (a tile board or an app workspace, wstype.rs; an app workspace has no tile rows), logo (the dot or one of the curated icons, os-wsfiles logo.rs; an agent-drawn SVG shows as "own"), window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
 //! by itself, and "reset to default". It is a context menu (menu.rs): under the tab on a bare desktop,
 //! the Island's top segment when windows cover the desktop layer; a row with choices opens its page
 //! in its place.
@@ -9,6 +9,7 @@
 //! defs.json, which the shell watches. The shell never writes the definition itself.
 use crate::menu::{Action, Item};
 use crate::workspaces::WsDef;
+use crate::wstype::{self, WsType};
 use crate::{desktop::Part, i18n, Shell};
 use gpui::Context;
 use os_ui::icons::Icon;
@@ -23,6 +24,7 @@ pub enum Page {
     Main,
     Hue,
     Logo,
+    Type,
     Layout,
     Tiles,
     Hint,
@@ -160,24 +162,36 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
     let check = |on: bool| on.then_some(Icon::Check);
     let hue = d.hue.map(|h| h.key()).unwrap_or("");
     let back = || row(i18n::t("wsm_back"), Some(Icon::ChevronLeft), WsAct::Open(ws.clone(), Page::Main));
+    // An app workspace shows no tiles: who adds them and the globals do not apply (their values stay).
+    let tiles = d.kind == WsType::Tiles;
     match page {
         Page::Main => vec![
             row(i18n::t("wsm_rename"), Some(Icon::Rename), WsAct::Rename(ws.clone())),
             row(i18n::tf("wsm_colour", hue_name(hue)), Some(Icon::Palette), WsAct::Open(ws.clone(), Page::Hue)),
             row(i18n::tf("wsm_logo", logo_name(canonical_logo(&d.icon))), Some(crate::bar::wstabs::line_icon(&d.icon).unwrap_or(Icon::Dot)), WsAct::Open(ws.clone(), Page::Logo)),
+            row(i18n::tf("wsm_type", d.kind.name()), Some(d.kind.icon()), WsAct::Open(ws.clone(), Page::Type)),
             row(i18n::tf("wsm_layout", mode_name(&d.mode)), Some(Icon::Grid), WsAct::Open(ws.clone(), Page::Layout)),
             sep(),
             row(i18n::t("wsm_history"), Some(Icon::Clock), WsAct::History(ws.clone())),
-            row(i18n::tf("wsm_tiles", policy_name(&d.policy)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Tiles)),
-            row(i18n::tf("wsm_hint", hint_name(d.compose_hint)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Hint)),
-            if d.show_global {
-                row(i18n::t("wsm_global_hide"), Some(Icon::EyeOff), set("tiles.show_global", "false"))
-            } else {
-                row(i18n::t("wsm_global_show"), Some(Icon::Eye), set("tiles.show_global", "true"))
-            },
-            sep(),
         ]
         .into_iter()
+        .chain(
+            tiles
+                .then(|| {
+                    [
+                        row(i18n::tf("wsm_tiles", policy_name(&d.policy)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Tiles)),
+                        row(i18n::tf("wsm_hint", hint_name(d.compose_hint)), Some(Icon::Sparkles), WsAct::Open(ws.clone(), Page::Hint)),
+                        if d.show_global {
+                            row(i18n::t("wsm_global_hide"), Some(Icon::EyeOff), set("tiles.show_global", "false"))
+                        } else {
+                            row(i18n::t("wsm_global_show"), Some(Icon::Eye), set("tiles.show_global", "true"))
+                        },
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
+        .chain([sep()])
         // Out of the bar onto the shelf (bar/cartridge.rs); Home stays.
         .chain((d.index != 1).then(|| row(i18n::t("wsm_eject"), Some(Icon::Archive), set("enabled", "false"))))
         .chain([Row { danger: true, ..row(i18n::t("wsm_reset"), Some(Icon::Refresh), WsAct::Reset(ws.clone())) }])
@@ -198,6 +212,12 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
                 let glyph = if *l == current { Icon::Check } else { crate::bar::wstabs::line_icon(l).unwrap_or(Icon::Dot) };
                 row(logo_name(l), Some(glyph), set("icon", l))
             }));
+            out
+        }
+        Page::Type => {
+            // Each type with its own icon; the current one carries the check (as the logo page).
+            let mut out = vec![back(), sep()];
+            out.extend(wstype::ALL.iter().map(|t| row(t.name(), Some(if *t == d.kind { Icon::Check } else { t.icon() }), set("type", t.key()))));
             out
         }
         Page::Layout => {
@@ -316,7 +336,7 @@ mod tests {
         let main = rows(&d, Page::Main);
         let a = acts(&main);
         assert_eq!(a[0], WsAct::Rename("work".into()));
-        for p in [Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
+        for p in [Page::Hue, Page::Logo, Page::Type, Page::Layout, Page::Tiles, Page::Hint] {
             assert!(a.contains(&WsAct::Open("work".into(), p)), "{p:?}");
         }
         assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])], "Home is never ejected");
@@ -361,8 +381,8 @@ mod tests {
         assert_eq!(logos[0], v(&["set", "work", "icon", "dot"]));
         assert!(logos.contains(&v(&["set", "work", "icon", "gamepad-2"])));
         // Only keys `os-ws set` takes (os-workspaces userset.rs SET_KEYS).
-        let keys = ["label.en", "label.tr", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
-        for p in [Page::Main, Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
+        let keys = ["label.en", "label.tr", "hue", "icon", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
+        for p in [Page::Main, Page::Hue, Page::Logo, Page::Type, Page::Layout, Page::Tiles, Page::Hint] {
             for a in acts(&rows(&d, p)) {
                 if let WsAct::Set { key, .. } = a {
                     assert!(keys.contains(&key), "{key}");
@@ -374,13 +394,38 @@ mod tests {
     #[test]
     fn the_current_value_is_checked_and_pages_lead_back() {
         let d = def();
-        for (page, current) in [(Page::Hue, "hue_sky"), (Page::Layout, "mode_tiled"), (Page::Tiles, "pol_agent")] {
+        for (page, current) in [(Page::Hue, "hue_sky"), (Page::Type, "wst_tiles"), (Page::Layout, "mode_tiled"), (Page::Tiles, "pol_agent")] {
             let r = rows(&d, page);
             assert_eq!(r[0].act, Some(WsAct::Open("work".into(), Page::Main)), "{page:?}: back first");
             let checked: Vec<&Row> = r.iter().filter(|r| r.icon == Some(Icon::Check)).collect();
             assert_eq!(checked.len(), 1, "{page:?}");
             assert_eq!(checked[0].label, i18n::t(current));
         }
+    }
+
+    #[test]
+    fn the_type_row_switches_between_tiles_and_apps() {
+        let d = def();
+        let main = rows(&d, Page::Main);
+        let ty = main.iter().find(|r| r.act == Some(WsAct::Open("work".into(), Page::Type))).expect("a Type row");
+        assert_eq!(ty.label, i18n::tf("wsm_type", i18n::t("wst_tiles")));
+        assert_eq!(ty.icon, Some(Icon::Grid));
+        let page = rows(&d, Page::Type);
+        assert_eq!(sets(&page), vec![v(&["set", "work", "type", "tiles"]), v(&["set", "work", "type", "apps"])]);
+        assert_eq!(page[2].icon, Some(Icon::Check), "the current type is checked");
+        assert_eq!(page[3].icon, Some(Icon::AppWindow), "the other keeps its icon");
+        // An app workspace: the type row says so, the check moves, and the tile rows go (their values stay).
+        let mut apps = d.clone();
+        apps.kind = WsType::Apps;
+        let main = rows(&apps, Page::Main);
+        let ty = main.iter().find(|r| r.act == Some(WsAct::Open("work".into(), Page::Type))).unwrap();
+        assert_eq!(ty.icon, Some(Icon::AppWindow));
+        let page = rows(&apps, Page::Type);
+        assert_eq!((page[2].icon, page[3].icon), (Some(Icon::Grid), Some(Icon::Check)));
+        let a = acts(&main);
+        assert!(!a.contains(&WsAct::Open("work".into(), Page::Tiles)) && !a.contains(&WsAct::Open("work".into(), Page::Hint)));
+        assert_eq!(sets(&main), vec![v(&["reset", "work"])], "no globals toggle");
+        assert!(main.iter().any(|r| r.act == Some(WsAct::History("work".into()))), "the tile history stays");
     }
 
     #[test]

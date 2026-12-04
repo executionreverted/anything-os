@@ -7,7 +7,9 @@
 //!
 //! Setup's "Your workspaces" step edits the result before anything is written (`Draft`): Home (workspace
 //! 1, the main desktop, the round dot), the picked intents and workspaces the user adds, each with its
-//! name, logo and hue. Home changes go through `os-ws set`; the others are new definitions.
+//! name, logo, hue and type (tiles or apps, wstype.rs). Home changes go through `os-ws set`; the others
+//! are new definitions.
+use crate::wstype::WsType;
 use os_ui::icons::Icon;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -207,6 +209,7 @@ struct DefText<'a> {
     hue: Option<&'a str>,
     brief: &'a str,
     hints: Vec<String>,
+    kind: WsType,
     /// Where it came from, for the comment on top.
     from: &'a str,
 }
@@ -218,7 +221,7 @@ impl DefText<'_> {
         let hints: Vec<String> = self.hints.iter().map(|h| q(h)).collect();
         format!(
             "# Made by first-run setup from \"{from}\"; edit it in Settings > Workspaces.\n\
-             name = {name}\nindex = {index}\nlabel = {{ en = {en}, tr = {tr} }}\nicon = {icon}\n{hue}brief = {brief}\n\
+             name = {name}\nindex = {index}\nlabel = {{ en = {en}, tr = {tr} }}\nicon = {icon}\n{hue}type = {kind}\nbrief = {brief}\n\
              compose = \"manual\"\nrefresh_ttl = \"daily\"\nbackground_refresh = false\n\n\
              [layout]\nmode = \"tiled\"\ncolumns = [\"main:1\"]\ndefault_slot = \"main\"\n\n\
              [tiles]\npolicy = \"agent\"\ncompose_hint = {hint}\nshow_global = false\nweb = false\nhints = [{hints}]\n\n\
@@ -230,6 +233,7 @@ impl DefText<'_> {
             tr = q(self.tr),
             icon = q(self.icon),
             hue = self.hue.map(|h| format!("hue = {}\n", q(h))).unwrap_or_default(),
+            kind = q(self.kind.key()),
             brief = q(self.brief),
             hints = hints.join(", "),
             // Only how many the agent makes by itself: a workspace takes any number of tiles.
@@ -249,6 +253,7 @@ fn intent_def(it: &Intent, index: i64, d: &Draft) -> String {
         hue: d.hue.as_deref(),
         brief: it.brief,
         hints: it.tiles.iter().map(|t| format!("{} ({} kit)", t.title.0, t.kit)).collect(),
+        kind: d.kind,
         from: it.label.0,
     }
     .text()
@@ -276,26 +281,29 @@ pub(crate) struct Draft {
     /// `dot` or a Lucide name (os-wsfiles logo.rs LOGOS).
     pub logo: String,
     pub hue: Option<String>,
+    /// A tile board (the starter tiles show) or an app workspace (its apps open, no tiles).
+    pub kind: WsType,
 }
 
-/// Home as defs.json has it now: its label in the UI language, its icon and hue.
+/// Home as defs.json has it now: its label in the UI language, its icon, hue and type.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct HomeNow {
     pub label: String,
     pub icon: String,
     pub hue: Option<String>,
+    pub kind: WsType,
 }
 
 impl Draft {
     fn of_intent(i: usize, tr: bool) -> Draft {
         let it = &INTENTS[i];
-        Draft { origin: Origin::Intent(i), label: it.label(tr).to_string(), renamed: false, logo: it.glyph.to_string(), hue: Some(it.hue.to_string()) }
+        Draft { origin: Origin::Intent(i), label: it.label(tr).to_string(), renamed: false, logo: it.glyph.to_string(), hue: Some(it.hue.to_string()), kind: WsType::Tiles }
     }
 
     fn home(now: Option<&HomeNow>, tr: bool) -> Draft {
         match now {
-            Some(h) => Draft { origin: Origin::Home, label: h.label.clone(), renamed: false, logo: if h.icon.is_empty() { HOME_LOGO.into() } else { h.icon.clone() }, hue: h.hue.clone() },
-            None => Draft { origin: Origin::Home, label: if tr { "Ev" } else { "Home" }.into(), renamed: false, logo: HOME_LOGO.into(), hue: Some(HOME_HUE.into()) },
+            Some(h) => Draft { origin: Origin::Home, label: h.label.clone(), renamed: false, logo: if h.icon.is_empty() { HOME_LOGO.into() } else { h.icon.clone() }, hue: h.hue.clone(), kind: h.kind },
+            None => Draft { origin: Origin::Home, label: if tr { "Ev" } else { "Home" }.into(), renamed: false, logo: HOME_LOGO.into(), hue: Some(HOME_HUE.into()), kind: WsType::Tiles },
         }
     }
 
@@ -329,6 +337,11 @@ impl Draft {
             None => 0,
         };
         self.logo = all[next as usize].to_string();
+    }
+
+    /// Tiles to apps and back.
+    pub fn toggle_kind(&mut self) {
+        self.kind = self.kind.other();
     }
 
     /// The next hue (after the last one: none, neutral).
@@ -373,7 +386,7 @@ pub(crate) fn add_own(drafts: &mut Vec<Draft>, label: String) -> Option<usize> {
     }
     let logo = os_wsfiles::logo::LOGOS.iter().skip(1).find(|l| !drafts.iter().any(|d| d.logo == **l)).unwrap_or(&"star");
     let hue = PICK_HUES.iter().find(|h| !drafts.iter().any(|d| d.hue.as_deref() == Some(**h))).unwrap_or(&PICK_HUES[0]);
-    drafts.push(Draft { origin: Origin::Own, label, renamed: true, logo: logo.to_string(), hue: Some(hue.to_string()) });
+    drafts.push(Draft { origin: Origin::Own, label, renamed: true, logo: logo.to_string(), hue: Some(hue.to_string()), kind: WsType::Tiles });
     Some(drafts.len() - 1)
 }
 
@@ -480,7 +493,7 @@ pub(crate) fn plan_drafts(drafts: &[Draft], listed: &[(String, i64)], home: Opti
     for d in drafts {
         match d.origin {
             Origin::Home => {
-                let now = home.cloned().unwrap_or_else(|| HomeNow { label: Draft::home(None, tr).label, icon: HOME_LOGO.into(), hue: Some(HOME_HUE.into()) });
+                let now = home.cloned().unwrap_or_else(|| HomeNow { label: Draft::home(None, tr).label, icon: HOME_LOGO.into(), hue: Some(HOME_HUE.into()), kind: WsType::Tiles });
                 let mut set = |k: &str, v: &str| sets.push(vec!["set".to_string(), HOME.to_string(), k.to_string(), v.to_string()]);
                 let label = d.label.trim();
                 if d.renamed && !label.is_empty() && label != now.label {
@@ -492,6 +505,9 @@ pub(crate) fn plan_drafts(drafts: &[Draft], listed: &[(String, i64)], home: Opti
                 }
                 if d.hue != now.hue {
                     set("hue", d.hue.as_deref().unwrap_or(""));
+                }
+                if d.kind != now.kind {
+                    set("type", d.kind.key());
                 }
             }
             Origin::Intent(i) => {
@@ -519,7 +535,7 @@ pub(crate) fn plan_drafts(drafts: &[Draft], listed: &[(String, i64)], home: Opti
                 let name = slug(label, &names);
                 let Some(index) = free_index(None, &mut taken) else { continue };
                 names.push(name.clone());
-                let toml = DefText { name: &name, index, en: label, tr: label, icon: &d.logo, hue: d.hue.as_deref(), brief: "", hints: Vec::new(), from: label }.text();
+                let toml = DefText { name: &name, index, en: label, tr: label, icon: &d.logo, hue: d.hue.as_deref(), brief: "", hints: Vec::new(), kind: d.kind, from: label }.text();
                 workspaces.push(WsPlan { name, index, label: label.to_string(), toml });
             }
         }
@@ -668,8 +684,32 @@ mod tests {
         assert!(p.workspaces.iter().all(|w| w.index != 1));
     }
 
+    #[test]
+    fn each_row_takes_a_type() {
+        let mut d = Vec::new();
+        sync_drafts(&mut d, &[at("code")], Some(&home_now()), false);
+        add_own(&mut d, "Garden".into()).unwrap();
+        assert!(d.iter().all(|r| r.kind == WsType::Tiles), "Home, the picks and new rows start as tile boards");
+        let p = plan_drafts(&d, &defaults(), Some(&home_now()), false);
+        assert!(p.sets.is_empty(), "Home unchanged: nothing to set");
+        assert!(p.workspaces.iter().all(|w| w.toml.contains("type = \"tiles\"")));
+        // Toggled: Home through `os-ws set`, the others in their definition.
+        for r in d.iter_mut() {
+            r.toggle_kind();
+        }
+        let p = plan_drafts(&d, &defaults(), Some(&home_now()), false);
+        assert_eq!(p.sets, vec![vec!["set".to_string(), HOME.into(), "type".into(), "apps".into()]]);
+        assert!(p.workspaces.iter().all(|w| w.toml.contains("type = \"apps\"")), "{:?}", p.workspaces);
+        // Home already an app workspace in defs.json: its row starts so, and keeping it sets nothing.
+        let apps_home = HomeNow { kind: WsType::Apps, ..home_now() };
+        let mut d = Vec::new();
+        sync_drafts(&mut d, &[], Some(&apps_home), false);
+        assert_eq!(d[0].kind, WsType::Apps);
+        assert!(plan_drafts(&d, &defaults(), Some(&apps_home), false).sets.is_empty());
+    }
+
     fn home_now() -> HomeNow {
-        HomeNow { label: "Home".into(), icon: "dot".into(), hue: Some("stone".into()) }
+        HomeNow { label: "Home".into(), icon: "dot".into(), hue: Some("stone".into()), kind: WsType::Tiles }
     }
 
     #[test]
