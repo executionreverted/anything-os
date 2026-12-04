@@ -69,6 +69,8 @@ pub enum Action {
     Export(String),
     /// A row of a workspace tab's settings menu (wsmenu.rs).
     Ws(crate::wsmenu::WsAct),
+    /// Focus this window (a row of an app key's window list).
+    Focus(apps::OpenWindow),
 }
 
 #[derive(Clone)]
@@ -115,6 +117,8 @@ pub struct Menu {
     pub items: Vec<Item>,
     /// The hovered (or keyboard-selected) item, an index into `items`.
     pub hover: Option<usize>,
+    /// The window list of this app key (its id): pressing the key again opens a new window.
+    pub instances: Option<&'static str>,
     /// The mini-island's rect (desktop menus; it starts as a pill at the pointer).
     rect: Option<RectSpring>,
     slab: Slab,
@@ -242,6 +246,7 @@ impl Shell {
             title,
             items,
             hover: None,
+            instances: None,
             rect: None,
             slab: Slab::new(),
             clock: Clock::new(),
@@ -403,6 +408,7 @@ impl Shell {
             Action::TilePrompt { id, prompt, confirm } => self.tile_prompt(&id, prompt, confirm),
             Action::Export(id) => self.export_tile(&id),
             Action::Ws(act) => self.ws_act(act, cx),
+            Action::Focus(w) => w.raise(),
         }
         cx.notify();
     }

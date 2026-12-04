@@ -419,25 +419,75 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A pressed app key: restores the app when all its windows are minimized, focuses one of its windows
-    /// when it has any, otherwise starts it.
+    /// A pressed app key (`key_press`): starts the app when it has no window, lists its windows in the
+    /// dock menu when it has some, and opens a new window when pressed again while that list is up.
     fn press_app(&mut self, app: &'static App) {
         if app.id == "catalog" {
             self.toggle_launcher(crate::launcher::Mode::Apps);
             return;
         }
         let windows = self.running.windows_of(app.class);
-        if let Some(w) = windows.iter().find(|w| !w.minimized()).or(windows.first()) {
-            w.raise();
-            return;
+        let listed = self.desk.menu.as_ref().is_some_and(|m| m.instances == Some(app.id));
+        match key_press(windows.len(), !app.cmd.is_empty(), listed) {
+            KeyPress::Launch => spawn(app.cmd),
+            KeyPress::NewWindow => {
+                self.desk.menu = None;
+                spawn(app.cmd);
+            }
+            KeyPress::Raise => {
+                if let Some(w) = windows.iter().find(|w| !w.minimized()).or(windows.first()) {
+                    w.raise();
+                }
+            }
+            KeyPress::List => {
+                let items = instance_rows(&windows).into_iter().map(|(label, w)| crate::menu::Item::new(label, crate::menu::Action::Focus(w))).collect();
+                self.open_menu(crate::desktop::Part::Dock, 0.0, 0.0, i18n::t(app.label_key).to_string(), items);
+                if let Some(m) = self.desk.menu.as_mut() {
+                    m.instances = Some(app.id);
+                }
+            }
         }
-        spawn(app.cmd);
     }
+}
+
+/// What a press on an app key does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum KeyPress {
+    Launch,
+    /// Show the app's windows above the dock.
+    List,
+    /// The list was already up for this key.
+    NewWindow,
+    /// An app the dock cannot start again (no command) goes to its window.
+    Raise,
+}
+
+pub(crate) fn key_press(windows: usize, launchable: bool, listed: bool) -> KeyPress {
+    match (windows, launchable, listed) {
+        (0, _, _) => KeyPress::Launch,
+        (_, false, _) => KeyPress::Raise,
+        (_, true, true) => KeyPress::NewWindow,
+        (_, true, false) => KeyPress::List,
+    }
+}
+
+/// An app's windows as rows of its list: "title · workspace" (a dash for a minimized one), shown
+/// windows before minimized ones, in Hyprland's order otherwise.
+pub(crate) fn instance_rows(windows: &[OpenWindow]) -> Vec<(String, OpenWindow)> {
+    let mut rows: Vec<&OpenWindow> = windows.iter().collect();
+    rows.sort_by_key(|w| w.minimized());
+    rows.into_iter()
+        .map(|w| {
+            let title = if w.title.trim().is_empty() { w.class.as_str() } else { w.title.trim() };
+            let place = if w.minimized() { "—" } else { w.workspace.as_str() };
+            (format!("{title} · {place}"), w.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, rects, Running, Snapshot};
+    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot};
     use serde_json::json;
 
     #[test]
@@ -475,6 +525,31 @@ mod tests {
     fn fullscreen_is_the_focused_window() {
         assert!(focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 0 }, { "focusHistoryID": 0, "fullscreen": 2 }])));
         assert!(!focused_fullscreen(&json!([{ "focusHistoryID": 1, "fullscreen": 2 }, { "focusHistoryID": 0, "fullscreen": 0 }])));
+    }
+
+    #[test]
+    fn an_app_key_launches_lists_then_opens_a_new_window() {
+        assert_eq!(key_press(0, true, false), KeyPress::Launch);
+        assert_eq!(key_press(0, true, true), KeyPress::Launch, "its last window closed under the list");
+        assert_eq!(key_press(2, true, false), KeyPress::List);
+        assert_eq!(key_press(1, true, true), KeyPress::NewWindow);
+        assert_eq!(key_press(1, false, false), KeyPress::Raise);
+    }
+
+    #[test]
+    fn the_window_list_names_title_and_workspace() {
+        let w = |title: &str, ws: &str, address: &str| OpenWindow {
+            class: "foot".into(),
+            title: title.into(),
+            address: address.into(),
+            workspace: ws.into(),
+            focus: 0,
+            rect: (0.0, 0.0, 0.0, 0.0),
+            pid: 0,
+        };
+        let rows = instance_rows(&[w("vim", "special:minimized", "0x1"), w(" ~/os ", "focus", "0x2"), w("", "work", "0x3")]);
+        let got: Vec<(&str, &str)> = rows.iter().map(|(l, w)| (l.as_str(), w.address.as_str())).collect();
+        assert_eq!(got, vec![("~/os · focus", "0x2"), ("foot · work", "0x3"), ("vim · —", "0x1")]);
     }
 
     #[test]
