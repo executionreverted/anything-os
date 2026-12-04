@@ -13,6 +13,14 @@ use serde_json::{json, Value};
 
 /// Dot pitch of the matrix font relative to the dot diameter (dots plus gaps, one glyph row).
 const ROW: f32 = 1.45;
+/// The smallest dot a Metric's matrix goes down to; a value that does not fit even then (a long sum
+/// in a narrow grid cell) is set as mono text sized to its box instead of running into its neighbour.
+const METRIC_MIN_DOT: f32 = 2.5;
+
+/// Mono text size (px) at which `chars` characters fit `width` (Geist Mono: 0.6 em a character).
+fn mono_fit(chars: usize, width: f32) -> f32 {
+    (width / (chars.max(1) as f32 * 0.6)).clamp(11.0, 20.0)
+}
 
 impl<H: GenuiHost> Ren<'_, H> {
     /// The value's ink: the key-datum ink for an undemoted key datum (red for bad/warn, the action colour
@@ -92,9 +100,14 @@ impl<H: GenuiHost> Ren<'_, H> {
         // The delta line under the value takes its share of the box first.
         let line = if props::s(el, "delta").is_empty() && props::s(el, "trend").is_empty() { 0.0 } else { 22.0 };
         let hi = ((bh - 40.0 - line) / (7.0 * ROW)).clamp(3.0, 9.0);
-        let dot = self.fit_dot(chars, bw - 4.0 - unit_w, 2.5, hi);
+        let room = bw - 4.0 - unit_w;
         let color = self.value_ink(el, props::red_tone(el));
-        let mut hero = div().flex().items_end().gap(px(8.0)).child(self.numeral(el, path, &value, dot, color));
+        let number = if dotmatrix::width_for(chars, METRIC_MIN_DOT) > room {
+            div().font_family(style::mono()).text_size(px(mono_fit(chars, room))).text_color(color).child(value.clone()).into_any_element()
+        } else {
+            self.numeral(el, path, &value, self.fit_dot(chars, room, METRIC_MIN_DOT, hi), color)
+        };
+        let mut hero = div().flex().items_end().gap(px(8.0)).child(number);
         if let Some(u) = self.unit(el) {
             hero = hero.child(u);
         }
@@ -304,6 +317,15 @@ pub(crate) fn gauge_dots(r: f32) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_metric_too_long_for_its_cell_is_text_that_fits() {
+        // "1705.25" in a 90 px cell with a unit: not even the smallest matrix fits; the text does.
+        assert!(dotmatrix::width_for(7, METRIC_MIN_DOT) > 46.0);
+        let size = mono_fit(7, 46.0);
+        assert!(7.0 * 0.6 * size <= 46.5 && size >= 11.0);
+        assert_eq!(mono_fit(3, 400.0), 20.0, "never larger than a lead line");
+    }
 
     use serde_json::json;
 
