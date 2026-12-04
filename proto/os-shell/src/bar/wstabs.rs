@@ -28,7 +28,7 @@
 //! in ~/.local/share/os/workspaces/logos, os-wsfiles logo.rs), the solid round dot (`dot`, Home's), a
 //! glyph of the bar's dot-matrix set, a line icon of the OS set, a glyph for a built-in workspace's
 //! name, its number.
-use super::cartridge::{self as cart, CardKey, Look, BAY_H, BAY_PAD, CART_H, NOTCH, RIDGES_W, ROOMY, SEAT, SPINE};
+use super::cartridge::{self as cart, CardKey, Look, CART_H, ROOMY, SEAT};
 use super::panels::{Rows as PanelRows, HEAD, ROW};
 use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
@@ -314,14 +314,6 @@ fn dot_row(d: &Dots) -> (Vec<Dot>, Option<bool>) {
     (dots, more)
 }
 
-/// The active sticker's fill and ink: the workspace's plate, else the action colour.
-fn pill_colors(hue: Option<Plate>) -> (Rgba, Rgba) {
-    match hue {
-        Some(p) => (p.fill(), p.ink()),
-        None => (style::accent(), style::accent_ink()),
-    }
-}
-
 /// The window dots: a short row centred along the cartridge's bottom, in one canvas (whole pixels, like
 /// the glyphs). Not after its name: on the name's baseline one dot read as a full stop ("FOCUS.").
 /// `pill`: the ink of a fill the dots sit on (None: the cartridge's body).
@@ -366,7 +358,7 @@ fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
         .flex_none()
         .w(px(w))
         .h(px(3.0 * STEP));
-    Some(div().absolute().left(px(1.0 + SPINE)).right(px(RIDGES_W)).bottom(px(0.0)).flex().justify_center().child(row).into_any_element())
+    Some(div().absolute().left_0().right_0().bottom(px(1.0)).flex().justify_center().child(row).into_any_element())
 }
 
 impl Bar {
@@ -517,7 +509,7 @@ impl Bar {
         } else {
             p.clock.rest();
         }
-        let seats: HashMap<i64, f32> = p.seats.iter().map(|(k, s)| (*k, s.get())).collect();
+        let _ = &p.seats;
         let (drop, hover) = (p.drag.target, p.hover);
         let measured = p.tabs.clone();
         let modules = self.rects.clone();
@@ -528,51 +520,43 @@ impl Bar {
                 let (index, active, rects, modules) = (t.index, t.active, measured.clone(), modules.clone());
                 let name = t.name.clone();
                 let lit = active || hover == Some(index) || peeked == Some(index) || drop == Some(index);
-                let (plate, plate_ink) = pill_colors(t.hue);
+                // Calm: no frame at rest, a 1 px line on hover, the active one a quiet plate with its line.
+                // The hue lives in the logo's colour; no spine, ridges, notch or sticker box.
                 let look = Look {
-                    fill: Some(if active { style::tile() } else { style::bg() }),
-                    edge: if lit { style::text() } else { style::edge_lit() },
-                    spine: Some(t.hue.map_or(style::faint(), |p| p.fill())),
-                    ridges: Some(if lit { style::muted() } else { style::edge_lit() }),
+                    fill: active.then(style::tile),
+                    edge: if active { style::edge_lit() } else if lit { style::edge() } else { gpui::rgba(0x00000000) },
+                    spine: None,
+                    ridges: None,
                     dashed: false,
-                    notch: NOTCH,
+                    notch: 0.0,
                 };
                 let text = cart::sticker(t.index, &t.label, compact && !active);
-                // The sticker: filled with the plate on the active one, a 1 px frame on the others.
                 let sticker = div()
                     .flex_none()
-                    .h(px(16.0))
-                    .px(px(4.0))
                     .flex()
                     .items_center()
-                    .border_1()
-                    .border_color(if active { plate } else if lit { style::muted() } else { style::edge() })
-                    .when(active, |d| d.bg(plate))
                     .font_family(style::mono())
                     .text_size(px(10.0))
-                    .text_color(if active { plate_ink } else if lit { style::text() } else { style::muted() })
+                    .text_color(if active || lit { style::text() } else { style::muted() })
                     .child(text);
                 div()
                     .id(("ws-tab", t.index as usize))
                     .relative()
                     .flex_none()
-                    .top(px(seats.get(&index).copied().unwrap_or(0.0)))
                     .h(px(CART_H))
-                    .pl(px(1.0 + SPINE + 4.0))
-                    .pr(px(RIDGES_W))
-                    .pt(px(2.0))
+                    .px(px(8.0))
                     .flex()
-                    .items_start()
-                    .gap(px(4.0))
+                    .items_center()
+                    .gap(px(6.0))
                     .when(!active, |d| d.cursor_pointer())
                     .child(cart::shape(look))
                     // A window dragged over it lands here when let go (bar/wsdrop.rs).
                     .when(drop == Some(index), |d| d.child(div().absolute().top(px(2.0)).left(px(2.0)).right(px(2.0)).bottom(px(2.0)).bg(style::key_hover())))
                     .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
-                    .child(mark(t, if active || lit { style::text() } else { style::muted() }))
+                    .child(mark(t, t.hue.filter(|_| active).map_or(if lit { style::text() } else { style::muted() }, |p| p.fill())))
                     .child(div().h(px(GLYPH)).flex().items_center().child(sticker))
                     .children(window_dots(&view.dots(t.index), None))
-                    .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(RIDGES_W)).size(px(4.0)).rounded_full().bg(style::text())))
+                    .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(style::text())))
                     .child(
                         canvas(
                             move |b, window, _| {
@@ -630,14 +614,10 @@ impl Bar {
         Some(
             div()
                 .flex_none()
-                .h(px(BAY_H))
-                .pt(px(BAY_PAD - 1.0))
-                .px(px(4.0))
+                .h(px(CART_H))
                 .flex()
-                .items_start()
-                .gap(px(4.0))
-                .border_1()
-                .border_color(style::edge())
+                .items_center()
+                .gap(px(2.0))
                 .children(items)
                 .child(slot)
                 .into_any_element(),
