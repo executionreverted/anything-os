@@ -311,6 +311,9 @@ impl Shell {
         let modal = self.model_err.pop(task, off.cause, self.user_present(), Instant::now());
         log::info!("[model-error] {:?} on {model}: {:?} ({})", task, off.cause, if modal { "modal" } else { "queue" });
         self.model_err.add(e, modal);
+        if task == Task::Chat {
+            self.companion.error(Instant::now());
+        }
         if modal {
             self.island.choices = None;
             self.fx(crate::fx::Fx::Error, None);

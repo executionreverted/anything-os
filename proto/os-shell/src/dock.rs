@@ -323,6 +323,8 @@ impl Shell {
         out.insert(body, island::silhouette(&parts, active, self.strip(t)));
         out.extend(above);
         out.extend(voice);
+        // The companion's speech bubble stands on the same top edge (companion.rs).
+        out.extend(self.render_bubble(vw, top, cx));
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
         out
     }
@@ -684,8 +686,12 @@ impl Shell {
         let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
 
         // The orb is a round key: the keys' face and edge, its lit top edge a hairline crescent (the
-        // face over the bevel, 1 px lower), the agent's dial set into it (orb.rs); hovering reads it.
-        let dial = self.desk.orb.dial(mode, orb_size, orb_face);
+        // face over the bevel, 1 px lower), the agent's dial set into it (orb.rs) or the companion
+        // character (companion.rs, Settings > Appearance); hovering reads it.
+        let dial = match os_ui::mascot::prefs().companion.character() {
+            Some(c) => self.companion_view(c, listening, tool, orb_size),
+            None => self.desk.orb.dial(mode, orb_size, orb_face),
+        };
         let reading = self.desk.orb.reading().words();
         // Outside agents waiting for the user (doorbell.rs): a small red count on the dial's shoulder;
         // a click on it opens the Queue.
@@ -894,7 +900,7 @@ impl Shell {
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
         // The strip's late dark step on a waiting ask (island.rs `Strip::alert`).
         let ask = self.permission.as_ref().and_then(|a| [a.since + Duration::from_millis(20_000), a.since + Duration::from_millis(20_300)].into_iter().find(|t| *t > now));
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.plan_wake(), ask]
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), ask]
             .into_iter()
             .flatten()
             .filter(|t| *t > now)

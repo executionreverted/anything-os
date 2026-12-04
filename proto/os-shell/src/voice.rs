@@ -172,6 +172,11 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
+    /// The panel is up (or coming).
+    pub(crate) fn up(&self) -> bool {
+        self.shape.is_some()
+    }
+
     pub fn new() -> Self {
         Self {
             clock: Clock::new(),
@@ -478,8 +483,11 @@ impl Shell {
         if v.hover || (v.shape.is_some() && (self.desk.dock_hover || v.menu.is_open())) {
             return Some(Shape::Full);
         }
-        let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat"));
-        let own_turn = self.current_kind == PromptKind::User && matches!(self.state, AgentState::Thinking | AgentState::Permission);
+        // With the speech bubble on, the reply of the user's turn and the wait for it are the bubble's
+        // and the companion's (companion.rs); notices still show here.
+        let bubble = self.bubble_owns_reply();
+        let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat") && !(bubble && c.label == i18n::t("agent")));
+        let own_turn = self.current_kind == PromptKind::User && matches!(self.state, AgentState::Thinking | AgentState::Permission) && !bubble;
         match (over_windows, reading, own_turn) {
             (true, true, _) => Some(Shape::Compact),
             (false, true, _) | (false, _, true) => Some(Shape::Full),

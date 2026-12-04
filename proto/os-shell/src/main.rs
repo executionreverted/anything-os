@@ -27,6 +27,7 @@ mod capture;
 mod catalog;
 mod childenv;
 mod clipboard;
+mod companion;
 mod cmdgate;
 mod secretgate;
 mod skillgate;
@@ -352,6 +353,8 @@ pub struct Shell {
     allow_all_session: bool,
     canvas: canvas::Canvas,
     desk: desktop::Desktop,
+    /// The companion in the orb well and its speech bubble (companion.rs).
+    companion: companion::Companion,
     island: island::Island,
     /// The capture toast and the running screen recording (capture.rs).
     capture: capture::Capture,
@@ -500,6 +503,7 @@ impl Shell {
             agent_images: false,
             canvas: canvas::Canvas::new(artifacts_dir()),
             desk: desktop::Desktop::new(),
+            companion: companion::Companion::new(),
             island: island::Island::new(),
             capture: capture::Capture::new(),
             grab: grab::Grab::new(),
@@ -652,7 +656,10 @@ impl Shell {
         match kind {
             PromptKind::Heartbeat => self.show_caption(i18n::t("heartbeat"), i18n::t("heartbeat_reviewing"), false, 0.0),
             PromptKind::User if no_images => self.show_caption(i18n::t("agent"), i18n::t("agent_no_images"), false, 0.0),
-            PromptKind::User => self.show_caption(i18n::t("agent"), "…", false, 0.0),
+            PromptKind::User => {
+                self.companion.turn_start(Instant::now());
+                self.show_caption(i18n::t("agent"), "…", false, 0.0)
+            }
             PromptKind::Rule(_) => self.show_caption(i18n::t("automation"), "…", false, 0.0),
             PromptKind::Os | PromptKind::Away => {}
         }
@@ -879,6 +886,7 @@ impl Shell {
                     self.sys(format!("agent error: {msg}"));
                     self.show_caption(i18n::t("error"), &msg, true, 8.0);
                     self.fx(Fx::Error, None);
+                    self.companion.error(Instant::now());
                     self.state = AgentState::Idle;
                 }
             }
@@ -948,6 +956,7 @@ impl Shell {
                     self.last_heartbeat_done = Some(Instant::now());
                 }
                 self.away_turn_ended(self.current_kind, &reply);
+                self.companion.turn_end(&os_ui::turns::plain(&reply.replace("**", "")), self.current_kind == PromptKind::User, Instant::now());
                 // The away card shows its summary itself; a job may deliver its result elsewhere.
                 let delivered = self.job_finished(&reply);
                 if !reply.is_empty() && self.current_kind != PromptKind::Away && !delivered {
@@ -983,6 +992,7 @@ impl Shell {
                 // harness continuing on its own) get their reading time and never hold the caption.
                 let secs = if self.state == AgentState::Thinking { 0.0 } else { voice::reading_secs(&current) };
                 self.show_caption(self.caption_label(), current.trim(), false, secs);
+                self.companion.text(&current, self.current_kind == PromptKind::User, Instant::now());
             }
         }
     }

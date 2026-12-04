@@ -1090,6 +1090,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "bell_min" => ("{}m", "{} dk"),
         "bell_hour" => ("{}h", "{} sa"),
         "bell_dial_tip" => ("Agents waiting for you: {}", "Seni bekleyen ajanlar: {}"),
+        // The companion's speech bubble (companion.rs).
+        "bubble_more" => ("FULL REPLY", "YANITIN TAMAMI"),
+        "bubble_more_tip" => ("Open the conversation", "Konuşmayı aç"),
         _ => return None,
     })
 }
