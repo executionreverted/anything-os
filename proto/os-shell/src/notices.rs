@@ -172,6 +172,11 @@ impl Notices {
         }
     }
 
+    /// When the toast runs out (a deadline of the state loop).
+    pub(crate) fn wake_at(&self) -> Option<Instant> {
+        self.toast.as_ref().and_then(|t| t.until)
+    }
+
     fn toast_note(&self) -> Option<&Note> {
         let t = self.toast.as_ref().filter(|t| t.until.map_or(true, |u| Instant::now() < u))?;
         self.list.iter().find(|n| n.id == t.id)

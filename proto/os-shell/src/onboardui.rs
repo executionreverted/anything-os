@@ -9,11 +9,12 @@ use crate::i18n::{self, Lang, Upper};
 use crate::island::Target;
 use crate::onboard::{self, Progress, Seen, Start, Step, PHASES, TOUR};
 use crate::starter::{self, INTENTS};
+use crate::wake::{channel, Sender};
 use crate::{style, AgentState, PromptKind, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Rgba};
 use os_ui::icons::{icon, Icon};
 use os_ui::look::Theme;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// The panel buds out of the dock this long after the shell starts (the orb shows first).
@@ -553,6 +554,14 @@ impl Shell {
             changed = true;
         }
         changed
+    }
+
+    /// When setup next changes by itself: its panel's first appearance, the tour's pause after a hit.
+    pub(crate) fn onboard_wake(&self) -> Option<Instant> {
+        let o = &self.onboard;
+        let shown = (o.open && !o.shown).then(|| o.opened_at + DELAY);
+        let hit = o.hit.filter(|_| o.open).map(|h| h + HIT_HOLD);
+        shown.into_iter().chain(hit).min()
     }
 
     /// Setup has the keyboard: it is the top segment (no other panel is open) and the input is closed.

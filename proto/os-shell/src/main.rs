@@ -74,6 +74,7 @@ mod tileapps;
 mod topbar;
 mod turn;
 mod voice;
+mod wake;
 mod workspaces;
 mod wsui;
 use os_ui::{dotmatrix, style};
@@ -354,6 +355,8 @@ pub struct Shell {
     /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
     away: away::Away,
     ambient: ambient::Ambient,
+    /// When the state loop and the single window wake next (surfaces.rs, wake.rs).
+    pacing: surfaces::Pacing,
 }
 
 impl Shell {
@@ -442,6 +445,7 @@ impl Shell {
             onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
             ambient: ambient::Ambient::default(),
+            pacing: surfaces::Pacing::default(),
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
@@ -1094,8 +1098,8 @@ impl Shell {
         changed
     }
 
-    /// Shared state (agent, inbox, heartbeat, tiles, data sources). Driven by a 20 Hz ticker, not by frames.
-    /// Returns true when something visible changed.
+    /// Shared state (agent, inbox, heartbeat, tiles, data sources). Driven by the state loop (surfaces.rs,
+    /// woken as wake.rs says), not by frames. Returns true when something visible changed.
     fn tick_state(&mut self) -> bool {
         let mut changed = self.poll_agent();
         changed |= self.tick_background();
@@ -1124,6 +1128,8 @@ impl Shell {
         }
         if (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max()) != before {
             changed = true; // a tile was rewritten or removed
+            // Its countdowns are looked at now, not at the next second it is drawn in.
+            self.tileapps.recheck();
         }
         self.desk.born.retain(|_, t| t.elapsed().as_secs_f32() < 1.0);
         // Data-bound tiles refresh themselves; the agent is not involved.

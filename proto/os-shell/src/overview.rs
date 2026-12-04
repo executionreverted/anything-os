@@ -429,6 +429,7 @@ impl Overview {
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(parse(&clients, &monitors));
+                crate::wake::poke();
             }
         });
     }
@@ -659,6 +660,11 @@ impl Shell {
         true
     }
 
+    /// While it is open, Hyprland is read again every `REREAD` (a deadline of the state loop).
+    pub(crate) fn overview_wake(&self) -> Option<Instant> {
+        self.overview.open.then(|| self.overview.last_read + REREAD)
+    }
+
     /// Steps the panel (and a zooming card) at the top of a frame; says when to draw next.
     fn overview_step(&mut self, vw: f32, vh: f32) -> Frame {
         let m = motion::mode();
@@ -732,13 +738,17 @@ impl Shell {
         frame
     }
 
-    /// The overview inside the single dev window (it draws every frame): the top layer, or nothing.
+    /// The overview inside the single dev window: the top layer, or nothing. Its motion asks that window
+    /// for frames (surfaces.rs).
     pub(crate) fn render_overview_inline(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.overview.surface != Surface::Inline {
             return None;
         }
-        if matches!(self.overview_step(vw, vh), Frame::Done) {
-            return None;
+        match self.overview_step(vw, vh) {
+            Frame::Done => return None,
+            Frame::Now => self.pacing.inline_frame = true,
+            Frame::In(secs) => self.pacing.inline_at = Some(Instant::now() + Duration::from_secs_f32(secs.max(0.0))),
+            Frame::Idle => {}
         }
         Some(self.render_overview(cx))
     }

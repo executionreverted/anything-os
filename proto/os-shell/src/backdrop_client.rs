@@ -261,6 +261,7 @@ mod transport {
                             stream = Some(s);
                             backoff = BACKOFF_MIN;
                             self.connected.store(true, Ordering::Relaxed);
+                            crate::wake::poke();
                         }
                         None => {
                             retry_at = Instant::now() + backoff;
@@ -289,6 +290,7 @@ mod transport {
                     log::info!("backdrop: disconnected");
                     stream = None;
                     self.connected.store(false, Ordering::Relaxed);
+                    crate::wake::poke();
                     retry_at = Instant::now() + BACKOFF_MIN;
                 }
             }

@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::Receiver;
 use std::thread;
 
 pub enum Event {
@@ -52,7 +52,7 @@ impl Client {
         let mut child = command.spawn()?;
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
-        let (tx, rx) = channel();
+        let (tx, rx) = crate::wake::channel();
 
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {

@@ -13,7 +13,7 @@
 //! from what the shell announces, and the daemon uses the lower of the two and reports the mismatch.
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use crate::wake::Sender;
 use std::sync::{Mutex, OnceLock};
 
 fn held() -> &'static Mutex<os_wsfiles::Consent> {

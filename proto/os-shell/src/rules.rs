@@ -87,7 +87,7 @@ pub(crate) struct Rules {
 impl Rules {
     pub fn start(view: hyprws::ViewHandle) -> Rules {
         let (tx, in_rx) = channel();
-        let (ui_tx, rx) = channel();
+        let (ui_tx, rx) = crate::wake::channel();
         let wake = Wake::new();
         // Every change of the window view wakes the engine (a window opened, the workspace changed).
         let watch = view.watch();
@@ -253,7 +253,7 @@ struct Worker {
     home: PathBuf,
     engine: Engine,
     rx: Receiver<Input>,
-    ui: Sender<Ui>,
+    ui: crate::wake::Sender<Ui>,
     view: hyprws::ViewHandle,
     wake: Wake,
     #[cfg(target_os = "linux")]
@@ -273,7 +273,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(view: hyprws::ViewHandle, rx: Receiver<Input>, ui: Sender<Ui>, wake: Wake) -> Worker {
+    fn new(view: hyprws::ViewHandle, rx: Receiver<Input>, ui: crate::wake::Sender<Ui>, wake: Wake) -> Worker {
         let home = crate::home_dir();
         let _ = std::fs::create_dir_all(store::rules_dir(&home));
         Worker {

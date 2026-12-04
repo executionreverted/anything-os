@@ -113,6 +113,11 @@ pub fn stale(candidates: &[Candidate], days: u64, now: u64) -> Vec<String> {
 }
 
 impl Shell {
+    /// When the next cleanup pass is due (a deadline of the state loop).
+    pub(crate) fn cleanup_wake(&self) -> Option<Instant> {
+        Some(self.canvas.keep.checked.map_or(self.start + FIRST, |t| t + EVERY))
+    }
+
     /// Hourly: moves stale unpinned tiles to the attic and offers Undo. True when tiles went.
     pub(crate) fn tick_cleanup(&mut self) -> bool {
         if self.start.elapsed() < FIRST || self.canvas.keep.checked.is_some_and(|t| t.elapsed() < EVERY) {

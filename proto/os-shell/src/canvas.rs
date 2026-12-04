@@ -13,7 +13,77 @@ use std::cell::RefCell;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The least time between two scans of the tile folder (a burst of writes is one scan).
+const SCAN_GAP: Duration = Duration::from_millis(500);
+
+/// Watches the tile folder and each tile's folder in it with inotify, on a thread: a file written,
+/// renamed in or out, made or removed sets `dirty` and wakes the state loop. A tile folder made later is
+/// watched before the wake, so a view.json written into it right after is not missed. False without
+/// inotify.
+#[cfg(target_os = "linux")]
+fn watch_folders(root: PathBuf, dirty: Arc<AtomicBool>) -> bool {
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain inotify_init1 with no pointers.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return false;
+    }
+    let add = move |dir: &std::path::Path| -> i32 {
+        let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return -1 };
+        let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM | libc::IN_CREATE | libc::IN_DELETE;
+        // SAFETY: a valid C string; the descriptor is this function's.
+        unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) }
+    };
+    let top = add(&root);
+    if top < 0 {
+        // SAFETY: the descriptor is ours and not used after this.
+        unsafe { libc::close(fd) };
+        return false;
+    }
+    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            add(&e.path());
+        }
+    }
+    let spawned = std::thread::Builder::new().name("tiles-watch".into()).spawn(move || {
+        let head = std::mem::size_of::<libc::inotify_event>();
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: the buffer outlives the call and its length is passed.
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            let mut at = 0;
+            while at + head <= n as usize {
+                // SAFETY: a whole header is there; read_unaligned copes with any alignment.
+                let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(at).cast::<libc::inotify_event>()) };
+                let end = (at + head + ev.len as usize).min(n as usize);
+                let name: Vec<u8> = buf[at + head..end].iter().copied().take_while(|b| *b != 0).collect();
+                if ev.wd == top && ev.mask & libc::IN_ISDIR != 0 && ev.mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0 {
+                    add(&root.join(OsStr::from_bytes(&name)));
+                }
+                at = end;
+            }
+            dirty.store(true, Ordering::Release);
+            crate::wake::poke();
+        }
+    });
+    spawned.is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watch_folders(_root: PathBuf, _dirty: Arc<AtomicBool>) -> bool {
+    false
+}
 
 pub struct ArtifactView {
     pub title: String,
@@ -78,6 +148,11 @@ pub struct Canvas {
     /// Cells the user dropped tiles on in edit mode (`"at"`): the layout keeps them there.
     pub pins: HashMap<String, (u32, u32)>,
     last_scan: Instant,
+    /// Something in the folder changed since the last scan: an inotify watch on it and on every tile's
+    /// folder sets this and wakes the state loop (`watch_folders`).
+    dirty: Arc<AtomicBool>,
+    /// No watch could be set: the folder is scanned every 500 ms as it changes or not.
+    polled: bool,
     /// .layout.json's mtime as last read or written: a newer one (the agent's `arrange`) is applied.
     layout_stamp: std::cell::Cell<Option<SystemTime>>,
     /// Number of folder scans so far (the first one reports every artifact on disk as "added").
@@ -106,6 +181,8 @@ impl Canvas {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&dir);
         let keep = crate::keep::Keep::load(&dir);
+        let dirty = Arc::new(AtomicBool::new(true));
+        let polled = !watch_folders(dir.clone(), dirty.clone());
         let mut c = Self {
             dir,
             views: BTreeMap::new(),
@@ -113,9 +190,11 @@ impl Canvas {
             user_sizes: HashMap::new(),
             pins: HashMap::new(),
             last_scan: Instant::now() - std::time::Duration::from_secs(10),
+            dirty,
+            polled,
             layout_stamp: std::cell::Cell::new(None),
             scans: 0,
-            images: ImageCache::for_home(crate::home_dir()),
+            images: ImageCache::for_home(crate::home_dir()).on_ready(crate::wake::poke),
             keep,
             inputs: RefCell::new(HashMap::new()),
             drafts: HashSet::new(),
@@ -167,15 +246,15 @@ impl Canvas {
         self.user_sizes.get(id).copied().or_else(|| self.views.get(id).map(|v| v.size)).unwrap_or((2, 1))
     }
 
-    /// Scans the folder every 500 ms; returns ids that were added. A tile whose image just finished
-    /// loading counts as changed, so it is drawn again.
+    /// Scans the folder when it changed, at most every 500 ms; returns ids that were added. A tile
+    /// whose image just finished loading counts as changed, so it is drawn again.
     pub fn scan(&mut self) -> Vec<String> {
         for id in self.images.take_ready() {
             if let Some(v) = self.views.get_mut(&id) {
                 v.changed_at = Instant::now();
             }
         }
-        if self.last_scan.elapsed().as_millis() < 500 {
+        if self.last_scan.elapsed() < SCAN_GAP || !(self.polled || self.dirty.swap(false, Ordering::AcqRel)) {
             return Vec::new();
         }
         self.last_scan = Instant::now();
@@ -270,6 +349,12 @@ impl Canvas {
     /// The next scan runs at once (a tile is about to arrive).
     pub fn scan_soon(&mut self) {
         self.last_scan = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or(self.last_scan);
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    /// When a scan the gap held back is due (a deadline of the state loop).
+    pub fn wake_at(&self) -> Option<Instant> {
+        (self.polled || self.dirty.load(Ordering::Acquire)).then(|| self.last_scan + SCAN_GAP)
     }
 
     pub fn remove(&mut self, id: &str) {

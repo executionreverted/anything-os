@@ -111,6 +111,11 @@ impl Shell {
         changed | self.poll_draft()
     }
 
+    /// When a built tile stops waiting for its data and resolves anyway (a deadline of the state loop).
+    pub(crate) fn live_wake(&self) -> Option<Instant> {
+        self.desk.awaiting.as_ref().map(|(_, since)| *since + AWAIT_DATA)
+    }
+
     /// Reads os-mcp's draft while a tile is being built (one small folder). True when the ghost changed.
     fn poll_draft(&mut self) -> bool {
         let Some(b) = self.desk.building.as_ref() else { return false };

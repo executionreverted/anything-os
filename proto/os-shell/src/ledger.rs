@@ -250,7 +250,7 @@ pub(crate) struct Ledger {
     pub today: Vec<Entry>,
     day: String,
     /// Record undos run off the UI thread: (call, the collection, or why it was refused).
-    undone_tx: std::sync::mpsc::Sender<(String, Result<String, String>)>,
+    undone_tx: crate::wake::Sender<(String, Result<String, String>)>,
     undone_rx: std::sync::mpsc::Receiver<(String, Result<String, String>)>,
 }
 
@@ -303,7 +303,7 @@ impl Ledger {
     pub fn new() -> Self {
         prune();
         let day = today();
-        let (undone_tx, undone_rx) = std::sync::mpsc::channel();
+        let (undone_tx, undone_rx) = crate::wake::channel();
         Self { running: HashMap::new(), today: read_day(&file_for(&day)), day, undone_tx, undone_rx }
     }
 

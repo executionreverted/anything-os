@@ -1,7 +1,7 @@
 //! Windows and frame pacing: the layer-shell surfaces (os-desktop, os-dock, os-bar) or the single dev window,
-//! the root element of each surface, the 20 Hz shared ticker (and the workspace switch, taken as soon as
-//! Hyprland reports it), and when each surface asks for frames
-//! (the OR of its parts' `animating`).
+//! the root element of each surface, the shared state loop (woken as wake.rs says; the workspace switch is
+//! taken as soon as Hyprland reports it), and when each surface asks for frames (the OR of its parts'
+//! `animating`; at rest none, only a timer for the next thing that changes by itself).
 //!
 //! Stacking. Surfaces, bottom to top: os-backdrop (Background layer), os-desktop (Bottom), os-dock
 //! (Top), os-bar (Top, opened after the dock, so a bar dropdown lies over a tall dock panel). Desktop
@@ -14,7 +14,8 @@
 //! tooltips paint after it. The single dev window stacks the same: desktop, dock layer, bar, menus.
 use crate::desktop::{pixels, Part};
 use crate::keys::InputKey;
-use crate::{style, Shell};
+use crate::wake::{self, Pace};
+use crate::{style, AgentState, Pending, Shell};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ScrollEvent, SharedString, Window, WindowBounds, WindowOptions,
@@ -62,16 +63,39 @@ impl FrameStats {
     }
 }
 
-/// 20 Hz ticker for shared state. The full-screen desktop is redrawn only when something changed
-/// (agent events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO") and at
-/// 8 fps while the build scanner or the edge light runs (desktop.rs `agent_step`). Captions live on
-/// the dock and the clock on the top bar, which have their own frames.
+/// When the state loop and the single window wake next.
+#[derive(Default)]
+pub(crate) struct Pacing {
+    /// The state loop's timer.
+    tick_at: Option<Instant>,
+    /// The single window's timer for the next thing that changes by itself.
+    frame_at: Option<Instant>,
+    /// The inbox could not be watched: it is looked at a few times a second.
+    inbox_polled: bool,
+    /// What the single window's inline layers (overview, ambient face) asked for in this frame: another
+    /// frame, or one at a time.
+    pub inline_frame: bool,
+    pub inline_at: Option<Instant>,
+}
+
+/// The shared state loop. It sleeps until something wakes it (wake.rs): a worker thread's result, an
+/// inotify watch, a Hyprland event, or the timer `arm_tick` sets for the earliest deadline (at rest the
+/// next turn of the minute). The full-screen desktop is redrawn only when something changed (agent
+/// events, scans, data), when the minute turns (`{{clock|...}}` bindings, "5 MIN AGO"), every second
+/// while a clock element is on screen, and at 8 fps while the build scanner or the edge light runs
+/// (desktop.rs `agent_step`). Captions live on the dock and the clock on the top bar, which have their
+/// own frames.
 pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
+    let inbox_polled = !crate::inbox::watch();
+    if inbox_polled {
+        log::warn!("[wake] no inotify watch on the inbox: it is polled");
+    }
     cx.spawn(async move |this, cx| {
+        let wake = wake::receiver();
         let mut last_sec = 0i64;
         let mut last_scan_step = u64::MAX;
+        let _ = this.update(cx, |shell, _| shell.pacing.inbox_polled = inbox_polled);
         loop {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
             let alive = this.update(cx, |shell, cx| {
                 let changed = shell.tick_state();
                 // Composes wait while the dock input is open or holds a draft.
@@ -83,14 +107,17 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);
                 // The minute turned, or a second did under a running Timer.
-                let tick = sec / 60 != last_sec / 60 || (sec != last_sec && shell.desk.ticking.replace(false));
+                let second = sec != last_sec && shell.desk.ticking.replace(false);
+                let tick = sec / 60 != last_sec / 60 || second;
                 last_sec = sec;
                 if changed || tick || scan_step != last_scan_step {
                     last_scan_step = scan_step;
                     cx.notify();
                 }
+                // A Timer redrawn now sets `ticking` again when it is drawn: it is looked at next second.
+                shell.arm_tick(second, cx);
             });
-            if alive.is_err() {
+            if alive.is_err() || wake.recv().await.is_err() {
                 break;
             }
         }
@@ -105,6 +132,10 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 if shell.poll_switch() {
                     cx.notify();
                 }
+                // Windows, focus or monitors changed: the window read (dock lights, shelf, whether the
+                // desktop is covered) runs on the state loop now.
+                shell.running.refresh_soon();
+                wake::poke();
             });
             if alive.is_err() {
                 break;
@@ -134,20 +165,22 @@ impl Render for DockView {
             let root = shell.render_root(Part::Dock, window, cx);
             (root, shell.dock_animating(dt), shell.dock_wake())
         });
-        if busy {
-            window.request_animation_frame();
-        } else if let Some(at) = wake.filter(|at| Some(*at) != self.wake) {
-            self.wake = Some(at);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(at.saturating_duration_since(Instant::now()) + Duration::from_millis(5)).await;
-                let _ = this.update(cx, |view, cx| {
-                    if view.wake == Some(at) {
-                        view.wake = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+        match wake::pace(busy, wake, self.wake) {
+            Pace::Frame => window.request_animation_frame(),
+            Pace::At(at) => {
+                self.wake = Some(at);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at.saturating_duration_since(Instant::now()) + Duration::from_millis(5)).await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.wake == Some(at) {
+                            view.wake = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Pace::Rest => {}
         }
         root
     }
@@ -159,16 +192,99 @@ impl Render for Shell {
         let part = if self.dock_window.is_some() { Part::Desktop } else { Part::All };
         let dt = self.stats.tick();
         self.sync_tile_inputs(window, cx);
+        self.pacing.inline_frame = false;
+        self.pacing.inline_at = None;
         let root = self.render_root(part, window, cx);
-        // Redraw every frame only while something moves; otherwise the 20 Hz ticker refreshes it a few times a second.
-        if part == Part::All || self.desktop_animating(dt) {
-            window.request_animation_frame();
+        // Redraw every frame only while something moves; otherwise the state loop notifies when shared
+        // state changed. The single window also draws the dock and its inline layers: their motion counts,
+        // and the next thing that changes by itself there gets a timer, as on the dock's own surface.
+        let mut animating = self.desktop_animating(dt);
+        let mut wake = None;
+        if part == Part::All {
+            animating |= self.dock_animating(dt) | self.pacing.inline_frame;
+            wake = [self.dock_wake(), self.pacing.inline_at].into_iter().flatten().min();
         }
+        match wake::pace(animating, wake, self.pacing.frame_at) {
+            Pace::Frame => window.request_animation_frame(),
+            Pace::At(at) => {
+                self.pacing.frame_at = Some(at);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at.saturating_duration_since(Instant::now()) + Duration::from_millis(5)).await;
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.pacing.frame_at == Some(at) {
+                            shell.pacing.frame_at = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Pace::Rest => {}
+        }
+        // A fast data source waits for its tile to show, and the tiles on screen changed: it looks now.
+        if self.sources.waiting_on.as_ref().is_some_and(|shown| *shown != self.visible_tiles()) {
+            wake::poke();
+        }
+        // Input may have queued work (a message, a countdown on screen): the state loop looks in time.
+        self.arm_tick(false, cx);
         root
     }
 }
 
 impl Shell {
+    /// Sets the state loop's timer for the next thing that is due (wake.rs `next_tick`), unless one that
+    /// fires sooner is set. `second`: a clock element was redrawn this tick (it is looked at next second).
+    pub(crate) fn arm_tick(&mut self, second: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let per_second = second || self.desk.ticking.get() || self.tileapps.counting;
+        let at = wake::next_tick(now, wake::unix_ms(), self.tick_busy(), per_second, self.tick_deadlines(now));
+        if self.pacing.tick_at.is_some_and(|t| t > now && t <= at) {
+            return;
+        }
+        self.pacing.tick_at = Some(at);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+            if this.update(cx, |shell, _| shell.pacing.tick_at == Some(at)).unwrap_or(false) {
+                wake::poke();
+            }
+        })
+        .detach();
+    }
+
+    /// Work in progress the state loop follows at 20 Hz: the agent's turn (its timeouts, the refusal
+    /// check), the build scanner and edge light, a composer turn, a message ready to go out.
+    fn tick_busy(&self) -> bool {
+        let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
+        self.state == AgentState::Thinking || self.desk.agent_step().is_some() || self.composer_busy() || (ready && !self.queue.is_empty())
+    }
+
+    /// What changes with time alone, each subsystem's next moment (the state loop's deadlines).
+    fn tick_deadlines(&self, now: Instant) -> Vec<Instant> {
+        let mut at = vec![
+            self.last_heartbeat + self.heartbeat_every,
+            self.last_purge + Duration::from_secs(3600),
+        ];
+        at.extend(self.desk.born.values().map(|t| *t + Duration::from_secs(1)));
+        at.extend(self.pacing.inbox_polled.then(|| now + Duration::from_millis(200)));
+        at.extend(
+            [
+                self.canvas.wake_at(),
+                self.ws.wake_at(),
+                self.notices.wake_at(),
+                self.composer_wake(),
+                self.live_wake(),
+                self.cleanup_wake(),
+                self.onboard_wake(),
+                self.overview_wake(),
+                self.actions.wake_at(),
+                self.sources.wake_at(),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        at
+    }
+
     fn input_action(&mut self, key: InputKey, cx: &mut Context<Self>) {
         if self.on_input_action(key, cx) {
             cx.stop_propagation();

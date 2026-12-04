@@ -20,9 +20,10 @@
 //! screen and the desktop is not covered by windows, so a hidden media tile costs nothing. Runs
 //! never overlap, and a command is killed after [`COMMAND_TIMEOUT`] (or its interval, if longer).
 use crate::media;
+use crate::wake::{channel, Sender};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// Sources at least this slow keep polling while hidden (they are cheap and should not go stale).
@@ -48,6 +49,11 @@ pub struct Sources {
     collections: std::path::PathBuf,
     tx: Sender<(String, Result<Value, String>)>,
     rx: Receiver<(String, Result<Value, String>)>,
+    /// When the next fetch is due (a deadline of the state loop).
+    next_due: Option<Instant>,
+    /// The tiles on screen at the last tick, kept while a fast source waits for its tile to show: a
+    /// frame that shows another set wakes the state loop (surfaces.rs).
+    pub waiting_on: Option<HashSet<String>>,
 }
 
 fn expand_env(s: &str) -> String {
@@ -182,13 +188,14 @@ impl Sources {
 
     fn with_collections(collections: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        Self { states: HashMap::new(), watch: None, collections, tx, rx }
+        Self { states: HashMap::new(), watch: None, collections, tx, rx, next_due: None, waiting_on: None }
     }
 
     /// Re-reads every tile bound to this collection now (a tile wrote it).
     pub fn refresh_collection(&mut self, name: &str) {
         for st in self.states.values_mut().filter(|st| st.collection.as_deref() == Some(name)) {
             st.next_at = Instant::now();
+            self.next_due = Some(st.next_at);
         }
     }
 
@@ -211,10 +218,16 @@ impl Sources {
         match self.states.get_mut(id) {
             Some(st) => {
                 st.next_at = Instant::now();
+                self.next_due = Some(st.next_at);
                 true
             }
             None => false,
         }
+    }
+
+    /// When the next fetch is due.
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.next_due
     }
 
     /// Starts due fetches (each on its own thread) and collects finished ones. Fast sources start
@@ -272,6 +285,19 @@ impl Sources {
                 }
             }
         }
+        // What is due next (a fetch in flight wakes the loop when it ends); a fast source whose tile is
+        // not on screen waits for it to show.
+        let mut waiting = false;
+        self.next_due = None;
+        for (id, st) in self.states.iter().filter(|(_, st)| !st.in_flight) {
+            match sources.get(id) {
+                Some(source) if visible.contains(id) || every(source) >= SLOW => {
+                    self.next_due = Some(self.next_due.map_or(st.next_at, |t| t.min(st.next_at)));
+                }
+                _ => waiting = true,
+            }
+        }
+        self.waiting_on = waiting.then(|| visible.clone());
         changed
     }
 }

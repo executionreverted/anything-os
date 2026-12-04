@@ -14,10 +14,17 @@ fn inbox_file() -> &'static PathBuf {
     PATH.get_or_init(|| session_file().with_file_name("inbox"))
 }
 
+/// Wakes the state loop when a line lands in the inbox (inotify; the shell's own emptying wakes it once
+/// more, to an empty file). False when no watch could be set.
+pub(crate) fn watch() -> bool {
+    os_ui::fswatch::spawn(vec![inbox_file().clone()], crate::wake::poke).is_ok()
+}
+
 impl Shell {
     /// Reads and empties the inbox under its lock, so a line appended meanwhile is never lost (writers
-    /// append under the same lock). Called on every tick (20 Hz): hardware keys and the window switcher
-    /// go through here, so an empty inbox costs one stat. Returns true when it ran anything.
+    /// append under the same lock). Called on every tick, and a write to the inbox wakes the loop at once
+    /// (`watch`): hardware keys and the window switcher go through here, so an empty inbox costs one
+    /// stat. Returns true when it ran anything.
     /// Lines starting with `[OS`, `/ws` or `/forget` are ordinary text here: OS prompts never come
     /// through the inbox (docs/workspaces.md 7.1).
     pub(crate) fn poll_inbox(&mut self) -> bool {

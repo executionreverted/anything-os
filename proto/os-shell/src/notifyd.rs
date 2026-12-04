@@ -4,10 +4,11 @@
 //!
 //! The name is requested with ReplaceExisting and queueing allowed: if another daemon (mako) holds it,
 //! the shell takes over as soon as that daemon exits.
+use crate::wake::{channel, Sender};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, OnceLock};
 use zbus::zvariant::{OwnedValue, Value};
 

@@ -60,6 +60,7 @@ impl KeySheet {
             let out = std::process::Command::new("hyprctl").args(["-j", "binds"]).output();
             let rows = out.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).map(|v| rows(&v)).unwrap_or_default();
             *read.lock().unwrap_or_else(|e| e.into_inner()) = Some(rows);
+            crate::wake::poke();
         });
     }
 

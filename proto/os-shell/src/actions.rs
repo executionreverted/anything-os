@@ -4,12 +4,13 @@
 //! source is refreshed at once so the tile shows the new state (playing / paused...).
 //!
 //! [`run_with_timeout`] is shared with the command data sources (datasrc.rs).
+use crate::wake::{channel, Sender};
 use os_genui::action::{self, Run};
 use os_genui::RunState;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// How long a failed key keeps its NEEDS-YOU red.
@@ -120,6 +121,11 @@ impl Actions {
             Some((st, _)) => st.clone(),
             None => RunState::Idle,
         }
+    }
+
+    /// When a failed key's red runs out (a deadline of the state loop).
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.states.values().filter(|(st, _)| matches!(st, RunState::Failed(_))).map(|(_, at)| *at + FAILED_FOR).min()
     }
 
     /// Collects finished runs. Returns the artifacts whose source should refresh now, and whether a

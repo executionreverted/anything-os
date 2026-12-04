@@ -5,7 +5,6 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 pub struct App {
     pub id: &'static str,
@@ -92,7 +91,8 @@ impl OpenWindow {
     }
 }
 
-/// What Hyprland reports, read every 1.5 s on a worker thread (never on the UI thread).
+/// What Hyprland reports, read on a worker thread (never on the UI thread) when Hyprland's events say
+/// the windows, the focus or the monitors changed (surfaces.rs), and when asked (`refresh_soon`).
 #[derive(Default, PartialEq)]
 struct Snapshot {
     /// Open windows, in Hyprland's order.
@@ -111,25 +111,27 @@ pub struct Running {
     busy: Arc<AtomicBool>,
     /// A read found something different from the last one.
     fresh: Arc<AtomicBool>,
-    last: Instant,
+    /// A read is wanted (at start, after an event or when asked).
+    want: bool,
 }
 
 impl Running {
     pub fn new() -> Self {
-        Self { snap: Arc::default(), busy: Arc::default(), fresh: Arc::default(), last: Instant::now() - std::time::Duration::from_secs(10) }
+        Self { snap: Arc::default(), busy: Arc::default(), fresh: Arc::default(), want: true }
     }
 
-    /// Starts a background read of Hyprland's windows every 1.5 s (one at a time). Returns true when
-    /// a finished read changed what is known (the dock redraws only then).
+    /// Starts a background read of Hyprland's windows when one is wanted (one at a time; a read wanted
+    /// meanwhile starts when it ends). Returns true when a finished read changed what is known (the
+    /// dock redraws only then).
     pub fn tick(&mut self) -> bool {
         let changed = self.fresh.swap(false, Ordering::AcqRel);
-        if self.last.elapsed().as_millis() < 1500 || std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_err() {
+        if !self.want || std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_err() {
             return changed;
         }
         if self.busy.swap(true, Ordering::AcqRel) {
             return changed;
         }
-        self.last = Instant::now();
+        self.want = false;
         let (snap, busy, fresh) = (self.snap.clone(), self.busy.clone(), self.fresh.clone());
         std::thread::spawn(move || {
             let read = |what: &str| {
@@ -149,6 +151,8 @@ impl Running {
                 }
             }
             busy.store(false, Ordering::Release);
+            // The result, or a read wanted while this one ran, is taken now.
+            crate::wake::poke();
         });
         changed
     }
@@ -183,9 +187,10 @@ impl Running {
         windows
     }
 
-    /// Reads Hyprland again at the next tick (the switcher wants the current focus order).
+    /// Reads Hyprland again at the next tick (an event changed the windows; the switcher wants the
+    /// current focus order).
     pub fn refresh_soon(&mut self) {
-        self.last = Instant::now() - std::time::Duration::from_secs(10);
+        self.want = true;
     }
 
     /// Where the window with this address is, if it is open (outside the hidden minimized workspace).

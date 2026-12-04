@@ -8,6 +8,7 @@
 //! state is saved: all are checked against their schemas first, and a refused one changes nothing and
 //! says why.
 //! Tiles bound to the collection read it again at once; a delete is a ledger entry the user can undo.
+use crate::wake::Sender;
 use crate::Shell;
 use gpui::{Context, Window};
 use os_genui::ops::{self, Effect, Op};
@@ -16,7 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// Text a paste keeps at most.
@@ -57,6 +58,8 @@ pub(crate) struct TileApps {
     resync: HashSet<String>,
     /// The second the countdowns were last checked.
     checked: i64,
+    /// A countdown was running then: they are looked at every second.
+    pub counting: bool,
     wrote_tx: Sender<Wrote>,
     wrote_rx: Receiver<Wrote>,
     /// Tiles whose collection writes are running (their keys wait).
@@ -70,9 +73,14 @@ fn allowed_file() -> PathBuf {
 impl TileApps {
     pub fn new() -> Self {
         let allowed = std::fs::read_to_string(allowed_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let (tx, rx) = channel();
-        let (wrote_tx, wrote_rx) = channel();
-        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0, wrote_tx, wrote_rx, writing: HashSet::new() }
+        let (tx, rx) = crate::wake::channel();
+        let (wrote_tx, wrote_rx) = crate::wake::channel();
+        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0, counting: false, wrote_tx, wrote_rx, writing: HashSet::new() }
+    }
+
+    /// The countdowns are looked at on the next tick (a tile's state changed), not at the next second.
+    pub fn recheck(&mut self) {
+        self.checked = 0;
     }
 
     fn allow(&mut self, artifact: &str, file: &str) {
@@ -367,6 +375,7 @@ impl Shell {
             self.apply_ops(&id, &key, &ops);
             changed = true;
         }
+        self.tileapps.counting = !running.is_empty();
         changed | self.sync_tile_timers(running)
     }
 

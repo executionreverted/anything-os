@@ -167,7 +167,7 @@ struct Fired {
     broken: Option<String>,
 }
 
-fn run(path: PathBuf, rx: Receiver<Input>, ui: Sender<Fired>) {
+fn run(path: PathBuf, rx: Receiver<Input>, ui: crate::wake::Sender<Fired>) {
     let mut fired = HashSet::new();
     // The last trouble told, so a broken file is reported once, not on every look.
     let mut told: Option<String> = None;
@@ -218,7 +218,7 @@ pub(crate) struct Reminders {
 impl Shell {
     pub(crate) fn start_reminders(&mut self) {
         let (tx, in_rx) = channel();
-        let (ui_tx, rx) = channel();
+        let (ui_tx, rx) = crate::wake::channel();
         let file = path();
         let spawned = std::thread::Builder::new().name("reminders".into()).spawn(move || run(file, in_rx, ui_tx));
         match spawned {

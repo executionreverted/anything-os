@@ -4,10 +4,13 @@
 //! the UI thread). The composer session lives in composer.rs, the drawing in wsui.rs.
 use crate::ctl::Msg;
 use crate::hyprws::ActiveWs;
+use crate::wake::{channel, Sender};
 use crate::{i18n, Shell};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Tile region in desktop pixels (`defs.json` region box).
@@ -160,7 +163,10 @@ pub struct Ws {
     pub active: ActiveWs,
     pub defs: Vec<WsDef>,
     defs_mtime: Option<SystemTime>,
-    defs_checked: Instant,
+    /// `defs.json` may have changed: an inotify watch on it sets this and wakes the state loop.
+    defs_dirty: Arc<AtomicBool>,
+    /// No watch could be set: the mtime is looked at on every tick.
+    defs_polled: bool,
     ctl_rx: Receiver<Msg>,
     pub done_tx: Sender<Done>,
     done_rx: Receiver<Done>,
@@ -177,11 +183,19 @@ impl Ws {
         let (ctl_tx, ctl_rx) = channel();
         crate::ctl::start(ctl_tx);
         let (done_tx, done_rx) = channel();
+        let defs_dirty = Arc::new(AtomicBool::new(true));
+        let flag = defs_dirty.clone();
+        let defs_polled = os_ui::fswatch::spawn(vec![os_wsfiles::defs_json_path()], move || {
+            flag.store(true, Ordering::Release);
+            crate::wake::poke();
+        })
+        .is_err();
         let mut ws = Self {
             active: ActiveWs::start(),
             defs: Vec::new(),
             defs_mtime: None,
-            defs_checked: Instant::now() - Duration::from_secs(10),
+            defs_dirty,
+            defs_polled,
             ctl_rx,
             done_tx,
             done_rx,
@@ -194,28 +208,34 @@ impl Ws {
         ws
     }
 
-    /// Re-reads `defs.json` when its mtime changed (checked once a second). True when it changed.
+    /// Re-reads `defs.json` when its mtime changed (looked at when the watch saw a write). True when it
+    /// changed.
     fn reload_defs(&mut self) -> bool {
-        if self.defs_checked.elapsed() < Duration::from_secs(1) {
+        if !self.defs_dirty.swap(false, Ordering::AcqRel) && !self.defs_polled {
             return false;
         }
-        self.defs_checked = Instant::now();
         let path = os_wsfiles::defs_json_path();
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if mtime == self.defs_mtime {
             return false;
         }
         // No file: no intent workspaces. A file that does not read or parse (caught mid-write) keeps the
-        // last definitions and is read again next second: empty definitions would show every
-        // workspace's tiles at once for that time.
+        // last definitions and is read again when the write ends (or on the next tick): empty
+        // definitions would show every workspace's tiles at once for that time.
         let read = || std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| parse_defs(&v));
         let Some(defs) = (if mtime.is_none() { Some(Vec::new()) } else { read() }) else {
+            self.defs_dirty.store(true, Ordering::Release);
             return false;
         };
         self.defs_mtime = mtime;
         let changed = defs != self.defs;
         self.defs = defs;
         changed
+    }
+
+    /// When the next notice runs out (a deadline of the state loop).
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.notices.iter().filter_map(|n| n.until).min()
     }
 
     pub fn by_name(&self, name: &str) -> Option<&WsDef> {

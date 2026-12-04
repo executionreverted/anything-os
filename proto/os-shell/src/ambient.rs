@@ -240,8 +240,13 @@ impl Shell {
 
     /// Without layer-shell the face is the single window's top layer (it steps in that window's frames).
     pub(crate) fn render_ambient_inline(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.ambient.surface != Surface::Inline || matches!(self.ambient_step(vw, vh), Frame::Done) {
+        if self.ambient.surface != Surface::Inline {
             return None;
+        }
+        match self.ambient_step(vw, vh) {
+            Frame::Done => return None,
+            Frame::Now => self.pacing.inline_frame = true,
+            Frame::Idle => {}
         }
         Some(
             div()

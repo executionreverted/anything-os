@@ -223,6 +223,19 @@ impl Shell {
         changed
     }
 
+    /// A composer turn runs (the state loop follows it closely: its timeouts and stall check).
+    pub(crate) fn composer_busy(&self) -> bool {
+        self.composer.turn.is_some()
+    }
+
+    /// When the composer next does something by itself: a queued job's start, an idle client's stop.
+    pub(crate) fn composer_wake(&self) -> Option<Instant> {
+        let c = &self.composer;
+        let job = c.queue.front().filter(|_| c.turn.is_none()).map(|j| j.not_before);
+        let stop = c.client.as_ref().filter(|_| c.turn.is_none()).map(|_| c.last_used + IDLE_STOP + Duration::from_millis(1));
+        job.into_iter().chain(stop).min()
+    }
+
     /// `os-ws prompt compose` finished.
     pub(crate) fn composer_prompt(&mut self, ws: String, code: i32, prompt: String, web: bool) {
         let c = &mut self.composer;

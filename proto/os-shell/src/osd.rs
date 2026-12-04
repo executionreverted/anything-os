@@ -167,6 +167,7 @@ impl Osd {
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
             let track = Track { title: s("title"), artist: s("artist"), playing: v["playing"].as_bool() == Some(true) };
             *read.lock().unwrap_or_else(|e| e.into_inner()) = Some(track);
+            crate::wake::poke();
         });
     }
 }

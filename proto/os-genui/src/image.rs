@@ -281,11 +281,19 @@ pub struct ImageCache {
     home: PathBuf,
     tmp: PathBuf,
     inner: Arc<Mutex<Inner>>,
+    /// Called on the loading thread when an image finished (the host's redraw wakes then, not on a timer).
+    ready_wake: Option<fn()>,
 }
 
 impl ImageCache {
     pub fn new(dir: PathBuf, home: PathBuf) -> Self {
-        Self { dir, home, tmp: PathBuf::from(ART_TMP), inner: Arc::default() }
+        Self { dir, home, tmp: PathBuf::from(ART_TMP), inner: Arc::default(), ready_wake: None }
+    }
+
+    /// `wake` runs on the loading thread each time an image finished loading (or failed).
+    pub fn on_ready(mut self, wake: fn()) -> Self {
+        self.ready_wake = Some(wake);
+        self
     }
 
     /// The user's cache: ~/.cache/os/img.
@@ -330,7 +338,7 @@ impl ImageCache {
     }
 
     fn spawn(&self, request: String, origin: Origin, look: Look, file: PathBuf) {
-        let inner = self.inner.clone();
+        let (inner, wake) = (self.inner.clone(), self.ready_wake);
         std::thread::spawn(move || {
             let result = load(&origin).and_then(|b| process(&b, look)).and_then(|img| {
                 let dir = file.parent().ok_or("no cache dir")?;
@@ -350,6 +358,10 @@ impl ImageCache {
             inner.states.insert(request.clone(), state);
             let done = inner.waiting.remove(&request).unwrap_or_default();
             inner.ready.extend(done);
+            drop(inner);
+            if let Some(wake) = wake {
+                wake();
+            }
         });
     }
 }

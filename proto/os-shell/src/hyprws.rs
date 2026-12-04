@@ -11,7 +11,7 @@
 //! woken when the view changes; nothing is polled.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,9 +47,10 @@ pub fn parse_event(line: &str) -> Option<i64> {
     rest.split(',').next()?.trim().parse().ok()
 }
 
-/// A window opened, closed, moved to another workspace, or floated or tiled again.
+/// A window opened, closed, moved to another workspace, floated or tiled again, or went fullscreen or
+/// back (the window read that knows whether the desktop is covered runs on these, apps.rs).
 fn window_event(line: &str) -> bool {
-    ["openwindow>>", "closewindow>>", "movewindowv2>>", "changefloatingmode>>"].iter().any(|p| line.starts_with(p))
+    ["openwindow>>", "closewindow>>", "movewindowv2>>", "changefloatingmode>>", "fullscreen>>"].iter().any(|p| line.starts_with(p))
 }
 
 /// The workspaces that have a mapped, visible, tiled window, in ascending order. Floating windows sit over
@@ -261,7 +262,7 @@ impl ActiveWs {
         let id = request("j/activeworkspace")
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["id"].as_i64());
-        let (tx, rx) = channel();
+        let (tx, rx) = crate::wake::channel();
         let events_shared = shared.clone();
         std::thread::spawn(move || events(dir.join(".socket2.sock"), tx, events_shared));
         Self { id, switched: None, rx: Some(rx), shared }
@@ -361,7 +362,7 @@ fn change(line: &str) -> Option<Change> {
 }
 
 #[cfg(unix)]
-fn events(path: PathBuf, tx: std::sync::mpsc::Sender<(i64, Instant)>, shared: Arc<Shared>) {
+fn events(path: PathBuf, tx: crate::wake::Sender<(i64, Instant)>, shared: Arc<Shared>) {
     use std::io::{BufRead, BufReader};
     loop {
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
@@ -407,7 +408,7 @@ fn events(path: PathBuf, tx: std::sync::mpsc::Sender<(i64, Instant)>, shared: Ar
 }
 
 #[cfg(not(unix))]
-fn events(_path: PathBuf, _tx: std::sync::mpsc::Sender<(i64, Instant)>, _shared: Arc<Shared>) {}
+fn events(_path: PathBuf, _tx: crate::wake::Sender<(i64, Instant)>, _shared: Arc<Shared>) {}
 
 /// The workspace a click in the top bar switched to, and when: that switch needs no Island hint.
 static CLICKED: Mutex<Option<(i64, Instant)>> = Mutex::new(None);

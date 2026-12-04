@@ -539,6 +539,7 @@ impl Shell {
             crate::childenv::for_app(&mut c).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             if !c.status().is_ok_and(|s| s.success()) {
                 failed.store(true, Ordering::Relaxed);
+                crate::wake::poke();
             }
         });
     }
