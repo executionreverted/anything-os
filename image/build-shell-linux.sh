@@ -4,12 +4,13 @@
 # WSL). Build output is kept on the WSL disk (building on /mnt/c is slow). os-sound is also linked into os-shell as a library.
 # Usage: build-shell-linux.sh [crate...]   (default: every crate in APPS that exists)
 set -uo pipefail
-TARGET=/home/cnr/os-proto/target-linux
+ROOT=${OS_ROOT:-/mnt/c/Users/Cnr/Desktop/os}
+TARGET=${OS_TARGET:-/home/cnr/os-proto/target-linux}
 APPS="os-shell os-mcp os-term os-files os-settings os-agents os-workspaces os-sound os-backdrop os-proof"
 CRATES="${*:-$APPS}"
 for p in $CRATES; do
-  [ -f "/mnt/c/Users/Cnr/Desktop/os/proto/$p/Cargo.toml" ] || continue
-  cargo build --release --manifest-path "/mnt/c/Users/Cnr/Desktop/os/proto/$p/Cargo.toml" --target-dir "$TARGET" 2>&1 \
+  [ -f "$ROOT/proto/$p/Cargo.toml" ] || continue
+  cargo build --release --manifest-path "$ROOT/proto/$p/Cargo.toml" --target-dir "$TARGET" 2>&1 \
     | grep -E "^error|^\s+-->|^\s+= help|Finished" | head -${MAXLINES:-30}
 done
 for p in $CRATES os-ws; do [ -f "$TARGET/release/$p" ] && ls -la "$TARGET/release/$p"; done
