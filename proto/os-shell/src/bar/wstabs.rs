@@ -51,7 +51,7 @@ const DOT: f32 = 2.0;
 const STEP: f32 = 3.0;
 /// How long the pointer rests on a tab before its peek grows, and how long the peek waits after the
 /// pointer left the tab and the peek (crossing the gap between them).
-const HOVER_DELAY: Duration = Duration::from_millis(250);
+const HOVER_DELAY: Duration = Duration::from_millis(750);
 const LEAVE_GRACE: Duration = Duration::from_millis(160);
 /// The card's width, its picture's, and its rules column's (inside the panel padding, the row inset and
 /// the gap between them).
