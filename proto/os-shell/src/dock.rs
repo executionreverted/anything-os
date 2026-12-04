@@ -706,7 +706,11 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {
-                    if !this.desk.typing {
+                    // The dial's red wedge (the agent needs you): the click opens the Queue.
+                    if matches!(this.state, AgentState::Permission) {
+                        this.toggle_queue();
+                        cx.notify();
+                    } else if !this.desk.typing {
                         this.open_input();
                         cx.notify();
                     }
