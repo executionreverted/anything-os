@@ -1,0 +1,7 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tile_kit", "arguments": {"kit": "tasks", "id": "todo-1"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tile_act", "arguments": {"id": "todo-1", "action": "add", "args": {"text": "Meet Ahmet at 18:00"}}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tile_act", "arguments": {"id": "todo-1", "action": "toggle", "args": {"item": "ahmet"}}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tile_act", "arguments": {"id": "todo-1", "action": "drop_tile"}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "revert", "arguments": {"id": "todo-1", "version": 2}}}
+{"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}

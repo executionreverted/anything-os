@@ -194,6 +194,10 @@ pub(crate) fn schema_render_ui() -> Value {
                 "type": "boolean",
                 "description": "with every: the tile ticks by itself whenever it is on screen (an ambient simulation, a clock face), not only while open or focused; leave it out for games that wait for keys. The user can turn it off in the tile's menu"
             },
+            "acts": {
+                "type": "object",
+                "description": "the tile's actions for tile_act, so you can change its state later as its keys do: {name: {about, list: \"tasks\", op: add|toggle|remove|clear_done, field?, check?} | {about, args: {name: text|number|bool}, do: state ops reading data.args.<name>} | {about, key: one of keys (logic)}}"
+            },
             "keys": {
                 "description": "keys while the tile is open or focused: {\"left\": ops, \"space\": true (to logic)} or [names] (to logic); up down left right space enter backspace tab a-z 0-9"
             },
@@ -535,6 +539,14 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let state = tile_state(id, &spec, detail.as_ref(), opt(args, "state"))?;
     let program_lints = check_program(args, state.as_ref())?;
     let (views, view_lints) = check_views(args, &size, &mut fixed)?;
+    let acts = match opt(args, "acts").filter(|a| !a.is_null()) {
+        Some(a) => {
+            let keys: Vec<String> = spec::program::parse(args).map(|p| p.keys.iter().map(|(k, _)| k.to_string()).collect()).unwrap_or_default();
+            Some(crate::tileact::check(a, &keys).map_err(|e| format!("Invalid tile, fix it and try again:
+{e}"))?)
+        }
+        None => None,
+    };
 
     let title_text = title.as_str().unwrap_or(id).to_string();
     let source_every = source.as_ref().map(source_every);
@@ -571,6 +583,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
         ("variants", variants.map(Value::Object)),
         ("views", views.map(Value::Object)),
         ("every", opt(args, "every").cloned()),
+        ("acts", acts),
         ("autoplay", opt(args, "autoplay").filter(|v| v.is_boolean()).cloned()),
         ("keys", opt(args, "keys").cloned()),
         ("logic", opt(args, "logic").cloned()),

@@ -18,7 +18,7 @@ pub const TOOLS: &[Tool] = &[
         describe: || {
             "Sets a reminder the OS shows at a time, even if you are not running then. at: a delay (\"10m\", \"2h\", \
              \"1d\", \"90s\", \"in 20 minutes\", \"20 dk\") or a time (\"18:30\", \"tomorrow 9:00\", \"2026-12-24 10:00\"). \
-             Up to 30 days ahead. text: what to remind, in the user's language."
+             Up to 30 days ahead. text: what to remind, in the user's language. It shows on the Today tile if one is on the desktop."
                 .into()
         },
         schema: || object(json!({ "at": { "type": "string" }, "text": { "type": "string" } }), &["at", "text"]),

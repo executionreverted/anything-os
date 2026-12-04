@@ -35,6 +35,7 @@ pub fn all() -> Vec<&'static Tool> {
         crate::bulk::TOOLS,
         crate::deck::TOOLS,
         crate::history::TOOLS,
+        crate::tileact::TOOLS,
         crate::desktop::TOOLS,
         crate::preview::TOOLS,
         crate::brief::TOOLS,

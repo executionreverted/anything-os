@@ -426,6 +426,38 @@ impl Data {
     }
 }
 
+/// Actions on a list of records for tile_act (tileact.rs): add (its `field`), toggle the `check` mark,
+/// remove one, clear the marked ones. `what` names an item in the lines ("task").
+pub(crate) fn list_acts(list: &str, field: &str, check: Option<&str>, what: &str) -> Value {
+    let mut acts = json!({
+        "add": { "about": format!("add a {what}"), "list": list, "op": "add", "field": field },
+        "remove": { "about": format!("remove a {what}"), "list": list, "op": "remove", "field": field }
+    });
+    if let Some(c) = check {
+        acts["toggle"] = json!({ "about": format!("tick or untick a {what}"), "list": list, "op": "toggle", "field": field, "check": c });
+        acts["clear_done"] = json!({ "about": "remove the ticked ones", "list": list, "op": "clear_done", "check": c });
+    }
+    acts
+}
+
+/// Actions of a tile's Checklist elements for tile_act: tick or untick one, untick them all (new items
+/// go into the kit's params, through tile_patch).
+pub(crate) fn checklist_acts() -> Value {
+    json!({
+        "toggle": { "about": "tick or untick an item", "checklist": true, "op": "toggle" },
+        "untick_all": { "about": "untick every item, to start again", "checklist": true, "op": "untick_all" }
+    })
+}
+
+/// Actions of a count for tile_act: one more, one less, start over.
+pub(crate) fn count_acts(step: f64, start: f64) -> Value {
+    json!({
+        "inc": { "about": "count one more", "do": { "set": { "n": format!("=(state.n || 0) + {}", num_text(step)) } } },
+        "dec": { "about": "count one less", "do": { "set": { "n": format!("=(state.n || 0) - {}", num_text(step)) } } },
+        "reset": { "about": "start over", "do": { "set": { "n": int_or_float(start) } } }
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Kits
 // ---------------------------------------------------------------------------------------------
@@ -453,12 +485,13 @@ fn checklist(cx: &Cx) -> Result<Value, String> {
         .map(|(i, part)| el("Checklist", json!({ "key": if i == 0 { "todo".to_string() } else { format!("todo-{}", i + 1) }, "items": part })))
         .collect();
     let spec = if lists.len() == 1 { lists.into_iter().next().unwrap_or(Value::Null) } else { row(lists.into_iter().map(|l| (12 / columns as u32, l)).collect()) };
-    Ok(json!({ "title": cx.t("Checklist", "Liste"), "size": size, "spec": spec }))
+    Ok(json!({ "title": cx.t("Checklist", "Liste"), "size": size, "spec": spec, "acts": checklist_acts() }))
 }
 
 fn tasks(cx: &Cx) -> Result<Value, String> {
     let mut out = recipe("tasks", json!({ "placeholder": cx.text("placeholder") }));
     out["title"] = json!(cx.t("Tasks", "Görevler"));
+    out["acts"] = list_acts("tasks", "text", Some("done"), "task");
     Ok(out)
 }
 
@@ -484,7 +517,7 @@ fn counter(cx: &Cx) -> Result<Value, String> {
         (_, Some(g)) => col(vec![value, g, keys]),
         (_, None) => col(vec![value, keys]),
     };
-    Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) } }))
+    Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) }, "acts": count_acts(step, start) }))
 }
 
 fn timer(cx: &Cx) -> Result<Value, String> {
@@ -562,6 +595,7 @@ fn habits(cx: &Cx) -> Result<Value, String> {
         names.push(cx.t("Other", "Diğer").to_string());
     }
     names.truncate(5);
+    let listed = names.join(", ");
     let d = Data::new(cx, "log");
     let rows = d.rows();
     let form = json!({ "type": "Form", "props": { "key": "mark", "to": d.to(), "submit": cx.t("Done", "Yapıldı") }, "children": [
@@ -575,7 +609,12 @@ fn habits(cx: &Cx) -> Result<Value, String> {
     } else {
         col(vec![form, row(vec![(6, today), (6, all)]), records])
     };
-    Ok(d.finish(json!({ "title": cx.t("Habits", "Alışkanlıklar"), "spec": spec }), json!([{ "name": "habit", "type": "text", "required": true }])))
+    let mut out = json!({ "title": cx.t("Habits", "Alışkanlıklar"), "spec": spec });
+    // A collection's records go through the collection tools; the tile's own log has actions.
+    if d.collection.is_none() {
+        out["acts"] = json!({ "mark": { "about": format!("mark a habit done now ({listed})"), "list": "log", "op": "add", "field": "habit" } });
+    }
+    Ok(d.finish(out, json!([{ "name": "habit", "type": "text", "required": true }])))
 }
 
 fn notes(cx: &Cx) -> Result<Value, String> {
@@ -593,7 +632,7 @@ fn notes(cx: &Cx) -> Result<Value, String> {
         (_, true) => row(vec![(5, form), (7, list)]),
         _ => col(vec![form, list]),
     };
-    Ok(json!({ "title": cx.t("Notes", "Notlar"), "spec": spec }))
+    Ok(json!({ "title": cx.t("Notes", "Notlar"), "spec": spec, "acts": list_acts("notes", "text", None, "note") }))
 }
 
 fn countdown(cx: &Cx) -> Result<Value, String> {
@@ -688,7 +727,11 @@ fn reading(cx: &Cx) -> Result<Value, String> {
     let left = el("Metric", json!({ "key": "left", "label": cx.t("To read", "Okunacak"), "value": format!("{{{{= len({rows}) - sum({rows}, 'read')}}}}") }));
     let spec = if cx.wide() { row(vec![(5, col(vec![form, left])), (7, books)]) } else { col(vec![form, books]) };
     let fields = json!([{ "name": "title", "type": "text", "required": true }, { "name": "read", "type": "bool" }]);
-    Ok(d.finish(json!({ "title": cx.t("Reading", "Okuma listesi"), "spec": spec }), fields))
+    let mut out = json!({ "title": cx.t("Reading", "Okuma listesi"), "spec": spec });
+    if d.collection.is_none() {
+        out["acts"] = list_acts("books", "title", Some("read"), "book");
+    }
+    Ok(d.finish(out, fields))
 }
 
 fn calculator(cx: &Cx) -> Result<Value, String> {
@@ -937,6 +980,49 @@ mod tests {
                 let lints = crate::spec::lint_tile(&r, &crate::spec::TileContext { title: kit.id, size: &size, material: None, source_every: None, data_file: false });
                 assert!(!lints.iter().any(|l| l.starts_with("UNSOURCED") || l.starts_with("DENSITY") || l.starts_with("RECORDS")), "{} {size}: {lints:?}", kit.id);
             }
+        }
+    }
+
+    /// The kits that declare actions for tile_act declare valid ones, and each runs on the kit's own
+    /// starting state.
+    #[test]
+    fn kit_actions_are_valid_and_run() {
+        let want = [
+            ("checklist", "toggle(item), untick_all"),
+            ("tasks", "add(text), clear_done, remove(item), toggle(item)"),
+            ("counter", "dec, inc, reset"),
+            ("habits", "mark(habit)"),
+            ("notes", "add(text), remove(item)"),
+            ("reading", "add(title), clear_done, remove(item), toggle(item)"),
+            ("sticky", "set(text)"),
+            ("tally", "dec, inc, reset"),
+            ("since", "done_now"),
+            ("tick", "toggle(item), untick_all"),
+            ("life", "clear, run, seed, step"),
+        ];
+        let mut with = Vec::new();
+        for kit in all() {
+            let Ok(e) = expand(kit, Some(&sample(kit.id)), "") else { continue };
+            let Some(acts) = e.args.get("acts") else { continue };
+            let keys: Vec<String> = crate::spec::program::parse(&e.args).map(|p| p.keys.into_iter().map(|(k, _)| k).collect()).unwrap_or_default();
+            let checked = crate::tileact::check(acts, &keys).unwrap_or_else(|err| panic!("{}: {err}", kit.id));
+            with.push((kit.id, crate::tileact::summary(&checked)));
+            // Each action without arguments runs on the starting state; a list's add takes a line.
+            let mut view = e.args.clone();
+            view["acts"] = checked.clone();
+            let state = e.args.get("state").cloned().unwrap_or(json!({}));
+            for (name, a) in checked.as_object().unwrap() {
+                let args: serde_json::Map<String, Value> = a["args"].as_object().unwrap().iter().map(|(k, _)| (k.clone(), json!("Milk"))).collect();
+                if args.contains_key("item") {
+                    continue;
+                }
+                let r = crate::tileact::apply(&view, &state, name, Some(&Value::Object(args)), 1000.0);
+                assert!(r.is_ok(), "{} {name}: {r:?}", kit.id);
+            }
+        }
+        let got: Vec<(&str, &str)> = with.iter().map(|(k, s)| (*k, s.as_str())).collect();
+        for w in want {
+            assert!(got.contains(&w), "{w:?} in {got:?}");
         }
     }
 

@@ -385,3 +385,36 @@ fn scrolls_are_written_versioned_shown_and_discarded() {
     let attic: Vec<String> = std::fs::read_dir(home.join("attic")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(attic.iter().any(|n| n.ends_with("scroll-weekend-research")), "{attic:?}");
 }
+
+/// tile_act end to end: a kit's tile gets a task through its action, the state changes, each act is one
+/// history version that carries the state, and a revert puts the state back.
+#[test]
+fn tile_act_adds_a_todo() {
+    let (replies, home) = run("tileact.jsonl");
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    assert!(text(2).contains("\"todo-1\""), "{}", text(2));
+    let t = text(3);
+    assert!(t.contains("added \"Meet Ahmet at 18:00\" (1 open)") && t.contains("can undo"), "{t}");
+    assert!(text(4).contains("ticked \"Meet Ahmet at 18:00\" (0 open)"), "{}", text(4));
+    let (t, err) = reply(&replies, 5);
+    assert!(err && t.contains("no action \"drop_tile\"") && t.contains("add(text)"), "{t}");
+    assert!(text(6).contains("back at version 2"), "{}", text(6));
+    // Version 1 is the tile before the add; 2 before the tick (the task open); the revert went back to 2.
+    let dir = home.join("artifacts/todo-1");
+    let v2: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("history/002.json")).unwrap()).unwrap();
+    assert_eq!(v2["note"], "tile_act toggle");
+    assert_eq!(v2["state"]["tasks"][0]["text"], "Meet Ahmet at 18:00");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["tasks"].as_array().unwrap().len(), 1);
+    assert_ne!(state["tasks"][0]["done"], true, "the revert put the open task back");
+    let view: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("view.json")).unwrap()).unwrap();
+    assert!(view["acts"]["add"]["list"] == "tasks", "the tile keeps its actions");
+    let tools = replies.iter().find(|r| r["id"] == 7).unwrap()["result"]["tools"].as_array().unwrap().clone();
+    let remind = tools.iter().find(|t| t["name"] == "remind").unwrap();
+    assert!(remind["description"].as_str().unwrap().contains("It shows on the Today tile if one is on the desktop."));
+    assert!(tools.iter().any(|t| t["name"] == "tile_act"));
+}

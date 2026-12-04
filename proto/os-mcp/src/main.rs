@@ -50,6 +50,7 @@ mod setext;
 mod sizes;
 mod spec;
 mod taste;
+mod tileact;
 mod tiles;
 mod timeline;
 mod turnlog;

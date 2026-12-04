@@ -33,8 +33,20 @@ pub fn latest(id: &str) -> Option<u32> {
 
 /// Saves the current version of an artifact (view.json and deck.json) before it changes.
 pub fn push(id: &str, note: &str) -> Result<(), String> {
+    push_entry(id, note, false)
+}
+
+/// `push`, with the tile's state.json too: a change to the state (tile_act) is undone with it.
+pub fn push_with_state(id: &str, note: &str) -> Result<(), String> {
+    push_entry(id, note, true)
+}
+
+fn push_entry(id: &str, note: &str, with_state: bool) -> Result<(), String> {
     let Some(view) = read_view(id) else { return Ok(()) };
     let mut entry = json!({ "at": now_secs(), "note": note, "view": view });
+    if with_state {
+        entry["state"] = artifact::read_state(id).unwrap_or_else(|| json!({}));
+    }
     if let Some(deck) = read_deck(id) {
         entry["deck"] = deck;
     }
@@ -104,7 +116,13 @@ pub fn restore(id: &str, n: u64) -> Result<String, String> {
         return Err("invalid id".into());
     }
     let entry = read_json(&history_dir(id).join(format!("{n:03}.json"))).ok_or_else(|| format!("\"{id}\" has no version {n}."))?;
-    push(id, &format!("reverted to version {n}"))?;
+    // A version that carries the state puts it back too (before view.json: the shell reads both together),
+    // and the version it replaces keeps the state it had, so the revert can be undone the same way.
+    let state = entry.get("state").filter(|s| s.is_object());
+    push_entry(id, &format!("reverted to version {n}"), state.is_some())?;
+    if let Some(s) = state {
+        write_json(&artifact::state_path(id), s)?;
+    }
     artifact::write_view(id, &entry["view"])?;
     match entry.get("deck") {
         Some(deck) => artifact::write_deck(id, deck)?,

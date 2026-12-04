@@ -289,7 +289,9 @@ fn sticky(cx: &Cx) -> Result<Value, String> {
         "do": [{ "set": { "note": "=state.draft", "writing": false } }, { "clear": "draft" }],
         "cancel": [{ "set": { "writing": false } }, { "clear": "draft" }] } });
     let spec = json!({ "type": "Stack", "props": { "direction": "horizontal" }, "children": [reading, input] });
-    Ok(json!({ "title": cx.t("Note", "Not"), "spec": spec, "state": { "note": note, "writing": false } }))
+    let acts = json!({ "set": { "about": "write the note over the old one", "args": { "text": "text" },
+        "do": [{ "set": { "note": "=data.args.text", "writing": false } }, { "clear": "draft" }] } });
+    Ok(json!({ "title": cx.t("Note", "Not"), "spec": spec, "state": { "note": note, "writing": false }, "acts": acts }))
 }
 
 /// A countdown to a moment: the title says what it is, so the face carries only the time left (and the
@@ -561,7 +563,8 @@ fn since(cx: &Cx) -> Result<Value, String> {
         ])
     };
     // The count starts when the tile is added.
-    Ok(json!({ "title": label, "spec": spec, "state": { "at": chrono::Local::now().timestamp() } }))
+    let acts = json!({ "done_now": { "about": "it was done just now: the count starts again", "do": { "set": { "at": "=now" } } } });
+    Ok(json!({ "title": label, "spec": spec, "state": { "at": chrono::Local::now().timestamp() }, "acts": acts }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -620,7 +623,7 @@ fn tick(cx: &Cx) -> Result<Value, String> {
     let per = if cx.rows() == 1 { 2 } else { 8 };
     let lists: Vec<Value> = items.chunks(per).take(if cx.rows() == 1 { 2 } else { 1 }).enumerate().map(|(i, part)| el("Checklist", json!({ "key": format!("t{i}"), "items": part }))).collect();
     let spec = if lists.len() == 1 { lists.into_iter().next().unwrap_or(Value::Null) } else { row(lists.into_iter().map(|l| (6, l)).collect()) };
-    Ok(json!({ "title": cx.text_or("title", "Groceries", "Market"), "spec": spec }))
+    Ok(json!({ "title": cx.text_or("title", "Groceries", "Market"), "spec": spec, "acts": super::checklist_acts() }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -785,7 +788,7 @@ fn tally(cx: &Cx) -> Result<Value, String> {
         kids.push(row(vec![(8, keys)]));
         col(kids)
     };
-    Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) } }))
+    Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) }, "acts": super::count_acts(step, start) }))
 }
 
 #[cfg(test)]

@@ -190,6 +190,12 @@ pub(super) fn life(cx: &Cx) -> Result<Value, String> {
         // An ambient simulation: it plays on the desktop by itself (the menu turns it off).
         "autoplay": true,
         "keys": ["space", "n", "r", "c"],
+        "acts": {
+            "run": { "about": "run or pause", "key": "space" },
+            "step": { "about": "one generation", "key": "n" },
+            "seed": { "about": "seed at random", "key": "r" },
+            "clear": { "about": "clear the board", "key": "c" }
+        },
         "logic": LIFE.trim(),
     }))
 }
