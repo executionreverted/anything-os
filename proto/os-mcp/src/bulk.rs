@@ -608,10 +608,8 @@ fn render_many(args: &Value) -> Outcome {
     }
     if errors.is_empty() {
         // Indices line up with the call's tiles only when every tile was prepared.
+        // No count check per workspace: there is no tile limit.
         errors = tiles::batch_duplicates(&prepared);
-        let homes: Vec<(String, Option<String>)> =
-            prepared.iter().map(|p| (p.id.clone(), p.view()["workspace"].as_str().map(String::from))).collect();
-        errors.extend(crate::workspaces::batch_caps(&homes));
     }
     if !errors.is_empty() {
         return Err(format!("Nothing was written; fix these and try again:\n{}", errors.join("\n")));
@@ -965,5 +963,23 @@ mod tests {
         let batch = render_many(&json!({ "tiles": [note("a", "Buy milk."), note("b", "Buy milk.")] })).err().unwrap();
         assert!(batch.contains("tiles[1]: shows the same as tiles[0]"), "{batch}");
         assert!(artifact::read_view("a").is_none());
+    }
+
+    #[test]
+    fn a_workspace_takes_any_number_of_tiles() {
+        let sandbox = sandbox("no-cap");
+        // An older defs.json still carries `max`; it is never a limit.
+        let state = sandbox.root.join("home/.local/state/os/workspaces");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("defs.json"), json!({ "workspaces": [{ "name": "work", "index": 1, "tiles": { "policy": "agent", "max": 1 } }] }).to_string()).unwrap();
+        for i in 0..3 {
+            put(&json!({ "id": format!("ws-work-n{i}"), "kind": "tile", "title": format!("N{i}"), "size": "2x1", "workspace": "work", "spec": { "type": "Text", "props": { "text": "x" } } }));
+        }
+        let (ws, _) = crate::workspaces::check_render("ws-work-more", &json!({ "workspace": "work" })).unwrap();
+        assert_eq!(ws.as_deref(), Some("work"));
+        let note = |id: &str, text: &str| json!({ "id": id, "title": "Not", "recipe": "note", "workspace": "work", "fields": { "text": text } });
+        render_many(&json!({ "tiles": [note("ws-work-a", "Buy milk."), note("ws-work-b", "Call the bank.")] })).unwrap();
+        assert!(artifact::read_view("ws-work-a").is_some() && artifact::read_view("ws-work-b").is_some());
+        assert!(crate::workspaces::check_render("x", &json!({ "workspace": "nowhere" })).is_err(), "an unknown workspace is still an error");
     }
 }

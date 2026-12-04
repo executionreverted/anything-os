@@ -1,6 +1,7 @@
 //! Intent workspaces (docs/workspaces.md 10, 18.6).
-//! - `workspace` on tiles: render_ui takes a workspace name from defs.json (or "all"), enforces its tile
-//!   cap and writes `view["workspace"]`; list_ui filters and tags by it.
+//! - `workspace` on tiles: render_ui takes a workspace name from defs.json (or "all") and writes
+//!   `view["workspace"]`; list_ui filters and tags by it. A workspace has no tile limit: a tile is never
+//!   refused for the count (`tiles.compose_hint` only tells the composer how many to make by itself).
 //! - The composer profile (`OS_MCP_PROFILE=composer`): only tile_kit, tile_patch, tile_recall, render_ui,
 //!   remove_ui, list_ui, workspace_state and workspace_mark_composed; a workspace is required, ids start with
 //!   `ws-<workspace>-`, `source.command` and `${SECRET}` headers are refused and `source.url` must pass the
@@ -42,21 +43,17 @@ fn read_defs(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-/// The workspaces defined in defs.json: (name, max tiles).
-fn defined() -> Vec<(String, usize)> {
+/// The names of the workspaces defined in defs.json.
+fn defined() -> Vec<String> {
     read_defs(&state_dir().join("defs.json"))["workspaces"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|w| Some((w["name"].as_str()?.to_string(), w["tiles"]["max"].as_u64().unwrap_or(4) as usize)))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|w| Some(w["name"].as_str()?.to_string())).collect())
         .unwrap_or_default()
 }
 
 /// The names of the defined workspaces (rules.rs checks a rule's workspace actions against them).
 pub(crate) fn defined_names() -> Vec<String> {
-    defined().into_iter().map(|(n, _)| n).collect()
+    defined()
 }
 
 /// The name and labels of the workspace with this number (rules.rs: a rule's workspace condition).
@@ -72,11 +69,11 @@ pub fn scope(id: &str, view: &Value) -> Option<String> {
 }
 
 /// The workspace a tile belongs to: its field, else the longest `ws-<name>-` prefix of a defined name.
-fn owner(id: &str, view: &Value, names: &[(String, usize)]) -> Option<String> {
+fn owner(id: &str, view: &Value, names: &[String]) -> Option<String> {
     if let Some(w) = view["workspace"].as_str().filter(|w| *w != "all") {
         return Some(w.to_string());
     }
-    names.iter().filter(|(n, _)| id.starts_with(&format!("ws-{n}-"))).max_by_key(|(n, _)| n.len()).map(|(n, _)| n.clone())
+    names.iter().filter(|n| id.starts_with(&format!("ws-{n}-"))).max_by_key(|n| n.len()).cloned()
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -155,7 +152,7 @@ fn on_screen_private() -> Option<String> {
 /// the tile went to the workspace on screen by default, the FIXED line that says so.
 pub fn check_render(id: &str, args: &Value) -> Result<(Option<String>, Option<String>), String> {
     let names = defined();
-    let list = || names.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    let list = || names.join(", ");
     let mut note = None;
     let ws = match arg(args, "workspace") {
         "" | "all" if composer() => return Err(format!("workspace is required here; one of: {}", list())),
@@ -170,9 +167,9 @@ pub fn check_render(id: &str, args: &Value) -> Result<(Option<String>, Option<St
         "all" => return Ok((None, None)),
         w => w.to_string(),
     };
-    let Some((_, max)) = names.iter().find(|(n, _)| *n == ws) else {
+    if !names.contains(&ws) {
         return Err(format!("unknown workspace \"{ws}\"; valid: all, {}", list()));
-    };
+    }
     if composer() {
         if !id.starts_with(&format!("ws-{ws}-")) {
             return Err(format!("ids of this workspace start with \"ws-{ws}-\""));
@@ -189,40 +186,13 @@ pub fn check_render(id: &str, args: &Value) -> Result<(Option<String>, Option<St
             }
         }
     }
-    let views = all_views();
-    let own = views.iter().filter(|(vid, v)| vid != id && owner(vid, v, &names).as_deref() == Some(ws.as_str())).count();
-    let existing = views.iter().any(|(vid, v)| vid == id && owner(vid, v, &names).as_deref() == Some(ws.as_str()));
-    if !existing && own >= *max {
-        return Err(format!("workspace \"{ws}\" already has {own} tiles (max {max}); update or remove one instead"));
-    }
+    // No count check: a workspace holds as many tiles as the user wants (the desktop scrolls).
     Ok((Some(ws), note))
-}
-
-/// render_many: the new tiles of one call that would take a workspace past its cap.
-pub fn batch_caps(tiles: &[(String, Option<String>)]) -> Vec<String> {
-    let names = defined();
-    let views = all_views();
-    let mut out = Vec::new();
-    for (name, max) in &names {
-        let new: Vec<&String> = tiles
-            .iter()
-            .filter(|(id, ws)| ws.as_deref() == Some(name.as_str()) && !views.iter().any(|(v, view)| v == id && owner(v, view, &names).as_deref() == Some(name.as_str())))
-            .map(|(id, _)| id)
-            .collect();
-        let own = views.iter().filter(|(v, view)| owner(v, view, &names).as_deref() == Some(name.as_str())).count();
-        if !new.is_empty() && own + new.len() > *max {
-            out.push(format!(
-                "workspace \"{name}\" holds {max} tiles and has {own}: {} new ones do not fit; make fewer, smaller tiles or update existing ones",
-                new.len()
-            ));
-        }
-    }
-    out
 }
 
 /// remove_ui in the composer profile: only tiles of a workspace (`ws-<name>-*`).
 pub fn check_remove(id: &str) -> Result<(), String> {
-    if !composer() || defined().iter().any(|(n, _)| id.starts_with(&format!("ws-{n}-"))) {
+    if !composer() || defined().iter().any(|n| id.starts_with(&format!("ws-{n}-"))) {
         Ok(())
     } else {
         Err("only workspace tiles (ws-<name>-...) can be removed here".into())
@@ -402,7 +372,7 @@ fn hue_schema() -> Value {
 }
 
 fn name_schema() -> Value {
-    let names: Vec<String> = defined().into_iter().map(|(n, _)| n).collect();
+    let names = defined();
     json!({ "type": "string", "description": format!("workspace name: {}", names.join(", ")) })
 }
 
@@ -588,7 +558,7 @@ mod tests {
 
     #[test]
     fn owners() {
-        let names = vec![("work".to_string(), 4), ("work-two".to_string(), 2)];
+        let names = vec!["work".to_string(), "work-two".to_string()];
         assert_eq!(owner("ws-work-two-a", &json!({}), &names).as_deref(), Some("work-two"));
         assert_eq!(owner("ws-work-a", &json!({}), &names).as_deref(), Some("work"));
         assert_eq!(owner("weather", &json!({ "workspace": "fun" }), &names).as_deref(), Some("fun"));
