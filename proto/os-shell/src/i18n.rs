@@ -639,6 +639,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "card_apps" => ("APPS", "UYGULAMALAR"),
         "card_pinned" => ("PINNED", "SABİT"),
         "card_n_pinned" => ("{} tiles", "{} karo"),
+        "card_one_pinned" => ("1 tile", "1 karo"),
         "card_rules" => ("RULES", "KURALLAR"),
         "card_no_rules" => ("None", "Yok"),
         "card_duplicated" => ("DUPLICATED", "ÇOĞALTILDI"),

@@ -277,7 +277,8 @@ pub(crate) fn card(d: &WsDef, label: &str, rules: &WsRules, active: bool, free: 
         facts.push(("card_apps", d.apps.join(", ")));
     }
     if !d.pinned.is_empty() {
-        facts.push(("card_pinned", i18n::tf("card_n_pinned", d.pinned.len())));
+        let n = d.pinned.len();
+        facts.push(("card_pinned", if n == 1 { i18n::t("card_one_pinned").to_string() } else { i18n::tf("card_n_pinned", n) }));
     }
     let mut keys = Vec::new();
     if !active {
@@ -799,6 +800,7 @@ mod tests {
         let labels: Vec<&str> = c.facts.iter().map(|(k, _)| *k).collect();
         assert_eq!(labels, ["card_schedule", "card_dnd", "card_on_entry", "card_apps", "card_pinned"]);
         assert_eq!(c.facts[3].1, "zed, os-term");
+        assert_eq!(c.facts[4].1, i18n::t("card_one_pinned"));
         assert_eq!(c.keys, [CardKey::Switch, CardKey::Edit, CardKey::Duplicate]);
         // Active: no switch; no free number: no duplicate; no rules and no brief.
         let mut bare = def("  ");
