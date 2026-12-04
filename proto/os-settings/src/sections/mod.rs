@@ -13,6 +13,7 @@ mod data;
 mod datetime;
 pub mod display;
 mod input;
+pub mod installed;
 mod language;
 pub mod memory;
 pub mod automations;
@@ -33,7 +34,7 @@ mod updates;
 mod user;
 pub mod workspaces;
 
-use crate::catalog::{self, Item, SECTIONS};
+use crate::catalog::{self, SECTIONS};
 use crate::i18n::{self, Upper};
 use crate::{sys, ui, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, Entity, SharedString, Stateful};
@@ -52,6 +53,9 @@ pub enum Ctl {
     /// A key. `value` is shown before it ("" = nothing); `danger` keys arm first.
     Action { label: String, value: String, danger: bool },
     Info(String),
+    /// Text an installed app's section edits (text, path, colour): shown with an EDIT key, typed in place;
+    /// `masked` (tokens, keys, passwords) never shows the value.
+    Text { value: String, masked: bool, color: bool },
     /// A custom module in the section; search shows it as a row that opens the section.
     Open(String),
     Loading,
@@ -68,7 +72,7 @@ impl Ctl {
             Ctl::Toggle(b) => Some(i18n::t(if *b { "on" } else { "off" }).to_string()),
             Ctl::Choice(opts, cur) => opts.iter().find(|(v, _)| v == cur).map(|(_, l)| l.clone()),
             Ctl::Level { text, .. } => Some(text.clone()),
-            Ctl::Info(s) | Ctl::Open(s) | Ctl::Action { value: s, .. } if !s.is_empty() => Some(s.clone()),
+            Ctl::Info(s) | Ctl::Open(s) | Ctl::Action { value: s, .. } | Ctl::Text { value: s, masked: false, .. } if !s.is_empty() => Some(s.clone()),
             _ => None,
         }
     }
@@ -135,6 +139,7 @@ impl Settings {
             "user" => self.user_section(&mut b, cx),
             "data" => self.data_section(&mut b, cx),
             "updates" => self.updates_section(&mut b, cx),
+            "installed" => self.installed_section(&mut b, cx),
             _ => self.about_section(&mut b, cx),
         }
         b.out
@@ -153,11 +158,15 @@ impl Settings {
             "permissions" => self.load_grants(cx),
             "workspaces" => self.load_workspaces(cx),
             "updates" => self.enter_updates(cx),
+            "installed" => self.load_ext(cx),
             _ => {}
         }
     }
 
     pub fn ctl(&self, id: &str) -> Ctl {
+        if crate::ext::split(id).is_some() {
+            return self.ext_ctl(id);
+        }
         let Some(item) = catalog::item(id) else { return Ctl::Hidden };
         match item.section {
             "network" => self.network_ctl(id),
@@ -187,8 +196,11 @@ impl Settings {
     }
 
     pub fn set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
-        let Some(item) = catalog::item(id) else { return };
         self.row_msg = None;
+        if crate::ext::split(id).is_some() {
+            return self.ext_set(id, v, cx);
+        }
+        let Some(item) = catalog::item(id) else { return };
         match item.section {
             "network" => self.network_set(id, v, cx),
             "bluetooth" => self.bluetooth_set(id, v, cx),
@@ -246,6 +258,7 @@ impl Settings {
                     self.set(id, Val::Press, cx);
                 }
             }
+            Ctl::Text { .. } if dir == 0 => self.ext_edit(id, cx),
             Ctl::Open(_) if dir == 0 => {
                 if let Some(i) = catalog::item(id).and_then(|it| catalog::section_index(it.section)) {
                     self.open_section(i, cx);
@@ -257,9 +270,8 @@ impl Settings {
 
     /// Hands the setting to the OS agent: "Help me with … (Settings › …). It is now …".
     pub fn ask(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let Some(item) = catalog::item(id) else { return };
-        let section = SECTIONS.iter().find(|s| s.id == item.section).map(|s| i18n::t(s.title)).unwrap_or("");
-        let mut prompt = i18n::t("ask_prompt").replacen("{}", i18n::t(item.label), 1).replacen("{}", section, 1);
+        let Some((label, _, section)) = self.row_meta(id) else { return };
+        let mut prompt = i18n::t("ask_prompt").replacen("{}", &label, 1).replacen("{}", &section, 1);
         if let Some(v) = self.ctl(id).value_text() {
             prompt.push(' ');
             prompt.push_str(&i18n::tf("ask_now", v));
@@ -267,6 +279,17 @@ impl Settings {
         self.bg(cx, move || sys::ask_agent(&prompt), move |this, r, _| {
             this.row_msg = Some((id, r.map(|_| i18n::t("asked").to_string()).map_err(|e| e.text())));
         });
+    }
+
+    /// A row's label, hint ("" for none) and section title, built-in or from an installed app's section.
+    pub(crate) fn row_meta(&self, id: &str) -> Option<(String, String, String)> {
+        if crate::ext::split(id).is_some() {
+            return self.ext_meta(id);
+        }
+        let item = catalog::item(id)?;
+        let section = SECTIONS.iter().find(|s| s.id == item.section).map(|s| i18n::t(s.title)).unwrap_or("");
+        let hint = if item.hint.is_empty() { "" } else { i18n::t(item.hint) };
+        Some((i18n::t(item.label).to_string(), hint.to_string(), section.to_string()))
     }
 
     /// A module of generic rows (`title` optional).
@@ -288,7 +311,7 @@ impl Settings {
     /// One setting: label and hint on the left, its control, the ASK key. Registers for keyboard focus.
     /// `in_search` adds the section name and keeps "open" rows (which a section leaves to its module).
     pub(crate) fn setting_row(&mut self, id: &'static str, module: usize, in_search: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let item: &Item = catalog::item(id)?;
+        let (label, hint, section_title) = self.row_meta(id)?;
         let ctl = self.ctl(id);
         if ctl == Ctl::Hidden || (!in_search && matches!(ctl, Ctl::Open(_))) {
             return None;
@@ -296,7 +319,6 @@ impl Settings {
         let index = self.nav.len();
         self.nav.push(Nav { id, module, sec: None });
         let focused = self.kbd && self.cursor == index;
-        let section_title = SECTIONS.iter().find(|s| s.id == item.section).map(|s| i18n::t(s.title)).unwrap_or("");
         let control = self.control(id, &ctl, cx);
         let msg = self.row_msg.as_ref().filter(|(r, _)| *r == id).map(|(_, m)| m.clone());
         let left = div()
@@ -306,8 +328,8 @@ impl Settings {
             .flex_col()
             .gap(px(3.0))
             .when(in_search, |d| d.child(ui::label(section_title).text_color(style::faint())))
-            .child(div().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(style::text()).child(i18n::t(item.label)))
-            .when(!item.hint.is_empty(), |d| d.child(div().font_family(style::sans()).text_size(px(12.0)).line_height(px(17.0)).text_color(style::muted()).child(i18n::t(item.hint))));
+            .child(div().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(style::text()).child(label))
+            .when(!hint.is_empty(), |d| d.child(div().font_family(style::sans()).text_size(px(12.0)).line_height(px(17.0)).text_color(style::muted()).child(hint)));
         let ask = ui::icon_key(SharedString::from(format!("ask-{id}")), Icon::Ask, i18n::t("ask")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.ask(id, cx);
             cx.notify();
@@ -426,6 +448,39 @@ impl Settings {
                 div().flex().items_center().gap(px(12.0)).when(!value.is_empty(), |d| d.child(ui::mono(value).text_color(style::muted()))).child(key).into_any_element()
             }
             Ctl::Info(s) => ui::mono(s).max_w(px(420.0)).truncate().into_any_element(),
+            Ctl::Text { value, masked, color } => {
+                if let Some((_, _)) = self.ext.edit.as_ref().filter(|(e, _)| *e == id) {
+                    return div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(text_box(SharedString::from(format!("tx-{id}")), self.input(crate::Field::Ext), true).w(px(280.0)))
+                        .child(ui::icon_key(SharedString::from(format!("txok-{id}")), Icon::Check, i18n::t("save")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.save_ext_text(cx);
+                            cx.notify();
+                        })))
+                        .into_any_element();
+                }
+                let shown = if value.is_empty() {
+                    i18n::t("ext_not_set").to_string()
+                } else if masked {
+                    "••••••••".to_string()
+                } else {
+                    value.clone()
+                };
+                let swatch = color.then(|| u32::from_str_radix(value.trim_start_matches('#'), 16).ok()).flatten().filter(|_| value.len() == 7);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .when_some(swatch, |d, c| d.child(div().size(px(18.0)).rounded(px(4.0)).border_1().border_color(style::cap()).bg(gpui::rgb(c))))
+                    .child(ui::mono(shown).max_w(px(260.0)).truncate().text_color(if value.is_empty() { style::faint() } else { style::text() }))
+                    .child(ui::icon_key(SharedString::from(format!("edit-{id}")), Icon::Rename, i18n::t("ext_edit")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.ext_edit(id, cx);
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            }
             Ctl::Open(value) => div()
                 .flex()
                 .items_center()

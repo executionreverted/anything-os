@@ -1,0 +1,28 @@
+# Settings > Installed > Background services: systemd --user units that are safe to turn
+# on and off (enable --now / disable --now).
+id = "user-services"
+title = { en = "Background services", tr = "Arka plan hizmetleri" }
+icon = "sliders-horizontal"
+group = "system"
+words = "services daemons systemd background bluetooth media buttons ssh agent keys hizmetler arka plan bluetooth medya tuşları ssh anahtar"
+
+[[rows]]
+key = "mpris_proxy"
+label = { en = "Headphone media buttons", tr = "Kulaklık medya tuşları" }
+hint = { en = "Play, pause and skip from Bluetooth headphones and speakers.", tr = "Bluetooth kulaklık ve hoparlörlerden oynat, duraklat, atla." }
+type = "toggle"
+systemd_unit = "mpris-proxy.service"
+
+[[rows]]
+key = "mpris_state"
+label = { en = "Media buttons service", tr = "Medya tuşları hizmeti" }
+type = "status"
+status = ["systemctl", "--user", "is-active", "mpris-proxy.service"]
+every = 10
+
+[[rows]]
+key = "ssh_agent"
+label = { en = "SSH agent in the keyring", tr = "Anahtarlıkta SSH ajanı" }
+hint = { en = "Unlocks your SSH keys with your login. Terminals opened later use it.", tr = "SSH anahtarlarınızı oturum açınca açar. Sonra açılan terminaller kullanır." }
+type = "toggle"
+systemd_unit = "gcr-ssh-agent.socket"

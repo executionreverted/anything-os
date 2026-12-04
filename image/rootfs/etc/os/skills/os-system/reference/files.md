@@ -25,6 +25,7 @@ refuses to edit are marked "denied".
 | `keybinds.json` (`{"binds": {"<id>": ["MODS + KEY"] or "none"}, "custom": [...]}`) | Settings > Keyboard shortcuts, `shortcut_set` | no: use the tool |
 | `workspaces/<name>.toml` | Settings > Workspaces; the agent only proposes (`workspace_update`, `workspace_create`) | no (denied) |
 | `rules/<id>.json`, `automations.json` (`daily_agent_runs`) | rule tools, Settings > Automations | no: use the rule tools |
+| `settings.d/<id>.toml` (Settings > Installed sections; system ones in `/etc/os/settings.d`) | `settings_section_add`, `settings_section_list`, `settings_section_remove`; the user enables each in Settings | no: use the tools |
 | `agent.json` (`agent_cmd`, `heartbeat_secs`, `approvals`, model preferences) | Settings > Agent, the orb | no |
 | `providers.json` (`chain`, `tasks`, `local_url`) | Settings > Agent | no |
 | `secrets.env` (API keys, mode 600) | Settings > Agent | never read it |

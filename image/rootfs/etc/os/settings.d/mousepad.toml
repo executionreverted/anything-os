@@ -1,0 +1,39 @@
+# Settings > Installed > Text editor: Mousepad keeps its preferences in gsettings.
+id = "mousepad"
+title = { en = "Text editor", tr = "Metin düzenleyici" }
+icon = "file-text"
+group = "apps"
+words = "mousepad text editor notes line numbers wrap tab metin düzenleyici not satır numarası kaydırma sekme"
+
+[[rows]]
+key = "line_numbers"
+label = { en = "Line numbers", tr = "Satır numaraları" }
+type = "toggle"
+gsettings = { schema = "org.xfce.mousepad.preferences.view", key = "show-line-numbers" }
+
+[[rows]]
+key = "word_wrap"
+label = { en = "Wrap long lines", tr = "Uzun satırları kaydır" }
+type = "toggle"
+gsettings = { schema = "org.xfce.mousepad.preferences.view", key = "word-wrap" }
+
+[[rows]]
+key = "current_line"
+label = { en = "Highlight the current line", tr = "Geçerli satırı vurgula" }
+type = "toggle"
+gsettings = { schema = "org.xfce.mousepad.preferences.view", key = "highlight-current-line" }
+
+[[rows]]
+key = "tab_width"
+label = { en = "Tab width", tr = "Sekme genişliği" }
+type = "slider"
+min = 1
+max = 16
+suffix = "sp"
+gsettings = { schema = "org.xfce.mousepad.preferences.view", key = "tab-width" }
+
+[[rows]]
+key = "spaces"
+label = { en = "Insert spaces for tabs", tr = "Sekme yerine boşluk" }
+type = "toggle"
+gsettings = { schema = "org.xfce.mousepad.preferences.view", key = "insert-spaces" }

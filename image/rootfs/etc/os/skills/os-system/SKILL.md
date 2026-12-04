@@ -55,6 +55,7 @@ Claude Code and Codex optional; Settings > Agent).
 | Remember a fact or preference | `memory_save` (never secrets) | [reference/automations.md](reference/automations.md) |
 | Which models the agent uses, free first | Settings > Agent (providers.json) | [reference/agent.md](reference/agent.md) |
 | Display mode, keyboard layout, mouse | Settings > Display, Settings > Input | [reference/files.md](reference/files.md) |
+| You installed an app that has settings | add a section: `settings_section_add` (it shows in Settings > Installed; the user enables it there first) | [reference/files.md](reference/files.md) |
 | Something is broken | | the `os-diagnose` skill |
 
 ## Verbs at a glance

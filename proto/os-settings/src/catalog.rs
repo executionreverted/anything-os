@@ -15,7 +15,7 @@ pub struct Section {
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
-pub const SECTIONS: [Section; 23] = [
+pub const SECTIONS: [Section; 24] = [
     Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
     Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
@@ -38,6 +38,7 @@ pub const SECTIONS: [Section; 23] = [
     Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
     Section { id: "data", title: "sec_data", icon: Icon::Database, words: "storage attic artifacts disk clipboard privacy desktop cleanup depolama çatı pano gizlilik masaüstü temizlik" },
     Section { id: "updates", title: "sec_updates", icon: Icon::Refresh, words: "upgrade pacman packages os release version rollback güncelleme paket sürüm geri al" },
+    Section { id: "installed", title: "sec_installed", icon: Icon::Package, words: "installed apps extensions add-ons plugins programs eklentiler yüklü uygulamalar eklenti program" },
     Section { id: "about", title: "sec_about", icon: Icon::Info, words: "system info version hardware sistem bilgi donanım" },
 ];
 
@@ -214,6 +215,9 @@ pub fn fold(s: &str) -> String {
 pub enum Hit {
     Section(usize),
     Item(usize),
+    /// A section an installed app added (index into the `exts` given to `search`), and one of its rows.
+    ExtSection(usize),
+    ExtRow(usize, usize),
 }
 
 /// How well `token` matches `field`: 2 at a word start, 1 inside a word, 0 not at all.
@@ -244,8 +248,9 @@ fn both(key: &'static str) -> String {
     fold(&format!("{en} {tr}"))
 }
 
-/// Sections and settings matching `query`, best first (sections before settings on equal score).
-pub fn search(query: &str) -> Vec<Hit> {
+/// Sections and settings matching `query`, best first (sections before settings on equal score), the
+/// installed apps' sections (`exts`) and their rows among them.
+pub fn search(query: &str, exts: &[os_setext::Ext]) -> Vec<Hit> {
     let tokens: Vec<String> = fold(query).split_whitespace().map(str::to_string).collect();
     if tokens.is_empty() {
         return Vec::new();
@@ -267,6 +272,27 @@ pub fn search(query: &str) -> Vec<Hit> {
         let sc = score(&tokens, &fields);
         if sc > 0 {
             hits.push((sc, SECTIONS.len() + i, Hit::Item(i)));
+        }
+    }
+    let installed = both("sec_installed");
+    let mut order = SECTIONS.len() + ITEMS.len();
+    for (si, x) in exts.iter().enumerate() {
+        let title = fold(&x.title.both());
+        let sc = score(&tokens, &[(title.clone(), 3), (fold(&x.words), 2), (installed.clone(), 1)]);
+        if sc > 0 {
+            hits.push((sc + 1, order, Hit::ExtSection(si)));
+        }
+        order += 1;
+        for (ri, r) in x.rows.iter().enumerate().filter(|(_, r)| !r.label.is_empty()) {
+            let mut fields = vec![(fold(&r.label.both()), 3), (title.clone(), 1)];
+            if !r.hint.is_empty() {
+                fields.push((fold(&r.hint.both()), 1));
+            }
+            let sc = score(&tokens, &fields);
+            if sc > 0 {
+                hits.push((sc, order, Hit::ExtRow(si, ri)));
+            }
+            order += 1;
         }
     }
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -303,7 +329,7 @@ mod tests {
     #[test]
     fn finds_in_both_languages() {
         let first_item = |q: &str| {
-            search(q).into_iter().find_map(|h| match h {
+            search(q, &[]).into_iter().find_map(|h| match h {
                 Hit::Item(i) => Some(ITEMS[i].id),
                 _ => None,
             })
@@ -314,8 +340,26 @@ mod tests {
         assert_eq!(first_item("RAHATSIZ"), Some("dnd"));
         assert_eq!(first_item("tap"), Some("tap_to_click"));
         assert_eq!(first_item("saat dilimi"), Some("timezone"));
-        assert!(search("zzzz").is_empty());
-        assert!(search("  ").is_empty());
-        assert_eq!(search("wifi").first(), Some(&Hit::Section(0)));
+        assert!(search("zzzz", &[]).is_empty());
+        assert!(search("  ", &[]).is_empty());
+        assert_eq!(search("wifi", &[]).first(), Some(&Hit::Section(0)));
+    }
+
+    #[test]
+    fn finds_installed_sections_and_rows() {
+        let env = os_setext::Env { home: "/home/u".into(), path: Vec::new() };
+        let x = os_setext::parse(
+            &serde_json::json!({"id": "mpv", "title": {"en": "Video player", "tr": "Video oynatıcı"}, "words": "mpv film", "rows": [
+                {"key": "hwdec", "label": {"en": "Hardware decoding", "tr": "Donanım çözme"}, "type": "toggle", "file": "~/.config/mpv/mpv.conf", "field": "hwdec"}
+            ]}),
+            false,
+            &env,
+        )
+        .unwrap();
+        let exts = [x];
+        assert_eq!(search("mpv", &exts).first(), Some(&Hit::ExtSection(0)));
+        assert_eq!(search("oynatıcı", &exts).first(), Some(&Hit::ExtSection(0)));
+        assert!(search("donanim", &exts).contains(&Hit::ExtRow(0, 0)));
+        assert!(search("hardware decoding", &exts).first() == Some(&Hit::ExtRow(0, 0)));
     }
 }

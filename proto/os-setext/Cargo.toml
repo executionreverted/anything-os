@@ -1,0 +1,12 @@
+[package]
+name = "os-setext"
+version = "0.1.0"
+edition = "2021"
+description = "Settings extensions: declarative Settings sections that installed apps (or the agent) add in settings.d, their validation and their backends"
+
+[dependencies]
+serde_json = "1"
+toml_edit = "0.22"
+sha2 = "0.10"
+# The places the agent may never write (shared with os-mcp and os-rules).
+os-protect = { path = "../os-protect" }

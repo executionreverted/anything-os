@@ -3686,6 +3686,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-setext"
+version = "0.1.0"
+dependencies = [
+ "os-protect",
+ "serde_json",
+ "sha2",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "os-settings"
 version = "0.1.0"
 dependencies = [
@@ -3698,6 +3708,7 @@ dependencies = [
  "os-keybinds",
  "os-memory",
  "os-rules",
+ "os-setext",
  "os-timeline",
  "os-ui",
  "os-wsfiles",

@@ -1,0 +1,84 @@
+# Settings > Installed > Video player: mpv's on-screen controller (its own file,
+# ~/.config/mpv/script-opts/osc.conf; mpv.conf itself belongs to os-theme).
+id = "mpv"
+title = { en = "Video player", tr = "Video oynatıcı" }
+icon = "film"
+group = "media"
+words = "mpv video movie player osc controls seek bar film oynatıcı denetimler arama çubuğu"
+
+[[rows]]
+key = "layout"
+label = { en = "Controls layout", tr = "Denetim düzeni" }
+type = "choice"
+options = [
+  { value = "bottombar", label = { en = "Bottom bar", tr = "Alt çubuk" } },
+  { value = "topbar", label = { en = "Top bar", tr = "Üst çubuk" } },
+  { value = "box", label = { en = "Box", tr = "Kutu" } },
+  { value = "slimbox", label = { en = "Slim box", tr = "İnce kutu" } },
+]
+file = "~/.config/mpv/script-opts/osc.conf"
+field = "layout"
+default = "bottombar"
+
+[[rows]]
+key = "seekbarstyle"
+label = { en = "Seek bar", tr = "Arama çubuğu" }
+type = "choice"
+options = [
+  { value = "bar", label = { en = "Bar", tr = "Çubuk" } },
+  { value = "diamond", label = { en = "Diamond", tr = "Elmas" } },
+  { value = "knob", label = { en = "Knob", tr = "Topuz" } },
+]
+file = "~/.config/mpv/script-opts/osc.conf"
+field = "seekbarstyle"
+default = "bar"
+
+[[rows]]
+key = "visibility"
+label = { en = "Show controls", tr = "Denetimleri göster" }
+type = "choice"
+options = [
+  { value = "auto", label = { en = "On move", tr = "Hareket edince" } },
+  { value = "always", label = { en = "Always", tr = "Her zaman" } },
+  { value = "never", label = { en = "Never", tr = "Asla" } },
+]
+file = "~/.config/mpv/script-opts/osc.conf"
+field = "visibility"
+default = "auto"
+
+[[rows]]
+key = "hidetimeout"
+label = { en = "Hide after", tr = "Gizleme süresi" }
+hint = { en = "How long the controls stay after the mouse stops.", tr = "Fare durduktan sonra denetimlerin ne kadar kaldığı." }
+type = "slider"
+min = 200
+max = 3000
+step = 100
+suffix = "ms"
+file = "~/.config/mpv/script-opts/osc.conf"
+field = "hidetimeout"
+default = 500
+
+[[rows]]
+key = "scalewindowed"
+label = { en = "Controls size", tr = "Denetim boyutu" }
+type = "number"
+min = 0.5
+max = 2.0
+step = 0.1
+suffix = "×"
+file = "~/.config/mpv/script-opts/osc.conf"
+field = "scalewindowed"
+default = 1.0
+
+[[rows]]
+key = "note"
+type = "info"
+text = { en = "Changes apply the next time a video opens.", tr = "Değişiklikler bir sonraki videoda geçerli olur." }
+
+[[rows]]
+key = "version"
+label = { en = "Version", tr = "Sürüm" }
+type = "status"
+status = ["mpv", "--version"]
+every = 3600

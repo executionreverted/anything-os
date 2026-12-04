@@ -16,6 +16,7 @@ mod agent;
 mod apps;
 mod audio;
 mod cli;
+mod ext;
 mod bt;
 mod catalog;
 mod firewall;
@@ -118,9 +119,11 @@ pub enum Field {
     MemEdit,
     /// The scheduled job form (sections/jobs.rs).
     Job(sections::jobs::JobText),
+    /// A text row of an installed app's section (ext.rs).
+    Ext,
 }
 
-const FIELDS: [Field; 21] = {
+const FIELDS: [Field; 22] = {
     use sections::jobs::JobText;
     use sections::workspaces::WsText;
     [
@@ -145,6 +148,7 @@ const FIELDS: [Field; 21] = {
         Field::Job(JobText::Cron),
         Field::Job(JobText::Target),
         Field::Job(JobText::Quiet),
+        Field::Ext,
     ]
 };
 
@@ -277,6 +281,8 @@ pub struct Settings {
     pub snapshots: Load<Vec<snapshots::Snapshot>>,
     /// Settings > Data > Timeline (sections/timeline.rs).
     pub tl: sections::timeline::Tl,
+    /// Sections installed apps added (ext.rs, sections/installed.rs).
+    pub ext: ext::ExtPage,
     // about
     pub about: Load<sys::About>,
 }
@@ -398,6 +404,7 @@ impl Settings {
             data_msg: None,
             snapshots: Load::Loading,
             tl: Default::default(),
+            ext: Default::default(),
             about: Load::Loading,
         };
         // Everything the grid's keys and the search rows show.
@@ -420,6 +427,7 @@ impl Settings {
         s.load_user(cx);
         s.load_data(cx);
         s.load_about(cx);
+        s.load_ext(cx);
         if !s.home {
             s.on_enter(cx);
             s.start_poll(cx);
@@ -519,6 +527,8 @@ impl Settings {
             "collections" => 4,
             // The engine runs rules while the section is open.
             "automations" => 4,
+            // Status lines of installed apps' sections (each at most as often as it asks).
+            "installed" => 5,
             _ => return,
         };
         self.poll = Some(cx.spawn(async move |this, cx| loop {
@@ -540,6 +550,7 @@ impl Settings {
             "memory" => self.load_memory(cx),
             "collections" => self.load_collections(cx),
             "automations" => self.load_automations(cx),
+            "installed" => self.refresh_status(cx),
             _ => {}
         }
     }
@@ -609,6 +620,7 @@ impl Settings {
         self.row_msg = None;
         self.picker = None;
         self.mem.editing = None;
+        self.ext.edit = None;
     }
 
     /// Arms a destructive key; returns true on the second press (then disarms).
@@ -677,6 +689,7 @@ impl Settings {
             Field::MemQuery => Some(&mut self.mem.query),
             Field::MemEdit => self.mem.editing.is_some().then_some(&mut self.mem.edit),
             Field::Job(t) => self.auto.form.as_mut().map(|f| f.text_mut(t)),
+            Field::Ext => self.ext.edit.as_mut().map(|(_, t)| t),
         }
     }
 
@@ -708,6 +721,7 @@ impl Settings {
                 Field::MemQuery => self.field = None,
                 Field::MemEdit => self.save_memory_edit(cx),
                 Field::Job(_) => self.save_job(cx),
+                Field::Ext => self.save_ext_text(cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -733,6 +747,7 @@ impl Settings {
                 Field::Picker => self.close_picker(),
                 Field::Ws(_) => self.field = None,
                 Field::Job(_) => self.close_job(),
+                Field::Ext => self.close_ext_edit(),
             },
             TextInputEvent::Mention(_) => return,
         }
@@ -999,7 +1014,8 @@ impl Settings {
     }
 
     fn results(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hits = catalog::search(&self.query);
+        let exts: Vec<os_setext::Ext> = self.ext.valid().cloned().collect();
+        let hits = catalog::search(&self.query, &exts);
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for h in hits {
             let n = rows.len();
@@ -1037,6 +1053,44 @@ impl Settings {
                     if let Some(r) = self.setting_row(catalog::ITEMS[i].id, n, true, cx) {
                         rows.push(r);
                     }
+                }
+                Hit::ExtRow(s, r) => {
+                    if let Some(r) = self.setting_row(ext::rid(&exts[s].id, &exts[s].rows[r].key), n, true, cx) {
+                        rows.push(r);
+                    }
+                }
+                Hit::ExtSection(s) => {
+                    let installed = catalog::section_index("installed").unwrap_or(0);
+                    let index = self.nav.len();
+                    self.nav.push(Nav { id: "", module: n, sec: Some(installed) });
+                    let on = self.kbd && self.cursor == index;
+                    let x = &exts[s];
+                    let target = x.id.clone();
+                    rows.push(
+                        div()
+                            .id(SharedString::from(format!("hit-x-{}", x.id)))
+                            .flex()
+                            .items_center()
+                            .gap(px(16.0))
+                            .px(px(14.0))
+                            .py(px(12.0))
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(if on { gpui::Hsla::from(style::edge_lit()) } else { gpui::transparent_black() })
+                            .when(on, |d| d.bg(style::tile_hover()))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::tile_hover()))
+                            .child(icon(sections::installed::ext_icon(&x.icon), 16.0, style::muted()))
+                            .child(div().flex_1().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(x.title.get(i18n::lang() == i18n::Lang::Tr).to_string()))
+                            .child(ui::label(i18n::t("sec_installed")).text_color(style::faint()))
+                            .child(icon(Icon::ChevronRight, 16.0, style::muted()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.ext.focus = Some(target.clone());
+                                this.open_section(installed, cx);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
                 }
             }
         }
@@ -1153,6 +1207,7 @@ impl Settings {
             "user" => ctl_text("user_name"),
             "data" => ctl_text("attic_days"),
             "updates" => ctl_text("updates_check"),
+            "installed" => self.installed_summary(),
             _ => ctl_text("hostname"),
         }
     }

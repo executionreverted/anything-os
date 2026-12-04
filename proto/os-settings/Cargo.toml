@@ -18,6 +18,8 @@ os-rules = { path = "../os-rules" }
 os-timeline = { path = "../os-timeline" }
 # Collections (sections/collections.rs): the record stores tiles and the agent share.
 os-collections = { path = "../os-collections" }
+# Sections installed apps (and the agent) add in settings.d: model, checks, backends (ext.rs).
+os-setext = { path = "../os-setext" }
 chrono = "0.4"
 serde_json = "1"
 # Provider tests and the local model endpoint (providers.rs).

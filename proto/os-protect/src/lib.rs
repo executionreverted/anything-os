@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 /// Folders under the home folder that hold keys, the agent's and the OS's configuration, the shell's
 /// state (inbox, reminders, clipboard history) and the memory store, plus every place whose contents
 /// run as code or as standing instructions later (Hyprland's Lua, user units, autostart, PATH folders,
-/// project agent config, skills, rules).
-const PROTECTED_DIRS: [&str; 16] = [
+/// project agent config, skills, rules). Settings sections (settings.d) are written only by
+/// settings_section_add, so the agent's are always marked as the agent's.
+const PROTECTED_DIRS: [&str; 17] = [
     ".config/opencode", ".ssh", ".gnupg", ".local/state/os-shell", ".local/state/os", ".local/share/os/memory",
     ".config/hypr", ".config/systemd", ".config/autostart", ".config/os/rules", ".config/os/skills",
-    ".local/bin", ".local/share/applications", ".npm-global", ".opencode", ".config/os/workspaces",
+    ".local/bin", ".local/share/applications", ".npm-global", ".opencode", ".config/os/workspaces", ".config/os/settings.d",
 ];
 /// Single files: the user's settings and grants, the agent's launch command and approval mode, keys,
 /// providers, shortcuts and the Lua Hyprland runs, the shell profiles, and an agent config or instructions
@@ -65,7 +66,7 @@ mod tests {
     #[test]
     fn protected_places() {
         let home = Path::new("/home/u");
-        for p in ["/home/u/.ssh/id_ed25519", "/home/u/.gnupg", "/home/u/.config/opencode/x.json", "/home/u/.local/state/os-shell/inbox", "/home/u/.local/share/os/memory/a.md", "/etc/os/x", "/home/u/.config/os/settings.json", "/home/u/.config/os/grants.json"] {
+        for p in ["/home/u/.ssh/id_ed25519", "/home/u/.gnupg", "/home/u/.config/opencode/x.json", "/home/u/.local/state/os-shell/inbox", "/home/u/.local/share/os/memory/a.md", "/etc/os/x", "/home/u/.config/os/settings.json", "/home/u/.config/os/grants.json", "/home/u/.config/os/settings.d/x.toml"] {
             assert!(is_protected(Path::new(p), home), "{p}");
         }
         for p in ["/home/u/.config/os/agent.json", "/home/u/.config/os/rules/x.json", "/home/u/.config/hypr/user.lua", "/home/u/.bashrc", "/home/u/opencode.json", "/home/u/.opencode/plugin/x.ts", "/home/u/.local/bin/ls", "/home/u/.config/systemd/user/x.service"] {

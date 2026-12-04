@@ -19,6 +19,8 @@ os-timeline = { path = "../os-timeline" }
 os-rules = { path = "../os-rules" }
 # Where the agent may not write (shared with os-rules' file actions).
 os-protect = { path = "../os-protect" }
+# Settings sections for installed apps: validation and the settings.d files (setext.rs).
+os-setext = { path = "../os-setext" }
 chrono = "0.4"
 base64 = "0.22"
 # Tile logic (Luau): a tile's `logic` is loaded and run once within its limits when it is rendered.

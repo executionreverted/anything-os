@@ -336,6 +336,43 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "sec_data" => ("Data", "Veri"),
         "sec_updates" => ("Updates", "Güncellemeler"),
         "sec_about" => ("About", "Hakkında"),
+        "sec_installed" => ("Installed", "Eklentiler"),
+        // Sections installed apps add (sections/installed.rs, ext.rs).
+        "ext_none_title" => ("NOTHING INSTALLED HAS SETTINGS HERE YET", "HENÜZ BURADA AYARI OLAN EKLENTİ YOK"),
+        "ext_empty" => (
+            "When the agent installs an app that has settings, it can add them here. You review each one before it reads, writes or runs anything.",
+            "Ajan ayarları olan bir uygulama kurduğunda onları buraya ekleyebilir. Her birini bir şey okumadan, yazmadan ya da çalıştırmadan önce siz incelersiniz."
+        ),
+        "ext_folders" => ("Sections come from {} and {}", "Bölümler {} ve {} klasörlerinden gelir"),
+        "ext_system" => ("SYSTEM", "SİSTEM"),
+        "ext_user" => ("YOURS", "SİZİN"),
+        "ext_agent" => ("MADE BY THE AGENT", "AJANIN YAPTIĞI"),
+        "ext_invalid" => ("THIS FILE CANNOT BE USED", "BU DOSYA KULLANILAMIYOR"),
+        "ext_enable" => ("ENABLE", "ETKİNLEŞTİR"),
+        "ext_review" => ("NEEDS YOUR REVIEW", "İNCELEMENİZİ BEKLİYOR"),
+        "ext_review_agent" => (
+            "The agent made this section. Nothing in it reads, writes or runs until you enable it. Each row:",
+            "Bu bölümü ajan yaptı. Siz etkinleştirene kadar hiçbir şey okumaz, yazmaz ya da çalıştırmaz. Her satır:"
+        ),
+        "ext_review_user" => (
+            "This section is in your settings folder. Nothing in it reads, writes or runs until you enable it. Each row:",
+            "Bu bölüm ayarlar klasörünüzde. Siz etkinleştirene kadar hiçbir şey okumaz, yazmaz ya da çalıştırmaz. Her satır:"
+        ),
+        "ext_shows_only" => ("only shows text", "yalnızca metin gösterir"),
+        "ext_none" => ("NONE", "YOK"),
+        "ext_to_review" => ("{} TO REVIEW", "{} İNCELENECEK"),
+        "ext_count" => ("{} SECTIONS", "{} BÖLÜM"),
+        "ext_review_first" => ("Enable it in Settings › Installed first", "Önce Ayarlar › Eklentiler'de etkinleştirin"),
+        "ext_press_again" => ("Press again to apply: this cannot be undone", "Uygulamak için yeniden basın: geri alınamaz"),
+        "ext_not_set" => ("NOT SET", "AYARLANMAMIŞ"),
+        "ext_done" => ("DONE", "TAMAM"),
+        "ext_edit" => ("EDIT", "DÜZENLE"),
+        "grp_apps" => ("APPS", "UYGULAMALAR"),
+        "grp_media" => ("MEDIA", "MEDYA"),
+        "grp_devices" => ("DEVICES", "AYGITLAR"),
+        "grp_network" => ("NETWORK", "AĞ"),
+        "grp_system" => ("SYSTEM", "SİSTEM"),
+        "grp_other" => ("OTHER", "DİĞER"),
         // Groups
         "grp_effects" => ("MOTION AND EFFECTS", "HAREKET VE EFEKTLER"),
         "grp_theme" => ("THEME", "TEMA"),

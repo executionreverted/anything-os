@@ -23,6 +23,7 @@ schema is what `tools/list` returns; the names:
 - Collections (typed records shared by tiles): `collection_create`, `collection_query`,
   `collection_upsert`, `collection_delete`
 - Automations: `rule_create`, `rule_list`, `rule_update`, `rule_delete`, `rule_test`
+- Settings sections for installed apps: `settings_section_add`, `settings_section_list`, `settings_section_remove`
 - Workspaces: `workspace_update`, `workspace_create` (proposals), `workspace_refresh`
 
 "(asks)": the shell asks the user before it runs (the `os_*` permissions in /etc/os/opencode.json).
