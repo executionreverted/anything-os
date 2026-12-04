@@ -4,7 +4,7 @@
 //!
 //! Each `fixtures/components/<name>.json` holds `{"size": "2x1", "spec": {...}}`, optionally with
 //! `"data"` (bound into the spec like a live source's JSON), `"state"` (the tile's state.json, as the
-//! user left its interactive components), `"plate": "sky"` (a plate tile) and `"lang": "tr"`. The sheet writes
+//! user left its interactive components) and `"lang": "tr"`. The sheet writes
 //! `<OUT_DIR>/<name>.png` (one tile on the shell's grid: cell 208 × 168 px, gap 14) plus
 //! `<OUT_DIR>/sheet.png` with all of them, and prints one line per fixture: size, render time, red
 //! pixels, the layout estimate and the lints the renderer reported.
@@ -187,11 +187,9 @@ fn tile_px((w, h): (u32, u32)) -> (f32, f32) {
 }
 
 /// Does the spec ask for red anywhere: an R2 source, or an unknown type (the NEEDS-YOU marker)?
-/// On a plate an accent key datum prints in the plate's ink; only bad and warn stay red.
-fn expects_red(el: &Value, plated: bool) -> bool {
+fn expects_red(el: &Value) -> bool {
     let ty = el.get("type").and_then(Value::as_str).unwrap_or("");
-    let wants = if plated { matches!(el["props"]["tone"].as_str(), Some("bad" | "warn")) } else { check::wants_red(el) };
-    wants || !COMPONENTS.contains(&ty) || el.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(|c| expects_red(c, plated)))
+    check::wants_red(el) || !COMPONENTS.contains(&ty) || el.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(expects_red))
 }
 
 /// Pixels that read as the accent red: clearly more red than green or blue. Grayscale ink never does.
@@ -326,7 +324,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let lang = if fixture["lang"].as_str() == Some("tr") { Lang::Tr } else { Lang::En };
         let state = fixture.get("state").cloned().unwrap_or(Value::Null);
         let spec = os_genui::bind::bind(&fixture["spec"], fixture.get("data"), Some(&state), lang);
-        let pal = Palette::for_view(false, os_genui::plate_for(&fixture));
+        let pal = Palette::tile();
         write_test_image(&artifacts.join(&name).join("assets"))?;
         warm_images(&images, &artifacts, &name, &spec, &pal);
 
@@ -354,7 +352,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         shot.save(out.join(format!("{name}.png")))?;
 
         let red = red_pixels(&shot);
-        let want_red = expects_red(&spec, pal.plated);
+        let want_red = expects_red(&spec);
         let ok = want_red == (red > 0);
         if !ok {
             failed.push(name.clone());

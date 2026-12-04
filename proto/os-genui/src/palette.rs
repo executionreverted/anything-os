@@ -3,9 +3,10 @@ use crate::props::{self, ty};
 use os_ui::style;
 use serde_json::Value;
 
-/// Ink and paper for one module. Default tiles are the theme's paper (or graphite) card; an inverse
-/// tile is the theme's opposite slab; a plate tile is one hue of the plate ring with its own ink.
-/// Red is not part of the palette: it stays the same everywhere and only carries meaning.
+/// Ink and paper for one module. Every tile is the theme's one panel colour (`tile`), tinted only by
+/// its state (`cell`); a page may print on the theme's opposite slab (`inverse`). A tile's plate hue is
+/// only its header chip (the shell draws it), never a fill. Red is not part of the palette: it stays
+/// the same everywhere and only carries meaning.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: gpui::Rgba,
@@ -25,9 +26,6 @@ pub struct Palette {
     pub bevel: gpui::Rgba,
     /// Hairlines inside the module (dividers, chart baselines).
     pub rule: gpui::Rgba,
-    /// Printed on a plate: the action colour would sink into the hue, so a key datum or an active
-    /// mark is drawn in the plate's ink instead (red still means it needs you).
-    pub plated: bool,
 }
 
 impl Palette {
@@ -47,8 +45,19 @@ impl Palette {
             cap: style::cap(),
             bevel: style::bevel(),
             rule: style::edge(),
-            plated: false,
         }
+    }
+
+    /// A tile: the theme's one panel colour, shared by every tile.
+    pub fn tile() -> Self {
+        Self::dark()
+    }
+
+    /// A tile's cell for its state: the panel at rest; a failing or attention state tints the cell and
+    /// its seam toward red or the action hue (style::cell). The inks stay the panel's.
+    pub fn cell(state: style::CellState) -> Self {
+        let (bg, edge) = style::cell(state);
+        Self { bg, edge, ..Self::dark() }
     }
 
     /// A module printed in `ink` on `fill`: every other tone is the ink washed into the fill.
@@ -68,7 +77,6 @@ impl Palette {
             cap: wash(0.3),
             bevel: gpui::rgba(0x00000000),
             rule: wash(0.2),
-            plated: false,
         }
     }
 
@@ -79,28 +87,14 @@ impl Palette {
         Self::printed(fill, ink, style::blend(ink, fill, 0.28))
     }
 
-    /// A plate tile: the plate's hue with its ink.
-    pub fn plate(p: style::Plate) -> Self {
-        Self { plated: true, ..Self::printed(p.fill(), p.ink(), p.ink2()) }
-    }
-
-    /// A key datum's ink for a `tone` (style::datum), or the plate's ink on a plate unless it needs you.
+    /// A key datum's ink for a `tone` (style::datum).
     pub fn datum(&self, tone: &str) -> gpui::Rgba {
-        match tone {
-            "bad" | "warn" => style::red(), // red: KEY-DATUM
-            _ if self.plated => self.fg,
-            _ => style::datum(tone),
-        }
+        style::datum(tone)
     }
 
-    /// An active mark (the current row, a chart's highlight, a shape's accent): the action colour, or
-    /// the plate's ink on a plate.
+    /// An active mark (the current row, a chart's highlight, a shape's accent): the action colour.
     pub fn hot(&self) -> gpui::Rgba {
-        if self.plated {
-            self.fg
-        } else {
-            style::accent()
-        }
+        style::accent()
     }
 
     pub fn for_tile(inverse: bool) -> Self {
@@ -111,19 +105,34 @@ impl Palette {
         }
     }
 
-    /// A tile's palette: its plate wins over `tone: inverse`.
-    pub fn for_view(inverse: bool, plate: Option<style::Plate>) -> Self {
-        match plate {
-            Some(p) => Self::plate(p),
-            None => Self::for_tile(inverse),
-        }
-    }
-
     /// Stale data: lit dots drop to the muted ink.
     pub fn stale(mut self) -> Self {
         self.dot = self.muted;
         self
     }
+}
+
+/// The state a tile's content reports (Instrument Grid): its hero, the first number or status element
+/// of the tree (Metric, Display, Delta, Gauge, Countdown, Badge), failing when its tone is `bad`, asking
+/// for attention when it is `warn` (or a Gauge past its `warn`). Anything else rests on the panel: a red
+/// row deep in a list colours that row, not the cell.
+pub fn cell_state(spec: &Value) -> style::CellState {
+    match hero(spec) {
+        Some(el) if props::s(el, "tone") == "bad" => style::CellState::Failing,
+        Some(el) if props::s(el, "tone") == "warn" => style::CellState::Attention,
+        Some(el) if ty(el) == "Gauge" && props::num(el, "warn").is_some_and(|w| props::num(el, "value").is_some_and(|v| v >= w)) => {
+            style::CellState::Attention
+        }
+        _ => style::CellState::Rest,
+    }
+}
+
+/// The first number or status element of a tree, depth first.
+fn hero(el: &Value) -> Option<&Value> {
+    if matches!(ty(el), "Metric" | "Display" | "Delta" | "Gauge" | "Countdown" | "Badge") {
+        return Some(el);
+    }
+    props::children(el).iter().find_map(hero)
 }
 
 /// A view's plate: `plate` on the view (or its spec root). None when absent or unknown.
@@ -178,14 +187,37 @@ mod tests {
     }
 
     #[test]
-    fn plates_print_key_data_in_their_ink() {
-        let plate = Palette::plate(style::Plate::Sky);
-        assert_eq!(plate.datum("accent"), plate.fg);
-        assert_eq!(plate.hot(), plate.fg);
-        assert_eq!(plate.datum("bad"), style::red(), "red still means it needs you");
-        let paper = Palette::dark();
-        assert_eq!(paper.datum("accent"), style::datum("accent"));
-        assert_eq!(paper.hot(), style::accent());
+    fn every_tile_shares_the_panel_and_state_tints_the_cell() {
+        let rest = Palette::cell(style::CellState::Rest);
+        assert_eq!((rest.bg, rest.edge), (Palette::tile().bg, Palette::tile().edge), "one panel colour");
+        let failing = Palette::cell(style::CellState::Failing);
+        assert_eq!(failing.bg, style::cell(style::CellState::Failing).0);
+        assert_ne!(failing.bg, rest.bg);
+        assert_eq!(failing.fg, rest.fg, "the inks stay the panel's");
+        assert_eq!(rest.datum("accent"), style::datum("accent"));
+        assert_eq!(rest.datum("bad"), style::red());
+        assert_eq!(rest.hot(), style::accent());
+    }
+
+    #[test]
+    fn the_hero_decides_the_cell_state() {
+        use style::CellState::*;
+        let ci = json!({ "type": "Stack", "children": [
+            { "type": "Heading", "props": { "text": "main" } },
+            { "type": "Metric", "props": { "label": "failing", "value": "3", "tone": "bad" } }
+        ] });
+        assert_eq!(cell_state(&ci), Failing);
+        assert_eq!(cell_state(&json!({ "type": "Badge", "props": { "text": "flaky", "tone": "warn" } })), Attention);
+        assert_eq!(cell_state(&json!({ "type": "Gauge", "props": { "value": 95, "warn": 90 } })), Attention);
+        assert_eq!(cell_state(&json!({ "type": "Gauge", "props": { "value": 50, "warn": 90 } })), Rest);
+        // An accent is the one thing to look at, not a state; only the hero counts.
+        assert_eq!(cell_state(&json!({ "type": "Metric", "props": { "value": "9", "tone": "accent" } })), Rest);
+        let deep = json!({ "type": "Stack", "children": [
+            { "type": "Metric", "props": { "value": "12" } },
+            { "type": "Badge", "props": { "text": "down", "tone": "bad" } }
+        ] });
+        assert_eq!(cell_state(&deep), Rest);
+        assert_eq!(cell_state(&json!({ "type": "List", "props": { "items": ["a"] } })), Rest);
     }
 
     #[test]

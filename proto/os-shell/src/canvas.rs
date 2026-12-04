@@ -104,9 +104,7 @@ pub struct ArtifactView {
     /// A deck (`"kind": "deck"`), not a tile.
     pub deck: bool,
     pub changed_at: Instant,
-    /// `"tone": "inverse"`: the theme's opposite slab for the one or two most important tiles.
-    pub inverse: bool,
-    /// `"plate": "<hue>"`: the tile's own colour from the plate ring (at most two per scene).
+    /// `"plate": "<hue>"`: the tile's hue chip from the plate ring (its header's square; the cell stays the panel).
     pub plate: Option<os_ui::style::Plate>,
     /// The intent workspace the tile belongs to (`"workspace"` in view.json; none = global).
     pub workspace: Option<String>,
@@ -327,7 +325,6 @@ pub(crate) fn view_from(v: &Value, id: &str, modified: SystemTime, state: Value)
         updated: v["updated"].as_u64().unwrap_or(0),
         deck: v["kind"].as_str() == Some("deck"),
         changed_at: Instant::now(),
-        inverse: v["tone"].as_str() == Some("inverse"),
         plate: os_genui::plate_for(v),
         workspace: v["workspace"].as_str().filter(|w| os_wsfiles::name_ok(w)).map(String::from),
         recipe: v["recipe"].as_str().map(String::from),

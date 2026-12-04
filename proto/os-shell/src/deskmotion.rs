@@ -147,8 +147,7 @@ pub(crate) struct TileMotion {
     thrown: bool,
     /// For the leaving frame.
     pub title: SharedString,
-    pub inverse: bool,
-    /// Its plate: a leaving tile keeps its colour.
+    /// Its plate: a leaving tile keeps its hue chip.
     pub plate: Option<os_ui::style::Plate>,
     /// Leaving in a workspace switch: the tile still exists, so its content is drawn as it fades out.
     scene_id: Option<String>,
@@ -210,7 +209,6 @@ impl TileMotion {
             press: Spring::px(Preset::Snap, 0.0),
             thrown: false,
             title: SharedString::default(),
-            inverse: false,
             plate: None,
             scene_id: None,
             fade: None,
@@ -639,7 +637,7 @@ impl Shell {
     pub(crate) fn motion_place(&mut self, id: &str, target: (f32, f32, f32, f32), held: Option<(f32, f32, f32, f32)>, origin: (f32, f32)) -> TileDraw {
         let scroll = self.desk.scroll;
         let born = self.desk.born.contains_key(id);
-        let (title, inverse, plate) = self.canvas.views.get(id).map_or((None, false, None), |v| (Some(v.title.as_str()), v.inverse, v.plate));
+        let (title, plate) = self.canvas.views.get(id).map_or((None, None), |v| (Some(v.title.as_str()), v.plate));
         let expanded = self.desk.expanded.as_ref().filter(|e| e.id == id).map(|e| e.panel_alpha());
         let dm = &mut self.desk.motion;
         let mut fresh = false;
@@ -647,7 +645,6 @@ impl Shell {
         if !dm.tiles.contains_key(id) {
             fresh = true;
             let mut m = TileMotion::new(target, 0.0);
-            m.inverse = inverse;
             m.title = title.map(|t| SharedString::from(t.to_string())).unwrap_or_default();
             if born {
                 // Print-in: the frame materialises, then the head sweeps the body.
@@ -686,7 +683,6 @@ impl Shell {
                 m.title = SharedString::from(t.to_string());
             }
         }
-        m.inverse = inverse;
         m.plate = plate;
         let mut retarget = false;
         if let Some((hx, hy, hw, hh)) = held {
@@ -808,9 +804,9 @@ impl Shell {
         .detach();
     }
 
-    /// The leaving tiles, shrinking and fading where they were (or sliding out of a switch): their paper,
-    /// and the id of a tile whose content is drawn too (left in a workspace switch and still exists).
-    pub(crate) fn motion_leaving(&self) -> Vec<(TileDraw, SharedString, os_genui::Palette, Option<String>)> {
+    /// The leaving tiles, shrinking and fading where they were (or sliding out of a switch): their title
+    /// and hue, and the id of a tile whose content is drawn too (left in a workspace switch and still exists).
+    pub(crate) fn motion_leaving(&self) -> Vec<(TileDraw, SharedString, Option<os_ui::style::Plate>, Option<String>)> {
         let scroll = self.desk.scroll;
         let dm = &self.desk.motion;
         dm.leaving
@@ -826,7 +822,7 @@ impl Shell {
                     .scene_id
                     .clone()
                     .filter(|id| self.canvas.views.contains_key(id) && dm.tiles.get(id).map_or(true, |m| m.presence.get() <= 0.0));
-                (d, l.title.clone(), os_genui::Palette::for_view(l.inverse, l.plate), live)
+                (d, l.title.clone(), l.plate, live)
             })
             .collect()
     }

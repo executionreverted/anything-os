@@ -1,6 +1,8 @@
-//! One tile on the grid: title (with a pin when the user pinned it), body (the agent's spec), the
-//! tile's next-step chips, footer (live dot and data freshness, retry), print-in cover and the
-//! edit-mode keys (size, delete, resize grip).
+//! One tile on the grid (Instrument Grid): a 34 px header strip (its index on the workspace, the name in
+//! tracked mono caps, a pin when the user pinned it, the square hue chip, the edit-mode keys) over a 1 px
+//! seam, then the body (the agent's spec), the tile's next-step chips, the footer (live dot and data
+//! freshness, retry), the print-in cover and the resize grip. Every tile is the theme's one panel colour;
+//! a failing or attention state tints the cell (`cell_state`).
 use crate::canvas::Palette;
 use crate::deskmotion::{TileDraw, PRINT_RISE};
 use crate::desktop::{pixels, Drag};
@@ -9,13 +11,107 @@ use crate::i18n::Upper;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
 use os_ui::icons::{icon, tip, Icon};
+use os_ui::style::{CellState, Plate};
 
 /// The chips row's share of a tile's body: its height and the gap above it.
 pub const CHIPS_ROW: f32 = os_genui::interact::CHIP_H + 12.0;
 
-/// The tile header's height in and out of edit mode (the body estimates assume it); the 18 px edit keys overhang it.
-const HEADER_H: f32 = 14.0;
+/// The header strip and the seam under it, edge to edge.
+pub(crate) const HEADER_H: f32 = 34.0;
+const SEAM: f32 = 1.0;
+/// The body's padding: the sides, under the seam and at the bottom; the gap between body, chips and footer.
+const PAD_X: f32 = 20.0;
+const PAD_TOP: f32 = 14.0;
+const PAD_BOTTOM: f32 = 17.0;
+const GAP: f32 = 12.0;
+const FOOTER_H: f32 = 14.0;
+/// The tile's 1 px border on each side.
+const BORDER: f32 = 1.0;
+
+/// The body box of a `w` × `h` tile without chips: what the header strip, seam, paddings, footer and border
+/// leave (content sizes to it; the catalog's previews and the ghost use it too).
+pub(crate) fn body_box(w: f32, h: f32) -> (f32, f32) {
+    (w - 2.0 * (PAD_X + BORDER), h - 2.0 * BORDER - HEADER_H - SEAM - PAD_TOP - GAP - FOOTER_H - PAD_BOTTOM)
+}
+
+/// The name in the header: 11 px semibold mono caps, tracked wide.
+const NAME_SIZE: f32 = 11.0;
+const NAME_TRACK: f32 = 1.5;
+/// One mono character's advance at the name's size (Geist Mono: 0.6 em).
+const NAME_CHAR: f32 = NAME_SIZE * 0.6;
+/// The index (`T-04`) and the gap after it.
+const INDEX_W: f32 = 4.0 * 10.0 * 0.6 + 10.0;
+
+/// A tile's index on its workspace as printed in its header: `T-01` for the first.
+pub(crate) fn index_label(i: usize) -> String {
+    format!("T-{:02}", i + 1)
+}
+
+/// The name as it fits `room` px at the header's tracking: cut with an ellipsis when it does not.
+pub(crate) fn fit_name(name: &str, room: f32) -> String {
+    let max = ((room + NAME_TRACK) / (NAME_CHAR + NAME_TRACK)).floor().max(1.0) as usize;
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    name.chars().take(max - 1).chain(std::iter::once('…')).collect()
+}
+
+/// The header's left part: the index (none in a preview or while leaving) and the name, one character
+/// a box so the caps can be tracked. `room`: the strip's width left for them.
+pub(crate) fn header_name(index: Option<usize>, name: &str, room: f32, pal: &Palette) -> gpui::Div {
+    let room = room - if index.is_some() { INDEX_W } else { 0.0 };
+    let fg = pal.fg;
+    let name = div().min_w_0().overflow_hidden().flex().items_center().gap(px(NAME_TRACK)).children(fit_name(name, room).chars().map(move |c| {
+        let glyph = div().flex_none().font_family(style::mono()).font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(NAME_SIZE)).text_color(fg);
+        if c == ' ' {
+            glyph.w(px(NAME_CHAR))
+        } else {
+            glyph.child(c.to_string())
+        }
+    }));
+    div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .children(index.map(|i| div().flex_none().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(index_label(i))))
+        .child(name)
+}
+
+/// The square 8 px hue chip (never a pill): the tile's plate, else its workspace's hue; an open square in
+/// the faint ink when it has neither.
+pub(crate) fn hue_chip(hue: Option<Plate>, pal: &Palette) -> gpui::Div {
+    let chip = div().flex_none().size(px(8.0));
+    match hue {
+        Some(p) => chip.bg(p.fill()),
+        None => chip.border_1().border_color(pal.faint),
+    }
+}
+
+/// The cell's state: the content's hero (os_genui::cell_state), raised by the source's health. A broken
+/// source is failing; a command waiting for the user's yes asks for attention.
+pub(crate) fn tile_state(content: CellState, src_error: bool, needs_allow: bool) -> CellState {
+    let source = if needs_allow {
+        CellState::Attention
+    } else if src_error {
+        CellState::Failing
+    } else {
+        CellState::Rest
+    };
+    content.max(source)
+}
+
 impl Shell {
+    /// The hue chip's plate: the tile's own, else the workspace it belongs to, else the active one.
+    pub(crate) fn tile_hue(&self, id: &str) -> Option<Plate> {
+        let view = self.canvas.views.get(id)?;
+        view.plate
+            .or_else(|| self.tile_ws(id).and_then(|ws| self.ws.by_name(&ws).and_then(|d| d.hue)))
+            .or_else(|| self.ws.hue_of(self.ws.active.id))
+    }
+
+
     /// `d`: where and how the tile is drawn this frame (deskmotion.rs).
     /// The paper grows by `d.grow` on each side while the content box keeps its size, so lift,
     /// recede and arrival never reflow the content.
@@ -26,7 +122,9 @@ impl Shell {
         let id_open = id.to_string();
         let view = &self.canvas.views[id];
         let (src_error, stale) = self.source_health(id);
-        let base = Palette::for_view(view.inverse, view.plate);
+        let spec = self.bound_tile_spec(id);
+        let allow = self.command_to_allow(id);
+        let base = Palette::cell(tile_state(os_genui::cell_state(&spec), src_error, allow.is_some()));
         let pal = if stale || src_error { base.stale() } else { base };
         let selected = self.desk.selected.as_deref() == Some(id);
         let referenced = self.refs.iter().any(|r| r == id);
@@ -36,23 +134,26 @@ impl Shell {
         let id_size = id.to_string();
         let id_close = id.to_string();
         let id_retry = id.to_string();
-        let group = gpui::SharedString::from(format!("tile-g-{id}"));
         // Edit mode's chrome is drawn while it fades in or out, a few px of travel with it.
         let edit = self.desk.motion.edit.get();
         let chrome = edit > 0.01;
         let pinned = self.canvas.keep.is_pinned(id);
-        // A fixed height: the edit keys (taller than the dot) must not push the body down when they appear.
-        let mut header = div().flex_none().h(px(HEADER_H)).flex().items_center().justify_between().gap(px(10.0)).child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(view.title.upper()))
-                .when(pinned, |d| {
-                    d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
-                }),
-        );
+        // The strip keeps its height while the edit keys come and go; its share of a shrinking paper
+        // (`grow` < 0) comes off the strip, so the body never moves.
+        let keys_w = if chrome { 76.0 } else { 0.0 } + if pinned { 20.0 } else { 0.0 };
+        let room = w - 2.0 * PAD_X - 18.0 - keys_w;
+        let mut header = div()
+            .flex_none()
+            .h(px(HEADER_H + grow))
+            .px(px(PAD_X + grow))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(header_name(self.desk.index.get(id).copied(), &view.title.upper(), room, &pal))
+            .when(pinned, |d| {
+                d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
+            })
+            .child(hue_chip(self.tile_hue(id), &pal));
         if chrome {
             let (cw, ch) = self.canvas.size_of(id);
             header = header.child(
@@ -107,17 +208,12 @@ impl Shell {
                             ),
                     ),
             );
-        } else {
-            // The tile's dot lights on hover and stays lit while the tile is referenced in chat.
-            header = header.child(
-                div().flex_none().size(px(6.0)).rounded_full().bg(if referenced { pal.fg } else { pal.off }).group_hover(group.clone(), move |s| s.bg(pal.muted)),
-            );
         }
 
         // Footer: a live dot and the data's age for data-bound tiles; a broken source says why and offers retry.
         let mut footer = div()
             .flex_none()
-            .h(px(14.0))
+            .h(px(FOOTER_H))
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -139,7 +235,7 @@ impl Shell {
         // A broken source with no earlier data: the body is the designed error state, which carries the
         // retry key; with older data the body dims and the footer offers it.
         // A command waiting for the user's yes shows its ALLOW key even over older data.
-        let broken = src_error && (self.source_data(id).is_none() || self.command_to_allow(id).is_some());
+        let broken = src_error && (self.source_data(id).is_none() || allow.is_some());
         if src_error && !broken {
             footer = footer.child(div().flex_1()).child(
                 div()
@@ -168,23 +264,23 @@ impl Shell {
         // The tile the keys go to (play.rs) wears the action colour's edge.
         let playing = self.play.focused.as_deref() == Some(id);
         let rest = if playing { pal.hot() } else if selected { pal.fg } else if self.desk.edit { pal.faint } else { pal.edge };
-        // Lifted: the edge brightens toward the ink (depth by light, not by shadow).
+        // Lifted: the edge darkens toward the ink (depth by the seam, not by light or shadow).
         let border = mix_rgba(rest, pal.fg, 0.55 * d.lift.clamp(0.0, 1.0));
-        // Body size for content sizing (dot numerals scale to the module); the chips row takes its share.
+        // Body size for content sizing (hero figures scale to the module); the chips row takes its share.
         // The padding and the 1 px border come off both sides: a body wider than the box wraps a Grid's
         // last cell onto a row of its own.
         let chips = self.bound_actions(id);
         let chips_h = if chips.is_some() { CHIPS_ROW } else { 0.0 };
-        self.desk.body.set((w - 42.0, h - 42.0 - 14.0 - 14.0 - 2.0 * 12.0 - chips_h));
+        let (bw, bh) = body_box(w, h);
+        self.desk.body.set((bw, bh - chips_h));
         // A tile the agent just built in front of the user resolves over its skeleton (live.rs).
         let stage = d.resolve.map_or(os_genui::Stage::Done, os_genui::Stage::Resolve);
         let stopped = self.stopped(id);
         let body = if broken {
-            self.render_broken(id, &base, h, cx)
+            self.render_broken(id, allow.as_deref(), &base, h, cx)
         } else if let Some(why) = stopped {
             os_genui::notice(&base, os_genui::Notice::Error, why, h < 200.0).into_any_element()
         } else {
-            let spec = self.bound_tile_spec(id);
             let fade = self.views.opacity(id);
             let content = self.render_staged(&spec, id, true, &pal, stage, cx);
             if fade < 1.0 {
@@ -196,12 +292,11 @@ impl Shell {
         let chips = chips.map(|c| self.render_staged(&c, id, true, &pal, stage, cx));
         // Print head: an overlay of paper whose top edge (a hairline of ink) sweeps down the body;
         // the content rises the last few px behind it.
-        let head_top = grow + 20.0 + 14.0 + 12.0;
+        let head_top = HEADER_H + grow + SEAM + PAD_TOP;
         let print_cover = d.reveal.map(|r| head_top + (h + 2.0 * grow - head_top) * r.clamp(0.0, 1.0));
         let rise = d.reveal.map_or(0.0, |r| PRINT_RISE * (1.0 - r.clamp(0.0, 1.0)));
         div()
             .id(gpui::SharedString::from(format!("tile-{id}")))
-            .group(group)
             .absolute()
             .left(px(x - grow))
             .top(px(y - grow))
@@ -209,8 +304,6 @@ impl Shell {
             .h(px(h + 2.0 * grow))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0 + grow))
             .rounded(px(style::RADIUS))
             .bg(pal.bg)
             .border_1()
@@ -222,27 +315,34 @@ impl Shell {
             // on Lean it is a single frame: the module travels 2 px while held.
             .when(!self.desk.edit && !selected, |e| e.hover(move |s| s.border_color(pal.edge_lit)))
             .when(lean && !self.desk.edit, |e| e.active(move |s| s.top(px(y - grow + 2.0))))
-            // Lifted: a faint sheen over the paper.
-            .when(d.lift > 0.01, |e| e.child(div().absolute().top_0().left_0().size_full().bg(lift_sheen(d.lift))))
-            // Lit top edge: light catching a machined surface (dark themes; paper has none).
-            .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(pal.bevel))
-            // The label strip: a seam under the header, edge to edge, as on a panel module.
-            .child(div().absolute().top(px(20.0 + grow + HEADER_H + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule))
             // Referenced in chat: a 2 px bar on the top edge.
-            .when(referenced, |d| d.child(div().absolute().top_0().left(px(20.0)).w(px(14.0)).h(px(2.0)).bg(pal.fg)))
-            // A broken source dims the body; the footer says why and offers RETRY.
+            .when(referenced, |d| d.child(div().absolute().top_0().left(px(PAD_X)).w(px(14.0)).h(px(2.0)).bg(pal.fg)))
+            // The header strip and its seam, edge to edge, as on a panel module.
             .child(header)
+            .child(div().flex_none().h(px(SEAM)).bg(pal.rule))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
-                    .when(src_error && !broken, |e| e.opacity(0.4))
-                    .when(rise > 0.0, |e| e.relative().top(px(rise)))
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .pt(px(PAD_TOP))
+                    .px(px(PAD_X + grow))
+                    .pb(px((PAD_BOTTOM + grow).max(0.0)))
+                    // A broken source dims the body; the footer says why and offers RETRY.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .when(src_error && !broken, |e| e.opacity(0.4))
+                            .when(rise > 0.0, |e| e.relative().top(px(rise)))
+                            .child(body),
+                    )
+                    .when_some(chips, |d, row| d.child(div().flex_none().when(rise > 0.0, |e| e.relative().top(px(rise))).child(row)))
+                    .child(footer),
             )
-            .when_some(chips, |d, row| d.child(div().flex_none().when(rise > 0.0, |e| e.relative().top(px(rise))).child(row)))
-            .child(footer)
             .when_some(print_cover, |d, top| {
                 d.child(
                     div()
@@ -252,7 +352,7 @@ impl Shell {
                         .bottom_0()
                         .top(px(top))
                         .bg(pal.bg)
-                        .child(div().absolute().top_0().left(px(20.0 + grow)).right(px(20.0 + grow)).h(px(1.0)).bg(pal.fg)),
+                        .child(div().absolute().top_0().left(px(PAD_X + grow)).right(px(PAD_X + grow)).h(px(1.0)).bg(pal.fg)),
                 )
             })
             .when(chrome, |d| {
@@ -329,9 +429,9 @@ impl Shell {
 impl Shell {
     /// The body of a tile whose source failed before it brought any data: the error glyph, one line
     /// and a RETRY key (the source's own message is its tooltip). `h`: the tile's height.
-    fn render_broken(&self, id: &str, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(cmd) = self.command_to_allow(id) {
-            return self.render_allow(id, &cmd, pal, h, cx);
+    fn render_broken(&self, id: &str, allow: Option<&str>, pal: &Palette, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(cmd) = allow {
+            return self.render_allow(id, cmd, pal, h, cx);
         }
         let id_retry = id.to_string();
         let why = self.sources.states.get(id).and_then(|s| s.error.clone()).unwrap_or_default();
@@ -423,24 +523,37 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A removed tile on its way out: paper (its plate's colour, if it has one) and title only (its
+    /// A removed tile on its way out: the panel, its header strip (name and hue chip) and seam only (its
     /// content is already gone), shrinking and fading where it was.
-    pub(crate) fn render_leaving(d: &TileDraw, title: gpui::SharedString, pal: &Palette) -> AnyElement {
+    pub(crate) fn render_leaving(d: &TileDraw, title: gpui::SharedString, hue: Option<Plate>) -> AnyElement {
         let grow = d.grow.max(-19.0);
+        let pal = Palette::tile();
         div()
             .absolute()
             .left(px(d.x - grow))
             .top(px(d.y - grow))
             .w(px(d.w + 2.0 * grow))
             .h(px(d.h + 2.0 * grow))
-            .p(px(20.0 + grow))
+            .flex()
+            .flex_col()
             .rounded(px(style::RADIUS))
             .bg(pal.bg)
             .border_1()
             .border_color(pal.edge)
             .overflow_hidden()
             .opacity(d.opacity.clamp(0.0, 1.0))
-            .child(div().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(title.as_ref().upper()))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(HEADER_H + grow))
+                    .px(px(PAD_X + grow))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(header_name(None, &title.as_ref().upper(), d.w - 2.0 * PAD_X - 18.0, &pal))
+                    .child(hue_chip(hue, &pal)),
+            )
+            .child(div().flex_none().h(px(SEAM)).bg(pal.rule))
             .into_any_element()
     }
 }
@@ -451,12 +564,41 @@ fn mix_rgba(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
     gpui::Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }
 
-/// The faint sheen over a lifted tile's paper: a lighter paper on the light theme, a white veil on the dark ones.
-fn lift_sheen(lift: f32) -> gpui::Rgba {
-    let t = lift.clamp(0.0, 1.0);
-    if style::is_light() {
-        gpui::Rgba { a: 0.5 * t, ..style::card_hover() }
-    } else {
-        gpui::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.035 * t }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_body_box_is_what_the_chrome_leaves() {
+        // The header strip, seam, paddings, footer and border: the box the content was sized for before
+        // the strip (the catalog's previews and the layout estimates assume it).
+        assert_eq!(body_box(430.0, 350.0), (430.0 - 42.0, 350.0 - 94.0));
+    }
+
+    #[test]
+    fn index_labels_count_from_one() {
+        assert_eq!(index_label(0), "T-01");
+        assert_eq!(index_label(3), "T-04");
+        assert_eq!(index_label(11), "T-12");
+        assert_eq!(index_label(99), "T-100");
+    }
+
+    #[test]
+    fn names_fit_their_strip() {
+        assert_eq!(fit_name("SYSTEM", 200.0), "SYSTEM");
+        // 8 characters in 64 px at 6.6 + 1.5 px each.
+        let cut = fit_name("HACKER NEWS FRONT PAGE", 64.0);
+        assert_eq!(cut.chars().count(), 8);
+        assert!(cut.ends_with('…') && cut.starts_with("HACKER "));
+        assert_eq!(fit_name("İSTANBUL", 2.0), "…");
+    }
+
+    #[test]
+    fn the_cell_state_is_the_strongest_report() {
+        assert_eq!(tile_state(CellState::Rest, false, false), CellState::Rest);
+        assert_eq!(tile_state(CellState::Rest, true, false), CellState::Failing, "a broken source fails the cell");
+        assert_eq!(tile_state(CellState::Rest, true, true), CellState::Attention, "waiting for ALLOW is not a failure");
+        assert_eq!(tile_state(CellState::Failing, false, false), CellState::Failing, "a red hero fails the cell");
+        assert_eq!(tile_state(CellState::Attention, true, false), CellState::Failing);
     }
 }

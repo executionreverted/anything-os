@@ -33,6 +33,13 @@ const MARKS_TOP: f32 = 60.0;
 /// The workspace seam (deskmotion.rs `Seam`): its top and thickness.
 const SEAM_TOP: f32 = 62.0;
 const SEAM_H: f32 = 3.0;
+/// Each tile's index on its workspace (0 for the first): reading order, row by row and left to right.
+/// The ghost and a held catalog widget (ids starting with `~`) take none.
+pub(crate) fn tile_order(placed: &[os_bento::Placed]) -> HashMap<String, usize> {
+    let mut cells: Vec<(u32, u32, &str)> = placed.iter().filter(|p| !p.id.starts_with('~')).map(|p| (p.row, p.col, p.id.as_str())).collect();
+    cells.sort_unstable();
+    cells.into_iter().enumerate().map(|(i, (_, _, id))| (id.to_string(), i)).collect()
+}
 
 /// Which part of the UI a window renders.
 #[derive(Clone, Copy, PartialEq)]
@@ -101,6 +108,8 @@ pub struct Desktop {
     resize_to: Option<os_bento::Size>,
     /// The tile pressed last: Super+Alt+arrows move it (or the tile selected in edit mode).
     pub(crate) last_tile: Option<String>,
+    /// Each tile's index on the workspace at the last frame (its header's `T-04`, `tile_order`).
+    pub(crate) index: HashMap<String, usize>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
     /// layout pass will give it.
     pub building: Option<Building>,
@@ -211,6 +220,7 @@ impl Desktop {
             drop_cell: None,
             resize_to: None,
             last_tile: None,
+            index: HashMap::new(),
             building: None,
             awaiting: None,
             agent: Default::default(),
@@ -359,6 +369,7 @@ impl Shell {
         // Nothing on this desktop: one quiet invitation at its center.
         let empty = placed.is_empty();
         self.desk.layout.drawn = placed.iter().map(|p| (p.id.clone(), p.size())).collect();
+        self.desk.index = tile_order(&placed);
         let rows = os_bento::used_rows(&placed);
         let content_h = top + rows as f32 * (ROW_H + GAP) - GAP;
         let max_scroll = (content_h - bottom).max(0.0);
@@ -428,10 +439,10 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        for (d, title, paper, live) in self.motion_leaving() {
+        for (d, title, hue, live) in self.motion_leaving() {
             out.push(match live {
                 Some(id) => self.render_tile(&id, &d, cx),
-                None => Self::render_leaving(&d, title, &paper),
+                None => Self::render_leaving(&d, title, hue),
             });
         }
         let origin = (left, top);
@@ -583,14 +594,14 @@ impl Shell {
     /// dot steps at 8 fps (on the shared ticker, not frames). Same geometry as tile.rs, so the tile
     /// that replaces it lands on it exactly.
     fn render_ghost(&self, d: &crate::deskmotion::TileDraw, cx: &mut Context<Self>) -> AnyElement {
-        let pal = crate::canvas::Palette::for_tile(false);
+        let pal = crate::canvas::Palette::tile();
         let grow = d.grow.max(-19.0);
         let b = self.desk.building.as_ref();
         let step = self.desk.agent_step().unwrap_or(0) as usize % 14;
         let lit = if step < 8 { step } else { 14 - step };
         let title = b.and_then(|b| b.title.as_deref()).map(|t| t.upper());
         let body = b.and_then(|b| b.spec.as_ref()).map(|spec| {
-            self.desk.body.set((d.w - 42.0, d.h - 42.0 - 14.0 - 14.0 - 2.0 * 12.0));
+            self.desk.body.set(crate::tile::body_box(d.w, d.h));
             let spec = crate::datasrc::bind(spec, None, None);
             let path = b.and_then(|b| b.id.as_deref()).unwrap_or(GHOST);
             self.render_staged(&spec, path, true, &pal, os_genui::Stage::Skeleton, cx)
@@ -598,6 +609,7 @@ impl Shell {
         let label = |text: String, color: gpui::Rgba| {
             div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text)
         };
+        // The tile's own chrome (tile.rs): the header strip with the name once the call gives it, the seam.
         div()
             .absolute()
             .left(px(d.x - grow))
@@ -606,26 +618,44 @@ impl Shell {
             .h(px(d.h + 2.0 * grow))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0 + grow))
             .rounded(px(style::RADIUS))
             .bg(pal.bg)
             .border_1()
             .border_color(style::edge_lit())
             .overflow_hidden()
             .when(d.opacity < 1.0, |e| e.opacity(d.opacity.max(0.0)))
-            .child(div().flex_none().h(px(14.0)).flex().items_center().children(title.map(|t| label(t, pal.muted))))
-            .child(div().flex_1().min_h_0().overflow_hidden().children(body))
             .child(
                 div()
                     .flex_none()
-                    .h(px(14.0))
+                    .h(px(crate::tile::HEADER_H + grow))
+                    .px(px(20.0 + grow))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(os_ui::icons::icon(os_ui::icons::Icon::Sparkles, 12.0, style::muted()))
-                    .child(label(i18n::t("new_building").to_string(), pal.faint))
-                    .child(div().flex().gap(px(4.0)).children((0..8).map(|i| div().size(px(4.0)).rounded_full().bg(if i == lit { style::text() } else { style::dot_off() })))),
+                    .children(title.map(|t| crate::tile::header_name(None, &t, d.w - 58.0, &pal))),
+            )
+            .child(div().flex_none().h(px(1.0)).bg(pal.rule))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .pt(px(14.0))
+                    .px(px(20.0 + grow))
+                    .pb(px((17.0 + grow).max(0.0)))
+                    .child(div().flex_1().min_h_0().overflow_hidden().children(body))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(14.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(os_ui::icons::icon(os_ui::icons::Icon::Sparkles, 12.0, style::muted()))
+                            .child(label(i18n::t("new_building").to_string(), pal.faint))
+                            .child(div().flex().gap(px(4.0)).children((0..8).map(|i| div().size(px(4.0)).rounded_full().bg(if i == lit { style::text() } else { style::dot_off() })))),
+                    ),
             )
             .into_any_element()
     }
@@ -837,5 +867,26 @@ impl Shell {
         let d = ev.delta.pixel_delta(px(40.0));
         self.desk.target_scroll -= pixels(d.y);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_are_indexed_in_reading_order() {
+        let placed = vec![
+            os_bento::Placed::new("todo", (0, 2), (2, 2)),
+            os_bento::Placed::new("ci", (4, 0), (2, 1)),
+            os_bento::Placed::new("hn", (0, 0), (2, 2)),
+            os_bento::Placed::new(GHOST, (2, 1), (2, 1)),
+            os_bento::Placed::new("sys", (2, 0), (2, 1)),
+            os_bento::Placed::new("stars", (2, 1), (2, 2)),
+        ];
+        let order = tile_order(&placed);
+        let idx = |id: &str| order.get(id).copied();
+        assert_eq!([idx("hn"), idx("sys"), idx("ci"), idx("stars"), idx("todo")], [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(idx(GHOST), None, "the ghost takes no index");
     }
 }

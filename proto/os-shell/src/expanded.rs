@@ -140,7 +140,7 @@ impl Shell {
         let spec = self.bound_detail(&id).unwrap_or_else(|| self.bound_spec(&id));
         let chips = self.bound_actions(&id);
         let (title, pinnable) = (view.title.clone(), view.workspace.is_none() && !view.deck);
-        let pal = Palette::for_view(view.inverse, view.plate);
+        let pal = Palette::tile();
         let scroll = self.desk.scroll;
         let tile = self.desk.motion.tiles.get(&id).map(|m| (m.rect.rect(), m.rect.target_rect()));
         // Sized to its content: width follows the tile (1.8x, clamped), height the estimated content.
@@ -332,7 +332,6 @@ impl Shell {
             .rounded(px(radius))
             .bg(pal.bg)
             .border_1()
-            // Inverse: a slightly darker rim reads as the edge of a light machined plate.
             .border_color(pal.edge)
             .overflow_hidden()
             .when(alpha < 1.0, |d| d.opacity(alpha))
@@ -356,8 +355,6 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            // Lit top edge (white on the light plate too, where it reads as a polished chamfer).
-            .child(div().absolute().top_0().left(px(20.0)).right(px(20.0)).h(px(1.0)).bg(pal.bevel))
             .child(inner)
             .into_any_element();
         // The Info view's copy menu; it wants frames while it opens.

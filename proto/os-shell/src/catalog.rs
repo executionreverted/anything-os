@@ -605,10 +605,10 @@ impl Shell {
     pub(crate) fn render_preview(&self, e: &Entry, size: &str, selected: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (w, h) = self.tile_px(size);
         let p = e.preview(size)?;
-        let pal = os_genui::Palette::for_view(false, p.plate);
+        let pal = os_genui::Palette::tile();
         let path = format!("catalog-{}-{size}", e.id);
-        // The body box as render_tile gives it: padding, header, footer and the gaps come off.
-        self.desk.body.set((w - 42.0, h - 42.0 - 14.0 - 14.0 - 24.0));
+        // The body box as render_tile gives it: padding, header strip, footer and the gaps come off.
+        self.desk.body.set(crate::tile::body_box(w, h));
         let spec = crate::datasrc::bind(&p.spec, p.data.as_ref(), Some(&p.state));
         let body = self.render_el(&spec, &path, true, &pal, cx);
         let label = |t: &str| div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(t.upper());
@@ -622,17 +622,25 @@ impl Shell {
                 .h(px(h))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .p(px(20.0))
                 .rounded(px(style::RADIUS))
                 .bg(pal.bg)
                 .border_1()
                 .border_color(if selected { style::text() } else { pal.edge })
                 .overflow_hidden()
-                .child(div().absolute().top(px(20.0 + 14.0 + 6.0)).left_0().right_0().h(px(1.0)).bg(pal.rule))
-                .child(div().flex_none().h(px(14.0)).flex().items_center().justify_between().child(label(&p.title)).child(div().size(px(6.0)).rounded_full().bg(pal.off)))
-                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
-                .child(footer),
+                // The tile's header strip (tile.rs) and seam: the name and the plate's hue chip.
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(crate::tile::HEADER_H))
+                        .px(px(20.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(crate::tile::header_name(None, &p.title.upper(), w - 58.0, &pal))
+                        .child(crate::tile::hue_chip(p.plate, &pal)),
+                )
+                .child(div().flex_none().h(px(1.0)).bg(pal.rule))
+                .child(div().flex_1().min_h_0().flex().flex_col().gap(px(12.0)).pt(px(14.0)).px(px(20.0)).pb(px(17.0)).child(div().flex_1().min_h_0().overflow_hidden().child(body)).child(footer)),
         )
     }
 
@@ -641,7 +649,7 @@ impl Shell {
     fn render_card(&self, e: &Entry, size: &str, selected: bool, adding: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(preview) = self.render_preview(e, size, selected, cx) else { return div().into_any_element() };
         let (w, _) = self.tile_px(size);
-        let edge_lit = os_genui::Palette::for_view(false, e.preview(size).and_then(|p| p.plate)).edge_lit;
+        let edge_lit = os_genui::Palette::tile().edge_lit;
         let (id, call_size) = (e.id.clone(), size.to_string());
         let origins = self.island.catalog.origins.clone();
         let origin_id = e.id.clone();
