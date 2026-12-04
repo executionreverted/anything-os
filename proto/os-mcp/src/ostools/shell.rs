@@ -1,4 +1,5 @@
-//! Tools that talk to the shell through its inbox: notify, offer_choices, set_light, show, activity.
+//! Tools that talk to the shell through its inbox: notify, offer_choices, set_light, show, activity,
+//! focus_start, focus_stop.
 use super::cmd::local_time;
 use crate::deck::LIGHTS;
 use crate::fsops::{read_json, write_json};
@@ -12,6 +13,8 @@ const LIGHT_EVERY_S: u64 = 30;
 const LIGHT_TTL_MAX: u64 = 600;
 const ACTIVITY_KINDS: &[&str] = &["timer", "progress", "media", "call", "build", "download", "recording", "custom"];
 const ACTIVITY_OPS: &[&str] = &["start", "update", "end"];
+/// A focus session lasts 1..=FOCUS_MAX minutes (os-shell focus.rs).
+const FOCUS_MAX: u64 = 240;
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -109,7 +112,61 @@ pub const TOOLS: &[Tool] = &[
         },
         run: activity,
     },
+    Tool {
+        name: "focus_start",
+        describe: || {
+            format!(
+                "Starts a focus session for the user: a timer of 1-{FOCUS_MAX} minutes (default: the user's setting, usually \
+                 50) with do not disturb on, the time left in the top bar, and at the end a chime and a summary in the \
+                 Queue. Only when the user asks for focus time (\"let me focus for an hour\"). While it runs, do not \
+                 interrupt: no whispers or proactive tiles; anything for the user goes to notify with level quiet."
+            )
+        },
+        schema: || {
+            object(
+                json!({
+                    "minutes": { "type": "integer", "minimum": 1, "maximum": FOCUS_MAX },
+                    "intent": { "type": "string", "description": "what the user means to do, a few words, at most 80 characters" }
+                }),
+                &[],
+            )
+        },
+        run: focus_start,
+    },
+    Tool {
+        name: "focus_stop",
+        describe: || "Ends the running focus session early (when the user asks to stop focusing).".into(),
+        schema: || object(json!({}), &[]),
+        run: focus_stop,
+    },
 ];
+
+fn focus_start(args: &Value) -> Outcome {
+    let mut cmd = json!({ "op": "start" });
+    if let Some(m) = args.get("minutes").filter(|v| !v.is_null()) {
+        match m.as_u64() {
+            Some(m) if (1..=FOCUS_MAX).contains(&m) => cmd["minutes"] = json!(m),
+            _ => return Err(format!("minutes is a whole number 1-{FOCUS_MAX}")),
+        }
+    }
+    let mut intent = json!({ "t": arg(args, "intent") });
+    spec::strip_emoji(&mut intent);
+    match intent["t"].as_str().unwrap_or("").trim() {
+        "" => {}
+        t if t.chars().count() > 80 || t.contains('\n') => return Err("intent is one line of at most 80 characters".into()),
+        t => cmd["intent"] = json!(t),
+    }
+    inbox::send(&format!("/focus {cmd}"))?;
+    ok(match cmd["minutes"].as_u64() {
+        Some(m) => format!("Focus session started: {m} minutes. Notifications wait; do not interrupt until it ends."),
+        None => "Focus session started for the user's default length. Notifications wait; do not interrupt until it ends.".to_string(),
+    })
+}
+
+fn focus_stop(_: &Value) -> Outcome {
+    inbox::send(&format!("/focus {}", json!({ "op": "stop" })))?;
+    ok("Focus session ended; the summary and the held notifications are in the Queue.")
+}
 
 fn notify(args: &Value) -> Outcome {
     let mut payload = json!({ "text": arg(args, "text"), "title": arg(args, "title") });
@@ -246,6 +303,16 @@ fn show(args: &Value) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_arguments_are_checked_before_anything_is_sent() {
+        let err = |v: Value| focus_start(&v).err().unwrap_or_default();
+        assert!(err(json!({ "minutes": 0 })).contains("minutes"));
+        assert!(err(json!({ "minutes": 500 })).contains("minutes"));
+        assert!(err(json!({ "minutes": 2.5 })).contains("minutes"));
+        assert!(err(json!({ "intent": "x".repeat(81) })).contains("intent"));
+        assert!(TOOLS.iter().any(|t| t.name == "focus_stop"));
+    }
 
     #[test]
     fn activity_arguments_are_checked_before_anything_is_sent() {

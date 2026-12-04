@@ -15,7 +15,8 @@ schema is what `tools/list` returns; the names:
   an open scroll follows live), `artifact_list`, `artifact_read`, `artifact_show`, `artifact_delete` (attic)
 - Talking to the user: `offer_choices` (2-4 chips instead of a question), `notify`, `activity` (Live
   Activity in the Island), `set_light`
-- Time: `remind`, `list_reminders`, `cancel_reminder`, `day_note`
+- Time: `remind`, `list_reminders`, `cancel_reminder`, `day_note`, `focus_start` / `focus_stop` (a focus
+  session the user asks for: do not disturb, time left in the bar; while it runs, do not interrupt)
 - Windows and apps: `windows`, `window`, `window_close` (asks), `open` (https and the core apps),
   `open_any` (asks)
 - Machine: `system` (info, volume, mute, brightness, lock), `suspend` (asks), `health`, `see_screen`
