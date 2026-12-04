@@ -54,7 +54,7 @@ pub struct Kit {
 
 const TIMER_MODES: &[&str] = &["pomodoro", "countdown", "stopwatch"];
 /// Unit pairs: (id, from unit, to unit, factor, offset): to = from * factor + offset.
-const PAIRS: &[(&str, &str, &str, f64, f64)] = &[
+const PAIRS: &[Pair] = &[
     ("km-mi", "km", "mi", 0.621371, 0.0),
     ("mi-km", "mi", "km", 1.609344, 0.0),
     ("kg-lb", "kg", "lb", 2.204623, 0.0),
@@ -109,7 +109,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "kanban", about: "cards with a status", params: &[p("columns", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: kanban },
     Kit { id: "reading", about: "titles, ticked when read", params: &[p("placeholder", P::Text), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: reading },
     Kit { id: "calculator", about: "keys and result", params: &[], sizes: &[], build: calculator },
-    Kit { id: "converter", about: "pair km-mi|kg-lb|c-f|m-ft|cm-in|l-gal or reversed", params: &[p("pair", P::Choice(PAIR_IDS))], sizes: &["2x1", "3x1"], build: converter },
+    Kit { id: "converter", about: "pair km-mi|kg-lb|c-f|m-ft|cm-in|l-gal or reversed for one fixed pair; without pair the user picks the units", params: &[p("pair", P::Choice(PAIR_IDS))], sizes: &["2x1", "3x1", "2x2"], build: converter },
     Kit { id: "worldclock", about: "IANA zones (Europe/London)", params: &[req("zones", P::List), p("labels", P::List)], sizes: &["2x1", "3x1", "2x2"], build: worldclock },
     Kit { id: "nowplaying", about: "track and controls", params: &[p("player", P::Text)], sizes: &[], build: nowplaying },
     Kit { id: "sysmon", about: "cpu, memory, disk", params: &[], sizes: &[], build: sysmon },
@@ -739,7 +739,7 @@ fn calculator(cx: &Cx) -> Result<Value, String> {
 }
 
 fn converter(cx: &Cx) -> Result<Value, String> {
-    let id = cx.text("pair").unwrap_or_else(|| "km-mi".into());
+    let Some(id) = cx.text("pair") else { return converter_pick(cx) };
     let &(_, from, to, factor, offset) = PAIRS.iter().find(|p| p.0 == id).ok_or_else(|| format!("kit converter: pair is one of {}", PAIR_IDS.join(", ")))?;
     let offset_text = if offset == 0.0 { String::new() } else { format!(" + {}", num_text(offset)) };
     let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
@@ -747,6 +747,37 @@ fn converter(cx: &Cx) -> Result<Value, String> {
     let out = el("Metric", json!({ "key": "out", "label": to,
         "value": format!("{{{{= state.v ? round(num(state.v) * {}{offset_text}, 2) : '-'}}}}", num_text(factor)) }));
     Ok(json!({ "title": format!("{from} → {to}"), "spec": row(vec![(6, input), (6, out)]) }))
+}
+
+type Pair = (&'static str, &'static str, &'static str, f64, f64);
+
+/// A pair's reverse (mi-km for km-mi), or the pair itself when the table has none.
+fn rev(p: &Pair) -> Pair {
+    PAIRS.iter().find(|q| q.1 == p.2 && q.2 == p.1).copied().unwrap_or(*p)
+}
+
+/// The pairs the picker offers, one direction each (the reverse is one tap on the swap key away).
+const PICK: &[&str] = &["km-mi", "kg-lb", "c-f", "m-ft", "cm-in", "l-gal"];
+
+/// One converter for every pair: the user picks the units on the tile (the option's value is the pair's
+/// place in PICK, so each expression indexes one short list); a swap key reverses them.
+fn converter_pick(cx: &Cx) -> Result<Value, String> {
+    let pairs: Vec<Pair> = PICK.iter().filter_map(|id| PAIRS.iter().find(|p| p.0 == *id).copied()).collect();
+    let list = |f: &dyn Fn(&Pair) -> String| format!("[{}]", pairs.iter().map(f).collect::<Vec<_>>().join(", "));
+    let at = "[num(state.pair || 0)]";
+    let (fw, bw) = (list(&|p| num_text(p.3)), list(&|p| num_text(rev(p).3)));
+    let (ofw, obw) = (list(&|p| num_text(p.4)), list(&|p| num_text(rev(p).4)));
+    let (ua, ub) = (list(&|p| format!("'{}'", p.1)), list(&|p| format!("'{}'", p.2)));
+    let value = format!("{{{{= state.v ? round(num(state.v) * (state.rev ? {bw} : {fw}){at} + (state.rev ? {obw} : {ofw}){at}, 2) : '-'}}}}");
+    let from = format!("{{{{= (state.rev ? {ub} : {ua}){at}}}}}");
+    let to = format!("{{{{= (state.rev ? {ua} : {ub}){at}}}}}");
+    let options: Vec<Value> = pairs.iter().enumerate().map(|(i, p)| json!({ "value": i.to_string(), "label": format!("{} {}", p.1, p.2) })).collect();
+    let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
+    let out = el("Display", json!({ "key": "out", "label": to, "value": value }));
+    let swap = el("Button", json!({ "icon": "arrow-up-down", "label": cx.t("Swap", "Çevir"), "do": { "set": { "rev": "=!state.rev" } } }));
+    let pick = el("Segmented", json!({ "key": "pair", "options": options, "value": "0" }));
+    Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x2",
+        "spec": col(vec![row(vec![(10, input), (2, swap)]), out, pick]) }))
 }
 
 /// A zone name the shell can pass to TZ: letters, digits, _ + - and /.
