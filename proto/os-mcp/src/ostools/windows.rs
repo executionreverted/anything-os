@@ -115,7 +115,7 @@ mod dsp {
         format!("hl.dsp.window.float({{ action = \"toggle\", window = \"address:{addr}\" }})")
     }
     pub fn to_workspace(addr: &str, ws: u64) -> String {
-        format!("hl.dsp.window.move({{ workspace = {ws}, window = \"address:{addr}\", silent = true }})")
+        format!("hl.dsp.window.move({{ workspace = {ws}, window = \"address:{addr}\", follow = false }})")
     }
     pub fn close(addr: &str) -> String {
         format!("hl.dsp.window.close({{ window = \"address:{addr}\" }})")
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(dsp::float(a), r#"hl.dsp.window.float({ action = "toggle", window = "address:0x55d0c3a1b2c0" })"#);
         assert_eq!(
             dsp::to_workspace(a, 3),
-            r#"hl.dsp.window.move({ workspace = 3, window = "address:0x55d0c3a1b2c0", silent = true })"#
+            r#"hl.dsp.window.move({ workspace = 3, window = "address:0x55d0c3a1b2c0", follow = false })"#
         );
         assert_eq!(dsp::close(a), r#"hl.dsp.window.close({ window = "address:0x55d0c3a1b2c0" })"#);
         for s in [dsp::focus(a), dsp::fullscreen(a), dsp::float(a), dsp::to_workspace(a, 10), dsp::close(a)] {
