@@ -163,7 +163,9 @@ impl Shell {
         self.settings_open = false;
         self.island.keysheet.open = false;
         self.island.catalog.open = false;
-        self.island.timeline.open = false;
+        if self.island.tape.open {
+            self.close_tape();
+        }
         self.island.sessions.close();
         self.desk.menu = None;
         let a = &mut self.artifacts;
@@ -184,10 +186,9 @@ impl Shell {
             || self.island.launcher.open
             || self.settings_open
             || self.island.sessions.open
-            || self.island.timeline.open
+            || self.island.tape.open
             || self.island.catalog.open
-            || self.island.keysheet.open
-            || self.island.scrub.open;
+            || self.island.keysheet.open;
         if other && self.artifacts.open {
             self.artifacts.close();
         }

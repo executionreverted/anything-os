@@ -371,7 +371,8 @@ case "${1:-}" in
   onboarding) send /onboarding ;;
   sessions) send /sessions ;;
   overview) send /overview ;;
-  # The timeline (what the user did) and the desktop time scrubber (back | forward | restore | cancel).
+  # The Tape (what the user did, and the desktop's past): open it, or step its playhead through the
+  # desktop snapshots (back | forward), restore that layout or cancel.
   timeline) send "/timeline${2:+ ${*:2}}" ;;
   scrub) case "${2:-back}" in back|forward|restore|cancel) send "/scrub ${2:-back}" ;; *) echo "usage: os-ctl scrub back|forward|restore|cancel" >&2; exit 1 ;; esac ;;
   switch)

@@ -335,6 +335,8 @@ impl Shell {
         // While the input is open, a click anywhere on the desktop closes it (the draft is kept).
         // It sits under the dock, so clicks on the dock itself still reach it.
         out.extend(self.render_input_catcher(cx));
+        // The Tape's REWIND stamp while the desktop shows the past (tape_ui.rs).
+        out.extend(self.render_tape_stamp(vw));
         if part == Part::All {
             out.extend(self.render_dock_layer(vw, vh, t, cx));
         }

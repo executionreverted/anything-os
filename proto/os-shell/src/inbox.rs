@@ -98,7 +98,7 @@ impl Shell {
             "/tiles" => self.toggle_catalog(),
             // "/sessions": opens or closes the recent conversations (Super+Shift+A, sessions.rs).
             "/sessions" => self.toggle_sessions(),
-            // "/timeline": opens or closes the timeline (Super+H, timeline_ui.rs).
+            // "/timeline": opens or closes the Tape (Super+H, tape_ui.rs).
             "/timeline" => self.toggle_timeline(),
             // "/artifacts": opens or closes the artifacts panel (the orb's key, artifacts.rs);
             // "/artifacts-reload": os-mcp changed the scrolls; "/scroll <id>": opens one (artifact_show).

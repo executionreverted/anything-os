@@ -122,7 +122,7 @@ pub(crate) fn truncate_back(path: &str, from: u64, to: u64) -> Result<(), String
 }
 
 /// Puts text on the clipboard (wl-copy, argv only, reaped off the UI thread).
-fn copy(text: &str) {
+pub(crate) fn copy(text: &str) {
     let mut c = Command::new("wl-copy");
     crate::childenv::for_app(&mut c).args(["--", text]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     match c.spawn() {

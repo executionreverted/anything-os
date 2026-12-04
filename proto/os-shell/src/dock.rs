@@ -174,8 +174,8 @@ impl Shell {
         if let Some(t) = self.switcher_target(vw) {
             return Some((Top::Switcher, t));
         }
-        if let Some(t) = self.scrub_target(vw) {
-            return Some((Top::Scrub, t));
+        if let Some(t) = self.tape_target(vw) {
+            return Some((Top::Tape, t));
         }
         if let Some(t) = self.keysheet_target(vw) {
             return Some((Top::Keys, t));
@@ -188,9 +188,6 @@ impl Shell {
         }
         if let Some(t) = self.sessions_target(vw) {
             return Some((Top::Sessions, t));
-        }
-        if let Some(t) = self.timeline_target(vw) {
-            return Some((Top::Timeline, t));
         }
         if let Some(t) = self.artifacts_target(vw) {
             return Some((Top::Artifacts, t));
@@ -412,8 +409,7 @@ impl Shell {
             Top::Away => self.render_away(cx),
             Top::Onboard => self.render_onboard(cx),
             Top::Catalog => self.render_catalog(cx),
-            Top::Timeline => self.render_timeline(cx),
-            Top::Scrub => self.render_scrub(cx),
+            Top::Tape => self.render_tape(cx),
             Top::Queue => self.render_queue(w, cx),
             Top::Artifacts => self.render_artifacts(cx),
         }

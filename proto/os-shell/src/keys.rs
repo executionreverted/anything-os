@@ -72,7 +72,7 @@ impl Shell {
             return;
         }
         // Shift+Tab: the agent's effort, one step round (low, medium, high, ...).
-        if key == "tab" && m.shift && !self.island.launcher.open && !self.island.catalog.open && self.permission.is_none() {
+        if key == "tab" && m.shift && !self.island.launcher.open && !self.island.catalog.open && !self.island.tape.open && self.permission.is_none() {
             self.cycle_effort();
             cx.stop_propagation();
             cx.notify();
@@ -167,16 +167,9 @@ impl Shell {
             cx.notify();
             return;
         }
-        // The time scrubber: Left/Right step, Enter restores, Esc cancels (os-ctl scrub steps too).
-        if self.island.scrub.open {
-            self.scrub_key(key);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        // The timeline takes every key while it is open: typing searches, Enter reopens.
-        if self.island.timeline.open {
-            self.timeline_key(key, typed.as_deref());
+        // The Tape takes every key while it is open: Left/Right move the playhead, typing searches.
+        if self.island.tape.open {
+            self.tape_key(key, typed.as_deref(), m.shift, m.control);
             cx.stop_propagation();
             cx.notify();
             return;
