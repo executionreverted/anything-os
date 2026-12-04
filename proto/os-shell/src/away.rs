@@ -21,7 +21,7 @@
 //! `$XDG_RUNTIME_DIR/os/lock-state` once a minute: `key=value` lines (activity, next, away, battery,
 //! net), upper-case and Pango-escaped, which hyprlock's labels read through `os-lock line <key>`. It
 //! holds counts, never what a notification says. Unlocking removes it.
-use crate::i18n::{self, Lang, Upper};
+use crate::i18n::{self, Upper};
 use crate::island::Target;
 use crate::notifyd::Urgency;
 use crate::{style, PromptKind, Shell};
@@ -47,44 +47,6 @@ const HEAD_H: f32 = 40.0;
 const COUNTS_H: f32 = 46.0;
 const ROW_H: f32 = 40.0;
 const AI_H: f32 = 62.0;
-
-/// The card's own strings (en, tr).
-fn s(key: &str) -> &'static str {
-    let (en, tr) = match key {
-        "title" => ("WHILE YOU WERE AWAY", "SEN YOKKEN"),
-        "min" => ("{} MIN", "{} DK"),
-        "hours" => ("{} H", "{} SA"),
-        "summarise" => ("SUMMARISE", "ÖZETLE"),
-        "summarising" => ("SUMMARISING…", "ÖZETLENİYOR…"),
-        "ai" => ("AI-WRITTEN", "YZ YAZDI"),
-        "c_notes" => ("NOTIFICATIONS", "BİLDİRİM"),
-        "c_needs" => ("NEEDS YOU", "SENİ BEKLİYOR"),
-        "c_done" => ("DONE", "BİTTİ"),
-        "c_reminders" => ("REMINDERS", "HATIRLATICI"),
-        "c_rules" => ("AUTOMATIONS", "OTOMASYON"),
-        "c_agent" => ("AGENT", "AJAN"),
-        "c_day" => ("DAY NOTES", "GÜN NOTU"),
-        "finished" => ("FINISHED", "BİTTİ"),
-        "reminder" => ("REMINDER", "HATIRLATICI"),
-        "day_note" => ("DAY NOTE", "GÜN NOTU"),
-        "left" => ("{} MIN LEFT", "{} DK KALDI"),
-        "battery" => ("BATTERY {}%", "PİL %{}"),
-        "charging" => ("CHARGING", "ŞARJ OLUYOR"),
-        "wired" => ("WIRED", "KABLOLU"),
-        "no_net" => ("OFFLINE", "ÇEVRİMDIŞI"),
-        "tomorrow" => ("TOMORROW", "YARIN"),
-        _ => ("?", "?"),
-    };
-    if i18n::lang() == Lang::Tr {
-        tr
-    } else {
-        en
-    }
-}
-
-fn sf(key: &str, arg: impl std::fmt::Display) -> String {
-    s(key).replacen("{}", &arg.to_string(), 1)
-}
 
 // ----- presence ------------------------------------------------------------------------------------
 
@@ -221,17 +183,17 @@ impl Counts {
     /// The counts that are not zero, as (label, number), in a fixed order.
     pub fn cells(&self) -> Vec<(&'static str, usize)> {
         [
-            ("c_notes", self.notes),
-            ("c_needs", self.needs_you),
-            ("c_done", self.done),
-            ("c_reminders", self.reminders),
-            ("c_rules", self.rules),
-            ("c_agent", self.agent),
-            ("c_day", self.day_notes),
+            ("away_c_notes", self.notes),
+            ("away_c_needs", self.needs_you),
+            ("away_c_done", self.done),
+            ("away_c_reminders", self.reminders),
+            ("away_c_rules", self.rules),
+            ("away_c_agent", self.agent),
+            ("away_c_day", self.day_notes),
         ]
         .into_iter()
         .filter(|(_, n)| *n > 0)
-        .map(|(k, n)| (s(k), n))
+        .map(|(k, n)| (i18n::t(k), n))
         .collect()
     }
 
@@ -287,9 +249,9 @@ pub(crate) fn aggregate(items: Vec<Item>, since: u64, until: u64) -> Summary {
 pub(crate) fn duration(secs: u64) -> String {
     let m = secs / 60;
     if m < 60 {
-        sf("min", m)
+        i18n::tf("away_min", m)
     } else {
-        format!("{} {}", sf("hours", m / 60), sf("min", format!("{:02}", m % 60)))
+        format!("{} {}", i18n::tf("away_hours", m / 60), i18n::tf("away_min", format!("{:02}", m % 60)))
     }
 }
 
@@ -345,7 +307,7 @@ pub(crate) fn next_up(events: &[(i64, String)], reminders: &[(i64, String)], now
 pub(crate) fn next_line(at: i64, title: &str, now: i64) -> String {
     use chrono::TimeZone;
     let (Some(t), Some(n)) = (chrono::Local.timestamp_opt(at, 0).single(), chrono::Local.timestamp_opt(now, 0).single()) else { return title.upper() };
-    let day = if t.date_naive() != n.date_naive() { format!("{} ", s("tomorrow")) } else { String::new() };
+    let day = if t.date_naive() != n.date_naive() { format!("{} ", i18n::t("away_tomorrow")) } else { String::new() };
     format!("{day}{} {}", t.format("%H:%M"), title.upper())
 }
 
@@ -507,12 +469,12 @@ impl Shell {
             at: f.at as u64,
             kind: Kind::Done,
             title: clip(&f.title),
-            detail: s("finished").to_string(),
+            detail: i18n::t("away_finished").to_string(),
             open: f.open.map_or(Open::Nothing, Open::Command),
         }));
         for e in self.ledger.today.iter().filter(|e| e.at >= since && !e.undone) {
             let (kind, detail, open) = match e.act {
-                crate::ledger::Act::Reminder if e.call.starts_with("reminder-") => (Kind::Reminder, s("reminder").to_string(), "/bell"),
+                crate::ledger::Act::Reminder if e.call.starts_with("reminder-") => (Kind::Reminder, i18n::t("away_reminder").to_string(), "/bell"),
                 // os-rules' own history says more about a run.
                 crate::ledger::Act::Automation => continue,
                 act => (Kind::Change, act.label().upper(), "/ledger"),
@@ -652,7 +614,7 @@ impl Shell {
         let now = os_genui::apps::unix_now();
         let a = self.island.activities.top(now)?;
         let reading = match a.reading(now) {
-            Reading::Left(secs) => Some(sf("left", secs.div_ceil(60))),
+            Reading::Left(secs) => Some(i18n::tf("away_left", secs.div_ceil(60))),
             Reading::Percent(p) => Some(format!("{}%", (p.clamp(0.0, 1.0) * 100.0) as u32)),
             Reading::Done => Some(i18n::t("act_done").to_string()),
             Reading::Elapsed(secs) => Some(duration(secs)),
@@ -676,11 +638,11 @@ impl Shell {
     pub(crate) fn power_net(&self) -> (Option<String>, Option<String>) {
         let Some(hub) = crate::bar::shared() else { return (None, None) };
         let st = hub.read();
-        let bat = st.power.as_ref().map(|p| if p.charging { format!("{} · {}", sf("battery", p.percent), s("charging")) } else { sf("battery", p.percent) });
+        let bat = st.power.as_ref().map(|p| if p.charging { format!("{} · {}", i18n::tf("away_battery", p.percent), i18n::t("away_charging")) } else { i18n::tf("away_battery", p.percent) });
         let net = st.net.as_ref().map(|n| match &n.link {
             crate::bar::net::Link::Wifi { ssid, .. } => format!("WI-FI {}", ssid.upper()),
-            crate::bar::net::Link::Wired(_) => s("wired").to_string(),
-            crate::bar::net::Link::None => s("no_net").to_string(),
+            crate::bar::net::Link::Wired(_) => i18n::t("away_wired").to_string(),
+            crate::bar::net::Link::None => i18n::t("away_no_net").to_string(),
         });
         (bat, net)
     }
@@ -717,7 +679,7 @@ impl Shell {
                 .child(label)
         };
         let summarise = (card.ai == Ai::None).then(|| {
-            key("away-summarise", s("summarise").to_string(), style::agent_text())
+            key("away-summarise", i18n::t("away_summarise").to_string(), style::agent_text())
                 .child(icon(Icon::Sparkles, 10.0, style::agent_text()))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -743,13 +705,13 @@ impl Shell {
             .items_center()
             .gap(px(10.0))
             .child(icon(Icon::Clock, 13.0, style::faint()))
-            .child(mono(10.0, style::text(), s("title").to_string()))
+            .child(mono(10.0, style::text(), i18n::t("away_title").to_string()))
             .child(mono(10.0, style::faint(), duration(card.away)))
             .child(div().flex_1())
             .children(summarise)
             .child(close);
         // The counts as an instrument's readouts: the number over its label (NEEDS YOU in red).
-        let needs = s("c_needs");
+        let needs = i18n::t("away_c_needs");
         let counts = div()
             .h(px(COUNTS_H))
             .px(px(12.0))
@@ -812,8 +774,8 @@ impl Shell {
         // Model-written text is the agent's blue, under its mark (§1: what the AI wrote is visibly marked).
         let ai = match &card.ai {
             Ai::None => None,
-            Ai::Asked => Some((s("summarising").to_string(), String::new())),
-            Ai::Text(t) => Some((s("ai").to_string(), t.clone())),
+            Ai::Asked => Some((i18n::t("away_summarising").to_string(), String::new())),
+            Ai::Text(t) => Some((i18n::t("away_ai").to_string(), t.clone())),
         }
         .map(|(mark, text)| {
             div()
@@ -861,6 +823,7 @@ fn clip_detail(d: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
 
     fn item(at: u64, kind: Kind) -> Item {
         Item { at, kind, title: format!("{kind:?} {at}"), detail: String::new(), open: Open::Nothing }
@@ -981,8 +944,8 @@ mod tests {
 
     #[test]
     fn every_string_is_translated() {
-        for k in ["title", "min", "hours", "summarise", "summarising", "ai", "c_notes", "c_needs", "c_done", "c_reminders", "c_rules", "c_agent", "c_day", "finished", "reminder", "day_note", "left", "battery", "charging", "wired", "no_net", "tomorrow"] {
-            assert_ne!(s(k), "?", "{k}");
+        for k in ["away_title", "away_min", "away_hours", "away_summarise", "away_summarising", "away_ai", "away_c_notes", "away_c_needs", "away_c_done", "away_c_reminders", "away_c_rules", "away_c_agent", "away_c_day", "away_finished", "away_reminder", "away_left", "away_battery", "away_charging", "away_wired", "away_no_net", "away_tomorrow"] {
+            assert_ne!(i18n::t(k), k, "{k}");
         }
     }
 }

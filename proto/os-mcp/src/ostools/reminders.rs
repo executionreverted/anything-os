@@ -1,11 +1,14 @@
 //! Reminders: ~/.local/state/os-shell/reminders.json, a list of {id, at (unix s), text}. The shell fires
 //! them (a REMINDER notification) and drops fired ones; os-mcp writes the list and sends /reminders-reload.
+//! Both change the file only under the flock on reminders.lock beside it (the shell's reminders.rs takes
+//! the same lock), and a file that is not a JSON list is never written over.
 use super::cmd::{local_time, run};
-use crate::fsops::{read_json, write_json};
+use crate::fsops::write_json;
 use crate::paths::{now_secs, shell_state_dir};
 use crate::registry::{arg, object, ok, Outcome, Tool};
 use crate::{inbox, spec};
 use serde_json::{json, Value};
+use std::path::Path;
 
 const MAX_AHEAD_S: u64 = 30 * 86_400;
 
@@ -39,13 +42,38 @@ fn file() -> std::path::PathBuf {
     shell_state_dir().join("reminders.json")
 }
 
-fn load() -> Vec<Value> {
-    read_json(&file()).and_then(|v| v.as_array().cloned()).unwrap_or_default()
+/// The list as written. A missing or empty file is an empty list; a broken one is an error (nothing
+/// may write over it: the user's other reminders are in it).
+fn load_at(path: &Path) -> Result<Vec<Value>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Array(list)) => Ok(list),
+        _ => Err(format!("{} is damaged (not a JSON list), so it was left as it is; ask the user to fix or remove it", path.display())),
+    }
 }
 
-fn save(list: &[Value]) -> Result<(), String> {
-    write_json(&file(), &json!(list))?;
-    inbox::send("/reminders-reload")
+/// Reads, changes and writes the list under the shared lock. `change` returns its answer, or Err to
+/// write nothing.
+fn update_at<T>(path: &Path, change: impl FnOnce(&mut Vec<Value>) -> Result<T, String>) -> Result<T, String> {
+    let _lock = os_collections::FileLock::take(&path.with_extension("lock"))?;
+    let mut list = load_at(path)?;
+    let out = change(&mut list)?;
+    list.sort_by_key(|r| r["at"].as_u64().unwrap_or(0));
+    write_json(path, &json!(list))?;
+    Ok(out)
+}
+
+fn update<T>(change: impl FnOnce(&mut Vec<Value>) -> Result<T, String>) -> Result<T, String> {
+    let out = update_at(&file(), change)?;
+    inbox::send("/reminders-reload")?;
+    Ok(out)
 }
 
 /// Seconds for a delay like "10m", "in 2 hours", "20 dk"; None when it is not a delay.
@@ -91,16 +119,16 @@ fn remind(args: &Value) -> Outcome {
         return Err("the time must be in the future and at most 30 days ahead".into());
     }
     let id = format!("r-{at}-{}", now % 1000);
-    let mut list = load();
-    list.push(json!({ "id": id, "at": at, "text": text }));
-    list.sort_by_key(|r| r["at"].as_u64().unwrap_or(0));
-    save(&list)?;
+    update(|list| {
+        list.push(json!({ "id": id, "at": at, "text": text }));
+        Ok(())
+    })?;
     ok(format!("Reminder {id} set for {} (in {} min).", local_time(at), (at - now).div_ceil(60)))
 }
 
 fn list(_: &Value) -> Outcome {
     let now = now_secs();
-    let rows: Vec<String> = load()
+    let rows: Vec<String> = load_at(&file())?
         .iter()
         .filter(|r| r["at"].as_u64().unwrap_or(0) > now)
         .map(|r| {
@@ -113,19 +141,59 @@ fn list(_: &Value) -> Outcome {
 
 fn cancel(args: &Value) -> Outcome {
     let id = arg(args, "id");
-    let mut list = load();
-    let before = list.len();
-    list.retain(|r| r["id"].as_str() != Some(id));
-    if list.len() == before {
-        return Err(format!("There is no reminder \"{id}\"."));
-    }
-    save(&list)?;
+    update(|list| {
+        let before = list.len();
+        list.retain(|r| r["id"].as_str() != Some(id));
+        if list.len() == before {
+            return Err(format!("There is no reminder \"{id}\"."));
+        }
+        Ok(())
+    })?;
     ok(format!("Reminder {id} cancelled."))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_delay;
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("os-mcp-reminders-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("reminders.json")
+    }
+
+    #[test]
+    fn a_broken_list_is_never_written_over() {
+        let p = temp("broken");
+        std::fs::write(&p, "[{\"id\":").unwrap();
+        let err = update_at(&p, |l| {
+            l.push(json!({"id": "x", "at": 1, "text": "t"}));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[{\"id\":");
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn updates_keep_other_entries_and_sort_by_time() {
+        let p = temp("keep");
+        std::fs::write(&p, r#"[{"id":"b","at":200,"text":"b","extra":true}]"#).unwrap();
+        update_at(&p, |l| {
+            l.push(json!({"id": "a", "at": 100, "text": "a"}));
+            Ok(())
+        })
+        .unwrap();
+        let ids: Vec<String> = load_at(&p).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(load_at(&p).unwrap()[1]["extra"], json!(true));
+        // A refused change writes nothing.
+        assert!(update_at(&p, |_| Err::<(), _>("no".into())).is_err());
+        assert_eq!(load_at(&p).unwrap().len(), 2);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn delays() {

@@ -114,8 +114,10 @@ impl Shell {
             cx.notify();
             return;
         }
-        // The away card: Up/Down, Enter opens a row, S summarises, Esc closes (other keys go on).
-        if self.away_key(key) {
+        // The away card: Up/Down, Enter opens a row, S summarises, Esc closes (other keys go on). A focused
+        // field (the dock input, a tile's Input) keeps its keys: typing "s" there is typing.
+        let field_focused = (self.desk.input_shown && self.input.focus_handle(cx).is_focused(window)) || self.canvas.input_focused(window, cx);
+        if !field_focused && self.away_key(key) {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -131,7 +133,7 @@ impl Shell {
         if self.island.launcher.open {
             // Alt+1..4 runs the action chip under the query line.
             match key.parse::<usize>() {
-                Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1),
+                Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1, cx),
                 _ => self.launcher_key(key, typed.as_deref()),
             }
             cx.stop_propagation();

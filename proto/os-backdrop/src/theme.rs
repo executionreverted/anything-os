@@ -1,14 +1,15 @@
 //! The colour theme, as os-ui reads it (look.rs): env `OS_THEME`, then ~/.config/os/settings.json
 //! `"theme"`, default paper. Paper prints the field (light sheet, ink dots); graphite and signal keep
-//! the dark room. The file is checked every few seconds (one stat), so a switch in Settings shows
-//! without a restart. The same check notices the backdrop photo setting (photo.rs).
+//! the dark room. An inotify watcher (os-ui's fswatch.rs) says when settings.json changed, so a switch in
+//! Settings shows without a restart and nothing wakes at rest; without inotify the file is checked every
+//! few seconds (one stat). The same check notices the backdrop photo setting (photo.rs).
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-/// How often the settings file's mtime is checked.
+/// How often the settings file's mtime is checked when there is no watcher.
 const POLL: Duration = Duration::from_secs(3);
 
-fn settings_path() -> Option<PathBuf> {
+pub fn settings_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/os/settings.json"))
 }
 
@@ -51,6 +52,9 @@ pub struct Watch {
     stamp: Option<SystemTime>,
     paper: bool,
     photo: Option<PathBuf>,
+    /// The watcher runs: look only when it said the file changed (`mark`), never on a timer.
+    evented: bool,
+    dirty: bool,
 }
 
 /// What changed in settings.json.
@@ -62,13 +66,18 @@ pub struct Change {
 }
 
 impl Watch {
-    pub fn new() -> Self {
-        Self { checked: Instant::now(), stamp: mtime(), paper: paper(), photo: photo() }
+    pub fn new(evented: bool) -> Self {
+        Self { checked: Instant::now(), stamp: mtime(), paper: paper(), photo: photo(), evented, dirty: false }
     }
 
-    /// How long until the next check.
-    pub fn due(&self, now: Instant) -> Duration {
-        (self.checked + POLL).saturating_duration_since(now)
+    /// The watcher saw settings.json change.
+    pub fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    /// How long until the next timed check (None with a watcher: it says when).
+    pub fn due(&self, now: Instant) -> Option<Duration> {
+        (!self.evented).then(|| (self.checked + POLL).saturating_duration_since(now))
     }
 
     /// The photo set at start.
@@ -79,7 +88,8 @@ impl Watch {
     /// What changed since the last check.
     pub fn poll(&mut self, now: Instant) -> Change {
         let mut change = Change::default();
-        if now < self.checked + POLL {
+        let due = if self.evented { std::mem::take(&mut self.dirty) } else { now >= self.checked + POLL };
+        if !due {
             return change;
         }
         self.checked = now;
@@ -104,6 +114,22 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watched_file_is_looked_at_only_when_marked() {
+        let start = Instant::now();
+        let mut w = Watch::new(true);
+        assert_eq!(w.due(start), None, "no timer with a watcher");
+        w.stamp = None;
+        w.checked = start;
+        // Hours later, unmarked: nothing is read.
+        assert!(w.poll(start + Duration::from_secs(7200)).paper.is_none() && w.stamp.is_none());
+        w.mark();
+        w.poll(start);
+        assert!(!w.dirty, "a mark is used once");
+        let polled = Watch::new(false);
+        assert!(polled.due(polled.checked).is_some_and(|d| d == POLL));
+    }
 
     #[test]
     fn paper_is_the_default() {

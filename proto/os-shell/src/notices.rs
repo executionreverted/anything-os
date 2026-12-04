@@ -32,6 +32,18 @@ const TOAST_MAX: Duration = Duration::from_secs(30);
 const TOAST_LINGER: Duration = Duration::from_secs(3);
 /// Action keys shown on a toast at most.
 const TOAST_ACTIONS: usize = 3;
+/// Notification id ranges: senders on the bus get ids from 1 up (notifyd.rs), the shell's own lines and
+/// the agent's notices take [OWN_IDS, REMINDER_IDS), reminders take [REMINDER_IDS, MAX] (reminders.rs).
+pub(crate) const OWN_IDS: u32 = 1 << 30;
+pub(crate) const REMINDER_IDS: u32 = 3 << 30;
+
+/// The next free id in the range starting at `base` (it ends where the next range starts): one past
+/// the highest taken there, back at the start when that runs out.
+pub(crate) fn next_id(taken: impl Iterator<Item = u32>, base: u32) -> u32 {
+    let end = if base >= REMINDER_IDS { u32::MAX } else { REMINDER_IDS - 1 };
+    let top = taken.filter(|id| (base..=end).contains(id)).max().unwrap_or(base);
+    if top >= end { base + 1 } else { top + 1 }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Note {
@@ -319,7 +331,7 @@ impl Shell {
 
     /// One of the shell's own lines in the history only: no toast, no sound (the bell counts it).
     pub(crate) fn file_quiet(&mut self, summary: String) {
-        let id = self.notices.list.iter().map(|n| n.id).max().unwrap_or(0).max(1 << 30) + 1;
+        let id = next_id(self.notices.list.iter().map(|n| n.id), OWN_IDS);
         let n = Incoming { id, app: i18n::t("agent_app").to_string(), icon: None, summary, body: String::new(), actions: Vec::new(), urgency: Urgency::Low, expire_ms: -1 };
         log::info!("[notify] filed quietly: {}", n.summary);
         let mut note = Note::from_incoming(n, false);
@@ -345,7 +357,7 @@ impl Shell {
             _ => Urgency::Normal,
         };
         let title = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
-        let id = self.notices.list.iter().map(|n| n.id).max().unwrap_or(0).max(1 << 30) + 1;
+        let id = next_id(self.notices.list.iter().map(|n| n.id), OWN_IDS);
         let (summary, body) = match title {
             Some(t) => (t.to_string(), text),
             None => (text, String::new()),
@@ -605,6 +617,19 @@ mod tests {
 
     fn note(id: u32, app: &str, at: u64, urgency: Urgency) -> Note {
         Note { id, app: app.into(), icon: None, summary: format!("s{id}"), body: String::new(), actions: Vec::new(), urgency, at, read: false, held: false, live: true }
+    }
+
+    #[test]
+    fn own_and_reminder_ids_never_meet() {
+        // A reminder's id does not pull the next agent notice into the reminder range, nor the reverse.
+        let ids = [3, OWN_IDS + 4, REMINDER_IDS + 9];
+        assert_eq!(next_id(ids.into_iter(), OWN_IDS), OWN_IDS + 5);
+        assert_eq!(next_id(ids.into_iter(), REMINDER_IDS), REMINDER_IDS + 10);
+        assert_eq!(next_id([7].into_iter(), OWN_IDS), OWN_IDS + 1);
+        assert_eq!(next_id([7].into_iter(), REMINDER_IDS), REMINDER_IDS + 1);
+        // A range that ran out starts again.
+        assert_eq!(next_id([REMINDER_IDS - 1].into_iter(), OWN_IDS), OWN_IDS + 1);
+        assert_eq!(next_id([u32::MAX].into_iter(), REMINDER_IDS), REMINDER_IDS + 1);
     }
 
     #[test]

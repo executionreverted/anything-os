@@ -200,7 +200,7 @@ fn caret() -> gpui::Div {
 impl Shell {
     /// At start: setup opens on a fresh system and resumes an interrupted one.
     pub(crate) fn start_onboarding(&mut self) {
-        let used_before = crate::session_file().exists();
+        let used_before = onboard::used_before(&crate::home_dir());
         let progress = match onboard::start(&onboard::state_dir(), used_before) {
             Start::No => return,
             Start::Fresh => Progress::new(),

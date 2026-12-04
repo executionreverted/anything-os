@@ -7,6 +7,8 @@
 //! Exit code 3 means the compositor has no layer-shell (the restart loop stops then).
 
 mod edge;
+#[path = "../../os-ui/src/fswatch.rs"]
+mod fswatch;
 mod hypr_events;
 mod ipc;
 mod pacing;
@@ -62,6 +64,8 @@ use wayland_client::{
 pub enum Event {
     Msg(ClientMsg, Option<Reply>),
     Cover(Cover),
+    /// settings.json changed (fswatch.rs): the theme or the photo may have.
+    Settings,
 }
 
 /// How often Full re-reads the battery state.
@@ -186,6 +190,7 @@ impl App {
                     self.pacer.changed(now);
                 }
             }
+            Event::Settings => self.theme.mark(),
             Event::Cover(cover) => {
                 log::debug!("cover: {cover:?}");
                 self.field.in_front = !cover.windows;
@@ -216,7 +221,7 @@ impl App {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
         let theme = self.theme.due(now);
-        [deadline, frame, battery, Some(theme)].into_iter().flatten().min()
+        [deadline, frame, battery, theme].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
@@ -480,7 +485,7 @@ fn run() -> i32 {
         start,
         last_step: start,
         battery_checked: None,
-        theme: theme::Watch::new(),
+        theme: theme::Watch::new(false),
         print: None,
         size: (0, 0),
         scale: 1.0,
@@ -512,6 +517,18 @@ fn run() -> i32 {
         log::error!("channel: {e}");
         return 1;
     }
+    // The theme follows settings.json when it changes, with no timer (polled only without inotify).
+    let woke = tx.clone();
+    let evented = theme::settings_path().is_some_and(|p| {
+        fswatch::spawn(vec![p], move || {
+            let _ = woke.send(Event::Settings);
+        })
+        .is_ok()
+    });
+    if !evented {
+        log::warn!("no settings watcher: the theme is checked every few seconds");
+    }
+    app.theme = theme::Watch::new(evented);
     if !hypr_events::spawn(app.output_name.clone(), tx.clone()) {
         log::info!("not under Hyprland: no cover detection");
     }

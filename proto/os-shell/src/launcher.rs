@@ -759,7 +759,7 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
-                            this.launcher_chip(i);
+                            this.launcher_chip(i, cx);
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -769,12 +769,28 @@ impl Shell {
         strip.into_any_element()
     }
 
-    /// Runs chip `i` of the strip and closes the launcher; the caption says what happened.
-    pub(crate) fn launcher_chip(&mut self, i: usize) {
+    /// Runs chip `i` of the strip and closes the launcher; the caption says what happened. A chip that
+    /// waits for a program (an os-mcp tool) runs off the UI thread and captions when it is done.
+    pub(crate) fn launcher_chip(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(chip) = self.island.launcher.chips().get(i).cloned() else { return };
         self.close_launcher();
         self.fx(Fx::MenuSelect, None);
-        if let Some(key) = sense::run(&chip) {
+        if !sense::waits(&chip) {
+            self.chip_ran(&chip, sense::run(&chip));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (chip, key) = cx.background_executor().spawn(async move { let key = sense::run(&chip); (chip, key) }).await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.chip_ran(&chip, key);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn chip_ran(&mut self, chip: &sense::Chip, key: Option<&'static str>) {
+        if let Some(key) = key {
             let text = if key == "copied" { chip.arg.as_str() } else { chip.note.as_str() };
             self.show_caption(i18n::t(key), text, false, 1.8);
         }

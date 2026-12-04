@@ -105,7 +105,13 @@ fn tracking_url(carrier: &str, number: &str) -> String {
     }
 }
 
-/// Runs a chip; the i18n key of the caption that confirms it (None: nothing to confirm).
+/// The chip waits for a program to finish (an os-mcp tool), so it must run off the UI thread.
+pub(crate) fn waits(c: &Chip) -> bool {
+    matches!(c.action, "add_to_calendar" | "remind")
+}
+
+/// Runs a chip; the i18n key of the caption that confirms it (None: nothing to confirm). Blocks while
+/// an os-mcp tool runs when `waits`.
 pub(crate) fn run(c: &Chip) -> Option<&'static str> {
     let q = crate::launcher::quote;
     match c.action {
@@ -182,6 +188,13 @@ mod tests {
         let c = chips("12*4+3", now());
         assert_eq!(c.len(), 1);
         assert_eq!((c[0].action, c[0].label.as_str(), c[0].arg.as_str()), ("compute", "= 51", "51"));
+    }
+
+    #[test]
+    fn only_tool_chips_wait() {
+        let chip = |action| Chip { action, ..chips("see https://example.com", now())[0].clone() };
+        assert!(waits(&chip("remind")) && waits(&chip("add_to_calendar")));
+        assert!(!waits(&chip("open_url")) && !waits(&chip("copy_code")));
     }
 
     #[test]

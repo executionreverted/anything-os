@@ -51,15 +51,17 @@ impl EventListener for Listener {
 }
 
 /// Calm 16-color palettes: desaturated hues so output stays readable without turning the screen into a
-/// rainbow. The dark one sits on graphite; the paper one is printed ink (white maps to greys that still
-/// read on paper, bright white to the ink, so "bold white" output stays visible).
+/// rainbow. The dark one sits on graphite (and signal); the paper one is printed ink. Every colour reads
+/// as text on its own background, and the pairs programs paint as bars (bright white or white on black:
+/// tmux, htop) read on each other; on paper "white" is therefore a grey between ink and paper.
+/// `palettes_are_legible` checks the contrast.
 const PALETTE_DARK: [u32; 16] = [
-    0x1a1a1a, 0xff2a1a, 0x9cc58b, 0xe6c36a, 0x8fa8c8, 0xc0a0d0, 0x8cc4c4, 0xc8c8c8, // normal
-    0x4a4a4a, 0xff5a4a, 0xb3dba2, 0xf2d68f, 0xa9c1e0, 0xd6bce3, 0xa8dcdc, 0xf2f2f2, // bright
+    0x1a1a1a, 0xff4a3a, 0x9cc58b, 0xe6c36a, 0x8fa8c8, 0xc0a0d0, 0x8cc4c4, 0xc8c8c8, // normal
+    0x75736c, 0xff6a5a, 0xb3dba2, 0xf2d68f, 0xa9c1e0, 0xd6bce3, 0xa8dcdc, 0xf2f2f2, // bright
 ];
 const PALETTE_PAPER: [u32; 16] = [
-    0x151513, 0xc21d15, 0x2e7d32, 0x8a5a00, 0x2a4fe0, 0x8a3fa0, 0x1f7272, 0x6b6963, // normal
-    0x57554f, 0xd8301e, 0x3a8f40, 0xa06c00, 0x3d63f0, 0x9c4fb4, 0x268585, 0x151513, // bright
+    0x151513, 0xc21d15, 0x2a7430, 0x875800, 0x2a4fe0, 0x8a3fa0, 0x1c6c6c, 0x6b6963, // normal
+    0x57554f, 0xc02a1a, 0x2b7631, 0x8f5f00, 0x3355e6, 0x8c40a8, 0x1d7373, 0x85837c, // bright
 ];
 
 fn palette() -> &'static [u32; 16] {
@@ -1284,6 +1286,50 @@ mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::vte::ansi::Processor;
+
+    /// WCAG 2 contrast ratio of two 0xRRGGBB colours.
+    fn ratio(a: u32, b: u32) -> f64 {
+        let lum = |c: u32| {
+            let lin = |s: u32| {
+                let v = ((c >> s) & 0xff) as f64 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn palettes_are_legible() {
+        let check = |what: &str, fg: u32, bg: u32, min: f64| {
+            let r = ratio(fg, bg);
+            assert!(r >= min, "{what}: {fg:06x} on {bg:06x} is {r:.2}:1, needs {min}");
+        };
+        for (name, pal, bg) in [
+            ("paper", &PALETTE_PAPER, style::PAPER.panel),
+            ("graphite", &PALETTE_DARK, style::GRAPHITE.panel),
+            ("signal", &PALETTE_DARK, style::SIGNAL.panel),
+        ] {
+            // The colours programs write text in: body text strength on the window.
+            for i in (1..=6).chain(9..=14) {
+                check(&format!("{name} colour {i}"), pal[i], bg, 4.5);
+            }
+            // Bright black (comments, shell suggestions) and the greys still read.
+            check(&format!("{name} bright black"), pal[8], bg, 3.0);
+            // Bars: bright white and white on black, black on white.
+            check(&format!("{name} bright white on black"), pal[15], pal[0], 4.5);
+            check(&format!("{name} white on black"), pal[7], pal[0], 3.0);
+            assert!(pal[0] != pal[15], "{name}: black and bright white are one colour");
+        }
+        // On paper the ink is black, and white and bright white still read as text on the paper.
+        check("paper black", PALETTE_PAPER[0], style::PAPER.panel, 4.5);
+        check("paper white", PALETTE_PAPER[7], style::PAPER.panel, 3.0);
+        check("paper bright white", PALETTE_PAPER[15], style::PAPER.panel, 3.0);
+        // In the dark themes white is the text colour.
+        check("graphite white", PALETTE_DARK[7], style::GRAPHITE.panel, 4.5);
+        check("graphite bright white", PALETTE_DARK[15], style::GRAPHITE.panel, 4.5);
+    }
 
     fn term_with(cols: usize, rows: usize, bytes: &[u8]) -> Term<VoidListener> {
         let mut term = Term::new(Config::default(), &TermSize::new(cols, rows), VoidListener);

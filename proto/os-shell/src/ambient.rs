@@ -339,7 +339,7 @@ impl Shell {
         let ts = now.timestamp();
         let reminders: Vec<(i64, String)> = crate::reminders::upcoming().into_iter().map(|r| (r.at as i64, r.text)).collect();
         if let Some((at, title, reminder)) = crate::away::next_up(&self.ambient.events(), &reminders, ts) {
-            let label = if reminder { face_s("reminder") } else { face_s("next") };
+            let label = if reminder { i18n::t("face_reminder") } else { i18n::t("face_next") };
             rows.push(row(label, mono(15.0, style::text(), crate::away::next_line(at, &title, ts)).into_any_element()));
         }
         if let (Some(line), Some(a)) = (self.activity_line(), self.island.activities.top(os_genui::apps::unix_now())) {
@@ -348,18 +348,18 @@ impl Shell {
                 Some(plate) => div().size(px(20.0)).rounded(px(4.0)).bg(plate.fill()).flex().items_center().justify_center().child(icon(glyph, 12.0, plate.ink())),
                 None => div().size(px(20.0)).flex().items_center().justify_center().child(icon(glyph, 14.0, style::text())),
             };
-            rows.push(row(face_s("now"), div().flex().items_center().gap(px(10.0)).child(chip).child(mono(15.0, style::text(), line)).into_any_element()));
+            rows.push(row(i18n::t("face_now"), div().flex().items_center().gap(px(10.0)).child(chip).child(mono(15.0, style::text(), line)).into_any_element()));
         }
         if let Some(w) = crate::bar::shared().and_then(|hub| hub.read().weather.clone()) {
             let place = if w.place.is_empty() { String::new() } else { format!("{} ", w.place.upper()) };
-            rows.push(row(face_s("weather"), mono(15.0, style::text(), format!("{place}{:.0}° {}", w.temp, sky_word(w.code))).into_any_element()));
+            rows.push(row(i18n::t("face_weather"), mono(15.0, style::text(), format!("{place}{:.0}° {}", w.temp, sky_word(w.code))).into_any_element()));
         }
         let since = self.away.presence_since().unwrap_or(u64::MAX);
         let waiting: Vec<_> = self.notices.list.iter().filter(|n| n.at >= since && !n.read).collect();
         if !waiting.is_empty() {
             let needs = waiting.iter().any(|n| n.urgency == crate::notifyd::Urgency::Critical);
             let mark = div().size(px(8.0)).rounded_full().bg(if needs { style::red() } else { style::text() });
-            rows.push(row(face_s("waiting"), div().flex().items_center().gap(px(10.0)).child(mark).child(mono(15.0, style::text(), face_count(waiting.len()))).into_any_element()));
+            rows.push(row(i18n::t("face_waiting"), div().flex().items_center().gap(px(10.0)).child(mark).child(mono(15.0, style::text(), face_count(waiting.len()))).into_any_element()));
         }
         div()
             .size_full()
@@ -382,29 +382,11 @@ impl crate::away::Away {
     }
 }
 
-fn face_s(key: &str) -> &'static str {
-    let (en, tr) = match key {
-        "next" => ("NEXT", "SIRADA"),
-        "reminder" => ("REMINDER", "HATIRLATICI"),
-        "now" => ("NOW", "ŞİMDİ"),
-        "weather" => ("WEATHER", "HAVA"),
-        "waiting" => ("WAITING", "BEKLEYEN"),
-        "one" => ("1 NOTIFICATION", "1 BİLDİRİM"),
-        "many" => ("{} NOTIFICATIONS", "{} BİLDİRİM"),
-        _ => ("?", "?"),
-    };
-    if i18n::lang() == i18n::Lang::Tr {
-        tr
-    } else {
-        en
-    }
-}
-
 fn face_count(n: usize) -> String {
     if n == 1 {
-        face_s("one").to_string()
+        i18n::t("face_one").to_string()
     } else {
-        face_s("many").replacen("{}", &n.to_string(), 1)
+        i18n::t("face_many").replacen("{}", &n.to_string(), 1)
     }
 }
 
@@ -453,8 +435,8 @@ mod tests {
 
     #[test]
     fn every_string_is_translated() {
-        for k in ["next", "reminder", "now", "weather", "waiting", "one", "many"] {
-            assert_ne!(face_s(k), "?", "{k}");
+        for k in ["face_next", "face_reminder", "face_now", "face_weather", "face_waiting", "face_one", "face_many"] {
+            assert_ne!(i18n::t(k), k, "{k}");
         }
     }
 }

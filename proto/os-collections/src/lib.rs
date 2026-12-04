@@ -14,10 +14,12 @@
 #[allow(dead_code)]
 #[path = "../../os-genui/src/expr.rs"]
 mod expr;
+mod filelock;
 pub mod query;
 pub mod schema;
 mod watch;
 
+pub use filelock::FileLock;
 pub use query::{Clock, Query};
 pub use schema::{check_name, Field, Kind, Schema};
 pub use watch::{Change, Journal, Op, Stamp, Watcher};

@@ -212,9 +212,19 @@ pub(crate) enum Start {
     Resume(Progress),
 }
 
+/// Whether this home was in use before (setup existed or not): the agent's session file or its list of
+/// sessions, Settings' file, the user's provider list, a saved memory or an artifact. None of these
+/// exists on a fresh system before setup opens (`/new` removes only the session file, never the list).
+pub(crate) fn used_before(home: &Path) -> bool {
+    let file = |rel: &str| std::fs::metadata(home.join(rel)).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let filled = |rel: &str| std::fs::read_dir(home.join(rel)).is_ok_and(|mut d| d.next().is_some());
+    [".local/state/os-shell/session", ".local/state/os-shell/sessions", ".config/os/settings.json", ".config/os/providers.json"].into_iter().any(file)
+        || [".local/share/os/memory", "artifacts"].into_iter().any(filled)
+}
+
 /// Decides at start: a marker means done; a progress file resumes; a system the shell already ran on
-/// (`used_before`: its agent session file exists) gets the marker without setup, so an update never
-/// greets a long-time user with a first-run setup.
+/// (`used_before`) gets the marker without setup, so an update never greets a long-time user with a
+/// first-run setup.
 pub(crate) fn start(dir: &Path, used_before: bool) -> Start {
     if marker(dir).exists() {
         return Start::No;
@@ -325,6 +335,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("os-onboard-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn any_trace_of_use_counts() {
+        let fresh = scratch("fresh-home");
+        std::fs::create_dir_all(fresh.join(".config/os")).unwrap();
+        std::fs::create_dir_all(fresh.join("artifacts")).unwrap();
+        std::fs::create_dir_all(fresh.join(".local/state/os-shell")).unwrap();
+        std::fs::write(fresh.join(".local/state/os-shell/session"), "").unwrap();
+        assert!(!used_before(&fresh), "empty folders and an empty session file are no use");
+        for trace in [".local/state/os-shell/session", ".local/state/os-shell/sessions", ".config/os/settings.json", ".config/os/providers.json", ".local/share/os/memory/a.md", "artifacts/x/index.html"] {
+            let home = scratch("used-home");
+            let path = home.join(trace);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            assert!(used_before(&home), "{trace}");
+            std::fs::remove_dir_all(&home).unwrap();
+        }
+        std::fs::remove_dir_all(&fresh).unwrap();
+    }
+
+    #[test]
+    fn a_new_conversation_never_brings_setup_back() {
+        // /new removes the session file; the list of sessions stays, and the marker was written already.
+        let home = scratch("new-home");
+        let state = home.join(".local/state/os-shell");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("sessions"), "ses_1
+").unwrap();
+        let dir = home.join(".local/state/os");
+        assert_eq!(start(&dir, used_before(&home)), Start::No);
+        assert!(marker(&dir).exists());
+        std::fs::remove_file(marker(&dir)).unwrap();
+        assert_eq!(start(&dir, used_before(&home)), Start::No, "the sessions list alone is enough");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

@@ -4,8 +4,9 @@
 //! only after the user allowed that tile and file once (Island chips; remembered in tile-writes.json
 //! beside the session file), and every write is an activity ledger entry whose undo cuts the line off
 //! again. Running countdowns that reach zero are stopped here, once a second, and their `on_done` runs.
-//! Collection writes (a Form saving to "@name", insert/update/delete) are made before the state is
-//! saved: all are checked against their schemas first, and a refused one changes nothing and says why.
+//! Collection writes (a Form saving to "@name", insert/update/delete) are made on a thread before the
+//! state is saved: all are checked against their schemas first, and a refused one changes nothing and
+//! says why.
 //! Tiles bound to the collection read it again at once; a delete is a ledger entry the user can undo.
 use crate::Shell;
 use gpui::{Context, Window};
@@ -33,6 +34,18 @@ struct Pending {
 /// A clipboard read that finished: (artifact, state path, text or why not).
 type Pasted = (String, Vec<String>, Result<String, String>);
 
+/// A key whose collection writes ran on a thread: what to finish on the UI thread.
+struct Wrote {
+    artifact: String,
+    key: String,
+    /// The tile's state after the key, saved once the writes succeeded.
+    state: Value,
+    effects: Vec<Effect>,
+    /// Each write made: the collection, and the record a delete removed.
+    written: Vec<(String, Option<os_collections::Record>)>,
+    result: Result<(), String>,
+}
+
 pub(crate) struct TileApps {
     /// "artifact\tfile" pairs the user allowed to write.
     allowed: BTreeSet<String>,
@@ -44,6 +57,10 @@ pub(crate) struct TileApps {
     resync: HashSet<String>,
     /// The second the countdowns were last checked.
     checked: i64,
+    wrote_tx: Sender<Wrote>,
+    wrote_rx: Receiver<Wrote>,
+    /// Tiles whose collection writes are running (their keys wait).
+    writing: HashSet<String>,
 }
 
 fn allowed_file() -> PathBuf {
@@ -54,7 +71,8 @@ impl TileApps {
     pub fn new() -> Self {
         let allowed = std::fs::read_to_string(allowed_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let (tx, rx) = channel();
-        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0 }
+        let (wrote_tx, wrote_rx) = channel();
+        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0, wrote_tx, wrote_rx, writing: HashSet::new() }
     }
 
     fn allow(&mut self, artifact: &str, file: &str) {
@@ -117,6 +135,30 @@ fn paste() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out).chars().take(PASTE_MAX).collect())
 }
 
+/// Makes a key's collection writes (off the UI thread): every one is checked first, so a refused one
+/// leaves all as they were. `written` gets each write made.
+fn write_collections(store: &os_collections::Store, writes: &[Effect], written: &mut Vec<(String, Option<os_collections::Record>)>) -> Result<(), String> {
+    for w in writes {
+        if let Effect::Collection { name, id, fields: Some(f) } = w {
+            // An id that is not there yet is a new record with that id.
+            let id = id.as_deref().filter(|id| store.get(name, id).is_ok());
+            store.check(name, id, f)?;
+        }
+    }
+    for w in writes {
+        let Effect::Collection { name, id, fields } = w else { continue };
+        let gone = match fields {
+            Some(f) => {
+                store.upsert(name, id.as_deref(), f)?;
+                None
+            }
+            None => Some(store.delete(name, id.as_deref().unwrap_or_default())?),
+        };
+        written.push((name.clone(), gone));
+    }
+    Ok(())
+}
+
 /// A state value as the text an Input shows.
 fn field_text(v: Option<&Value>) -> String {
     match v {
@@ -128,27 +170,30 @@ fn field_text(v: Option<&Value>) -> String {
 
 impl Shell {
     /// Applies a key's operations to the tile's state (all or nothing), saves it and carries out the
-    /// effects. A failure marks the key red (run_state) and changes nothing.
+    /// effects. A failure marks the key red (run_state) and changes nothing. Collection writes (a lock
+    /// file may make them wait) happen on a thread; the state is saved when they are done
+    /// (`tick_tileapps`), and the tile's keys wait meanwhile.
     pub(crate) fn apply_ops(&mut self, artifact: &str, key: &str, ops: &[Op]) {
+        if self.tileapps.writing.contains(artifact) {
+            log::info!("[tileapps] {artifact} {key}: still saving, the key waits");
+            return;
+        }
         let data = self.source_data(artifact).cloned().unwrap_or(Value::Null);
         let Some(mut state) = self.canvas.views.get(artifact).map(|v| v.state.clone()) else { return };
         match ops::apply(&mut state, ops, &data, os_genui::apps::clock_now()) {
             Ok(effects) => {
                 let (writes, effects): (Vec<Effect>, Vec<Effect>) = effects.into_iter().partition(|e| matches!(e, Effect::Collection { .. }));
-                if let Err(why) = self.write_collections(artifact, &writes) {
-                    log::warn!("[tileapps] {artifact} {key}: {why}");
-                    self.show_caption(crate::i18n::t("m_not_saved"), &why, false, 4.0);
-                    self.actions.fail(key.to_string(), why);
+                let mut wrote = Wrote { artifact: artifact.to_string(), key: key.to_string(), state, effects, written: Vec::new(), result: Ok(()) };
+                if writes.is_empty() {
+                    self.ops_done(wrote);
                     return;
                 }
-                let Some(view) = self.canvas.views.get_mut(artifact) else { return };
-                view.state = state;
-                view.changed_at = std::time::Instant::now();
-                self.canvas.save_state(artifact);
-                self.tileapps.resync.insert(artifact.to_string());
-                for effect in effects {
-                    self.carry_out(artifact, key, effect);
-                }
+                self.tileapps.writing.insert(artifact.to_string());
+                let tx = self.tileapps.wrote_tx.clone();
+                std::thread::spawn(move || {
+                    wrote.result = write_collections(&os_collections::Store::open(), &writes, &mut wrote.written);
+                    let _ = tx.send(wrote);
+                });
             }
             Err(why) => {
                 log::warn!("[tileapps] {artifact} {key}: {why}");
@@ -157,32 +202,31 @@ impl Shell {
         }
     }
 
-    /// Makes a key's collection writes: every one is checked first, so a refused one leaves all as they
-    /// were. Tiles bound to a written collection read it again; deletes go to the ledger (undo).
-    fn write_collections(&mut self, artifact: &str, writes: &[Effect]) -> Result<(), String> {
-        let store = os_collections::Store::open();
-        for w in writes {
-            if let Effect::Collection { name, id, fields: Some(f) } = w {
-                // An id that is not there yet is a new record with that id.
-                let id = id.as_deref().filter(|id| store.get(name, id).is_ok());
-                store.check(name, id, f)?;
+    /// A key's collection writes are done: tiles bound to a written collection read it again, deletes go
+    /// to the ledger (undo), then the state is saved and the other effects run (unless a write failed).
+    fn ops_done(&mut self, w: Wrote) {
+        let Wrote { artifact, key, state, effects, written, result } = w;
+        self.tileapps.writing.remove(&artifact);
+        for (name, gone) in written {
+            if let Some(gone) = gone {
+                self.ledger_record_deleted(&artifact, &name, &gone);
             }
+            self.sources.refresh_collection(&name);
         }
-        for w in writes {
-            let Effect::Collection { name, id, fields } = w else { continue };
-            match fields {
-                Some(f) => {
-                    store.upsert(name, id.as_deref(), f)?;
-                }
-                None => {
-                    let id = id.as_deref().unwrap_or_default();
-                    let gone = store.delete(name, id)?;
-                    self.ledger_record_deleted(artifact, name, &gone);
-                }
-            }
-            self.sources.refresh_collection(name);
+        if let Err(why) = result {
+            log::warn!("[tileapps] {artifact} {key}: {why}");
+            self.show_caption(crate::i18n::t("m_not_saved"), &why, false, 4.0);
+            self.actions.fail(key, why);
+            return;
         }
-        Ok(())
+        let Some(view) = self.canvas.views.get_mut(&artifact) else { return };
+        view.state = state;
+        view.changed_at = std::time::Instant::now();
+        self.canvas.save_state(&artifact);
+        self.tileapps.resync.insert(artifact.clone());
+        for effect in effects {
+            self.carry_out(&artifact, &key, effect);
+        }
     }
 
     fn carry_out(&mut self, artifact: &str, key: &str, effect: Effect) {
@@ -268,6 +312,10 @@ impl Shell {
     /// Collects finished clipboard reads and stops countdowns that ran out. True when a tile changed.
     pub(crate) fn tick_tileapps(&mut self) -> bool {
         let mut changed = false;
+        while let Ok(wrote) = self.tileapps.wrote_rx.try_recv() {
+            self.ops_done(wrote);
+            changed = true;
+        }
         while let Ok((artifact, path, text)) = self.tileapps.rx.try_recv() {
             let Some(view) = self.canvas.views.get_mut(&artifact) else { continue };
             match text {
@@ -336,6 +384,26 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_writes_are_checked_first_and_report_what_they_made() {
+        let root = std::env::temp_dir().join(format!("tileapps-coll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = os_collections::Store::at(&root);
+        store.create("books", &os_collections::schema::parse_fields(&json!([{"name": "title", "type": "text", "required": true}])).unwrap()).unwrap();
+        let rec = |v: Value| Effect::Collection { name: "books".into(), id: None, fields: Some(v.as_object().unwrap().clone()) };
+        // The second write is refused, so neither is made.
+        let mut written = Vec::new();
+        assert!(write_collections(&store, &[rec(json!({"title": "A"})), rec(json!({"pages": 3}))], &mut written).is_err());
+        assert!(written.is_empty() && store.records("books").unwrap().is_empty());
+        write_collections(&store, &[rec(json!({"title": "A"}))], &mut written).unwrap();
+        let id = store.records("books").unwrap()[0].id.clone();
+        write_collections(&store, &[Effect::Collection { name: "books".into(), id: Some(id.clone()), fields: None }], &mut written).unwrap();
+        assert_eq!(written.len(), 2);
+        assert!(written[0].1.is_none());
+        assert_eq!(written[1].1.as_ref().map(|r| r.id.as_str()), Some(id.as_str()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn field_texts() {

@@ -147,12 +147,22 @@ pub fn refresh() -> bool {
 }
 
 /// Redraws every window of the app when the look changes on disk (Settings, `os-theme`), so an idle
-/// window takes a new theme without waiting for input. One stat per file every second, no frames.
+/// window takes a new theme without waiting for input. On Linux it sleeps until inotify reports a change
+/// to one of the files the look reads (fswatch.rs): no timer, no wake at rest. Elsewhere it looks once
+/// a second (one stat per file, no frames).
 pub fn watch(cx: &mut gpui::App) {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    let evented = watch_files(tx);
     // A surface that refreshed the look itself (a render) consumed the change: compare the theme too.
     let mut last = theme();
     cx.spawn(async move |cx| loop {
-        cx.background_executor().timer(Duration::from_secs(1)).await;
+        if evented {
+            if rx.recv().await.is_err() {
+                return;
+            }
+        } else {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
         let changed = refresh();
         let now = theme();
         if changed || now != last {
@@ -161,6 +171,21 @@ pub fn watch(cx: &mut gpui::App) {
         }
     })
     .detach();
+}
+
+/// Starts the inotify watcher on the look's files; true when it runs.
+#[cfg(target_os = "linux")]
+fn watch_files(tx: async_channel::Sender<()>) -> bool {
+    let files = [settings_path(), gfx_tier_path(), Some(THEME_DEFAULTS.into()), user_theme_path()].into_iter().flatten().collect();
+    crate::fswatch::spawn(files, move || {
+        let _ = tx.try_send(());
+    })
+    .is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watch_files(_: async_channel::Sender<()>) -> bool {
+    false
 }
 
 fn settings_path() -> Option<PathBuf> {

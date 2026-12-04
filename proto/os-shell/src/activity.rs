@@ -890,10 +890,11 @@ impl Shell {
     }
 
     /// The next moment the activities change by themselves; a shown clock only while the Island can be
-    /// seen (not under a fullscreen window).
+    /// seen (not under a fullscreen window, the lock screen or the ambient face, which reads minutes).
     pub(crate) fn activity_wake(&self) -> Option<Instant> {
         let now = now();
-        let at = self.island.activities.next_change(now, !self.running.fullscreen())?;
+        let seen = !self.running.fullscreen() && !self.away.presence.locked() && !self.ambient.covers();
+        let at = self.island.activities.next_change(now, seen)?;
         Some(Instant::now() + Duration::from_secs_f64((at - now).max(0.0)))
     }
 }
