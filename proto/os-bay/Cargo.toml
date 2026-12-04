@@ -1,0 +1,19 @@
+[package]
+name = "os-bay"
+version = "0.1.0"
+edition = "2021"
+description = "Bays: an isolated, disposable working copy per agent task (btrfs snapshot or reflink copy, its own git branch, a systemd scope and a bubblewrap sandbox)"
+
+# The library is shared with os-mcp (the bay_* tools) and os-agents (the bays section of Live);
+# the binary is the `os-bay` command.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "os-bay"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
