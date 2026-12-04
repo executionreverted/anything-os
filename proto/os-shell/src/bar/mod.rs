@@ -2,6 +2,7 @@
 //! (bar/context.rs). Each one lives on its own threads and prefers an event stream to polling
 //! (`nmcli monitor`, `pactl subscribe`, the power file's mtime); when its data changes it writes into the shared `Status` and wakes the bar, and
 //! only the bar redraws. Nothing here runs on the UI thread.
+pub mod agentkey;
 pub mod bell;
 pub mod calendar;
 pub mod context;

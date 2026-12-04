@@ -1,12 +1,13 @@
-//! The top bar: clock, date and agent state word on the left; status modules (network, sound,
-//! battery, weather, agent), the EDIT key and the power menu (lock, log out, suspend, restart, shut
-//! down; Super+Escape) on the right.
+//! The top bar: clock, date and the workspace tabs on the left; status modules (network, sound,
+//! battery, weather, the agent key with its state glyph, bar/agentkey.rs), the EDIT key and the power
+//! menu (lock, log out, suspend, restart, shut down; Super+Escape) on the right.
 //!
 //! It is its own view. Under Hyprland it is its own layer-shell surface (`os-bar`, top layer, the
 //! strip's height reserved), so the minute tick and status changes repaint only this strip, never the
 //! full-screen desktop; in the single dev window it is embedded over the desktop. The bar redraws when
 //! the minute turns, when a status source wakes it (bar/), when the shell's agent state, usage or edit
-//! mode change, and every frame only while its dropdown morphs.
+//! mode change, at the agent key's frames while the agent connects or works, and every frame only while
+//! its dropdown morphs.
 //!
 //! One dropdown at a time. It grows out of its module (a RectSpring from the module's rect to the
 //! panel's), morphs across when another module is clicked (the old rows fade out as the new ones
@@ -152,7 +153,7 @@ pub(crate) struct Snap {
     /// The harness's model and effort choices (ACP config options), when it offers them.
     pub(crate) models: Option<crate::settings::ConfigOption>,
     pub(crate) effort: Option<crate::settings::ConfigOption>,
-    /// The intent workspaces (tabs after the state word).
+    /// The intent workspaces (tabs after the clock).
     pub(crate) workspaces: Vec<crate::wsui::WsTab>,
     /// A screen recording is running (os-ctl rec).
     pub(crate) recording: Option<crate::capture::Recording>,
@@ -193,6 +194,9 @@ pub struct Bar {
     pub(crate) media: crate::bar::media::MediaView,
     /// A wake-up is scheduled for the recording's next second.
     rec_tick: bool,
+    /// The agent key's frame grid starts here; the timer set for its next frame (bar/agentkey.rs).
+    agent_epoch: std::time::Instant,
+    agent_armed: Option<std::time::Instant>,
     /// A module the shell asked to open (Super+Escape), opened at the next frame.
     request: Option<Module>,
     /// The power menu's keyboard row, and a destructive row pressed once (it runs on the second press).
@@ -309,6 +313,8 @@ impl Bar {
             cal: Default::default(),
             media: crate::bar::media::MediaView::new(),
             rec_tick: false,
+            agent_epoch: std::time::Instant::now(),
+            agent_armed: None,
             request: None,
             power_sel: None,
             power_armed: None,
@@ -464,7 +470,6 @@ impl Bar {
         let months = i18n::months_short();
         let date = format!("{} {:02} {}", days[now.weekday().num_days_from_monday() as usize], now.day(), months[now.month0() as usize]);
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-        let (word, color) = agent_word(shell);
         let rule = || div().w(px(1.0)).h(px(10.0)).bg(style::edge());
         let tabs = self.render_ws_tabs(&shell.workspaces, window, cx);
         div()
@@ -475,33 +480,16 @@ impl Bar {
             .child(self.calendar_key(clock, date, cx))
             // The intent workspaces (bar/wstabs.rs).
             .when_some(tabs, |d, tabs| d.child(rule()).child(tabs))
-            .child(rule())
-            // The agent's state word opens the agent dropdown (model, effort, usage).
-            .child(
-                div()
-                    .id("bar-state")
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(MODULE_R))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::key_hover()))
-                    .font_family(style::mono())
-                    .text_size(px(11.0))
-                    .text_color(color)
-                    .child(word)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|bar, _, window, cx| {
-                            cx.stop_propagation();
-                            bar.toggle(Module::Agent, window, cx);
-                        }),
-                    ),
-            )
             .into_any_element()
     }
 
     /// One module: a glyph and a short value; clicking opens its dropdown.
     pub(crate) fn module(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> AnyElement {
+        self.module_key(m, icon, text, cx).into_any_element()
+    }
+
+    /// `module` before it is type-erased (the agent key adds its tooltip).
+    fn module_key(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let active = self.panel.as_ref().map_or(false, |p| p.module == m && p.closing.is_none());
         let rects = self.rects.clone();
         div()
@@ -526,10 +514,35 @@ impl Bar {
                     bar.toggle(m, window, cx);
                 }),
             )
-            .into_any_element()
     }
 
-    fn render_right(&self, shell: &Snap, st: &Status, cx: &mut Context<Self>) -> AnyElement {
+    /// The agent key: its state glyph at frame `n` (bar/agentkey.rs), the token count or the offline
+    /// cause, and the state word in its tooltip.
+    fn agent_key(&self, shell: &Snap, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        use bar::agentkey::Ink;
+        let k = bar::agentkey::key(agent_state(shell), n);
+        let ink = match k.ink {
+            Ink::Muted => style::muted(),
+            Ink::Text => style::text(),
+            Ink::Agent => style::agent(),
+            Ink::Red => style::red(), // red: NEEDS-YOU (the provider refused)
+        };
+        let icon = div()
+            .relative()
+            .flex_none()
+            .child(bar::ui::glyph(k.lit, k.shape, ink, bar::ui::dim()))
+            // red: NEEDS-YOU (a permission ask waits); steady, never blinking.
+            .when(k.badge, |d| d.child(div().absolute().top(px(-2.0)).right(px(-2.0)).size(px(6.0)).rounded_full().bg(style::red())))
+            .into_any_element();
+        let used = match &shell.offline {
+            Some(off) => Some((off.cause.word().to_string(), style::red())), // red: NEEDS-YOU (the provider refused)
+            None => (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted())),
+        };
+        let (word, _) = agent_word(shell);
+        self.module_key(Module::Agent, icon, used, cx).tooltip(os_ui::icons::tip(word)).into_any_element()
+    }
+
+    fn render_right(&self, shell: &Snap, st: &Status, agent_frame: usize, cx: &mut Context<Self>) -> AnyElement {
         use bar::ui::{bars, dim, glyph, or, t, Rows, CHECK, PENCIL};
         let on = style::text();
         let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
@@ -582,12 +595,7 @@ impl Bar {
             row = row.child(self.module(Module::Weather, g(icon, icon, on), Some((format!("{:.0}°", w.temp), style::muted())), cx));
         }
         row = row.child(self.bell_module(&shell.bell, cx));
-        let (_, agent_color) = state_word(shell.state);
-        let used = match &shell.offline {
-            Some(off) => Some((off.cause.word().to_string(), style::red())), // red: NEEDS-YOU (the provider refused)
-            None => (shell.usage.used > 0).then(|| (bar::ui::tokens(shell.usage.used), style::muted())),
-        };
-        row = row.child(self.module(Module::Agent, g(bar::ui::AGENT, bar::ui::AGENT, agent_color), used, cx));
+        row = row.child(self.agent_key(shell, agent_frame, cx));
         let edit = shell.edit;
         let shell_entity = self.shell.clone();
         let power = self.module(Module::Power, g(bar::ui::POWER, bar::ui::POWER, on), None, cx);
@@ -778,8 +786,13 @@ pub(crate) fn state_word(state: AgentState) -> (&'static str, gpui::Rgba) {
     }
 }
 
-/// The agent's word in the strip and the dropdown: the state word, or OFFLINE: QUOTA when the provider
-/// refused.
+/// The agent key's state: offline whenever the provider refused.
+pub(crate) fn agent_state(shell: &Snap) -> AgentState {
+    if shell.offline.is_some() { AgentState::Offline } else { shell.state }
+}
+
+/// The agent's word in the agent key's tooltip and the dropdown: the state word, or OFFLINE: QUOTA when
+/// the provider refused.
 pub(crate) fn agent_word(shell: &Snap) -> (String, gpui::Rgba) {
     match &shell.offline {
         Some(off) => (format!("{}: {}", i18n::t("state_offline"), off.cause.word()), style::red()), // red: NEEDS-YOU
@@ -839,7 +852,9 @@ impl Render for Bar {
         let shell = snap(self.shell.read(cx));
         self.snap = Some(shell.clone());
         let left = self.render_left(&shell, window, cx);
-        let right = self.render_right(&shell, &st, cx);
+        let look = os_ui::look::look();
+        let (agent_frame, agent_next) = bar::agentkey::tick(agent_state(&shell), look.tier, look.reduce_motion, self.agent_epoch, std::time::Instant::now());
+        let right = self.render_right(&shell, &st, agent_frame, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
         let pill = self.render_ws_pill();
         // The media dropdown's progress eases on its own spring.
@@ -857,6 +872,21 @@ impl Render for Bar {
                 let _ = this.update(cx, |bar, cx| {
                     bar.rec_tick = false;
                     cx.notify();
+                });
+            })
+            .detach();
+        }
+        // The agent key's next frame: one timer, none while its state is still (bar/agentkey.rs).
+        if let crate::wake::Pace::At(at) = crate::wake::pace(false, agent_next, self.agent_armed) {
+            self.agent_armed = Some(at);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(std::time::Instant::now())).await;
+                let _ = this.update(cx, |bar, cx| {
+                    // A timer for a frame since replaced (the state changed) draws nothing.
+                    if bar.agent_armed == Some(at) {
+                        bar.agent_armed = None;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
