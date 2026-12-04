@@ -96,15 +96,6 @@ impl Pins {
             self.saved = true;
         }
     }
-
-    /// Forgets pins whose app is gone (`known` says which ids exist).
-    pub fn retain(&mut self, known: impl Fn(&str) -> bool) {
-        for p in self.pads.iter_mut() {
-            if p.as_deref().map_or(false, |id| !known(id)) {
-                *p = None;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -147,8 +138,6 @@ mod tests {
         assert_eq!(p.get(5), None);
         let again = Pins::parse(&p.text());
         assert_eq!(again.pads, p.pads);
-        p.retain(|id| id != "files.desktop");
-        assert_eq!(p.get(1), None);
     }
 
     #[test]

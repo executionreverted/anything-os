@@ -203,7 +203,8 @@ impl Shell {
     fn build_view(&self, budget: f32) -> View {
         let l = &self.island.launcher;
         let query = l.query.trim().to_string();
-        let (verb, rest) = verbs::parse(&query);
+        // The untrimmed end keeps "open " a verb with nothing after it yet.
+        let (verb, rest) = verbs::parse(l.query.trim_start());
         let q = i18n::lower(rest.trim());
         let answer = if verb.is_none() { answers::answer(&query, chrono::Local::now().fixed_offset()) } else { None };
         let groups = verbs::groups(verb, false);
@@ -225,7 +226,18 @@ impl Shell {
                     if q.is_empty() && verb.is_some() {
                         Vec::new()
                     } else {
-                        l.files.search(&q, cap(g, alone), |p, dir| verbs::takes_file(verb, p, dir)).into_iter().map(Item::File).collect()
+                        let keep = |p: &std::path::Path, dir: bool| verbs::takes_file(verb, p, dir);
+                        let mut hits = l.files.search(&q, cap(g, alone), keep);
+                        // "mail deniz the ci log": the file is named by the last words, so shorter
+                        // tails are tried until one finds something.
+                        let words: Vec<&str> = q.split_whitespace().collect();
+                        for start in 1..words.len() {
+                            if !hits.is_empty() {
+                                break;
+                            }
+                            hits = l.files.search(&words[start..].join(" "), cap(g, alone), keep);
+                        }
+                        hits.into_iter().map(Item::File).collect()
                     }
                 }
                 Group::Settings if q.is_empty() && verb.is_none() => Vec::new(),

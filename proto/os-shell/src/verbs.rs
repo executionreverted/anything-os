@@ -159,12 +159,6 @@ pub(crate) fn takes_file(verb: Option<&Verb>, path: &Path, dir: bool) -> bool {
     verb.map_or(true, |v| v.files.takes(path, dir))
 }
 
-/// The verb the word names, if any (for the footer's and the DO row's label).
-pub(crate) fn by_word(word: &str) -> Option<&'static Verb> {
-    let w = word.to_lowercase();
-    VERBS.iter().find(|v| v.words.contains(&w.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +211,5 @@ mod tests {
         assert_eq!(parse("send x").0.map(|v| v.act), Some(Act::Agent));
         assert_eq!(parse("resize x").0.map(|v| v.act), Some(Act::Agent));
         assert_eq!(parse("open x").0.map(|v| v.act), Some(Act::Open));
-        assert_eq!(by_word("PLAY").map(|v| v.id), Some("play"));
     }
 }
