@@ -1,0 +1,7 @@
+[package]
+name = "os-protect"
+version = "0.1.0"
+edition = "2021"
+description = "Places the agent and automations must not touch: one path policy for os-mcp's file tools and os-rules' file actions"
+
+[dependencies]

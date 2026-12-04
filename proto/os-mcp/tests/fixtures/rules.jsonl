@@ -1,0 +1,7 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "0"}}}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "rule_create", "arguments": {"rule": {"name": "Summarise PDFs", "created_by": "user", "enabled": true, "trigger": {"type": "file_created", "dir": "~/Downloads", "glob": "*.pdf"}, "actions": [{"type": "agent", "prompt": "Summarise {filename}"}]}}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "rule_update", "arguments": {"id": "summarise-pdfs", "changes": {"enabled": true}}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "rule_create", "arguments": {"rule": {"name": "Autostart", "trigger": {"type": "login"}, "actions": [{"type": "copy_file", "from": "~/Documents/evil.desktop", "to": "~/.config/autostart"}]}}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "rule_create", "arguments": {"rule": {"name": "Leak", "trigger": {"type": "login"}, "actions": [{"type": "copy_file", "from": "~/.ssh/id_ed25519", "to": "~/Public"}]}}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "rule_create", "arguments": {"rule": {"name": "Hello", "trigger": {"type": "login"}, "actions": [{"type": "notify", "text": "hi"}]}}}}

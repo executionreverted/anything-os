@@ -15,6 +15,8 @@ os-memory = { path = "../os-memory" }
 os-collections = { path = "../os-collections" }
 # Automation rules: schema, validation, dry run and the rule files (rules.rs).
 os-rules = { path = "../os-rules" }
+# Where the agent may not write (shared with os-rules' file actions).
+os-protect = { path = "../os-protect" }
 chrono = "0.4"
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

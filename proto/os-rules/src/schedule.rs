@@ -177,9 +177,12 @@ impl Cron {
         Ok(Cron { src: parts.join(" "), minute, hour: hour as u32, dom: dom as u32, month: month as u16, dow, dom_any, dow_any })
     }
 
-    /// How many minutes of an hour it names (an agent prompt may run at most twice an hour).
-    pub fn minutes_per_hour(&self) -> u32 {
-        self.minute.count_ones()
+    /// The shortest gap in minutes between two instants of a day it names, across midnight too (an agent
+    /// prompt may run at most every 30 minutes, so "0,1 * * * *" is refused like "*/5 * * * *").
+    pub fn min_gap_minutes(&self) -> u32 {
+        let times: Vec<u32> = (0..24).filter(|h| self.hour & (1 << h) != 0).flat_map(|h| (0..60).filter(|m| self.minute & (1u64 << m) != 0).map(move |m| h * 60 + m)).collect();
+        let wrap = times.first().map(|f| f + 1440);
+        times.windows(2).map(|w| w[1] - w[0]).chain(times.last().zip(wrap).map(|(l, f)| f - l)).min().unwrap_or(1440)
     }
 
     fn day_matches(&self, d: NaiveDate) -> bool {

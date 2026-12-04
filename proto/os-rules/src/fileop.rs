@@ -1,7 +1,8 @@
-//! Moving and copying files for a rule, safely: both ends inside the home folder (after resolving links),
-//! regular files only, and never over an existing file. A move is a hard link plus unlink (atomic, fails
+//! Moving and copying files for a rule, safely: both ends in a place a rule may touch (model.rs
+//! `place_ok`: inside the home folder, no hidden or protected folder, checked again after resolving
+//! links), regular files only, and never over an existing file. A move is a hard link plus unlink (atomic, fails
 //! if the target exists) and falls back to an exclusive copy across file systems.
-use crate::model::in_home;
+use crate::model::place_ok;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,8 @@ pub struct Done {
     pub to: PathBuf,
 }
 
-/// The real path of a folder (or of its nearest existing ancestor plus the rest), inside the real home.
+/// The real path of a folder (or of its nearest existing ancestor plus the rest), in a place a rule may
+/// touch inside the real home.
 fn real_inside(p: &Path, home: &Path) -> Result<PathBuf, String> {
     let real_home = home.canonicalize().map_err(|e| format!("home folder: {e}"))?;
     let mut base = p.to_path_buf();
@@ -38,17 +40,16 @@ fn real_inside(p: &Path, home: &Path) -> Result<PathBuf, String> {
     if !real.starts_with(&real_home) || real == real_home && p != home {
         return Err(format!("{} is outside your home folder", p.display()));
     }
+    if real != real_home {
+        place_ok(&real, &real_home)?;
+    }
     Ok(real)
 }
 
 /// Checks a move or copy of `from` into the folder `to_dir` without doing it; the target path.
 pub fn plan(from: &Path, to_dir: &Path, home: &Path) -> Result<PathBuf, String> {
-    if !in_home(from, home) {
-        return Err(format!("{} is outside your home folder", from.display()));
-    }
-    if !in_home(to_dir, home) {
-        return Err(format!("{} is outside your home folder", to_dir.display()));
-    }
+    place_ok(from, home)?;
+    place_ok(to_dir, home)?;
     let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if !meta.file_type().is_file() {
         return Err(format!("{} is not a regular file", from.display()));
@@ -167,6 +168,42 @@ pub(crate) mod tests {
         // Folders and missing files.
         assert!(run(Op::Move, &dl, &home.join("Docs"), &home).unwrap_err().contains("not a regular file"));
         assert!(run(Op::Move, &dl.join("none.pdf"), &home.join("Docs"), &home).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn hidden_protected_and_program_folders_are_refused_both_ways() {
+        let home = fake_home("protect");
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(dl.join("evil.desktop"), b"[Desktop Entry]").unwrap();
+        let file = dl.join("evil.desktop");
+        // Persistence and command shadowing: autostart, ~/.local/bin, ~/bin, the agent's config, the rules.
+        for to in [".config/autostart", ".local/bin", "bin", ".config/opencode", ".config/os/rules", ".local/state/os-shell", "Documents/.hidden"] {
+            let e = run(Op::Copy, &file, &home.join(to), &home).unwrap_err();
+            assert!(e.contains("hidden or protected") || e.contains("programs"), "{to}: {e}");
+            assert!(!home.join(to).join("evil.desktop").exists(), "{to}");
+        }
+        // Exfiltration: a key copied out of ~/.ssh, or a hidden file out of a plain folder.
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), b"key").unwrap();
+        std::fs::write(dl.join(".token"), b"t").unwrap();
+        for from in [home.join(".ssh/id_ed25519"), dl.join(".token")] {
+            assert!(run(Op::Copy, &from, &home.join("Public"), &home).unwrap_err().contains("hidden or protected"), "{}", from.display());
+        }
+        assert!(!home.join("Public").exists());
+        // Through a link to a hidden folder: the resolved place is checked too.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join(".ssh"), home.join("Keys")).unwrap();
+            assert!(run(Op::Copy, &home.join("Keys/id_ed25519"), &home.join("Public"), &home).unwrap_err().contains("hidden or protected"));
+            std::fs::create_dir_all(home.join(".config/autostart")).unwrap();
+            std::os::unix::fs::symlink(home.join(".config/autostart"), home.join("Start")).unwrap();
+            assert!(run(Op::Copy, &file, &home.join("Start"), &home).unwrap_err().contains("hidden or protected"));
+        }
+        // A file straight in the home folder may still be filed away.
+        std::fs::write(home.join("a.pdf"), b"pdf").unwrap();
+        run(Op::Move, &home.join("a.pdf"), &home.join("Documents"), &home).expect("from the home folder");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

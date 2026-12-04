@@ -3,22 +3,31 @@
 //! fake event stream and a fake clock test it completely.
 //!
 //! - Time triggers sit on a timer wheel: each enabled timed rule has its next instant; `next_wake` says
-//!   when to look again. A run missed by up to CATCH_UP (the machine slept through 09:00) still happens
-//!   on waking; an older one is skipped and the next instant is set.
+//!   when to look again. A run missed by up to its grace (CATCH_UP; an interval's own length when that is
+//!   longer) still happens once; an older one is reported as missed and the next instant is set.
+//! - Across restarts a schedule picks up from the rule's saved last run (or last look): a 09:00 rule on a
+//!   machine booted at 09:10 still runs, an interval keeps its rhythm instead of starting over.
 //! - The first step is the login; a change of local date is a new day.
 //! - Conditions are checked when the trigger fires; a rule whose conditions do not hold is `Held`.
-//! - Loop guard: a rule runs at most GUARD_PER_MIN times in any 60 seconds (a rule that moves files into
-//!   the folder it watches, a flapping battery reading); further firings are `Guarded`.
+//! - A rule with an agent prompt runs at most once in AGENT_MIN_EVERY minutes, whatever sets it off;
+//!   further firings are `Guarded`.
+//! - Loop stop: a rule that ran LOOP_RUNS times within LOOP_WINDOW (a rule that feeds its own trigger) is
+//!   turned off (`Stopped`). For a file_created rule only arrivals of the same file count: a hundred new
+//!   PDFs are work, the same file coming back again and again is a loop.
 use crate::ctx::{condition_holds, observe, trigger_matches, Event, Snapshot, Vars};
-use crate::model::{Action, Rule, Trigger};
+use crate::model::{Action, Rule, Trigger, AGENT_MIN_EVERY};
 use crate::schedule::{next_at, next_cron};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
-pub const GUARD_PER_MIN: usize = 3;
+/// A rule that runs this many times within LOOP_WINDOW seconds is turned off.
+pub const LOOP_RUNS: usize = 10;
+pub const LOOP_WINDOW: i64 = 600;
 /// A timed run missed by at most this many seconds still happens.
 pub const CATCH_UP: i64 = 1800;
+/// A rule with an agent prompt runs at most once in this many seconds.
+pub const AGENT_EVERY: i64 = AGENT_MIN_EVERY as i64 * 60;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Firing {
@@ -34,9 +43,11 @@ pub enum Outcome {
     Fire(Firing),
     /// The trigger fired but a condition did not hold (its index), or could not be known.
     Held { id: String, cause: String, condition: usize },
-    /// The loop guard stopped it.
+    /// Its agent prompt ran less than AGENT_EVERY ago.
     Guarded { id: String, cause: String },
-    /// A timed run the machine missed by more than CATCH_UP.
+    /// It ran LOOP_RUNS times within LOOP_WINDOW and is now off (the caller saves that).
+    Stopped { id: String, cause: String },
+    /// A timed run the machine missed by more than its grace.
     Missed { id: String, at: i64 },
 }
 
@@ -44,7 +55,7 @@ impl Outcome {
     pub fn id(&self) -> &str {
         match self {
             Outcome::Fire(f) => &f.id,
-            Outcome::Held { id, .. } | Outcome::Guarded { id, .. } | Outcome::Missed { id, .. } => id,
+            Outcome::Held { id, .. } | Outcome::Guarded { id, .. } | Outcome::Stopped { id, .. } | Outcome::Missed { id, .. } => id,
         }
     }
 }
@@ -55,8 +66,10 @@ pub struct Engine {
     home: PathBuf,
     /// Next instant (unix seconds) of each enabled timed rule.
     due: HashMap<String, i64>,
-    /// Recent run times per rule (the loop guard).
-    fired: HashMap<String, VecDeque<i64>>,
+    /// Recent runs per rule, with the file that set each off (the loop stop).
+    fired: HashMap<String, VecDeque<(i64, Option<PathBuf>)>>,
+    /// The last run of each rule with an agent prompt.
+    agent_last: HashMap<String, i64>,
     prev: Option<Snapshot>,
     day: Option<NaiveDate>,
 }
@@ -71,34 +84,67 @@ pub fn next_due<Tz: TimeZone>(t: &Trigger, now: &DateTime<Tz>) -> Option<DateTim
     }
 }
 
+/// How late a timed run may still happen: CATCH_UP, or an interval's own length when that is longer (a
+/// daily interval late by three hours still runs).
+fn grace(t: &Trigger) -> i64 {
+    match t {
+        Trigger::Every { minutes } => CATCH_UP.max(*minutes as i64 * 60),
+        _ => CATCH_UP,
+    }
+}
+
+/// The first instant of a rule seen for the first time (the shell started): picked up from when the
+/// engine last dealt with it. An instant passed within the grace comes back as due now (one catch-up
+/// run); one passed long ago comes back too, and `step` reports it missed. No anchor: after `now`.
+fn first_due<Tz: TimeZone>(r: &Rule, now: &DateTime<Tz>) -> Option<i64> {
+    let anchor = r.last_run.max(r.last_seen).and_then(|a| now.timezone().timestamp_opt(a as i64, 0).single()).filter(|a| a < now);
+    let Some(anchor) = anchor else { return next_due(&r.trigger, now).map(|t| t.timestamp()) };
+    if let Trigger::Every { minutes } = r.trigger {
+        return Some(anchor.timestamp() + minutes as i64 * 60);
+    }
+    let window = now.clone() - Duration::seconds(grace(&r.trigger));
+    let from = if window > anchor { window } else { anchor.clone() };
+    match next_due(&r.trigger, &from) {
+        Some(t) if t <= *now => Some(t.timestamp()),
+        _ => next_due(&r.trigger, &anchor).filter(|t| t <= now).or_else(|| next_due(&r.trigger, now)).map(|t| t.timestamp()),
+    }
+}
+
 impl Engine {
     pub fn new(home: PathBuf) -> Self {
         Engine { home, ..Default::default() }
     }
 
     /// Replaces the rules. A timed rule whose trigger did not change keeps its next instant (an
-    /// interval does not restart because another rule was saved).
+    /// interval does not restart because another rule was saved); a rule seen for the first time picks
+    /// up from its saved state.
     pub fn set_rules<Tz: TimeZone>(&mut self, rules: Vec<Rule>, now: &DateTime<Tz>) {
         let old: HashMap<String, Trigger> = self.rules.iter().map(|r| (r.id.clone(), r.trigger.clone())).collect();
         let mut due = HashMap::new();
         for r in rules.iter().filter(|r| r.enabled && r.trigger.is_timed()) {
-            let kept = (old.get(&r.id) == Some(&r.trigger)).then(|| self.due.get(&r.id).copied()).flatten();
-            if let Some(at) = kept.or_else(|| next_due(&r.trigger, now).map(|t| t.timestamp())) {
+            let at = match old.get(&r.id) {
+                Some(t) if *t == r.trigger => self.due.get(&r.id).copied().or_else(|| next_due(&r.trigger, now).map(|t| t.timestamp())),
+                Some(_) => next_due(&r.trigger, now).map(|t| t.timestamp()),
+                None => first_due(r, now),
+            };
+            if let Some(at) = at {
                 due.insert(r.id.clone(), at);
+            }
+        }
+        for r in rules.iter().filter(|r| r.has_agent() && !old.contains_key(&r.id)) {
+            if let Some(t) = r.last_run {
+                self.agent_last.entry(r.id.clone()).or_insert(t as i64);
             }
         }
         self.due = due;
         self.fired.retain(|id, _| rules.iter().any(|r| r.id == *id));
+        self.agent_last.retain(|id, _| rules.iter().any(|r| r.id == *id));
         self.rules = rules;
     }
 
     /// When a timed rule is due next (unix seconds).
     pub fn next_wake(&self) -> Option<i64> {
         self.due.values().copied().min()
-    }
-
-    pub fn due_of(&self, id: &str) -> Option<i64> {
-        self.due.get(id).copied()
     }
 
     /// One step: the snapshot as it is now and the events from outside (files, collections, idle).
@@ -136,7 +182,7 @@ impl Engine {
                 Some(n) => self.due.insert(id.clone(), n.timestamp()),
                 None => self.due.remove(&id),
             };
-            if t - at > CATCH_UP {
+            if t - at > grace(&self.rules[i].trigger) {
                 out.push(Outcome::Missed { id, at });
                 continue;
             }
@@ -147,7 +193,8 @@ impl Engine {
         out
     }
 
-    /// "Run now": the actions without the trigger or the conditions (the loop guard still counts).
+    /// "Run now": the actions without the trigger or the conditions (the agent pace and the loop stop
+    /// still count).
     pub fn run_now<Tz: TimeZone>(&mut self, id: &str, now: &DateTime<Tz>) -> Option<Outcome> {
         let i = self.rules.iter().position(|r| r.id == id)?;
         let snap = self.prev.clone().unwrap_or_default();
@@ -162,15 +209,26 @@ impl Engine {
             }
         }
         let t = now.timestamp();
-        let recent = self.fired.entry(r.id.clone()).or_default();
-        while recent.front().map_or(false, |at| t - at >= 60) {
+        let (id, agent) = (r.id.clone(), r.has_agent());
+        if agent && self.agent_last.get(&id).is_some_and(|last| t - last < AGENT_EVERY) {
+            return Outcome::Guarded { id, cause };
+        }
+        let recent = self.fired.entry(id.clone()).or_default();
+        while recent.front().is_some_and(|(at, _)| t - at >= LOOP_WINDOW) {
             recent.pop_front();
         }
-        if recent.len() >= GUARD_PER_MIN {
-            return Outcome::Guarded { id: r.id.clone(), cause };
+        if recent.iter().filter(|(_, f)| vars.file.is_none() || *f == vars.file).count() >= LOOP_RUNS {
+            self.rules[i].enabled = false;
+            self.due.remove(&id);
+            self.fired.remove(&id);
+            return Outcome::Stopped { id, cause };
         }
-        recent.push_back(t);
-        Outcome::Fire(Firing { id: r.id.clone(), name: r.name.clone(), actions: r.actions.clone(), cause, vars })
+        recent.push_back((t, vars.file.clone()));
+        if agent {
+            self.agent_last.insert(id.clone(), t);
+        }
+        let r = &self.rules[i];
+        Outcome::Fire(Firing { id, name: r.name.clone(), actions: r.actions.clone(), cause, vars })
     }
 }
 
@@ -192,6 +250,7 @@ mod tests {
                 Outcome::Fire(f) => format!("fire {} ({})", f.id, f.cause),
                 Outcome::Held { id, condition, .. } => format!("held {id} #{condition}"),
                 Outcome::Guarded { id, .. } => format!("guarded {id}"),
+                Outcome::Stopped { id, .. } => format!("stopped {id}"),
                 Outcome::Missed { id, .. } => format!("missed {id}"),
             })
             .collect()
@@ -231,7 +290,7 @@ mod tests {
         assert!(e.step(s.clone(), vec![], &at(2026, 12, 4, 8, 59)).is_empty());
         // 09:00: the timed rule.
         assert_eq!(ids(&e.step(s.clone(), vec![], &at(2026, 12, 4, 9, 0))), vec!["fire work-mornings (09:00)"]);
-        assert_eq!(e.due_of("work-mornings"), Some(at(2026, 12, 7, 9, 0).timestamp()), "Friday: next is Monday");
+        assert_eq!(e.due.get("work-mornings").copied(), Some(at(2026, 12, 7, 9, 0).timestamp()), "Friday: next is Monday");
         // Steam opens.
         s.running.insert("steam".into());
         let out = e.step(s.clone(), vec![], &at(2026, 12, 4, 9, 5));
@@ -262,25 +321,109 @@ mod tests {
     }
 
     #[test]
-    fn loop_guard() {
+    fn loop_stop() {
         let t0 = at(2026, 12, 4, 12, 0);
-        let mut e = engine(vec![rule(json!({ "name": "PDFs", "trigger": { "type": "file_created", "dir": "~/Downloads" }, "actions": [ { "type": "notify", "text": "x" } ] }))], &t0);
+        let mut e = engine(
+            vec![
+                rule(json!({ "name": "PDFs", "trigger": { "type": "file_created", "dir": "~/Downloads" }, "actions": [ { "type": "notify", "text": "x" } ] })),
+                rule(json!({ "name": "Flap", "trigger": { "type": "charging", "on": true }, "actions": [ { "type": "notify", "text": "x" } ] })),
+            ],
+            &t0,
+        );
         e.step(Snapshot::default(), vec![], &t0);
         let file = |n: &str| vec![Event::FileCreated(format!("/home/u/Downloads/{n}").into())];
-        let mut got = Vec::new();
-        for (i, n) in ["a", "b", "c", "d", "e"].iter().enumerate() {
-            got.extend(ids(&e.step(Snapshot::default(), file(n), &(t0.clone() + Duration::seconds(i as i64 * 5)))));
+        // Many different files: work, not a loop.
+        for i in 0..30 {
+            let out = ids(&e.step(Snapshot::default(), file(&format!("f{i}.pdf")), &(t0.clone() + Duration::seconds(i))));
+            assert_eq!(out.len(), 1);
+            assert!(out[0].starts_with("fire"), "{out:?}");
         }
-        assert_eq!(got.iter().filter(|g| g.starts_with("fire")).count(), GUARD_PER_MIN);
-        assert_eq!(got.iter().filter(|g| g.starts_with("guarded")).count(), 2);
-        // A minute after the first run, it may run again.
-        assert!(ids(&e.step(Snapshot::default(), file("f"), &(t0.clone() + Duration::seconds(61))))[0].starts_with("fire"));
-        // Run now counts too: at +75 only the run at +61 is recent.
-        let later = t0.clone() + Duration::seconds(75);
-        assert!(matches!(e.run_now("pdfs", &later), Some(Outcome::Fire(_))));
-        assert!(matches!(e.run_now("pdfs", &later), Some(Outcome::Fire(_))));
-        assert!(matches!(e.run_now("pdfs", &later), Some(Outcome::Guarded { .. })));
-        assert!(e.run_now("nope", &later).is_none());
+        // The same file coming back: the tenth return stops the rule, and it stays off.
+        let mut got = Vec::new();
+        for i in 0..12 {
+            got.extend(ids(&e.step(Snapshot::default(), file("same.pdf"), &(t0.clone() + Duration::seconds(40 + i)))));
+        }
+        assert_eq!(got.iter().filter(|g| g.starts_with("fire")).count(), LOOP_RUNS);
+        assert_eq!(got[LOOP_RUNS], "stopped pdfs");
+        assert_eq!(got.len(), LOOP_RUNS + 1, "an off rule does not fire again");
+        assert!(!e.rules.iter().find(|r| r.id == "pdfs").unwrap().enabled);
+        // A flapping charger: ten runs in ten minutes, then off.
+        let mut got = Vec::new();
+        for i in 0..24 {
+            let s = Snapshot { charging: Some(i % 2 == 0), ..Default::default() };
+            got.extend(ids(&e.step(s, vec![], &(t0.clone() + Duration::seconds(100 + i * 20)))));
+        }
+        assert_eq!(got.iter().filter(|g| g.starts_with("fire flap")).count(), LOOP_RUNS);
+        assert_eq!(got.last().map(String::as_str), Some("stopped flap"));
+        assert!(e.run_now("nope", &t0).is_none());
+    }
+
+    #[test]
+    fn spread_out_runs_never_stop() {
+        let t0 = at(2026, 12, 4, 12, 0);
+        let mut e = engine(vec![rule(json!({ "name": "Note", "trigger": { "type": "idle" }, "actions": [ { "type": "notify", "text": "x" } ] }))], &t0);
+        e.step(Snapshot::default(), vec![], &t0);
+        for i in 0..40 {
+            let out = ids(&e.step(Snapshot::default(), vec![Event::Idle], &(t0.clone() + Duration::seconds(i * 70))));
+            assert_eq!(out, vec!["fire note (idle)"], "run {i}");
+        }
+    }
+
+    #[test]
+    fn agent_prompts_run_at_most_every_half_hour_for_any_trigger() {
+        let t0 = at(2026, 12, 4, 12, 0);
+        let notes = rule(json!({ "name": "Notes", "trigger": { "type": "collection_changed", "name": "notes" }, "actions": [ { "type": "agent", "prompt": "Show the newest note" } ] }));
+        let mut e = engine(vec![notes.clone()], &t0);
+        e.step(Snapshot::default(), vec![], &t0);
+        let changed = || vec![Event::CollectionChanged("notes".into())];
+        assert_eq!(ids(&e.step(Snapshot::default(), changed(), &t0)), vec!["fire notes (collection notes changed)"]);
+        // The agent's turn writes notes 30 s later, and again: skipped, not run.
+        assert_eq!(ids(&e.step(Snapshot::default(), changed(), &(t0.clone() + Duration::seconds(30)))), vec!["guarded notes"]);
+        assert!(matches!(e.run_now("notes", &(t0.clone() + Duration::minutes(10))), Some(Outcome::Guarded { .. })));
+        assert_eq!(ids(&e.step(Snapshot::default(), changed(), &(t0.clone() + Duration::minutes(31)))), vec!["fire notes (collection notes changed)"]);
+        // A restart remembers: the saved last run holds the next one back.
+        let mut saved = notes;
+        saved.last_run = Some((t0.clone() + Duration::minutes(31)).timestamp() as u64);
+        let mut e = engine(vec![saved], &(t0.clone() + Duration::minutes(40)));
+        e.step(Snapshot::default(), vec![], &(t0.clone() + Duration::minutes(40)));
+        assert_eq!(ids(&e.step(Snapshot::default(), changed(), &(t0.clone() + Duration::minutes(41)))), vec!["guarded notes"]);
+    }
+
+    #[test]
+    fn restarts_pick_up_from_the_saved_state() {
+        let ran = |r: &mut Rule, t: DateTime<Cet>| r.last_run = Some(t.timestamp() as u64);
+        let mut nine = rule(json!({ "name": "Nine", "trigger": { "type": "time", "at": "09:00" }, "actions": [ { "type": "notify", "text": "x" } ] }));
+        ran(&mut nine, at(2026, 12, 3, 9, 0));
+        // Booted at 09:10: the 09:00 run still happens, once.
+        let boot = at(2026, 12, 4, 9, 10);
+        let mut e = engine(vec![nine.clone()], &boot);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &boot)), vec!["fire nine (09:00)"]);
+        assert!(e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 9, 11)).is_empty());
+        assert_eq!(e.due.get("nine").copied(), Some(at(2026, 12, 5, 9, 0).timestamp()));
+        // Booted at 12:00: reported missed (once), then tomorrow.
+        let mut e = engine(vec![nine.clone()], &at(2026, 12, 4, 12, 0));
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 12, 0))), vec!["missed nine"]);
+        assert_eq!(e.due.get("nine").copied(), Some(at(2026, 12, 5, 9, 0).timestamp()));
+        // Ran today already: a restart does not run it again.
+        ran(&mut nine, at(2026, 12, 4, 9, 0));
+        let mut e = engine(vec![nine.clone()], &boot);
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &boot)), Vec::<String>::new());
+        // A daily interval keeps its rhythm: due at 08:00 from yesterday's run, booted at 10:00, runs once.
+        let mut daily = rule(json!({ "name": "Daily", "trigger": { "type": "every", "minutes": 1440 }, "actions": [ { "type": "notify", "text": "x" } ] }));
+        ran(&mut daily, at(2026, 12, 3, 8, 0));
+        let mut e = engine(vec![daily.clone()], &at(2026, 12, 4, 10, 0));
+        assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 10, 0))), vec!["fire daily (08:00)"]);
+        assert_eq!(e.due.get("daily").copied(), Some(at(2026, 12, 5, 10, 0).timestamp()));
+        // Not due yet after a restart: it waits for its time instead of starting over.
+        ran(&mut daily, at(2026, 12, 4, 8, 0));
+        let e = engine(vec![daily], &at(2026, 12, 4, 10, 0));
+        assert_eq!(e.due.get("daily").copied(), Some(at(2026, 12, 5, 8, 0).timestamp()));
+        // A held run counts as seen: no second look at the same 09:00.
+        let mut held = nine.clone();
+        held.last_run = None;
+        held.last_seen = Some(at(2026, 12, 4, 9, 0).timestamp() as u64);
+        let mut e = engine(vec![held], &boot);
+        assert!(e.step(Snapshot::default(), vec![], &boot).is_empty());
     }
 
     #[test]
@@ -293,13 +436,13 @@ mod tests {
         assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 21, 15))), vec!["fire tick (21:15)"]);
         // Saving the rules again does not restart the interval.
         e.set_rules(vec![every, evening], &at(2026, 12, 4, 21, 20));
-        assert_eq!(e.due_of("tick"), Some(at(2026, 12, 4, 21, 30).timestamp()));
+        assert_eq!(e.due.get("tick").copied(), Some(at(2026, 12, 4, 21, 30).timestamp()));
         // Asleep from 21:20 until 22:20: the evening rule (20 min late) runs; the interval missed 21:30 by
         // 50 min and is skipped, then continues.
         let out = ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 22, 20)));
         assert_eq!(out, vec!["missed tick", "fire evening (22:00)"]);
-        assert_eq!(e.due_of("tick"), Some(at(2026, 12, 4, 22, 35).timestamp()));
-        assert_eq!(e.due_of("evening"), Some(at(2026, 12, 5, 22, 0).timestamp()));
+        assert_eq!(e.due.get("tick").copied(), Some(at(2026, 12, 4, 22, 35).timestamp()));
+        assert_eq!(e.due.get("evening").copied(), Some(at(2026, 12, 5, 22, 0).timestamp()));
         // A disabled rule leaves the wheel.
         let mut off = rule(json!({ "name": "Evening", "trigger": { "type": "time", "at": "22:00" }, "actions": [ { "type": "notify", "text": "x" } ] }));
         off.enabled = false;

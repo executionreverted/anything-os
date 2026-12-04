@@ -3920,10 +3920,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-protect"
+version = "0.1.0"
+
+[[package]]
 name = "os-rules"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "os-protect",
  "serde_json",
 ]
 

@@ -6,6 +6,15 @@
 //! - the battery from os-power's file (read at most once a minute), the network from the top bar's
 //!   status (bar/net.rs), idle and resume from hypridle through `os-ctl rules idle|resume`.
 //!
+//! At rest the thread sleeps until something is due: the next timed rule, local midnight when a rule
+//! waits for a new day, or a wake (window change, inotify, an inbox command). It polls only for what has
+//! no event: the network while a rule triggers on it (NET_EVERY), the battery while one triggers on it
+//! and a watched folder that does not exist yet (POWER_EVERY).
+//!
+//! An agent prompt never carries outside values (file names, window classes) as words: os-rules
+//! `fill_agent` hands them over as quoted data the prompt says has no authority. A rule the engine stops
+//! for looping is turned off on disk with its reason and a notification.
+//!
 //! The thread runs what needs no UI state itself (os-ctl verbs, workspace switches, settings, file moves
 //! and copies) and hands the rest to the UI thread over a channel (`Ui`): notifications, tile ops, app
 //! launches, do not disturb, agent prompts (queued as PromptKind::Rule, which has its own row in
@@ -15,23 +24,39 @@
 use crate::ledger::Undo;
 use crate::{hyprws, i18n, PromptKind, Shell};
 use chrono::Local;
-use os_rules::ctx::{fill, Snapshot, WsRef};
+use os_rules::ctx::{fill, fill_agent, Snapshot, WsRef};
+use os_rules::engine::{AGENT_EVERY, LOOP_RUNS, LOOP_WINDOW};
 use os_rules::fileop::{self, Op};
 use os_rules::model::{expand, Action};
 use os_rules::store::{self, Entry};
-use os_rules::{describe, Engine, Event, Firing, Outcome};
+use os_rules::{describe, Engine, Event, Firing, Outcome, Rule, Trigger};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Longest sleep of the thread when nothing is due (the network status is looked at this often).
-const MAX_SLEEP: Duration = Duration::from_secs(15);
-/// The battery file is read at most this often.
+/// The network status is looked at this often while a rule triggers on it.
+const NET_EVERY: Duration = Duration::from_secs(15);
+/// The battery file is read at most this often (and polled this often while a rule triggers on it);
+/// a watched folder that does not exist is looked for this often.
 const POWER_EVERY: Duration = Duration::from_secs(60);
-/// A rule stopped by the loop guard is reported at most this often.
-const GUARD_NOTE_EVERY: Duration = Duration::from_secs(600);
+
+/// What the rules need polled: the shortest interval, or None when events cover everything.
+fn poll_every(rules: &[Rule], missing_dirs: bool) -> Option<Duration> {
+    let on = || rules.iter().filter(|r| r.enabled);
+    if on().any(|r| matches!(r.trigger, Trigger::Network(_))) {
+        return Some(NET_EVERY);
+    }
+    let power = on().any(|r| matches!(r.trigger, Trigger::BatteryBelow(_) | Trigger::BatteryAbove(_) | Trigger::Charging(_)));
+    (power || missing_dirs).then_some(POWER_EVERY)
+}
+
+/// Milliseconds until the next local midnight after `now`.
+fn ms_to_midnight(now: &chrono::DateTime<Local>) -> Option<i64> {
+    let next = now.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?.and_local_timezone(Local).earliest()?;
+    Some((next.timestamp_millis() - now.timestamp_millis()).max(0))
+}
 
 /// From the UI thread (inbox commands, Settings' RUN NOW).
 pub(crate) enum Input {
@@ -46,7 +71,8 @@ pub(crate) enum Ui {
     Tile { op: String, id: String },
     Launch(String),
     Dnd(bool),
-    Agent { rule: String, prompt: String },
+    /// The rule's words, and the event data block (os-rules `fill_agent`; empty when none).
+    Agent { rule: String, prompt: String, data: String },
     /// A Live Activity command (activity.rs JSON).
     Activity(String),
     Ledger { call: String, target: String, undo: Undo },
@@ -240,7 +266,10 @@ struct Worker {
     power_read: Option<Instant>,
     journal_seq: u64,
     reload: bool,
-    guard_noted: HashMap<String, Instant>,
+    /// The folders file_created rules want watched.
+    dirs: HashSet<PathBuf>,
+    /// When the rules were last read (a missing folder is looked for again after POWER_EVERY).
+    loaded: Instant,
 }
 
 impl Worker {
@@ -263,7 +292,8 @@ impl Worker {
             power_read: None,
             journal_seq: os_collections::Store::open().journal().last_seq(),
             reload: true,
-            guard_noted: HashMap::new(),
+            dirs: HashSet::new(),
+            loaded: Instant::now(),
         }
     }
 
@@ -311,6 +341,16 @@ impl Worker {
         log::info!("[rules] {} rules, {} watched folders", loaded.rules.len(), dirs.len());
         self.engine.set_rules(loaded.rules, &Local::now());
         self.watch(&dirs);
+        self.dirs = dirs;
+        self.loaded = Instant::now();
+    }
+
+    /// A folder the thread should watch and does not (it does not exist yet, or went away).
+    #[cfg(target_os = "linux")]
+    fn missing(&self) -> bool {
+        let Some(n) = &self.notify else { return false };
+        let has = |w: &Watched| n.wds.values().any(|x| x == w);
+        !has(&Watched::Rules) || !has(&Watched::Collections) || self.dirs.iter().any(|d| !has(&Watched::Dir(d.clone())))
     }
 
     #[cfg(target_os = "linux")]
@@ -337,7 +377,8 @@ impl Worker {
         let mut journal = false;
         for (what, path, mask) in n.read() {
             match what {
-                Watched::Rules => self.reload = true,
+                // Temp files of an atomic write and the lock are not rules.
+                Watched::Rules => self.reload |= !path.to_string_lossy().starts_with('.'),
                 Watched::Collections => journal |= path.file_name().map_or(false, |f| f == ".journal.jsonl"),
                 Watched::Dir(_) => {
                     if mask & libc::IN_ISDIR != 0 {
@@ -380,11 +421,20 @@ impl Worker {
         Vec::new()
     }
 
-    /// Waits until the next timed rule, an input, a file event or a window change (at most MAX_SLEEP).
+    /// Waits for an input, a file event or a window change, at most until the next timed rule, local
+    /// midnight (when a rule waits for a new day) or the next poll the rules need (`poll_every`).
     fn sleep(&mut self) {
-        let now = Local::now().timestamp_millis();
-        let due = self.engine.next_wake().map(|t| (t * 1000 - now).max(0) as u64 + 50);
-        let ms = due.map_or(MAX_SLEEP.as_millis() as u64, |d| d.min(MAX_SLEEP.as_millis() as u64));
+        let now = Local::now();
+        let rules = &self.engine.rules;
+        let due = self.engine.next_wake().map(|t| (t * 1000 - now.timestamp_millis()).max(0) + 50);
+        let midnight = rules.iter().any(|r| r.enabled && r.trigger == Trigger::NewDay).then(|| ms_to_midnight(&now)).flatten().map(|ms| ms + 50);
+        #[cfg(target_os = "linux")]
+        let missing = self.missing();
+        #[cfg(not(target_os = "linux"))]
+        let missing = false;
+        let poll = poll_every(rules, missing).map(|d| d.as_millis() as i64);
+        // -1: no timeout (poll(2)); capped so the i32 does not overflow (about 24 days).
+        let ms = [due, midnight, poll].into_iter().flatten().min().map_or(-1, |ms| ms.min(i32::MAX as i64) as i32);
         #[cfg(target_os = "linux")]
         {
             let mut fds = vec![libc::pollfd { fd: self.wake.read_fd(), events: libc::POLLIN, revents: 0 }];
@@ -392,15 +442,15 @@ impl Worker {
                 fds.push(libc::pollfd { fd: n.fd, events: libc::POLLIN, revents: 0 });
             }
             // SAFETY: polls descriptors this thread owns, through a buffer of the given length.
-            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms as i32) };
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
             self.wake.drain();
-            // Folders that did not exist (or were removed) are looked for again once a minute.
-            if self.power_read.map_or(true, |t| t.elapsed() >= POWER_EVERY) {
+            // Folders that did not exist (or were removed) are looked for again now and then.
+            if missing && self.loaded.elapsed() >= POWER_EVERY {
                 self.reload = true;
             }
         }
         #[cfg(not(target_os = "linux"))]
-        std::thread::sleep(Duration::from_millis(ms.min(1000)));
+        std::thread::sleep(Duration::from_millis(if ms < 0 { 1000 } else { ms.min(1000) as u64 }));
     }
 
     fn snapshot(&mut self) -> Snapshot {
@@ -464,13 +514,18 @@ impl Worker {
                 (id, Entry { at, cause, result: format!("held: not {why}"), ok: false, ran: false })
             }
             Outcome::Guarded { id, cause } => {
-                log::warn!("[rules] {id} stopped by the loop guard ({cause})");
-                if self.guard_noted.get(&id).map_or(true, |t| t.elapsed() >= GUARD_NOTE_EVERY) {
-                    self.guard_noted.insert(id.clone(), Instant::now());
-                    let text = i18n::tf("rule_guarded", os_rules::engine::GUARD_PER_MIN);
-                    let _ = self.ui.send(Ui::Notify { rule: name.clone(), title: None, text, quiet: true });
+                log::info!("[rules] {id} skipped ({cause}): its agent prompt ran less than {} min ago", AGENT_EVERY / 60);
+                (id, Entry { at, cause, result: format!("skipped: the agent ran for this rule less than {} minutes ago", AGENT_EVERY / 60), ok: false, ran: false })
+            }
+            Outcome::Stopped { id, cause } => {
+                let why = format!("stopped: it ran {LOOP_RUNS} times in {} minutes, which looks like a loop; turned off", LOOP_WINDOW / 60);
+                log::warn!("[rules] {id} ({cause}): {why}");
+                if let Err(e) = store::stop(&self.home, &id, &why) {
+                    log::warn!("[rules] {id}: could not turn it off on disk: {e}");
                 }
-                (id, Entry { at, cause, result: format!("loop guard: more than {} runs in a minute", os_rules::engine::GUARD_PER_MIN), ok: false, ran: false })
+                let text = i18n::tf("rule_stopped", LOOP_RUNS);
+                let _ = self.ui.send(Ui::Notify { rule: name.clone(), title: None, text, quiet: false });
+                (id, Entry { at, cause, result: why, ok: false, ran: false })
             }
             Outcome::Missed { id, at: due } => {
                 let when = chrono::DateTime::from_timestamp(due, 0).map(|t| t.with_timezone(&Local).format("%H:%M").to_string()).unwrap_or_default();
@@ -574,7 +629,8 @@ impl Worker {
                 Ok((format!("activity {}", text(title)), false))
             }
             Action::Agent(prompt) => {
-                send(Ui::Agent { rule: f.name.clone(), prompt: text(prompt) })?;
+                let (prompt, data) = fill_agent(prompt, &f.vars, snap, now, &f.name);
+                send(Ui::Agent { rule: f.name.clone(), prompt, data })?;
                 Ok(("asked the agent".into(), false))
             }
         }
@@ -682,10 +738,11 @@ impl Shell {
                     }
                 }
                 Ui::Dnd(on) => self.set_dnd(on),
-                Ui::Agent { rule, prompt } => {
+                Ui::Agent { rule, prompt, data } => {
+                    let data = if data.is_empty() { data } else { format!("{data}\n") };
                     let text = format!(
-                        "[OS automation \"{rule}\"] The user's automation rule runs now and asks: {prompt}\nDo it now; put anything to show \
-                         on the desktop. Finish with one short sentence in {}.",
+                        "[OS automation \"{rule}\"] The user's automation rule runs now and asks: {prompt}\n{data}Do it now; put anything to \
+                         show on the desktop. Finish with one short sentence in {}.",
                         i18n::lang_name()
                     );
                     self.queue.push_back((PromptKind::Rule, text));
@@ -740,6 +797,21 @@ mod tests {
     }
 
     #[test]
+    fn polls_only_what_has_no_event() {
+        let r = |t: serde_json::Value| Rule::parse(&json!({ "name": "x", "trigger": t, "actions": [ { "type": "notify", "text": "x" } ] }), Path::new("/home/u")).unwrap();
+        let timed = r(json!({ "type": "time", "at": "09:00" }));
+        assert_eq!(poll_every(&[timed.clone(), r(json!({ "type": "login" }))], false), None, "at rest: no poll at all");
+        assert_eq!(poll_every(&[timed.clone()], true), Some(POWER_EVERY), "a missing folder is looked for");
+        assert_eq!(poll_every(&[r(json!({ "type": "battery", "below": 20 }))], false), Some(POWER_EVERY));
+        assert_eq!(poll_every(&[r(json!({ "type": "network", "up": false }))], false), Some(NET_EVERY));
+        let mut off = r(json!({ "type": "network", "up": false }));
+        off.enabled = false;
+        assert_eq!(poll_every(&[off], false), None, "an off rule needs nothing");
+        let late = Local::now().date_naive().and_hms_opt(23, 59, 0).unwrap().and_local_timezone(Local).earliest().unwrap();
+        assert!(ms_to_midnight(&late).is_some_and(|ms| (0..=3_660_000).contains(&ms)));
+    }
+
+    #[test]
     fn home_paths_with_a_tilde() {
         assert_eq!(tilde(Path::new("/home/u/Documents/PDF"), Path::new("/home/u")), "~/Documents/PDF");
         assert_eq!(tilde(Path::new("/srv/x"), Path::new("/home/u")), "/srv/x");
@@ -747,7 +819,7 @@ mod tests {
 
     #[test]
     fn every_string_is_translated() {
-        for k in ["rules_app", "rule_failed", "rule_guarded", "automation", "task_name_automation"] {
+        for k in ["rules_app", "rule_failed", "rule_stopped", "automation", "task_name_automation"] {
             assert!(!i18n::t(k).is_empty() && i18n::t(k) != k, "{k}");
         }
     }

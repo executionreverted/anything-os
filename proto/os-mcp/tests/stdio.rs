@@ -260,3 +260,99 @@ fn kits_patch_recall_and_autofix() {
     assert_eq!(v["kit"]["params"]["items"], serde_json::json!(["Milk", "Bread", "Eggs"]));
     assert!(v["spec"].to_string().contains("Eggs"));
 }
+
+/// tile_patch keeps what it does not touch (plate, inverse tone, a recipe's smaller designs), plate is
+/// patchable, tile_recall's copy call works as offered, and a refused kit tile makes no collection.
+#[test]
+fn patch_carries_plate_tone_variants_and_recall_copies() {
+    let (replies, home) = run("patch-carry.jsonl");
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    let history = |id: &str, n: u32| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(home.join(format!("artifacts/{id}/history/{n:03}.json"))).unwrap()).unwrap()
+    };
+    let view = |id: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(home.join(format!("artifacts/{id}/view.json"))).unwrap()).unwrap() };
+    text(2);
+    text(3);
+    assert!(text(4).starts_with("Patched \"clk\": replace /title"), "{}", text(4));
+    // The title patch's result is the version the plate patch replaced.
+    let titled = &history("clk", 3)["view"];
+    assert_eq!(titled["title"], "Time");
+    assert_eq!(titled["plate"], "mint");
+    assert_eq!(titled["tone"], "inverse");
+    assert!(titled["variants"].as_object().is_some_and(|v| !v.is_empty()), "{titled}");
+    text(5);
+    let v = view("clk");
+    assert_eq!((v["plate"].as_str(), v["tone"].as_str(), v["recipe"].as_str()), (Some("sky"), Some("inverse"), Some("clock")));
+    assert!(v["variants"].as_object().is_some_and(|v| !v.is_empty()));
+
+    text(6);
+    let offered = "tile_patch {\"id\":\"<new>\",\"from\":\"notes\"}";
+    assert!(text(7).contains(offered), "{}", text(7));
+    assert!(text(8).contains("Tile \"notes-2\" placed as a copy of \"notes\"."), "{}", text(8));
+    assert_eq!(view("notes-2")["spec"], view("notes")["spec"]);
+    let (t, err) = reply(&replies, 9);
+    assert!(err && t.contains("ops: 1 to"), "a patch of the tile itself needs ops: {t}");
+
+    let collections = home.join(".local/share/os/collections");
+    assert!(reply(&replies, 10).1);
+    assert!(!collections.join("bills.schema.json").exists(), "a refused kit tile makes no collection");
+    let (t, err) = reply(&replies, 11);
+    assert!(err && t.starts_with("Nothing was written"), "{t}");
+    assert!(!collections.join("trips.schema.json").exists(), "nothing written means no collection either");
+}
+
+/// In the composer, tile_recall's copy call (with the workspace id it asks for) places the copy on that
+/// workspace.
+#[test]
+fn composer_copies_a_recalled_tile() {
+    let (replies, home) = run_env("patch-composer.jsonl", &[("OS_MCP_PROFILE", "composer")], |home| {
+        let dir = home.join(".local/state/os/workspaces");
+        std::fs::create_dir_all(&dir).unwrap();
+        let defs = serde_json::json!({ "workspaces": [{ "name": "work", "index": 1, "tiles": { "max": 4 } }] });
+        std::fs::write(dir.join("defs.json"), defs.to_string()).unwrap();
+    });
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    text(2);
+    assert!(text(3).contains("tile_patch {\"id\":\"ws-<workspace>-<name>\",\"from\":\"ws-work-notes\"}"), "{}", text(3));
+    assert!(text(4).contains("placed as a copy of \"ws-work-notes\""), "{}", text(4));
+    let copy: Value = serde_json::from_str(&std::fs::read_to_string(home.join("artifacts/ws-work-notes-2/view.json")).unwrap()).unwrap();
+    assert_eq!(copy["workspace"], "work");
+}
+
+#[test]
+fn agent_rules_wait_for_the_user_and_keep_out_of_protected_places() {
+    let (replies, home) = run("rules.jsonl");
+    let text = |id: i64| {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("a reply to {id}"));
+        (r["result"]["isError"] == Value::Bool(true), r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string())
+    };
+    let rule = |id: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(format!(".config/os/rules/{id}.json"))).unwrap()).unwrap();
+    // An agent-prompt rule is saved off and marked the agent's, whatever the call said.
+    let (err, t) = text(2);
+    assert!(!err && t.contains("saved OFF") && t.contains("Settings > Automations"), "{t}");
+    assert_eq!((rule("summarise-pdfs")["enabled"].clone(), rule("summarise-pdfs")["created_by"].clone()), (Value::Bool(false), Value::from("agent")));
+    let inbox = std::fs::read_to_string(home.join(".local/state/os-shell/inbox")).unwrap_or_default();
+    assert!(inbox.contains("/notify") && inbox.contains("Settings > Automations"), "{inbox}");
+    // The agent cannot turn it on.
+    let (err, t) = text(3);
+    assert!(!err && t.contains("saved OFF"), "{t}");
+    assert_eq!(rule("summarise-pdfs")["enabled"], Value::Bool(false));
+    // Autostart and key copies are refused; nothing is saved.
+    for id in [4, 5] {
+        let (err, t) = text(id);
+        assert!(err && t.contains("hidden or protected"), "{t}");
+    }
+    assert!(!home.join(".config/os/rules/autostart.json").exists() && !home.join(".config/os/rules/leak.json").exists());
+    // A plain rule stays on.
+    let (err, t) = text(6);
+    assert!(!err && !t.contains("saved OFF"), "{t}");
+    assert_eq!(rule("hello")["enabled"], Value::Bool(true));
+}

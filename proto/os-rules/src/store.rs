@@ -1,13 +1,16 @@
 //! Where rules live. Definitions: ~/.config/os/rules/<id>.json, one rule per file, written atomically
-//! (temp file + rename) by os-mcp and Settings; the shell's engine only reads them. Run state (last
-//! run, result, count) and the per-rule history are the engine's: ~/.local/state/os/rules/state.json and
-//! history/<id>.jsonl (the newest HISTORY_KEEP lines). A deleted rule goes to the attic (~/attic), like
-//! everything else the OS removes.
-use crate::model::{id_ok, Rule};
+//! (a temp file of its own + rename) by os-mcp, Settings and the shell (which turns a looping rule off).
+//! Run state (last run, result, count, last look) and the per-rule history are the engine's:
+//! ~/.local/state/os/rules/state.json and history/<id>.jsonl (the newest HISTORY_KEEP lines). Every
+//! read-modify-write holds one lock (state dir/.lock, an advisory file lock the kernel drops with the
+//! process), so os-mcp, Settings' workers and the engine never lose each other's changes. A deleted rule
+//! goes to the attic (~/attic), like everything else the OS removes; its history goes with its state.
+use crate::model::{file_loop, id_ok, Rule};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const HISTORY_KEEP: usize = 200;
 /// Rules kept at most.
@@ -33,16 +36,30 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Writes a file through a temp file and a rename, so readers never see half of it.
+/// Writes a file through a temp file and a rename, so readers never see half of it. The temp name is the
+/// write's own (process, counter), so two threads never share one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().ok_or("no parent folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.tmp-{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
     })
+}
+
+/// Runs `f` under the rules lock (blocking until other writers are done).
+fn locked<T>(home: &Path, f: impl FnOnce() -> T) -> Result<T, String> {
+    let path = state_dir(home).join(".lock");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(f())
 }
 
 /// The rules on disk, and the files that did not read as a rule (with why).
@@ -69,8 +86,9 @@ pub fn load(home: &Path) -> Loaded {
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
             .and_then(|mut v| {
-                // The file name is the id.
-                v["id"] = json!(stem);
+                // The file name is the id (a file that is not an object is not a rule).
+                let Some(m) = v.as_object_mut() else { return Err("not a JSON object".to_string()) };
+                m.insert("id".into(), json!(stem));
                 Rule::parse(&v, home).map_err(|e| e.join("; "))
             });
         match parsed {
@@ -79,6 +97,7 @@ pub fn load(home: &Path) -> Loaded {
                     r.last_run = s.last_run;
                     r.last_result = s.last_result.clone();
                     r.run_count = s.run_count;
+                    r.last_seen = s.last_seen;
                 }
                 out.rules.push(r);
             }
@@ -113,49 +132,94 @@ pub fn save(home: &Path, rule: &Rule) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Refuses a rule that would close a loop of file rules with the saved ones.
+fn no_loop(home: &Path, rule: &Rule) -> Result<(), Vec<String>> {
+    let mut all: Vec<Rule> = load(home).rules.into_iter().filter(|r| r.id != rule.id).collect();
+    all.push(rule.clone());
+    match file_loop(&all, home) {
+        Some(names) if names.contains(&rule.name) => {
+            Err(vec![format!("actions: the files would go round in a loop ({}); each move would set the next rule off", names.join(" -> "))])
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A new rule: an id the agent chose must be free; one made from the name gets a free suffix.
 pub fn create(home: &Path, v: &Value) -> Result<Rule, Vec<String>> {
+    create_with(home, v, |_| ())
+}
+
+/// `create`, with `gate` changing the parsed rule before it is saved (os-mcp keeps an agent's prompt
+/// rule off until the user turns it on).
+pub fn create_with(home: &Path, v: &Value, gate: impl FnOnce(&mut Rule)) -> Result<Rule, Vec<String>> {
     let mut rule = Rule::parse(v, home)?;
-    let count = std::fs::read_dir(rules_dir(home)).map(|rd| rd.flatten().filter(|e| e.path().extension().map_or(false, |x| x == "json")).count()).unwrap_or(0);
-    if count >= MAX_RULES {
-        return Err(vec![format!("there are already {MAX_RULES} rules; delete some first")]);
-    }
-    let explicit = v.get("id").and_then(Value::as_str).is_some();
-    if exists(home, &rule.id) {
-        if explicit {
-            return Err(vec![format!("id: a rule \"{}\" exists already (rule_update changes it)", rule.id)]);
+    gate(&mut rule);
+    locked(home, || {
+        let count = std::fs::read_dir(rules_dir(home)).map(|rd| rd.flatten().filter(|e| e.path().extension().map_or(false, |x| x == "json")).count()).unwrap_or(0);
+        if count >= MAX_RULES {
+            return Err(vec![format!("there are already {MAX_RULES} rules; delete some first")]);
         }
-        let base = rule.id.clone();
-        rule.id = (2..).map(|n| format!("{base}-{n}")).find(|id| !exists(home, id)).expect("a free id");
-    }
-    save(home, &rule).map_err(|e| vec![e])?;
-    Ok(rule)
+        let explicit = v.get("id").and_then(Value::as_str).is_some();
+        if exists(home, &rule.id) {
+            if explicit {
+                return Err(vec![format!("id: a rule \"{}\" exists already (rule_update changes it)", rule.id)]);
+            }
+            let base = rule.id.clone();
+            rule.id = (2..).map(|n| format!("{base}-{n}")).find(|id| !exists(home, id)).expect("a free id");
+        }
+        no_loop(home, &rule)?;
+        save(home, &rule).map_err(|e| vec![e])?;
+        Ok(rule)
+    })
+    .map_err(|e| vec![e])?
 }
 
 /// Changes a rule: `patch` holds the fields to replace (name, enabled, trigger, conditions, actions).
 pub fn update(home: &Path, id: &str, patch: &Value) -> Result<Rule, Vec<String>> {
-    let Some(old) = get(home, id) else { return Err(vec![format!("no rule \"{id}\" (rule_list shows them)")]) };
-    let mut v = old.to_json();
+    update_with(home, id, patch, |_, _| ())
+}
+
+/// `update`, with `gate` seeing the rule before and changing it after, before it is saved.
+pub fn update_with(home: &Path, id: &str, patch: &Value, gate: impl FnOnce(&Rule, &mut Rule)) -> Result<Rule, Vec<String>> {
     let Some(p) = patch.as_object() else { return Err(vec!["the change is an object of fields".into()]) };
-    for (k, val) in p {
-        match k.as_str() {
-            "name" | "enabled" | "trigger" | "conditions" | "actions" => v[k] = val.clone(),
-            "id" | "created_by" => {}
-            other => return Err(vec![format!("\"{other}\" is not a field a rule has (name, enabled, trigger, conditions, actions)")]),
+    locked(home, || {
+        let Some(old) = get(home, id) else { return Err(vec![format!("no rule \"{id}\" (rule_list shows them)")]) };
+        let mut v = old.to_json();
+        for (k, val) in p {
+            match k.as_str() {
+                "name" | "enabled" | "trigger" | "conditions" | "actions" => v[k] = val.clone(),
+                "id" | "created_by" => {}
+                other => return Err(vec![format!("\"{other}\" is not a field a rule has (name, enabled, trigger, conditions, actions)")]),
+            }
         }
-    }
-    let mut rule = Rule::parse(&v, home)?;
-    rule.id = old.id;
-    save(home, &rule).map_err(|e| vec![e])?;
-    rule.last_run = old.last_run;
-    rule.last_result = old.last_result;
-    rule.run_count = old.run_count;
-    Ok(rule)
+        let mut rule = Rule::parse(&v, home)?;
+        rule.id = old.id.clone();
+        gate(&old, &mut rule);
+        no_loop(home, &rule)?;
+        save(home, &rule).map_err(|e| vec![e])?;
+        rule.last_run = old.last_run;
+        rule.last_result = old.last_result;
+        rule.run_count = old.run_count;
+        rule.last_seen = old.last_seen;
+        Ok(rule)
+    })
+    .map_err(|e| vec![e])?
 }
 
 /// Turns a rule on or off.
 pub fn set_enabled(home: &Path, id: &str, on: bool) -> Result<Rule, String> {
     update(home, id, &json!({ "enabled": on })).map_err(|e| e.join("; "))
+}
+
+/// The engine turns a rule off and says why: the definition says off, the run state carries the reason
+/// as its last result.
+pub fn stop(home: &Path, id: &str, why: &str) -> Result<(), String> {
+    set_enabled(home, id, false)?;
+    locked(home, || {
+        let mut st = read_state_value(home);
+        st[id]["last_result"] = json!(why);
+        write_atomic(&state_file(home), st.to_string().as_bytes())
+    })?
 }
 
 /// Moves `path` into the attic (~/attic/<secs>-<name>/ with an .attic.json manifest, as the shell does).
@@ -179,18 +243,25 @@ pub fn to_attic(home: &Path, path: &Path, reason: &str) -> Result<PathBuf, Strin
     Ok(entry)
 }
 
-/// Deletes a rule: its file goes to the attic, its run state is dropped.
+/// Deletes a rule: its file goes to the attic, its run state and history are dropped (a new rule with
+/// the same id starts clean).
 pub fn delete(home: &Path, id: &str) -> Result<(), String> {
-    if !id_ok(id) || !exists(home, id) {
+    if !id_ok(id) {
         return Err(format!("no rule \"{id}\""));
     }
-    to_attic(home, &path_of(home, id), "rule deleted")?;
-    let mut st = read_state_value(home);
-    if let Some(m) = st.as_object_mut() {
-        m.remove(id);
-        let _ = write_atomic(&state_file(home), st.to_string().as_bytes());
-    }
-    Ok(())
+    locked(home, || {
+        if !exists(home, id) {
+            return Err(format!("no rule \"{id}\""));
+        }
+        to_attic(home, &path_of(home, id), "rule deleted")?;
+        let mut st = read_state_value(home);
+        if let Some(m) = st.as_object_mut() {
+            m.remove(id);
+            let _ = write_atomic(&state_file(home), st.to_string().as_bytes());
+        }
+        let _ = std::fs::remove_file(history_file(home, id));
+        Ok(())
+    })?
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -198,6 +269,7 @@ pub struct RunState {
     pub last_run: Option<u64>,
     pub last_result: Option<String>,
     pub run_count: u64,
+    pub last_seen: Option<u64>,
 }
 
 fn read_state_value(home: &Path) -> Value {
@@ -210,7 +282,15 @@ pub fn read_state(home: &Path) -> HashMap<String, RunState> {
         .map(|m| {
             m.iter()
                 .map(|(id, s)| {
-                    (id.clone(), RunState { last_run: s["last_run"].as_u64(), last_result: s["last_result"].as_str().map(str::to_string), run_count: s["run_count"].as_u64().unwrap_or(0) })
+                    (
+                        id.clone(),
+                        RunState {
+                            last_run: s["last_run"].as_u64(),
+                            last_result: s["last_result"].as_str().map(str::to_string),
+                            run_count: s["run_count"].as_u64().unwrap_or(0),
+                            last_seen: s["last_seen"].as_u64(),
+                        },
+                    )
                 })
                 .collect()
         })
@@ -229,8 +309,17 @@ pub struct Entry {
     pub ran: bool,
 }
 
-/// Records a run: the history line always; the run state only when the actions ran.
+/// Records a run: the history line and the last look always; the rest of the run state only when the
+/// actions ran. A rule deleted meanwhile gets neither back.
 pub fn record(home: &Path, id: &str, e: &Entry) {
+    let _ = locked(home, || {
+        if exists(home, id) {
+            record_locked(home, id, e);
+        }
+    });
+}
+
+fn record_locked(home: &Path, id: &str, e: &Entry) {
     let path = history_file(home, id);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -247,12 +336,17 @@ pub fn record(home: &Path, id: &str, e: &Entry) {
             }
         }
     }
-    if !e.ran {
-        return;
-    }
     let mut st = read_state_value(home);
-    let count = st[id]["run_count"].as_u64().unwrap_or(0) + 1;
-    st[id] = json!({ "last_run": e.at, "last_result": e.result, "run_count": count });
+    if !st[id].is_object() {
+        st[id] = json!({});
+    }
+    st[id]["last_seen"] = json!(e.at);
+    if e.ran {
+        let count = st[id]["run_count"].as_u64().unwrap_or(0) + 1;
+        st[id]["last_run"] = json!(e.at);
+        st[id]["last_result"] = json!(e.result);
+        st[id]["run_count"] = json!(count);
+    }
     let _ = write_atomic(&state_file(home), st.to_string().as_bytes());
 }
 
@@ -329,6 +423,109 @@ mod tests {
         assert!(attic[0].path().join("evening-summary.json").exists());
         assert!(delete(&home, "evening-summary").is_err());
         assert!(delete(&home, "../x").is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn files_that_are_not_rule_objects_are_reported_never_fatal() {
+        let home = fake_home("fuzz");
+        std::fs::create_dir_all(rules_dir(&home)).unwrap();
+        let shapes = [
+            "[]", "[1,2]", "\"x\"", "42", "null", "true", "{}", "{\"id\":[]}", "{\"name\":{}}", "{\"name\":\"x\",\"trigger\":[],\"actions\":{}}",
+            "{\"name\":\"x\",\"trigger\":{\"type\":\"time\"},\"actions\":[null,1,\"a\",[]]}", "{\"name\":\"x\",\"trigger\":{\"type\":\"every\",\"minutes\":-1},\"actions\":[{\"type\":\"notify\",\"text\":7}]}",
+            "", "{", "\u{0}", "{\"name\":\"x\",\"conditions\":\"no\",\"trigger\":{\"type\":\"login\"},\"actions\":[{\"type\":\"notify\",\"text\":\"x\"}]}",
+        ];
+        for (i, t) in shapes.iter().enumerate() {
+            std::fs::write(rules_dir(&home).join(format!("r{i}.json")), t).unwrap();
+        }
+        // Pseudo-random bytes too.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..40 {
+            let bytes: Vec<u8> = (0..(i * 7 % 61))
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    b"{}[]\":,0a \\nulltrue"[(x % 19) as usize]
+                })
+                .collect();
+            std::fs::write(rules_dir(&home).join(format!("z{i}.json")), bytes).unwrap();
+        }
+        let l = load(&home);
+        assert!(l.rules.is_empty());
+        assert_eq!(l.broken.len(), shapes.len() + 40);
+        assert!(l.broken.iter().any(|(f, e)| f == "r0.json" && e.contains("not a JSON object")), "{:?}", l.broken);
+        assert!(get(&home, "r0").is_none());
+        assert!(update(&home, "r0", &json!({ "enabled": false })).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn concurrent_writers_lose_nothing() {
+        let home = fake_home("race");
+        create(&home, &json!({ "name": "Hello", "trigger": { "type": "login" }, "actions": [ { "type": "notify", "text": "hi" } ] })).unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let home = home.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        record(&home, "hello", &Entry { at: t * 100 + i, cause: "login".into(), result: "ok".into(), ok: true, ran: true });
+                        create(&home, &json!({ "name": format!("R {t} {i}"), "trigger": { "type": "login" }, "actions": [ { "type": "notify", "text": "x" } ] })).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let l = load(&home);
+        assert_eq!(l.rules.len(), 81, "{:?}", l.broken);
+        assert_eq!(l.rules.iter().find(|r| r.id == "hello").unwrap().run_count, 80, "every run counted");
+        assert!(std::fs::read_dir(rules_dir(&home)).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp-")), "no temp files left");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn delete_drops_state_and_history_for_good() {
+        let home = fake_home("delete");
+        let v = json!({ "name": "Tick", "trigger": { "type": "login" }, "actions": [ { "type": "notify", "text": "x" } ] });
+        create(&home, &v).unwrap();
+        record(&home, "tick", &Entry { at: 5, cause: "login".into(), result: "done".into(), ok: true, ran: true });
+        delete(&home, "tick").unwrap();
+        // A late record from the engine does not bring the state back.
+        record(&home, "tick", &Entry { at: 6, cause: "login".into(), result: "done".into(), ok: true, ran: true });
+        assert!(!read_state(&home).contains_key("tick"));
+        let again = create(&home, &v).unwrap();
+        assert_eq!((again.id.as_str(), again.run_count, again.last_run), ("tick", 0, None));
+        assert!(history(&home, "tick", 10).is_empty(), "a new rule with the same id starts clean");
+        // Held runs are seen (a restart picks up after them) but are not runs.
+        record(&home, "tick", &Entry { at: 9, cause: "login".into(), result: "held".into(), ok: false, ran: false });
+        let r = get(&home, "tick").unwrap();
+        assert_eq!((r.last_seen, r.last_run, r.run_count), (Some(9), None, 0));
+        // The engine turns a looping rule off with its reason.
+        stop(&home, "tick", "stopped: a loop").unwrap();
+        let r = get(&home, "tick").unwrap();
+        assert!(!r.enabled);
+        assert_eq!(r.last_result.as_deref(), Some("stopped: a loop"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn file_rules_that_feed_each_other_are_refused() {
+        let home = fake_home("loops");
+        let mv = |name: &str, dir: &str, to: &str| json!({ "name": name, "trigger": { "type": "file_created", "dir": dir }, "actions": [ { "type": "move_file", "to": to } ] });
+        create(&home, &mv("A to B", "~/A", "~/B")).unwrap();
+        create(&home, &mv("B to C", "~/B", "~/C")).unwrap();
+        let e = create(&home, &mv("C to A", "~/C", "~/A/")).unwrap_err().join("\n");
+        assert!(e.contains("loop") && e.contains("A to B") && e.contains("C to A"), "{e}");
+        // Off, it closes no loop; turning it on through an update is refused.
+        let mut off = mv("C to A", "~/C", "~/A");
+        off["enabled"] = json!(false);
+        create(&home, &off).unwrap();
+        assert!(set_enabled(&home, "c-to-a", true).unwrap_err().contains("loop"));
+        // A single rule into its own folder is refused when parsed.
+        let e = create(&home, &mv("Self", "~/Inbox", "~/Inbox")).unwrap_err().join("\n");
+        assert!(e.contains("watches that folder"), "{e}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

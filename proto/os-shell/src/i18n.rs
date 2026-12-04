@@ -172,7 +172,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "automation" => ("AUTOMATION", "OTOMASYON"),
         "rules_app" => ("Automations", "Otomasyonlar"),
         "rule_failed" => ("Did not finish: {}", "Tamamlanamadı: {}"),
-        "rule_guarded" => ("Skipped: more than {} runs in a minute", "Atlandı: bir dakikada {} kereden fazla çalıştı"),
+        "rule_stopped" => (
+            "Turned off: it ran {} times within minutes, which looks like a loop. Check it in Settings > Automations",
+            "Kapatıldı: birkaç dakikada {} kez çalıştı, döngü gibi görünüyor. Ayarlar > Otomasyonlar'dan bak",
+        ),
         "skipped_none" => ("{} skipped: no free model available", "{} atlandı: ücretsiz model yok"),
         "skipped_resting" => ("{} skipped: {}, free models back at {}", "{} atlandı: {}, ücretsiz modeller {} itibarıyla geri"),
         "cool_until" => ("UNTIL {}", "TEKRAR {}"),

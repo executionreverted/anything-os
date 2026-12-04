@@ -64,40 +64,14 @@ pub fn expand_home(p: &str) -> PathBuf {
     }
 }
 
-/// Files the agent must never write through os-mcp: its own config, the OS config, the user's grants and
-/// settings, keys, the shell's state (inbox, reminders) and the memory store (only the memory tools write it).
+/// Files the agent must never write through os-mcp (os-protect holds the list; os-rules uses it too).
 pub fn is_protected(path: &Path) -> bool {
-    let home = home_dir();
-    let dirs = [
-        home.join(".config/opencode"),
-        home.join(".ssh"),
-        home.join(".gnupg"),
-        home.join(".local/state/os-shell"),
-        home.join(".local/share/os/memory"),
-        PathBuf::from("/etc/os"),
-    ];
-    let files = [home.join(".config/os/settings.json"), home.join(".config/os/grants.json")];
-    dirs.iter().any(|d| path.starts_with(d)) || files.iter().any(|f| path == f)
+    os_protect::is_protected(path, &home_dir())
 }
 
 /// A user-visible place in the home folder: under ~ and with no hidden (dot) folder on the way.
 pub fn is_plain_home_path(path: &Path) -> bool {
-    let Ok(rest) = path.strip_prefix(home_dir()) else { return false };
-    rest.components().all(|c| !c.as_os_str().to_string_lossy().starts_with('.'))
-        && rest.components().next().is_some()
+    os_protect::is_plain_home_path(path, &home_dir())
 }
 
-/// Normalizes "a/b/../c" without touching the disk (the path may not exist yet).
-pub fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
-}
+pub use os_protect::normalize;

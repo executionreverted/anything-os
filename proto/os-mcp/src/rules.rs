@@ -1,13 +1,17 @@
 //! Automation rules (os-rules): the agent compiles the user's sentence into a rule and saves it; the
 //! shell's engine runs it without a model (rules.rs there watches ~/.config/os/rules and reloads).
 //! rule_test is a dry run: when it would trigger next, whether its conditions hold now, what it would do.
+//! A rule saved here is the agent's (created_by is always "agent"): one with an agent prompt is saved off
+//! and waits for the user to turn it on in Settings > Automations (a quiet notification says so); a
+//! change to its trigger, conditions or actions turns it off again (os-rules `hold_for_user`).
+use crate::inbox;
 use crate::ostools::cmd::run;
-use crate::paths::{artifacts_dir, home_dir, now_secs};
+use crate::paths::{artifacts_dir, home_dir, now_secs, ui_lang};
 use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use chrono::Local;
 use os_rules::ctx::{Snapshot, WsRef};
 use os_rules::describe::{self, Lang};
-use os_rules::model::Action;
+use os_rules::model::{hold_for_user, Action};
 use os_rules::{store, Rule};
 use serde_json::{json, Value};
 
@@ -28,7 +32,8 @@ tile {op: refresh|open|pin|unpin|retire, id} | move_file/copy_file {to, from?: d
 overwrites} | setting {key: power_profile|dnd|volume|brightness, value} | activity {title, kind?: timer (default; needs \
 minutes)|progress|media|call|build|download|custom, minutes?: 1-1440} (a Live Activity in the Island) | agent {prompt} (an \
 automation turn on free models; \
-at most every 30 min). Texts may use {file} {filename} {app} {workspace} {battery} {time} {date}.";
+at most every 30 min; saved off until the user turns it on). Texts may use {file} {filename} {app} {workspace} {battery} \
+{time} {date}; in an agent prompt the outside values ({file} {filename} {app} {workspace}) arrive as quoted data.";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -120,14 +125,31 @@ fn explain(r: &Rule) -> String {
     text
 }
 
+/// A rule held off for the user: a quiet notification tells them where to turn it on; the agent is told
+/// to say so.
+fn held(r: &Rule) -> String {
+    let tr = ui_lang() == "tr";
+    let (title, text) = if tr {
+        ("Yeni otomasyon", format!("\"{}\" ajana soruyor, bu yüzden kapalı: Ayarlar > Otomasyonlar'dan aç", r.name))
+    } else {
+        ("New automation", format!("\"{}\" asks the agent, so it waits for you: enable it in Settings > Automations", r.name))
+    };
+    let told = inbox::send(&format!("/notify {}", json!({ "title": title, "text": text, "level": "quiet" }))).is_ok();
+    format!(
+        "\nIt asks the agent, so it is saved OFF until the user enables it in Settings > Automations{}. Tell them so.",
+        if told { " (they got a notification)" } else { "" }
+    )
+}
+
 fn create(args: &Value) -> Outcome {
     let Some(rule) = opt(args, "rule").filter(|v| v.is_object()) else { return Err("rule: the rule as an object (see the description)".into()) };
     let mut v = rule.clone();
-    if v.get("created_by").is_none() {
-        v["created_by"] = json!("agent");
-    }
-    let r = store::create(&home_dir(), &v).map_err(errors)?;
-    ok(format!("Saved rule {} (\"{}\"), {}.\n{}", r.id, r.name, if r.enabled { "on" } else { "off" }, explain(&r)))
+    // Whatever the call says: the agent made it.
+    v["created_by"] = json!("agent");
+    let mut was_held = false;
+    let r = store::create_with(&home_dir(), &v, |r| was_held = hold_for_user(None, r)).map_err(errors)?;
+    let note = if was_held { held(&r) } else { String::new() };
+    ok(format!("Saved rule {} (\"{}\"), {}.{note}\n{}", r.id, r.name, if r.enabled { "on" } else { "off" }, explain(&r)))
 }
 
 fn line(r: &Rule) -> String {
@@ -161,8 +183,10 @@ fn list(_: &Value) -> Outcome {
 fn update(args: &Value) -> Outcome {
     let id = arg(args, "id");
     let changes = opt(args, "changes").ok_or("changes: the fields to replace, as an object")?;
-    let r = store::update(&home_dir(), id, changes).map_err(errors)?;
-    ok(format!("Updated rule {}.\n{}", r.id, explain(&r)))
+    let mut was_held = false;
+    let r = store::update_with(&home_dir(), id, changes, |old, new| was_held = hold_for_user(Some(old), new)).map_err(errors)?;
+    let note = if was_held { held(&r) } else { String::new() };
+    ok(format!("Updated rule {}.{note}\n{}", r.id, explain(&r)))
 }
 
 fn delete(args: &Value) -> Outcome {

@@ -7,3 +7,5 @@ description = "Automations: rule JSON the agent compiles from a sentence, valida
 [dependencies]
 serde_json = "1"
 chrono = "0.4"
+# The protected places (shared with os-mcp's file tools).
+os-protect = { path = "../os-protect" }

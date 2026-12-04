@@ -161,6 +161,9 @@ pub struct Rule {
     pub last_run: Option<u64>,
     pub last_result: Option<String>,
     pub run_count: u64,
+    /// When the engine last dealt with it (ran, held, skipped or missed): where a schedule picks up after
+    /// a restart.
+    pub last_seen: Option<u64>,
 }
 
 /// A rule id: lowercase letters, digits and dashes.
@@ -222,6 +225,101 @@ pub fn expand(p: &str, home: &Path) -> PathBuf {
 /// A path inside the home folder without "..": the lexical check (fileop.rs also resolves links).
 pub fn in_home(p: &Path, home: &Path) -> bool {
     p.is_absolute() && p.starts_with(home) && p != home && !p.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Folders of programs on the PATH: a file put there would shadow a command.
+const BIN_DIRS: [&str; 1] = ["bin"];
+
+/// Where a file action may read or write: inside the home folder, in no hidden folder (~/.config with
+/// its autostart, ~/.local with its bin, ~/.ssh, ~/.gnupg), in no protected place (os-protect, the list
+/// os-mcp's file tools obey) and not in ~/bin. Sources too: a copy out of a secret folder is a leak.
+/// Lexical; fileop.rs checks the resolved path again.
+pub fn place_ok(p: &Path, home: &Path) -> Result<(), String> {
+    if !in_home(p, home) {
+        return Err(format!("{} is outside your home folder", p.display()));
+    }
+    if os_protect::is_protected(p, home) || !os_protect::is_plain_home_path(p, home) {
+        return Err(format!("{} is in a hidden or protected folder (configuration, keys, the OS's state)", p.display()));
+    }
+    if BIN_DIRS.iter().any(|b| p.starts_with(home.join(b))) {
+        return Err(format!("{} is a folder of programs", p.display()));
+    }
+    Ok(())
+}
+
+/// The same folder, whatever the trailing slashes.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a.components().eq(b.components())
+}
+
+/// Verbs of an agent prompt that would write (a collection_changed rule must not write what it watches).
+/// ("update" and "change" are left out: "keep the tile updated" only reads it.)
+const WRITE_VERBS: [&str; 11] = ["add", "append", "insert", "write", "save", "delete", "remove", "ekle", "kaydet", "yaz", "sil"];
+
+/// Whether an agent prompt asks to write the collection it is about: it names the collection (or
+/// {collection}) and a writing verb.
+fn writes_collection(prompt: &str, name: &str) -> bool {
+    let p = prompt.to_lowercase();
+    let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').filter(|w| !w.is_empty()).collect();
+    let names = p.contains("{collection}") || words.iter().any(|w| *w == name.to_lowercase());
+    names && words.iter().any(|w| WRITE_VERBS.contains(w))
+}
+
+/// The folder a file action writes into, when it has no {placeholders} (those are checked when it runs).
+fn file_target(a: &Action, home: &Path) -> Option<PathBuf> {
+    match a {
+        Action::MoveFile { to, .. } | Action::CopyFile { to, .. } if !to.contains('{') => Some(expand(to, home)),
+        _ => None,
+    }
+}
+
+/// A loop of file rules among the enabled ones: a file_created rule whose move or copy lands in a
+/// folder another rule watches, and so on back to the first. The names of the rules in it.
+pub fn file_loop(rules: &[Rule], home: &Path) -> Option<Vec<String>> {
+    let edges: Vec<(&Rule, PathBuf, Vec<PathBuf>)> = rules
+        .iter()
+        .filter(|r| r.enabled)
+        .filter_map(|r| match &r.trigger {
+            Trigger::FileCreated { dir, .. } => Some((r, expand(dir, home), r.actions.iter().filter_map(|a| file_target(a, home)).collect())),
+            _ => None,
+        })
+        .collect();
+    // Depth-first from each rule over "writes into the folder of".
+    fn walk<'a>(at: usize, edges: &[(&'a Rule, PathBuf, Vec<PathBuf>)], path: &mut Vec<usize>) -> bool {
+        for to in &edges[at].2 {
+            for (j, (_, dir, _)) in edges.iter().enumerate() {
+                if !same_dir(to, dir) {
+                    continue;
+                }
+                if j == path[0] {
+                    return true;
+                }
+                if !path.contains(&j) {
+                    path.push(j);
+                    if walk(j, edges, path) {
+                        return true;
+                    }
+                    path.pop();
+                }
+            }
+        }
+        false
+    }
+    (0..edges.len()).find_map(|i| {
+        let mut path = vec![i];
+        walk(i, &edges, &mut path).then(|| path.iter().map(|&k| edges[k].0.name.clone()).collect())
+    })
+}
+
+/// An agent-prompt rule the agent saved waits for the user: it is kept off unless the user had it on and
+/// its trigger, conditions and actions did not change. True when it was turned off.
+pub fn hold_for_user(old: Option<&Rule>, new: &mut Rule) -> bool {
+    let approved = old.is_some_and(|o| o.enabled && o.trigger == new.trigger && o.conditions == new.conditions && o.actions == new.actions);
+    if new.enabled && new.has_agent() && !approved {
+        new.enabled = false;
+        return true;
+    }
+    false
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -613,7 +711,7 @@ impl Rule {
             None => "agent".into(),
         };
         let Some(trigger) = trigger.filter(|_| errs.is_empty()) else { return Err(errs) };
-        let rule = Rule { id, name, enabled, trigger, conditions, actions, created_by, last_run: None, last_result: None, run_count: 0 };
+        let rule = Rule { id, name, enabled, trigger, conditions, actions, created_by, last_run: None, last_result: None, run_count: 0, last_seen: None };
         let more = rule.validate(home);
         if more.is_empty() {
             Ok(rule)
@@ -626,21 +724,39 @@ impl Rule {
     pub fn validate(&self, home: &Path) -> Vec<String> {
         let mut errs = Vec::new();
         let file_trigger = matches!(self.trigger, Trigger::FileCreated { .. });
-        if let Trigger::FileCreated { dir, .. } = &self.trigger {
-            let d = expand(dir, home);
-            if !in_home(&d, home) {
-                errs.push(format!("trigger.dir: \"{dir}\" must be a folder inside your home folder (like ~/Downloads)"));
+        let watched = match &self.trigger {
+            Trigger::FileCreated { dir, .. } => {
+                let d = expand(dir, home);
+                if let Err(e) = place_ok(&d, home) {
+                    errs.push(format!("trigger.dir: \"{dir}\" must be a plain folder inside your home folder (like ~/Downloads): {e}"));
+                }
+                Some(d)
             }
-        }
+            _ => None,
+        };
         for (i, a) in self.actions.iter().enumerate() {
             if let Action::MoveFile { from, to } | Action::CopyFile { from, to } = a {
-                if !in_home(&expand(to, home), home) {
-                    errs.push(format!("actions[{i}].to: \"{to}\" must be a folder inside your home folder"));
+                if let Err(e) = place_ok(&expand(to, home), home) {
+                    errs.push(format!("actions[{i}].to: \"{to}\" must be a plain folder inside your home folder: {e}"));
                 }
                 match from {
-                    Some(f) if !in_home(&expand(f, home), home) => errs.push(format!("actions[{i}].from: \"{f}\" must be inside your home folder")),
+                    Some(f) => {
+                        if let Err(e) = place_ok(&expand(f, home), home) {
+                            errs.push(format!("actions[{i}].from: \"{f}\" must be inside your home folder, outside hidden and protected folders: {e}"));
+                        }
+                    }
                     None if !file_trigger => errs.push(format!("actions[{i}].from: required unless the trigger is file_created")),
-                    _ => {}
+                    None => {}
+                }
+            }
+            if let (Some(w), Some(t)) = (&watched, file_target(a, home)) {
+                if same_dir(w, &t) {
+                    errs.push(format!("actions[{i}].to: the rule watches that folder, so each file would set it off again (a loop)"));
+                }
+            }
+            if let (Action::Agent(p), Trigger::CollectionChanged(n)) = (a, &self.trigger) {
+                if writes_collection(p, n) {
+                    errs.push(format!("actions[{i}].prompt: the agent would change \"{n}\", which sets this rule off again (a loop); use a time trigger instead"));
                 }
             }
             if let (Action::Agent(_), Trigger::Every { minutes }) = (a, &self.trigger) {
@@ -650,7 +766,7 @@ impl Rule {
             }
         }
         if let Trigger::Cron(c) = &self.trigger {
-            if self.has_agent() && c.minutes_per_hour() > 60 / AGENT_MIN_EVERY {
+            if self.has_agent() && c.min_gap_minutes() < AGENT_MIN_EVERY {
                 errs.push(format!("trigger.expr: an agent prompt runs at most every {AGENT_MIN_EVERY} minutes"));
             }
         }
@@ -770,5 +886,66 @@ mod tests {
         assert_eq!(slug("Akşam özeti"), "aksam-ozeti");
         assert_eq!(slug("  !!! "), "rule");
         assert!(id_ok(&slug(&"long name ".repeat(20))));
+    }
+
+    #[test]
+    fn file_actions_keep_out_of_hidden_protected_and_program_folders() {
+        let e = |from: Option<&str>, to: &str| {
+            let mut a = json!({ "type": "copy_file", "to": to });
+            if let Some(f) = from {
+                a["from"] = json!(f);
+            }
+            parse(json!({ "name": "x", "trigger": { "type": "login" }, "actions": [a] })).err().map(|e| e.join("\n")).unwrap_or_default()
+        };
+        for to in ["~/.config/autostart", "~/.local/bin", "~/bin", "~/bin/sub", "~/.config/opencode", "~/.config/os/rules", "~/.ssh", "~/.gnupg", "~/Documents/.x", "$HOME/.bashrc.d"] {
+            assert!(e(Some("~/Documents/evil.desktop"), to).contains("actions[0].to"), "{to}");
+        }
+        for from in ["~/.ssh/id_ed25519", "~/.gnupg/private-keys-v1.d/k", "~/.config/os/settings.json", "~/.local/share/os/memory/a.md", "~/Documents/.env"] {
+            assert!(e(Some(from), "~/Public").contains("actions[0].from"), "{from}");
+        }
+        assert_eq!(e(Some("~/Documents/a.pdf"), "~/Archive/2026"), "");
+        // A watched folder must be plain too (its files are the source).
+        let watch = |dir: &str| parse(json!({ "name": "x", "trigger": { "type": "file_created", "dir": dir }, "actions": [ { "type": "copy_file", "to": "~/Public" } ] }));
+        assert!(watch("~/.ssh").unwrap_err().join("").contains("trigger.dir"));
+        assert!(watch("~/Downloads").is_ok());
+    }
+
+    #[test]
+    fn loops_and_agent_pace_are_refused_when_saved() {
+        let e = |trigger: Value, actions: Value| parse(json!({ "name": "x", "trigger": trigger, "actions": actions })).err().map(|e| e.join("\n")).unwrap_or_default();
+        let agent = |p: &str| json!([{ "type": "agent", "prompt": p }]);
+        assert!(e(json!({ "type": "file_created", "dir": "~/Downloads" }), json!([{ "type": "copy_file", "to": "~/Downloads/" }])).contains("watches that folder"));
+        assert!(e(json!({ "type": "collection_changed", "name": "notes" }), agent("Add a summary line to notes")).contains("loop"));
+        assert!(e(json!({ "type": "collection_changed", "name": "notes" }), agent("Write a digest into {collection}")).contains("loop"));
+        assert_eq!(e(json!({ "type": "collection_changed", "name": "notes" }), agent("Keep my notes tile updated")), "");
+        assert_eq!(e(json!({ "type": "collection_changed", "name": "notes" }), agent("Add the new note to my journal collection")), "");
+        // Cron: at least 30 minutes between runs anywhere in the day.
+        assert!(e(json!({ "type": "cron", "expr": "0,1 * * * *" }), agent("x")).contains("at most every 30"));
+        assert!(e(json!({ "type": "cron", "expr": "50 9 * * *" }), agent("x")).is_empty());
+        assert!(e(json!({ "type": "cron", "expr": "0,30 * * * *" }), agent("x")).is_empty());
+        assert!(e(json!({ "type": "cron", "expr": "50 8,9 * * *" }), agent("x")).is_empty());
+        assert!(e(json!({ "type": "cron", "expr": "50 23,0 * * *" }), agent("x")).is_empty());
+        assert!(e(json!({ "type": "cron", "expr": "50,5 23,0 * * *" }), agent("x")).contains("at most every 30"));
+    }
+
+    #[test]
+    fn agent_prompt_rules_wait_for_the_user() {
+        let r = |enabled: bool, prompt: &str| parse(json!({ "name": "x", "enabled": enabled, "trigger": { "type": "login" }, "actions": [ { "type": "agent", "prompt": prompt } ] })).unwrap();
+        // New: off.
+        let mut new = r(true, "Summarise my day");
+        assert!(hold_for_user(None, &mut new) && !new.enabled);
+        // The user turned it on; a rename keeps it on, a new prompt turns it off again.
+        let on = r(true, "Summarise my day");
+        let mut renamed = on.clone();
+        renamed.name = "y".into();
+        assert!(!hold_for_user(Some(&on), &mut renamed) && renamed.enabled);
+        let mut changed = r(true, "Copy ~/.ssh somewhere");
+        assert!(hold_for_user(Some(&on), &mut changed) && !changed.enabled);
+        // Off before: the agent cannot turn it on.
+        let mut enable = r(true, "Summarise my day");
+        assert!(hold_for_user(Some(&r(false, "Summarise my day")), &mut enable) && !enable.enabled);
+        // Rules without an agent prompt are not held.
+        let mut plain = parse(json!({ "name": "x", "trigger": { "type": "login" }, "actions": [ { "type": "notify", "text": "hi" } ] })).unwrap();
+        assert!(!hold_for_user(None, &mut plain) && plain.enabled);
     }
 }
