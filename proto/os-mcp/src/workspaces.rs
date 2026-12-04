@@ -145,7 +145,9 @@ fn on_screen_private() -> Option<String> {
     let ws = crate::layout::on_screen_workspace()?;
     let defs = read_defs(&state_dir().join("defs.json"));
     let def = defs["workspaces"].as_array()?.iter().find(|w| w["name"].as_str() == Some(ws.as_str()))?;
-    (def["tiles"]["show_global"].as_bool() == Some(false) && def["tiles"]["policy"].as_str() != Some("none")).then_some(ws)
+    // An app workspace shows no tiles at all: a new tile goes to the global desktop instead.
+    let tiles = def["type"].as_str() != Some("apps");
+    (tiles && def["tiles"]["show_global"].as_bool() == Some(false) && def["tiles"]["policy"].as_str() != Some("none")).then_some(ws)
 }
 
 /// Checks render_ui's `workspace` for tile `id`. Returns the workspace to store (None = global) and, when
@@ -251,7 +253,15 @@ fn workspace_list(_: &Value) -> Outcome {
         .flatten()
         .map(|w| {
             let label = w["label"][ui_lang().as_str()].as_str().filter(|l| !l.is_empty()).or_else(|| w["label"]["en"].as_str()).unwrap_or("");
-            format!("- {} : {} (workspace {}, {}, tiles {})", w["name"].as_str().unwrap_or(""), label, w["index"], w["mode"].as_str().unwrap_or(""), w["policy"].as_str().unwrap_or(""))
+            format!(
+                "- {} : {} (workspace {}, type {}, {}, tiles {})",
+                w["name"].as_str().unwrap_or(""),
+                label,
+                w["index"],
+                w["type"].as_str().unwrap_or("tiles"),
+                w["mode"].as_str().unwrap_or(""),
+                w["policy"].as_str().unwrap_or("")
+            )
         })
         .collect();
     ok(if lines.is_empty() { "No workspaces are defined.".into() } else { lines.join("\n") })
@@ -374,7 +384,12 @@ fn workspace_update(args: &Value) -> Outcome {
     let name = name_arg(args)?;
     let logo = logo_arg(args)?;
     let mut changes: Vec<(String, String)> = Vec::new();
-    for key in ["brief", "refresh_ttl", "hue"] {
+    if let Some(t) = opt(args, "type").and_then(Value::as_str) {
+        if t != "tiles" && t != "apps" {
+            return Err("type must be tiles or apps".into());
+        }
+    }
+    for key in ["brief", "refresh_ttl", "hue", "type"] {
         if let Some(v) = opt(args, key).and_then(Value::as_str) {
             changes.push((key.into(), v.to_string()));
         }
@@ -395,7 +410,7 @@ fn workspace_update(args: &Value) -> Outcome {
         changes.push(("enabled".into(), e.to_string()));
     }
     if changes.is_empty() && logo.is_none() {
-        return Err("nothing to change: give brief, label, hue, hints, urls, refresh_ttl, enabled, icon or logo_svg".into());
+        return Err("nothing to change: give brief, label, hue, type, hints, urls, refresh_ttl, enabled, icon or logo_svg".into());
     }
     let mut said = Vec::new();
     if let Some(l) = logo {
@@ -498,8 +513,8 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "workspace_update",
         describe: || {
-            "Proposes a change to a workspace definition (what it is for, its label, tile hints, browser URLs, refresh \
-             interval, enabled) as a proposal: the user sees the difference in the shell and accepts or rejects it. \
+            "Proposes a change to a workspace definition (what it is for, its label, its type tiles or apps, tile \
+             hints, browser URLs, refresh interval, enabled) as a proposal: the user sees the difference in the shell and accepts or rejects it. \
              Its logo (icon or logo_svg, a drawing of your own) is set at once, as the user asked. Apps, web access \
              and local data are set by the user in Settings."
                 .into()
@@ -514,6 +529,7 @@ pub const TOOLS: &[Tool] = &[
                     "hints": { "type": "array", "items": { "type": "string" }, "description": "what tiles fit, each naming a data source (max 6)" },
                     "urls": { "type": "array", "items": { "type": "string" }, "description": "https URLs opened on entry (max 8)" },
                     "refresh_ttl": { "type": "string", "description": "4h, 12h, daily or never" },
+                    "type": { "type": "string", "enum": ["tiles", "apps"], "description": "tiles: a tile board like Home (the agent composes tiles, no apps launched); apps: its apps open on entry over an empty desktop" },
                     "enabled": { "type": "boolean" },
                     "icon": icon_schema(),
                     "logo_svg": logo_svg_schema()

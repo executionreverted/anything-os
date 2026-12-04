@@ -27,11 +27,16 @@ Workspaces 1-9 are intent workspaces defined in TOML: defaults in `/etc/os/works
 focus 2, fun 3), the user's own and overridden ones in `~/.config/os/workspaces/`. A definition has a
 `brief` (what it is for), `label`, `icon`, `hue` (a plate), `[layout] mode` (tiled, monocle or
 floating), `[[apps]]` from the allowlist `/etc/os/workspaces/apps.toml`, `[browser] urls`, and
-`[tiles]` (policy agent or fixed, `max`, `show_global`, `web`, `local`, `hints`). On entry the
-workspace's tiles are composed (tile ids start with `ws-`; leave them to their workspace).
+`[tiles]` (policy agent or fixed, `compose_hint`, `show_global`, `web`, `local`, `hints`).
 
-The agent never writes these files: `workspace_update` proposes a change (brief, label, hints, URLs,
-refresh, enabled, hue) and `workspace_create` proposes a new one on a free number; the user accepts
+Each workspace has a `type`: `tiles` (a tile board like Home: on entry its tiles are composed, global
+tiles show when `show_global` says so, no app is launched) or `apps` (its `[[apps]]` open on entry
+and tile into the layout; the desktop shows no tiles and nothing is composed; its own tiles are kept
+hidden). Without the key, policy none plus apps reads as `apps`, anything else as `tiles`. Switching
+type changes only that key. Tile ids of a workspace start with `ws-`; leave them to their workspace.
+
+The agent never writes these files: `workspace_update` proposes a change (brief, label, type, hints,
+URLs, refresh, enabled, hue) and `workspace_create` proposes a new one on a free number; the user accepts
 or rejects in the shell. Apps, web access and local data are consent settings the user sets in
 Settings > Workspaces. `workspace_refresh` recomposes a workspace on its next visit.
 

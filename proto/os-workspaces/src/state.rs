@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use crate::defs::{Def, Policy, Ttl};
+use crate::defs::{Def, Ttl};
 use crate::paths::Paths;
 use crate::util::{self, Time};
 
@@ -113,7 +113,7 @@ pub fn update<R>(paths: &Paths, name: &str, f: impl FnOnce(&mut WsState) -> R) -
 
 /// Why a workspace is stale, or None.
 pub fn stale_reason(def: &Def, st: &WsState, now: &Time) -> Option<&'static str> {
-    if def.policy != Policy::Agent {
+    if !def.agent_composes() {
         return None;
     }
     if st.failures_on(&util::day(now)) >= 2 {

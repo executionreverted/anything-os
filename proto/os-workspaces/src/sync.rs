@@ -23,6 +23,8 @@ pub fn defs_json(loaded: &Loaded, caps: &Value) -> Value {
         list.push(json!({
             "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "icon": d.icon,
             "hue": d.hue,
+            // Tiles or apps: the shell hides the desktop's tiles on an app workspace.
+            "type": d.kind.as_str(),
             "mode": d.mode.as_str(),
             "columns": d.columns.iter().map(|(s, f)| json!({ "slot": s, "fraction": f })).collect::<Vec<_>>(),
             "default_slot": d.default_slot,

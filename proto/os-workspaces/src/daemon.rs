@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::apply;
 use crate::ctl;
-use crate::defs::{Loaded, Policy};
+use crate::defs::Loaded;
 use crate::hypr::{self, Hypr};
 use crate::paths::Paths;
 use crate::state::{self, Consent, Settings};
@@ -471,7 +471,7 @@ impl Daemon {
 
     fn maybe_compose(&mut self, id: i64, reason: &str, background: bool) -> bool {
         let Some(def) = self.loaded.by_index(id).cloned() else { return false };
-        if def.policy != Policy::Agent {
+        if !def.agent_composes() {
             return false;
         }
         if !self.layer2_ready() {

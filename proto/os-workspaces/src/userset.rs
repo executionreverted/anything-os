@@ -17,10 +17,10 @@ use os_wsfiles::logo;
 
 /// The keys `set` takes, as the shell's menu names them.
 /// `enabled` takes a cartridge out of the bar and puts it back (the bar's shelf, wsmenu.rs "Eject").
-pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
+pub const SET_KEYS: &[&str] = &["label.en", "label.tr", "hue", "icon", "logo", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
 
 /// Keys `reset` removes from the user file (`tiles.max` is the older name of `tiles.compose_hint`).
-const RESET_KEYS: &[&str] = &["label", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
+const RESET_KEYS: &[&str] = &["label", "hue", "icon", "type", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "tiles.max"];
 
 fn bool_of(v: &str) -> Result<bool, String> {
     match v {
@@ -80,6 +80,9 @@ pub fn set_key(doc: &mut DocumentMut, key: &str, v: &str) -> Result<(), String> 
             }
         }
         "logo" => doc["icon"] = value(logo::CUSTOM),
+        // Tiles or apps: only the key changes; policy, apps and the rest stay, so switching back loses nothing.
+        "type" if defs::WsType::parse(v).is_some() => doc["type"] = value(v),
+        "type" => return Err("type must be tiles or apps".into()),
         "layout.mode" if ["floating", "tiled", "monocle"].contains(&v) => table(doc, "layout")["mode"] = value(v),
         "layout.mode" => return Err("layout.mode must be floating, tiled or monocle".into()),
         "tiles.policy" if ["agent", "fixed", "none"].contains(&v) => table(doc, "tiles")["policy"] = value(v),
@@ -396,6 +399,34 @@ hue = \"mint\"
         assert_eq!((d.index, d.label("en"), d.icon.as_str(), d.hue.as_deref()), (1, "Desk", "dot", Some("mint")));
         assert!(d.confirmed, "plain settings need no review");
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let _ = std::fs::remove_dir_all(&p.home);
+    }
+
+    #[test]
+    fn the_type_switches_and_resets_without_losing_anything() {
+        let p = scratch("type");
+        let focus = |p: &Paths| defs::load_all(p).by_name("focus").cloned().unwrap();
+        let home = defs::load_all(&p).by_name("work").cloned().unwrap();
+        assert_eq!((home.kind, home.kind_set), (defs::WsType::Tiles, true), "Home is a tile board");
+        let f = focus(&p);
+        assert_eq!(f.kind, defs::WsType::Apps, "Focus opens its terminal over an empty desktop");
+        let apps_before: Vec<String> = f.apps.iter().map(|a| a.app.clone()).collect();
+        set(&p, "focus", "type", "tiles").unwrap();
+        let t = focus(&p);
+        assert_eq!(t.kind, defs::WsType::Tiles);
+        assert!(!t.launches_apps());
+        assert_eq!((t.policy, t.show_global), (f.policy, f.show_global), "only the key changed");
+        assert_eq!(t.apps.iter().map(|a| a.app.clone()).collect::<Vec<_>>(), apps_before, "its apps are kept");
+        assert!(t.confirmed, "a plain setting: nothing to review");
+        let file = std::fs::read_to_string(p.config.join("focus.toml")).unwrap();
+        assert!(file.contains("type = \"tiles\"") && !file.contains("[[apps]]"), "{file}");
+        set(&p, "focus", "type", "apps").unwrap();
+        assert_eq!(focus(&p).kind, defs::WsType::Apps);
+        assert!(set(&p, "focus", "type", "both").is_err());
+        set(&p, "focus", "type", "tiles").unwrap();
+        assert!(reset(&p, "focus").unwrap());
+        assert_eq!(focus(&p).kind, defs::WsType::Apps, "reset: the default's type again");
+        assert!(!p.config.join("focus.toml").exists(), "nothing of the user's left");
         let _ = std::fs::remove_dir_all(&p.home);
     }
 

@@ -71,6 +71,46 @@ impl Policy {
     }
 }
 
+/// What a workspace is (the top-level `type` key): a tile board like Home, or an app workspace whose
+/// [[apps]] open on entry over an empty desktop. The type decides behaviour; the other fields stay as
+/// written, so switching back and forth loses nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WsType {
+    /// The desktop is a tile board: the agent composes (when `tiles.policy` is agent), global tiles show
+    /// when `tiles.show_global` says so, and no app is launched on entry.
+    Tiles,
+    /// The [[apps]] launch on entry and tile into the layout; the desktop is only the backdrop: no
+    /// composing, no global tiles, the workspace's own tiles kept but hidden.
+    Apps,
+}
+
+impl WsType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WsType::Tiles => "tiles",
+            WsType::Apps => "apps",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<WsType> {
+        match s {
+            "tiles" => Some(WsType::Tiles),
+            "apps" => Some(WsType::Apps),
+            _ => None,
+        }
+    }
+
+    /// The type of a file without the key (back-compat): an agent that adds no tiles plus apps to open
+    /// is an app workspace; anything else is a tile board.
+    pub fn derive(policy: Policy, has_apps: bool) -> WsType {
+        if policy == Policy::None && has_apps {
+            WsType::Apps
+        } else {
+            WsType::Tiles
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AppEntry {
     pub app: String,
@@ -109,6 +149,10 @@ pub struct Def {
     pub icon: String,
     /// Its plate hue (`HUES`), None: neutral.
     pub hue: Option<String>,
+    /// Tiles or apps (`type`, derived from policy and apps when absent).
+    pub kind: WsType,
+    /// True when `type` was written in the file (false: derived).
+    pub kind_set: bool,
     pub compose_manual: bool,
     pub ttl: Ttl,
     pub ttl_text: String,
@@ -175,6 +219,21 @@ impl Def {
 
     pub fn has_column(&self, slot: &str) -> bool {
         self.columns.iter().any(|(s, _)| s == slot)
+    }
+
+    /// The agent composes this workspace's tiles: a tile board whose policy is agent.
+    pub fn agent_composes(&self) -> bool {
+        self.kind == WsType::Tiles && self.policy == Policy::Agent
+    }
+
+    /// Its [[apps]] are launched on entry: only an app workspace.
+    pub fn launches_apps(&self) -> bool {
+        self.kind == WsType::Apps
+    }
+
+    /// The tiles that belong to no workspace show here: a tile board that shows them.
+    pub fn shows_global(&self) -> bool {
+        self.kind == WsType::Tiles && self.show_global
     }
 }
 
@@ -362,7 +421,7 @@ pub const COMPOSE_HINT: i64 = 4;
 pub const COMPOSE_HINT_MAX: i64 = 24;
 
 const TOP_KEYS: &[&str] = &[
-    "name", "index", "label", "icon", "hue", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
+    "name", "index", "label", "icon", "hue", "type", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
     "layout", "apps", "browser", "tiles", "habits",
 ];
 
@@ -522,6 +581,16 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     if hue.as_deref().is_some_and(|h| !HUES.contains(&h)) {
         p.errs.push(format!("hue must be one of {}", HUES.join(", ")));
     }
+    let kind_raw = match p.str("type") {
+        None => None,
+        Some(k) => match WsType::parse(&k) {
+            Some(k) => Some(k),
+            None => {
+                p.errs.push("type must be tiles or apps".into());
+                None
+            }
+        },
+    };
     let enabled = p.bool("enabled", true);
     let brief = p.str("brief").unwrap_or_default();
     if brief.chars().count() > 600 {
@@ -780,6 +849,7 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         local,
         fixed,
     };
+    let kind = kind_raw.unwrap_or_else(|| WsType::derive(policy, !apps.is_empty()));
     Ok(Def {
         name: stem.to_string(),
         index,
@@ -787,6 +857,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         label_tr,
         icon,
         hue,
+        kind,
+        kind_set: kind_raw.is_some(),
         compose_manual,
         ttl,
         ttl_text,
@@ -1128,6 +1200,40 @@ max = \"lots\"
         let c = parse_def("work", &WORK.replace("tiled", "monocle"), &allow()).unwrap();
         assert_ne!(a.sens.hash(), b.sens.hash());
         assert_eq!(a.sens.hash(), c.sens.hash());
+    }
+
+    #[test]
+    fn the_type_is_read_or_derived() {
+        // WORK has apps and the default policy (agent): a tile board.
+        let d = parse_def("work", WORK, &allow()).unwrap();
+        assert_eq!((d.kind, d.kind_set), (WsType::Tiles, false));
+        assert!(d.agent_composes() && !d.launches_apps() && d.shows_global());
+        // Policy none plus apps: an app workspace (Focus before the key).
+        let focus = WORK.replace("[tiles]
+", "[tiles]
+policy = \"none\"
+");
+        let f = parse_def("work", &focus, &allow()).unwrap();
+        assert_eq!((f.kind, f.kind_set), (WsType::Apps, false));
+        assert!(!f.agent_composes() && f.launches_apps() && !f.shows_global());
+        // Policy none without apps: still tiles (an empty board the user fills).
+        let bare = parse_def("x", "index = 2
+[tiles]
+policy = \"none\"
+", &allow()).unwrap();
+        assert_eq!(bare.kind, WsType::Tiles);
+        // The key wins over the derivation, both ways, and the other fields stay as written.
+        let t = parse_def("work", &format!("type = \"tiles\"
+{focus}"), &allow()).unwrap();
+        assert_eq!((t.kind, t.kind_set, t.policy), (WsType::Tiles, true, Policy::None));
+        assert!(!t.agent_composes() && !t.launches_apps());
+        let a = parse_def("work", &format!("type = \"apps\"
+{WORK}"), &allow()).unwrap();
+        assert_eq!((a.kind, a.policy, a.show_global), (WsType::Apps, Policy::Agent, true));
+        assert!(!a.agent_composes() && a.launches_apps() && !a.shows_global(), "apps: no composing, no globals");
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+        assert!(parse_def("work", &format!("type = \"board\"
+{WORK}"), &allow()).is_err());
     }
 
     #[test]

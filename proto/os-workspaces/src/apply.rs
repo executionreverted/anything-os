@@ -75,7 +75,9 @@ pub fn apply(paths: &Paths, hypr: &Hypr, loaded: &Loaded, def: &Def, consent: &C
         return Ok(res);
     }
     let mut other_windows = !on_ws.is_empty();
-    for a in def.eff_apps() {
+    // Only an app workspace opens its [[apps]]; a tile board keeps them for when its type changes back.
+    let apps = if def.launches_apps() { def.eff_apps() } else { Vec::new() };
+    for a in apps {
         let Some(spec) = loaded.allow.resolve(&a.app) else {
             util::log(paths, &format!("launch skipped ws={} app={} reason=not_allowlisted", def.name, a.app));
             continue;

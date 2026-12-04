@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::apply;
 use crate::ctl;
-use crate::defs::{self, Def, Loaded, Policy};
+use crate::defs::{self, Def, Loaded};
 use crate::hypr::Hypr;
 use crate::paths::Paths;
 use crate::prompt;
@@ -25,8 +25,9 @@ usage: os-ws [--json] COMMAND
   prompt compose NAME --reason R [--lang en|tr]   print the compose prompt (exit 3 if not needed)
   mark-composed NAME [--by-shell] [--stop R] [--background]
   refresh NAME | override NAME [--clear] [--tile ID]
-  set NAME KEY VALUE | reset NAME  the user's plain settings (label.en label.tr hue icon logo layout.mode
+  set NAME KEY VALUE | reset NAME  the user's plain settings (label.en label.tr hue icon logo type layout.mode
                                   tiles.policy tiles.show_global tiles.compose_hint); reset = defaults
+                                  type: tiles (a tile board like Home) or apps (its apps open on entry, no tiles)
                                   icon: a Lucide name or dot; logo: an SVG file (sanitised), empty removes it
   propose NAME KEY VALUE | propose-new NAME --index N --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
@@ -327,7 +328,7 @@ fn def_json(paths: &Paths, d: &Def) -> Value {
     json!({
         "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "mode": d.mode.as_str(),
         "columns": d.columns.iter().map(|(s, f)| format!("{s}:{f}")).collect::<Vec<_>>(),
-        "default_slot": d.default_slot, "policy": d.policy.as_str(), "refresh_ttl": d.ttl_text,
+        "default_slot": d.default_slot, "type": d.kind.as_str(), "policy": d.policy.as_str(), "refresh_ttl": d.ttl_text,
         "compose": if d.compose_manual { "manual" } else { "on_entry" },
         "source": if d.from_user { "user" } else { "default" },
         "confirmed": d.confirmed, "sensitive_hash": d.sens.hash(),
@@ -353,10 +354,11 @@ fn list(paths: &Paths, json_mode: bool) -> i32 {
         for d in sorted {
             let st = state::load(paths, &d.name);
             s.push_str(&format!(
-                "{} {:<10} {:<8} {:<6} {}{}{}{}\n",
+                "{} {:<10} {:<8} {:<5} {:<6} {}{}{}{}\n",
                 d.index,
                 d.name,
                 d.mode.as_str(),
+                d.kind.as_str(),
                 d.policy.as_str(),
                 if d.from_user { "user" } else { "default" },
                 if d.confirmed { "" } else { ", UNCONFIRMED (using last confirmed content)" },
@@ -441,7 +443,7 @@ fn enter(paths: &Paths, rest: &[String], json_mode: bool) -> i32 {
     let st = state::load(paths, &def.name);
     let stale = if flag(rest, "--force") { Some("forced") } else { state::stale_reason(&def, &st, &util::now()) };
     let mut composed = false;
-    if def.policy == Policy::Agent && stale.is_some() && st.compose_pending_since.is_none() && consent.enabled == "on" {
+    if def.agent_composes() && stale.is_some() && st.compose_pending_since.is_none() && consent.enabled == "on" {
         composed = ctl::send(paths, json!({ "op": "compose", "ws": def.name, "reason": "user_request" }));
         if composed {
             state::update(paths, &def.name, |s| s.compose_pending_since = Some(util::fmt_time(&util::now())));
@@ -467,7 +469,7 @@ fn prompt_compose(paths: &Paths, name: &str, reason: &str, lang: Option<String>)
     };
     let now = util::now();
     let st = state::load(paths, name);
-    if def.policy != Policy::Agent {
+    if !def.agent_composes() {
         return 3;
     }
     if state::stale_reason(def, &st, &now).is_none() && reason != "user_request" {
@@ -553,7 +555,7 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
 // writes the user file and its confirmation.
 
 const PROPOSE_KEYS: &[&str] = &[
-    "brief", "label.en", "label.tr", "hue", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.compose_hint", "tiles.max", "tiles.hints",
+    "brief", "label.en", "label.tr", "hue", "type", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.compose_hint", "tiles.max", "tiles.hints",
     "browser.urls", "enabled",
 ];
 

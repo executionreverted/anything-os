@@ -3,6 +3,7 @@ index = 2
 label = { en = "Focus", tr = "Odak" }
 icon = "target"
 hue = "mint"
+type = "apps"                  # its [[apps]] open on entry over an empty desktop (no tiles shown)
 brief = "One task, no distractions."
 compose = "on_entry"
 refresh_ttl = "never"          # layer 1 only, zero LLM cost

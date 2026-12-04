@@ -6,6 +6,7 @@ index = 1
 label = { en = "Home", tr = "Ev" }
 icon = "dot"
 hue = "stone"
+type = "tiles"                 # a tile board: the agent composes it; its [[apps]] wait for type = "apps"
 brief = "Home: my main desktop. My everyday tiles live here: my todo list and recent projects, a terminal at hand."
 compose = "on_entry"
 refresh_ttl = "daily"          # live tiles cover changes during the day
