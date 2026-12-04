@@ -433,6 +433,9 @@ impl Shell {
 pub(crate) const DOCK_ZONE: f32 = 112.0;
 
 /// Opens the shell's windows: layer-shell surfaces when available, otherwise one normal window.
+/// The dock layer surface's height: everything the Island grows into above the dock must fit in it.
+pub(crate) const DOCK_H: f32 = 760.0;
+
 pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     input::bind_keys(cx);
     if open_layer_windows(cx, shell.clone()) {
@@ -463,7 +466,6 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         return false;
     }
     let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
-    const DOCK_H: f32 = 760.0;
 
     // The desktop sits on the Bottom layer over os-backdrop (Background): different layers keep that
     // order when either process restarts (inside one layer the newest surface would be on top).

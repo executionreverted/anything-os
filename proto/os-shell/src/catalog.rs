@@ -34,6 +34,12 @@ const CARD_GAP: f32 = 24.0;
 const CAPTION_H: f32 = 52.0;
 /// The tallest the panel grows: the screen less the top bar and the dock.
 const MAX_H: f32 = 820.0;
+/// Room the dock, its caption tabs and the gap take at the bottom of the dock layer surface.
+const DOCK_RESERVE: f32 = 170.0;
+
+fn catalog_height(vh: f32) -> f32 {
+    (vh - 150.0).clamp(360.0, MAX_H).min(crate::surfaces::DOCK_H - DOCK_RESERVE)
+}
 
 /// One widget's preview at one size: what os-mcp expanded (the view) and the data it binds.
 #[derive(Clone, Debug)]
@@ -381,10 +387,12 @@ impl Shell {
         Some(Target::new(w, self.catalog_h(), style::RADIUS_PANEL).detached())
     }
 
-    /// The panel's height: the screen less the top bar, the dock and some air.
+    /// The panel's height: the screen less the top bar, the dock and some air, and never taller than
+    /// the dock layer surface leaves above the dock (a taller panel was cut at the surface's top edge,
+    /// with the desktop showing through).
     fn catalog_h(&self) -> f32 {
         let vh = if self.desk.view_h > 0.0 { self.desk.view_h } else { 1000.0 };
-        (vh - 150.0).clamp(360.0, MAX_H)
+        catalog_height(vh)
     }
 
     /// A grid size in px on this desktop (the columns follow the screen; rows are fixed).
@@ -603,6 +611,15 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_fits_in_the_dock_surface_on_every_screen() {
+        for vh in [600.0, 800.0, 1080.0, 1440.0, 2160.0] {
+            let h = catalog_height(vh);
+            assert!(h + DOCK_RESERVE <= crate::surfaces::DOCK_H, "{vh}: {h}");
+            assert!(h >= 360.0 || vh < 510.0);
+        }
+    }
 
     fn sample() -> Value {
         json!({
