@@ -15,11 +15,6 @@
 //!   (SNAP), then a print head sweeps down the body (GLIDE) and the content settles up behind it.
 //!   A tile the agent built in front of the user (live.rs) needs neither: the ghost that held its
 //!   place becomes the tile where it stands and its content resolves over the skeleton (GLIDE).
-//! - **Docking.** A workspace's first tiled window docks its tiles in the tile column, its last one spreads
-//!   them out again: one wave in the same beat as the window's open or close animation. Each tile glides
-//!   (GLIDE) to its new rect, the farthest from where it is going first, a few ms apart; a tile that
-//!   becomes a card (or stops being one) crossfades on the way: its content fades out over the first
-//!   half, the card's line fades in over the second.
 //! - **Leaving.** A removed tile keeps its rect while its paper shrinks and fades (CLOSE).
 //! - **Edit drag.** The held tile follows the pointer 1:1 and lifts (POP): its paper grows 6 px
 //!   and brightens, the rest dims a little. Released, it is thrown into its slot with the pointer's
@@ -54,9 +49,6 @@ const PRESS_KICK: f32 = -40.0;
 pub(crate) const PRINT_RISE: f32 = 8.0;
 /// Lean frame interval for open-ended motion (scroll, drag).
 const LEAN_FRAME: f32 = 1.0 / 30.0;
-/// Docking: the wave's speed (px/s) and its longest delay.
-const DOCK_WAVE_SPEED: f32 = 9000.0;
-const DOCK_WAVE_MAX: f32 = 0.09;
 
 /// One tile's springs. Rects are in content coordinates (y before scroll).
 pub(crate) struct TileMotion {
@@ -67,8 +59,6 @@ pub(crate) struct TileMotion {
     pub reveal: Option<Spring>,
     /// Live generation: the content resolving over the skeleton, 0 → 1.
     pub resolve: Option<Spring>,
-    /// Drawn as a card (docked, os_bento::Form::Card): 0 its content, 1 the card.
-    card: Spring,
     /// Live generation: the skeleton stays until the tile's data arrives (`resolve`).
     held: bool,
     pub lift: Spring,
@@ -133,7 +123,6 @@ impl TileMotion {
             presence: Spring::ratio(Preset::Settle, presence),
             reveal: None,
             resolve: None,
-            card: Spring::ratio(Preset::Glide, 0.0),
             held: false,
             lift: Spring::ratio(Preset::Pop, 0.0),
             press: Spring::px(Preset::Snap, 0.0),
@@ -149,7 +138,7 @@ impl TileMotion {
     fn step(&mut self, dt: f32, m: Mode) -> bool {
         let input = m.reduce || m.lean;
         let mut moving = self.rect.step(dt, m.reduce) | self.presence.step(dt, m.reduce && m.lean);
-        moving |= self.lift.step(dt, input) | self.press.step(dt, input) | self.card.step(dt, m.reduce);
+        moving |= self.lift.step(dt, input) | self.press.step(dt, input);
         for slot in [&mut self.reveal, &mut self.resolve] {
             if let Some(r) = slot.as_mut() {
                 moving |= r.step(dt, m.reduce);
@@ -166,7 +155,6 @@ impl TileMotion {
         self.presence.settle();
         self.lift.settle();
         self.press.settle();
-        self.card.settle();
         self.reveal = None;
         self.resolve = None;
     }
@@ -187,8 +175,6 @@ pub(crate) struct TileDraw {
     /// Live generation: how far the content has resolved over the skeleton.
     pub resolve: Option<f32>,
     pub lift: f32,
-    /// 0 the tile's content, 1 its card (the crossfade in between).
-    pub card: f32,
 }
 
 /// The desktop surface's motion state.
@@ -221,8 +207,6 @@ pub(crate) struct DeskMotion {
     /// This frame swaps scenes.
     swap: Option<Swap>,
     pub seam: Seam,
-    /// This frame docks the tiles or spreads them out: the wave the tiles start moving in.
-    dock_wave: Option<Cascade>,
 }
 
 impl DeskMotion {
@@ -247,15 +231,7 @@ impl DeskMotion {
             scene: None,
             swap: None,
             seam: Seam { from: None, to: None, dir: 1.0, progress: Spring::ratio(Preset::Swipe, 1.0) },
-            dock_wave: None,
         }
-    }
-
-    /// The tiles dock in the tile column (or spread out from it) this frame. The wave starts at `origin`:
-    /// the window's side when docking, the column when spreading out.
-    pub fn dock_change(&mut self, origin: (f32, f32)) {
-        self.dock_wave = Some(Cascade::new(origin, DOCK_WAVE_SPEED, DOCK_WAVE_MAX));
-        self.begin(Preset::Glide, 6, 0.6);
     }
 
     /// The active workspace changed from `from` to `to` (Hyprland reported it `at`; `hues`: the two
@@ -417,7 +393,6 @@ impl Shell {
         dm.reflow_i = 0;
         dm.cascade = None;
         dm.swap = None;
-        dm.dock_wave = None;
         self.desk.moving = moving;
     }
 
@@ -484,8 +459,8 @@ impl Shell {
 
     /// Places a tile at its grid `target` (content coordinates) and returns how to draw it.
     /// `held`: the pointer-relative grab offset while it is being dragged. `origin`: the grid's
-    /// top-left corner (where an arrival cascade starts). `card`: drawn as a card (docked).
-    pub(crate) fn motion_place(&mut self, id: &str, target: (f32, f32, f32, f32), held: Option<(f32, f32)>, origin: (f32, f32), card: bool) -> TileDraw {
+    /// top-left corner (where an arrival cascade starts).
+    pub(crate) fn motion_place(&mut self, id: &str, target: (f32, f32, f32, f32), held: Option<(f32, f32)>, origin: (f32, f32)) -> TileDraw {
         let scroll = self.desk.scroll;
         let pointer = self.desk.pointer;
         let born = self.desk.born.contains_key(id);
@@ -496,7 +471,6 @@ impl Shell {
         if !dm.tiles.contains_key(id) {
             fresh = true;
             let mut m = TileMotion::new(target, 0.0);
-            m.card.snap(if card { 1.0 } else { 0.0 });
             m.inverse = inverse;
             m.title = title.map(|t| SharedString::from(t.to_string())).unwrap_or_default();
             if born {
@@ -530,7 +504,7 @@ impl Shell {
             }
             self.desk.moving |= !id.starts_with('~');
         }
-        let (left_now, reflow_i, dm_reduce, wave, swap) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.dock_wave, dm.swap);
+        let (left_now, reflow_i, dm_reduce, swap) = (dm.left_now, dm.reflow_i, dm.mode.reduce, dm.swap);
         let m = dm.tiles.get_mut(id).expect("placed above");
         if let Some(t) = title {
             if m.title != t {
@@ -539,18 +513,7 @@ impl Shell {
         }
         m.inverse = inverse;
         m.plate = plate;
-        // Docking: this tile's place in the wave, from where it is now.
-        let wave_delay = wave.map(|c| {
-            let (x, y, w, h) = m.rect.rect();
-            c.delay((x + w / 2.0, y + h / 2.0))
-        });
         let mut retarget = false;
-        let card_to = if card { 1.0 } else { 0.0 };
-        if m.card.target() != card_to {
-            retarget = true;
-            m.card.to_with(m.card.target(), Preset::Glide);
-            m.card.to_after(card_to, wave_delay.unwrap_or(0.0));
-        }
         if let Some(grab) = held {
             // Follows the pointer 1:1; the slot is where it will land.
             m.rect.snap_rect((pointer.0 - grab.0, pointer.1 - grab.1 + scroll, target.2, target.3), os_ui::style::RADIUS);
@@ -569,9 +532,6 @@ impl Shell {
             } else if m.thrown {
                 m.thrown = false;
                 m.rect.to_rect(target, os_ui::style::RADIUS, Preset::Settle);
-            } else if let Some(delay) = wave_delay {
-                m.rect.to_rect(m.rect.target_rect(), os_ui::style::RADIUS, Preset::Glide);
-                m.rect.to_rect_after(target, delay);
             } else if left_now {
                 // Close the hole behind a leaver: a beat, then a short stagger.
                 m.rect.to_rect(m.rect.target_rect(), os_ui::style::RADIUS, Preset::Layout);
@@ -604,7 +564,6 @@ impl Shell {
             reveal: m.reveal.map(|r| r.get()),
             resolve: if m.held { Some(0.0) } else { m.resolve.map(|r| r.get()) },
             lift: m.lift.get(),
-            card: m.card.get().clamp(0.0, 1.0),
         };
         if retarget {
             dm.reflow_i += 1;
@@ -685,7 +644,7 @@ impl Shell {
                 let p = l.presence.get();
                 // Sliding out of a switch: whole, as it was.
                 let (grow, opacity) = if l.scene_id.is_some() { (0.0, 1.0) } else { (-LEAVE_INSET * (1.0 - p), ramp(p, 0.1, 0.8)) };
-                let d = TileDraw { x, y: y - scroll, w, h, grow, opacity, reveal: None, resolve: None, lift: 0.0, card: l.card.get().clamp(0.0, 1.0) };
+                let d = TileDraw { x, y: y - scroll, w, h, grow, opacity, reveal: None, resolve: None, lift: 0.0 };
                 let live = l
                     .scene_id
                     .clone()

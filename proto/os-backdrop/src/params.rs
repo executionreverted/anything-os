@@ -425,6 +425,8 @@ impl Field {
     /// The light falls back to rest (D10: a window covering the output does this too).
     pub fn rest_light(&mut self, now: f32) -> bool {
         if self.light.preset == Preset::Rest {
+            // A ttl on the rest light itself ends without a change, but must not stay due.
+            self.light.until = None;
             return false;
         }
         self.light = REST;
@@ -752,6 +754,7 @@ mod tests {
         assert!((u.pools[3][2] - 360.0).abs() < 1e-3);
         assert!((u.ripple[3] - 3.75).abs() < 1e-4);
         assert!(f.rings_active());
+        assert!(f.tick(1.0), "the edge light has risen: one frame shows it");
         assert!(!f.tick(5.0));
         assert!(f.tick(9.0), "ripple ends once its fronts have travelled");
         assert!(!f.rings_active());
@@ -835,6 +838,11 @@ mod tests {
         assert!(f.tick(10.0));
         f.snap();
         assert_eq!(f.uniforms(10.0, 1.0).alpha[0], 0.09);
+        assert_eq!(f.next_deadline(10.0), None);
+        // A ttl on the rest light ends without a frame and leaves nothing due.
+        f.apply(&ClientMsg::Light { preset: "rest".into(), intensity: None, ttl_s: Some(5.0) }, 20.0);
+        assert!(!f.tick(25.0));
+        assert_eq!(f.next_deadline(25.0), None);
     }
 
     #[test]

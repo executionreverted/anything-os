@@ -6,7 +6,9 @@
 //! It is printed again when the theme changes. Both tiers lay
 //! it over the base light, under the grille and the marks, at `INK` strength, so tiles still read
 //! on top. Nothing animates it: it is decoded again only when the setting or the size changes.
+// Shared with os-ui by path: its two-tone print (os-genui images) is not used here.
 #[path = "../../os-ui/src/dither.rs"]
+#[allow(dead_code)]
 mod dither;
 
 use std::path::PathBuf;

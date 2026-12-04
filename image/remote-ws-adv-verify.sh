@@ -86,14 +86,13 @@ index = 7
 brief = "adv test"
 [layout]
 mode = "tiled"
-columns = ["tiles:0.3", "main:0.45", "side:0.25"]
+columns = ["main:0.6", "side:0.4"]
 default_slot = "main"
 [[apps]]
 app = "advterm"
 slot = "side"
 relaunch = "missing"
 [tiles]
-region = "tiles"
 EOF
 printf 'schema = 1\nindex = 8\nbrief = "adv mono"\n[layout]\nmode = "monocle"\n' > $T/etc/advm.toml
 echo '{"schema":1,"enabled":"on","background":"off","browser":"off","learning":"off"}' > $T/consent.json

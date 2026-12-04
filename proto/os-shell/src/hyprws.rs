@@ -1,9 +1,7 @@
 //! The active Hyprland workspace (docs/workspaces.md 2.6), without the os-ws daemon: `j/activeworkspace`
 //! on `.socket.sock` at start, then a thread reads `.socket2.sock` and forwards `workspacev2>>ID,NAME` over
 //! a channel that the shared ticker drains, and flags windows that open, close, move or float and tile
-//! again (the window read in apps.rs then runs at once). On each such event the thread also asks
-//! `j/clients` which workspaces have tiled windows (their tiles dock, desktop.rs): one socket request, so
-//! the tiles move in the same beat as the window. The socket error path retries every 2 s.
+//! again (the window read in apps.rs then runs at once). The socket error path retries every 2 s.
 //!
 //! The same thread keeps a `View` of every window (its workspace, place and focus order), the monitors
 //! and the windows that asked for attention (`urgent>>`). A focus change re-reads the windows too (their
@@ -51,23 +49,6 @@ pub fn parse_event(line: &str) -> Option<i64> {
 /// back (the window read that knows whether the desktop is covered runs on these, apps.rs).
 fn window_event(line: &str) -> bool {
     ["openwindow>>", "closewindow>>", "movewindowv2>>", "changefloatingmode>>", "fullscreen>>"].iter().any(|p| line.starts_with(p))
-}
-
-/// The workspaces that have a mapped, visible, tiled window, in ascending order. Floating windows sit over
-/// the desktop and leave a workspace's tiles where they are; minimized ones live on a special workspace.
-#[cfg(any(unix, test))]
-fn tiled(clients: &serde_json::Value) -> Vec<i64> {
-    let mut ids: Vec<i64> = clients
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-        .iter()
-        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true) && c["floating"].as_bool() != Some(true))
-        .filter_map(|c| c["workspace"]["id"].as_i64())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids
 }
 
 /// One window as the view keeps it.
@@ -208,8 +189,6 @@ fn monitors(v: &serde_json::Value) -> Vec<Monitor> {
 struct Shared {
     /// A window opened, closed, moved, floated or tiled since the UI last looked.
     windows: AtomicBool,
-    /// The workspaces with tiled windows, as of the last window event.
-    tiled: Mutex<Vec<i64>>,
     view: Mutex<View>,
     /// Woken when the view changes (one pending wake is enough: watchers read the whole view).
     watchers: Mutex<Vec<async_channel::Sender<()>>>,
@@ -236,7 +215,6 @@ fn read_view(shared: &Shared, with_monitors: bool) {
     let json = |cmd: &str| request(cmd).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     let monitors = if with_monitors { json("j/monitors").map(|v| monitors(&v)) } else { None };
     let Some(clients) = json("j/clients") else { return };
-    *shared.tiled.lock().unwrap_or_else(|e| e.into_inner()) = tiled(&clients);
     shared.set_view(|v| {
         v.windows = windows(&clients);
         if let Some(m) = monitors {
@@ -271,11 +249,6 @@ impl ActiveWs {
     /// A window opened, closed, moved, floated or tiled since the last call.
     pub fn windows_changed(&self) -> bool {
         self.shared.windows.swap(false, Ordering::AcqRel)
-    }
-
-    /// The workspace has a tiled window open on it.
-    pub fn has_tiled(&self, ws: i64) -> bool {
-        self.shared.tiled.lock().unwrap_or_else(|e| e.into_inner()).contains(&ws)
     }
 
     /// The windows and monitors as of the last event.
@@ -339,7 +312,7 @@ impl ViewHandle {
 /// What an event line asks the view to do.
 #[derive(Debug, PartialEq)]
 enum Change {
-    /// Read the windows again and flag them (tiles may dock or spread out).
+    /// Read the windows again and flag them.
     Windows,
     /// The focus moved: read the windows again (their focus order) and forget that this one asked for
     /// attention.
@@ -458,7 +431,7 @@ pub fn focus_window(w: &Win) {
 
 #[cfg(test)]
 mod tests {
-    use super::{change, monitors, parse_event, tiled, window_event, windows, Change, Dots, View};
+    use super::{change, monitors, parse_event, window_event, windows, Change, Dots, View};
     use serde_json::json;
 
     #[test]
@@ -469,21 +442,8 @@ mod tests {
         assert_eq!(parse_event("workspacev2>>x,fun"), None);
         assert_eq!(parse_event("activewindowv2>>55d0"), None);
         assert!(window_event("openwindow>>55d0,1,foot,foot") && window_event("closewindow>>55d0"));
-        assert!(window_event("changefloatingmode>>55d0,1"), "Super+V floats a window: the tiles undock");
+        assert!(window_event("changefloatingmode>>55d0,1"), "Super+V floats a window");
         assert!(!window_event("activewindowv2>>55d0") && !window_event("workspacev2>>1,work"));
-    }
-
-    #[test]
-    fn tiled_workspaces_count_visible_tiled_windows() {
-        let clients = json!([
-            { "workspace": { "id": 3 }, "mapped": true },
-            { "workspace": { "id": 1 }, "mapped": true, "floating": false },
-            { "workspace": { "id": 3 }, "mapped": true },
-            { "workspace": { "id": 2 }, "mapped": false },
-            { "workspace": { "id": 4 }, "hidden": true },
-            { "workspace": { "id": 5 }, "mapped": true, "floating": true }]);
-        assert_eq!(tiled(&clients), vec![1, 3], "a floating window leaves the tiles undocked");
-        assert!(tiled(&json!([])).is_empty());
     }
 
     #[test]

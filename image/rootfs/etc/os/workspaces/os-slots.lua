@@ -1,7 +1,7 @@
 -- Intent workspaces (owned by the OS; root-owned). Loaded by /etc/os/hypr/hyprland.lua with pcall.
 -- Reads ~/.local/state/os/workspaces/layout.txt (written by `os-ws sync`) as DATA: string patterns only,
 -- nothing from it is executed. Names workspaces 1-9, gives each its Hyprland layout (dwindle or monocle;
--- a tiled workspace's tiles column is kept free of windows), floats windows on floating workspaces and
+-- the tiles stay under the windows), floats windows on floating workspaces and
 -- starts the os-ws supervisor. See docs/workspaces.md section 5. Verified on Hyprland 0.57
 -- (image/remote-ws-probe-api.sh): window.open receives an HL.Window userdata (address, class, pid,
 -- floating, workspace.id) and hl.dispatch works inside the hook.
@@ -50,7 +50,7 @@ local function load_data()
                 and (mode == "tiled" or mode == "monocle" or mode == "floating") then
                 local c = parse_columns(cols)
                 if c and tonumber(id) >= 1 then
-                    OS_WS[tonumber(id)] = { name = name, mode = mode, columns = c }
+                    OS_WS[tonumber(id)] = { name = name, mode = mode }
                 end
             end
         end
@@ -58,76 +58,15 @@ local function load_data()
     f:close()
 end
 
--- The "tiles" column (the shell's tile region on this workspace) as fractions of the width kept free on
--- the left and the right. A tiles column between window columns cannot be kept free by gaps: none.
-local function tiles_fracs(spec)
-    local cols = spec.columns
-    if cols[1] and cols[1][1] == "tiles" and #cols > 1 then
-        return cols[1][2], 0
-    elseif cols[#cols] and cols[#cols][1] == "tiles" and #cols > 1 then
-        return 0, cols[#cols][2]
-    end
-    return 0, 0
-end
-
 -- Layout per mode: tiled = dwindle, monocle = monocle, floating = dwindle with every window floated by
--- the hooks below. On a tiled workspace with a tiles column the column is kept free with the
--- workspace's outer gap, computed as os-ws sync computes the tile region (os-workspaces sync.rs work_area): the
--- first monitor's logical width less its reserved edges and general:gaps_out. Windows stay off the
--- column; the shell spreads the tiles over the whole desktop while the workspace has no windows.
-local function number_gap(v, side)
-    if type(v) == "table" then
-        return tonumber(v[side]) or 0
-    end
-    return tonumber(v) or 0
-end
-
-local function first_monitor()
-    local ok, mons = pcall(hl.get_monitors)
-    if not ok or type(mons) ~= "table" then
-        return nil
-    end
-    local best
-    for _, m in ipairs(mons) do
-        if best == nil or m.id < best.id then
-            best = m
-        end
-    end
-    return best
-end
-
--- What each workspace rule was last set with: a rule is set again only when its gaps change.
+-- the hooks below. The tiles are the desktop layer under the windows: no column is kept free for them.
 local applied = {}
 
 local function apply_rule(id, spec)
-    local rule = { workspace = tostring(id), default_name = spec.name, persistent = true }
-    rule.layout = spec.mode == "monocle" and "monocle" or "dwindle"
-    local left, right = tiles_fracs(spec)
-    local m = (spec.mode == "tiled" and (left > 0 or right > 0)) and first_monitor() or nil
-    if m then
-        local go = hl.get_config("general.gaps_out")
-        local gi = number_gap(hl.get_config("general.gaps_in"), "left")
-        local res = m.reserved or {}
-        local scale = (tonumber(m.scale) or 1) > 0 and tonumber(m.scale) or 1
-        local gl, gr = number_gap(go, "left"), number_gap(go, "right")
-        local area_w = m.width / scale - (tonumber(res.left) or 0) - (tonumber(res.right) or 0) - gl - gr
-        if area_w > 0 then
-            local function keep(frac, gap)
-                return frac > 0 and math.floor(gap + area_w * frac + gi + 0.5) or math.floor(gap)
-            end
-            rule.gaps_out = {
-                top = math.floor(number_gap(go, "top")),
-                right = keep(right, gr),
-                bottom = math.floor(number_gap(go, "bottom")),
-                left = keep(left, gl),
-            }
-        end
-    end
-    local g = rule.gaps_out
-    local key = g and string.format("%d %d %d %d", g.top, g.right, g.bottom, g.left) or ""
-    if applied[id] ~= key then
-        applied[id] = key
-        pcall(hl.workspace_rule, rule)
+    local layout = spec.mode == "monocle" and "monocle" or "dwindle"
+    if applied[id] ~= layout then
+        applied[id] = layout
+        pcall(hl.workspace_rule, { workspace = tostring(id), default_name = spec.name, persistent = true, layout = layout })
     end
 end
 
@@ -142,12 +81,6 @@ if not ok_load then
     print("os-slots: layout.txt ignored: " .. tostring(err_load))
 end
 apply_rules()
--- The column width follows the monitor: at start the outputs appear after the config is read.
-for _, ev in ipairs({ "hyprland.start", "monitor.added", "monitor.removed" }) do
-    pcall(hl.on, ev, function()
-        pcall(apply_rules)
-    end)
-end
 
 -- A browser window that os-ws asked for (expect-browser: "ws=<id> until=<epoch s>") goes to that
 -- workspace even when the running Firefox process opened it (no pid match for the exec rule).

@@ -81,21 +81,10 @@ pub struct Desktop {
     pub(crate) rects: Vec<(String, f32, f32, f32, f32)>,
     /// Height of the desktop viewport at the last frame (which tile rects are on screen).
     pub(crate) view_h: f32,
-    pub(crate) col_w: f32,
     /// The layout pass's last result and caches (layout.rs).
     pub(crate) layout: crate::layout::Layout,
-    /// Grid columns and the grid's top edge at the last frame (a workspace's tile region narrows them).
-    pub(crate) cols: u32,
-    grid_top: f32,
-    /// The full desktop's cells at the last frame (where tiles go, and what desk.json describes, also while
-    /// they are docked).
+    /// The desktop's cells at the last frame (where tiles go, and what desk.json describes).
     pub(crate) full: crate::layout::Cells,
-    /// The tiles are docked in the active workspace's tile column (it has a tiled window), and the column
-    /// they were last docked in (the wave that spreads them out again starts there).
-    pub(crate) docked: bool,
-    column: Option<crate::workspaces::Region>,
-    /// The docked column's "+N more" stack is open.
-    pub(crate) dock_more: bool,
     drag_over: Option<String>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
     /// layout pass will give it.
@@ -172,14 +161,8 @@ impl Desktop {
             busy: true,
             rects: Vec::new(),
             view_h: 0.0,
-            col_w: 100.0,
             layout: crate::layout::Layout::default(),
-            cols: COLS,
-            grid_top: TOP,
             full: crate::layout::Cells { cols: COLS, col_w: 100.0, row_h: ROW_H },
-            docked: false,
-            column: None,
-            dock_more: false,
             drag_over: None,
             building: None,
             awaiting: None,
@@ -269,82 +252,33 @@ impl Shell {
 
     fn render_grid(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::layout::Cells;
-        use os_bento::{Form, Tile, UNITS};
-        // The active intent workspace decides which tiles show. The full desktop's layout is always
-        // computed: it is what desk.json describes and what docked tiles spread back to.
-        let (shown, region) = self.ws_tiles();
-        let full_w = (vw - 96.0).min(1320.0).max(600.0);
-        let full = Cells { cols: COLS, col_w: (full_w - GAP * (COLS as f32 - 1.0)) / COLS as f32, row_h: ROW_H };
-        let (full_left, full_bottom) = ((vw - full_w) / 2.0, vh - BOTTOM_RESERVE);
+        use os_bento::Tile;
+        // The active intent workspace decides which tiles show; they always lay out on the full desktop
+        // grid, a layer under the windows.
+        let shown = self.ws_shown(&self.canvas.order);
+        let grid_w = (vw - 96.0).min(1320.0).max(600.0);
+        let col_w = (grid_w - GAP * (COLS as f32 - 1.0)) / COLS as f32;
+        let (left, top, bottom) = ((vw - grid_w) / 2.0, TOP, vh - BOTTOM_RESERVE);
+        let full = Cells { cols: COLS, col_w, row_h: ROW_H };
         self.desk.full = full;
         let composing = self.ws_composing().map(String::from);
 
         // The layout pass (layout.rs): rows that fit the screen decide when tiles shrink.
-        let rows_fit = ((full_bottom - TOP + GAP) / (ROW_H + GAP)).floor().max(1.0) as u32;
-        let mut tiles = self.bento_tiles(&shown, full, false);
+        let rows_fit = ((bottom - top + GAP) / (ROW_H + GAP)).floor().max(1.0) as u32;
+        let mut tiles = self.bento_tiles(&shown, full);
         // The tile being built: a ghost module where the layout will put it.
-        let ghost = self.desk.building.as_ref().map(|b| b.size).map(|size| {
+        if let Some(size) = self.desk.building.as_ref().map(|b| b.size) {
             let ghost = Tile::new(GHOST, size);
             let at = self.desk.layout.place_new(&tiles, &ghost, COLS, rows_fit);
-            tiles.insert(at, ghost.clone());
-            (at, ghost)
-        });
-        // Nothing on this desktop (or this workspace's region): one quiet invitation at its center.
+            tiles.insert(at, ghost);
+        }
+        // Nothing on this desktop: one quiet invitation at its center.
         let empty = tiles.is_empty();
-        let full_placed = self.desk.layout.arrange(&tiles, COLS, rows_fit);
-        self.publish_layout(&tiles, &full_placed, COLS, rows_fit);
-
-        // While the workspace has a tiled window its tiles dock in its tile column, on one screen of it
-        // (os_bento::dock: smaller forms, then cards, then a "+N more" stack). Rows there are split into
-        // units (a card is one); the full desktop has one unit per row.
-        let (left, grid_w, cols, top, bottom, unit_h, placed, stack) = match region {
-            Some(r) => {
-                let cols = crate::workspaces::region_cols(r.w);
-                let col_w = (r.w - GAP * (cols as f32 - 1.0)) / cols as f32;
-                let (top, bottom) = (r.y.max(TOP), r.y + r.h);
-                let rows = ((bottom - top + GAP) / (ROW_H + GAP)).floor().max(1.0) as u32;
-                let units = rows * UNITS;
-                // The units fill the column to its bottom edge: the tiles line up with the windows beside it.
-                let unit_h = (bottom - top - GAP * (units as f32 - 1.0)) / units as f32;
-                let cells = Cells { cols, col_w, row_h: UNITS as f32 * unit_h + (UNITS - 1) as f32 * GAP };
-                let mut docked = self.bento_tiles(&shown, cells, true);
-                if let Some((at, ghost)) = ghost {
-                    docked.insert(at, ghost);
-                }
-                let d = self.desk.layout.dock(&docked, cells, rows, self.desk.dock_more, |t, size| t.id == GHOST || self.shows_whole(&t.id, size, cells));
-                (r.x, r.w, cols, top, bottom, unit_h, d.placed, d.stack.map(|s| (s, d.stacked)))
-            }
-            None => (full_left, full_w, COLS, TOP, full_bottom, ROW_H, full_placed.into_iter().map(|p| (p, Form::Full)).collect(), None),
-        };
-        let col_w = (grid_w - GAP * (cols as f32 - 1.0)) / cols as f32;
-        self.desk.cols = cols;
-        self.desk.grid_top = top;
-        self.desk.col_w = col_w;
-        if stack.is_none() {
-            self.desk.dock_more = false;
-        }
-        if region.is_some() != self.desk.docked {
-            // The tiles dock (from the window's side of the desktop) or spread out (from the column).
-            let column = region.or(self.desk.column);
-            let origin = match (region, column) {
-                (Some(r), _) if r.x + r.w / 2.0 < vw / 2.0 => (full_left + full_w, TOP),
-                (Some(_), _) => (full_left, TOP),
-                (None, Some(c)) => (c.x + c.w / 2.0, c.y),
-                (None, None) => (full_left, TOP),
-            };
-            self.desk.motion.dock_change(origin);
-            self.desk.moving = true;
-            self.desk.docked = region.is_some();
-        }
-        if region.is_some() {
-            self.desk.column = region;
-        }
-        let per_row = if region.is_some() { UNITS } else { 1 };
-        self.desk.layout.drawn = placed.iter().map(|(p, f)| (p.id.clone(), ((p.w, (p.h / per_row).max(1)), *f))).collect();
-        let mut all: Vec<os_bento::Placed> = placed.iter().map(|(p, _)| p.clone()).collect();
-        all.extend(stack.as_ref().map(|s| s.0.clone()));
-        let rows = os_bento::used_rows(&all);
-        let content_h = top + rows as f32 * (unit_h + GAP) - GAP;
+        let placed = self.desk.layout.arrange(&tiles, COLS, rows_fit);
+        self.publish_layout(&tiles, &placed, COLS, rows_fit);
+        self.desk.layout.drawn = placed.iter().map(|p| (p.id.clone(), p.size())).collect();
+        let rows = os_bento::used_rows(&placed);
+        let content_h = top + rows as f32 * (ROW_H + GAP) - GAP;
         let max_scroll = (content_h - bottom).max(0.0);
         self.desk.target_scroll = self.desk.target_scroll.clamp(0.0, max_scroll);
         if self.desk.motion.scroll.target() != self.desk.target_scroll {
@@ -359,24 +293,6 @@ impl Shell {
         self.desk.view_h = vh;
         let dragging = self.desk.drag.as_ref().filter(|d| d.moved && !d.resize).map(|d| (d.id.clone(), d.grab));
         let mut on_top: Vec<AnyElement> = Vec::new();
-        // Edit mode outlines the tile column, so it is clear where this workspace's tiles live.
-        let edit = self.desk.motion.edit.get();
-        if region.is_some() && edit > 0.01 {
-            let pad = GAP / 2.0;
-            out.push(
-                div()
-                    .absolute()
-                    .left(px(left - pad))
-                    .top(px(top - pad))
-                    .w(px(grid_w + 2.0 * pad))
-                    .h(px(bottom - top + 2.0 * pad))
-                    .rounded(px(style::RADIUS + pad))
-                    .border_1()
-                    .border_color(style::faint())
-                    .opacity(edit * 0.45)
-                    .into_any_element(),
-            );
-        }
 
         // y in whole px: rows are a whole number of px apart, so each mark lands where rounding it alone
         // would put it, and the scroll's sub-px settling never costs the backdrop a frame.
@@ -384,8 +300,8 @@ impl Shell {
             x: left - GAP / 2.0,
             y: (top - GAP / 2.0 - self.desk.scroll).round(),
             dx: col_w + GAP,
-            dy: unit_h + GAP,
-            cols,
+            dy: ROW_H + GAP,
+            cols: COLS,
             top: MARKS_TOP,
             edit: self.desk.edit,
         });
@@ -394,9 +310,9 @@ impl Shell {
         // Tiles that are no longer placed shrink and fade where they were, under the grid.
         let slot = |col: u32, row: u32, w: u32, h: u32| {
             let (col, row, w, h) = (col as f32, row as f32, w as f32, h as f32);
-            (left + col * (col_w + GAP), top + row * (unit_h + GAP), w * col_w + (w - 1.0) * GAP, h * unit_h + (h - 1.0) * GAP)
+            (left + col * (col_w + GAP), top + row * (ROW_H + GAP), w * col_w + (w - 1.0) * GAP, h * ROW_H + (h - 1.0) * GAP)
         };
-        let targets: Vec<(&str, (f32, f32, f32, f32))> = all.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
+        let targets: Vec<(&str, (f32, f32, f32, f32))> = placed.iter().map(|p| (p.id.as_str(), slot(p.col, p.row, p.w, p.h))).collect();
         self.motion_prune(&targets, vw);
         // The seam: the active workspace's plate hue as a rule under the bar, sliding with its scene (at
         // rest it follows the definition, a hue changed in Settings included).
@@ -405,7 +321,7 @@ impl Shell {
             self.desk.motion.seam.to = hue;
         }
         for (hue, shift) in self.desk.motion.seam.parts() {
-            out.push(div().absolute().left(px(full_left + shift * vw)).top(px(SEAM_TOP)).w(px(full_w)).h(px(SEAM_H)).rounded(px(SEAM_H / 2.0)).bg(hue.fill()).into_any_element());
+            out.push(div().absolute().left(px(left + shift * vw)).top(px(SEAM_TOP)).w(px(grid_w)).h(px(SEAM_H)).rounded(px(SEAM_H / 2.0)).bg(hue.fill()).into_any_element());
         }
         for (d, title, paper, live) in self.motion_leaving() {
             out.push(match live {
@@ -422,11 +338,11 @@ impl Shell {
         let glowing: Vec<String> = self.desk.agent.tiles().map(String::from).collect();
         let glow_phase = self.desk.agent.since().map(|s| self.edge_phase(s));
         let held_lift = dragging.as_ref().and_then(|(d, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
-        for (p, form) in placed.iter() {
+        for p in placed.iter() {
             let id = &p.id;
             let (tx, ty, tw, th) = slot(p.col, p.row, p.w, p.h);
             let held = dragging.as_ref().filter(|(d, _)| d == id).map(|(_, g)| *g);
-            let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin, *form == Form::Card);
+            let mut d = self.motion_place(id, (tx, ty, tw, th), held, origin);
             if id == GHOST {
                 ghost_rect = Some((tx, ty - self.desk.scroll, tw, th));
                 out.push(self.render_ghost(&d, cx));
@@ -478,10 +394,6 @@ impl Shell {
                         .into_any_element(),
                 );
             }
-        }
-        if let Some((p, stacked)) = stack {
-            let d = self.motion_place(os_bento::STACK, slot(p.col, p.row, p.w, p.h), None, origin, false);
-            out.push(self.render_stack(&d, &stacked, cx));
         }
         out.extend(on_top);
         // Full moves the edge light on vsync; Lean steps it on the shared ticker (agent_step).
@@ -565,52 +477,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The docked column's "+N more" stack: what waits in it (their titles), as a card; a click opens it
-    /// (its tiles follow as cards and the column scrolls) and closes it again.
-    fn render_stack(&self, d: &crate::deskmotion::TileDraw, stacked: &[String], cx: &mut Context<Self>) -> AnyElement {
-        let pal = crate::canvas::Palette::for_tile(false);
-        let open = self.desk.dock_more;
-        let head = if open { i18n::t("dock_less").to_string() } else { i18n::tf("dock_more", stacked.len()) };
-        let titles: Vec<String> = stacked.iter().filter_map(|id| self.canvas.views.get(id)).map(|v| v.title.upper()).collect();
-        let grow = d.grow.max(-19.0);
-        div()
-            .id("dock-stack")
-            .absolute()
-            .left(px(d.x - grow))
-            .top(px(d.y - grow))
-            .w(px(d.w + 2.0 * grow))
-            .h(px(d.h + 2.0 * grow))
-            .px(px(18.0 + grow))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(6.0))
-            .rounded(px(style::RADIUS))
-            .bg(pal.bg)
-            .border_1()
-            .border_color(pal.edge)
-            .overflow_hidden()
-            .cursor_pointer()
-            .hover(move |s| s.border_color(pal.edge_lit))
-            .when(d.opacity < 1.0, |e| e.opacity(d.opacity.max(0.0)))
-            .child(div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.fg).child(head))
-            .when(!open, |e| {
-                e.child(div().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(titles.join(" · ")))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    this.desk.dock_more = !this.desk.dock_more;
-                    if !this.desk.dock_more {
-                        this.desk.target_scroll = 0.0;
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
-    }
-
     /// The empty desktop: a sparkles key and one line centered in the tile area; clicking opens the input
     /// with a "make a tile" prefill.
     fn render_empty(&self, left: f32, width: f32, center_y: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -659,9 +525,8 @@ impl Shell {
         self.desk.motion.pointer(x, y);
         if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 5.0 {
             d.moved = true;
-            // A held tile follows the order while it moves; it is pinned again where it is dropped (not
-            // while docked: there it only moves in the order and keeps its cell on the full desktop).
-            if !d.resize && !self.desk.docked {
+            // A held tile follows the order while it moves; it is pinned again where it is dropped.
+            if !d.resize {
                 let id = d.id.clone();
                 self.canvas.pins.remove(&id);
             }
@@ -675,7 +540,7 @@ impl Shell {
         let (id, resize) = (d.id.clone(), d.resize);
         if resize {
             if let Some((_, rx, ry, _, _)) = self.desk.rects.iter().find(|r| r.0 == id).cloned() {
-                let cols = ((x - rx + GAP) / (self.desk.col_w + GAP)).round().clamp(1.0, self.desk.cols as f32) as u32;
+                let cols = ((x - rx + GAP) / (self.desk.full.col_w + GAP)).round().clamp(1.0, COLS as f32) as u32;
                 let rows = ((y - ry + GAP) / (ROW_H + GAP)).round().clamp(1.0, 3.0) as u32;
                 if self.canvas.size_of(&id) != (cols, rows) {
                     self.canvas.user_sizes.insert(id, (cols, rows));
@@ -714,9 +579,8 @@ impl Shell {
         if d.moved {
             if !d.resize {
                 self.desk.motion.throw(&d.id);
-                // Moves by hand are sticky: the layout pass keeps the tile on this cell. Docked, a move
-                // only changes the order: the column's cells are not the desktop's.
-                if let Some(cell) = self.desk.layout.cell(&d.id).filter(|_| !self.desk.docked) {
+                // Moves by hand are sticky: the layout pass keeps the tile on this cell.
+                if let Some(cell) = self.desk.layout.cell(&d.id) {
                     self.canvas.pins.insert(d.id.clone(), cell);
                 }
             }
@@ -729,9 +593,8 @@ impl Shell {
                     let b = self.canvas.order.iter().position(|x| *x == d.id);
                     if let (Some(a), Some(b)) = (a, b) {
                         self.canvas.order.swap(a, b);
-                        // Both tiles stay where the swap put them (docked, the swap is only of their order).
-                        let cells = (self.desk.layout.cell(&sel), self.desk.layout.cell(&d.id));
-                        if let (false, (Some(ca), Some(cb))) = (self.desk.docked, cells) {
+                        // Both tiles stay where the swap put them.
+                        if let (Some(ca), Some(cb)) = (self.desk.layout.cell(&sel), self.desk.layout.cell(&d.id)) {
                             self.canvas.pins.insert(sel, cb);
                             self.canvas.pins.insert(d.id, ca);
                         }

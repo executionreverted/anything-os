@@ -32,6 +32,8 @@ const TITLE_CHARS: usize = 22;
 /// The equalizer's step and the marquee's (one character) while hovered.
 const EQ_MS: u64 = 125;
 const MARQUEE_MS: u64 = 240;
+/// A space that text layout keeps at a line's ends.
+const NBSP: char = '\u{a0}';
 /// The art's dot grid (ART × ART) and its pitch.
 pub const ART: usize = 32;
 const ART_DOT: f32 = 2.0;
@@ -304,8 +306,10 @@ fn equalizer(playing: bool, frame: u64) -> (Glyph, Glyph) {
 }
 
 /// `n` characters of the title running past, one character per step, with a gap before it repeats.
+/// Spaces are no-break spaces: text layout trims plain ones at the ends, which made the module narrower
+/// as the gap came round, until the pointer fell off it and the marquee stopped.
 fn marquee(title: &str, n: usize, offset: usize) -> String {
-    let chars: Vec<char> = title.chars().chain("   ".chars()).collect();
+    let chars: Vec<char> = title.chars().chain("   ".chars()).map(|c| if c == ' ' { NBSP } else { c }).collect();
     (0..n).map(|i| chars[(offset + i) % chars.len()]).collect()
 }
 
@@ -581,7 +585,7 @@ mod tests {
             assert_eq!(lit[6], 0b1010101, "every bar has at least one dot");
         }
         assert_eq!(marquee("abcdef", 4, 0), "abcd");
-        assert_eq!(marquee("abcdef", 4, 4), "ef  ");
+        assert_eq!(marquee("abcdef", 4, 4), "ef\u{a0}\u{a0}");
         assert_eq!(marquee("abcdef", 4, 9), "abcd", "it wraps after the gap");
         assert_eq!(clock(3725.0), "1:02:05");
         assert_eq!(clock(84.4), "1:24");

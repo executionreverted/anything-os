@@ -607,7 +607,7 @@ impl Shell {
     /// or the age of a static tile) and the ids of other workspaces' tiles. A user's turn also carries the
     /// intent rules: the model reads them every turn there.
     fn desktop_context(&self, kind: PromptKind) -> String {
-        let (shown, _) = self.ws_tiles();
+        let shown = self.ws_shown(&self.canvas.order);
         let tiles: Vec<String> = shown
             .iter()
             .filter_map(|id| self.canvas.views.get(id).map(|v| (id, v)))
@@ -628,14 +628,13 @@ impl Shell {
             })
             .collect();
         let desktop = if tiles.is_empty() { "no agent tiles".to_string() } else { tiles.join("; ") };
-        // A workspace that hides global tiles takes the new ones; its tile column is narrow.
+        // A workspace that hides global tiles takes the new ones.
         let on = self
             .ws
             .current()
             .map(|d| {
-                let cols = d.region.map(|r| format!(", {} tile columns wide", workspaces::region_cols(r.w))).unwrap_or_default();
                 let own = if d.show_global { "" } else { ", new tiles go to it" };
-                format!(" (workspace {}{cols}{own})", d.name)
+                format!(" (workspace {}{own})", d.name)
             })
             .unwrap_or_default();
         let mut out = format!(

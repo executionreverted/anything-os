@@ -195,6 +195,29 @@ hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4, spring = "o
 hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 4, spring = "os-glide", style = "slidevert" })
 hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 4, spring = "os-close", style = "slidevert" })
 
+-- ---- Lean motion (CPU tier) ----
+-- Without a GPU every compositor frame is a full software composite (llvmpipe), so the springs above
+-- (0.4-0.7 s to settle) crawl at a few frames a second. Lean keeps the same moves on short eased curves
+-- (speed is in 100 ms units): a workspace switch is a 120 ms fade with a short slide, windows pop in
+-- 160 ms and leave in 120 ms. Blur is already off there (full_tier above); shadows are off on every tier.
+if not full_tier() then
+    hl.curve("lean", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
+    hl.animation({ leaf = "global", enabled = true, speed = 1.4, bezier = "lean" })
+    hl.animation({ leaf = "windowsIn", enabled = true, speed = 1.6, bezier = "lean", style = "popin 96%" })
+    hl.animation({ leaf = "windowsOut", enabled = true, speed = 1.2, bezier = "lean", style = "popin 96%" })
+    hl.animation({ leaf = "windowsMove", enabled = true, speed = 1.6, bezier = "lean" })
+    hl.animation({ leaf = "border", enabled = true, speed = 1.0, bezier = "lean" })
+    hl.animation({ leaf = "fade", enabled = true, speed = 1.2, bezier = "lean" })
+    hl.animation({ leaf = "fadeDim", enabled = true, speed = 2.0, bezier = "lean" })
+    hl.animation({ leaf = "layersIn", enabled = true, speed = 1.4, bezier = "lean", style = "popin 98%" })
+    hl.animation({ leaf = "layersOut", enabled = true, speed = 1.0, bezier = "lean", style = "popin 98%" })
+    hl.animation({ leaf = "workspaces", enabled = true, speed = 1.2, bezier = "lean", style = "slidefade 6%" })
+    hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 1.6, bezier = "lean", style = "slidefadevert 8%" })
+    hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 1.6, bezier = "lean", style = "slidevert" })
+    hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 1.2, bezier = "lean", style = "slidevert" })
+end
+-- ---- end Lean motion ----
+
 -- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
 -- their direction (Super+J toggles it); Super+P pseudotiles.
 hl.config({ dwindle = { preserve_split = true, force_split = 2, precise_mouse_move = true } })
@@ -247,6 +270,14 @@ hl.window_rule({
     float = true,
     center = true,
     size = { 875, 600 },
+})
+-- Settings floats over the tiled windows like a panel (the desktop tiles stay under every window).
+hl.window_rule({
+    name = "os-float-settings",
+    match = { class = "^(os-settings)$" },
+    float = true,
+    center = true,
+    size = { 1100, 760 },
 })
 hl.window_rule({
     name = "os-pip",

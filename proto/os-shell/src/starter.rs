@@ -1,5 +1,5 @@
 //! Starter workspaces from setup's "What do you do?" (onboard.rs): each intent is a template, expanded
-//! locally with no model: an intent workspace definition (its hue, brief and a tile column), a starter
+//! locally with no model: an intent workspace definition (its hue and brief), a starter
 //! desktop of kit tiles on it (os-mcp `render_many` with kit calls) and, for the first one, an example
 //! automation that is off ("every weekday at 9 open Work", Settings > Automations). The agent can
 //! refine all of it later; the definitions compose only on request, so nothing replaces the starter
@@ -209,7 +209,7 @@ fn q(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The definition of an intent workspace: its hue and brief, a tile column left of the windows, composed
+/// The definition of an intent workspace: its hue and brief, its tiles under the windows, composed
 /// only on request (the starter tiles stay until the user or the agent changes them).
 pub(crate) fn definition(it: &Intent, index: i64) -> String {
     let hints: Vec<String> = it.tiles.iter().map(|t| q(&format!("{} ({} kit)", t.title.0, t.kit))).collect();
@@ -217,8 +217,8 @@ pub(crate) fn definition(it: &Intent, index: i64) -> String {
         "# Made by first-run setup from \"{label}\"; edit it in Settings > Workspaces.\n\
          name = {name}\nindex = {index}\nlabel = {{ en = {en}, tr = {tr} }}\nicon = {glyph}\nhue = {hue}\nbrief = {brief}\n\
          compose = \"manual\"\nrefresh_ttl = \"daily\"\nbackground_refresh = false\n\n\
-         [layout]\nmode = \"tiled\"\ncolumns = [\"tiles:0.3\", \"main:0.7\"]\ndefault_slot = \"main\"\n\n\
-         [tiles]\npolicy = \"agent\"\nmax = {max}\nregion = \"tiles\"\nshow_global = false\nweb = false\nhints = [{hints}]\n\n\
+         [layout]\nmode = \"tiled\"\ncolumns = [\"main:1\"]\ndefault_slot = \"main\"\n\n\
+         [tiles]\npolicy = \"agent\"\nmax = {max}\nshow_global = false\nweb = false\nhints = [{hints}]\n\n\
          [habits]\nlearn = false\n",
         label = it.label.0,
         name = q(it.id),

@@ -121,7 +121,6 @@ pub struct Def {
     pub browser_relaunch: Relaunch,
     pub policy: Policy,
     pub max: i64,
-    pub region: String,
     pub show_global: bool,
     pub pinned: Vec<String>,
     #[allow(dead_code)] // phase 2 (habit memory)
@@ -165,7 +164,7 @@ impl Def {
         let v = json!({
             "eff": serde_json::to_value(&self.eff).unwrap_or(Value::Null),
             "name": self.name, "label": [self.label_en, self.label_tr],
-            "max": self.max, "region": self.region, "policy": self.policy.as_str(),
+            "max": self.max, "policy": self.policy.as_str(),
         });
         util::sha256_hex(v.to_string().as_bytes())
     }
@@ -570,19 +569,27 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         if !columns.is_empty() && (sum - 1.0).abs() > 0.01 {
             lp.errs.push("layout.columns: fractions must add up to 1".into());
         }
+        // Files from before the tiles became a layer under the windows may keep a "tiles" column: it is
+        // dropped and the window columns share its width.
+        if let Some(i) = columns.iter().position(|(s, _)| s == "tiles") {
+            warns.push("layout.columns: the tiles column is no longer used (tiles sit under the windows); ignored".into());
+            columns.remove(i);
+            let rest: f64 = columns.iter().map(|(_, f)| f).sum();
+            if columns.is_empty() {
+                columns.push(("main".to_string(), 1.0));
+            } else {
+                columns.iter_mut().for_each(|(_, f)| *f /= rest);
+            }
+        }
     }
-    let first_window_col = columns.iter().find(|(s, _)| s != "tiles").map(|(s, _)| s.clone());
     let default_slot = match lp.str("default_slot") {
-        Some(s) if s != "tiles" && columns.iter().any(|(c, _)| *c == s) => s,
+        Some(s) if columns.iter().any(|(c, _)| *c == s) => s,
         Some(_) => {
-            lp.errs.push("layout.default_slot must name a column other than tiles".into());
+            lp.errs.push("layout.default_slot must name a column".into());
             String::new()
         }
-        None => first_window_col.clone().unwrap_or_default(),
+        None => columns.first().map(|(s, _)| s.clone()).unwrap_or_default(),
     };
-    if first_window_col.is_none() {
-        lp.errs.push("layout.columns needs at least one column other than tiles".into());
-    }
     let mut errs = lp.errs;
 
     // [[apps]]
@@ -614,8 +621,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
                     errs.push("apps.app: unknown app id (not in /etc/os/workspaces/apps.toml or a system desktop entry)".into());
                     continue;
                 }
-                if !columns.iter().any(|(c, _)| *c == slot) || slot == "tiles" {
-                    errs.push("apps.slot must name a column other than tiles".into());
+                if !columns.iter().any(|(c, _)| *c == slot) {
+                    errs.push("apps.slot must name a column".into());
                     continue;
                 }
                 if apps.iter().any(|a: &AppEntry| a.app == app) {
@@ -636,8 +643,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     bp.unknown(&["urls", "slot", "relaunch", "profile"], &mut warns);
     let raw_urls = bp.strs("urls");
     let browser_slot = bp.str("slot").unwrap_or_else(|| default_slot.clone());
-    if !columns.iter().any(|(c, _)| *c == browser_slot) || browser_slot == "tiles" {
-        bp.errs.push("browser.slot must name a column other than tiles".into());
+    if !columns.iter().any(|(c, _)| *c == browser_slot) {
+        bp.errs.push("browser.slot must name a column".into());
     }
     let browser_relaunch = match bp.str("relaunch").as_deref() {
         None | Some("once_per_day") => Relaunch::OncePerDay,
@@ -665,7 +672,8 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
 
     // [tiles]
     let mut tp = P { t: tiles_t, sec: "tiles", errs };
-    tp.unknown(&["policy", "max", "region", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
+    // `region` (the tiles column) is gone: older files that still set it load with an unknown-key warning.
+    tp.unknown(&["policy", "max", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
     let policy = match tp.str("policy").as_deref() {
         None | Some("agent") => Policy::Agent,
         Some("fixed") => Policy::Fixed,
@@ -678,10 +686,6 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     let max = tp.int("max").unwrap_or(4);
     if !(0..=8).contains(&max) {
         tp.errs.push("tiles.max must be 0-8".into());
-    }
-    let region = tp.str("region").unwrap_or_else(|| "full".into());
-    if region != "full" && !columns.iter().any(|(c, _)| *c == region) {
-        tp.errs.push("tiles.region must be full or a column name".into());
     }
     let show_global = tp.bool("show_global", true);
     let pinned = tp.strs("pinned");
@@ -774,7 +778,6 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         browser_relaunch,
         policy,
         max,
-        region,
         show_global,
         pinned,
         learn,
@@ -940,7 +943,7 @@ label = { en = "Work", tr = "İş" }
 brief = "Deep work"
 [layout]
 mode = "tiled"
-columns = ["tiles:0.3", "main:0.45", "side:0.25"]
+columns = ["main:0.6", "side:0.4"]
 default_slot = "main"
 [[apps]]
 app = "os-term"
@@ -948,7 +951,6 @@ slot = "side"
 [browser]
 urls = ["https://example.com/"]
 [tiles]
-region = "tiles"
 local = ["todo"]
 [[tiles.fixed]]
 id = "ws-work-todo"
@@ -962,10 +964,27 @@ size = "2x2"
         let d = parse_def("work", WORK, &allow()).unwrap();
         assert_eq!(d.index, 1);
         assert_eq!(d.mode, Mode::Tiled);
-        assert_eq!(d.columns.len(), 3);
+        assert_eq!(d.columns, vec![("main".to_string(), 0.6), ("side".to_string(), 0.4)]);
         assert_eq!(d.apps[0].slot, "side");
         assert_eq!(d.sens.urls.len(), 1);
         assert_eq!(d.label("tr"), "İş");
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    }
+
+    #[test]
+    fn older_files_with_a_tiles_column_still_load() {
+        let old = WORK.replace(r#"["main:0.6", "side:0.4"]"#, r#"["tiles:0.3", "main:0.42", "side:0.28"]"#).replace("[tiles]\n", "[tiles]\nregion = \"tiles\"\n");
+        assert!(old.contains("region = \"tiles\"") && old.contains("tiles:0.3"));
+        let d = parse_def("work", &old, &allow()).unwrap();
+        // The tiles column is dropped and the window columns share its width.
+        assert_eq!(d.columns.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), vec!["main", "side"]);
+        assert!((d.columns[0].1 - 0.6).abs() < 1e-9 && (d.columns[1].1 - 0.4).abs() < 1e-9, "{:?}", d.columns);
+        assert_eq!(d.default_slot, "main");
+        assert_eq!(d.warnings.len(), 2, "{:?}", d.warnings);
+        // A file whose only column was the tiles column falls back to one main column.
+        let only = parse_def("x", "index = 2\n[layout]\nmode = \"tiled\"\ncolumns = [\"tiles:1\"]\n", &allow()).unwrap();
+        assert_eq!(only.columns, vec![("main".to_string(), 1.0)]);
+        assert_eq!(only.default_slot, "main");
     }
 
     #[test]

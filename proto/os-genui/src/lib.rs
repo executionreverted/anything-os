@@ -9,7 +9,6 @@ pub mod bind;
 pub mod chart;
 pub mod check;
 pub mod expr;
-pub mod gist;
 pub mod glyph;
 pub mod icon;
 pub mod image;
@@ -36,7 +35,6 @@ mod prose;
 mod viz;
 
 pub use check::Lint;
-pub use gist::{gist, Gist};
 pub use image::{ImageCache, ImageState, Look};
 pub use interact::{Change, Field, Local};
 pub use layout::{estimate, Est, FixedMeasure, Measure};

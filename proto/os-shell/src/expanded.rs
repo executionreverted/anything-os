@@ -96,13 +96,12 @@ impl Desktop {
 }
 
 impl Shell {
-    /// A tile opens into the focus view only when there is more to see: it has a `detail` spec, it is
-    /// drawn as a card, or its content is clipped in the tile (estimated). Visuals that fit the tile (charts, gauges,
+    /// A tile opens into the focus view only when there is more to see: it has a `detail` spec, or its
+    /// content is clipped in the tile (estimated). Visuals that fit the tile (charts, gauges,
     /// displays, images) never count as clipped.
     pub(crate) fn can_expand(&self, id: &str) -> bool {
         let Some(v) = self.canvas.views.get(id) else { return false };
-        // A card shows only the gist of its content: the rest is one click away.
-        if v.detail.is_some() || self.desk.layout.drawn.get(id).is_some_and(|d| d.1 == os_bento::Form::Card) {
+        if v.detail.is_some() {
             return true;
         }
         let Some(r) = self.desk.rects.iter().find(|r| r.0 == id) else { return false };

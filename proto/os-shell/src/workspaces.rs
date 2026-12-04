@@ -1,5 +1,5 @@
 //! Intent workspaces in the shell (docs/workspaces.md 9, 18.6): which workspace is active (hyprws.rs),
-//! the definitions from `defs.json`, which tiles show on it and where (tile region), the control socket
+//! the definitions from `defs.json`, which tiles show on it, the control socket
 //! messages (ctl.rs), notices with their actions, and the calls to the os-ws CLI (argv only, always off
 //! the UI thread). The composer session lives in composer.rs, the drawing in wsui.rs.
 use crate::ctl::Msg;
@@ -12,15 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-
-/// Tile region in desktop pixels (`defs.json` region box).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Region {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WsDef {
@@ -35,8 +26,6 @@ pub struct WsDef {
     pub hue: Option<os_ui::style::Plate>,
     pub show_global: bool,
     pub pinned: Vec<String>,
-    /// None: the full desktop.
-    pub region: Option<Region>,
 }
 
 impl WsDef {
@@ -58,13 +47,6 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
             let name = w["name"].as_str().filter(|n| os_wsfiles::name_ok(n))?.to_string();
             let index = w["index"].as_i64().filter(|i| (1..=9).contains(i))?;
             let t = &w["tiles"];
-            let r = &t["region"];
-            let region = match (r["name"].as_str(), r["x"].as_f64(), r["y"].as_f64(), r["w"].as_f64(), r["h"].as_f64()) {
-                (Some(n), Some(x), Some(y), Some(w), Some(h)) if n != "full" && w >= 1.0 && h >= 1.0 => {
-                    Some(Region { x: x as f32, y: y as f32, w: w as f32, h: h as f32 })
-                }
-                _ => None,
-            };
             Some(WsDef {
                 name,
                 index,
@@ -74,7 +56,6 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 hue: w["hue"].as_str().and_then(os_ui::style::Plate::parse),
                 show_global: t["show_global"].as_bool().unwrap_or(true),
                 pinned: t["pinned"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
-                region,
             })
         })
         .collect();
@@ -111,15 +92,6 @@ pub fn visible<'a>(order: &'a [String], owner_of: impl Fn(&str) -> Option<String
         })
         .map(|(id, _)| id)
         .collect()
-}
-
-/// Grid columns in a region: one per 280 px, a single column below 520 px.
-pub fn region_cols(w: f32) -> u32 {
-    if w < 520.0 {
-        1
-    } else {
-        ((w / 280.0).floor() as u32).clamp(1, crate::desktop::COLS)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -302,15 +274,6 @@ impl Shell {
         owner(id, field, &self.ws.defs).map(String::from)
     }
 
-    /// Tiles drawn on the desktop now, in order, and the tile column they are docked in (None: the full grid).
-    /// A workspace's tiles dock in its column only while it has a tiled window: until then the windows'
-    /// columns are empty, so the tiles use the whole desktop; they dock when one opens and spread out again
-    /// when the last one closes or floats (desktop.rs). Docking only changes how they are drawn.
-    pub(crate) fn ws_tiles(&self) -> (Vec<String>, Option<Region>) {
-        let windows = self.ws.active.id.map_or(false, |id| self.ws.active.has_tiled(id));
-        (self.ws_shown(&self.canvas.order), self.ws.current().and_then(|d| d.region).filter(|_| windows))
-    }
-
     /// The tiles of `order` that the active workspace shows.
     pub(crate) fn ws_shown(&self, order: &[String]) -> Vec<String> {
         self.shown_on(order, self.ws.active.id)
@@ -361,8 +324,7 @@ impl Shell {
     /// Workspace events, notices and the composer. Driven by the shared ticker; true when something
     /// visible changed.
     pub(crate) fn tick_workspaces(&mut self, input_busy: bool) -> bool {
-        // A window opened, closed, moved, floated or tiled: the tiles may dock or spread out (the event
-        // thread already knows which workspaces have tiled windows), and the window read runs at once.
+        // A window opened, closed, moved, floated or tiled: the window read runs at once.
         let mut changed = self.ws.active.windows_changed();
         if changed {
             self.running.refresh_soon();
@@ -460,12 +422,10 @@ mod tests {
     fn defs() -> Vec<WsDef> {
         parse_defs(&json!({ "caps": {}, "workspaces": [
             { "name": "work", "index": 1, "label": { "en": "Work", "tr": "İş" }, "hue": "sky",
-              "tiles": { "policy": "agent", "max": 4, "show_global": false, "pinned": [],
-                         "region": { "name": "tiles", "monitor": "Virtual-1", "x": 20, "y": 20, "w": 564, "h": 928 } } },
-            { "name": "focus", "index": 2, "label": { "en": "Focus" },
-              "tiles": { "policy": "none", "show_global": false, "region": { "name": "full", "x": 20, "y": 20, "w": 1880, "h": 928 } } },
-            { "name": "fun", "index": 3, "label": { "en": "Fun" }, "tiles": { "show_global": false, "region": { "name": "full" } } },
-            { "name": "work-two", "index": 4, "tiles": { "show_global": true, "region": { "name": "tiles" } } },
+              "tiles": { "policy": "agent", "max": 4, "show_global": false, "pinned": [] } },
+            { "name": "focus", "index": 2, "label": { "en": "Focus" }, "tiles": { "policy": "none", "show_global": false } },
+            { "name": "fun", "index": 3, "label": { "en": "Fun" }, "tiles": { "show_global": false } },
+            { "name": "work-two", "index": 4, "tiles": { "show_global": true } },
             { "name": "read", "index": 7, "tiles": { "show_global": false, "pinned": ["notes"] } },
             { "name": "Bad", "index": 5 }, { "name": "x", "index": 12 }
         ] }))
@@ -475,9 +435,7 @@ mod tests {
     fn defs_parse() {
         let d = defs();
         assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["work", "focus", "fun", "work-two", "read"]);
-        assert_eq!(d[0].region, Some(Region { x: 20.0, y: 20.0, w: 564.0, h: 928.0 }));
-        assert_eq!(d[1].region, None, "full is the whole desktop");
-        assert_eq!(d[3].region, None, "a region without a box (no Hyprland at sync) is the whole desktop");
+        assert!(!d[0].show_global && d[3].show_global);
         assert_eq!(d[4].pinned, vec!["notes"]);
         assert_eq!(d[0].hue, Some(os_ui::style::Plate::Sky));
         assert_eq!(d[1].hue, None, "no hue: neutral");
@@ -526,13 +484,5 @@ mod tests {
         let d = defs();
         let order = ids(&["notes", "weather", "ws-fun-news"]);
         assert!(shown(&order, Some(1), &d).is_empty(), "work hides globals, even with no tile of its own");
-    }
-
-    #[test]
-    fn region_columns() {
-        assert_eq!(region_cols(564.0), 2);
-        assert_eq!(region_cols(519.0), 1);
-        assert_eq!(region_cols(300.0), 1);
-        assert_eq!(region_cols(1880.0), 6);
     }
 }

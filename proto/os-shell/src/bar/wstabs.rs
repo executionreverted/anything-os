@@ -174,8 +174,9 @@ fn pill_colors(hue: Option<Plate>) -> (Rgba, Rgba) {
     }
 }
 
-/// The window dots on the glyph's bottom row, in one canvas (whole pixels, like the glyphs). `pill`: the
-/// ink of the pill they sit on.
+/// The window dots: a short row centred under the tab, in one canvas (whole pixels, like the glyphs).
+/// Under the tab, not after its name: on the name's baseline one dot read as a full stop ("FOCUS.").
+/// `pill`: the ink of the pill the tab sits on.
 fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
     let (dots, more) = dot_row(d);
     if dots.is_empty() {
@@ -192,8 +193,7 @@ fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
         Dot::Urgent => urgent,
     };
     let w = dots.len() as f32 * STEP - (STEP - DOT) + more.map_or(0.0, |_| STEP + 3.0 * STEP - (STEP - DOT));
-    Some(
-        canvas(
+    let row = canvas(
             |_, _, _| {},
             move |b: Bounds<gpui::Pixels>, _, window, _| {
                 let s = window.scale_factor();
@@ -204,12 +204,12 @@ fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
                     window.paint_quad(fill(Bounds::new(o, size(px(DOT), px(DOT))), c).corner_radii(px(DOT / 2.0)));
                 };
                 for (i, d) in dots.iter().enumerate() {
-                    dot(window, i as f32, 6.0, color(*d));
+                    dot(window, i as f32, 1.0, color(*d));
                 }
                 if let Some(urgent_more) = more {
                     let c = if urgent_more { urgent } else { plain };
                     let x = dots.len() as f32 + 1.0;
-                    for (col, row) in [(1.0, 4.0), (0.0, 5.0), (1.0, 5.0), (2.0, 5.0), (1.0, 6.0)] {
+                    for (col, row) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
                         dot(window, x + col, row, c);
                     }
                 }
@@ -217,9 +217,8 @@ fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
         )
         .flex_none()
         .w(px(w))
-        .h(px(GLYPH))
-        .into_any_element(),
-    )
+        .h(px(3.0 * STEP));
+    Some(div().absolute().left_0().right_0().bottom(px(-3.0 * STEP - 1.0)).flex().justify_center().child(row).into_any_element())
 }
 
 impl Bar {
@@ -420,12 +419,9 @@ impl Bar {
     /// pointer (or how to use it). None when the workspace is gone.
     pub(super) fn peek_panel(&mut self, ws: i64, shell: &Snap, cx: &mut Context<Self>) -> Option<PanelRows> {
         let tab = shell.workspaces.iter().find(|t| t.index == ws)?;
-        let (view, tiles, region, docked) = {
+        let (view, tiles) = {
             let s = self.shell.read(cx);
-            let view = s.ws.active.view();
-            let tiles = s.shown_on(&s.canvas.order, Some(ws)).len();
-            let region = s.ws.defs.iter().find(|d| d.index == ws).and_then(|d| d.region);
-            (view, tiles, region, s.ws.active.has_tiled(ws))
+            (s.ws.active.view(), s.shown_on(&s.canvas.order, Some(ws)).len())
         };
         let windows = view.on(ws);
         let mut r = PanelRows::new();
@@ -435,7 +431,7 @@ impl Bar {
             r.add(ROW, line(value(i18n::t("ws_empty"), style::faint()), div()));
             return Some(r);
         };
-        let blocks = plan.blocks(tiles, if docked { region } else { None });
+        let blocks = plan.blocks(tiles);
         let hovered = self.ws_tabs.peek_window.clone();
         let footer = match windows.iter().find(|w| Some(&w.address) == hovered.as_ref()) {
             Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).upper(), style::muted())),
@@ -552,20 +548,15 @@ impl Plan {
         (x0 + 1.0, y0 + 1.0, x1 - x0 - 2.0, y1 - y0 - 2.0)
     }
 
-    /// The tiles as a grid of blocks: in the workspace's tile column while it has tiled windows, else
-    /// over the desktop between the reserved edges (bar and dock).
-    fn blocks(&self, n: usize, region: Option<crate::workspaces::Region>) -> Vec<(f32, f32, f32, f32)> {
+    /// The tiles as a grid of blocks over the desktop between the reserved edges (bar and dock).
+    fn blocks(&self, n: usize) -> Vec<(f32, f32, f32, f32)> {
         let n = n.min(MAX_BLOCKS);
         if n == 0 {
             return Vec::new();
         }
         let (_, _, mw, mh) = self.mon;
         let [l, t, r, b] = self.reserved;
-        let (ax, ay, aw, ah) = match region {
-            Some(g) => (g.x, g.y, g.w, g.h),
-            None => (l, t, mw - l - r, mh - t - b),
-        };
-        let (ax, ay, aw, ah) = (ax * self.k + 3.0, ay * self.k + 3.0, (aw * self.k - 6.0).max(4.0), (ah * self.k - 6.0).max(4.0));
+        let (ax, ay, aw, ah) = (l * self.k + 3.0, t * self.k + 3.0, ((mw - l - r) * self.k - 6.0).max(4.0), ((mh - t - b) * self.k - 6.0).max(4.0));
         // Columns so the blocks come out about square.
         let cols = ((n as f32 * aw / ah).sqrt().round() as usize).clamp(1, n);
         let rows = n.div_ceil(cols);
@@ -624,9 +615,9 @@ mod tests {
         // A window off the monitor is clamped inside the blueprint.
         let (x, _, w, _) = plan.place((5000.0, 0.0, 800.0, 600.0));
         assert!(x + w <= PLAN_W);
-        let blocks = plan.blocks(4, None);
+        let blocks = plan.blocks(4);
         assert_eq!(blocks.len(), 4);
         assert!(blocks.iter().all(|&(x, y, w, h)| x >= 0.0 && y >= 0.0 && x + w <= PLAN_W && y + h <= plan.h));
-        assert!(plan.blocks(40, None).len() == MAX_BLOCKS);
+        assert!(plan.blocks(40).len() == MAX_BLOCKS);
     }
 }

@@ -15,64 +15,11 @@ pub struct SyncReport {
     pub defs_changed: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Area {
-    pub monitor: String,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-/// Usable area of the first monitor: monitor box minus reserved (dock) and `general:gaps_out`.
-pub fn work_area(h: &Hypr) -> Option<Area> {
-    let mons = h.json("j/monitors").ok()?;
-    let m = mons.as_array()?.iter().min_by_key(|m| m["id"].as_i64().unwrap_or(0))?.clone();
-    let scale = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
-    let (lw, lh) = (m["width"].as_f64()? / scale, m["height"].as_f64()? / scale);
-    let r: Vec<f64> = m["reserved"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default();
-    let res = |i: usize| r.get(i).copied().unwrap_or(0.0);
-    // gaps_out css: "top right bottom left"
-    let g: Vec<f64> = h
-        .json("j/getoption general:gaps_out")
-        .ok()
-        .and_then(|v| v["css"].as_str().map(|s| s.split_whitespace().filter_map(|x| x.parse().ok()).collect()))
-        .unwrap_or_default();
-    let gap = |i: usize| g.get(i).copied().or_else(|| g.first().copied()).unwrap_or(0.0);
-    Some(Area {
-        monitor: m["name"].as_str().unwrap_or("").to_string(),
-        x: m["x"].as_f64().unwrap_or(0.0) + res(0) + gap(3),
-        y: m["y"].as_f64().unwrap_or(0.0) + res(1) + gap(0),
-        w: lw - res(0) - res(2) - gap(1) - gap(3),
-        h: lh - res(1) - res(3) - gap(0) - gap(2),
-    })
-}
-
-/// Pixel box of the tile region of a definition (`full` = the whole area).
-pub fn region_box(d: &Def, area: &Area) -> Value {
-    let mut x = area.x;
-    let mut w = area.w;
-    if d.region != "full" {
-        for (slot, f) in &d.columns {
-            if *slot == d.region {
-                w = area.w * f;
-                break;
-            }
-            x += area.w * f;
-        }
-    }
-    json!({ "name": d.region, "monitor": area.monitor, "x": x.round(), "y": area.y.round(), "w": w.round(), "h": area.h.round() })
-}
-
-pub fn defs_json(loaded: &Loaded, area: Option<&Area>, caps: &Value) -> Value {
+pub fn defs_json(loaded: &Loaded, caps: &Value) -> Value {
     let mut list = Vec::new();
     let mut sorted: Vec<&Def> = loaded.defs.iter().collect();
     sorted.sort_by_key(|d| d.index);
     for d in sorted {
-        let region = match area {
-            Some(a) => region_box(d, a),
-            None => json!({ "name": d.region }),
-        };
         list.push(json!({
             "name": d.name, "index": d.index, "label": { "en": d.label_en, "tr": d.label_tr }, "icon": d.icon,
             "hue": d.hue,
@@ -83,7 +30,7 @@ pub fn defs_json(loaded: &Loaded, area: Option<&Area>, caps: &Value) -> Value {
             "refresh_ttl": d.ttl_text,
             "confirmed": d.confirmed,
             "tiles": { "policy": d.policy.as_str(), "max": d.max, "show_global": d.show_global, "pinned": d.pinned,
-                       "region": region, "fixed": d.eff.fixed },
+                       "fixed": d.eff.fixed },
         }));
     }
     json!({ "caps": caps, "workspaces": list, "error_count": loaded.errors.len() })
@@ -122,9 +69,8 @@ pub fn sync(paths: &Paths, hypr: Option<&Hypr>, reload: bool, caps: Option<Value
         util::write_atomic(&paths.layout_txt(), text.as_bytes()).map_err(|e| e.to_string())?;
     }
 
-    let area = hypr.and_then(work_area);
     let caps = caps.unwrap_or_else(|| current_caps(paths));
-    let dj = serde_json::to_vec_pretty(&defs_json(&loaded, area.as_ref(), &caps)).unwrap_or_default();
+    let dj = serde_json::to_vec_pretty(&defs_json(&loaded, &caps)).unwrap_or_default();
     let defs_changed = std::fs::read(paths.defs_json()).ok().as_deref() != Some(&dj[..]);
     if defs_changed {
         util::write_atomic(&paths.defs_json(), &dj).map_err(|e| e.to_string())?;
