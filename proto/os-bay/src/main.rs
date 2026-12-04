@@ -159,7 +159,7 @@ fn main() {
             let patch = bay::diff(&open(name)).unwrap_or_else(|e| fail(e));
             if std::io::stdout().is_terminal() {
                 let pager = std::env::var("PAGER").ok().filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).unwrap_or_else(|| "less".into());
-                if let Ok(mut child) = Command::new(&pager).args(if pager == "less" { vec!["-R", "-F", "-X"] } else { vec![] }).stdin(Stdio::piped()).spawn() {
+                if let Ok(mut child) = Command::new(&pager).args(if pager == "less" { vec!["-R"] } else { vec![] }).stdin(Stdio::piped()).spawn() {
                     if let Some(mut stdin) = child.stdin.take() {
                         let _ = stdin.write_all(if patch.is_empty() { b"no changes\n" } else { patch.as_bytes() });
                     }
