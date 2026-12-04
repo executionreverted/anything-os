@@ -60,7 +60,11 @@ switch ($Action) {
     $target = if ($env:OS_TARGET) { $env:OS_TARGET } else { '/home/cnr/os-proto/target-linux' }
     wsl -d archlinux -u cnr --cd /home/cnr -- env OS_ROOT=$wslRoot OS_TARGET=$target bash "$wslRoot/image/build-shell-linux.sh"
     $rel = '\\wsl.localhost\archlinux' + $target.Replace('/', '\') + '\release'
+<<<<<<< HEAD
     foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt") {
+=======
+    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-ws", "os-backdrop", "os-proof", "os-update") {
+>>>>>>> c5631aa (os-scroll: a floating paper reader for the documents the agent writes)
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"

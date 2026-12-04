@@ -3,7 +3,7 @@ sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
 backdrop=
 ws=
 stt=
-for b in os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update os-stt; do
+for b in os-term os-files os-settings os-agents os-scroll os-ws os-backdrop os-proof os-update os-stt; do
   if [ -f /tmp/$b.new ]; then
     [ "$b" = os-backdrop ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && backdrop=1
     [ "$b" = os-ws ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && ws=1

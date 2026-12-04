@@ -8,7 +8,7 @@
 set -uo pipefail
 ROOT=${OS_ROOT:-/mnt/c/Users/Cnr/Desktop/os}
 TARGET=${OS_TARGET:-/home/cnr/os-proto/target-linux}
-APPS="os-shell os-mcp os-term os-files os-settings os-agents os-workspaces os-sound os-backdrop os-proof os-update os-stt"
+APPS="os-shell os-mcp os-term os-files os-settings os-agents os-scroll os-workspaces os-sound os-backdrop os-proof os-update os-stt"
 # whisper.cpp (os-stt) for a portable x86-64-v3 baseline (AVX2, FMA, F16C, BMI2), never the build machine's -march=native.
 export GGML_NATIVE=OFF
 CRATES="${*:-$APPS}"

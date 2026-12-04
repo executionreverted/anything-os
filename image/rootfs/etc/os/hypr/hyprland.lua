@@ -308,6 +308,15 @@ hl.window_rule({
     center = true,
     size = { 860, 540 },
 })
+-- A scroll (os-scroll: a document the agent wrote for the user to read) floats centred at a reading
+-- size over the tiled windows; Esc closes it.
+hl.window_rule({
+    name = "os-scroll",
+    match = { class = "^(os-scroll)$" },
+    float = true,
+    center = true,
+    size = { 720, "(monitor_h*0.8)" },
+})
 -- Settings floats over the tiled windows like a panel (the desktop tiles stay under every window).
 hl.window_rule({
     name = "os-float-settings",
