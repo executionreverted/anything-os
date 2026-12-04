@@ -23,6 +23,11 @@ fn send_raw(paths: &Paths, msg: &Value, want_reply: bool) -> Result<Option<Value
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
     s.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;
     if !want_reply {
+        // Stay until the shell has taken the message: it checks the sender's /proc/<pid>/exe after
+        // accepting, and a sender already gone is dropped ("peer exe: No such file"), which lost the
+        // `state pending:false` of mark-composed. The shell closes the connection after one line.
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::Read::read_to_end(&mut s, &mut Vec::new());
         return Ok(None);
     }
     let mut r = BufReader::new(s);

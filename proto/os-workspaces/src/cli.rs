@@ -517,6 +517,8 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
             }
             st.failures_today += 1;
             st.last_error = Some(format!("compose_failed:{}", stop.unwrap_or("")));
+            // The request is spent: a failed retry waits for the next RETRY, not the next entry.
+            st.refresh_requested = false;
             return;
         }
         let since = st.last_composed.as_deref().and_then(util::parse_time).map(|t| t.timestamp()).unwrap_or(0);
@@ -532,6 +534,8 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
         st.compose_hash = Some(hash.clone());
         st.refresh_requested = false;
         st.last_error = None;
+        // A success (a retry's) lifts the day's failures: entries and timers compose it again.
+        st.failures_today = 0;
         if st.ttl_factor == 0 {
             st.ttl_factor = 1;
         }

@@ -111,16 +111,22 @@ pub fn update<R>(paths: &Paths, name: &str, f: impl FnOnce(&mut WsState) -> R) -
     r
 }
 
+/// Failed composes in a day after which entries and timers stop composing that workspace.
+pub const MAX_AUTO_FAILURES: u32 = 1;
+
 /// Why a workspace is stale, or None.
 pub fn stale_reason(def: &Def, st: &WsState, now: &Time) -> Option<&'static str> {
     if !def.agent_composes() {
         return None;
     }
-    if st.failures_on(&util::day(now)) >= 2 {
-        return None;
-    }
+    // The user's own request (the shell's RETRY, the tile menu's refresh) is never held back.
     if st.refresh_requested {
         return Some("user_request");
+    }
+    // A compose that failed today is not repeated by itself on every entry: the shell shows one quiet
+    // notice with RETRY instead.
+    if st.failures_on(&util::day(now)) >= MAX_AUTO_FAILURES {
+        return None;
     }
     if def.compose_manual || def.ttl == Ttl::Never {
         return None;
@@ -306,6 +312,35 @@ mod tests {
             attic: p("attic"),
             logos: p("logos"),
         }
+    }
+
+    fn fun() -> Def {
+        let mut allow = crate::defs::Allowlist::default();
+        allow.applications_dir = std::path::PathBuf::from("/nonexistent");
+        crate::defs::parse_def("fun", "name = \"fun\"
+index = 3
+refresh_ttl = \"daily\"
+[tiles]
+policy = \"agent\"
+", &allow).expect("fun parses")
+    }
+
+    #[test]
+    fn a_failed_compose_is_not_repeated_by_itself_but_a_retry_runs() {
+        let (def, now) = (fun(), util::now());
+        let mut st = WsState::default();
+        assert_eq!(stale_reason(&def, &st, &now), Some("never_composed"));
+        // One failure today (a stall, a refused provider): entries no longer compose it.
+        st.failures_day = Some(util::day(&now));
+        st.failures_today = 1;
+        assert_eq!(stale_reason(&def, &st, &now), None);
+        // The user's RETRY does.
+        st.refresh_requested = true;
+        assert_eq!(stale_reason(&def, &st, &now), Some("user_request"));
+        // Yesterday's failures count for nothing.
+        st.refresh_requested = false;
+        st.failures_day = Some("2000-01-01".into());
+        assert_eq!(stale_reason(&def, &st, &now), Some("never_composed"));
     }
 
     #[test]
