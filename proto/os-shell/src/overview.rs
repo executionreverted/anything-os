@@ -554,6 +554,16 @@ fn open_surface(cx: &mut App, shell: Entity<Shell>) {
 }
 
 impl Shell {
+    /// The shelf's "new workspace" (bar/cartridge.rs): the overview opens on its "describe a new
+    /// workspace" card.
+    pub(crate) fn describe_new_workspace(&mut self, cx: &mut Context<Self>) {
+        if !self.overview.open {
+            self.toggle_overview(cx);
+        }
+        self.overview.sel = Sel::New;
+        self.overview.describing = Some(String::new());
+    }
+
     /// Opens or closes the overview (the bar's active workspace tab, the inbox through the ticker).
     pub(crate) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
         if self.overview.open {

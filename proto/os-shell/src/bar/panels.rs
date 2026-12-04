@@ -58,6 +58,7 @@ impl Bar {
             Module::Media => (self.media_panel(st.media.as_ref()?, st.sound.as_ref(), cx), super::media::PANEL_W),
             Module::Peek(ws) => (self.peek_panel(ws, shell, cx)?, super::wstabs::PEEK_W),
             Module::History(ws) => (self.history_panel(ws, shell, cx)?, super::history::PANEL_W),
+            Module::Shelf => (self.shelf_panel(shell, cx), super::cartridge::SHELF_W),
         };
         Some((rows.items, w, rows.h))
     }

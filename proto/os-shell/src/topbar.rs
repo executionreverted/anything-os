@@ -20,10 +20,9 @@
 //! only the strip does, so clicks never land on a panel that is going away and the transparent
 //! rest passes them to the windows below.
 //!
-//! Z-order of the surface, bottom to top: the click catcher, the active workspace tab's pill, the
-//! dropdown, the strip. The dropdown grows out from under its module, whose key stays on top while the
-//! glass forms beneath it; the pill is the strip's one filled shape, so it lies under the glass (a
-//! calendar growing out of the clock passes over the tabs and covered everything but the pill).
+//! Z-order of the surface, bottom to top: the click catcher, the dropdown, the strip. The dropdown grows
+//! out from under its module, whose key stays on top while the glass forms beneath it. A workspace
+//! cartridge's card and the shelf are drawn in the cartridge's notched 1 px outline (bar/cartridge.rs).
 use crate::bar::{self, net, Hub, Status};
 use crate::{i18n, style, AgentState, Shell};
 use gpui::{
@@ -66,6 +65,8 @@ pub enum Module {
     Peek(i64),
     /// A workspace's tile history, grown from its tab (its menu's History row; bar/history.rs).
     History(i64),
+    /// The shelf of saved and suggested cartridges, grown from the `+` slot (bar/cartridge.rs).
+    Shelf,
 }
 
 /// What the agent dropdown opens on when the shell asks for it.
@@ -192,7 +193,7 @@ pub struct Bar {
     /// The volume track's bounds, and whether it is being dragged.
     pub(crate) track: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) dragging: bool,
-    /// The workspace tabs: their sliding pill and hover peek (bar/wstabs.rs).
+    /// The workspace cartridges: their seats and hover card (bar/wstabs.rs).
     pub(crate) ws_tabs: crate::bar::wstabs::Tabs,
     /// The calendar dropdown's month and picked day (bar/calendar.rs).
     pub(crate) cal: crate::bar::calendar::Cal,
@@ -727,6 +728,9 @@ impl Bar {
             return (None, self.finish_close());
         }
         let glass = style::g2(os_ui::look::look().tier, false);
+        // A cartridge's card and the shelf keep the cartridge's notched 1 px outline (bar/cartridge.rs):
+        // no rounded glass, no shadow, no lit top edge.
+        let notched = matches!(module, Module::Peek(_) | Module::Shelf);
         let mut el = div()
             .id("bar-panel")
             .absolute()
@@ -734,18 +738,19 @@ impl Bar {
             .top(cur.origin.y)
             .w(cur.size.width)
             .h(cur.size.height)
-            .rounded(px(radius))
+            .when(!notched, |d| d.rounded(px(radius)).bg(glass.fill).border_1().border_color(glass.edge))
             .overflow_hidden()
-            .bg(glass.fill)
-            .border_1()
-            .border_color(glass.edge)
+            .when(notched, |d| {
+                let look = bar::cartridge::Look { fill: Some(glass.fill), edge: style::edge_lit(), spine: None, ridges: None, dashed: false, notch: bar::cartridge::panel_notch(f32::from(cur.size.height)) };
+                d.child(bar::cartridge::shape(look))
+            })
             .when(glass_alpha < 1.0, |d| d.opacity(glass_alpha))
             // The workspace peek stays while the pointer is on it (bar/wstabs.rs).
             .on_hover(cx.listener(|bar, over: &bool, _, cx| bar.hover_panel(*over, cx)))
             // Clicks inside the panel never reach the catcher behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if let Some(s) = style::shadow_island(os_ui::look::look().tier) {
+        if let Some(s) = style::shadow_island(os_ui::look::look().tier).filter(|_| !notched) {
             el = el.shadow(vec![gpui::BoxShadow {
                 color: style::shadow_color(s.alpha),
                 offset: point(px(s.x), px(s.y)),
@@ -779,7 +784,7 @@ impl Bar {
             .right(px(radius))
             .h(px(1.0))
             .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0)));
-        (Some(el.child(layer(rows, target, alpha)).child(bevel).into_any_element()), moving)
+        (Some(el.child(layer(rows, target, alpha)).when(!notched, |d| d.child(bevel)).into_any_element()), moving)
     }
 
     /// The panel finished collapsing: drop it.
@@ -879,7 +884,6 @@ impl Render for Bar {
         let (agent_frame, agent_next) = bar::agentkey::tick(agent_state(&shell), look.tier, look.reduce_motion, self.agent_epoch, std::time::Instant::now());
         let right = self.render_right(&shell, &st, agent_frame, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
-        let pill = self.render_ws_pill();
         // The media dropdown's progress eases on its own spring.
         if moving || std::mem::take(&mut self.media.moving) {
             window.request_animation_frame();
@@ -963,9 +967,8 @@ impl Render for Bar {
             .size_full()
             .font_family(style::sans())
             .text_color(style::text())
-            // Z-order: catcher, the active tab's pill, dropdown, strip (module doc).
+            // Z-order: catcher, dropdown, strip (module doc).
             .children(catcher)
-            .children(pill)
             .children(panel)
             .child(strip);
         if self.dragging {

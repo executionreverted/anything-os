@@ -4,6 +4,7 @@
 //! only the bar redraws. Nothing here runs on the UI thread.
 pub mod agentkey;
 pub mod bell;
+pub mod cartridge;
 pub mod calendar;
 pub mod context;
 pub mod history;

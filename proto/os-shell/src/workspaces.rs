@@ -32,15 +32,60 @@ pub struct WsDef {
     pub policy: String,
     /// How many tiles the composer makes by itself on entry (never a limit).
     pub compose_hint: i64,
+    /// Its intent in the user's words (the confirmed one), shown on its cartridge card.
+    pub brief: String,
+    /// The apps it opens on entry (allowlist ids), shown on its cartridge card.
+    pub apps: Vec<String>,
+}
+
+/// A disabled definition: a cartridge on the bar's shelf (`defs.json` `saved`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedDef {
+    pub name: String,
+    pub index: i64,
+    pub label_en: String,
+    pub label_tr: String,
+    pub icon: String,
+    pub hue: Option<os_ui::style::Plate>,
+    pub brief: String,
+}
+
+impl SavedDef {
+    pub fn label(&self) -> &str {
+        pick_label(&self.label_en, &self.label_tr, &self.name)
+    }
+}
+
+/// The label in the UI language, else English, else the name.
+pub fn pick_label<'a>(en: &'a str, tr: &'a str, name: &'a str) -> &'a str {
+    match i18n::lang() {
+        i18n::Lang::Tr if !tr.is_empty() => tr,
+        _ if !en.is_empty() => en,
+        _ => name,
+    }
+}
+
+/// The shelf's saved cartridges of `defs.json`.
+pub fn parse_saved(v: &Value) -> Vec<SavedDef> {
+    let Some(list) = v["saved"].as_array() else { return Vec::new() };
+    list.iter()
+        .filter_map(|w| {
+            Some(SavedDef {
+                name: w["name"].as_str().filter(|n| os_wsfiles::name_ok(n))?.to_string(),
+                index: w["index"].as_i64().filter(|i| (1..=9).contains(i))?,
+                label_en: w["label"]["en"].as_str().unwrap_or("").to_string(),
+                label_tr: w["label"]["tr"].as_str().unwrap_or("").to_string(),
+                icon: w["icon"].as_str().unwrap_or("").to_string(),
+                hue: w["hue"].as_str().and_then(os_ui::style::Plate::parse),
+                brief: w["brief"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
 }
 
 impl WsDef {
     pub fn label(&self) -> &str {
-        match i18n::lang() {
-            i18n::Lang::Tr if !self.label_tr.is_empty() => &self.label_tr,
-            _ if !self.label_en.is_empty() => &self.label_en,
-            _ => &self.name,
-        }
+        pick_label(&self.label_en, &self.label_tr, &self.name)
     }
 }
 
@@ -66,6 +111,8 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 policy: t["policy"].as_str().unwrap_or("agent").to_string(),
                 // A defs.json written before the rename says `max`.
                 compose_hint: t["compose_hint"].as_i64().or_else(|| t["max"].as_i64()).unwrap_or(4),
+                brief: w["brief"].as_str().unwrap_or("").to_string(),
+                apps: w["apps"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default(),
             })
         })
         .collect();
@@ -146,6 +193,8 @@ pub enum Done {
 pub struct Ws {
     pub active: ActiveWs,
     pub defs: Vec<WsDef>,
+    /// Disabled definitions: the cartridges on the bar's shelf.
+    pub saved: Vec<SavedDef>,
     defs_mtime: Option<SystemTime>,
     /// `defs.json` may have changed: an inotify watch on it sets this and wakes the state loop.
     defs_dirty: Arc<AtomicBool>,
@@ -181,6 +230,7 @@ impl Ws {
         let mut ws = Self {
             active: ActiveWs::start(),
             defs: Vec::new(),
+            saved: Vec::new(),
             defs_mtime: None,
             defs_dirty,
             defs_polled,
@@ -212,14 +262,15 @@ impl Ws {
         // No file: no intent workspaces. A file that does not read or parse (caught mid-write) keeps the
         // last definitions and is read again when the write ends (or on the next tick): empty
         // definitions would show every workspace's tiles at once for that time.
-        let read = || std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| parse_defs(&v));
-        let Some(defs) = (if mtime.is_none() { Some(Vec::new()) } else { read() }) else {
+        let read = || std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| (parse_defs(&v), parse_saved(&v)));
+        let Some((defs, saved)) = (if mtime.is_none() { Some((Vec::new(), Vec::new())) } else { read() }) else {
             self.defs_dirty.store(true, Ordering::Release);
             return false;
         };
         self.defs_mtime = mtime;
-        let changed = defs != self.defs;
+        let changed = defs != self.defs || saved != self.saved;
         self.defs = defs;
+        self.saved = saved;
         changed
     }
 

@@ -1,16 +1,23 @@
-//! The intent workspaces as tabs on the left of the top bar: an icon each, the active one a filled
-//! pill in its workspace's plate hue (the action colour without one) with its name, that slides to the
-//! next active tab in a short, soft glide (TUCK, inside the switch's crossfade) and a small dot on a workspace the
-//! composer is preparing (its tooltip says so; the peek names the others). A click switches to it
-//! (Hyprland, which also sends the event the tabs follow); a click on the active tab opens the overview;
-//! a right click opens the workspace's settings menu under the tab (wsmenu.rs).
+//! The intent workspaces as cartridges in a bay on the left of the top bar (bar/cartridge.rs draws them):
+//! 1 px lines, a notched corner, a spine in the workspace's plate hue, a sticker `01 HOME` with its logo
+//! (only the number on an inactive one when the bay is crowded), three grip ridges. The active one sits
+//! seated, `SEAT` px lower (a short TUCK spring; placed at once with reduced motion), its sticker filled
+//! with its plate (the action colour without one). A small dot marks a workspace the composer is
+//! preparing (its tooltip says so). A click switches to it (Hyprland, which also sends the event the
+//! cartridges follow); a click on the active one opens the overview; a right click opens the workspace's
+//! settings menu under it (wsmenu.rs). The `+` slot after them opens the shelf of saved and suggested
+//! cartridges (bar/cartridge.rs).
 //!
-//! Each tab carries one dot per window on its workspace (at most five, then a plus) on the glyph's
-//! bottom row, the one focused there last lit, a window that asks for attention red. They follow
+//! Each cartridge carries one dot per window on its workspace (at most five, then a plus) along its
+//! bottom, the one focused there last lit, a window that asks for attention red. They follow
 //! Hyprland's events (hyprws.rs `View`): the bar is woken when the windows change, never polled.
 //!
-//! Resting the pointer on another workspace's tab for a moment grows its peek out of the tab (the bar's
-//! dropdown morph, `Module::Peek`): a small picture of that workspace over its plate hue's tint, its
+//! Resting the pointer on another workspace's cartridge for a moment pulls it down into its card (the
+//! bar's dropdown morph, `Module::Peek`, in the cartridge's notched outline): the sticker, the window
+//! and tile counts and icon keys (switch to, edit: the right-click menu, duplicate); its intent (the
+//! definition's brief) in plain sans; its rules beside the picture (rules that switch to it, what runs
+//! on entry, Do Not Disturb, from os-rules read off the UI thread when a card opens), its apps and
+//! pinned tiles; and the picture: a small mini bento of that workspace over its plate hue's tint, its
 //! tiles as mini cards (title on their plate) where the desktop flows them, its windows at their real
 //! places and sizes as the picture last taken of them (bar/wsthumbs.rs) with their app's glyph on a
 //! corner, or, without a picture (Lean, never seen yet), a card with the glyph and title. A click on a
@@ -21,6 +28,7 @@
 //! in ~/.local/share/os/workspaces/logos, os-wsfiles logo.rs), the solid round dot (`dot`, Home's), a
 //! glyph of the bar's dot-matrix set, a line icon of the OS set, a glyph for a built-in workspace's
 //! name, its number.
+use super::cartridge::{self as cart, CardKey, Look, BAY_H, BAY_PAD, CART_H, NOTCH, RIDGES_W, ROOMY, SEAT, SPINE};
 use super::panels::{Rows as PanelRows, HEAD, ROW};
 use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
@@ -33,13 +41,12 @@ use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
 use os_ui::style::Plate;
 use os_ui::motion::{Animated, Clock, Preset, Spring};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const TAB_H: f32 = 24.0;
 /// Window dots: at most this many, then a plus.
 const MAX_DOTS: usize = 5;
 /// The glyphs' dot and pitch (bar/ui.rs), so the window dots sit on the same grid.
@@ -49,29 +56,26 @@ const STEP: f32 = 3.0;
 /// pointer left the tab and the peek (crossing the gap between them).
 const HOVER_DELAY: Duration = Duration::from_millis(250);
 const LEAVE_GRACE: Duration = Duration::from_millis(160);
-/// The peek's width, and its picture's (inside the panel padding and the row inset).
-pub(crate) const PEEK_W: f32 = 320.0;
-pub(crate) const PLAN_W: f32 = PEEK_W - 2.0 * PAD - 20.0;
+/// The card's width, its picture's, and its rules column's (inside the panel padding, the row inset and
+/// the gap between them).
+pub(crate) const PEEK_W: f32 = 520.0;
+pub(crate) const PLAN_W: f32 = 300.0;
+const FACTS_W: f32 = PEEK_W - 2.0 * PAD - 20.0 - PLAN_W - 14.0;
+/// The intent's row, and the picture's height when there is none.
+const BRIEF_H: f32 = 44.0;
+const NO_PLAN_H: f32 = 140.0;
+/// Rules read for a card are read again after this long.
+const RULES_FRESH: Duration = Duration::from_secs(20);
 /// Tiles drawn at most.
 const MAX_TILES: usize = 16;
 
-/// The tabs' state: the filled pill under the active tab, where each tab was laid out (window x and
-/// width), and the hover that opens a peek.
+/// The cartridges' state: each one's seat, where each was laid out (window x and width), and the hover
+/// that opens a card.
 pub(crate) struct Tabs {
-    x: Spring,
-    w: Spring,
     clock: Clock,
-    shown: bool,
-    /// The pill was placed (not slid) in the last frame.
-    placed: bool,
-    /// A tab's laid-out rect changed in the last paint (the rects read this frame are a frame old).
-    relaid: Rc<Cell<bool>>,
+    /// Each cartridge's seat: 0 out, `SEAT` seated (the active one).
+    seats: HashMap<i64, Spring>,
     tabs: Rc<RefCell<HashMap<i64, (f32, f32)>>>,
-    /// Where the tabs were laid out (window coordinates).
-    origin: Rc<Cell<(f32, f32)>>,
-    /// The pill's fill this frame (None: no pill). The pill is drawn under the bar's dropdown
-    /// (`render_ws_pill`), so a dropdown's glass growing out of a nearby module covers it.
-    pill: Option<Rgba>,
     /// A window dragged over the tabs (bar/wsdrop.rs).
     pub(crate) drag: super::wsdrop::Drag,
     /// The bar follows Hyprland's window view (started at the first frame).
@@ -85,6 +89,11 @@ pub(crate) struct Tabs {
     peek_window: Option<String>,
     /// The windows' pictures (bar/wsthumbs.rs).
     pub(crate) thumbs: super::wsthumbs::Thumbs,
+    /// The automation rules for the cards, and when they were read.
+    rules: Arc<Vec<os_rules::Rule>>,
+    rules_at: Option<Instant>,
+    /// The agent's pending proposals for the shelf (bar/cartridge.rs).
+    pub(crate) proposals: Vec<os_wsfiles::Proposed>,
 }
 
 impl Tabs {
@@ -95,15 +104,9 @@ impl Tabs {
 
     pub fn new() -> Self {
         Self {
-            x: Spring::px(Preset::Tuck, 0.0),
-            w: Spring::px(Preset::Tuck, 0.0),
             clock: Clock::new(),
-            shown: false,
-            placed: false,
-            relaid: Rc::default(),
+            seats: HashMap::new(),
             tabs: Rc::default(),
-            origin: Rc::default(),
-            pill: None,
             drag: Default::default(),
             watching: false,
             hover: None,
@@ -111,6 +114,9 @@ impl Tabs {
             hover_gen: 0,
             peek_window: None,
             thumbs: super::wsthumbs::Thumbs::new(),
+            rules: Arc::default(),
+            rules_at: None,
+            proposals: Vec::new(),
         }
     }
 }
@@ -308,7 +314,7 @@ fn dot_row(d: &Dots) -> (Vec<Dot>, Option<bool>) {
     (dots, more)
 }
 
-/// The pill's fill and ink: the workspace's plate, else the action colour.
+/// The active sticker's fill and ink: the workspace's plate, else the action colour.
 fn pill_colors(hue: Option<Plate>) -> (Rgba, Rgba) {
     match hue {
         Some(p) => (p.fill(), p.ink()),
@@ -316,9 +322,9 @@ fn pill_colors(hue: Option<Plate>) -> (Rgba, Rgba) {
     }
 }
 
-/// The window dots: a short row centred under the tab, in one canvas (whole pixels, like the glyphs).
-/// Under the tab, not after its name: on the name's baseline one dot read as a full stop ("FOCUS.").
-/// `pill`: the ink of the pill the tab sits on.
+/// The window dots: a short row centred along the cartridge's bottom, in one canvas (whole pixels, like
+/// the glyphs). Not after its name: on the name's baseline one dot read as a full stop ("FOCUS.").
+/// `pill`: the ink of a fill the dots sit on (None: the cartridge's body).
 fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
     let (dots, more) = dot_row(d);
     if dots.is_empty() {
@@ -360,7 +366,7 @@ fn window_dots(d: &Dots, pill: Option<Rgba>) -> Option<AnyElement> {
         .flex_none()
         .w(px(w))
         .h(px(3.0 * STEP));
-    Some(div().absolute().left_0().right_0().bottom(px(-3.0 * STEP - 1.0)).flex().justify_center().child(row).into_any_element())
+    Some(div().absolute().left(px(1.0 + SPINE)).right(px(RIDGES_W)).bottom(px(0.0)).flex().justify_center().child(row).into_any_element())
 }
 
 impl Bar {
@@ -402,10 +408,30 @@ impl Bar {
     /// one resized by hand sends no event.
     fn peek(&mut self, ws: i64, cx: &mut Context<Self>) {
         self.ws_tabs.peek_window = None;
+        self.rules_load(cx);
         // A picture pass in flight stops before the peek is in it.
         self.ws_tabs.thumbs.hold.store(true, std::sync::atomic::Ordering::Release);
         self.shell.read(cx).ws.active.refresh();
         self.open(Module::Peek(ws), cx);
+    }
+
+    /// Reads the automation rules for the cards off the UI thread (again once they are `RULES_FRESH`
+    /// old).
+    fn rules_load(&mut self, cx: &mut Context<Self>) {
+        let t = &mut self.ws_tabs;
+        if t.rules_at.is_some_and(|a| a.elapsed() < RULES_FRESH) {
+            return;
+        }
+        t.rules_at = Some(Instant::now());
+        let read = cx.background_executor().spawn(async { os_rules::store::load(&crate::home_dir()).rules });
+        cx.spawn(async move |this, cx| {
+            let rules = read.await;
+            let _ = this.update(cx, |bar, cx| {
+                bar.ws_tabs.rules = Arc::new(rules);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn peeking(&self) -> bool {
@@ -460,11 +486,10 @@ impl Bar {
         }
     }
 
-    /// The tabs, or None without intent workspaces.
+    /// The bay of cartridges and the `+` slot, or None without intent workspaces.
     pub(crate) fn render_ws_tabs(&mut self, tabs: &[WsTab], window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if tabs.is_empty() {
-            self.ws_tabs.shown = false;
-            self.ws_tabs.pill = None;
+            self.ws_tabs.seats.clear();
             return None;
         }
         self.watch_windows(cx);
@@ -472,139 +497,170 @@ impl Bar {
         self.ws_tabs.thumbs.hold.store(self.dropdown_shown(), std::sync::atomic::Ordering::Release);
         let view = self.shell.read(cx).ws.active.view();
         let reduce = look().reduce_motion;
+        let peeked = match self.open_module() {
+            Some(Module::Peek(ws)) => Some(ws),
+            _ => None,
+        };
         let p = &mut self.ws_tabs;
         let dt = p.clock.tick();
-        let active = tabs.iter().find(|t| t.active).and_then(|t| p.tabs.borrow().get(&t.index).copied());
-        let relaid = p.relaid.replace(false);
-        match active {
-            // Slides only from a place it was really drawn at: a pill that appears (or was placed from
-            // rects that the next paint moved) is placed again, never sent flying from a stale rect.
-            Some((x, w)) if p.shown && !(p.placed && relaid) => {
-                p.x.to(x - p.origin.get().0);
-                p.w.to(w);
-                p.placed = false;
-            }
-            Some((x, w)) => {
-                p.x.snap(x - p.origin.get().0);
-                p.w.snap(w);
-                p.shown = true;
-                p.placed = true;
-            }
-            None => p.shown = false,
+        // Each cartridge sinks into its seat when it becomes the active one and rises out of it after.
+        p.seats.retain(|k, _| tabs.iter().any(|t| t.index == *k));
+        let mut moving = false;
+        for t in tabs {
+            let to = if t.active { SEAT } else { 0.0 };
+            let s = p.seats.entry(t.index).or_insert_with(|| Spring::px(Preset::Tuck, to));
+            s.to(to);
+            moving |= s.step(dt, reduce);
         }
-        let moving = p.x.step(dt, reduce) | p.w.step(dt, reduce);
         if moving {
             window.request_animation_frame();
         } else {
             p.clock.rest();
         }
-        // The active workspace is the active thing on screen: its plate (the action colour without one).
-        let (fill, pill_ink) = pill_colors(tabs.iter().find(|t| t.active).and_then(|t| t.hue));
-        p.pill = p.shown.then_some(fill);
-        let drop = p.drag.target;
-        let origin = p.origin.clone();
+        let seats: HashMap<i64, f32> = p.seats.iter().map(|(k, s)| (*k, s.get())).collect();
+        let (drop, hover) = (p.drag.target, p.hover);
         let measured = p.tabs.clone();
-        let relaid = p.relaid.clone();
         let modules = self.rects.clone();
-        let items = tabs.iter().map(|t| {
-            let ink = if t.active { pill_ink } else { style::muted() };
-            let (index, active, rects, relaid, modules) = (t.index, t.active, measured.clone(), relaid.clone(), modules.clone());
-            let name = t.name.clone();
-            div()
-                .id(("ws-tab", t.index as usize))
-                .relative()
-                .h(px(TAB_H))
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .rounded(px(TAB_H / 2.0))
-                .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-                // A window dragged over it lands here when let go (bar/wsdrop.rs).
-                .when(drop == Some(index), |d| {
-                    d.bg(style::key_hover()).child(div().absolute().top_0().left_0().size_full().rounded(px(TAB_H / 2.0)).border_1().border_color(style::edge_lit()))
-                })
-                .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
-                .child(mark(t, ink))
-                .when(active, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(ink).child(t.label.upper())))
-                .children(window_dots(&view.dots(t.index), active.then_some(pill_ink)))
-                .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(if active { pill_ink } else { style::text() })))
-                .child(
-                    canvas(
-                        move |b, window, _| {
-                            // The peek grows out of the tab it belongs to.
-                            modules.borrow_mut().insert(Module::Peek(index), b);
-                            modules.borrow_mut().insert(Module::History(index), b);
-                            let r = (f32::from(b.origin.x), f32::from(b.size.width));
-                            if rects.borrow_mut().insert(index, r) != Some(r) {
-                                relaid.set(true);
-                                window.request_animation_frame();
-                            }
-                        },
-                        |_, _, _, _| {},
+        let compact = tabs.len() > ROOMY;
+        let items: Vec<AnyElement> = tabs
+            .iter()
+            .map(|t| {
+                let (index, active, rects, modules) = (t.index, t.active, measured.clone(), modules.clone());
+                let name = t.name.clone();
+                let lit = active || hover == Some(index) || peeked == Some(index) || drop == Some(index);
+                let (plate, plate_ink) = pill_colors(t.hue);
+                let look = Look {
+                    fill: Some(if active { style::tile() } else { style::bg() }),
+                    edge: if lit { style::text() } else { style::edge_lit() },
+                    spine: Some(t.hue.map_or(style::faint(), |p| p.fill())),
+                    ridges: Some(if lit { style::muted() } else { style::edge_lit() }),
+                    dashed: false,
+                    notch: NOTCH,
+                };
+                let text = cart::sticker(t.index, &t.label, compact && !active);
+                // The sticker: filled with the plate on the active one, a 1 px frame on the others.
+                let sticker = div()
+                    .flex_none()
+                    .h(px(16.0))
+                    .px(px(4.0))
+                    .flex()
+                    .items_center()
+                    .border_1()
+                    .border_color(if active { plate } else if lit { style::muted() } else { style::edge() })
+                    .when(active, |d| d.bg(plate))
+                    .font_family(style::mono())
+                    .text_size(px(10.0))
+                    .text_color(if active { plate_ink } else if lit { style::text() } else { style::muted() })
+                    .child(text);
+                div()
+                    .id(("ws-tab", t.index as usize))
+                    .relative()
+                    .flex_none()
+                    .top(px(seats.get(&index).copied().unwrap_or(0.0)))
+                    .h(px(CART_H))
+                    .pl(px(1.0 + SPINE + 4.0))
+                    .pr(px(RIDGES_W))
+                    .pt(px(2.0))
+                    .flex()
+                    .items_start()
+                    .gap(px(4.0))
+                    .when(!active, |d| d.cursor_pointer())
+                    .child(cart::shape(look))
+                    // A window dragged over it lands here when let go (bar/wsdrop.rs).
+                    .when(drop == Some(index), |d| d.child(div().absolute().top(px(2.0)).left(px(2.0)).right(px(2.0)).bottom(px(2.0)).bg(style::key_hover())))
+                    .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
+                    .child(mark(t, if active || lit { style::text() } else { style::muted() }))
+                    .child(div().h(px(GLYPH)).flex().items_center().child(sticker))
+                    .children(window_dots(&view.dots(t.index), None))
+                    .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(RIDGES_W)).size(px(4.0)).rounded_full().bg(style::text())))
+                    .child(
+                        canvas(
+                            move |b, window, _| {
+                                // The card grows out of the cartridge it belongs to.
+                                modules.borrow_mut().insert(Module::Peek(index), b);
+                                modules.borrow_mut().insert(Module::History(index), b);
+                                let r = (f32::from(b.origin.x), f32::from(b.size.width));
+                                if rects.borrow_mut().insert(index, r) != Some(r) {
+                                    window.request_animation_frame();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
                     )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-                .on_hover(cx.listener(move |bar, entered: &bool, _, cx| bar.hover_tab(index, *entered, active, cx)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |bar, _, _, cx| {
-                        cx.stop_propagation();
-                        if bar.peeking() {
-                            bar.close(cx);
-                        }
-                        if !active {
-                            hyprws::focus(index);
-                        } else {
-                            // The active tab opens the workspace overview (overview.rs).
-                            bar.shell.update(cx, |shell, cx| shell.toggle_overview(cx));
-                        }
-                    }),
-                )
-                // Right click: the workspace's settings menu, under the tab (wsmenu.rs).
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |bar, e: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        if bar.peeking() {
-                            bar.close(cx);
-                        }
-                        let x = f32::from(e.position.x);
-                        bar.shell.update(cx, |shell, cx| {
-                            shell.ws_tab_menu(&name, x);
-                            cx.notify();
-                        });
-                    }),
-                )
-        });
+                    .on_hover(cx.listener(move |bar, entered: &bool, _, cx| bar.hover_tab(index, *entered, active, cx)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |bar, _, _, cx| {
+                            cx.stop_propagation();
+                            if bar.peeking() {
+                                bar.close(cx);
+                            }
+                            if !active {
+                                hyprws::focus(index);
+                            } else {
+                                // The active cartridge opens the workspace overview (overview.rs).
+                                bar.shell.update(cx, |shell, cx| shell.toggle_overview(cx));
+                            }
+                        }),
+                    )
+                    // Right click: the workspace's settings menu, under the cartridge (wsmenu.rs).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |bar, e: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if bar.peeking() {
+                                bar.close(cx);
+                            }
+                            let x = f32::from(e.position.x);
+                            bar.shell.update(cx, |shell, cx| {
+                                shell.ws_tab_menu(&name, x);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let slot = self.shelf_slot(cx);
+        // The bay: a 1 px frame the cartridges hang in, `BAY_PAD` under its top.
         Some(
             div()
-                .relative()
+                .flex_none()
+                .h(px(BAY_H))
+                .pt(px(BAY_PAD - 1.0))
+                .px(px(4.0))
                 .flex()
-                .items_center()
-                .gap(px(2.0))
+                .items_start()
+                .gap(px(4.0))
+                .border_1()
+                .border_color(style::edge())
                 .children(items)
-                .child(canvas(move |b, _, _| origin.set((f32::from(b.origin.x), f32::from(b.origin.y))), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .child(slot)
                 .into_any_element(),
         )
     }
 
-    /// The active tab's pill in window coordinates, for the bar to draw under its dropdown (and over
-    /// nothing else of its own): the tabs' marks and names stay in the strip above it.
-    pub(crate) fn render_ws_pill(&self) -> Option<AnyElement> {
-        let p = &self.ws_tabs;
-        let (x, y) = p.origin.get();
-        p.pill.map(|fill| div().absolute().top(px(y)).left(px(x + p.x.get())).w(px(p.w.get())).h(px(TAB_H)).rounded(px(TAB_H / 2.0)).bg(fill).into_any_element())
+    /// Edit on a card: the right-click menu, under the workspace's cartridge.
+    fn card_edit(&mut self, ws: i64, name: &str, cx: &mut Context<Self>) {
+        self.close(cx);
+        let x = self.ws_tabs.tabs.borrow().get(&ws).map_or(0.0, |(x, w)| x + w / 2.0);
+        self.shell.update(cx, |shell, cx| {
+            shell.ws_tab_menu(name, x);
+            cx.notify();
+        });
     }
 
-    /// The peek's rows: the workspace's glyph, name and counts; its picture; the window under the
-    /// pointer (or how to use it). None when the workspace is gone.
+    /// The card's rows: the sticker, counts and icon keys; the intent; the picture beside the rules,
+    /// apps and pinned tiles; the window under the pointer (or how to use the picture). None when the
+    /// workspace is gone.
     pub(super) fn peek_panel(&mut self, ws: i64, shell: &Snap, cx: &mut Context<Self>) -> Option<PanelRows> {
         let tab = shell.workspaces.iter().find(|t| t.index == ws)?;
-        let (view, tiles) = {
+        let rules = self.ws_tabs.rules.clone();
+        let (view, tiles, card) = {
             let s = self.shell.read(cx);
             let tiles: Vec<MiniTile> = s
                 .shown_on(&s.canvas.order, Some(ws))
@@ -612,14 +668,64 @@ impl Bar {
                 .filter_map(|id| s.canvas.views.get(id))
                 .map(|v| MiniTile { title: v.title.clone(), size: v.size, plate: v.plate })
                 .collect();
-            (s.ws.active.view(), tiles)
+            let view = s.ws.active.view();
+            let def = s.ws.by_name(&tab.name)?.clone();
+            let wr = cart::ws_rules(&rules, &def.name, cart::rules_lang(), &|n| s.ws.by_name(n).map(|d| d.label().to_string()));
+            let used: Vec<i64> = s.ws.defs.iter().map(|d| d.index).chain(s.ws.saved.iter().map(|d| d.index)).collect();
+            let busy: Vec<i64> = view.windows.iter().map(|w| w.ws).collect();
+            let card = cart::card(&def, &tab.label, &wr, tab.active, cart::free_slot(&used, &busy));
+            (view, tiles, card)
         };
         let windows = view.on(ws);
         let mut r = PanelRows::new();
-        let title = div().flex().items_center().gap(px(10.0)).child(hue_mark(tab)).child(value(tab.label.upper(), style::text()));
-        r.add(HEAD, line(title, label(counts(windows.len(), tiles.len()), style::muted())));
+        let keys: Vec<AnyElement> = card
+            .keys
+            .iter()
+            .map(|k| {
+                let name = tab.name.clone();
+                let (id, i, tipk) = match k {
+                    CardKey::Switch => ("card-switch", Icon::ArrowRight, "card_switch"),
+                    CardKey::Edit => ("card-edit", Icon::Rename, "card_edit"),
+                    CardKey::Duplicate => ("card-dup", Icon::Copy, "card_duplicate"),
+                };
+                let k = *k;
+                cart::icon_key(id, i, tipk)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |bar, _, _, cx| {
+                            cx.stop_propagation();
+                            match k {
+                                CardKey::Switch => {
+                                    hyprws::focus(ws);
+                                    bar.close(cx);
+                                }
+                                CardKey::Edit => bar.card_edit(ws, &name, cx),
+                                CardKey::Duplicate => bar.duplicate_ws(&name, cx),
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let title = div().flex().items_center().gap(px(10.0)).child(hue_mark(tab)).child(value(card.title.clone(), style::text())).child(label(counts(windows.len(), tiles.len()), style::muted()));
+        // The keys keep clear of the notch.
+        r.add(HEAD, div().size_full().flex().items_center().justify_between().pl(px(10.0)).pr(px(cart::CARD_NOTCH + 2.0)).child(title).child(div().flex().gap(px(4.0)).children(keys)));
+        let (brief, ink) = match &card.brief {
+            Some(b) => (short(b, 150), style::text()),
+            None => (i18n::t("card_no_brief").to_string(), style::faint()),
+        };
+        r.add(BRIEF_H, div().size_full().px(px(10.0)).pt(px(4.0)).overflow_hidden().font_family(style::sans()).text_size(px(13.0)).line_height(px(18.0)).text_color(ink).child(brief));
+        let facts = div().flex_none().w(px(FACTS_W)).h_full().overflow_hidden().flex().flex_col().gap(px(8.0)).children(card.facts.iter().map(|(k, v)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(label(i18n::t(k), style::faint()))
+                .children(v.lines().map(|l| div().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(l.to_string())))
+        }));
         let Some(plan) = Plan::new(&view, ws) else {
-            r.add(ROW, line(value(i18n::t("ws_empty"), style::faint()), div()));
+            let board = div().flex_none().w(px(PLAN_W)).h(px(NO_PLAN_H)).flex().items_center().justify_center().border_1().border_color(style::edge()).child(value(i18n::t("ws_empty"), style::faint()));
+            r.add(NO_PLAN_H + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(14.0)).child(board).child(facts));
             return Some(r);
         };
         let hovered = self.ws_tabs.peek_window.clone();
@@ -647,16 +753,16 @@ impl Bar {
         };
         let board = div()
             .relative()
+            .flex_none()
             .w(px(PLAN_W))
             .h(px(plan.h))
-            .rounded(px(6.0))
             .overflow_hidden()
             .bg(desk)
             .border_1()
             .border_color(style::edge())
             .children(minis)
             .children(wins);
-        r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).child(board));
+        r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(14.0)).child(board).child(facts));
         r.add(ROW, footer);
         Some(r)
     }

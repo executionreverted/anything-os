@@ -176,8 +176,12 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
                 row(i18n::t("wsm_global_show"), Some(Icon::Eye), set("tiles.show_global", "true"))
             },
             sep(),
-            Row { danger: true, ..row(i18n::t("wsm_reset"), Some(Icon::Refresh), WsAct::Reset(ws.clone())) },
-        ],
+        ]
+        .into_iter()
+        // Out of the bar onto the shelf (bar/cartridge.rs); Home stays.
+        .chain((d.index != 1).then(|| row(i18n::t("wsm_eject"), Some(Icon::Archive), set("enabled", "false"))))
+        .chain([Row { danger: true, ..row(i18n::t("wsm_reset"), Some(Icon::Refresh), WsAct::Reset(ws.clone())) }])
+        .collect(),
         Page::Hue => {
             let mut out = vec![back(), sep(), row(hue_name(""), check(hue.is_empty()), set("hue", ""))];
             out.extend(os_wsfiles::HUES.iter().map(|h| row(hue_name(h), check(*h == hue), set("hue", h))));
@@ -315,7 +319,10 @@ mod tests {
         for p in [Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
             assert!(a.contains(&WsAct::Open("work".into(), p)), "{p:?}");
         }
-        assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])]);
+        assert_eq!(sets(&main), vec![v(&["set", "work", "tiles.show_global", "true"]), v(&["reset", "work"])], "Home is never ejected");
+        let mut fun = d.clone();
+        fun.index = 3;
+        assert_eq!(sets(&rows(&fun, Page::Main))[1], v(&["set", "work", "enabled", "false"]), "eject: onto the shelf, before reset");
         assert!(main.last().unwrap().danger, "reset is the danger row, last");
         // Showing them already: the row hides them.
         let mut shown = d.clone();
@@ -354,7 +361,7 @@ mod tests {
         assert_eq!(logos[0], v(&["set", "work", "icon", "dot"]));
         assert!(logos.contains(&v(&["set", "work", "icon", "gamepad-2"])));
         // Only keys `os-ws set` takes (os-workspaces userset.rs SET_KEYS).
-        let keys = ["label.en", "label.tr", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint"];
+        let keys = ["label.en", "label.tr", "hue", "icon", "layout.mode", "tiles.policy", "tiles.show_global", "tiles.compose_hint", "enabled"];
         for p in [Page::Main, Page::Hue, Page::Logo, Page::Layout, Page::Tiles, Page::Hint] {
             for a in acts(&rows(&d, p)) {
                 if let WsAct::Set { key, .. } = a {
