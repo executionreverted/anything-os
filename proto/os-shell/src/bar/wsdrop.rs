@@ -121,17 +121,35 @@ impl Bar {
         }
     }
 
-    /// The drag ended: the window goes to the tab under the cursor now, if any.
+    /// The drag ended: the window goes to the tab under the cursor now, if any; otherwise a floating one
+    /// dropped under the bar comes down below it.
     fn drop_window(&mut self, cx: &mut Context<Self>) {
         self.set_drop_target(None, cx);
         let Some(window) = self.ws_tabs.drag.window.take() else { return };
         cx.spawn(async move |this, cx| {
             let at = cx.background_executor().spawn(async { hyprws::cursor() }).await;
-            let _ = this.update(cx, |bar, cx| {
-                if let Some(ws) = at.and_then(|at| bar.drop_target(&window, at, cx)) {
-                    hyprws::send_window(&window, ws);
+            let sent = this.update(cx, |bar, cx| {
+                match at.and_then(|at| bar.drop_target(&window, at, cx)) {
+                    Some(ws) => {
+                        hyprws::send_window(&window, ws);
+                        true
+                    }
+                    None => false,
                 }
             });
+            // Dropped elsewhere: a floating window left with its top under the bar comes back down to
+            // just below it, so its title can be grabbed again.
+            if !matches!(sent, Ok(true)) {
+                let addr = window.address.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let w = hyprws::read_windows()?.into_iter().find(|w| w.address == addr)?;
+                        let dy = hyprws::below_bar(&w, &hyprws::read_monitors()?)?;
+                        hyprws::nudge_down(&w, dy);
+                        Some(())
+                    })
+                    .await;
+            }
         })
         .detach();
     }

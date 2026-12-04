@@ -455,6 +455,45 @@ pub(crate) fn read_windows() -> Option<Vec<Win>> {
     None
 }
 
+/// Every monitor as Hyprland has it now (worker threads only).
+#[cfg(unix)]
+pub(crate) fn read_monitors() -> Option<Vec<Monitor>> {
+    Some(monitors(&serde_json::from_str(&request("j/monitors")?).ok()?))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn read_monitors() -> Option<Vec<Monitor>> {
+    None
+}
+
+/// The gap a floating window keeps under the top bar: the layout's outer gap.
+pub const TOP_GAP: f32 = 20.0;
+
+/// How far down a floating window must go so its top is not under the bar (its monitor's reserved top
+/// edge): the window is grabbed by its title area, and one dropped under the bar could not be grabbed
+/// again. None when it is clear of the bar or not floating.
+pub fn below_bar(w: &Win, monitors: &[Monitor]) -> Option<f32> {
+    if !w.floating {
+        return None;
+    }
+    let m = monitors.iter().find(|m| m.id == w.monitor)?;
+    let top = m.rect.1 + m.reserved[1];
+    (w.rect.1 < top).then(|| top + TOP_GAP - w.rect.1)
+}
+
+/// Moves a window down by `dy` (Hyprland animates the move).
+pub fn nudge_down(w: &Win, dy: f32) {
+    if w.address.is_empty() || !w.address.trim_start_matches("0x").bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let c = format!("dispatch hl.dsp.window.move({{ window = \"address:{}\", x = 0, y = {}, relative = true }})", w.address, dy.round() as i64);
+    std::thread::spawn(move || {
+        if request(&c).map(|r| r.trim() == "ok") != Some(true) {
+            log::warn!("[ws] {c} failed");
+        }
+    });
+}
+
 /// The window on top at `(x, y)` among the shown workspaces: floating ones lie over tiled ones, and of
 /// two that overlap the one focused more recently is on top.
 pub fn window_at(windows: &[Win], shown: &[i64], (x, y): (f32, f32)) -> Option<Win> {
@@ -489,6 +528,20 @@ pub fn send_window(w: &Win, ws: i64) {
 mod tests {
     use super::{change, monitors, parse_event, window_at, window_event, windows, Change, Dots, View};
     use serde_json::json;
+
+    #[test]
+    fn a_floating_window_under_the_bar_comes_down_to_just_below_it() {
+        let m = super::Monitor { id: 0, rect: (0.0, 0.0, 1920.0, 1080.0), reserved: [0.0, 44.0, 0.0, 0.0], focused: true, active_ws: 1 };
+        let mut w = super::Win { address: "0x1f".into(), class: String::new(), title: String::new(), ws: 1, monitor: 0, rect: (100.0, 10.0, 800.0, 600.0), floating: true, focus: 0 };
+        assert_eq!(super::below_bar(&w, &[m]), Some(44.0 + super::TOP_GAP - 10.0));
+        w.rect.1 = -200.0;
+        assert_eq!(super::below_bar(&w, &[m]), Some(44.0 + super::TOP_GAP + 200.0));
+        w.rect.1 = 44.0;
+        assert_eq!(super::below_bar(&w, &[m]), None);
+        w.rect.1 = 10.0;
+        w.floating = false;
+        assert_eq!(super::below_bar(&w, &[m]), None);
+    }
 
     #[test]
     fn workspace_events() {
