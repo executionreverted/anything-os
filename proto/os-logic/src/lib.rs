@@ -7,6 +7,12 @@
 //! an instruction budget and a time limit (the VM's interrupt), and the VM a memory limit. `math.random`
 //! is seeded before every call (the host passes the seed), so a tick can be replayed in a test. Any error
 //! (syntax, runtime, a limit) is a `String` for the tile's lint; nothing here panics or aborts the host.
+//!
+//! The instruction budget (`STEPS_MAX`) is the limit that decides: it is the same on every machine and
+//! under any load, so a tile that passes here passes on a slow PC booted from USB. The wall clock is
+//! only a backstop for steps that are each expensive (big string or table work): it counts from the call
+//! itself (not the state's conversion), only once the call has taken `TIME_MIN_STEPS`, and allows
+//! `TIME_MAX`. A light tick that the OS happens to preempt is never stopped for the time it waited.
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value as Lv, VmState};
 use serde_json::{Map, Number, Value};
 use std::cell::Cell;
@@ -19,8 +25,10 @@ pub const SOURCE_MAX: usize = 16 * 1024;
 pub const MEMORY_MAX: usize = 4 * 1024 * 1024;
 /// Interrupts (function calls and loop back-edges) one call may take.
 pub const STEPS_MAX: u32 = 200_000;
-/// Wall time one call may take (a tick runs on the UI thread).
-pub const TIME_MAX: Duration = Duration::from_millis(8);
+/// Wall time one call may take (a tick runs on the UI thread): a backstop, see the module notes.
+pub const TIME_MAX: Duration = Duration::from_millis(25);
+/// Steps a call takes before the wall clock counts at all.
+pub const TIME_MIN_STEPS: u32 = 20_000;
 /// Loading (running the chunk once) may take a little longer.
 const LOAD_TIME_MAX: Duration = Duration::from_millis(50);
 /// Values a state may hold (tables included), and how deep it may nest.
@@ -38,6 +46,8 @@ pub struct Logic {
     /// The interrupt's budget for the running call: steps left and the deadline.
     steps: Rc<Cell<u32>>,
     deadline: Rc<Cell<Instant>>,
+    /// Wall time a call may take (TIME_MAX; a test sets it to nothing).
+    time_max: Duration,
 }
 
 fn short(e: impl std::fmt::Display) -> String {
@@ -77,7 +87,7 @@ impl Logic {
             }
             s.set(left - 1);
             // The clock is read every 256 steps: cheap, and still well inside the limit.
-            if left % 256 == 0 && Instant::now() > d.get() {
+            if left % 256 == 0 && STEPS_MAX - left >= TIME_MIN_STEPS && Instant::now() > d.get() {
                 return Err(mlua::Error::runtime("logic: took too long"));
             }
             Ok(VmState::Continue)
@@ -94,7 +104,12 @@ impl Logic {
         if tick.is_none() && key.is_none() {
             return Err("logic: define function tick(state, dt) or function key(state, k)".into());
         }
-        Ok(Logic { lua, tick, key, steps, deadline })
+        Ok(Logic { lua, tick, key, steps, deadline, time_max: TIME_MAX })
+    }
+
+    /// Steps the last call took (of STEPS_MAX): what a test checks instead of the wall clock.
+    pub fn steps_used(&self) -> u32 {
+        STEPS_MAX - self.steps.get()
     }
 
     pub fn has_tick(&self) -> bool {
@@ -126,7 +141,6 @@ impl Logic {
 
     fn call(&self, f: &Function, state: &Value, arg: Lv, seed: u64) -> Result<Value, String> {
         self.steps.set(STEPS_MAX);
-        self.deadline.set(Instant::now() + TIME_MAX);
         let math: Table = self.lua.globals().get("math").map_err(short)?;
         let reseed: Function = math.get("randomseed").map_err(short)?;
         // Luau seeds with a number; the low 52 bits keep it exact.
@@ -134,6 +148,8 @@ impl Logic {
         let mut count = 0;
         let empty = Value::Object(Map::new());
         let table = to_lua(&self.lua, if state.is_object() { state } else { &empty }, 0, &mut count)?;
+        // The clock starts with the call: converting a big state is the host's time, not the tile's.
+        self.deadline.set(Instant::now() + self.time_max);
         match f.call::<Lv>((table, arg)).map_err(short)? {
             Lv::Nil => Ok(state.clone()),
             v @ Lv::Table(_) => {
@@ -322,6 +338,21 @@ mod tests {
             assert!(l.tick(&json!({}), 0.1, 1).is_err(), "{src}");
         }
         assert!(Logic::load("x = 1").err().unwrap_or_default().contains("define"));
+    }
+
+    #[test]
+    fn the_clock_stops_only_a_call_that_works_long() {
+        // With no time at all, a light call still runs: the clock counts only past TIME_MIN_STEPS.
+        let mut light = Logic::load("function tick(s) local n = 0 for i = 1, 1000 do n = n + i end s.n = n return s end").unwrap();
+        light.time_max = Duration::ZERO;
+        assert_eq!(light.tick(&json!({}), 0.1, 1).unwrap()["n"], 500500);
+        // A call well past the floor but inside the step budget is stopped by the clock...
+        let src = "function tick(s) local n = 0 for i = 1, 100000 do n = n + i end s.n = n return s end";
+        let mut heavy = Logic::load(src).unwrap();
+        heavy.time_max = Duration::ZERO;
+        assert!(heavy.tick(&json!({}), 0.1, 1).unwrap_err().contains("took too long"));
+        // ...and runs with the real limit.
+        assert!(Logic::load(src).unwrap().tick(&json!({}), 0.1, 1).is_ok());
     }
 
     #[test]
