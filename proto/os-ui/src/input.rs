@@ -209,6 +209,11 @@ impl TextInput {
         self.selection_changed(window, cx);
     }
 
+    /// The selected range (UTF-8 byte offsets; empty at the caret).
+    pub fn selection(&self) -> Range<usize> {
+        self.buffer.selection()
+    }
+
     pub fn insert_at_caret(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(window, cx, |buffer| buffer.insert(text));
     }

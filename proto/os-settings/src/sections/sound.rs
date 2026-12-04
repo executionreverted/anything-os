@@ -1,8 +1,8 @@
 //! Sound: default output and input with their levels, a picker for the default device, per-device
 //! volume and mute, and the applications that are playing or recording.
-use super::{list_row, loading, missing, Body, Ctl, Val};
+use super::{list_row, loading, missing, opts, Body, Ctl, Val};
 use crate::audio::{self, Audio, Kind, Node};
-use crate::{i18n, ui, Load, Settings};
+use crate::{i18n, prefs, ui, Load, Settings};
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
 use os_ui::style;
 
@@ -58,6 +58,9 @@ impl Settings {
     }
 
     pub(super) fn sound_ctl(&self, id: &str) -> Ctl {
+        if id == "dictation" {
+            return Ctl::Choice(opts(&[("auto", "dict_auto"), ("local", "dict_local"), ("cloud", "dict_cloud"), ("off", "dict_off")]), self.prefs.dictation.clone());
+        }
         let a = match &self.sound {
             Load::Loading => return Ctl::Loading,
             Load::Failed(e) => return Ctl::Off(e.clone()),
@@ -78,6 +81,12 @@ impl Settings {
     }
 
     pub(super) fn sound_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
+        if let ("dictation", Val::Pick(m)) = (id, &v) {
+            self.prefs.dictation = m.clone();
+            let value = serde_json::json!(m);
+            self.row_work(id, None, cx, move || prefs::set("dictation", value), |_, _| {});
+            return;
+        }
         let kind = if matches!(id, "mic" | "mic_mute") { Kind::Input } else { Kind::Output };
         let Some(dev) = (match &self.sound {
             Load::Ready(Ok(a)) => a.default_of(kind).map(|d| d.id.clone()),
@@ -94,15 +103,22 @@ impl Settings {
 
     pub(super) fn sound_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         let a = match &self.sound {
-            Load::Loading => return b.push(loading()),
-            Load::Failed(e) => return b.push(super::failed(i18n::t("audio_server"), e)),
-            Load::Ready(Err(m)) => return b.push(missing(i18n::t("audio_server"), i18n::t("sound_missing"), &m.checks, &m.detail)),
-            Load::Ready(Ok(a)) => a.clone(),
+            Load::Loading => Err(loading()),
+            Load::Failed(e) => Err(super::failed(i18n::t("audio_server"), e)),
+            Load::Ready(Err(m)) => Err(missing(i18n::t("audio_server"), i18n::t("sound_missing"), &m.checks, &m.detail)),
+            Load::Ready(Ok(a)) => Ok(a.clone()),
         };
-        self.rows(b, Some(i18n::t("output")), &["volume", "mute"], cx);
-        self.rows(b, Some(i18n::t("input")), &["mic", "mic_mute"], cx);
-        b.push(self.devices_module(&a, cx));
-        b.push(self.streams_module(&a, cx));
+        match a {
+            Ok(a) => {
+                self.rows(b, Some(i18n::t("output")), &["volume", "mute"], cx);
+                self.rows(b, Some(i18n::t("input")), &["mic", "mic_mute"], cx);
+                b.push(self.devices_module(&a, cx));
+                b.push(self.streams_module(&a, cx));
+            }
+            Err(module) => b.push(module),
+        }
+        // Dictation is a setting of its own: it shows even without an audio server.
+        self.rows(b, Some(i18n::t("grp_dictation")), &["dictation"], cx);
     }
 
     /// Every output and input device: click a name to make it the default; level and mute per device.

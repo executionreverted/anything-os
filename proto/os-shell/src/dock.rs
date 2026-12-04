@@ -775,6 +775,13 @@ impl Shell {
                     ),
             );
         }
+        // The microphone key mirrors it on the lower left: on the hovered closed dock, on the open
+        // input, and always while it records or transcribes (dictation.rs).
+        if self.mic_key_shown((openness < 0.05 && self.desk.dock_hover) || self.desk.typing) {
+            let (cx0, cy0) = (orb_x + well / 2.0, h / 2.0);
+            let at = well / 2.0 * 0.76;
+            dock = dock.child(self.render_mic_key(cx0 - at - SESSIONS_KEY / 2.0, cy0 + at - SESSIONS_KEY / 2.0, SESSIONS_KEY, t, cx));
+        }
         // The input only once the width has travelled 70% (it takes the keyboard when drawn).
         self.desk.input_shown = self.desk.typing && openness >= 0.7;
         let text_box = || div().absolute().left(px(INPUT_X)).right(px(18.0)).top_0().bottom_0().flex().items_center();
@@ -830,6 +837,8 @@ impl Shell {
     pub(crate) fn dock_busy(&self) -> bool {
         let listening = self.desk.listening_until.map_or(false, |u| Instant::now() < u);
         listening
+            // The microphone key's red square pulses while it records (still with reduced motion or turbo).
+            || (self.dictation.recording() && !os_ui::look::look().reduce_motion && !os_ui::look::look().turbo)
             || self.island.voice.moving()
             || self.desk.shelf.moving()
             || self.ws.ui.moving()

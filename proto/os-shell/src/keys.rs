@@ -108,6 +108,12 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Dictating: Enter stops and transcribes, Esc cancels (dictation.rs).
+        if self.dictation_key(key, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // First-run setup: a tour key that reached this surface (no compositor bind took it), then the
         // setup panel's own keys while it is the top segment.
         if self.onboard_tour_key(key, m.platform, m.shift) {
@@ -308,6 +314,15 @@ impl Shell {
                 InputKey::Escape => self.permission_key("escape"),
                 _ => {}
             }
+            return true;
+        }
+        // Dictating: Enter stops and transcribes (never sends), Esc cancels.
+        let dictating = match key {
+            InputKey::Enter => self.dictation_key("enter", cx),
+            InputKey::Escape => self.dictation_key("escape", cx),
+            _ => false,
+        };
+        if dictating {
             return true;
         }
         let picking = !self.picks().is_empty();

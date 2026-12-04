@@ -29,6 +29,7 @@ mod ctl;
 mod datasrc;
 mod deskmotion;
 mod desktop;
+mod dictation;
 mod dock;
 mod emoji;
 mod expanded;
@@ -321,6 +322,8 @@ pub struct Shell {
     current_kind: PromptKind,
     /// The capture picker (grab.rs).
     grab: grab::Grab,
+    /// The dock's microphone key (dictation.rs).
+    dictation: dictation::Dictation,
     caption: Option<Caption>,
     heartbeat_every: Duration,
     last_heartbeat: Instant,
@@ -439,6 +442,7 @@ impl Shell {
             island: island::Island::new(),
             capture: capture::Capture::new(),
             grab: grab::Grab::new(),
+            dictation: dictation::Dictation::new(),
             present: present::Present,
             backdrop: backdrop_client::Backdrop::new(),
             queue: VecDeque::new(),

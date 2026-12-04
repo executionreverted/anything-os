@@ -295,6 +295,27 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "sessions_offline" => ("The agent is not connected", "Ajan bağlı değil"),
         "sessions_no_load" => ("This agent cannot open earlier conversations", "Bu ajan önceki konuşmaları açamıyor"),
         "sessions_no_delete" => ("This agent cannot delete conversations", "Bu ajan konuşma silemiyor"),
+        // Dictation: the microphone key on the orb's rim (dictation.rs).
+        "dict_label" => ("DICTATION", "DİKTE"),
+        "dict_start" => ("Dictate into the input", "Girişe dikte et"),
+        "dict_stop" => ("Stop and write it (Enter) · Esc cancels", "Durdur ve yaz (Enter) · Esc iptal"),
+        "dict_busy" => ("Transcribing…", "Yazıya dökülüyor…"),
+        "dict_setup_local" => (
+            "Dictation needs whisper.cpp: install whisper-cli and put a ggml model in ~/.local/share/whisper. Click for Settings.",
+            "Dikte için whisper.cpp gerekli: whisper-cli kur ve ~/.local/share/whisper içine bir ggml modeli koy. Ayarlar için tıkla.",
+        ),
+        "dict_setup_cloud" => (
+            "Dictation needs a speech-to-text key: add an OpenAI or Groq key in Settings > Agent. Click for Settings.",
+            "Dikte için konuşmadan yazıya bir anahtar gerekli: Ayarlar > Ajan'da bir OpenAI ya da Groq anahtarı ekle. Ayarlar için tıkla.",
+        ),
+        "dict_setup_any" => (
+            "Dictation needs an engine: whisper.cpp (whisper-cli and a ggml model in ~/.local/share/whisper), or an OpenAI or Groq key. Click for Settings.",
+            "Dikte için bir motor gerekli: whisper.cpp (whisper-cli ve ~/.local/share/whisper içinde bir ggml modeli) ya da bir OpenAI veya Groq anahtarı. Ayarlar için tıkla.",
+        ),
+        "dict_setup_rec" => ("Dictation records with pw-record: install PipeWire's tools.", "Dikte pw-record ile kaydeder: PipeWire araçlarını kur."),
+        "dict_no_rec" => ("The microphone could not start", "Mikrofon başlatılamadı"),
+        "dict_nothing" => ("Nothing was heard", "Hiçbir şey duyulmadı"),
+        "dict_failed" => ("Transcription failed", "Yazıya dökme başarısız"),
         // The timeline (timeline_ui.rs) and the desktop time scrubber (scrub.rs).
         "tl_find" => ("WHAT WAS I DOING… PDF TUESDAY AFTERNOON", "NE YAPIYORDUM… PDF SALI ÖĞLEDEN SONRA"),
         "tl_paused" => ("PAUSED", "DURAKLATILDI"),

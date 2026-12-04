@@ -83,6 +83,7 @@ pub const ITEMS: &[Item] = items![
     "mic_mute", "sound", "l_mic_mute", "", "microphone off mikrofon kapat";
     "sound_devices", "sound", "l_sound_devices", "", "output input speakers headphones hdmi çıkış giriş hoparlör";
     "sound_apps", "sound", "l_sound_apps", "", "playing recording streams çalan kaydeden";
+    "dictation", "sound", "l_dictation", "h_dictation", "dictation microphone speech to text voice typing whisper dikte mikrofon konuşma yazı ses";
     "ui_sounds", "uisounds", "l_ui_sounds", "h_ui_sounds", "sound effects feedback ses efekt";
     "ui_sound_level", "uisounds", "l_ui_sound_level", "", "volume loudness ses düzeyi";
     "key_clicks", "uisounds", "l_key_clicks", "h_key_clicks", "typing keyboard click yazma klavye tık";

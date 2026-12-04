@@ -3,7 +3,8 @@
 //! "performance" (balanced | turbo, os-ui perf.rs; Hyprland reads it too), "ui_sounds" (quiet | full | off),
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
-//! "desktop_cleanup_days" for custom. Writes merge one key and keep every other one.
+//! "desktop_cleanup_days" for custom, and the dock's dictation engine (os-shell dictation.rs):
+//! "dictation" (auto | local | cloud | off). Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
 
@@ -13,6 +14,7 @@ pub const THEMES: [&str; 3] = ["paper", "graphite", "signal"];
 pub const UI_SOUNDS: [&str; 3] = ["quiet", "full", "off"];
 pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
 pub const CLEANUPS: [&str; 4] = ["off", "daily", "weekly", "custom"];
+pub const DICTATIONS: [&str; 4] = ["auto", "local", "cloud", "off"];
 /// Custom cleanup: idle days, its bounds and the default.
 pub const CLEANUP_DAYS: (u64, u64, u64) = (1, 90, 14);
 
@@ -28,6 +30,7 @@ pub struct Prefs {
     pub clipboard_history: bool,
     pub desktop_cleanup: String,
     pub cleanup_days: u64,
+    pub dictation: String,
 }
 
 pub fn load() -> Prefs {
@@ -47,6 +50,7 @@ pub fn from_value(v: &Value) -> Prefs {
         clipboard_history: v["clipboard_history"].as_bool().unwrap_or(true),
         desktop_cleanup: pick("desktop_cleanup", &CLEANUPS, "weekly"),
         cleanup_days: v["desktop_cleanup_days"].as_u64().unwrap_or(CLEANUP_DAYS.2).clamp(CLEANUP_DAYS.0, CLEANUP_DAYS.1),
+        dictation: pick("dictation", &DICTATIONS, "auto"),
     }
 }
 
@@ -77,6 +81,9 @@ mod tests {
         let p = from_value(&json!({"desktop_cleanup": "custom", "desktop_cleanup_days": 500}));
         assert_eq!((p.desktop_cleanup.as_str(), p.cleanup_days), ("custom", 90));
         assert_eq!(from_value(&json!({"desktop_cleanup": "hourly"})).desktop_cleanup, "weekly");
+        assert_eq!(p.dictation, "auto");
+        assert_eq!(from_value(&json!({"dictation": "cloud"})).dictation, "cloud");
+        assert_eq!(from_value(&json!({"dictation": "loud"})).dictation, "auto");
         let p = from_value(&json!({"look": "lean", "ui_sounds": "loud", "ui_sound_level": 3.0, "key_clicks": true}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks), ("lean", "quiet", 1.0, true));
     }
