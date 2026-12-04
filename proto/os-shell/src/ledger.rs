@@ -596,6 +596,14 @@ impl Shell {
         self.ledger.today.push(entry);
     }
 
+    /// A reminder that fired (reminders.rs).
+    pub(crate) fn ledger_reminder(&mut self, call: String, target: String) {
+        let entry = Entry { call, at: crate::keep::now_secs(), act: Act::Reminder, target, undo: Undo::None, undone: false };
+        self.ledger.roll();
+        append(&self.ledger.day, &entry.to_json());
+        self.ledger.today.push(entry);
+    }
+
     /// A tile's delete key removed a collection record; the undo puts it back.
     pub(crate) fn ledger_record_deleted(&mut self, artifact: &str, name: &str, gone: &os_collections::Record) {
         let at = crate::keep::now_secs();

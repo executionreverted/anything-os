@@ -52,6 +52,7 @@ mod osd;
 mod overview;
 mod present;
 mod presence;
+mod reminders;
 mod rules;
 mod segments;
 mod sessions;
@@ -337,6 +338,8 @@ pub struct Shell {
     overview: overview::Overview,
     /// The automations engine thread (rules.rs).
     rules: Option<rules::Rules>,
+    /// Reminder delivery (reminders.rs).
+    reminders: Option<reminders::Reminders>,
 }
 
 impl Shell {
@@ -421,11 +424,13 @@ impl Shell {
             bar_agent: None,
             overview: overview::Overview::new(),
             rules: None,
+            reminders: None,
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
         shell.connect();
         shell.start_rules();
+        shell.start_reminders();
         shell.scan_skills(cx);
         surfaces::start_ticker(cx);
         shell
@@ -1003,6 +1008,7 @@ impl Shell {
         let mut changed = self.poll_inbox();
         changed |= self.tick_notices();
         changed |= self.tick_rules();
+        changed |= self.tick_reminders();
         // A silent turn whose provider refused ends at once (offline.rs).
         changed |= self.check_silent_turn();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.

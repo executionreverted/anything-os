@@ -323,6 +323,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "revert" => ("REVERT", "GERİ AL"),
         "copied" => ("COPIED", "KOPYALANDI"),
         "reminder" => ("REMINDER", "HATIRLATMA"),
+        // Reminder delivery (reminders.rs).
+        "reminder_snooze" => ("SNOOZE 10 MIN", "10 DK ERTELE"),
+        "reminder_missed" => ("MISSED REMINDER: {}", "KAÇAN HATIRLATMA: {}"),
         // Decks and the presentation stage
         // Action chips (sense.rs): the label keys of os-sense.
         "sense.action.add_to_calendar" => ("ADD TO CALENDAR", "TAKVİME EKLE"),

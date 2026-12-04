@@ -290,7 +290,7 @@ impl Shell {
         changed
     }
 
-    fn on_notification(&mut self, n: Incoming) {
+    pub(crate) fn on_notification(&mut self, n: Incoming) {
         let held = held(n.urgency, self.notices.dnd, self.running.fullscreen());
         log::info!("[notify] {} \"{}\" urgency {:?}{}", n.app, n.summary, n.urgency, if held { ", held" } else { "" });
         let ttl = toast_ttl(&n);
@@ -355,6 +355,9 @@ impl Shell {
 
     /// Runs a notification's action (the sender is told), which also closes it.
     pub(crate) fn note_action(&mut self, id: u32, key: &str) {
+        if self.reminder_action(id, key) {
+            return;
+        }
         let live = self.notices.list.iter().any(|n| n.id == id && n.live);
         if live {
             if let Some(bus) = &self.notices.bus {
