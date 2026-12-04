@@ -204,7 +204,8 @@ impl Shell {
         }
         let picks = self.picks().len();
         if picks > 0 {
-            let w = if matches!(self.picker.mention, Some(('$', _))) { 480.0 } else { 380.0 };
+            // As wide as the open input (and the conversation panel standing on it): one column, one silhouette.
+            let w = self.desk.dock_full_w.max(380.0);
             return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
         }
         // First-run setup waits under anything it opens (the tour's launcher, conversations).
