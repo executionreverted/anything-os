@@ -589,7 +589,7 @@ pub fn t(key: &'static str) -> &'static str {
 /// Caption verb for a tool call title (raw tool names stay out of the UI).
 pub fn tool_verb(title: &str) -> &'static str {
     let t = title.to_lowercase();
-    let key = if t.contains("render_ui") {
+    let key = if t.contains("render_ui") || t.contains("tile_kit") || t.contains("tile_patch") {
         "tool_building"
     } else if t.contains("remove_ui") {
         "tool_removing"

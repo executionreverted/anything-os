@@ -357,7 +357,7 @@ impl Shell {
                             _ => {}
                         }
                         let title = u["title"].as_str().unwrap_or("");
-                        if title.contains("render_ui") || title.contains("create_deck") {
+                        if ["render_ui", "tile_kit", "tile_patch", "create_deck"].iter().any(|t| title.contains(t)) {
                             if let Some(id) = u["rawInput"]["id"].as_str() {
                                 turn.tiles.insert(id.to_string());
                             }

@@ -430,7 +430,7 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
     };
     Some(match tool_name(title) {
         // Created or updated: settled against the tile's history when the call finishes.
-        "render_ui" | "create_deck" | "update_slide" | "revert" => (Act::TileUpdated, named(&id), Undo::Retire { id }),
+        "render_ui" | "tile_kit" | "tile_patch" | "create_deck" | "update_slide" | "revert" => (Act::TileUpdated, named(&id), Undo::Retire { id }),
         "render_many" | "edit_many" | "append_item" | "arrange" | "desktop_revert" | "retire" | "restore_batch" => {
             let mut ids = Vec::new();
             ids_in(input, &mut ids);
@@ -720,6 +720,7 @@ mod tests {
         let home = Path::new("/home/u");
         let c = |title: &str, kind: &str, input: Value| classify(title, kind, &input, home, &home.join("artifacts"));
         assert_eq!(c("os_render_ui", "other", json!({ "id": "w", "title": "Weather" })), Some((Act::TileUpdated, "Weather".into(), Undo::Retire { id: "w".into() })));
+        assert_eq!(c("os_tile_kit", "other", json!({ "kit": "timer", "id": "tea" })), Some((Act::TileUpdated, "tea".into(), Undo::Retire { id: "tea".into() })));
         assert_eq!(c("os_remove_ui", "other", json!({ "id": "w" })).map(|x| x.2), Some(Undo::Restore { path: "/home/u/artifacts/w".into() }));
         assert_eq!(c("os_discard", "other", json!({ "path": "~/tmp/a.txt", "reason": "done" })), Some((Act::Attic, "~/tmp/a.txt".into(), Undo::Restore { path: "/home/u/tmp/a.txt".into() })));
         assert_eq!(c("os_list_ui", "other", json!({})), None);

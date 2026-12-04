@@ -1,7 +1,7 @@
 //! Live generation (docs/tasks/ai-surface.md 5): a tile grows from skeleton to content while the agent
 //! writes it.
 //!
-//! 1. A render_ui tool call for a new tile puts a ghost where the layout will place it (desktop.rs).
+//! 1. A render_ui (or tile_kit) tool call for a new tile puts a ghost where the layout will place it (desktop.rs).
 //! 2. The call's arguments (ACP `rawInput`) give the ghost the tile's size, title and spec; os-mcp's
 //!    draft (`<artifacts>/.building/<id>.json`, os-mcp draft.rs) gives a recipe tile its layout as soon
 //!    as the arguments parse, while os-mcp still probes the source and checks the tile. The ghost draws
@@ -69,7 +69,7 @@ impl Shell {
         let call = u["toolCallId"].as_str();
         let input = u.get("rawInput").filter(|v| v.is_object());
         let existing = input.and_then(|i| i["id"].as_str()).is_some_and(|id| self.canvas.views.contains_key(id));
-        if kind == "tool_call" && u["title"].as_str().is_some_and(|t| t.to_lowercase().contains("render_ui")) {
+        if kind == "tool_call" && u["title"].as_str().is_some_and(|t| ["render_ui", "tile_kit"].iter().any(|n| t.to_lowercase().contains(n))) {
             // Rebuilding a tile that exists needs no ghost (the tile's edge light shows it, presence.rs).
             self.desk.building = (!existing).then(|| Building::new(call));
         }
