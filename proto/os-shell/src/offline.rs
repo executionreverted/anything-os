@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// short, so the fallback (fallback.rs) takes over within seconds.
 pub(crate) const SILENT: Duration = Duration::from_secs(12);
 /// While it stays silent, the log is checked again this often.
-const RECHECK: Duration = Duration::from_secs(5);
+pub(crate) const RECHECK: Duration = Duration::from_secs(5);
 /// The log is read from where it ended when the turn started, at most this much.
 const LOG_MAX: u64 = 2 << 20;
 
@@ -175,6 +175,9 @@ pub(crate) fn log_mark() -> u64 {
 pub(crate) fn scan(text: &str, session: &str) -> Option<Offline> {
     text.lines()
         .filter(|l| l.contains("level=ERROR"))
+        // A session's title comes from a side request (`small=true agent=title`) on a model of its own: its
+        // failure (no paid balance) does not fail the turn and must not hide the turn's own refusal.
+        .filter(|l| !l.contains(" small=true "))
         .filter(|l| match l.split_once("session.id=") {
             Some((_, rest)) => rest.split_whitespace().next() == Some(session),
             None => true,
@@ -184,6 +187,11 @@ pub(crate) fn scan(text: &str, session: &str) -> Option<Offline> {
             classify(err.split('"').next().unwrap_or(err))
         })
         .last()
+}
+
+/// A refusal of `session` in the harness log written since `from` (the composer's turns, composer.rs).
+pub(crate) fn refusal_since(from: u64, session: &str) -> Option<Offline> {
+    scan(&read_log(from)?, session)
 }
 
 fn read_log(from: u64) -> Option<String> {
@@ -372,5 +380,20 @@ timestamp=4 level=ERROR message=process session.id=ses_a error=Aborted stack=und
         assert_eq!(scan(log, "ses_a").map(|o| o.cause), Some(Cause::Quota));
         assert_eq!(scan(log, "ses_b").map(|o| o.cause), Some(Cause::Balance));
         assert_eq!(scan(log, "ses_c"), None);
+    }
+
+    /// The composer's turns on the VM (2026-12-04, ids and the account path redacted): its free model
+    /// refused every compose while the title side request failed on balance, before or after it.
+    #[test]
+    fn the_composer_refusal_is_found_and_the_title_request_ignored() {
+        let quota = "timestamp=2026-12-04T22:04:55.888Z level=ERROR run=r message=\"stream error\" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_X small=false agent=ws-local mode=all error.error=\"AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go\"";
+        let title = "timestamp=2026-12-04T22:04:55.896Z level=ERROR run=r message=\"stream error\" providerID=opencode modelID=gpt-5.4-nano session.id=ses_X small=true agent=title mode=primary error.error=\"AI_APICallError: This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: https://opencode.ai/console/wrk_REDACTED/billing?credits=1\"";
+        for log in [format!("{quota}
+{title}"), format!("{title}
+{quota}")] {
+            let off = scan(&log, "ses_X").expect("the refusal");
+            assert_eq!((off.cause, off.detail.as_str()), (Cause::Quota, "Free usage limit reached"));
+        }
+        assert_eq!(scan(title, "ses_X"), None, "a failed title alone is no refusal");
     }
 }

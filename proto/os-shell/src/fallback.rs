@@ -237,7 +237,7 @@ pub(crate) struct Fallback {
 
 /// How long a provider rests after a refusal: until the reset the error names, else an hour; five
 /// minutes after a server error.
-fn rest(off: &Offline) -> Duration {
+pub(crate) fn rest(off: &Offline) -> Duration {
     off.reset.unwrap_or(if off.cause == Cause::Server { COOL_SERVER } else { COOL })
 }
 
@@ -449,7 +449,10 @@ impl Shell {
         let current = want.filter(|w| offered.iter().any(|o| o == w)).unwrap_or(&model.current);
         let chain = load_chain();
         let at = now();
-        match route(&chain, &chain.rule(Task::Composer), &offered, current, &|p| self.fallback.cooling(p, at)) {
+        // A provider that refused the composer rests for the composer (composer.rs) even while it still
+        // serves the user's own turns.
+        let blocked = |p: &str| self.fallback.cooling(p, at) || self.composer.resting(p, at);
+        match route(&chain, &chain.rule(Task::Composer), &offered, current, &blocked) {
             Ok(next) => Some(next.unwrap_or_else(|| current.to_string())),
             Err(()) => None,
         }

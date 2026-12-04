@@ -171,6 +171,8 @@ pub enum NoticeKind {
     ConsentMismatch,
     /// The composer's closing sentence.
     Said(String),
+    /// The composer could not prepare the workspace: why, in a few words (RETRY composes it again).
+    ComposeFailed(String),
     /// A URL from a workspace tile waits for the user to see its host.
     OpenUrl(String),
     /// The desktop cleanup moved unused tiles to the attic (keep.rs): their titles, and (id, attic
@@ -324,6 +326,11 @@ impl Ws {
     }
 }
 
+/// Workspace `ws` is being prepared (the cartridge's dot and tooltip, the tiles' breathing).
+pub(crate) fn preparing(pending: &HashSet<String>, composer: &crate::composer::Composer, ws: &str) -> bool {
+    pending.contains(ws) || composer.busy_with(ws)
+}
+
 /// Runs `os-ws ARGS` and returns (exit code, stdout). Blocking: call it off the UI thread.
 pub fn os_ws(args: &[&str]) -> (i32, String) {
     let out = std::process::Command::new(os_wsfiles::os_ws_bin()).args(args).stdin(std::process::Stdio::null()).output();
@@ -365,10 +372,16 @@ impl Shell {
         visible(&order, |id| self.tile_ws(id), ws, &self.ws.defs).into_iter().cloned().collect()
     }
 
-    /// The active workspace is being composed (tiles shimmer, the orb thinks).
+    /// The active workspace is being composed (its tiles breathe). Only a look: nothing the user can
+    /// do on it (right click, drag, open) waits for the composer.
     pub(crate) fn ws_composing(&self) -> Option<&str> {
         let cur = self.ws.current()?;
-        (self.ws.pending.contains(&cur.name) || self.composer.busy_with(&cur.name)).then_some(cur.name.as_str())
+        self.ws_busy(&cur.name).then_some(cur.name.as_str())
+    }
+
+    /// Workspace `ws` is being prepared: the daemon asked for it, or a composer turn for it runs.
+    pub(crate) fn ws_busy(&self, ws: &str) -> bool {
+        preparing(&self.ws.pending, &self.composer, ws)
     }
 
     /// Removes a tile; a workspace tile also sets that workspace's override and is not re-added.
@@ -383,6 +396,14 @@ impl Shell {
     pub(crate) fn refresh_workspace(&mut self, ws: String) {
         os_ws_bg(vec!["refresh".into(), ws.clone()]);
         self.composer.enqueue(&ws, "user_request");
+    }
+
+    /// RETRY on a failed compose's notice: every provider may compose again, and the workspace is
+    /// composed now.
+    pub(crate) fn retry_compose(&mut self, notice: u64, ws: String) {
+        self.ws.dismiss(notice);
+        self.composer.new_chance();
+        self.refresh_workspace(ws);
     }
 
     /// Takes a workspace switch Hyprland reported: the desktop slides its scenes (deskmotion.rs) and the

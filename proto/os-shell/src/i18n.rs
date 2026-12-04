@@ -739,6 +739,11 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "ws_no_change" => ("No change", "Değişiklik yok"),
         "ws_turn_failed" => ("Failed ({})", "Başarısız ({})"),
+        "ws_compose_failed" => ("{name} could not be prepared: {why}", "{name} hazırlanamadı: {why}"),
+        "ws_why_stalled" => ("the model did not answer", "model yanıt vermedi"),
+        "ws_why_timeout" => ("it took too long", "çok uzun sürdü"),
+        "ws_why_no_model" => ("no free model is available", "ücretsiz model yok"),
+        "ws_why_error" => ("the agent failed", "ajan başarısız oldu"),
         "ws_tiles" => ("{} tile(s)", "{} karo"),
         // The OSD (osd.rs)
         "osd_muted" => ("MUTED", "SESSİZ"),

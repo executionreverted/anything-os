@@ -5,19 +5,23 @@
 //!   `~/.local/state/os/workspaces/composer-cwd` (empty).
 //! - One ACP session per compose, set up through its config options before the prompt: the agent
 //!   (`ws-web` or `ws-local`) as the mode, low effort, and the model the user picked for the OS agent.
-//! - A turn is cancelled (and counted as a failure) after 3 min, after 60 s without any update (a provider
-//!   error such as a spent quota is retried silently by the harness), or past its tool budget.
+//! - A turn is cancelled (and counted as a failure) after 3 min, after 60 s without any update, or past
+//!   its tool budget. A provider refusal (a spent free quota) is retried silently by the harness and
+//!   never reaches ACP: after `offline::SILENT` without an update the harness log is read for the
+//!   session (offline.rs, as for the user's turns); a refusal ends the turn at once and that provider
+//!   rests for the composer alone (the user's turns may still be served by it).
 //! - Compose requests are queued (one per workspace); dequeue waits 30 s while the dock input is open or
 //!   holds text. At dequeue `os-ws prompt compose` builds the prompt (exit 3: dropped); at turn end
 //!   `os-ws mark-composed --by-shell --stop <stopReason>` runs.
 //! - Permission requests are refused: composer turns are unattended. Replies make no chat bubble; they go
-//!   to the activity history, and the closing sentence (unless NOOP) to a short notice. A failed turn is a
-//!   background matter: it is only logged and recorded in the activity history.
+//!   to the activity history, and the closing sentence (unless NOOP) to a short notice. A failed turn of
+//!   the workspace on screen leaves one quiet notice with RETRY (os-ws then stops composing it by itself
+//!   for the day); any turn's end, failed or not, clears the workspace's "preparing" state.
 use crate::acp;
 use crate::workspaces::{os_ws, Done, NoticeKind};
 use crate::{i18n, Shell};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -27,6 +31,8 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const TOOL_BUDGET: usize = 12;
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const BUSY_RETRY: Duration = Duration::from_secs(30);
+/// How long the failure notice stays (it is quiet: no sound, no focus).
+const FAILED_NOTICE_SECS: f32 = 12.0;
 
 fn command() -> String {
     std::env::var("OS_COMPOSER_CMD").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "opencode acp".into())
@@ -60,6 +66,16 @@ pub fn stop_token(s: &str) -> String {
     } else {
         "unknown".into()
     }
+}
+
+/// The failure notice's reason for a stop that carries no words of the provider's.
+pub fn failure_words(stop: &str) -> &'static str {
+    i18n::t(match stop {
+        "stalled" => "ws_why_stalled",
+        "timeout" => "ws_why_timeout",
+        "no_free_model" => "ws_why_no_model",
+        _ => "ws_why_error",
+    })
 }
 
 /// The closing sentence: one line, at most 160 characters; None for NOOP or nothing.
@@ -107,6 +123,11 @@ enum Phase {
 struct Turn {
     ws: String,
     phase: Phase,
+    /// The model the session runs on (its provider rests after a refusal).
+    model: Option<String>,
+    /// Where the harness log ended when the prompt went out, and the last look at it.
+    log_from: u64,
+    checked: Option<Instant>,
     prompt: String,
     web: bool,
     session: Option<String>,
@@ -135,11 +156,13 @@ pub struct Composer {
     queue: VecDeque<Job>,
     turn: Option<Turn>,
     last_used: Instant,
+    /// Providers that refused a compose: provider → unix seconds it rests until.
+    rest: BTreeMap<String, u64>,
 }
 
 impl Composer {
     pub fn new() -> Self {
-        Self { client: None, ready: false, pending: HashMap::new(), queue: VecDeque::new(), turn: None, last_used: Instant::now() }
+        Self { client: None, ready: false, pending: HashMap::new(), queue: VecDeque::new(), turn: None, last_used: Instant::now(), rest: BTreeMap::new() }
     }
 
     /// Queues a compose (one per workspace; a running one for it is not repeated).
@@ -152,6 +175,38 @@ impl Composer {
 
     pub fn busy_with(&self, ws: &str) -> bool {
         self.turn.as_ref().map_or(false, |t| t.ws == ws)
+    }
+
+    /// Is `provider` resting after it refused a compose?
+    pub(crate) fn resting(&self, provider: &str, at: u64) -> bool {
+        self.rest.get(provider).map_or(false, |until| *until > at)
+    }
+
+    /// The user's RETRY: every provider may compose again.
+    pub(crate) fn new_chance(&mut self) {
+        self.rest.clear();
+    }
+
+    /// Why the running turn must end now, if it must: too long, silent too long, too many tools.
+    fn overdue(&self, now: Instant) -> Option<&'static str> {
+        let t = self.turn.as_ref()?;
+        match t.phase {
+            Phase::Preparing => None,
+            _ if now.duration_since(t.since) > TURN_TIMEOUT => Some("timeout"),
+            Phase::Running if now.duration_since(t.heard) > STALL_TIMEOUT => Some("stalled"),
+            Phase::Running if t.tools > TOOL_BUDGET => Some("tool_budget"),
+            _ => None,
+        }
+    }
+
+    /// Ends the turn: its workspace is no longer being prepared (the daemon's pending mark goes too, so
+    /// the tab's dot, the tooltip and the tiles' breathing stop whatever the outcome).
+    fn end_turn(&mut self, pending: &mut HashSet<String>) -> Option<Turn> {
+        let turn = self.turn.take()?;
+        self.pending.retain(|_, r| matches!(r, Req::Initialize));
+        self.last_used = Instant::now();
+        pending.remove(&turn.ws);
+        Some(turn)
     }
 
     fn request(&mut self, method: &str, params: Value, kind: Req) {
@@ -176,6 +231,9 @@ impl Shell {
                     c.turn = Some(Turn {
                         ws: job.ws.clone(),
                         phase: Phase::Preparing,
+                        model: None,
+                        log_from: 0,
+                        checked: None,
                         prompt: String::new(),
                         web: false,
                         session: None,
@@ -198,19 +256,21 @@ impl Shell {
                 }
             }
         }
-        let over = self.composer.turn.as_ref().and_then(|t| match t.phase {
-            Phase::Preparing => None,
-            _ if t.since.elapsed() > TURN_TIMEOUT => Some("timeout"),
-            Phase::Running if t.heard.elapsed() > STALL_TIMEOUT => Some("stalled"),
-            Phase::Running if t.tools > TOOL_BUDGET => Some("tool_budget"),
-            _ => None,
-        });
-        if let Some(stop) = over {
+        let refused = self.composer_refusal();
+        let over = match refused {
+            Some(off) => {
+                let why = off.detail.clone();
+                self.composer_rest(&off);
+                Some((format!("refused_{}", off.cause.id()), Some(why)))
+            }
+            None => self.composer.overdue(Instant::now()).map(|s| (s.to_string(), None)),
+        };
+        if let Some((stop, why)) = over {
             let c = &mut self.composer;
             if let (Some(client), Some(sid)) = (c.client.as_mut(), c.turn.as_ref().and_then(|t| t.session.clone())) {
                 client.notify("session/cancel", json!({ "sessionId": sid }));
             }
-            self.finish_turn(stop);
+            self.finish_turn_why(&stop, why);
             changed = true;
         }
         let c = &mut self.composer;
@@ -242,7 +302,8 @@ impl Shell {
         let Some(turn) = c.turn.as_mut().filter(|t| t.ws == ws && t.phase == Phase::Preparing) else { return };
         if code != 0 || prompt.trim().is_empty() {
             log::info!("[composer] {ws}: nothing to compose (os-ws exit {code})");
-            c.turn = None;
+            // The daemon marked it pending when it asked: nothing runs, so it is not being prepared.
+            c.end_turn(&mut self.ws.pending);
             return;
         }
         turn.prompt = prompt;
@@ -314,17 +375,43 @@ impl Shell {
         turn.phase = Phase::Running;
         turn.since = Instant::now();
         turn.heard = Instant::now();
+        turn.log_from = crate::offline::log_mark();
+        turn.checked = None;
         let text = std::mem::take(&mut turn.prompt);
         crate::turn::begin_compose(&command());
         c.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }), Req::Prompt);
     }
 
+    /// A provider refusal of the running turn in the harness log, looked at once the turn has been
+    /// silent for `offline::SILENT`, then every `offline::RECHECK`.
+    fn composer_refusal(&mut self) -> Option<crate::offline::Offline> {
+        let t = self.composer.turn.as_mut().filter(|t| t.phase == Phase::Running)?;
+        if t.heard.elapsed() < crate::offline::SILENT || t.checked.map_or(false, |c| c.elapsed() < crate::offline::RECHECK) {
+            return None;
+        }
+        t.checked = Some(Instant::now());
+        let sid = t.session.clone()?;
+        crate::offline::refusal_since(t.log_from, &sid)
+    }
+
+    /// The running turn's provider refused: it rests for the composer until the reset the provider named
+    /// (else an hour; five minutes after a server error). The user's turns are not affected.
+    fn composer_rest(&mut self, off: &crate::offline::Offline) {
+        let Some(model) = self.composer.turn.as_ref().and_then(|t| t.model.clone()) else { return };
+        let provider = crate::fallback::provider(&model).to_string();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        log::warn!("[composer] {model} refused ({:?}: {})", off.cause, off.detail);
+        self.composer.rest.insert(provider, now + crate::fallback::rest(off).as_secs().max(1));
+    }
+
     /// Ends the current turn: bookkeeping in os-ws, the activity ledger and the closing sentence.
     fn finish_turn(&mut self, stop: &str) {
-        let Some(turn) = self.composer.turn.take() else { return };
-        self.composer.pending.retain(|_, r| matches!(r, Req::Initialize));
-        self.composer.last_used = Instant::now();
-        self.ws.pending.remove(&turn.ws);
+        self.finish_turn_why(stop, None);
+    }
+
+    /// As `finish_turn`, with the provider's own words when it refused.
+    fn finish_turn_why(&mut self, stop: &str, why: Option<String>) {
+        let Some(turn) = self.composer.end_turn(&mut self.ws.pending) else { return };
         let stop = stop_token(stop);
         log::info!("[composer] {} done: {stop}, {} tool call(s)", turn.ws, turn.tools);
         let ok = stop == "end_turn";
@@ -338,6 +425,12 @@ impl Shell {
         self.ledger_prepared(&turn.ws, what);
         if let (Some(s), true) = (sentence, ok) {
             self.ws.notify(NoticeKind::Said(s), Some(turn.ws.clone()), Some(4.0));
+        }
+        // A failure of the workspace on screen: one quiet notice with RETRY (os-ws composes it no more by
+        // itself today). One elsewhere stays in the activity history.
+        if !ok && self.ws.current().map_or(false, |d| d.name == turn.ws) {
+            let why = why.unwrap_or_else(|| failure_words(&stop).to_string());
+            self.ws.notify(NoticeKind::ComposeFailed(why), Some(turn.ws.clone()), Some(FAILED_NOTICE_SECS));
         }
         let ws = turn.ws;
         std::thread::spawn(move || {
@@ -441,6 +534,7 @@ impl Shell {
                     want
                 };
                 let Some(turn) = self.composer.turn.as_mut() else { return };
+                turn.model = model.clone().or_else(|| options.iter().find(|o| o.id == "model").map(|o| o.current.clone()));
                 turn.setup = session_setup(&options, turn.web, model.as_deref());
                 self.composer_next_setup();
             }
@@ -489,6 +583,116 @@ mod tests {
         assert_eq!(set(false, Some("opencode/a-free")), vec![("effort".into(), "low".into()), ("mode".into(), "ws-local".into())]);
         assert_eq!(set(false, Some("gone/model")), set(false, None));
         assert!(session_setup(&[], true, None).is_empty());
+    }
+
+    fn running(ws: &str, silent: Duration) -> Turn {
+        let now = Instant::now();
+        Turn {
+            ws: ws.into(),
+            phase: Phase::Running,
+            model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            log_from: 0,
+            checked: None,
+            prompt: String::new(),
+            web: false,
+            session: Some("ses_X".into()),
+            setup: Vec::new(),
+            since: now - silent,
+            heard: now - silent,
+            reply: String::new(),
+            tools: 0,
+            tiles: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_stall_ends_the_turn_and_clears_preparing() {
+        let mut c = Composer::new();
+        // The daemon marked Fun pending when it asked; the turn runs and hears nothing.
+        let mut pending: HashSet<String> = ["fun".to_string()].into();
+        c.turn = Some(running("fun", Duration::from_secs(30)));
+        assert_eq!(c.overdue(Instant::now()), None, "30 s of silence is not a stall yet");
+        assert!(crate::workspaces::preparing(&pending, &c, "fun"));
+        c.turn = Some(running("fun", STALL_TIMEOUT + Duration::from_secs(1)));
+        assert_eq!(c.overdue(Instant::now()), Some("stalled"));
+        let turn = c.end_turn(&mut pending).expect("the turn");
+        assert_eq!(turn.ws, "fun");
+        assert!(!c.busy_with("fun"));
+        assert!(!crate::workspaces::preparing(&pending, &c, "fun"), "no dot, tooltip or breathing after a stall");
+        // Another workspace's pending mark (queued behind it) stays.
+        pending.insert("work".into());
+        c.turn = Some(running("fun", Duration::ZERO));
+        c.end_turn(&mut pending);
+        assert!(crate::workspaces::preparing(&pending, &c, "work"));
+    }
+
+    #[test]
+    fn a_refused_provider_rests_for_the_composer_until_retry() {
+        let mut c = Composer::new();
+        let now = 1_000;
+        c.rest.insert("opencode".into(), now + 3600);
+        assert!(c.resting("opencode", now));
+        assert!(!c.resting("opencode", now + 3600));
+        assert!(!c.resting("openrouter", now));
+        c.new_chance();
+        assert!(!c.resting("opencode", now));
+    }
+
+    #[test]
+    fn failure_words_cover_every_stop() {
+        for stop in ["stalled", "timeout", "no_free_model", "error", "exited", "tool_budget"] {
+            assert!(!failure_words(stop).is_empty(), "{stop}");
+        }
+        assert_eq!(stop_token("refused_quota"), "refused_quota");
+    }
+
+    /// Composing is only a look: the right-click handlers of the desktop, the tiles and the workspace
+    /// cartridges, and the menus they open, never ask whether a compose runs, and the breathing edge
+    /// drawn over a composing tile has no hitbox (no id, listener, cursor, hover or occlusion), so a
+    /// click goes through it to the tile.
+    #[test]
+    fn right_click_is_never_gated_by_composing() {
+        let gated = ["composing", "busy_with", "ws_busy", "preparing(", "ws.pending", "composer"];
+        let body = |src: &'static str, start: &str| -> &'static str {
+            let at = src.find(start).unwrap_or_else(|| panic!("{start} not found"));
+            let rest = &src[at..];
+            let end = rest[start.len()..].find("
+    pub(crate) fn ").or_else(|| rest[start.len()..].find("
+    fn ")).map_or(rest.len(), |e| e + start.len());
+            &rest[..end]
+        };
+        let menu = include_str!("menu.rs");
+        let wsmenu = include_str!("wsmenu.rs");
+        for (name, text) in [
+            ("tile_menu", body(menu, "pub(crate) fn tile_menu(")),
+            ("desktop_menu", body(menu, "pub(crate) fn desktop_menu(")),
+            ("open_menu", body(menu, "pub(crate) fn open_menu(")),
+            ("ws_tab_menu", body(wsmenu, "pub(crate) fn ws_tab_menu(")),
+            ("ws_menu_page", body(wsmenu, "fn ws_menu_page(")),
+        ] {
+            for g in gated {
+                assert!(!text.contains(g), "{name} looks at {g}");
+            }
+        }
+        // The handlers themselves: the lines from each right-click registration to its menu call.
+        for (file, src, call) in [
+            ("surfaces.rs", include_str!("surfaces.rs"), "desktop_menu("),
+            ("tile.rs", include_str!("tile.rs"), "tile_menu("),
+            ("bar/wstabs.rs", include_str!("bar/wstabs.rs"), "ws_tab_menu("),
+        ] {
+            let at = src.find(call).unwrap_or_else(|| panic!("{file}: {call}"));
+            let from = src[..at].rfind("MouseButton::Right").unwrap_or_else(|| panic!("{file}: no right-click handler"));
+            let handler = &src[from..at];
+            for g in gated {
+                assert!(!handler.contains(g), "{file}: the right-click handler looks at {g}");
+            }
+        }
+        let desktop = include_str!("desktop.rs");
+        let at = desktop.find("The composer is preparing this tile's workspace").expect("the breathing edge");
+        let edge = &desktop[at..at + desktop[at..].find(".into_any_element()").expect("its end")];
+        for hit in [".id(", "on_mouse", "on_click", "occlude", "cursor", "hover", "tooltip", "track_focus"] {
+            assert!(!edge.contains(hit), "the breathing edge takes the pointer: {hit}");
+        }
     }
 
     #[test]

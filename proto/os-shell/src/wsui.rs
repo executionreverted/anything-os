@@ -203,7 +203,7 @@ impl Shell {
                 icon: d.icon.clone(),
                 hue: d.hue,
                 active: active == Some(d.index),
-                busy: self.ws.pending.contains(&d.name) || self.composer.busy_with(&d.name),
+                busy: self.ws_busy(&d.name),
             })
             .collect()
     }
@@ -227,6 +227,7 @@ impl Shell {
             NoticeKind::Proposal => named("ws_proposal"),
             NoticeKind::ConsentMismatch => i18n::t("ws_consent_mismatch").to_string(),
             NoticeKind::Said(s) => format!("{name}: {s}"),
+            NoticeKind::ComposeFailed(why) => named("ws_compose_failed").replace("{why}", why),
             NoticeKind::OpenUrl(url) => i18n::t("ws_open_host").replace("{host}", &host_of(url)),
             NoticeKind::Cleaned { titles, .. } => i18n::tf("cleanup_done", titles),
         }
@@ -353,6 +354,21 @@ impl Shell {
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
                                     this.undo_cleanup(id, entries.clone());
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                NoticeKind::ComposeFailed(_) => {
+                    let ws = ws_name.clone();
+                    keys.push(
+                        key(format!("n-retry-{id}"), i18n::t("retry"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _e, _w, cx| {
+                                    this.retry_compose(id, ws.clone());
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
