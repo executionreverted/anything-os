@@ -44,6 +44,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "devtime", about: "UTC time and the unix timestamp", params: &[], sizes: &["2x1", "1x1"], build: devtime },
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::List)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
+    Kit { id: "brew", about: "a countdown with a play key; label, minutes", params: &[p("label", P::Text), p("minutes", P::Num)], sizes: &["2x1"], build: brew },
     Kit { id: "sticky", about: "one note on paper, rewritten in place", params: &[p("note", P::Text)], sizes: &["2x1"], build: sticky },
 ];
 
@@ -177,7 +178,6 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     };
     let mut ring = json!({ "key": "ring", "label": label, "value": "{{v}}", "unit": if metric == "temp" { "°C" } else { "%" } });
     if metric == "temp" {
-        ring["label"] = json!(format!("{{{{= data.v == null ? '{}' : '{label}'}}}}", cx.t("No sensor", "Sensör yok")));
         ring["warn"] = json!(85);
     } else if metric == "battery" {
         // A machine without a battery says so where the label is (the ring stays dark).
@@ -192,7 +192,8 @@ fn ring(cx: &Cx) -> Result<Value, String> {
             hero["label"] = json!(format!("{label}, %"));
         }
         let every = if metric == "cpu" { 5 } else { 60 };
-        return Ok(json!({ "title": title, "spec": el("Display", hero), "source": { "command": ring_command(&metric), "every": every } }));
+        let spec = if metric == "temp" { el("Display", reading("temp", "thermometer", label, cx.t("No temperature sensor", "Sıcaklık sensörü yok"), None)) } else { el("Display", hero) };
+        return Ok(json!({ "title": title, "spec": spec, "source": { "command": ring_command(&metric), "every": every } }));
     }
     let mut kids = vec![el("Ring", ring)];
     if cx.rows() > 1 && metric == "cpu" {
@@ -202,7 +203,13 @@ fn ring(cx: &Cx) -> Result<Value, String> {
         let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
         kids.push(el("KeyValue", json!({ "key": "sizes", "items": [{ "key": used, "value": "{{used}} GB" }, { "key": free, "value": "{{free}} GB" }] })));
     }
-    let spec = if kids.len() == 1 { kids.remove(0) } else { col(kids) };
+    let spec = if metric == "temp" {
+        el("Metric", reading("temp", "thermometer", label, cx.t("No temperature sensor", "Sıcaklık sensörü yok"), Some("°C")))
+    } else if kids.len() == 1 {
+        kids.remove(0)
+    } else {
+        col(kids)
+    };
     let every = if metric == "cpu" { 5 } else { 60 };
     Ok(json!({ "title": title, "spec": spec, "source": { "command": ring_command(&metric), "every": every } }))
 }
@@ -230,7 +237,7 @@ fn volume(cx: &Cx) -> Result<Value, String> {
             let keys = el("Keypad", json!({ "key": "keys", "columns": 3, "keys": [
                 key("volume-1", cx.t("Quieter", "Kıs"), json!(["wpctl", "set-volume", sink, "5%-"])),
                 key("volume-x", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", sink, "toggle"])),
-                key("volume-2", cx.t("Louder", "Aç"), json!(["wpctl", "set-volume", "-l", "1", sink, "5%+"])),
+                key("volume-2", cx.t("Louder", "Yükselt"), json!(["wpctl", "set-volume", "-l", "1", sink, "5%+"])),
             ] }));
             col(vec![hero, meter, keys])
         }
@@ -343,6 +350,16 @@ fn one_key(cx: &Cx, icon: &str, label: &str, act: Value) -> Value {
     }
 }
 
+/// A reading that says so when the device is missing: one honest line (label and icon stay, no value, no unit).
+fn reading(key: &str, icon: &str, label: &str, missing: &str, value_unit: Option<&str>) -> Value {
+    let mut props = json!({ "key": key, "icon": icon, "label": format!("{{{{= data.v == null ? '{missing}' : '{label}'}}}}"),
+        "value": "{{= data.v == null ? '' : data.v}}" });
+    if let Some(u) = value_unit {
+        props["unit"] = json!(format!("{{{{= data.v == null ? '' : '{u}'}}}}"));
+    }
+    props
+}
+
 /// A Keypad of icon keys, one column each.
 fn keypad(key: &str, keys: Vec<Value>) -> Value {
     let columns = keys.len();
@@ -359,12 +376,12 @@ fn uptime(cx: &Cx) -> Result<Value, String> {
     let spec = match (cx.size.as_str(), cx.rows()) {
         ("1x1", _) => el("Display", json!({ "key": "up", "label": cx.t("Up, h:mm", "Açık, sa:dk"), "value": "{{hm}}" })),
         (_, 1) => row(vec![
-            (5, el("Metric", json!({ "key": "days", "label": cx.t("Days up", "Gün açık"), "value": "{{d}}" }))),
+            (5, el("Metric", json!({ "key": "days", "label": cx.t("Days up", "Açık gün"), "value": "{{d}}" }))),
             (7, el("Metric", json!({ "key": "rest", "label": cx.t("Hours and minutes", "Saat ve dakika"), "value": "{{rest}}" }))),
         ]),
         _ => col(vec![
-            el("Display", json!({ "key": "days", "label": cx.t("Days up", "Gün açık"), "value": "{{d}}" })),
-            el("KeyValue", json!({ "key": "boot", "items": [{ "key": cx.t("Since", "Başlangıç"), "value": "{{since}}" }, { "key": cx.t("Total hours", "Toplam saat"), "value": "{{hm}}" }] })),
+            el("Display", json!({ "key": "up", "label": cx.t("Up, h:mm", "Açık, sa:dk"), "value": "{{hm}}" })),
+            el("KeyValue", json!({ "key": "boot", "items": [{ "key": cx.t("Since", "Açıldı"), "value": "{{since}}" }, { "key": cx.t("Days", "Gün"), "value": "{{d}}" }] })),
         ]),
     };
     Ok(json!({ "title": cx.t("Uptime", "Açık kalma"), "spec": spec, "source": { "command": UPTIME_CMD, "every": 60 } }))
@@ -399,7 +416,7 @@ const PROCESSES_CMD: &str = r#"top -bn1 | awk 'BEGIN{printf "{\"rows\":["} NR>7 
 
 fn processes(cx: &Cx) -> Result<Value, String> {
     let list = el("KeyValue", json!({ "key": "busy", "items": "{{rows}}" }));
-    let head = el("Heading", json!({ "key": "head", "text": cx.t("Busiest now, share of one core", "Şu an en yoğun, bir çekirdeğin payı"), "level": 3 }));
+    let head = el("Heading", json!({ "key": "head", "text": cx.t("Busiest now, share of one core", "En yoğunlar, çekirdek payı"), "level": 3 }));
     Ok(json!({ "title": cx.t("Processes", "İşlemler"), "spec": col(vec![head, list]), "source": { "command": PROCESSES_CMD, "every": 5 } }))
 }
 
@@ -410,10 +427,10 @@ fn processes(cx: &Cx) -> Result<Value, String> {
 const BRIGHTNESS_CMD: &str = r#"b=$(ls -d /sys/class/backlight/* 2>/dev/null | awk 'NR==1'); if [ -n "$b" ]; then awk -v m="$(cat "$b/max_brightness")" '{printf "{\"v\":%d}", $1*100/m+0.5}' "$b/brightness"; else printf '{"v":null}'; fi"#;
 
 fn brightness(cx: &Cx) -> Result<Value, String> {
-    let level = el("Metric", json!({ "key": "level", "label": format!("{{{{= data.v == null ? '{}' : '{}'}}}}", cx.t("No backlight", "Arka ışık yok"), cx.t("Screen", "Ekran")), "value": "{{v}}", "unit": "%" }));
+    let level = el("Metric", reading("level", "sun-dim", cx.t("Screen", "Ekran"), cx.t("No screen backlight", "Ekran arka ışığı yok"), Some("%")));
     let keys = keypad("keys", vec![
-        run_key("sun-dim", cx.t("Dimmer", "Kıs"), json!(["brightnessctl", "set", "10%-"])),
-        run_key("sun", cx.t("Brighter", "Aç"), json!(["brightnessctl", "set", "10%+"])),
+        run_key("minus", cx.t("Dimmer", "Kıs"), json!(["brightnessctl", "set", "10%-"])),
+        run_key("plus", cx.t("Brighter", "Parlat"), json!(["brightnessctl", "set", "10%+"])),
     ]);
     Ok(json!({ "title": cx.t("Brightness", "Parlaklık"), "spec": row(vec![(6, level), (6, keys)]), "source": { "command": BRIGHTNESS_CMD, "every": 30 } }))
 }
@@ -461,13 +478,8 @@ fn folder(cx: &Cx) -> Result<Value, String> {
     let command = format!(
         r#"d="$HOME/{dir}"; n=$(ls "$d" 2>/dev/null | awk 'END{{print NR}}'); ls -t "$d" 2>/dev/null | awk -v n="$n" -v e="{empty}" 'NR<=4{{gsub(/["\\]/,""); a[NR]=$0}} END{{printf "{{\"n\":%d,\"newest\":\"%s\",\"names\":[", n, (a[1]==""?e:a[1]); for(i=1;i<=4&&i<=NR;i++) printf "%s\"%s\"", (i>1?",":""), a[i]; printf "]}}"}}'"#
     );
-    let open = one_key(cx, "folder-open", cx.t("Open the folder", "Klasörü aç"), json!({ "run": ["os-files", format!("~/{dir}")] }));
-    let files = |hero: &str| el(hero, json!({ "key": "n", "label": cx.t("Files", "Dosya"), "value": "{{n}}" }));
-    let spec = if cx.rows() == 1 {
-        row(vec![(4, files("Metric")), (8, el("List", json!({ "key": "names", "items": "{{names|take:2}}" })))])
-    } else {
-        col(vec![row(vec![(9, files("Metric")), (3, open)]), el("List", json!({ "key": "names", "items": "{{names|take:3}}" }))])
-    };
+    let files = el("Metric", json!({ "key": "n", "label": cx.t("Files", "Dosya"), "value": "{{n}}" }));
+    let spec = row(vec![(3, files), (9, el("List", json!({ "key": "names", "items": "{{names|take:2}}" })))]);
     Ok(json!({ "title": name, "spec": spec, "source": { "command": command, "every": 60 } }))
 }
 
@@ -651,8 +663,9 @@ fn sky(cx: &Cx) -> Result<Value, String> {
         "rain" => (
             cx.t("Rain", "Yağmur"),
             row(vec![
-                (6, el("Metric", json!({ "key": "rain", "label": cx.t("Rain chance", "Yağış ihtimali"), "value": "{{daily.precipitation_probability_max[0]}}", "unit": "%" }))),
-                (6, el("Metric", json!({ "key": "humidity", "label": cx.t("Humidity", "Nem"), "value": "{{current.relative_humidity_2m}}", "unit": "%" }))),
+                (4, el("Metric", json!({ "key": "rain", "label": cx.t("Rain", "Yağmur"), "value": "{{daily.precipitation_probability_max[0]}}", "unit": "%" }))),
+                (4, el("Metric", json!({ "key": "humidity", "label": cx.t("Humidity", "Nem"), "value": "{{current.relative_humidity_2m}}", "unit": "%" }))),
+                (4, el("Metric", json!({ "key": "wind", "label": cx.t("Wind", "Rüzgâr"), "value": "{{current.wind_speed_10m|round}}", "unit": "km/h" }))),
             ]),
         ),
         "uv" => (cx.t("UV index", "UV indeksi"), el("Display", json!({ "key": "uv", "label": cx.t("UV peak today", "Bugünkü UV zirvesi"), "value": "{{daily.uv_index_max[0]|round}}" }))),
@@ -756,14 +769,14 @@ fn tally(cx: &Cx) -> Result<Value, String> {
         key("rotate-ccw", cx.t("Start over", "Sıfırla"), json!({ "set": { "n": int_or_float(start) } })),
     ]);
     let spec = if cx.rows() == 1 {
-        row(vec![(5, el("Metric", json!({ "key": "count", "value": value }))), (7, keys)])
+        row(vec![(5, el("Metric", json!({ "key": "count", "label": cx.t("Today", "Bugün"), "value": value }))), (7, keys)])
     } else {
-        let mut kids = vec![el("Display", json!({ "key": "count", "value": value }))];
+        let mut kids = vec![el("Metric", json!({ "key": "count", "label": cx.t("Today", "Bugün"), "value": value }))];
         if let Some(g) = cx.num("goal").filter(|g| *g > 0.0) {
             kids.push(el("Progress", json!({ "key": "goal", "label": format!("{} {}", cx.t("Goal", "Hedef"), num_text(g)), "style": "segments",
                 "value": format!("{{{{= min(100, round((state.n || 0) * 100 / {}))}}}}", num_text(g)) })));
         }
-        kids.push(keys);
+        kids.push(row(vec![(8, keys)]));
         col(kids)
     };
     Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) } }))
@@ -831,4 +844,20 @@ mod tests {
         let band = a["spec"]["children"][2]["props"]["data"].as_str().unwrap_or_default().to_string();
         assert!(band.len() < 400, "{} characters", band.len());
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Brew: a short countdown (tea, laundry, breathing) with icon keys; the end time is the tile's state.
+// ---------------------------------------------------------------------------------------------
+
+fn brew(cx: &Cx) -> Result<Value, String> {
+    let minutes = cx.num("minutes").filter(|m| *m > 0.0 && *m <= 1440.0).unwrap_or(5.0);
+    let secs = (minutes * 60.0).round() as i64;
+    let label = cx.text_or("label", "Timer", "Zamanlayıcı");
+    let left = format!("{{{{= state.end > now ? floor((state.end - now + 59) / 60) : state.end ? 0 : {}}}}}", num_text(minutes));
+    let state_word = format!("{{{{= state.end > now ? '{}' : state.end ? '{}' : '{}'}}}}", cx.t("Left", "Kalan"), cx.t("Done", "Bitti"), cx.t("Ready", "Hazır"));
+    let left = el("Metric", json!({ "key": "left", "label": state_word, "value": left, "unit": cx.t("min", "dk") }));
+    let go = json!({ "icon": "play", "label": cx.t("Start", "Başlat"), "do": { "set": { "end": format!("=now + {secs}") } }, "when": "!(state.end > now)" });
+    let stop = json!({ "icon": "circle-stop", "label": cx.t("Stop", "Durdur"), "do": { "set": { "end": null } }, "when": "state.end > now" });
+    Ok(json!({ "title": label, "spec": row(vec![(8, left), (2, el("Button", go)), (2, el("Button", stop))]), "state": { "end": null } }))
 }
