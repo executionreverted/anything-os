@@ -174,12 +174,13 @@ case "${1:-}" in
     wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED && send "/osd mic 1" || send "/osd mic 0" ;;
   brightness)
     # up / down by 5 % (never fully dark); brightnessctl -m prints "device,class,now,45%,max".
+    # Backlight class only: without a backlight (desktops, VMs) brightnessctl would pick a keyboard LED.
     case "${2:-}" in
-      up) brightnessctl -q -e4 -n2 set 5%+ ;;
-      down) brightnessctl -q -e4 -n2 set 5%- ;;
+      up) brightnessctl -q -c backlight -e4 -n2 set 5%+ ;;
+      down) brightnessctl -q -c backlight -e4 -n2 set 5%- ;;
       *) echo "usage: os-ctl brightness up|down"; exit 1 ;;
     esac || exit 1
-    pct=$(brightnessctl -m | cut -d, -f4)
+    pct=$(brightnessctl -c backlight -m | cut -d, -f4)
     send "/osd brightness ${pct%\%}" ;;
   media)
     # play (play/pause), next, prev on the current MPRIS player; the OSD shows the track.

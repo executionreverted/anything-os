@@ -1,4 +1,4 @@
-//! Power and lock: battery (only with one), power profile, the idle steps (dim, lock, screen off,
+//! Power and lock: battery and screen brightness (only with them), power profile, the idle steps (dim, lock, screen off,
 //! suspend on battery: theme keys that os-theme turns into hypridle's config) and locking now.
 use super::{fmt_secs, Body, Ctl, Val};
 use crate::{i18n, power, Load, Settings};
@@ -16,7 +16,7 @@ impl Settings {
     }
 
     pub(super) fn power_section(&mut self, b: &mut Body, cx: &mut Context<Self>) {
-        self.rows(b, None, &["battery", "power_profile"], cx);
+        self.rows(b, None, &["battery", "brightness", "power_profile"], cx);
         self.rows(b, Some(i18n::t("grp_idle")), &["idle_dim", "idle_lock", "idle_screen_off", "idle_suspend", "lock_now"], cx);
     }
 
@@ -37,7 +37,12 @@ impl Settings {
 
     pub(super) fn power_ctl(&self, id: &str) -> Ctl {
         match id {
-            "idle_dim" => self.idle_choice("idle_dim", &DIM_AFTER),
+            // Dimming lowers the backlight: without one (desktops, VMs) the row would do nothing.
+            "idle_dim" => match self.power.ready() {
+                None => Ctl::Loading,
+                Some(p) if p.backlight.is_none() => Ctl::Hidden,
+                Some(_) => self.idle_choice("idle_dim", &DIM_AFTER),
+            },
             "idle_lock" => self.idle_choice("idle_lock", &LOCK_AFTER),
             // Suspend applies on battery only: without one (desktops, VMs) the row would do nothing.
             "idle_suspend" => match self.power.ready() {
@@ -64,9 +69,13 @@ impl Settings {
                             })
                         )),
                     },
+                    "brightness" => match p.backlight {
+                        None => Ctl::Hidden,
+                        Some(v) => Ctl::Level { v: v as f64, min: 5.0, max: 100.0, step: 5.0, text: format!("{v}%") },
+                    },
                     "power_profile" => match &p.profiles {
                         Ok((all, cur)) => Ctl::Choice(all.iter().map(|n| (n.clone(), profile_label(n))).collect(), cur.clone()),
-                        Err(_) => Ctl::Off(i18n::t("ppd_missing").to_string()),
+                        Err(why) => Ctl::Off(why.clone()),
                     },
                     _ => Ctl::Hidden,
                 }
@@ -79,6 +88,15 @@ impl Settings {
             ("idle_dim" | "idle_lock" | "idle_screen_off" | "idle_suspend", Val::Pick(s)) => {
                 let secs: i64 = s.parse().unwrap_or(0);
                 self.set_theme_int(id, id, secs, cx);
+            }
+            ("brightness", Val::Num(n)) => {
+                let pct = n.round().clamp(5.0, 100.0) as u32;
+                if let Load::Ready(pw) = &mut self.power {
+                    pw.backlight = Some(pct);
+                }
+                self.debounce("brightness", 150, cx, move |this, cx| {
+                    this.row_work(id, None, cx, move || power::set_backlight(pct).map_err(|e| e.text()), |_, _| {});
+                });
             }
             ("power_profile", Val::Pick(p)) => {
                 if let Load::Ready(pw) = &mut self.power {

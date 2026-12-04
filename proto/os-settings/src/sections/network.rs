@@ -113,7 +113,8 @@ impl Settings {
             Load::Ready(n) => n,
         };
         match id {
-            "wifi" if !n.has_wifi_device => Ctl::Off(i18n::t(if n.radio_hw { "no_wifi_device" } else { "radio_hw_missing" }).to_string()),
+            "wifi" if !n.radio_hw => Ctl::Off(i18n::t("radio_hw_missing").to_string()),
+            "wifi" if !n.has_wifi_device => Ctl::Off(i18n::t("no_wifi_device").to_string()),
             "wifi" if self.net_busy => Ctl::Loading,
             "wifi" => Ctl::Toggle(n.radio_on),
             "wifi_networks" => Ctl::Open(n.wifi.iter().find(|w| w.in_use).map(|w| w.ssid.clone()).unwrap_or_default()),

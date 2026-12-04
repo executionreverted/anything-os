@@ -71,14 +71,11 @@ impl Settings {
         let b = match &self.bt {
             Load::Loading => return vec![loading()],
             Load::Failed(e) => return vec![super::failed(i18n::t("adapter"), e)],
+            // No adapter is a hardware fact: say so, without the package hint or the tools' complaint.
+            Load::Ready(Err(m)) if m.no_adapter() => return vec![missing(i18n::t("adapter"), i18n::t("bt_no_adapter"), &[], "")],
             Load::Ready(Err(m)) => {
-                let note = if m.checks.iter().any(|(n, ok)| *n == "adapter" && !ok) && m.checks.iter().take(2).all(|(_, ok)| *ok) {
-                    i18n::t("bt_no_adapter")
-                } else {
-                    i18n::t("bt_missing")
-                };
                 return vec![
-                    missing(i18n::t("adapter"), note, &m.checks, &m.detail),
+                    missing(i18n::t("adapter"), i18n::t("bt_missing"), &m.checks, &m.detail),
                     ui::module().child(ui::note(i18n::t("bt_packages"))).into_any_element(),
                 ];
             }

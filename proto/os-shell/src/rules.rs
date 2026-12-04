@@ -615,7 +615,7 @@ impl Worker {
                     "dnd" => send(Ui::Dnd(v == "on"))?,
                     "power_profile" => run("powerprofilesctl", &["set", v])?,
                     "volume" => run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v}%")])?,
-                    "brightness" => run("brightnessctl", &["-q", "set", &format!("{v}%")])?,
+                    "brightness" => run("brightnessctl", &["-q", "-c", "backlight", "set", &format!("{v}%")])?,
                     other => return Err(format!("{other} is not a setting a rule may change")),
                 }
                 Ok((format!("{key} {value}"), false))

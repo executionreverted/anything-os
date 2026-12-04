@@ -24,7 +24,7 @@ pub const SECTIONS: [Section; 23] = [
     Section { id: "appearance", title: "sec_appearance", icon: Icon::Palette, words: "look theme style font görünüm tema yazı tipi" },
     Section { id: "input", title: "sec_input", icon: Icon::Keyboard, words: "keyboard mouse touchpad pointer klavye fare dokunmatik" },
     Section { id: "shortcuts", title: "sec_shortcuts", icon: Icon::Keyboard, words: "keyboard shortcuts hotkeys keybindings binds keys combination klavye kısayolları kısayol tuşlar tuş ataması" },
-    Section { id: "power", title: "sec_power", icon: Icon::Power, words: "battery sleep lock idle güç pil uyku kilit" },
+    Section { id: "power", title: "sec_power", icon: Icon::Power, words: "battery brightness sleep lock idle güç pil parlaklık uyku kilit" },
     Section { id: "notifications", title: "sec_notifications", icon: Icon::Bell, words: "alerts bell dnd bildirim uyarı zil" },
     Section { id: "datetime", title: "sec_datetime", icon: Icon::Clock, words: "clock time zone date saat tarih saat dilimi" },
     Section { id: "language", title: "sec_language", icon: Icon::Languages, words: "locale language dil türkçe english" },
@@ -111,6 +111,7 @@ pub const ITEMS: &[Item] = items![
     "shortcut_add", "shortcuts", "l_shortcut_add", "h_shortcut_add", "custom new command agent prompt os-ctl özel yeni komut ajan istem";
     "shortcuts_reset", "shortcuts", "l_shortcuts_reset", "h_shortcuts_reset", "keyboard shortcuts default restore klavye kısayol varsayılan geri yükle";
     "battery", "power", "l_battery", "", "charge charging şarj";
+    "brightness", "power", "l_brightness", "", "screen backlight display dim bright ekran parlaklık arka ışık karart";
     "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
     "idle_dim", "power", "l_idle_dim", "", "dim brightness backlight karart parlaklık";
     "idle_lock", "power", "l_idle_lock", "", "lock screen timeout kilit ekran süre";

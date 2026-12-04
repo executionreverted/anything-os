@@ -7,9 +7,15 @@ polkit.addRule(function (action, subject) {
         return polkit.Result.NOT_HANDLED;
     }
     var id = action.id;
+    // Time zone and NTP (Settings › Date and time), system locale, machine name.
     if (id.indexOf("org.freedesktop.timedate1.") === 0 ||
         id.indexOf("org.freedesktop.locale1.") === 0 ||
         id.indexOf("org.freedesktop.hostname1.") === 0 ||
+        // Power mode (Settings › Power, the bar's battery menu, rules); older daemons use net.hadess.
+        id.indexOf("org.freedesktop.UPower.PowerProfiles.") === 0 ||
+        id.indexOf("net.hadess.PowerProfiles.") === 0 ||
+        // Wi-Fi and wired connections, the radio, shared and system-wide profiles (Settings › Network).
+        id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
         id === "org.os.firewall") {
         return polkit.Result.YES;
     }

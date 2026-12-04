@@ -701,7 +701,7 @@ EOF
     for v in "$lock" "$off"; do [ "$v" -gt 0 ] && { [ "$first" = 0 ] || [ "$v" -lt "$first" ]; } && first=$v; done
     [ "$amb" -gt 0 ] && { [ "$first" = 0 ] || [ "$amb" -lt "$first" ]; } \
       && listener "$amb" "/usr/local/bin/os-ctl away idle $amb" "/usr/local/bin/os-ctl away resume"
-    [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -s set 10%" "brightnessctl -r"
+    [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -c backlight -s set 10%" "brightnessctl -c backlight -r"
     [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
     [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"
     [ "$sus" -gt 0 ] && listener "$sus" "/usr/local/bin/os-power on-battery && systemctl suspend"

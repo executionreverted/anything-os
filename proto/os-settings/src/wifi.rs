@@ -141,6 +141,12 @@ pub fn parse_wifi_list(text: &str, saved: &[Saved]) -> Vec<Wifi> {
     wifi
 }
 
+/// nmcli's WIFI-HW: "enabled", "disabled" (a hardware switch / rfkill hard block) or "missing" (no
+/// Wi-Fi hardware at all, which is not a block). Unknown counts as allowed.
+pub fn hw_allows(field: Option<&str>) -> bool {
+    field != Some("disabled")
+}
+
 /// `rescan`: Some(true) forces a scan, Some(false) uses NetworkManager's cache, None lets it decide.
 pub fn snapshot(rescan: Option<bool>) -> Result<Net, CmdErr> {
     let mut devices: Vec<Device> = parse_device_show(&run("nmcli", &["-t", "-f", "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,IP6.ADDRESS", "device", "show"])?);
@@ -148,7 +154,7 @@ pub fn snapshot(rescan: Option<bool>) -> Result<Net, CmdErr> {
     let has_wifi_device = devices.iter().any(|d| d.kind == "wifi");
     let radio = run("nmcli", &["-t", "-f", "WIFI-HW,WIFI", "radio"]).unwrap_or_default();
     let rf = split_terse(radio.trim());
-    let radio_hw = rf.first().map(|s| s == "enabled").unwrap_or(has_wifi_device);
+    let radio_hw = hw_allows(rf.first().map(String::as_str));
     let radio_on = rf.get(1).map(|s| s == "enabled").unwrap_or(false);
     let saved = parse_saved(&run("nmcli", &["-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT,ACTIVE", "connection", "show"]).unwrap_or_default());
     let mut wifi = Vec::new();
@@ -210,6 +216,14 @@ IP6.ADDRESS[1]:fe80::215:5dff:fe01:203/64\n\nGENERAL.DEVICE:lo\nGENERAL.TYPE:loo
         assert_eq!(d[0].ip4, vec!["172.26.240.248/20"]);
         assert_eq!(d[0].ip6, vec!["fe80::215:5dff:fe01:203/64"]);
         assert_eq!(d[1].gateway, "");
+    }
+
+    #[test]
+    fn hardware_switch() {
+        assert!(hw_allows(Some("enabled")));
+        assert!(hw_allows(Some("missing")));
+        assert!(hw_allows(None));
+        assert!(!hw_allows(Some("disabled")));
     }
 
     #[test]

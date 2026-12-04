@@ -62,6 +62,16 @@ pub struct Missing {
     pub detail: String,
 }
 
+impl Missing {
+    /// The software is there but the machine has no adapter (desktops, VMs): a hardware fact, not a
+    /// fault. bluetooth.service skips itself without /sys/class/bluetooth, so its state and the
+    /// tools' complaints say nothing useful then.
+    pub fn no_adapter(&self) -> bool {
+        let ok = |name: &str| self.checks.iter().any(|(n, ok)| *n == name && *ok);
+        !ok("adapter") && ok("bluez") && ok("bluez-utils")
+    }
+}
+
 fn has_adapter_hw() -> bool {
     std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false)
 }
@@ -207,5 +217,13 @@ mod tests {
         assert_eq!((bt.devices[1].name.as_str(), bt.devices[1].rssi, bt.devices[1].paired), ("22:22:22:22:22:22", Some(-60), false));
         assert!(parse_objects(r#"{"type":"a{oa{sa{sv}}}","data":[{"/org/bluez":{}}]}"#).is_none());
         assert!(parse_objects("nope").is_none());
+    }
+
+    #[test]
+    fn no_adapter_is_hardware() {
+        let m = |b: bool, u: bool, a: bool| Missing { checks: vec![("bluez", b), ("bluez-utils", u), ("bluetooth.service", false), ("adapter", a)], detail: "x".into() };
+        assert!(m(true, true, false).no_adapter());
+        assert!(!m(false, true, false).no_adapter());
+        assert!(!m(true, true, true).no_adapter());
     }
 }

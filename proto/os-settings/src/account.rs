@@ -52,7 +52,8 @@ pub const UPDATE_SCRIPT: &str = "sudo pacman -Syu";
 pub fn pending_updates() -> Result<usize, CmdErr> {
     let out = Command::new("checkupdates").stdin(Stdio::null()).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            CmdErr::Missing("checkupdates".into())
+            // Named by its package, so the reason says what to install.
+            CmdErr::Missing("pacman-contrib".into())
         } else {
             CmdErr::Failed(format!("checkupdates: {e}"))
         }
