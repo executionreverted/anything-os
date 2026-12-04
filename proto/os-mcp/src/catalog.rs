@@ -301,12 +301,12 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "bookmarks",
-        kit: "links",
+        kit: "sites",
         name: ("Bookmarks", "Yer imleri"),
         about: ("Icon keys that open your sites", "Sitelerini açan simge tuşları"),
         category: "productivity",
         sizes: &["2x1"],
-        params: |_| json!({ "links": [{ "label": "Wikipedia", "url": "https://wikipedia.org" }, { "label": "OpenStreetMap", "url": "https://openstreetmap.org" }, { "label": "Hacker News", "url": "https://news.ycombinator.com" }] }),
+        params: no_params,
         preview: none,
         plate: None,
     },
@@ -356,7 +356,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "water",
-        kit: "counter",
+        kit: "tally",
         name: ("Water", "Su"),
         about: ("Glasses today against a goal of eight", "Bugünkü bardaklar, hedef sekiz"),
         category: "health",
@@ -378,7 +378,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "savings",
-        kit: "counter",
+        kit: "tally",
         name: ("Savings jar", "Birikim kutusu"),
         about: ("Put money in, watch the jar fill", "Para ekle, kutunun dolmasını izle"),
         category: "money",
@@ -796,7 +796,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "coffee",
-        kit: "counter",
+        kit: "tally",
         name: ("Coffee", "Kahve"),
         about: ("Cups today, against a goal of four", "Bugünkü fincanlar, hedef dört"),
         category: "health",

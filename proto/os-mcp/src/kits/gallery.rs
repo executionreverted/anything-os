@@ -7,7 +7,7 @@
 //! ring, a dot grid), a label in mono caps, ink only and at most one red datum. Live values come from a
 //! source (a command for local facts, a url for the web); the words the OS writes follow the UI language
 //! (`cx.t(en, tr)`).
-use super::{col, el, p, row, zone_ok, Cx, Kit, P};
+use super::{col, el, int_or_float, num_text, p, row, zone_ok, Cx, Kit, P};
 use serde_json::{json, Value};
 
 const SPANS: &[&str] = &["day", "week", "month", "year"];
@@ -42,6 +42,8 @@ pub const KITS: &[Kit] = &[
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
     Kit { id: "devtime", about: "UTC time and the unix timestamp", params: &[], sizes: &["2x1", "1x1"], build: devtime },
+    Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::List)], sizes: &["2x1"], build: sites },
+    Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
     Kit { id: "sticky", about: "one note on paper, rewritten in place", params: &[p("note", P::Text)], sizes: &["2x1"], build: sticky },
 ];
 
@@ -327,6 +329,20 @@ fn run_key(icon: &str, label: &str, run: Value) -> Value {
     json!({ "icon": icon, "label": label, "run": run })
 }
 
+/// One icon key beside a value: a Keypad key in a tall tile (a centred square), a Button in a one-row
+/// tile (a Keypad costs three lines of density there). `act` is `{"run": [..]}` or `{"do": {..}}`.
+fn one_key(cx: &Cx, icon: &str, label: &str, act: Value) -> Value {
+    let mut key = json!({ "icon": icon, "label": label });
+    if let (Some(k), Some(a)) = (key.as_object_mut(), act.as_object()) {
+        k.extend(a.clone());
+    }
+    if cx.rows() > 1 {
+        el("Keypad", json!({ "key": "key", "columns": 1, "keys": [key] }))
+    } else {
+        el("Button", key)
+    }
+}
+
 /// A Keypad of icon keys, one column each.
 fn keypad(key: &str, keys: Vec<Value>) -> Value {
     let columns = keys.len();
@@ -411,7 +427,7 @@ const MIC_CMD: &str = r#"wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | awk '{v=int($
 fn mic(cx: &Cx) -> Result<Value, String> {
     let label = format!("{{{{= data.muted ? '{}' : '{}'}}}}", cx.t("Mic muted", "Mikrofon kapalı"), cx.t("Microphone", "Mikrofon"));
     let level = el("Metric", json!({ "key": "level", "label": label, "value": "{{v}}", "unit": "%" }));
-    let key = el("Button", json!({ "icon": "mic-off", "label": cx.t("Mute or unmute", "Sustur ya da aç"), "run": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"] }));
+    let key = keypad("key", vec![run_key("mic-off", cx.t("Mute or unmute", "Sustur ya da aç"), json!(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]))]);
     Ok(json!({ "title": cx.t("Microphone", "Mikrofon"), "spec": row(vec![(9, level), (3, key)]), "source": { "command": MIC_CMD, "every": 5 } }))
 }
 
@@ -445,12 +461,12 @@ fn folder(cx: &Cx) -> Result<Value, String> {
     let command = format!(
         r#"d="$HOME/{dir}"; n=$(ls "$d" 2>/dev/null | awk 'END{{print NR}}'); ls -t "$d" 2>/dev/null | awk -v n="$n" -v e="{empty}" 'NR<=4{{gsub(/["\\]/,""); a[NR]=$0}} END{{printf "{{\"n\":%d,\"newest\":\"%s\",\"names\":[", n, (a[1]==""?e:a[1]); for(i=1;i<=4&&i<=NR;i++) printf "%s\"%s\"", (i>1?",":""), a[i]; printf "]}}"}}'"#
     );
-    let open = el("Button", json!({ "icon": "folder-open", "label": cx.t("Open the folder", "Klasörü aç"), "run": ["os-files", format!("~/{dir}")] }));
+    let open = one_key(cx, "folder-open", cx.t("Open the folder", "Klasörü aç"), json!({ "run": ["os-files", format!("~/{dir}")] }));
     let files = |hero: &str| el(hero, json!({ "key": "n", "label": cx.t("Files", "Dosya"), "value": "{{n}}" }));
     let spec = if cx.rows() == 1 {
         row(vec![(4, files("Metric")), (8, el("List", json!({ "key": "names", "items": "{{names|take:2}}" })))])
     } else {
-        col(vec![row(vec![(9, files("Metric")), (3, open)]), el("List", json!({ "key": "names", "items": "{{names}}" }))])
+        col(vec![row(vec![(9, files("Metric")), (3, open)]), el("List", json!({ "key": "names", "items": "{{names|take:3}}" }))])
     };
     Ok(json!({ "title": name, "spec": spec, "source": { "command": command, "every": 60 } }))
 }
@@ -461,7 +477,7 @@ fn folder(cx: &Cx) -> Result<Value, String> {
 
 fn chance(cx: &Cx) -> Result<Value, String> {
     let kind = cx.text("kind").unwrap_or_else(|| "dice".into());
-    let roll = |set: Value| el("Button", json!({ "icon": "refresh-cw", "label": cx.t("Roll", "At"), "do": { "set": set } }));
+    let roll = |set: Value| one_key(cx, "refresh-cw", cx.t("Roll", "At"), json!({ "do": { "set": set } }));
     if kind == "coin" {
         let side = format!("{{{{= state.c == 'H' ? '{}' : state.c == 'T' ? '{}' : '-'}}}}", cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"));
         let flip = roll(json!({ "c": "=random(2) == 0 ? 'H' : 'T'", "n": "=(state.n || 0) + 1" }));
@@ -473,7 +489,7 @@ fn chance(cx: &Cx) -> Result<Value, String> {
                 row(vec![(9, el("Metric", json!({ "key": "flips", "label": cx.t("Flips", "Atış"), "value": "{{= state.n || 0}}" }))), (3, flip)]),
             ])
         };
-        return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": spec, "state": { "c": "", "n": 0 } }));
+        return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": spec, "state": { "c": "H", "n": 0 } }));
     }
     if kind == "decide" {
         const ANSWERS_EN: [&str; 6] = ["YES", "NO", "MAYBE", "LATER", "SURE", "UNSURE"];
@@ -508,7 +524,7 @@ fn chance(cx: &Cx) -> Result<Value, String> {
             ]),
         ])
     };
-    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": spec, "state": { "a": 0, "b": 0 } }))
+    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": spec, "state": { "a": 1, "b": 1 } }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -518,17 +534,18 @@ fn chance(cx: &Cx) -> Result<Value, String> {
 fn since(cx: &Cx) -> Result<Value, String> {
     let label = cx.text_or("label", "Plants watered", "Çiçekler sulandı");
     let days = "{{= state.at ? floor((now - state.at) / 86400) : '-'}}";
-    let done = el("Button", json!({ "icon": "check", "label": cx.t("Done just now", "Az önce yapıldı"), "do": { "set": { "at": "=now" } } }));
+    let done = one_key(cx, "check", cx.t("Done just now", "Az önce yapıldı"), json!({ "do": { "set": { "at": "=now" } } }));
     let spec = if cx.rows() == 1 {
         row(vec![(9, el("Metric", json!({ "key": "days", "label": cx.t("Days ago", "Gün önce"), "value": days }))), (3, done)])
     } else {
-        let hint = format!("{{{{= state.at ? '' : '{}'}}}}", cx.t("Press the key when it is done", "Yapınca tuşa bas"));
+        let hint = "{{state.at|ago}}";
         col(vec![
             el("Display", json!({ "key": "days", "label": cx.t("Days ago", "Gün önce"), "value": days })),
             row(vec![(9, el("Text", json!({ "key": "hint", "text": hint, "tone": "muted" }))), (3, done)]),
         ])
     };
-    Ok(json!({ "title": label, "spec": spec, "state": { "at": 0 } }))
+    // The count starts when the tile is added.
+    Ok(json!({ "title": label, "spec": spec, "state": { "at": chrono::Local::now().timestamp() } }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -621,11 +638,14 @@ fn sky(cx: &Cx) -> Result<Value, String> {
         ),
         "sun" if cx.rows() == 1 => (cx.t("Sun", "Güneş"), rise_set()),
         "sun" => {
-            // One dot an hour, lit between sunrise and sunset.
-            let hours = serde_json::to_string(&(0..24).collect::<Vec<u32>>()).unwrap_or_default();
-            let band = format!("{{{{= map({hours}, h => h >= num(slice(data.daily.sunrise[0], 11, 13)) && h < num(slice(data.daily.sunset[0], 11, 13)) ? 1 : 0)}}}}");
-            let dots = el("Heatmap", json!({ "key": "day", "data": band, "rows": 2, "levels": 1, "max": 1, "label": cx.t("The day, a dot an hour", "Gün, saat başı bir nokta") }));
-            (cx.t("Sun", "Güneş"), col(vec![rise_set(), dots]))
+            // A column an hour (two dots tall), lit between sunrise and sunset.
+            let cells = serde_json::to_string(&(0..48).collect::<Vec<u32>>()).unwrap_or_default();
+            let band = format!("{{{{= map({cells}, i => floor(i / 2) >= num(slice(data.daily.sunrise[0], 11, 13)) && floor(i / 2) < num(slice(data.daily.sunset[0], 11, 13)) ? 1 : 0)}}}}");
+            let dots = el("Heatmap", json!({ "key": "day", "data": band, "rows": 2, "levels": 1, "max": 1, "label": cx.t("An hour a column", "Saat başı bir sütun") }));
+            // The length of the day in hours, from the two times.
+            let length = "{{= fixed(((num(slice(data.daily.sunset[0], 11, 13)) - num(slice(data.daily.sunrise[0], 11, 13))) * 60 + num(slice(data.daily.sunset[0], 14, 16)) - num(slice(data.daily.sunrise[0], 14, 16))) / 60, 1)}}";
+            let hero = el("Display", json!({ "key": "length", "label": cx.t("Day length, h", "Gün uzunluğu, sa"), "value": length }));
+            (cx.t("Sun", "Güneş"), col(vec![hero, rise_set(), dots]))
         }
         "rain" if one => (cx.t("Rain", "Yağmur"), el("Display", json!({ "key": "rain", "label": cx.t("Rain chance, %", "Yağış ihtimali, %"), "value": "{{daily.precipitation_probability_max[0]}}" }))),
         "rain" => (
@@ -691,4 +711,124 @@ fn devtime(cx: &Cx) -> Result<Value, String> {
         ])
     };
     Ok(json!({ "title": cx.t("Dev time", "Geliştirici saati"), "spec": spec, "source": { "command": DEVTIME_CMD, "every": 15 } }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sites: icon keys that open web pages in the browser; the label is the tooltip.
+// ---------------------------------------------------------------------------------------------
+
+fn sites(cx: &Cx) -> Result<Value, String> {
+    let mut keys = Vec::new();
+    for l in cx.list("links").into_iter().take(8) {
+        let Some(o) = l.as_object() else { return Err("kit sites: links are [{label, url, icon?}]".into()) };
+        let (label, url) = (o.get("label").and_then(Value::as_str).unwrap_or(""), o.get("url").and_then(Value::as_str).unwrap_or(""));
+        if !url.starts_with("https://") || label.is_empty() {
+            return Err("kit sites: each link has a label and an https:// url".into());
+        }
+        keys.push(json!({ "icon": o.get("icon").and_then(Value::as_str).unwrap_or("link"), "label": label, "do": [{ "open": url }] }));
+    }
+    if keys.is_empty() {
+        let defaults = [
+            ("Wikipedia", "https://www.wikipedia.org", "scroll-text"),
+            ("OpenStreetMap", "https://www.openstreetmap.org", "crosshair"),
+            ("Hacker News", "https://news.ycombinator.com", "trending-up"),
+            ("Internet Archive", "https://archive.org", "archive"),
+        ];
+        keys = defaults.iter().map(|(label, url, icon)| json!({ "icon": icon, "label": label, "do": [{ "open": url }] })).collect();
+    }
+    let columns = keys.len().min(4);
+    Ok(json!({ "title": cx.t("Sites", "Siteler"), "spec": el("Keypad", json!({ "key": "sites", "columns": columns, "keys": keys })) }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tally: a count the user keeps (glasses of water, cups of coffee, savings) with icon keys.
+// ---------------------------------------------------------------------------------------------
+
+fn tally(cx: &Cx) -> Result<Value, String> {
+    let step = cx.num("step").filter(|s| *s != 0.0).unwrap_or(1.0);
+    let start = cx.num("start").unwrap_or(0.0);
+    let label = cx.text_or("label", "Count", "Sayaç");
+    let value = "{{= state.n || 0}}";
+    let key = |icon: &str, label: &str, op: Value| json!({ "icon": icon, "label": label, "do": op });
+    let keys = keypad("keys", vec![
+        key("minus", cx.t("One less", "Bir azalt"), json!({ "set": { "n": format!("=(state.n || 0) - {}", num_text(step)) } })),
+        key("plus", cx.t("One more", "Bir artır"), json!({ "set": { "n": format!("=(state.n || 0) + {}", num_text(step)) } })),
+        key("rotate-ccw", cx.t("Start over", "Sıfırla"), json!({ "set": { "n": int_or_float(start) } })),
+    ]);
+    let spec = if cx.rows() == 1 {
+        row(vec![(5, el("Metric", json!({ "key": "count", "value": value }))), (7, keys)])
+    } else {
+        let mut kids = vec![el("Display", json!({ "key": "count", "value": value }))];
+        if let Some(g) = cx.num("goal").filter(|g| *g > 0.0) {
+            kids.push(el("Progress", json!({ "key": "goal", "label": format!("{} {}", cx.t("Goal", "Hedef"), num_text(g)), "style": "segments",
+                "value": format!("{{{{= min(100, round((state.n || 0) * 100 / {}))}}}}", num_text(g)) })));
+        }
+        kids.push(keys);
+        col(kids)
+    };
+    Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) } }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{expand_in, find};
+    use serde_json::json;
+
+    fn expand(kit: &str, params: serde_json::Value, size: &str) -> Result<serde_json::Value, String> {
+        expand_in(find(kit).unwrap(), Some(&params), size, false).map(|e| e.args)
+    }
+
+    #[test]
+    fn every_widget_expands_at_each_of_its_sizes_in_both_languages() {
+        for k in super::KITS {
+            for size in k.sizes {
+                for tr in [false, true] {
+                    expand_in(k, Some(&json!({})), size, tr).unwrap_or_else(|why| panic!("{} {size} tr={tr}: {why}", k.id));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zones_take_only_zone_names() {
+        assert!(expand("zones", json!({ "zones": ["Europe/London", "Asia/Tokyo"] }), "2x1").is_ok());
+        assert!(expand("zones", json!({ "zones": ["Europe/London", "x; rm -rf ~"] }), "2x1").is_err());
+        assert!(expand("zones", json!({ "zones": ["../etc"] }), "1x1").is_err());
+    }
+
+    #[test]
+    fn sites_open_https_pages_only() {
+        assert!(expand("sites", json!({ "links": [{ "label": "A", "url": "https://a.example" }] }), "2x1").is_ok());
+        assert!(expand("sites", json!({ "links": [{ "label": "A", "url": "http://a.example" }] }), "2x1").is_err());
+        assert!(expand("sites", json!({ "links": [{ "label": "", "url": "https://a.example" }] }), "2x1").is_err());
+    }
+
+    #[test]
+    fn a_folder_is_one_of_the_named_home_folders() {
+        assert!(expand("folder", json!({ "dir": "Music" }), "2x1").is_ok());
+        assert!(expand("folder", json!({ "dir": "../.ssh" }), "2x1").is_err());
+    }
+
+    #[test]
+    fn the_countdown_defaults_to_the_next_new_year_and_has_no_label_of_its_own() {
+        let a = expand("until", json!({}), "2x2").unwrap();
+        assert!(a["fields"]["to"].as_str().is_some_and(|t| t.ends_with("-01-01T00:00")));
+        assert!(a["fields"].get("label").is_none(), "the title says what it is");
+    }
+
+    #[test]
+    fn the_tally_steps_and_starts_over_with_icon_keys() {
+        let a = expand("tally", json!({ "step": 50, "start": 100, "goal": 1000 }), "2x2").unwrap();
+        let text = a["spec"].to_string();
+        assert!(text.contains("(state.n || 0) + 50") && text.contains("(state.n || 0) - 50"), "{text}");
+        assert_eq!(a["state"]["n"], 100);
+        assert!(text.contains("\"icon\":\"rotate-ccw\"") && !text.contains("\"label\":\"Reset\""));
+    }
+
+    #[test]
+    fn the_sun_day_band_fits_the_expression_limit() {
+        let a = expand("sky", json!({ "what": "sun" }), "2x2").unwrap();
+        let band = a["spec"]["children"][2]["props"]["data"].as_str().unwrap_or_default().to_string();
+        assert!(band.len() < 400, "{} characters", band.len());
+    }
 }
