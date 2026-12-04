@@ -224,8 +224,6 @@ pub struct Ws {
     pub ui: crate::wsui::WsMotion,
     /// Where the tab menu opened (window x; wsmenu.rs), so its pages open there too.
     pub menu_x: f32,
-    /// The input is open to rename this workspace (the tab menu's Rename): Enter sets its label.
-    pub renaming: Option<String>,
 }
 
 impl Ws {
@@ -255,7 +253,6 @@ impl Ws {
             next_notice: 1,
             ui: crate::wsui::WsMotion::new(),
             menu_x: 0.0,
-            renaming: None,
         };
         ws.reload_defs();
         ws
@@ -434,7 +431,9 @@ impl Shell {
         }
         // A click on a window (or any focus change) never reaches the shell's surfaces: an open
         // context menu would stay. Focus moving to a window closes it, as a click elsewhere does.
-        if self.ws.active.focus_changed() && self.desk.menu.take().is_some() {
+        // A menu with a row being typed in stays: taking the keyboard to type is itself a focus change.
+        if self.ws.active.focus_changed() && self.desk.menu.as_ref().is_some_and(|m| m.edit.is_none()) {
+            self.desk.menu = None;
             changed = true;
         }
         changed |= self.poll_switch();

@@ -1,12 +1,11 @@
-//! The intent workspaces as cartridges in a bay on the left of the top bar (bar/cartridge.rs draws them):
-//! 1 px lines, a notched corner, a spine in the workspace's plate hue, a sticker `01 HOME` with its logo
-//! (only the number on an inactive one when the bay is crowded), three grip ridges. The active one sits
-//! seated, `SEAT` px lower (a short TUCK spring; placed at once with reduced motion), its sticker filled
-//! with its plate (the action colour without one). A small dot marks a workspace the composer is
-//! preparing (its tooltip says so). A click switches to it (Hyprland, which also sends the event the
-//! cartridges follow); a click on the active one opens the overview; a right click opens the workspace's
-//! settings menu under it (wsmenu.rs). The `+` slot after them opens the shelf of saved and suggested
-//! cartridges (bar/cartridge.rs).
+//! The intent workspaces as cartridges on the left of the top bar (bar/cartridge.rs): each one a bar
+//! key (`topbar::key_frame`, the modules' height, radius, padding and text) with the workspace's logo
+//! and its label; with more than `ROOMY` workspaces the inactive ones show the logo only, the label as
+//! a tooltip. The active one has the pressed-key fill and its logo in its plate hue (the action colour
+//! without one). A small dot marks a workspace the composer is preparing (its tooltip says so). A click
+//! switches to it (Hyprland, which also sends the event the cartridges follow); a click on the active
+//! one opens the overview; a right click opens the workspace's settings menu under it (wsmenu.rs). The
+//! `+` key after them opens the shelf of saved and suggested cartridges (bar/cartridge.rs).
 //!
 //! Each cartridge carries one dot per window on its workspace (at most five, then a plus) along its
 //! bottom, the one focused there last lit, a window that asks for attention red. They follow
@@ -28,19 +27,17 @@
 //! in ~/.local/share/os/workspaces/logos, os-wsfiles logo.rs), the solid round dot (`dot`, Home's), a
 //! glyph of the bar's dot-matrix set, a line icon of the OS set, a glyph for a built-in workspace's
 //! name, its number.
-use super::cartridge::{self as cart, CardKey, Look, CART_H, ROOMY, SEAT};
+use super::cartridge::{self as cart, CardKey, ROOMY};
 use super::panels::{Rows as PanelRows, HEAD, ROW};
-use super::ui::{dim, glyph, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
+use super::ui::{dim, glyph, icon_key, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
 use crate::i18n::Upper;
-use crate::topbar::{short, Bar, Module, Snap, PAD};
+use crate::topbar::{key_frame, key_text, short, Bar, Module, Snap, KEY_GAP, KEY_H, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
 use gpui::{canvas, div, fill, img, point, prelude::*, px, size, svg, AnyElement, Bounds, Context, MouseButton, ObjectFit, RenderImage, Rgba, StyledImage, Window};
 use os_ui::icons::{icon, tip, Icon};
-use os_ui::look::look;
 use os_ui::style::Plate;
-use os_ui::motion::{Animated, Clock, Preset, Spring};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -60,7 +57,9 @@ const LEAVE_GRACE: Duration = Duration::from_millis(160);
 /// the gap between them).
 pub(crate) const PEEK_W: f32 = 520.0;
 pub(crate) const PLAN_W: f32 = 300.0;
-const FACTS_W: f32 = PEEK_W - 2.0 * PAD - 20.0 - PLAN_W - 14.0;
+const FACTS_W: f32 = PEEK_W - 2.0 * PAD - 20.0 - PLAN_W - BODY_GAP;
+/// The gap between the picture and the rules (a `line` row's).
+const BODY_GAP: f32 = 12.0;
 /// The intent's row, and the picture's height when there is none.
 const BRIEF_H: f32 = 44.0;
 const NO_PLAN_H: f32 = 140.0;
@@ -72,9 +71,6 @@ const MAX_TILES: usize = 16;
 /// The cartridges' state: each one's seat, where each was laid out (window x and width), and the hover
 /// that opens a card.
 pub(crate) struct Tabs {
-    clock: Clock,
-    /// Each cartridge's seat: 0 out, `SEAT` seated (the active one).
-    seats: HashMap<i64, Spring>,
     tabs: Rc<RefCell<HashMap<i64, (f32, f32)>>>,
     /// A window dragged over the tabs (bar/wsdrop.rs).
     pub(crate) drag: super::wsdrop::Drag,
@@ -104,8 +100,6 @@ impl Tabs {
 
     pub fn new() -> Self {
         Self {
-            clock: Clock::new(),
-            seats: HashMap::new(),
             tabs: Rc::default(),
             drag: Default::default(),
             watching: false,
@@ -314,6 +308,12 @@ fn dot_row(d: &Dots) -> (Vec<Dot>, Option<bool>) {
     (dots, more)
 }
 
+/// The small dot of a workspace the composer is preparing (or of the `+` key with a pending proposal),
+/// in the key's corner.
+pub(crate) fn busy_dot(ink: Rgba) -> AnyElement {
+    div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(ink).into_any_element()
+}
+
 /// The window dots: a short row centred along the cartridge's bottom, in one canvas (whole pixels, like
 /// the glyphs). Not after its name: on the name's baseline one dot read as a full stop ("FOCUS.").
 /// `pill`: the ink of a fill the dots sit on (None: the cartridge's body).
@@ -481,35 +481,17 @@ impl Bar {
     /// The bay of cartridges and the `+` slot, or None without intent workspaces.
     pub(crate) fn render_ws_tabs(&mut self, tabs: &[WsTab], window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if tabs.is_empty() {
-            self.ws_tabs.seats.clear();
             return None;
         }
         self.watch_windows(cx);
         self.ws_tabs.thumbs.dpr = window.scale_factor();
         self.ws_tabs.thumbs.hold.store(self.dropdown_shown(), std::sync::atomic::Ordering::Release);
         let view = self.shell.read(cx).ws.active.view();
-        let reduce = look().reduce_motion;
         let peeked = match self.open_module() {
             Some(Module::Peek(ws)) => Some(ws),
             _ => None,
         };
-        let p = &mut self.ws_tabs;
-        let dt = p.clock.tick();
-        // Each cartridge sinks into its seat when it becomes the active one and rises out of it after.
-        p.seats.retain(|k, _| tabs.iter().any(|t| t.index == *k));
-        let mut moving = false;
-        for t in tabs {
-            let to = if t.active { SEAT } else { 0.0 };
-            let s = p.seats.entry(t.index).or_insert_with(|| Spring::px(Preset::Tuck, to));
-            s.to(to);
-            moving |= s.step(dt, reduce);
-        }
-        if moving {
-            window.request_animation_frame();
-        } else {
-            p.clock.rest();
-        }
-        let _ = &p.seats;
+        let p = &self.ws_tabs;
         let (drop, hover) = (p.drag.target, p.hover);
         let measured = p.tabs.clone();
         let modules = self.rects.clone();
@@ -520,43 +502,20 @@ impl Bar {
                 let (index, active, rects, modules) = (t.index, t.active, measured.clone(), modules.clone());
                 let name = t.name.clone();
                 let lit = active || hover == Some(index) || peeked == Some(index) || drop == Some(index);
-                // Calm: no frame at rest, a 1 px line on hover, the active one a quiet plate with its line.
-                // The hue lives in the logo's colour; no spine, ridges, notch or sticker box.
-                let look = Look {
-                    fill: active.then(style::tile),
-                    edge: if active { style::edge_lit() } else if lit { style::edge() } else { gpui::rgba(0x00000000) },
-                    spine: None,
-                    ridges: None,
-                    dashed: false,
-                    notch: 0.0,
-                };
-                let text = cart::sticker(t.index, &t.label, compact && !active);
-                let sticker = div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .font_family(style::mono())
-                    .text_size(px(10.0))
-                    .text_color(if active || lit { style::text() } else { style::muted() })
-                    .child(text);
-                div()
-                    .id(("ws-tab", t.index as usize))
-                    .relative()
-                    .flex_none()
-                    .h(px(CART_H))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .when(!active, |d| d.cursor_pointer())
-                    .child(cart::shape(look))
+                let ink = if lit { style::text() } else { style::muted() };
+                // The logo carries the hue on the active one (the action colour without a hue).
+                let logo_ink = if active { t.hue.map_or(style::accent(), |p| p.fill()) } else { ink };
+                let label = cart::sticker(&t.label, compact && !active);
+                key_frame(("ws-tab", t.index as usize).into(), active)
+                    .when(active, |d| d.cursor_default())
                     // A window dragged over it lands here when let go (bar/wsdrop.rs).
-                    .when(drop == Some(index), |d| d.child(div().absolute().top(px(2.0)).left(px(2.0)).right(px(2.0)).bottom(px(2.0)).bg(style::key_hover())))
+                    .when(drop == Some(index), |d| d.bg(style::key_hover()))
                     .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
-                    .child(mark(t, t.hue.filter(|_| active).map_or(if lit { style::text() } else { style::muted() }, |p| p.fill())))
-                    .child(div().h(px(GLYPH)).flex().items_center().child(sticker))
+                    .when(!t.busy && label.is_none(), |d| d.tooltip(tip(t.label.clone())))
+                    .child(mark(t, logo_ink))
+                    .children(label.map(|l| key_text(l, ink)))
                     .children(window_dots(&view.dots(t.index), None))
-                    .when(t.busy, |d| d.child(div().absolute().top(px(3.0)).right(px(3.0)).size(px(4.0)).rounded_full().bg(style::text())))
+                    .when(t.busy, |d| d.child(busy_dot(style::text())))
                     .child(
                         canvas(
                             move |b, window, _| {
@@ -610,18 +569,8 @@ impl Bar {
             })
             .collect();
         let slot = self.shelf_slot(cx);
-        // The bay: a 1 px frame the cartridges hang in, `BAY_PAD` under its top.
-        Some(
-            div()
-                .flex_none()
-                .h(px(CART_H))
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .children(items)
-                .child(slot)
-                .into_any_element(),
-        )
+        // One row of bar keys, spaced as the right-side modules.
+        Some(div().flex_none().h(px(KEY_H)).flex().items_center().gap(px(KEY_GAP)).children(items).child(slot).into_any_element())
     }
 
     /// Edit on a card: the right-click menu, under the workspace's cartridge.
@@ -669,7 +618,7 @@ impl Bar {
                     CardKey::Duplicate => ("card-dup", Icon::Copy, "card_duplicate"),
                 };
                 let k = *k;
-                cart::icon_key(id, i, tipk)
+                icon_key(id, i, tipk, true)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |bar, _, _, cx| {
@@ -698,7 +647,7 @@ impl Bar {
             .child(kind)
             .child(label(counts(windows.len(), tiles.len()), style::muted()));
         // The keys keep clear of the notch.
-        r.add(HEAD, div().size_full().flex().items_center().justify_between().pl(px(10.0)).pr(px(cart::CARD_NOTCH + 2.0)).child(title).child(div().flex().gap(px(4.0)).children(keys)));
+        r.add(HEAD, line(title, div().flex().items_center().gap(px(6.0)).children(keys)));
         let (brief, ink) = match &card.brief {
             Some(b) => (short(b, 150), style::text()),
             None => (i18n::t("card_no_brief").to_string(), style::faint()),
@@ -714,7 +663,7 @@ impl Bar {
         }));
         let Some(plan) = Plan::new(&view, ws) else {
             let board = div().flex_none().w(px(PLAN_W)).h(px(NO_PLAN_H)).flex().items_center().justify_center().border_1().border_color(style::edge()).child(value(i18n::t("ws_empty"), style::faint()));
-            r.add(NO_PLAN_H + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(14.0)).child(board).child(facts));
+            r.add(NO_PLAN_H + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(BODY_GAP)).child(board).child(facts));
             return Some(r);
         };
         let hovered = self.ws_tabs.peek_window.clone();
@@ -751,7 +700,7 @@ impl Bar {
             .border_color(style::edge())
             .children(minis)
             .children(wins);
-        r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(14.0)).child(board).child(facts));
+        r.add(plan.h + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(BODY_GAP)).child(board).child(facts));
         r.add(ROW, footer);
         Some(r)
     }

@@ -121,6 +121,9 @@ pub struct Menu {
     pub hover: Option<usize>,
     /// The window list of this app key (its id): pressing the key again opens a new window.
     pub instances: Option<&'static str>,
+    /// A row being edited in place (the workspace menu's Rename, wsmenu.rs): the menu stays open
+    /// and takes the typing until Enter or Esc.
+    pub edit: Option<crate::wsmenu::MenuEdit>,
     /// The mini-island's rect (desktop menus; it starts as a pill at the pointer).
     rect: Option<RectSpring>,
     slab: Slab,
@@ -249,6 +252,7 @@ impl Shell {
             items,
             hover: None,
             instances: None,
+            edit: None,
             rect: None,
             slab: Slab::new(),
             clock: Clock::new(),
@@ -442,6 +446,11 @@ impl Shell {
 
     /// Runs the open menu's hovered item (Enter).
     pub(crate) fn run_hovered(&mut self, cx: &mut Context<Self>) {
+        let hover = self.desk.menu.as_ref().and_then(|m| m.hover);
+        if let (Some(i), Some(Action::Ws(crate::wsmenu::WsAct::Rename(ws)))) = (hover, self.desk.menu.as_ref().and_then(Menu::hovered_action)) {
+            self.menu_rename(i, ws);
+            return;
+        }
         if let Some(action) = self.desk.menu.as_ref().and_then(Menu::hovered_action) {
             self.desk.menu = None;
             self.fx(Fx::MenuSelect, None);
@@ -611,6 +620,7 @@ impl Shell {
     pub(crate) fn render_menu_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(m) = self.desk.menu.as_ref() else { return div().into_any_element() };
         let hover = m.hover;
+        let editing = m.edit.clone();
         let slab_y = m.slab.y();
         let title = m.title.upper();
         let items = m.items.clone();
@@ -625,6 +635,21 @@ impl Shell {
                 };
                 let hot = hover == Some(i);
                 let ink = if it.danger && hot { style::red() } else { style::text() }; // red: DESTRUCTIVE (hovered only)
+                // The row being renamed: its text with the overview's caret, typed in place.
+                let edit = editing.as_ref().filter(|e| e.row == i);
+                let text = match edit {
+                    Some(e) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .font_family(style::mono())
+                        .text_size(px(11.0))
+                        .child(div().min_w_0().truncate().child(e.text.clone()))
+                        .child(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text())),
+                    None => div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()),
+                };
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))
                     .h(px(ITEM_H))
@@ -650,10 +675,20 @@ impl Shell {
                             None => div().flex_none().size(px(14.0)).into_any_element(),
                         })
                     })
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()))
+                    .child(text)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
+                            cx.stop_propagation();
+                            // Rename edits the row in place; the menu stays.
+                            if let Action::Ws(crate::wsmenu::WsAct::Rename(ws)) = &action {
+                                this.menu_rename(i, ws.clone());
+                                cx.notify();
+                                return;
+                            }
+                            if this.desk.menu.as_ref().is_some_and(|m| m.edit.is_some()) {
+                                return;
+                            }
                             this.desk.menu = None;
                             this.fx(Fx::MenuSelect, None);
                             this.run_action(action.clone(), cx);

@@ -208,6 +208,12 @@ impl Shell {
             cx.notify();
             return;
         }
+        // A menu row edited in place (the workspace menu's Rename) takes every key.
+        if self.menu_edit_key(key, typed.as_deref()) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // An open menu: Up/Down move its slab, Enter runs the item under it, Esc closes it.
         if let Some(menu) = self.desk.menu.as_mut() {
             let taken = match key {

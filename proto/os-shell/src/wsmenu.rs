@@ -238,6 +238,48 @@ pub fn rows(d: &WsDef, page: Page) -> Vec<Row> {
     }
 }
 
+/// A menu row being edited in place: the workspace's Rename row and the text typed so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuEdit {
+    pub row: usize,
+    pub ws: String,
+    pub text: String,
+}
+
+/// What a key did to the row being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditKey {
+    /// Typed, erased or ignored: the field stays.
+    Typing,
+    /// Esc: the field closes, the menu stays.
+    Cancel,
+    /// Enter with a usable name: the `set` to run.
+    Save(WsAct),
+}
+
+/// The longest label (os-ws takes 1-32 characters).
+const LABEL_MAX: usize = 32;
+
+impl MenuEdit {
+    pub fn key(&mut self, key: &str, typed: Option<&str>) -> EditKey {
+        match key {
+            "escape" => EditKey::Cancel,
+            "enter" => rename(&self.ws, &self.text).map_or(EditKey::Typing, EditKey::Save),
+            "backspace" => {
+                self.text.pop();
+                EditKey::Typing
+            }
+            _ => {
+                if let Some(t) = typed {
+                    let room = LABEL_MAX.saturating_sub(self.text.chars().count());
+                    self.text.extend(t.chars().filter(|c| !c.is_control()).take(room));
+                }
+                EditKey::Typing
+            }
+        }
+    }
+}
+
 /// The new name typed for workspace `ws`: the `set` it runs (None: nothing usable was typed).
 pub fn rename(ws: &str, text: &str) -> Option<WsAct> {
     let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
@@ -280,15 +322,44 @@ impl Shell {
         match act {
             WsAct::Open(ws, page) => self.ws_menu_page(&ws, page),
             WsAct::History(ws) => self.open_history(&ws),
-            WsAct::Rename(ws) => {
-                let label = self.ws.label_of(&ws);
-                self.open_input();
-                self.ws.renaming = Some(ws);
-                self.show_caption(i18n::t("wsm_rename_hint"), &label, false, 4.0);
-                self.with_input(cx, move |input, window, cx| input.set_text(label, window, cx));
-            }
+            // Rename is edited in its own row of the open menu (`menu_rename`); without the menu, nothing.
+            WsAct::Rename(_) => {}
             act => self.ws_run(act),
         }
+        cx.notify();
+    }
+
+    /// Rename on row `row`: the row becomes a field holding the workspace's label; the menu stays open
+    /// and takes the typing (`menu_edit_key`).
+    pub(crate) fn menu_rename(&mut self, row: usize, ws: String) {
+        let text = self.ws.label_of(&ws);
+        if let Some(m) = self.desk.menu.as_mut() {
+            m.hover = Some(row);
+            m.edit = Some(MenuEdit { row, ws, text });
+            // The keys go to the surface (the dock's own handle when the menu is the Island's segment).
+            if !self.desk.typing {
+                self.desk.focus_input = Some(false);
+            }
+        }
+    }
+
+    /// A key for the row being edited: Enter saves through os-ws and closes the menu, Esc leaves the
+    /// field (the menu stays). False when no row is being edited.
+    pub(crate) fn menu_edit_key(&mut self, key: &str, typed: Option<&str>) -> bool {
+        let Some(edit) = self.desk.menu.as_mut().and_then(|m| m.edit.as_mut()) else { return false };
+        match edit.key(key, typed) {
+            EditKey::Save(act) => {
+                self.desk.menu = None;
+                self.ws_run(act);
+            }
+            EditKey::Cancel => {
+                if let Some(m) = self.desk.menu.as_mut() {
+                    m.edit = None;
+                }
+            }
+            EditKey::Typing => {}
+        }
+        true
     }
 
     /// `os-ws set` / `os-ws reset` off the UI thread; a failure shows as a caption.
@@ -445,6 +516,25 @@ mod tests {
         // Home's dot.
         d.icon = "dot".into();
         assert_eq!(rows(&d, Page::Logo)[2].icon, Some(Icon::Check));
+    }
+
+    #[test]
+    fn rename_edits_the_row_in_place_until_enter_or_escape() {
+        let mut e = MenuEdit { row: 0, ws: "work".into(), text: "Home".into() };
+        assert_eq!(e.key("backspace", None), EditKey::Typing);
+        assert_eq!(e.key("d", Some("d")), EditKey::Typing);
+        assert_eq!(e.text, "Homd");
+        assert_eq!(e.key("up", None), EditKey::Typing, "arrows do not leave the field");
+        assert_eq!(e.text, "Homd");
+        assert_eq!(e.key("enter", None), EditKey::Save(WsAct::Set { ws: "work".into(), key: label_key(), value: "Homd".into() }));
+        assert_eq!(e.key("escape", None), EditKey::Cancel);
+        // Nothing usable: Enter keeps the field.
+        let mut empty = MenuEdit { row: 0, ws: "work".into(), text: "x".into() };
+        empty.key("backspace", None);
+        assert_eq!(empty.key("enter", None), EditKey::Typing);
+        // At most 32 characters.
+        empty.key("a", Some(&"a".repeat(40)));
+        assert_eq!(empty.text.chars().count(), 32);
     }
 
     #[test]

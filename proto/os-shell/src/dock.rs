@@ -118,8 +118,6 @@ impl Shell {
 
     /// The text input closes back into the dock.
     pub(crate) fn close_input(&mut self) {
-        // A rename from the tab menu ends with the input (the name typed so far is not set).
-        self.ws.renaming = None;
         if self.desk.typing {
             self.desk.typing = false;
             self.desk.focus_input = Some(false);

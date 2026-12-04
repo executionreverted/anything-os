@@ -512,20 +512,9 @@ impl Bar {
     fn module_key(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let active = self.panel.as_ref().map_or(false, |p| p.module == m && p.closing.is_none());
         let rects = self.rects.clone();
-        div()
-            .id(gpui::ElementId::Name(format!("bar-{m:?}").into()))
-            .relative()
-            .h(px(30.0))
-            .px(px(9.0))
-            .rounded(px(MODULE_R))
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .cursor_pointer()
-            .when(active, |d| d.bg(style::key()))
-            .hover(|s| s.bg(style::key_hover()))
+        key_frame(gpui::ElementId::Name(format!("bar-{m:?}").into()), active)
             .child(icon)
-            .children(text.map(|(t, c)| div().font_family(style::mono()).text_size(px(11.0)).text_color(c).child(t)))
+            .children(text.map(|(t, c)| key_text(t, c)))
             .child(canvas(move |b, _, _| rects.borrow_mut().insert(m, b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .on_mouse_down(
                 MouseButton::Left,
@@ -572,7 +561,7 @@ impl Bar {
         use bar::ui::{bars, dim, glyph, or, t, Rows, CHECK, PENCIL};
         let on = style::text();
         let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
-        let mut row = div().flex().items_center().gap(px(4.0));
+        let mut row = div().flex().items_center().gap(px(KEY_GAP));
         if let Some(rec) = shell.recording {
             row = row.child(self.render_recording(rec));
         }
@@ -632,11 +621,11 @@ impl Bar {
             .child(
                 div()
                     .id("edit-key")
-                    .size(px(30.0))
+                    .size(px(KEY_H))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(10.0))
+                    .rounded(px(MODULE_R))
                     .bg(if edit { style::text() } else { style::key() })
                     .border_1()
                     .border_color(style::edge())
@@ -733,9 +722,6 @@ impl Bar {
             return (None, self.finish_close());
         }
         let glass = style::g2(os_ui::look::look().tier, false);
-        // A cartridge's card and the shelf keep the cartridge's notched 1 px outline (bar/cartridge.rs):
-        // no rounded glass, no shadow, no lit top edge.
-        let notched = matches!(module, Module::Peek(_) | Module::Shelf);
         let mut el = div()
             .id("bar-panel")
             .absolute()
@@ -743,19 +729,18 @@ impl Bar {
             .top(cur.origin.y)
             .w(cur.size.width)
             .h(cur.size.height)
-            .when(!notched, |d| d.rounded(px(radius)).bg(glass.fill).border_1().border_color(glass.edge))
+            .rounded(px(radius))
             .overflow_hidden()
-            .when(notched, |d| {
-                let look = bar::cartridge::Look { fill: Some(glass.fill), edge: style::edge_lit(), spine: None, ridges: None, dashed: false, notch: bar::cartridge::panel_notch(f32::from(cur.size.height)) };
-                d.child(bar::cartridge::shape(look))
-            })
+            .bg(glass.fill)
+            .border_1()
+            .border_color(glass.edge)
             .when(glass_alpha < 1.0, |d| d.opacity(glass_alpha))
             // The workspace peek stays while the pointer is on it (bar/wstabs.rs).
             .on_hover(cx.listener(|bar, over: &bool, _, cx| bar.hover_panel(*over, cx)))
             // Clicks inside the panel never reach the catcher behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if let Some(s) = style::shadow_island(os_ui::look::look().tier).filter(|_| !notched) {
+        if let Some(s) = style::shadow_island(os_ui::look::look().tier) {
             el = el.shadow(vec![gpui::BoxShadow {
                 color: style::shadow_color(s.alpha),
                 offset: point(px(s.x), px(s.y)),
@@ -789,7 +774,7 @@ impl Bar {
             .right(px(radius))
             .h(px(1.0))
             .bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(glass.bevel_l, 0.0), gpui::linear_color_stop(glass.bevel_r, 1.0)));
-        (Some(el.child(layer(rows, target, alpha)).when(!notched, |d| d.child(bevel)).into_any_element()), moving)
+        (Some(el.child(layer(rows, target, alpha)).child(bevel).into_any_element()), moving)
     }
 
     /// The panel finished collapsing: drop it.
@@ -802,6 +787,38 @@ impl Bar {
 
 /// Inner padding of a panel.
 pub(crate) const PAD: f32 = 8.0;
+
+/// A bar key's height, side padding, the gap between its glyph and text, and the gap between keys:
+/// the modules', the workspace cartridges' and the shelf slot's (bar/wstabs.rs, bar/cartridge.rs), so
+/// they all sit on one axis.
+pub(crate) const KEY_H: f32 = 30.0;
+const KEY_PX: f32 = 9.0;
+const KEY_INNER_GAP: f32 = 7.0;
+pub(crate) const KEY_GAP: f32 = 4.0;
+/// A bar key's text size (the date's, the modules' values, the cartridges' labels).
+pub(crate) const KEY_TEXT: f32 = 11.0;
+
+/// A bar key: `KEY_H` tall, the module radius, filled while `active`, the hover fill under the pointer.
+pub(crate) fn key_frame(id: gpui::ElementId, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(KEY_H))
+        .px(px(KEY_PX))
+        .rounded(px(MODULE_R))
+        .flex()
+        .items_center()
+        .gap(px(KEY_INNER_GAP))
+        .cursor_pointer()
+        .when(active, |d| d.bg(style::key()))
+        .hover(|s| s.bg(style::key_hover()))
+}
+
+/// A bar key's text in mono at `KEY_TEXT`.
+pub(crate) fn key_text(text: impl Into<gpui::SharedString>, color: gpui::Rgba) -> gpui::Div {
+    div().font_family(style::mono()).text_size(px(KEY_TEXT)).text_color(color).child(text.into())
+}
 
 fn distance(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
     f32::from((a.origin.x - b.origin.x).abs() + (a.origin.y - b.origin.y).abs() + (a.size.width - b.size.width).abs() + (a.size.height - b.size.height).abs())

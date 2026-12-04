@@ -645,7 +645,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "workspace_refresh" => ("Refresh this workspace", "Bu çalışma alanını yenile"),
         // A workspace tab's settings menu (wsmenu.rs).
         "wsm_rename" => ("Rename", "Yeniden adlandır"),
-        "wsm_rename_hint" => ("TYPE THE NEW NAME, ENTER TO SAVE", "YENİ ADI YAZIN, KAYDETMEK İÇİN ENTER"),
         "wsm_colour" => ("Colour: {}", "Renk: {}"),
         "wsm_logo" => ("Logo: {}", "Logo: {}"),
         // Workspace logos (wsmenu.rs, setup's workspaces step)

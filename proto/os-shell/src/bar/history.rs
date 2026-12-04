@@ -18,7 +18,6 @@ use os_ui::icons::{icon, tip, Icon};
 pub(crate) const PANEL_W: f32 = 440.0;
 const LIST_MAX: f32 = 440.0;
 const FOOT: f32 = 26.0;
-const KEY: f32 = 26.0;
 
 /// What a row's key does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,25 +43,11 @@ pub(crate) fn row_key(r: &Row) -> RowKey {
 impl Bar {
     /// An icon key; a disabled one is drawn faint and takes no click.
     fn hist_key(&self, id: String, ic: Icon, words: &'static str, on: bool, cx: &mut Context<Self>, run: impl Fn(&mut crate::Shell) + 'static) -> AnyElement {
-        let k = div()
-            .id(gpui::ElementId::Name(id.into()))
-            .flex_none()
-            .size(px(KEY))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(style::edge())
-            .bg(style::key())
-            .tooltip(tip(i18n::t(words)))
-            .child(icon(ic, 13.0, if on { style::text() } else { style::faint() }));
+        let k = super::ui::icon_key(id, ic, words, on);
         if !on {
             return k.into_any_element();
         }
-        k.cursor_pointer()
-            .hover(|s| s.bg(style::key_hover()))
-            .on_mouse_down(
+        k.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |bar, _, _, cx| {
                     cx.stop_propagation();

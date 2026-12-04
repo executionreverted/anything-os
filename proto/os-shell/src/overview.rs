@@ -893,13 +893,10 @@ impl Shell {
 
     /// Hands the sentence to the agent: it proposes the workspace (the user accepts it in the shell).
     fn describe_workspace(&mut self, text: &str) {
-        let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
-        let free: Vec<String> = free_numbers(&defined, &self.overview.snap).iter().map(i64::to_string).collect();
-        let free = if free.is_empty() { "none; say that every number 1-9 is taken".to_string() } else { free.join(", ") };
         self.user_prompt(format!(
             "{}: {text}\n\n[OS: the user described a new workspace in the overview. Propose it with workspace_create: a short \
-             lowercase name, a free number ({free}), the brief in the user's words and the layout mode that fits. The user \
-             accepts the proposal in the shell; say in one sentence what you proposed.]",
+             lowercase name, the brief in the user's words and the layout mode that fits (it takes the lowest free workspace \
+             number by itself). The user accepts the proposal in the shell; say in one sentence what you proposed.]",
             i18n::t("overview_new_prefix")
         ));
     }

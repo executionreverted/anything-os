@@ -1229,13 +1229,6 @@ Look at what the user has been doing lately (timeline_search over the           
         self.with_input(cx, |input, window, cx| input.clear(window, cx));
         self.desk.typing = false;
         self.desk.focus_input = Some(false);
-        // The tab menu's Rename: the text is the workspace's new name, not a message.
-        if let Some(ws) = self.ws.renaming.take() {
-            if let Some(act) = crate::wsmenu::rename(&ws, &text) {
-                self.ws_run(act);
-            }
-            return;
-        }
         if text.is_empty() {
             return;
         }
