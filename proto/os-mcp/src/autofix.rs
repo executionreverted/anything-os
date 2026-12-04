@@ -63,7 +63,7 @@ const MENU_LABEL_MAX: usize = 28;
 const HEADING_MARQUEE: usize = 48;
 
 /// Edit distance with adjacent transpositions (optimal string alignment), for typos.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in d.iter_mut().enumerate() {

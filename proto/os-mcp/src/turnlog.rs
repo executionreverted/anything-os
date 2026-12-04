@@ -38,7 +38,7 @@ fn with<R>(f: impl FnOnce(&mut Turn) -> R) -> R {
 }
 
 /// Tools that leave the tiles as they are (renders remember what they showed themselves).
-const READ_ONLY: &[&str] = &["list_ui", "render_ui", "render_many", "tile_kit", "tile_patch", "tile_recall", "preview", "get_design_guide", "select", "history", "get_deck"];
+const READ_ONLY: &[&str] = &["list_ui", "render_ui", "render_many", "tile_kit", "tile_catalog", "tile_spec", "tile_patch", "tile_recall", "preview", "get_design_guide", "select", "history", "get_deck"];
 
 /// Counts a tool call; returns the nudge to append to its result once the turn is over budget. Any other
 /// tool may change the desktop, so list_ui answers in full after it. Memory tools (memory.rs) are

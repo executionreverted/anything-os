@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 
 pub const DESIGN_BRIEF: &str = "\
 DESIGN BRIEF: an instrument in a room with light (Teenage Engineering x Nothing). Make it beautiful unless told otherwise.
-1 Tiles: a kit first (tile_kit: instant, local, no model), tile_patch to change one, a spec last (MAKE in render_ui).
+1 Tiles: a catalog widget first (tile_catalog, tile_kit {entry}: instant, local), its spec adapted (tile_spec), a kit,
+  a spec last (MAKE in render_ui); tile_patch changes one.
   Tiles are a layer under the windows (no tile column or region). A tile is as big as its content: two lines are a
   2x1, never a 2x2; without a size the OS picks it, and an empty or overflowing tile is shrunk, refused or linted SIZE.
   Tiles are responsive: give `views` for the other sizes it may take ({\"1x1\": glance value or icon, \"2x1\": value
@@ -54,11 +55,14 @@ Kits snake and life are ready-made games on Cells.
 WINDOWS: a window a tile opens (launch, open) floats centred on the workspace on screen; if it opens on another
 workspace, the OS switches there.";
 
-/// How a tile is made, fastest first (render_ui): kits, patches, recall, then the recipes no kit covers.
+/// How a tile is made, fastest first (render_ui): catalog widgets as they are or adapted, kits, patches,
+/// recall, then the recipes no kit covers.
 pub fn make_order() -> String {
     format!(
-        "MAKE, fastest first: tile_kit; tile_patch to change a tile (never render it again); tile_recall for one \
-         made before; recipe + fields (+ source) for:\n{}",
+        "MAKE, fastest first: tile_catalog finds the closest designed widget; tile_kit {{entry}} adds it as is or \
+         with params; tile_spec {{entry, size}} gives its render_ui args to copy, changing only what differs; \
+         tile_kit {{kit}}; tile_patch to change a tile (never render it again); tile_recall for one made before; \
+         recipe + fields (+ source) for:\n{}",
         crate::recipes::catalog_text_of(&["calendar", "agenda", "ticker", "quote", "note", "contact"])
     )
 }
@@ -68,7 +72,8 @@ pub const DASHBOARD: &str = "\
 DASHBOARD (several tiles, \"make me a dashboard\"): ONE render_many call with every tile is the whole job; its result is
 the review (FIXED, LINT, source check, desktop map). Then reply in one line. No list_ui, preview, get_design_guide or
 curl before or after: [OS context] lists the desktop and render probes each source.
-- Tiles may be kit calls {kit, params, id}. One per interest the user names, with live data or something to do.
+- Tiles may be catalog entries {entry, params?, id} or kit calls {kit, params, id}. One per interest the user
+  names, with live data or something to do.
   Software: kit feed {url: https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=8, items: hits, key:
   title}. Memes: an Image of https://meme-api.com/gimme/ProgrammerHumor ({{url}}, caption {{title}}). A hobby
   (synths): kit feed of https://meme-api.com/gimme/<subreddit>/5 (items memes, key title). Music: kit nowplaying

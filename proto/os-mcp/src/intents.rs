@@ -27,12 +27,15 @@ fn entries() -> Vec<Value> {
 }
 
 /// Lowercase words without Turkish marks, so "Alışkanlık" and "aliskanlik" meet.
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     let folded: String = s
         .chars()
         .flat_map(char::to_lowercase)
+        // "İ" lowercases to i and a combining dot.
+        .filter(|c| *c != '\u{307}')
         .map(|c| match c {
-            'ı' => 'i',
+            'ı' | 'î' => 'i',
+            'â' => 'a',
             'ş' => 's',
             'ğ' => 'g',
             'ü' => 'u',

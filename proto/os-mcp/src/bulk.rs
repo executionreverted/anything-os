@@ -591,10 +591,10 @@ fn render_many(args: &Value) -> Outcome {
     }
     // Each tile probes its source once; the probes run side by side.
     let results: Vec<Result<tiles::Prepared, String>> = std::thread::scope(|s| {
-        // A tile may be a kit call ({kit, params, id}): it is expanded first (kits.rs).
+        // A tile may be a kit call ({kit, params, id}) or a catalog entry ({entry}): it is expanded first (kits.rs).
         let handles: Vec<_> = specs
             .iter()
-            .map(|t| s.spawn(move || if t.get("kit").is_some_and(|k| !k.is_null()) { crate::kits::prepare(t) } else { tiles::prepare(t) }))
+            .map(|t| s.spawn(move || if ["kit", "entry"].iter().any(|k| t.get(k).is_some_and(|v| !v.is_null())) { crate::kits::prepare(t) } else { tiles::prepare(t) }))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the tile could not be prepared".into()))).collect()
     });

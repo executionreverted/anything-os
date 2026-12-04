@@ -1,6 +1,6 @@
 ---
 name: os-tiles
-description: Builds desktop tiles on this OS fast and well (live data cards, small apps, dashboards). Use when the user asks to show, track, monitor or control something on the desktop, asks for a widget, dashboard, counter, timer, list or tracker, or wants an existing tile changed, fixed or made prettier; also when writing or testing a tile spec with render_ui, tile_kit or tile_patch.
+description: Builds desktop tiles on this OS fast and well (live data cards, small apps, dashboards). Use when the user asks to show, track, monitor or control something on the desktop, asks for a widget, dashboard, counter, timer, list or tracker, or wants an existing tile changed, fixed or made prettier; also when writing or testing a tile spec with render_ui, tile_catalog, tile_kit, tile_spec or tile_patch.
 ---
 
 # Tile builder
@@ -18,7 +18,7 @@ Tiles are a layer under the windows: glanceable, quiet at rest, never a document
 5. Responsive tiles: a designed view per size in a `views` map (size -> spec, one shared state;
    a size without its own view uses the nearest smaller one). `spec` is the view at `size`; supply
    at least the smallest size. Each view is checked against the size rule for its size.
-6. Catalog kits first (tile_kit), a spec last.
+6. Catalog widgets first (tile_catalog, tile_kit {entry}, tile_spec), a spec from scratch last.
 7. Free bento placement: every tile has its own cell per workspace and the user moves tiles freely
    (holes stay). New tiles take the first free hole; pass render_ui `cell: [col, row]` only when the
    user names a place. `arrange` only when the user asks for another order or size.
@@ -27,22 +27,26 @@ Tiles are a layer under the windows: glanceable, quiet at rest, never a document
 
 ## Fastest first
 
-1. **A kit** (`tile_kit {kit, params, id?, title?, size?}`): one short call, designed and checked by
-   the OS, fits every size. The kit list is in tile_kit's description: checklist, tasks, counter,
-   timer, expenses, habits, notes, countdown, weather, stat, links, kanban, reading, calculator,
-   converter, worldclock, nowplaying, sysmon, feed, clock, snake, life. Data kits take `collection:<name>`.
-   Coming: the shell's tile catalog widgets (today, progress, moon, ring, volume, launch, sticky)
-   as kits too; they appear in tile_kit's description once merged.
-2. **A patch** (`tile_patch {id, ops}`): change a tile without rendering it again. JSON Patch ops on
-   `/title`, `/size`, `/source/every`, `/spec/children/1/props/label`, `/plate`, `/actions/-`, a
-   kit's `/params/<name>`. `from:<id>` copies a tile first.
-3. **A tile made before** (`tile_recall {query}`): up to 3 kept tiles with the call that makes each.
-4. **A recipe** (`render_ui {recipe, fields, source?}`): calendar, agenda, ticker, quote, note, contact.
-5. **A spec** (`render_ui {id, title, size, spec, source?, actions?}`), last. Several tiles or a
-   dashboard: one `render_many` call with every tile (kit calls allowed); its result is the review.
+1. **A catalog widget as is** (`tile_catalog {query}` -> `tile_kit {entry}`): 72 designed, checked
+   widgets (what the user sees in New tile). Search in English or Turkish, by category or size.
+2. **A catalog widget with params** (`tile_kit {entry, params, size?, cell?}`): the given params,
+   size and plate override the entry's own.
+3. **A catalog widget adapted** (`tile_spec {entry, size}`): its render_ui args with views for its
+   other sizes. Copy them into render_ui (or render_many) and change only what differs (title, a
+   label, a key, the source); the render checks it like any tile. To change a tile already on the
+   desktop, `tile_patch {id, ops}` instead (JSON Patch on `/title`, `/size`, `/spec/...`, `/plate`,
+   a kit's `/params/<name>`; `from:<id>` copies a tile first).
+4. **A kit** (`tile_kit {kit, params}`): checklist, tasks, counter, timer, expenses, habits, notes,
+   countdown, weather, stat, links, kanban, reading, calculator, converter, worldclock, nowplaying,
+   sysmon, feed, clock, snake, life. Data kits take `collection:<name>`. `tile_recall {query}`
+   offers a tile made before.
+5. **A recipe** (`render_ui {recipe, fields, source?}`): calendar, agenda, ticker, quote, note, contact.
+6. **A spec from scratch** (`render_ui {id, title, size, spec, views, source?, actions?}`), last.
+   Several tiles or a dashboard: one `render_many` call with every tile (entry and kit calls
+   allowed); its result is the review.
 
-The descriptions of render_ui and tile_kit are the authority: they are generated from the code and
-list every component, prop, kit and limit of the running system.
+The descriptions of render_ui, tile_kit and tile_catalog are the authority: they are generated from
+the code and list every component, prop, kit and limit of the running system.
 
 ## Rules the checks enforce
 

@@ -157,6 +157,11 @@ pub fn catalog_text() -> String {
         .join("\n")
 }
 
+/// A kit's param names, `*` after a required one.
+pub fn param_names(kit: &Kit) -> Vec<String> {
+    kit.params.iter().map(|p| format!("{}{}", p.name, if p.required { "*" } else { "" })).collect()
+}
+
 /// What a kit builder reads: the checked params, the size and the UI language.
 pub struct Cx {
     params: Map<String, Value>,
@@ -750,9 +755,10 @@ pub const TOOLS: &[Tool] = &[Tool { name: "tile_kit", describe, schema, run }];
 
 fn describe() -> String {
     let mut text = format!(
-        "A designed small app or live tile in one short call, expanded and checked by the OS: {{kit, params, id?, \
-         title?, size?, place?}}. Data kits (expenses, habits, kanban, reading) take collection:<name> to share \
-         records.\nKITS (* required):\n{}",
+        "A designed small app or live tile in one short call, expanded and checked by the OS: {{entry}} or {{kit, \
+         params}}, + id?, title?, size?, cell?, place?. entry: a tile_catalog id (72 designed widgets), added as is; \
+         params/size/plate given override its own. Data kits (expenses, habits, kanban, reading) take \
+         collection:<name> to share records.\nKITS (* required):\n{}",
         catalog_text()
     );
     if crate::workspaces::composer() {
@@ -764,25 +770,36 @@ fn describe() -> String {
 fn schema() -> Value {
     object(
         json!({
+            "entry": { "type": "string", "description": "a tile_catalog id, instead of kit" },
             "kit": { "type": "string" },
             "params": { "type": "object" },
             "id": { "type": "string" },
             "title": { "type": "string" },
             "size": { "type": "string", "enum": tiles::SIZES },
+            "cell": { "type": "array", "items": { "type": "integer" } },
+            "plate": { "type": "string" },
             "place": { "type": "object", "description": "{workspace, material, cell: [col, row]}" }
         }),
-        &["kit"],
+        &[],
     )
 }
 
 /// render_ui arguments for a kit call (tile_kit's, or a render_many tile with `kit`), and the tag the
 /// view keeps ({id, params}).
 pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
+    // A catalog entry is its kit call: its kit, params (the given ones on top), size and plate.
+    let (call, mut notes) = match opt(call, "entry") {
+        Some(_) => crate::catalog::entry_call(call)?,
+        None => (call.clone(), Vec::new()),
+    };
+    let call = &call;
+    if arg(call, "kit").is_empty() {
+        return Err("tile_kit: give entry (a tile_catalog id) or kit".into());
+    }
     let kit = find(arg(call, "kit"))?;
     if crate::workspaces::composer() && is_command(kit.id) {
         return Err(format!("kit {}: its source is a command, which is not available while composing a workspace", kit.id));
     }
-    let mut notes = Vec::new();
     if arg(call, "kit") != kit.id {
         notes.push(format!("kit {}->{}", arg(call, "kit"), kit.id));
     }
@@ -810,7 +827,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
             args[k] = v.clone();
         }
     }
-    for k in ["workspace", "material", "salience", "actions", "menu", "plate"] {
+    for k in ["workspace", "material", "salience", "actions", "menu", "plate", "cell"] {
         if let Some(v) = opt(call, k) {
             args[k] = v.clone();
         }
@@ -819,7 +836,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
 }
 
 /// The kit's own id when it is free, else the first free id-2, id-3, ...
-fn free_id(base: &str) -> String {
+pub(crate) fn free_id(base: &str) -> String {
     if crate::artifact::read_view(base).is_none() {
         return base.to_string();
     }

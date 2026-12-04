@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 pub const CAPS: &[&str] = &["workspace_field", "composer_profile", "seed_fixed"];
 
 /// Tools the composer profile exposes.
-pub const COMPOSER_TOOLS: &[&str] = &["tile_kit", "tile_patch", "tile_recall", "render_ui", "remove_ui", "list_ui", "workspace_state", "workspace_mark_composed"];
+pub const COMPOSER_TOOLS: &[&str] = &["tile_kit", "tile_catalog", "tile_spec", "tile_patch", "tile_recall", "render_ui", "remove_ui", "list_ui", "workspace_state", "workspace_mark_composed"];
 
 /// Workspace bookkeeping the OS agent's turns are not offered: the composer's own tools, and the list,
 /// whose names the other tools' schemas carry.

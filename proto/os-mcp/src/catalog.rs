@@ -9,6 +9,7 @@
 //!
 //! How to add an entry (and a kit for it): scratchpad mvp/catalog/HOWTO.md, and the tests below.
 use crate::kits;
+use crate::registry::{arg, object, ok, opt, Outcome, Tool};
 use serde_json::{json, Value};
 
 /// (id, English, Turkish), in the order the catalog lists them.
@@ -978,8 +979,13 @@ fn inbox_preview(tr: bool) -> Value {
 /// An entry at `size` as the tile it adds: its title, size, the checked spec (unbound), the first
 /// state, the preview data and the plate. The spec goes through the same repairs as any tile.
 pub fn preview(e: &Entry, size: &str, tr: bool) -> Result<Value, String> {
+    preview_with(e, &(e.params)(tr), size, tr)
+}
+
+/// [`preview`] with these params instead of the entry's own.
+fn preview_with(e: &Entry, params: &Value, size: &str, tr: bool) -> Result<Value, String> {
     let kit = kits::find(e.kit).ok().filter(|k| k.id == e.kit).ok_or_else(|| format!("{}: no kit \"{}\"", e.id, e.kit))?;
-    let args = kits::expand_in(kit, Some(&(e.params)(tr)), size, tr)?.args;
+    let args = kits::expand_in(kit, Some(params), size, tr)?.args;
     let data = (e.preview)(tr);
     let (mut spec, size, source) = match args["recipe"].as_str() {
         Some(name) => {
@@ -1028,6 +1034,277 @@ pub fn dump() -> Value {
         }));
     }
     json!({ "lang": if tr { "tr" } else { "en" }, "categories": categories, "entries": entries })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The agent's tools: the catalog as building blocks (find one, add it, or adapt its spec)
+// ---------------------------------------------------------------------------------------------
+
+pub const TOOLS: &[Tool] = &[
+    Tool { name: "tile_catalog", describe: describe_catalog, schema: schema_catalog, run: run_catalog },
+    Tool { name: "tile_spec", describe: describe_spec, schema: schema_spec, run: run_spec },
+];
+
+/// Lines tile_catalog answers with when no limit is given.
+const LIMIT: usize = 8;
+/// Query words that say nothing about a widget.
+const STOP: &[&str] = &["the", "and", "of", "to", "in", "for", "with", "me", "my", "show", "tile", "widget", "bir", "ve", "ile", "icin", "bana", "karo"];
+
+fn tr() -> bool {
+    crate::paths::ui_lang() == "tr"
+}
+
+fn describe_catalog() -> String {
+    let cats: Vec<&str> = CATEGORIES.iter().map(|c| c.0).collect();
+    format!(
+        "Find a designed widget among the tile catalog's {} (what the user sees in New tile): words in English or \
+         Turkish (fuzzy), category ({}) or size. One line each: id (kit when other) name: what it is [sizes, default \
+         first] the params it is added with, +params it also takes. Then tile_kit {{entry}} adds one as is (params, \
+         size override), or tile_spec {{entry, size}} gives its spec to adapt.",
+        ENTRIES.len(),
+        cats.join(" ")
+    )
+}
+
+fn schema_catalog() -> Value {
+    object(
+        json!({
+            "query": { "type": "string", "description": "words, en or tr" },
+            "category": { "type": "string", "enum": CATEGORIES.iter().map(|c| c.0).collect::<Vec<_>>() },
+            "size": { "type": "string", "enum": crate::tiles::SIZES },
+            "limit": { "type": "integer", "description": "lines (default 8)" }
+        }),
+        &[],
+    )
+}
+
+fn describe_spec() -> String {
+    "The render_ui arguments of a tile_catalog entry at a size (default its first), with views for its other sizes: \
+     copy them into render_ui or render_many and change only what differs (title, a label, a key, the source). For \
+     a widget close to an entry but not the same; the render checks it like any tile. views:false leaves them out."
+        .into()
+}
+
+fn schema_spec() -> Value {
+    object(
+        json!({
+            "entry": { "type": "string" },
+            "size": { "type": "string", "enum": crate::tiles::SIZES },
+            "params": { "type": "object", "description": "on top of the entry's own" },
+            "views": { "type": "boolean" }
+        }),
+        &["entry"],
+    )
+}
+
+/// How close a query word is to a word of an entry: the same word, one the start of the other, or a typo.
+fn closeness(q: &str, h: &str) -> f32 {
+    if q == h {
+        return 1.0;
+    }
+    let (ql, hl) = (q.chars().count(), h.chars().count());
+    if (ql >= 3 && h.starts_with(q)) || (hl >= 4 && q.starts_with(h)) {
+        return 0.7;
+    }
+    let typos = match ql {
+        0..=3 => return 0.0,
+        4..=6 => 1,
+        _ => 2,
+    };
+    if crate::autofix::distance(q, h) <= typos {
+        0.5
+    } else {
+        0.0
+    }
+}
+
+/// How well an entry answers the query words: per word its best match, weighted by where (id, kit and
+/// names 3, category 2, the line 1), and a bonus when every word matched; 0 when none did.
+fn score(e: &Entry, query: &[String]) -> f32 {
+    let cat = CATEGORIES.iter().find(|c| c.0 == e.category).map_or(String::new(), |c| format!("{} {} {}", c.0, c.1, c.2));
+    let fields = [
+        (3.0, words(&format!("{} {} {} {}", e.id.replace('-', " "), e.kit, e.name.0, e.name.1))),
+        (2.0, words(&cat)),
+        (1.0, words(&format!("{} {}", e.about.0, e.about.1))),
+    ];
+    let mut total = 0.0;
+    let mut matched = 0;
+    for q in query {
+        let best = fields.iter().map(|(w, hay)| w * hay.iter().map(|h| closeness(q, h)).fold(0.0, f32::max)).fold(0.0, f32::max);
+        matched += usize::from(best > 0.0);
+        total += best;
+    }
+    if matched == 0 {
+        return 0.0;
+    }
+    total + if matched == query.len() { 1.0 } else { 0.0 }
+}
+
+fn words(s: &str) -> Vec<String> {
+    crate::intents::words(s).into_iter().filter(|w| !STOP.contains(&w.as_str())).collect()
+}
+
+/// The entries that answer `query` (best first; all of them, in catalog order, without words), in
+/// `category` and drawn at `size` when given. Composing a workspace leaves out the command widgets.
+pub fn search(query: &str, category: Option<&str>, size: Option<&str>) -> Vec<&'static Entry> {
+    let q = words(query);
+    let composer = crate::workspaces::composer();
+    let mut hits: Vec<(f32, usize, &Entry)> = ENTRIES
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| category.is_none_or(|c| e.category == c) && size.is_none_or(|s| e.sizes.contains(&s)))
+        .filter(|(_, e)| !(composer && kits::is_command(e.kit)))
+        .map(|(i, e)| (if q.is_empty() { 1.0 } else { score(e, &q) }, i, e))
+        .filter(|(s, _, _)| *s > 0.0)
+        .collect();
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// The entry with this id (a near id is taken too).
+pub fn find(id: &str) -> Result<&'static Entry, String> {
+    let by_id = |id: &str| ENTRIES.iter().find(|e| e.id == id);
+    by_id(id).or_else(|| crate::autofix::closest(id, ENTRIES.iter().map(|e| e.id)).and_then(by_id)).ok_or_else(|| {
+        let near: Vec<&str> = search(id, None, None).iter().take(5).map(|e| e.id).collect();
+        let near = if near.is_empty() { String::new() } else { format!(" (near: {})", near.join(", ")) };
+        format!("unknown catalog entry \"{id}\"{near}; tile_catalog {{query}} finds one")
+    })
+}
+
+/// One compact line: `id (kit) Name: about [sizes] {params} +other,params`.
+fn line(e: &Entry, tr: bool) -> String {
+    let given = (e.params)(tr);
+    let kit = if e.kit == e.id { String::new() } else { format!(" ({})", e.kit) };
+    let mut s = format!("{}{kit} {}: {} [{}]", e.id, e.name.0, e.about.0, e.sizes.join(" "));
+    if given.as_object().is_some_and(|o| !o.is_empty()) {
+        s.push_str(&format!(" {given}"));
+    }
+    let more: Vec<String> = kits::find(e.kit).map(kits::param_names).unwrap_or_default().into_iter().filter(|n| given.get(n.trim_end_matches('*')).is_none()).collect();
+    if !more.is_empty() {
+        s.push_str(&format!(" +{}", more.join(",")));
+    }
+    s
+}
+
+fn run_catalog(call: &Value) -> Outcome {
+    let category = match arg(call, "category") {
+        "" => None,
+        c => Some(CATEGORIES.iter().map(|x| x.0).find(|id| *id == c).ok_or_else(|| format!("category is one of {}", CATEGORIES.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")))?),
+    };
+    let size = match arg(call, "size") {
+        "" => None,
+        s if crate::tiles::SIZES.contains(&s) => Some(s),
+        s => return Err(format!("size {s}: one of {}", crate::tiles::SIZES.join(", "))),
+    };
+    let limit = call.get("limit").and_then(Value::as_u64).map_or(LIMIT, |n| (n as usize).clamp(1, ENTRIES.len()));
+    let hits = search(arg(call, "query"), category, size);
+    if hits.is_empty() {
+        return ok("No catalog entry matches. Try other words or a category, or make it with tile_kit {kit} or render_ui.");
+    }
+    let tr = tr();
+    let lines: Vec<String> = hits.iter().take(limit).map(|e| line(e, tr)).collect();
+    let more = if hits.len() > limit { format!(" (first {limit}; limit for more)") } else { String::new() };
+    ok(format!("{} of {} entries{more}:\n{}", hits.len(), ENTRIES.len(), lines.join("\n")))
+}
+
+/// The entry's params with the given ones on top.
+fn merged(e: &Entry, given: Option<&Value>, tr: bool) -> Result<Value, String> {
+    let mut p = (e.params)(tr);
+    match given {
+        None => {}
+        Some(Value::Object(m)) => m.iter().for_each(|(k, v)| p[k] = v.clone()),
+        Some(other) => return Err(format!("params: an object, got {other}")),
+    }
+    Ok(p)
+}
+
+/// A tile_kit call with `entry` as the kit call it stands for, and what was adjusted.
+pub fn entry_call(call: &Value) -> Result<(Value, Vec<String>), String> {
+    if !arg(call, "kit").is_empty() {
+        return Err("tile_kit: give entry or kit, not both".into());
+    }
+    let asked = arg(call, "entry");
+    let e = find(asked)?;
+    let mut notes = Vec::new();
+    if asked != e.id {
+        notes.push(format!("entry {asked}->{}", e.id));
+    }
+    let mut c = call.clone();
+    if let Some(o) = c.as_object_mut() {
+        o.remove("entry");
+    }
+    c["kit"] = json!(e.kit);
+    c["params"] = merged(e, opt(call, "params"), tr())?;
+    if arg(call, "size").is_empty() {
+        c["size"] = json!(e.sizes[0]);
+    }
+    if let (None, Some(p)) = (opt(call, "plate"), e.plate) {
+        c["plate"] = json!(p);
+    }
+    if arg(call, "id").is_empty() {
+        c["id"] = json!(kits::free_id(e.id));
+    }
+    Ok((c, notes))
+}
+
+/// An entry as render_ui arguments at `size` ("" for its first; another size takes the nearest it is
+/// designed for), with `views` for its other sizes that share the source; and the sample data its
+/// source answers with (Null without one), and what was adjusted.
+pub fn spec_args(e: &Entry, params: &Value, size: &str, tr: bool, views: bool) -> Result<(Value, Value, Vec<String>), String> {
+    let mut notes = Vec::new();
+    let size = match size {
+        "" => e.sizes[0],
+        s if e.sizes.contains(&s) => s,
+        s => {
+            let (c, r) = crate::taste::dims(s);
+            let near = e.sizes.iter().min_by_key(|x| crate::taste::dims(x).0.abs_diff(c) + crate::taste::dims(x).1.abs_diff(r) * 2).unwrap_or(&e.sizes[0]);
+            notes.push(format!("size {s}->{near} (entry {} is designed for {})", e.id, e.sizes.join(", ")));
+            near
+        }
+    };
+    let v = preview_with(e, params, size, tr)?;
+    let mut args = json!({ "id": e.id, "title": v["title"], "size": v["size"], "spec": v["spec"] });
+    for k in ["source", "plate"] {
+        if let Some(x) = v.get(k) {
+            args[k] = x.clone();
+        }
+    }
+    if v["state"].as_object().is_some_and(|o| !o.is_empty()) {
+        args["state"] = v["state"].clone();
+    }
+    if views {
+        let mut map = serde_json::Map::new();
+        for s in e.sizes.iter().filter(|s| v["size"] != **s) {
+            let o = preview_with(e, params, s, tr)?;
+            if o["size"] == *s && o.get("source") == v.get("source") {
+                map.insert(s.to_string(), o["spec"].clone());
+            }
+        }
+        if !map.is_empty() {
+            args["views"] = Value::Object(map);
+        }
+    }
+    Ok((args, v["data"].clone(), notes))
+}
+
+fn run_spec(call: &Value) -> Outcome {
+    let e = find(arg(call, "entry"))?;
+    let tr = tr();
+    let params = merged(e, opt(call, "params"), tr)?;
+    let views = call.get("views").and_then(Value::as_bool) != Some(false);
+    let (mut args, data, mut notes) = spec_args(e, &params, arg(call, "size"), tr, views)?;
+    if arg(call, "entry") != e.id {
+        notes.insert(0, format!("entry {}->{}", arg(call, "entry"), e.id));
+    }
+    args["id"] = json!(kits::free_id(e.id));
+    let mut text = format!("render_ui args of entry {} at {}; change only what differs, keep the rest:\n{args}", e.id, args["size"].as_str().unwrap_or(""));
+    if !data.is_null() {
+        text.push_str(&format!("\nIts source answers like: {data}"));
+    }
+    if !notes.is_empty() {
+        text.push_str(&format!("\nFIXED: {}", notes.join("; ")));
+    }
+    ok(text)
 }
 
 #[cfg(test)]
@@ -1173,5 +1450,103 @@ mod tests {
         for (e, v) in ENTRIES.iter().zip(entries) {
             assert_eq!(v["previews"].as_object().unwrap().len(), e.sizes.len(), "{}", e.id);
         }
+    }
+
+    fn top(query: &str) -> &'static str {
+        search(query, None, None).first().map_or("", |e| e.id)
+    }
+
+    #[test]
+    fn search_ranks_by_words_in_both_languages() {
+        for (q, id) in [
+            ("moon phase", "moon"),
+            ("ay evresi", "moon"),
+            ("weather", "weather"),
+            ("hava durumu", "weather"),
+            ("wether", "weather"),
+            ("pil", "battery"),
+            ("battery level", "battery"),
+            ("İşlemci", "cpu"),
+            ("kronometre", "stopwatch"),
+            ("çamaşır", "laundry"),
+            ("dünya saati", "world-clocks"),
+            ("world clock", "world-clocks"),
+            ("split the bill", "split-bill"),
+            ("yapılacaklar listesi", "todo"),
+        ] {
+            assert_eq!(top(q), id, "{q}: {:?}", search(q, None, None).iter().take(3).map(|e| e.id).collect::<Vec<_>>());
+        }
+        assert!(search("xyzzy qwerty", None, None).is_empty());
+        let system = search("", Some("system"), None);
+        assert!(!system.is_empty() && system.iter().all(|e| e.category == "system"));
+        let small = search("", None, Some("1x1"));
+        assert!(!small.is_empty() && small.iter().all(|e| e.sizes.contains(&"1x1")));
+        assert_eq!(search("", None, None).len(), ENTRIES.len());
+    }
+
+    /// Every line is short: the whole catalog costs little more than a line per entry.
+    #[test]
+    fn catalog_lines_are_compact() {
+        let all = run_catalog(&json!({ "limit": 500 })).unwrap().text;
+        assert_eq!(all.lines().count(), ENTRIES.len() + 1);
+        for l in all.lines() {
+            assert!(l.chars().count() <= 220, "{l}");
+        }
+        let some = run_catalog(&json!({ "query": "clock" })).unwrap().text;
+        assert!(some.lines().count() <= LIMIT + 1 && some.contains("world-clocks"), "{some}");
+        assert!(run_catalog(&json!({ "category": "space" })).is_err());
+    }
+
+    #[test]
+    fn an_entry_is_its_kit_call() {
+        let (args, tag, _) = kits::to_args(&json!({ "entry": "weather" })).unwrap();
+        assert_eq!((tag["id"].as_str(), args["size"].as_str(), args["plate"].as_str()), (Some("weather"), Some("2x2"), Some("sky")));
+        assert!(args["id"].as_str().unwrap().starts_with("weather") && tag["params"]["lat"].is_number());
+        let (args, tag, _) = kits::to_args(&json!({ "entry": "weather", "size": "2x1", "params": { "place": "Ankara" }, "cell": [2, 0] })).unwrap();
+        assert_eq!((tag["params"]["place"].as_str(), args["size"].as_str(), &args["cell"]), (Some("Ankara"), Some("2x1"), &json!([2, 0])));
+        assert!(tag["params"]["lat"].is_number(), "the entry's other params stay");
+        let (_, tag, notes) = kits::to_args(&json!({ "entry": "world-clock" })).unwrap();
+        assert_eq!(tag["id"], "worldclock");
+        assert!(notes.contains(&"entry world-clock->world-clocks".to_string()), "{notes:?}");
+    }
+
+    #[test]
+    fn unknown_entries_are_refused_with_near_ones() {
+        let err = find("weathr station").map(|e| e.id).unwrap_err();
+        assert!(err.contains("unknown catalog entry") && err.contains("weather"), "{err}");
+        assert!(kits::to_args(&json!({ "entry": "spaceship" })).unwrap_err().contains("unknown catalog entry"));
+        assert!(kits::to_args(&json!({ "entry": "moon", "kit": "moon" })).is_err());
+        assert!(kits::to_args(&json!({})).unwrap_err().contains("entry"));
+        assert!(run_spec(&json!({ "entry": "spaceship" })).is_err());
+    }
+
+    /// tile_spec at every size of every entry is the designed preview, and its views pass the checks
+    /// render_ui runs on views.
+    #[test]
+    fn an_entry_spec_at_every_size_passes_the_checks() {
+        let mut faults = Vec::new();
+        for e in ENTRIES {
+            for size in e.sizes {
+                for tr in [false, true] {
+                    let at = format!("{} {size}{}", e.id, if tr { " tr" } else { "" });
+                    let (args, data, notes) = spec_args(e, &(e.params)(tr), size, tr, true).unwrap();
+                    let p = preview(e, size, tr).unwrap();
+                    if args["size"] != *size || args["spec"] != p["spec"] || data != p["data"] || !notes.is_empty() {
+                        faults.push(format!("{at}: not the designed preview"));
+                    }
+                    if args.get("source").is_some() == data.is_null() {
+                        faults.push(format!("{at}: sample data exactly with a source"));
+                    }
+                    match crate::tiles::check_views(&args, size, &mut Vec::new()) {
+                        Ok((_, lints)) if lints.is_empty() => {}
+                        Ok((_, lints)) => faults.push(format!("{at}: {lints:?}")),
+                        Err(why) => faults.push(format!("{at}: {why}")),
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+        let (args, _, notes) = spec_args(find("moon").unwrap(), &json!({}), "4x2", false, false).unwrap();
+        assert!(args.get("views").is_none() && args["size"] == "2x2" && notes[0].starts_with("size 4x2->2x2"), "{notes:?}");
     }
 }

@@ -573,7 +573,7 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
 /// state, source and logic. The shell draws the view for the size the tile has, or the nearest smaller
 /// one. Each is checked like the spec, and judged at its own size: it must fill it (the density rule)
 /// without being cut. Returns the checked views and lint lines.
-fn check_views(args: &Value, size: &str, fixed: &mut Vec<String>) -> Result<(Option<serde_json::Map<String, Value>>, Vec<String>), String> {
+pub(crate) fn check_views(args: &Value, size: &str, fixed: &mut Vec<String>) -> Result<(Option<serde_json::Map<String, Value>>, Vec<String>), String> {
     let Some(given) = opt(args, "views") else { return Ok((None, Vec::new())) };
     let refuse = |e: Vec<String>| format!("Invalid tile, fix it and try again:\n{}", e.join("\n"));
     let given = given.as_object().ok_or_else(|| refuse(vec!["views: an object of size -> spec, {\"1x1\": {...}, \"4x2\": {...}}".into()]))?;

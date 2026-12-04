@@ -29,6 +29,7 @@ pub fn all() -> Vec<&'static Tool> {
     let groups: &[&'static [Tool]] = &[
         crate::tiles::TOOLS,
         crate::kits::TOOLS,
+        crate::catalog::TOOLS,
         crate::patch::TOOLS,
         crate::intents::TOOLS,
         crate::bulk::TOOLS,

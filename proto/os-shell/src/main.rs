@@ -576,7 +576,7 @@ impl Shell {
              add a clock or date tile unless the user asks for one. A question or a request for ideas gets a proposal \
              (offer_choices), never tiles nobody asked for. Replies are plain sentences without — or · chains. Greet \
              the user in one short sentence. Render results are already linted: never preview tiles or take screenshots. \
-             Tiles are a layer under the windows: a kit first (tile_kit), sized to their content, icon-first keys; \
+             Tiles are a layer under the windows: a catalog widget first (tile_catalog, then tile_kit {{entry}} or tile_spec to adapt it), sized to their content, icon-first keys; \
              the OS floats a window a tile opens and follows it to its workspace. \
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
