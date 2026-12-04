@@ -47,9 +47,11 @@ pub(crate) enum Act {
     Collection,
     RecordSaved,
     RecordDeleted,
+    /// An automation ran (rules.rs).
+    Automation,
 }
 
-const ACTS: [(Act, &str); 21] = [
+const ACTS: [(Act, &str); 22] = [
     (Act::TileCreated, "tile_created"),
     (Act::TileUpdated, "tile_updated"),
     (Act::TileRemoved, "tile_removed"),
@@ -71,6 +73,7 @@ const ACTS: [(Act, &str); 21] = [
     (Act::Collection, "collection"),
     (Act::RecordSaved, "record_saved"),
     (Act::RecordDeleted, "record_deleted"),
+    (Act::Automation, "automation"),
 ];
 
 impl Act {
@@ -102,6 +105,7 @@ impl Act {
             Act::Forgot => Icon::Erase,
             Act::Collection | Act::RecordSaved => Icon::Database,
             Act::RecordDeleted => Icon::Trash,
+            Act::Automation => Icon::Clock,
         }
     }
 
@@ -128,6 +132,7 @@ impl Act {
             Act::Collection => "act_collection",
             Act::RecordSaved => "act_record_saved",
             Act::RecordDeleted => "act_record_deleted",
+            Act::Automation => "act_automation",
         })
     }
 }
@@ -149,6 +154,10 @@ pub(crate) enum Undo {
     Forget { id: String },
     /// A collection record goes back to `before` (None: the write made it, so it is removed).
     Record { name: String, id: String, before: Option<Value> },
+    /// An automation moved a file: it goes back from `to` to `from` (rules.rs).
+    FileBack { from: String, to: String },
+    /// An automation copied a file: the copy goes to the attic.
+    Discard { path: String },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -172,6 +181,8 @@ impl Entry {
             Undo::Ask => json!("ask"),
             Undo::Forget { id } => json!({ "forget": id }),
             Undo::Record { name, id, before } => json!({ "collection": name, "id": id, "before": before }),
+            Undo::FileBack { from, to } => json!({ "file_back": to, "from": from }),
+            Undo::Discard { path } => json!({ "discard": path }),
         };
         json!({ "call": self.call, "at": self.at, "act": self.act.name(), "target": self.target, "undo": undo })
     }
@@ -189,6 +200,10 @@ impl Entry {
             Undo::Forget { id }
         } else if let (Some(name), Some(id)) = (s("collection"), s("id")) {
             Undo::Record { name, id, before: Some(u["before"].clone()).filter(|b| !b.is_null()) }
+        } else if let (Some(to), Some(from)) = (s("file_back"), s("from")) {
+            Undo::FileBack { from, to }
+        } else if let Some(path) = s("discard") {
+            Undo::Discard { path }
         } else if let Some(path) = s("restore") {
             Undo::Restore { path }
         } else if let (Some(path), Some(from), Some(to)) = (s("truncate"), u["from"].as_u64(), u["to"].as_u64()) {
@@ -462,6 +477,9 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
             (Act::RecordSaved, short(&format!("{}: {}", s("name"), fields.join(" ")), 60), Undo::None)
         }
         "collection_delete" => (Act::RecordDeleted, format!("{} {}", s("name"), s("id")), Undo::None),
+        // Automation rules saved, changed or deleted by the agent (their runs are logged by rules.rs).
+        "rule_create" => (Act::Automation, input["rule"]["name"].as_str().unwrap_or("").to_string(), Undo::None),
+        "rule_update" | "rule_delete" => (Act::Automation, s("id"), Undo::None),
         _ => return None,
     })
 }
@@ -570,6 +588,14 @@ impl Shell {
         self.ledger.today.push(entry);
     }
 
+    /// An automation's run (rules.rs): "Rule name: what it did", with the undo of a file it moved or copied.
+    pub(crate) fn ledger_rule(&mut self, call: String, target: String, undo: Undo) {
+        let entry = Entry { call, at: crate::keep::now_secs(), act: Act::Automation, target, undo, undone: false };
+        self.ledger.roll();
+        append(&self.ledger.day, &entry.to_json());
+        self.ledger.today.push(entry);
+    }
+
     /// A tile's delete key removed a collection record; the undo puts it back.
     pub(crate) fn ledger_record_deleted(&mut self, artifact: &str, name: &str, gone: &os_collections::Record) {
         let at = crate::keep::now_secs();
@@ -641,6 +667,20 @@ impl Shell {
                     }
                 }
             }
+            Undo::FileBack { from, to } => match crate::rules::undo_move(from, to) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::warn!("[ledger] move {to} back: {err}");
+                    false
+                }
+            },
+            Undo::Discard { path } => match crate::rules::undo_copy(path) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::warn!("[ledger] {path} to the attic: {err}");
+                    false
+                }
+            },
             Undo::Ask => {
                 let time = self.ledger.rows().into_iter().find(|r| r.call == e.call).map(|r| r.time).unwrap_or_default();
                 self.user_prompt(format!(
@@ -711,7 +751,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip() {
-        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: None }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: Some(json!({ "id": "k1", "created": 1, "updated": 1, "fields": { "amount": 3 } })) }] {
+        for undo in [Undo::None, Undo::Ask, Undo::Version { id: "t".into(), version: 4 }, Undo::Retire { id: "t".into() }, Undo::Restore { path: "/p".into() }, Undo::Truncate { path: "/n.md".into(), from: 3, to: 9 }, Undo::Forget { id: "m3".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: None }, Undo::FileBack { from: "/h/Downloads/a.pdf".into(), to: "/h/PDF/a.pdf".into() }, Undo::Discard { path: "/h/B/a.pdf".into() }, Undo::Record { name: "expenses".into(), id: "k1".into(), before: Some(json!({ "id": "k1", "created": 1, "updated": 1, "fields": { "amount": 3 } })) }] {
             let e = Entry { call: "c1".into(), at: 9, act: Act::RecordSaved, target: "T".into(), undo, undone: false };
             assert_eq!(Entry::from_json(&e.to_json()), Some(e));
         }

@@ -326,7 +326,8 @@ impl Shell {
         self.keep_note(note);
     }
 
-    /// `/notify {"title"?, "text", "level"}` from os-mcp: the agent's own notification, filed like any other.
+    /// `/notify {"title"?, "text", "level", "app"?}` from os-mcp: the agent's own notification, filed like any
+    /// other (an automation names itself as the app, rules.rs).
     pub(crate) fn agent_notice(&mut self, arg: &str) {
         let v: Value = serde_json::from_str(arg.trim()).unwrap_or_else(|_| json!({ "text": arg.trim() }));
         let text = v["text"].as_str().unwrap_or("").trim().to_string();
@@ -348,7 +349,8 @@ impl Shell {
             Some(t) => (t.to_string(), text),
             None => (text, String::new()),
         };
-        self.on_notification(Incoming { id, app: i18n::t("agent_app").to_string(), icon: None, summary, body, actions: Vec::new(), urgency, expire_ms: -1 });
+        let app = v["app"].as_str().filter(|a| !a.trim().is_empty()).unwrap_or(i18n::t("agent_app")).to_string();
+        self.on_notification(Incoming { id, app, icon: None, summary, body, actions: Vec::new(), urgency, expire_ms: -1 });
     }
 
     /// Runs a notification's action (the sender is told), which also closes it.

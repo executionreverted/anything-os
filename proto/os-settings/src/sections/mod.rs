@@ -15,6 +15,7 @@ pub mod display;
 mod input;
 mod language;
 pub mod memory;
+pub mod automations;
 mod network;
 mod night;
 mod notifications;
@@ -126,6 +127,7 @@ impl Settings {
             "workspaces" => b.out.extend(self.workspaces_section(cx)),
             "agent" => self.agent_section(&mut b, cx),
             "memory" => self.memory_section(&mut b, cx),
+            "automations" => self.automations_section(&mut b, cx),
             "collections" => self.collections_section(&mut b, cx),
             "permissions" => self.permissions(&mut b, cx),
             "user" => self.user_section(&mut b, cx),
@@ -141,6 +143,7 @@ impl Settings {
         match self.section_id() {
             "agent" => self.load_agent(cx),
             "memory" => self.load_memory(cx),
+            "automations" => self.load_automations(cx),
             "collections" => self.load_collections(cx),
             "shortcuts" => self.load_shortcuts(cx),
             "data" => self.load_data(cx),
@@ -171,6 +174,7 @@ impl Settings {
             "workspaces" => Ctl::Open(String::new()),
             "agent" => self.agent_ctl(id),
             "memory" => self.memory_ctl(id),
+            "automations" => Ctl::Open(self.auto.list.as_ref().map(|l| i18n::tf("n_items", l.len())).unwrap_or_default()),
             "collections" => self.collections_ctl(id),
             "permissions" => self.permissions_ctl(id),
             "user" => self.user_ctl(id),

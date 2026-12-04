@@ -1,0 +1,207 @@
+//! Automation rules (os-rules): the agent compiles the user's sentence into a rule and saves it; the
+//! shell's engine runs it without a model (rules.rs there watches ~/.config/os/rules and reloads).
+//! rule_test is a dry run: when it would trigger next, whether its conditions hold now, what it would do.
+use crate::ostools::cmd::run;
+use crate::paths::{artifacts_dir, home_dir, now_secs};
+use crate::registry::{arg, object, ok, opt, Outcome, Tool};
+use chrono::Local;
+use os_rules::ctx::{Snapshot, WsRef};
+use os_rules::describe::{self, Lang};
+use os_rules::model::Action;
+use os_rules::{store, Rule};
+use serde_json::{json, Value};
+
+/// When rules fit, in two lines (the head of rule_create's description).
+pub const BRIEF: &str = "\
+RULES: anything that should happen again or on an event (\"every weekday at 9…\", \"when battery < 20%…\", \"when I open \
+Steam…\", \"when a PDF lands in Downloads…\") is a rule the OS runs by itself, without you; one-off times are reminders.";
+
+const SCHEMA_HELP: &str = "\
+rule: {name, trigger, conditions?, actions, enabled?}. trigger.type: time {at:\"HH:MM\", days?:\"weekdays\"|\"weekends\"|\"daily\"|[\"mon\",..]} | \
+every {minutes} | cron {expr:\"0 9 * * 1-5\"} | app_opened/app_closed {class} | workspace_switched {workspace?} | \
+file_created {dir:\"~/Downloads\", glob?:\"*.pdf\"} | collection_changed {name} | battery {below|above: %} | charging {on} | \
+network {up} | idle | resume | login | new_day. conditions[].type: time_window {from,to,days?} | days {days} | workspace {is} | \
+app_focused {class} | app_running {class} | battery {below|above} | charging {on} | network {up} | expr {expr:\"battery < 30 && \
+!charging\"}. actions[].type: notify {text, title?, level?:quiet|normal} | os_ctl {verb: volume up|down|mute, mic mute, \
+brightness up|down, media play|next|prev, power lock, shot full|window} | workspace {to} | launch {app: desktop id} | \
+tile {op: refresh|open|pin|unpin|retire, id} | move_file/copy_file {to, from?: default the trigger's file; inside home, never \
+overwrites} | setting {key: power_profile|dnd|volume|brightness, value} | agent {prompt} (an automation turn on free models; \
+at most every 30 min). Texts may use {file} {filename} {app} {workspace} {battery} {time} {date}.";
+
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "rule_create",
+        describe: || format!("{BRIEF}\nSaves an automation rule; the result says when it runs next and what it does. {SCHEMA_HELP}"),
+        schema: || object(json!({ "rule": { "type": "object" } }), &["rule"]),
+        run: create,
+    },
+    Tool {
+        name: "rule_list",
+        describe: || "Lists the automation rules: id, on or off, what sets them off, last run and result.".into(),
+        schema: || object(json!({}), &[]),
+        run: list,
+    },
+    Tool {
+        name: "rule_update",
+        describe: || "Changes an automation rule by id: changes holds the fields to replace (name, enabled, trigger, conditions, actions).".into(),
+        schema: || object(json!({ "id": { "type": "string" }, "changes": { "type": "object" } }), &["id", "changes"]),
+        run: update,
+    },
+    Tool {
+        name: "rule_delete",
+        describe: || "Deletes an automation rule by id (it goes to the attic).".into(),
+        schema: || object(json!({ "id": { "type": "string" } }), &["id"]),
+        run: delete,
+    },
+    Tool {
+        name: "rule_test",
+        describe: || "Dry run of a saved rule (id) or a draft (rule): when it would trigger next, whether its conditions hold now, what it would do. Runs nothing.".into(),
+        schema: || object(json!({ "id": { "type": "string" }, "rule": { "type": "object" } }), &[]),
+        run: test,
+    },
+];
+
+fn errors(e: Vec<String>) -> String {
+    format!("The rule is not valid:\n- {}", e.join("\n- "))
+}
+
+/// The machine as far as os-mcp can see it: battery from os-power's file, windows from hyprctl.
+fn snapshot() -> Snapshot {
+    let mut s = Snapshot::default();
+    if let Some(line) = std::env::var_os("XDG_RUNTIME_DIR").and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("os/power")).ok()) {
+        let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)?.strip_prefix('=').map(str::to_string));
+        s.battery = field("battery").and_then(|b| b.parse::<u8>().ok());
+        s.charging = s.battery.and(field("ac").map(|a| a == "1"));
+    }
+    let json = |args: &[&str]| run("hyprctl", args).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if let Some(w) = json(&["activeworkspace", "-j"]) {
+        if let Some(id) = w["id"].as_i64() {
+            let names = crate::workspaces::defined_at(id).into_iter().map(|n| n.to_lowercase()).collect();
+            s.workspace = Some(WsRef { id, names });
+        }
+    }
+    if let Some(c) = json(&["clients", "-j"]) {
+        for w in c.as_array().into_iter().flatten() {
+            if let Some(class) = w["class"].as_str().filter(|c| !c.is_empty()) {
+                s.running.insert(class.to_lowercase());
+                if w["focusHistoryID"].as_i64() == Some(0) {
+                    s.focused = Some(class.to_lowercase());
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Things the agent should know about a rule it saved or tests: tiles or workspaces that do not exist.
+fn warnings(r: &Rule) -> Vec<String> {
+    let names = crate::workspaces::defined_names();
+    let mut out = Vec::new();
+    for a in &r.actions {
+        match a {
+            Action::Tile { id, .. } if !artifacts_dir().join(id).exists() => out.push(format!("no tile \"{id}\" on the desktop now")),
+            Action::Workspace(w) if w.parse::<u8>().map_or(true, |n| !(1..=9).contains(&n)) && !names.iter().any(|n| n.eq_ignore_ascii_case(w)) => {
+                out.push(format!("no workspace named \"{w}\" (known: {})", if names.is_empty() { "none".into() } else { names.join(", ") }))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn explain(r: &Rule) -> String {
+    let d = describe::dry_run(r, Some(&snapshot()), &Local::now(), &home_dir());
+    let mut text = d.text();
+    for w in warnings(r) {
+        text.push_str(&format!("\nWarning: {w}."));
+    }
+    text
+}
+
+fn create(args: &Value) -> Outcome {
+    let Some(rule) = opt(args, "rule").filter(|v| v.is_object()) else { return Err("rule: the rule as an object (see the description)".into()) };
+    let mut v = rule.clone();
+    if v.get("created_by").is_none() {
+        v["created_by"] = json!("agent");
+    }
+    let r = store::create(&home_dir(), &v).map_err(errors)?;
+    ok(format!("Saved rule {} (\"{}\"), {}.\n{}", r.id, r.name, if r.enabled { "on" } else { "off" }, explain(&r)))
+}
+
+fn line(r: &Rule) -> String {
+    let last = match (r.last_run, &r.last_result) {
+        (Some(at), Some(res)) => format!("; last run {} ago: {res}", ago(now_secs().saturating_sub(at))),
+        _ => "; never ran".into(),
+    };
+    let actions: Vec<String> = r.actions.iter().map(|a| describe::action(a, Lang::En)).collect();
+    format!("{} [{}] \"{}\": {} -> {}{last}", r.id, if r.enabled { "on" } else { "off" }, r.name, describe::summary(r, Lang::En), actions.join(", "))
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=89 => format!("{secs} s"),
+        90..=5399 => format!("{} min", secs / 60),
+        5400..=172_799 => format!("{} h", secs / 3600),
+        _ => format!("{} days", secs / 86_400),
+    }
+}
+
+fn list(_: &Value) -> Outcome {
+    let l = store::load(&home_dir());
+    if l.rules.is_empty() && l.broken.is_empty() {
+        return ok("No automation rules yet.");
+    }
+    let mut out: Vec<String> = l.rules.iter().map(line).collect();
+    out.extend(l.broken.iter().map(|(f, e)| format!("{f}: not a valid rule ({e})")));
+    ok(out.join("\n"))
+}
+
+fn update(args: &Value) -> Outcome {
+    let id = arg(args, "id");
+    let changes = opt(args, "changes").ok_or("changes: the fields to replace, as an object")?;
+    let r = store::update(&home_dir(), id, changes).map_err(errors)?;
+    ok(format!("Updated rule {}.\n{}", r.id, explain(&r)))
+}
+
+fn delete(args: &Value) -> Outcome {
+    let id = arg(args, "id");
+    let name = store::get(&home_dir(), id).map(|r| r.name);
+    store::delete(&home_dir(), id)?;
+    ok(format!("Deleted rule {id} (\"{}\"); it is in the attic.", name.unwrap_or_default()))
+}
+
+fn test(args: &Value) -> Outcome {
+    let home = home_dir();
+    let r = match (opt(args, "rule"), arg(args, "id")) {
+        (Some(v), _) => Rule::parse(v, &home).map_err(errors)?,
+        (None, id) if !id.is_empty() => store::get(&home, id).ok_or_else(|| format!("no rule \"{id}\" (rule_list shows them)"))?,
+        _ => return Err("give id (a saved rule) or rule (a draft)".into()),
+    };
+    ok(format!("Dry run of \"{}\" (nothing was run):\n{}", r.name, explain(&r)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions_are_short_and_name_every_type() {
+        let d = (TOOLS[0].describe)();
+        for t in os_rules::model::TRIGGERS.iter().chain(&os_rules::model::CONDITIONS).chain(&os_rules::model::ACTIONS) {
+            assert!(d.contains(t), "{t}");
+        }
+        assert!(BRIEF.lines().count() <= 3);
+        for t in &TOOLS[1..] {
+            assert!((t.describe)().len() < 220, "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn draft_dry_run_and_errors() {
+        let bad = test(&json!({ "rule": { "name": "x", "trigger": { "type": "time", "at": "9" }, "actions": [] } })).err().unwrap();
+        assert!(bad.contains("trigger.at") && bad.contains("actions: at least one"), "{bad}");
+        assert!(test(&json!({})).is_err());
+        let good = test(&json!({ "rule": { "name": "Evening", "trigger": { "type": "time", "at": "22:00" }, "actions": [ { "type": "notify", "text": "Day done" } ] } })).unwrap();
+        assert!(good.text.contains("Every day at 22:00. Next:") && good.text.contains("1. Notify: Day done"), "{}", good.text);
+    }
+}

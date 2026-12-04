@@ -205,6 +205,14 @@ case "${1:-}" in
       next|prev|commit|cancel) send "/switch $2" ;;
       *) echo "usage: os-ctl switch next|prev|commit|cancel"; exit 1 ;;
     esac ;;
+  # ---- automations: hypridle reports idle and resume; RUN NOW runs a rule by id ----
+  rules)
+    case "${2:-}" in
+      idle|resume) send "/rules-event $2" ;;
+      run) [[ "${3:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usage: os-ctl rules run <rule id>"; exit 1; }
+        send "/rule-run $3" ;;
+      *) echo "usage: os-ctl rules idle|resume|run <rule id>"; exit 1 ;;
+    esac ;;
   # ---- end desktop essentials ----
-  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|sessions|overview|switch next|prev|commit|cancel|rules idle|resume|run <id>"; exit 1 ;;
 esac

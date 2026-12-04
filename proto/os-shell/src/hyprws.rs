@@ -286,6 +286,11 @@ impl ActiveWs {
         rx
     }
 
+    /// The view for another thread (the rules engine, rules.rs).
+    pub fn handle(&self) -> ViewHandle {
+        ViewHandle(self.shared.clone())
+    }
+
     /// Reads the windows and monitors again off the UI thread (a window resized by hand sends no event);
     /// watchers are woken if anything moved.
     pub fn refresh(&self) {
@@ -307,6 +312,22 @@ impl ActiveWs {
             }
         }
         changed
+    }
+}
+
+/// The windows and monitors for a thread other than the UI's: read them, and be woken when they change.
+#[derive(Clone)]
+pub struct ViewHandle(Arc<Shared>);
+
+impl ViewHandle {
+    pub fn view(&self) -> View {
+        self.0.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn watch(&self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.0.watchers.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+        rx
     }
 }
 

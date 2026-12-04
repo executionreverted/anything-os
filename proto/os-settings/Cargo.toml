@@ -12,6 +12,8 @@ os-wsfiles = { path = "../os-wsfiles" }
 os-keybinds = { path = "../os-keybinds" }
 # The agent's memories (sections/memory.rs); chrono dates them.
 os-memory = { path = "../os-memory" }
+# Automations (sections/automations.rs): the rule files, their plain words and history.
+os-rules = { path = "../os-rules" }
 # Collections (sections/collections.rs): the record stores tiles and the agent share.
 os-collections = { path = "../os-collections" }
 chrono = "0.4"

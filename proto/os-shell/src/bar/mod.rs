@@ -32,6 +32,14 @@ pub struct Status {
     pub signals: context::Signals,
 }
 
+/// The bar's status for readers off the UI thread (the rules engine reads the network from it).
+static SHARED: std::sync::OnceLock<Hub> = std::sync::OnceLock::new();
+
+/// The bar's status once the bar started.
+pub fn shared() -> Option<Hub> {
+    SHARED.get().cloned()
+}
+
 /// The shared status and the bar's wake-up line (one pending wake is enough: the bar reads everything).
 #[derive(Clone)]
 pub struct Hub {
@@ -44,6 +52,7 @@ impl Hub {
     pub fn start() -> (Self, async_channel::Receiver<()>) {
         let (wake, rx) = async_channel::bounded(1);
         let hub = Self { status: Arc::new(Mutex::new(Status::default())), wake };
+        let _ = SHARED.set(hub.clone());
         net::start(hub.clone());
         sound::start(hub.clone());
         power::start(hub.clone());

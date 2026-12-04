@@ -52,6 +52,7 @@ mod osd;
 mod overview;
 mod present;
 mod presence;
+mod rules;
 mod segments;
 mod sessions;
 mod settings;
@@ -109,6 +110,8 @@ pub(crate) enum PromptKind {
     User,
     Os,
     Heartbeat,
+    /// An automation's agent prompt (rules.rs).
+    Rule,
 }
 
 struct PermissionAsk {
@@ -331,6 +334,8 @@ pub struct Shell {
     bar_agent: Option<topbar::AgentView>,
     /// The workspace overview (overview.rs).
     overview: overview::Overview,
+    /// The automations engine thread (rules.rs).
+    rules: Option<rules::Rules>,
 }
 
 impl Shell {
@@ -414,10 +419,12 @@ impl Shell {
             fallback: fallback::Fallback::load(),
             bar_agent: None,
             overview: overview::Overview::new(),
+            rules: None,
         };
         attic::purge();
         shell.fx(Fx::Birth, None);
         shell.connect();
+        shell.start_rules();
         shell.scan_skills(cx);
         surfaces::start_ticker(cx);
         shell
@@ -494,6 +501,7 @@ impl Shell {
         match kind {
             PromptKind::Heartbeat => self.show_caption(i18n::t("heartbeat"), i18n::t("heartbeat_reviewing"), false, 0.0),
             PromptKind::User => self.show_caption(i18n::t("agent"), "…", false, 0.0),
+            PromptKind::Rule => self.show_caption(i18n::t("automation"), "…", false, 0.0),
             PromptKind::Os => {}
         }
     }
@@ -511,7 +519,9 @@ impl Shell {
              the user in one short sentence. Render results are already linted: never preview tiles or take screenshots. \
              House rule: never delete anything with rm; \
              whatever is finished, temporary or replaced (files, apps, tiles) goes to the attic with the discard tool \
-             (it is purged automatically after a few days).{memory}",
+             (it is purged automatically after a few days). Anything that should happen again or on an event \
+             (\"every weekday at 9…\", \"when I open Steam…\", \"when a PDF lands in Downloads…\") is an automation \
+             rule: rule_create, never a reminder or a script.{memory}",
             lang = i18n::lang_name(),
             host = host_name(),
             memory = memory::boot_lines()
@@ -991,6 +1001,7 @@ impl Shell {
     fn tick_background(&mut self) -> bool {
         let mut changed = self.poll_inbox();
         changed |= self.tick_notices();
+        changed |= self.tick_rules();
         // A silent turn whose provider refused ends at once (offline.rs).
         changed |= self.check_silent_turn();
         // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.

@@ -1,0 +1,730 @@
+//! The rule schema: what the agent writes (`rule_create`) and what ~/.config/os/rules/<id>.json holds.
+//!
+//! ```json
+//! { "id": "work-mornings", "name": "Work mornings", "enabled": true,
+//!   "trigger": { "type": "time", "at": "09:00", "days": "weekdays" },
+//!   "conditions": [ { "type": "battery", "above": 15 } ],
+//!   "actions": [ { "type": "workspace", "to": "work" }, { "type": "agent", "prompt": "Show today's agenda" } ],
+//!   "created_by": "agent" }
+//! ```
+//! Parsing checks the shape and every value and names each problem by its place ("actions[1].to: ...");
+//! `validate` adds the checks that need the home folder (paths) and the rule as a whole.
+use crate::expr::Expr;
+use crate::schedule::{Clock, Cron, Days};
+use serde_json::{json, Map, Value};
+use std::path::{Component, Path, PathBuf};
+
+pub const MAX_CONDITIONS: usize = 8;
+pub const MAX_ACTIONS: usize = 8;
+pub const MAX_NAME: usize = 60;
+pub const MAX_TEXT: usize = 500;
+/// An agent prompt on an interval runs at most this often (minutes).
+pub const AGENT_MIN_EVERY: u32 = 30;
+
+/// `os-ctl` verbs a rule may run.
+pub const OS_CTL: [&str; 12] = [
+    "volume up",
+    "volume down",
+    "volume mute",
+    "mic mute",
+    "brightness up",
+    "brightness down",
+    "media play",
+    "media next",
+    "media prev",
+    "power lock",
+    "shot full",
+    "shot window",
+];
+
+/// Settings a rule may change, with their values (a range for numbers).
+pub const SETTINGS: [(&str, &[&str]); 4] = [
+    ("power_profile", &["performance", "balanced", "power-saver"]),
+    ("dnd", &["on", "off"]),
+    ("volume", &["0-100"]),
+    ("brightness", &["5-100"]),
+];
+
+pub const TILE_OPS: [&str; 5] = ["refresh", "open", "pin", "unpin", "retire"];
+
+pub const TRIGGERS: [&str; 15] = [
+    "time",
+    "every",
+    "cron",
+    "app_opened",
+    "app_closed",
+    "workspace_switched",
+    "file_created",
+    "collection_changed",
+    "battery",
+    "charging",
+    "network",
+    "idle",
+    "resume",
+    "login",
+    "new_day",
+];
+pub const CONDITIONS: [&str; 9] = ["time_window", "days", "workspace", "app_focused", "app_running", "battery", "charging", "network", "expr"];
+pub const ACTIONS: [&str; 9] = ["notify", "os_ctl", "workspace", "launch", "tile", "move_file", "copy_file", "setting", "agent"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trigger {
+    At { at: Clock, days: Days },
+    Every { minutes: u32 },
+    Cron(Cron),
+    AppOpened(String),
+    AppClosed(String),
+    /// None: any switch.
+    WorkspaceSwitched(Option<String>),
+    FileCreated { dir: String, glob: String },
+    CollectionChanged(String),
+    /// Fires when the level drops below N.
+    BatteryBelow(u8),
+    /// Fires when the level reaches N.
+    BatteryAbove(u8),
+    Charging(bool),
+    Network(bool),
+    Idle,
+    Resume,
+    Login,
+    NewDay,
+}
+
+impl Trigger {
+    /// Triggers the timer wheel drives.
+    pub fn is_timed(&self) -> bool {
+        matches!(self, Trigger::At { .. } | Trigger::Every { .. } | Trigger::Cron(_))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Condition {
+    /// From..to on the given days (to before from: across midnight).
+    TimeWindow { from: Clock, to: Clock, days: Days },
+    Days(Days),
+    Workspace(String),
+    AppFocused(String),
+    AppRunning(String),
+    BatteryBelow(u8),
+    BatteryAbove(u8),
+    Charging(bool),
+    Network(bool),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Notify { title: Option<String>, text: String, quiet: bool },
+    OsCtl(String),
+    Workspace(String),
+    Launch(String),
+    Tile { op: String, id: String },
+    /// `from` None: the file the trigger saw.
+    MoveFile { from: Option<String>, to: String },
+    CopyFile { from: Option<String>, to: String },
+    Setting { key: String, value: String },
+    Agent(String),
+}
+
+impl Action {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Action::Notify { .. } => "notify",
+            Action::OsCtl(_) => "os_ctl",
+            Action::Workspace(_) => "workspace",
+            Action::Launch(_) => "launch",
+            Action::Tile { .. } => "tile",
+            Action::MoveFile { .. } => "move_file",
+            Action::CopyFile { .. } => "copy_file",
+            Action::Setting { .. } => "setting",
+            Action::Agent(_) => "agent",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: Trigger,
+    pub conditions: Vec<Condition>,
+    pub actions: Vec<Action>,
+    /// "agent" or "user".
+    pub created_by: String,
+    /// Run state, kept apart from the definition (store.rs); never part of the rule file.
+    pub last_run: Option<u64>,
+    pub last_result: Option<String>,
+    pub run_count: u64,
+}
+
+/// A rule id: lowercase letters, digits and dashes.
+pub fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 48 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
+}
+
+/// An id from a name: "Work mornings!" -> "work-mornings" (Turkish letters folded).
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            'ı' => 'i',
+            'ş' => 's',
+            'ğ' => 'g',
+            'ü' => 'u',
+            'ö' => 'o',
+            'ç' => 'c',
+            c => c,
+        };
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let mut s: String = out.trim_matches('-').chars().take(40).collect();
+    s = s.trim_end_matches('-').to_string();
+    if s.is_empty() {
+        "rule".into()
+    } else {
+        s
+    }
+}
+
+/// A window class, desktop id, workspace name or collection name: printable, short, no path or shell
+/// characters.
+fn name_ok(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 64 && s.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c))
+}
+
+/// A tile id as os-mcp writes them.
+fn tile_id_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Expands a leading "~" or "$HOME"; the result is absolute only when the input was.
+pub fn expand(p: &str, home: &Path) -> PathBuf {
+    let p = p.trim();
+    if p == "~" || p == "$HOME" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("$HOME/")) {
+        return home.join(rest);
+    }
+    PathBuf::from(p)
+}
+
+/// A path inside the home folder without "..": the lexical check (fileop.rs also resolves links).
+pub fn in_home(p: &Path, home: &Path) -> bool {
+    p.is_absolute() && p.starts_with(home) && p != home && !p.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn need<'a>(v: &'a Value, key: &str, at: &str) -> Result<&'a str, String> {
+    s(v, key).ok_or_else(|| format!("{at}.{key}: required"))
+}
+
+fn percent(v: &Value, key: &str, at: &str) -> Result<Option<u8>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n.as_u64().filter(|n| (1..=100).contains(n)).map(|n| Some(n as u8)).ok_or_else(|| format!("{at}.{key}: a percentage 1-100")),
+    }
+}
+
+fn flag(v: &Value, key: &str, at: &str) -> Result<bool, String> {
+    v.get(key).and_then(Value::as_bool).ok_or_else(|| format!("{at}.{key}: true or false"))
+}
+
+fn kind<'a>(v: &'a Value, at: &str, known: &[&str]) -> Result<&'a str, String> {
+    if !v.is_object() {
+        return Err(format!("{at}: an object with a \"type\""));
+    }
+    let t = need(v, "type", at)?;
+    if !known.contains(&t) {
+        return Err(format!("{at}.type: \"{t}\" is not one of {}", known.join(", ")));
+    }
+    Ok(t)
+}
+
+fn class(v: &Value, key: &str, at: &str) -> Result<String, String> {
+    let c = need(v, key, at)?;
+    if !name_ok(c) {
+        return Err(format!("{at}.{key}: \"{c}\" is not a window class"));
+    }
+    Ok(c.to_string())
+}
+
+fn battery_pair(v: &Value, at: &str) -> Result<(Option<u8>, Option<u8>), String> {
+    let (below, above) = (percent(v, "below", at)?, percent(v, "above", at)?);
+    match (below, above) {
+        (Some(_), Some(_)) | (None, None) => Err(format!("{at}: exactly one of below or above")),
+        pair => Ok(pair),
+    }
+}
+
+pub fn parse_trigger(v: &Value) -> Result<Trigger, String> {
+    let at = "trigger";
+    Ok(match kind(v, at, &TRIGGERS)? {
+        "time" => Trigger::At {
+            at: Clock::parse(need(v, "at", at)?).map_err(|e| format!("trigger.at: {e}"))?,
+            days: Days::parse(v.get("days").unwrap_or(&Value::Null)).map_err(|e| format!("trigger.{e}"))?,
+        },
+        "every" => {
+            let m = v.get("minutes").and_then(Value::as_u64).filter(|m| (1..=1440).contains(m)).ok_or("trigger.minutes: 1-1440")?;
+            Trigger::Every { minutes: m as u32 }
+        }
+        "cron" => Trigger::Cron(Cron::parse(need(v, "expr", at)?).map_err(|e| format!("trigger.expr: {e}"))?),
+        "app_opened" => Trigger::AppOpened(class(v, "class", at)?),
+        "app_closed" => Trigger::AppClosed(class(v, "class", at)?),
+        "workspace_switched" => match s(v, "workspace") {
+            Some(w) if name_ok(w) => Trigger::WorkspaceSwitched(Some(w.to_string())),
+            Some(w) => return Err(format!("trigger.workspace: \"{w}\" is not a workspace name")),
+            None => Trigger::WorkspaceSwitched(None),
+        },
+        "file_created" => {
+            let glob = s(v, "glob").unwrap_or("*");
+            if glob.contains('/') || glob.len() > 80 {
+                return Err("trigger.glob: a file name pattern like *.pdf (no folders)".into());
+            }
+            Trigger::FileCreated { dir: need(v, "dir", at)?.to_string(), glob: glob.to_string() }
+        }
+        "collection_changed" => {
+            let n = need(v, "name", at)?;
+            if !name_ok(n) || n.contains(' ') {
+                return Err(format!("trigger.name: \"{n}\" is not a collection name"));
+            }
+            Trigger::CollectionChanged(n.to_string())
+        }
+        "battery" => match battery_pair(v, at)? {
+            (Some(b), _) => Trigger::BatteryBelow(b),
+            (_, Some(a)) => Trigger::BatteryAbove(a),
+            _ => unreachable!("battery_pair gives one"),
+        },
+        "charging" => Trigger::Charging(flag(v, "on", at)?),
+        "network" => Trigger::Network(flag(v, "up", at)?),
+        "idle" => Trigger::Idle,
+        "resume" => Trigger::Resume,
+        "login" => Trigger::Login,
+        _ => Trigger::NewDay,
+    })
+}
+
+pub fn trigger_json(t: &Trigger) -> Value {
+    match t {
+        Trigger::At { at, days } => json!({ "type": "time", "at": at.text(), "days": days.to_json() }),
+        Trigger::Every { minutes } => json!({ "type": "every", "minutes": minutes }),
+        Trigger::Cron(c) => json!({ "type": "cron", "expr": c.src }),
+        Trigger::AppOpened(c) => json!({ "type": "app_opened", "class": c }),
+        Trigger::AppClosed(c) => json!({ "type": "app_closed", "class": c }),
+        Trigger::WorkspaceSwitched(w) => match w {
+            Some(w) => json!({ "type": "workspace_switched", "workspace": w }),
+            None => json!({ "type": "workspace_switched" }),
+        },
+        Trigger::FileCreated { dir, glob } => json!({ "type": "file_created", "dir": dir, "glob": glob }),
+        Trigger::CollectionChanged(n) => json!({ "type": "collection_changed", "name": n }),
+        Trigger::BatteryBelow(n) => json!({ "type": "battery", "below": n }),
+        Trigger::BatteryAbove(n) => json!({ "type": "battery", "above": n }),
+        Trigger::Charging(on) => json!({ "type": "charging", "on": on }),
+        Trigger::Network(up) => json!({ "type": "network", "up": up }),
+        Trigger::Idle => json!({ "type": "idle" }),
+        Trigger::Resume => json!({ "type": "resume" }),
+        Trigger::Login => json!({ "type": "login" }),
+        Trigger::NewDay => json!({ "type": "new_day" }),
+    }
+}
+
+pub fn parse_condition(v: &Value, i: usize) -> Result<Condition, String> {
+    let at = format!("conditions[{i}]");
+    let at = at.as_str();
+    Ok(match kind(v, at, &CONDITIONS)? {
+        "time_window" => Condition::TimeWindow {
+            from: Clock::parse(need(v, "from", at)?).map_err(|e| format!("{at}.from: {e}"))?,
+            to: Clock::parse(need(v, "to", at)?).map_err(|e| format!("{at}.to: {e}"))?,
+            days: Days::parse(v.get("days").unwrap_or(&Value::Null)).map_err(|e| format!("{at}.{e}"))?,
+        },
+        "days" => Condition::Days(Days::parse(v.get("days").unwrap_or(&Value::Null)).map_err(|e| format!("{at}.{e}"))?),
+        "workspace" => {
+            let w = need(v, "is", at)?;
+            if !name_ok(w) {
+                return Err(format!("{at}.is: \"{w}\" is not a workspace name"));
+            }
+            Condition::Workspace(w.to_string())
+        }
+        "app_focused" => Condition::AppFocused(class(v, "class", at)?),
+        "app_running" => Condition::AppRunning(class(v, "class", at)?),
+        "battery" => match battery_pair(v, at)? {
+            (Some(b), _) => Condition::BatteryBelow(b),
+            (_, Some(a)) => Condition::BatteryAbove(a),
+            _ => unreachable!("battery_pair gives one"),
+        },
+        "charging" => Condition::Charging(flag(v, "on", at)?),
+        "network" => Condition::Network(flag(v, "up", at)?),
+        _ => Condition::Expr(Expr::parse(need(v, "expr", at)?).map_err(|e| format!("{at}.{e}"))?),
+    })
+}
+
+pub fn condition_json(c: &Condition) -> Value {
+    match c {
+        Condition::TimeWindow { from, to, days } => json!({ "type": "time_window", "from": from.text(), "to": to.text(), "days": days.to_json() }),
+        Condition::Days(d) => json!({ "type": "days", "days": d.to_json() }),
+        Condition::Workspace(w) => json!({ "type": "workspace", "is": w }),
+        Condition::AppFocused(c) => json!({ "type": "app_focused", "class": c }),
+        Condition::AppRunning(c) => json!({ "type": "app_running", "class": c }),
+        Condition::BatteryBelow(n) => json!({ "type": "battery", "below": n }),
+        Condition::BatteryAbove(n) => json!({ "type": "battery", "above": n }),
+        Condition::Charging(on) => json!({ "type": "charging", "on": on }),
+        Condition::Network(up) => json!({ "type": "network", "up": up }),
+        Condition::Expr(e) => json!({ "type": "expr", "expr": e.src }),
+    }
+}
+
+fn text(v: &Value, key: &str, at: &str) -> Result<String, String> {
+    let t = need(v, key, at)?;
+    if t.chars().count() > MAX_TEXT {
+        return Err(format!("{at}.{key}: at most {MAX_TEXT} characters"));
+    }
+    Ok(t.to_string())
+}
+
+/// A setting's value, checked against its allowlist entry.
+pub fn setting_ok(key: &str, value: &str) -> Result<(), String> {
+    let Some((_, allowed)) = SETTINGS.iter().find(|(k, _)| *k == key) else {
+        return Err(format!("\"{key}\" is not a setting a rule may change ({})", SETTINGS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")));
+    };
+    if let Some((lo, hi)) = allowed.first().and_then(|r| r.split_once('-')).filter(|_| allowed.len() == 1) {
+        let (lo, hi): (u32, u32) = (lo.parse().unwrap_or(0), hi.parse().unwrap_or(100));
+        return match value.trim_end_matches('%').parse::<u32>() {
+            Ok(n) if (lo..=hi).contains(&n) => Ok(()),
+            _ => Err(format!("{key}: a number {lo}-{hi}")),
+        };
+    }
+    if allowed.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{key}: one of {}", allowed.join(", ")))
+    }
+}
+
+pub fn parse_action(v: &Value, i: usize) -> Result<Action, String> {
+    let at = format!("actions[{i}]");
+    let at = at.as_str();
+    Ok(match kind(v, at, &ACTIONS)? {
+        "notify" => {
+            let level = s(v, "level").unwrap_or("normal");
+            if !["quiet", "normal"].contains(&level) {
+                return Err(format!("{at}.level: quiet or normal"));
+            }
+            let title = match s(v, "title") {
+                Some(t) if t.chars().count() > 80 => return Err(format!("{at}.title: at most 80 characters")),
+                t => t.map(str::to_string),
+            };
+            Action::Notify { title, text: text(v, "text", at)?, quiet: level == "quiet" }
+        }
+        "os_ctl" => {
+            let verb = need(v, "verb", at)?.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            if !OS_CTL.contains(&verb.as_str()) {
+                return Err(format!("{at}.verb: \"{verb}\" is not allowed (allowed: {})", OS_CTL.join(", ")));
+            }
+            Action::OsCtl(verb)
+        }
+        "workspace" => {
+            let w = need(v, "to", at)?;
+            if !name_ok(w) {
+                return Err(format!("{at}.to: \"{w}\" is not a workspace name"));
+            }
+            Action::Workspace(w.to_string())
+        }
+        "launch" => {
+            let app = need(v, "app", at)?;
+            if !name_ok(app) {
+                return Err(format!("{at}.app: a desktop id or app name like \"firefox\" (no commands)"));
+            }
+            Action::Launch(app.to_string())
+        }
+        "tile" => {
+            let op = need(v, "op", at)?;
+            if !TILE_OPS.contains(&op) {
+                return Err(format!("{at}.op: one of {}", TILE_OPS.join(", ")));
+            }
+            let id = need(v, "id", at)?;
+            if !tile_id_ok(id) {
+                return Err(format!("{at}.id: \"{id}\" is not a tile id"));
+            }
+            Action::Tile { op: op.to_string(), id: id.to_string() }
+        }
+        k @ ("move_file" | "copy_file") => {
+            let from = s(v, "from").map(str::to_string);
+            let to = need(v, "to", at)?.to_string();
+            if k == "move_file" {
+                Action::MoveFile { from, to }
+            } else {
+                Action::CopyFile { from, to }
+            }
+        }
+        "setting" => {
+            let key = need(v, "key", at)?;
+            let value = match v.get("value") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::Bool(b)) => (if *b { "on" } else { "off" }).to_string(),
+                _ => return Err(format!("{at}.value: required")),
+            };
+            setting_ok(key, &value).map_err(|e| format!("{at}: {e}"))?;
+            Action::Setting { key: key.to_string(), value }
+        }
+        _ => Action::Agent(text(v, "prompt", at)?),
+    })
+}
+
+pub fn action_json(a: &Action) -> Value {
+    let file = |k: &str, from: &Option<String>, to: &str| {
+        let mut m = Map::new();
+        m.insert("type".into(), json!(k));
+        if let Some(f) = from {
+            m.insert("from".into(), json!(f));
+        }
+        m.insert("to".into(), json!(to));
+        Value::Object(m)
+    };
+    match a {
+        Action::Notify { title, text, quiet } => {
+            let mut v = json!({ "type": "notify", "text": text, "level": if *quiet { "quiet" } else { "normal" } });
+            if let Some(t) = title {
+                v["title"] = json!(t);
+            }
+            v
+        }
+        Action::OsCtl(verb) => json!({ "type": "os_ctl", "verb": verb }),
+        Action::Workspace(w) => json!({ "type": "workspace", "to": w }),
+        Action::Launch(app) => json!({ "type": "launch", "app": app }),
+        Action::Tile { op, id } => json!({ "type": "tile", "op": op, "id": id }),
+        Action::MoveFile { from, to } => file("move_file", from, to),
+        Action::CopyFile { from, to } => file("copy_file", from, to),
+        Action::Setting { key, value } => json!({ "type": "setting", "key": key, "value": value }),
+        Action::Agent(p) => json!({ "type": "agent", "prompt": p }),
+    }
+}
+
+impl Rule {
+    /// Parses a rule and validates it against the home folder. All problems, each with its place.
+    pub fn parse(v: &Value, home: &Path) -> Result<Rule, Vec<String>> {
+        let mut errs = Vec::new();
+        if !v.is_object() {
+            return Err(vec!["a rule is a JSON object with name, trigger and actions".into()]);
+        }
+        let name = s(v, "name").unwrap_or("").to_string();
+        if name.is_empty() {
+            errs.push("name: required (a short title like \"Work mornings\")".into());
+        } else if name.chars().count() > MAX_NAME {
+            errs.push(format!("name: at most {MAX_NAME} characters"));
+        }
+        let id = match s(v, "id") {
+            Some(id) if id_ok(id) => id.to_string(),
+            Some(id) => {
+                errs.push(format!("id: \"{id}\" (lowercase letters, digits and dashes)"));
+                String::new()
+            }
+            None => slug(&name),
+        };
+        let enabled = match v.get("enabled") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                errs.push("enabled: true or false".into());
+                true
+            }
+        };
+        let trigger = match v.get("trigger") {
+            Some(t) => parse_trigger(t).map_err(|e| errs.push(e)).ok(),
+            None => {
+                errs.push("trigger: required".into());
+                None
+            }
+        };
+        let list = |key: &str| v.get(key).map(|x| x.as_array().cloned().ok_or(format!("{key}: a list"))).unwrap_or(Ok(Vec::new()));
+        let conditions: Vec<Condition> = match list("conditions") {
+            Ok(l) if l.len() > MAX_CONDITIONS => {
+                errs.push(format!("conditions: at most {MAX_CONDITIONS}"));
+                Vec::new()
+            }
+            Ok(l) => l.iter().enumerate().filter_map(|(i, c)| parse_condition(c, i).map_err(|e| errs.push(e)).ok()).collect(),
+            Err(e) => {
+                errs.push(e);
+                Vec::new()
+            }
+        };
+        let actions: Vec<Action> = match list("actions") {
+            Ok(l) if l.is_empty() => {
+                errs.push("actions: at least one".into());
+                Vec::new()
+            }
+            Ok(l) if l.len() > MAX_ACTIONS => {
+                errs.push(format!("actions: at most {MAX_ACTIONS}"));
+                Vec::new()
+            }
+            Ok(l) => l.iter().enumerate().filter_map(|(i, a)| parse_action(a, i).map_err(|e| errs.push(e)).ok()).collect(),
+            Err(e) => {
+                errs.push(e);
+                Vec::new()
+            }
+        };
+        let created_by = match s(v, "created_by") {
+            Some(c @ ("agent" | "user")) => c.to_string(),
+            Some(c) => {
+                errs.push(format!("created_by: \"{c}\" (agent or user)"));
+                String::new()
+            }
+            None => "agent".into(),
+        };
+        let Some(trigger) = trigger.filter(|_| errs.is_empty()) else { return Err(errs) };
+        let rule = Rule { id, name, enabled, trigger, conditions, actions, created_by, last_run: None, last_result: None, run_count: 0 };
+        let more = rule.validate(home);
+        if more.is_empty() {
+            Ok(rule)
+        } else {
+            Err(more)
+        }
+    }
+
+    /// Checks that need the home folder and the whole rule.
+    pub fn validate(&self, home: &Path) -> Vec<String> {
+        let mut errs = Vec::new();
+        let file_trigger = matches!(self.trigger, Trigger::FileCreated { .. });
+        if let Trigger::FileCreated { dir, .. } = &self.trigger {
+            let d = expand(dir, home);
+            if !in_home(&d, home) {
+                errs.push(format!("trigger.dir: \"{dir}\" must be a folder inside your home folder (like ~/Downloads)"));
+            }
+        }
+        for (i, a) in self.actions.iter().enumerate() {
+            if let Action::MoveFile { from, to } | Action::CopyFile { from, to } = a {
+                if !in_home(&expand(to, home), home) {
+                    errs.push(format!("actions[{i}].to: \"{to}\" must be a folder inside your home folder"));
+                }
+                match from {
+                    Some(f) if !in_home(&expand(f, home), home) => errs.push(format!("actions[{i}].from: \"{f}\" must be inside your home folder")),
+                    None if !file_trigger => errs.push(format!("actions[{i}].from: required unless the trigger is file_created")),
+                    _ => {}
+                }
+            }
+            if let (Action::Agent(_), Trigger::Every { minutes }) = (a, &self.trigger) {
+                if *minutes < AGENT_MIN_EVERY {
+                    errs.push(format!("actions[{i}]: an agent prompt runs at most every {AGENT_MIN_EVERY} minutes (trigger.minutes is {minutes})"));
+                }
+            }
+        }
+        if let Trigger::Cron(c) = &self.trigger {
+            if self.has_agent() && c.minutes_per_hour() > 60 / AGENT_MIN_EVERY {
+                errs.push(format!("trigger.expr: an agent prompt runs at most every {AGENT_MIN_EVERY} minutes"));
+            }
+        }
+        errs
+    }
+
+    /// The definition as stored (no run state).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "enabled": self.enabled,
+            "trigger": trigger_json(&self.trigger),
+            "conditions": self.conditions.iter().map(condition_json).collect::<Vec<_>>(),
+            "actions": self.actions.iter().map(action_json).collect::<Vec<_>>(),
+            "created_by": self.created_by,
+        })
+    }
+
+    /// The definition with its run state (rule_list, Settings).
+    pub fn to_json_full(&self) -> Value {
+        let mut v = self.to_json();
+        v["last_run"] = json!(self.last_run);
+        v["last_result"] = json!(self.last_result);
+        v["run_count"] = json!(self.run_count);
+        v
+    }
+
+    pub fn has_agent(&self) -> bool {
+        self.actions.iter().any(|a| matches!(a, Action::Agent(_)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> PathBuf {
+        PathBuf::from("/home/u")
+    }
+
+    fn parse(v: Value) -> Result<Rule, Vec<String>> {
+        Rule::parse(&v, &home())
+    }
+
+    #[test]
+    fn the_five_sentences_parse_and_round_trip() {
+        let rules = [
+            json!({ "name": "Work mornings", "trigger": { "type": "time", "at": "09:00", "days": "weekdays" },
+                    "actions": [ { "type": "workspace", "to": "work" }, { "type": "agent", "prompt": "Show today's agenda as a tile." } ] }),
+            json!({ "name": "Low battery", "trigger": { "type": "battery", "below": 20 },
+                    "actions": [ { "type": "setting", "key": "power_profile", "value": "power-saver" }, { "type": "notify", "text": "Battery at {battery}%: power saver is on." } ] }),
+            json!({ "name": "Steam fun", "trigger": { "type": "app_opened", "class": "steam" }, "actions": [ { "type": "workspace", "to": "fun" } ] }),
+            json!({ "name": "File PDFs", "trigger": { "type": "file_created", "dir": "~/Downloads", "glob": "*.pdf" },
+                    "actions": [ { "type": "move_file", "to": "~/Documents/PDF" } ] }),
+            json!({ "name": "Evening summary", "trigger": { "type": "time", "at": "22:00" }, "actions": [ { "type": "agent", "prompt": "Summarise my day." } ] }),
+        ];
+        for v in rules {
+            let r = parse(v.clone()).unwrap_or_else(|e| panic!("{v}: {e:?}"));
+            assert!(r.enabled && r.created_by == "agent");
+            let again = parse(r.to_json()).expect("round trip");
+            assert_eq!(again, r);
+        }
+        assert_eq!(parse(json!({ "name": "Work mornings!", "trigger": { "type": "login" }, "actions": [ { "type": "notify", "text": "hi" } ] })).unwrap().id, "work-mornings");
+    }
+
+    #[test]
+    fn clear_errors_with_places() {
+        let errs = parse(json!({ "trigger": { "type": "time", "at": "25:00" }, "actions": [ { "type": "os_ctl", "verb": "power reboot" }, { "type": "explode" } ] })).unwrap_err();
+        let all = errs.join("\n");
+        assert!(all.contains("name: required"), "{all}");
+        assert!(all.contains("trigger.at: \"25:00\" is not a time"), "{all}");
+        assert!(all.contains("actions[0].verb: \"power reboot\" is not allowed"), "{all}");
+        assert!(all.contains("actions[1].type: \"explode\""), "{all}");
+        let e = |v: Value| parse(v).unwrap_err().join("\n");
+        let base = |trigger: Value, actions: Value| json!({ "name": "x", "trigger": trigger, "actions": actions });
+        let note = json!([{ "type": "notify", "text": "x" }]);
+        assert!(e(base(json!({ "type": "battery", "below": 20, "above": 80 }), note.clone())).contains("exactly one of below or above"));
+        assert!(e(base(json!({ "type": "battery", "below": 0 }), note.clone())).contains("1-100"));
+        assert!(e(base(json!({ "type": "every", "minutes": 0 }), note.clone())).contains("1-1440"));
+        assert!(e(base(json!({ "type": "every", "minutes": 5 }), json!([{ "type": "agent", "prompt": "x" }]))).contains("at most every 30 minutes"));
+        assert!(e(base(json!({ "type": "cron", "expr": "*/5 * * * *" }), json!([{ "type": "agent", "prompt": "x" }]))).contains("at most every 30"));
+        assert!(e(base(json!({ "type": "file_created", "dir": "/etc" }), note.clone())).contains("inside your home folder"));
+        assert!(e(base(json!({ "type": "file_created", "dir": "~/../x" }), note.clone())).contains("inside your home folder"));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "move_file", "to": "~/x" }]))).contains("from: required unless"));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "copy_file", "from": "~/a", "to": "/tmp" }]))).contains("to: \"/tmp\""));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "setting", "key": "volume", "value": 150 }]))).contains("0-100"));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "setting", "key": "shell", "value": "x" }]))).contains("not a setting"));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "launch", "app": "sh -c 'rm -rf ~'" }]))).contains("no commands"));
+        assert!(e(base(json!({ "type": "login" }), json!([{ "type": "tile", "op": "delete", "id": "x" }]))).contains("op: one of"));
+        assert!(e(base(json!({ "type": "login" }), json!([]))).contains("at least one"));
+        assert!(e(json!({ "name": "x", "id": "Bad Id", "trigger": { "type": "login" }, "actions": note.clone() })).contains("id: \"Bad Id\""));
+        assert!(e(json!({ "name": "x", "trigger": { "type": "login" }, "conditions": [{ "type": "expr", "expr": "foo > 1" }], "actions": note })).contains("conditions[0].expr: unknown name"));
+        assert!(parse(json!([1])).is_err());
+    }
+
+    #[test]
+    fn settings_allowlist() {
+        assert!(setting_ok("power_profile", "power-saver").is_ok());
+        assert!(setting_ok("volume", "40").is_ok() && setting_ok("brightness", "50%").is_ok());
+        assert!(setting_ok("brightness", "0").is_err() && setting_ok("dnd", "maybe").is_err());
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Akşam özeti"), "aksam-ozeti");
+        assert_eq!(slug("  !!! "), "rule");
+        assert!(id_ok(&slug(&"long name ".repeat(20))));
+    }
+}

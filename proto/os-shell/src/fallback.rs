@@ -75,6 +75,8 @@ pub(crate) enum Task {
     Background,
     /// The workspace composer's sessions.
     Composer,
+    /// Automations' agent prompts (rules.rs).
+    Automation,
 }
 
 impl Task {
@@ -83,6 +85,7 @@ impl Task {
             crate::PromptKind::User => Task::Chat,
             crate::PromptKind::Os => Task::System,
             crate::PromptKind::Heartbeat => Task::Background,
+            crate::PromptKind::Rule => Task::Automation,
         }
     }
 
@@ -93,6 +96,7 @@ impl Task {
             Task::System => "task_name_system",
             Task::Background => "task_name_background",
             Task::Composer => "task_name_composer",
+            Task::Automation => "task_name_automation",
         })
     }
 
@@ -102,6 +106,7 @@ impl Task {
             Task::System => "system",
             Task::Background => "background",
             Task::Composer => "composer",
+            Task::Automation => "automation",
         }
     }
 }

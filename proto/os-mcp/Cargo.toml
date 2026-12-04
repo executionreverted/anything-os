@@ -13,5 +13,8 @@ os-keybinds = { path = "../os-keybinds" }
 os-memory = { path = "../os-memory" }
 # Collections: typed record stores tiles and the agent share (collections.rs).
 os-collections = { path = "../os-collections" }
+# Automation rules: schema, validation, dry run and the rule files (rules.rs).
+os-rules = { path = "../os-rules" }
+chrono = "0.4"
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

@@ -15,7 +15,7 @@ pub struct Section {
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
-pub const SECTIONS: [Section; 22] = [
+pub const SECTIONS: [Section; 23] = [
     Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
     Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
@@ -32,6 +32,7 @@ pub const SECTIONS: [Section; 22] = [
     Section { id: "workspaces", title: "sec_workspaces", icon: Icon::Grid, words: "intent work focus fun çalışma alanları" },
     Section { id: "agent", title: "sec_agent", icon: Icon::Sparkles, words: "ai assistant model harness llm yapay zeka asistan" },
     Section { id: "memory", title: "sec_memory", icon: Icon::ScrollText, words: "remember recall forget facts preferences plans reminders people projects hatırla hafıza unut bilgi tercih plan hatırlatma kişi proje" },
+    Section { id: "automations", title: "sec_automations", icon: Icon::Clock, words: "rules automation automate triggers schedule every when routine otomasyon kural otomatik tetikleyici zamanlama her rutin" },
     Section { id: "collections", title: "sec_collections", icon: Icon::Database, words: "collections records data tables expenses lists tiles koleksiyon kayıt veri tablo harcama liste" },
     Section { id: "permissions", title: "sec_permissions", icon: Icon::Shield, words: "approvals grants allow security izin onay güvenlik" },
     Section { id: "user", title: "sec_user", icon: Icon::User, words: "account password login kullanıcı hesap şifre parola" },
@@ -141,6 +142,7 @@ pub const ITEMS: &[Item] = items![
     "memory_on", "memory", "l_memory_on", "h_memory_on", "remember agent memory on off hatırla ajan hafıza aç kapat";
     "memory_list", "memory", "l_memory_list", "", "memories facts preferences plans reminders pin edit forget search bilgiler tercihler planlar sabitle düzenle unut ara";
     "memory_clear", "memory", "l_memory_clear", "h_memory_clear", "forget everything delete all clear memories her şeyi unut hepsini sil temizle";
+    "automations_list", "automations", "l_automations_list", "", "rules run now history on off delete kurallar şimdi çalıştır geçmiş aç kapat sil";
     "collections_list", "collections", "l_collections", "", "collections records tables schema fields delete koleksiyonlar kayıtlar tablolar alanlar sil";
     "approvals", "permissions", "l_approvals", "", "ask allow approve sor izin ver onayla";
     "forget_approvals", "permissions", "l_forget_approvals", "", "session reset oturum sıfırla";

@@ -313,16 +313,26 @@ name = "os-mcp"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "image",
  "os-bento",
  "os-collections",
  "os-keybinds",
  "os-memory",
+ "os-rules",
  "serde_json",
 ]
 
 [[package]]
 name = "os-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
+name = "os-rules"
 version = "0.1.0"
 dependencies = [
  "chrono",

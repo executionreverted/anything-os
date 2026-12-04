@@ -3920,6 +3920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-rules"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [
@@ -3936,6 +3944,7 @@ dependencies = [
  "os-genui",
  "os-keybinds",
  "os-memory",
+ "os-rules",
  "os-sound",
  "os-ui",
  "os-wsfiles",

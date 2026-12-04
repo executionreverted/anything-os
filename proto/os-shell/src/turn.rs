@@ -58,7 +58,7 @@ impl Shell {
     /// A prompt goes to the agent: a new turn record.
     pub(crate) fn begin_turn(&mut self, kind: PromptKind, text: &str) {
         let mut record = json!({
-            "kind": match kind { PromptKind::User => "user", PromptKind::Heartbeat => "heartbeat", PromptKind::Os => "os" },
+            "kind": match kind { PromptKind::User => "user", PromptKind::Heartbeat => "heartbeat", PromptKind::Os => "os", PromptKind::Rule => "rule" },
             "at": crate::keep::now_secs(),
             "agent": agent_name(&self.agent_cmd),
             "reads": [],

@@ -327,6 +327,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "sec_workspaces" => ("Workspaces", "Çalışma alanları"),
         "sec_agent" => ("Agent", "Ajan"),
         "sec_memory" => ("Memory", "Hafıza"),
+        "sec_automations" => ("Automations", "Otomasyonlar"),
         "sec_collections" => ("Collections", "Koleksiyonlar"),
         "sec_permissions" => ("Agent permissions", "Ajan izinleri"),
         "sec_user" => ("User", "Kullanıcı"),
@@ -463,6 +464,24 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "mem_search" => ("SEARCH", "ARA"),
         "mem_none" => ("NOTHING REMEMBERED YET", "HENÜZ HATIRLANAN BİR ŞEY YOK"),
+        // Automations (sections/automations.rs)
+        "l_automations" => ("AUTOMATIONS", "OTOMASYONLAR"),
+        "l_automations_list" => ("Rules the agent runs for you", "Ajanın senin için çalıştırdığı kurallar"),
+        "auto_note" => (
+            "Tell the agent what should happen and when: \"every weekday at 9 open my work workspace\", \"when a PDF lands in Downloads move it to Documents\". The OS runs these rules by itself.",
+            "Ajana neyin ne zaman olacağını söyle: \"hafta içi her gün 9'da iş alanımı aç\", \"İndirilenler'e PDF gelince Belgeler'e taşı\". Sistem bu kuralları kendisi çalıştırır."
+        ),
+        "auto_none" => ("NO AUTOMATIONS YET", "HENÜZ OTOMASYON YOK"),
+        "auto_last_run" => ("LAST RUN {}", "SON ÇALIŞMA {}"),
+        "auto_runs" => ("{} RUNS", "{} KEZ"),
+        "auto_never" => ("NEVER RAN", "HİÇ ÇALIŞMADI"),
+        "auto_run_now" => ("RUN NOW", "ŞİMDİ ÇALIŞTIR"),
+        "auto_history" => ("HISTORY", "GEÇMİŞ"),
+        "auto_no_history" => ("NOTHING YET", "HENÜZ YOK"),
+        "auto_ok" => ("OK", "TAMAM"),
+        "auto_failed" => ("FAILED", "HATA"),
+        "auto_skipped" => ("SKIPPED", "ATLANDI"),
+        "auto_delete" => ("DELETE", "SİL"),
         "l_collections" => ("Collections", "Koleksiyonlar"),
         "coll_note" => (
             "Records your tiles and the agent share: an expense form, its list and this month's total all read the same collection. They stay until you delete them.",
@@ -580,6 +599,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "task_background_note" => ("Heartbeat and the morning review", "Nabız ve sabah özeti"),
         "task_composer" => ("WORKSPACE COMPOSER", "ÇALIŞMA ALANI DÜZENLEYİCİ"),
         "task_composer_note" => ("Unattended workspace updates", "Gözetimsiz çalışma alanı güncellemeleri"),
+        "task_automation" => ("AUTOMATIONS", "OTOMASYONLAR"),
+        "task_automation_note" => ("Agent prompts your automation rules send", "Otomasyon kurallarının ajana gönderdiği istekler"),
         "task_models_note" => (
             "Each kind of work runs on its own model or follows the provider list. With FREE ONLY it only uses free models, also when it falls back; work other than the conversation is skipped when no free model is available. The conversation's model comes back after other work.",
             "Her iş türü kendi modelinde çalışır ya da sağlayıcı listesini izler. YALNIZCA ÜCRETSİZ açıkken yedeğe geçerken de yalnızca ücretsiz modeller kullanılır; ücretsiz model yoksa sohbet dışındaki işler atlanır. Diğer işlerden sonra sohbetin modeline geri dönülür.",

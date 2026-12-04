@@ -1,0 +1,9 @@
+[package]
+name = "os-rules"
+version = "0.1.0"
+edition = "2021"
+description = "Automations: rule JSON the agent compiles from a sentence, validated and run by a deterministic engine"
+
+[dependencies]
+serde_json = "1"
+chrono = "0.4"

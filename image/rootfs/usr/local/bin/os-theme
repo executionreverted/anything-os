@@ -582,6 +582,8 @@ general {
     after_sleep_cmd = $dpms_on
 }
 EOF
+    # Automations' idle and resume triggers (os-rules): five minutes without input.
+    listener 300 "/usr/local/bin/os-ctl rules idle" "/usr/local/bin/os-ctl rules resume"
     [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -s set 10%" "brightnessctl -r"
     [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
     [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"

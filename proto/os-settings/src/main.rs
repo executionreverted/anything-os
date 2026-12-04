@@ -247,6 +247,8 @@ pub struct Settings {
     pub keys: sections::shortcuts::KeysPage,
     // the agent's memory
     pub mem: sections::memory::MemPage,
+    /// Automations (sections/automations.rs).
+    pub auto: sections::automations::AutoPage,
     // collections (os-collections)
     pub coll: sections::collections::CollPage,
     // user, updates
@@ -365,6 +367,7 @@ impl Settings {
             ws: Default::default(),
             keys: Default::default(),
             mem: Default::default(),
+            auto: Default::default(),
             coll: Default::default(),
             user: Load::Loading,
             updates: None,
@@ -491,6 +494,8 @@ impl Settings {
             "memory" => 4,
             // Tiles and the agent write collections while the section is open.
             "collections" => 4,
+            // The engine runs rules while the section is open.
+            "automations" => 4,
             _ => return,
         };
         self.poll = Some(cx.spawn(async move |this, cx| loop {
@@ -511,6 +516,7 @@ impl Settings {
             "user" => self.load_user(cx),
             "memory" => self.load_memory(cx),
             "collections" => self.load_collections(cx),
+            "automations" => self.load_automations(cx),
             _ => {}
         }
     }

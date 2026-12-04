@@ -182,6 +182,8 @@ impl Shell {
             _ if text.starts_with("/sound ") => sfx::command(text["/sound ".len()..].trim()),
             // "/reminders-reload": os-mcp changed the reminder list.
             "/reminders-reload" => log::info!("reminders: stub (reload)"),
+            // "/rules-event idle|resume" (hypridle via os-ctl rules), "/rule-run <id>" (Settings' RUN NOW).
+            _ if text.starts_with("/rules-event ") || text.starts_with("/rule-run ") => self.rules_command(&text),
             _ => self.user_prompt(text),
         }
     }

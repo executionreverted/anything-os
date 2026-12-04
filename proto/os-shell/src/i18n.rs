@@ -153,6 +153,12 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "task_name_system" => ("System message", "Sistem mesajı"),
         "task_name_background" => ("Background review", "Arka plan incelemesi"),
         "task_name_composer" => ("Workspace update", "Çalışma alanı güncellemesi"),
+        "task_name_automation" => ("Automation", "Otomasyon"),
+        // Automations (rules.rs): the caption of a rule's agent turn, its notifications.
+        "automation" => ("AUTOMATION", "OTOMASYON"),
+        "rules_app" => ("Automations", "Otomasyonlar"),
+        "rule_failed" => ("Did not finish: {}", "Tamamlanamadı: {}"),
+        "rule_guarded" => ("Skipped: more than {} runs in a minute", "Atlandı: bir dakikada {} kereden fazla çalıştı"),
         "skipped_none" => ("{} skipped: no free model available", "{} atlandı: ücretsiz model yok"),
         "skipped_resting" => ("{} skipped: {}, free models back at {}", "{} atlandı: {}, ücretsiz modeller {} itibarıyla geri"),
         "cool_until" => ("UNTIL {}", "TEKRAR {}"),
@@ -193,6 +199,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "act_collection" => ("Collection", "Koleksiyon"),
         "act_record_saved" => ("Record saved", "Kayıt kaydedildi"),
         "act_record_deleted" => ("Record deleted", "Kayıt silindi"),
+        "act_automation" => ("Automation", "Otomasyon"),
         "voice_latest" => ("LATEST", "EN SON"),
         "setting" => ("SETTING", "AYAR"),
         // Settings panel

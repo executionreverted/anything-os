@@ -34,6 +34,7 @@ mod probe;
 mod provenance;
 mod recipes;
 mod registry;
+mod rules;
 mod spec;
 mod taste;
 mod tiles;

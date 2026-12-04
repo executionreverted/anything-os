@@ -54,6 +54,18 @@ fn defined() -> Vec<(String, usize)> {
         .unwrap_or_default()
 }
 
+/// The names of the defined workspaces (rules.rs checks a rule's workspace actions against them).
+pub(crate) fn defined_names() -> Vec<String> {
+    defined().into_iter().map(|(n, _)| n).collect()
+}
+
+/// The name and labels of the workspace with this number (rules.rs: a rule's workspace condition).
+pub(crate) fn defined_at(index: i64) -> Vec<String> {
+    let defs = read_defs(&state_dir().join("defs.json"));
+    let Some(w) = defs["workspaces"].as_array().and_then(|a| a.iter().find(|w| w["index"].as_i64() == Some(index))) else { return Vec::new() };
+    [&w["name"], &w["label"]["en"], &w["label"]["tr"]].iter().filter_map(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
 /// The workspace a tile is drawn on (None: the global desktop).
 pub fn scope(id: &str, view: &Value) -> Option<String> {
     owner(id, view, &defined())

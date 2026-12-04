@@ -49,11 +49,12 @@ pub struct TaskKind {
     pub free_only: bool,
 }
 
-pub const TASKS: [TaskKind; 4] = [
+pub const TASKS: [TaskKind; 5] = [
     TaskKind { id: "chat", name: "task_chat", note: "task_chat_note", free_only: false },
     TaskKind { id: "system", name: "task_system", note: "task_system_note", free_only: true },
     TaskKind { id: "background", name: "task_background", note: "task_background_note", free_only: true },
     TaskKind { id: "composer", name: "task_composer", note: "task_composer_note", free_only: true },
+    TaskKind { id: "automation", name: "task_automation", note: "task_automation_note", free_only: true },
 ];
 
 /// The model rule of one task.
@@ -407,7 +408,7 @@ mod tests {
         assert_eq!(r[0], TaskRule { model: "anthropic/x".into(), free_only: false });
         assert_eq!(r[1], TaskRule { model: String::new(), free_only: true });
         assert_eq!(r[2], TaskRule { model: String::new(), free_only: false });
-        assert_eq!(task_rules(&Value::Null).iter().map(|t| t.free_only).collect::<Vec<_>>(), vec![false, true, true, true]);
+        assert_eq!(task_rules(&Value::Null).iter().map(|t| t.free_only).collect::<Vec<_>>(), vec![false, true, true, true, true]);
     }
 
     #[test]
