@@ -209,6 +209,21 @@ icons! {
     Swap => "arrow-left-right",
     // The storage manager (os-disk): the ring view.
     ChartPie => "chart-pie",
+    // The screenshot tool (os-snap): capture modes, annotation tools, OCR, codes, save.
+    Camera => "camera",
+    Timer => "timer",
+    Region => "square-dashed",
+    ArrowTool => "arrow-up-right",
+    Ellipse => "circle",
+    Pen => "pen-line",
+    Text => "type",
+    Highlight => "highlighter",
+    Pixelate => "grid-3x3",
+    Crop => "crop",
+    Steps => "list-ordered",
+    Ocr => "scan-text",
+    QrCode => "qr-code",
+    Save => "save",
 }
 
 thread_local! {

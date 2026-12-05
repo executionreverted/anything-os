@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Name[tr]=Ekran Görüntüsü
+GenericName=Screenshot and Screen Recorder
+GenericName[tr]=Ekran Görüntüsü ve Kaydedici
+Exec=os-snap %f
+Icon=os-snap
+Categories=Graphics;Utility;
+Keywords=screenshot;capture;annotate;ocr;qr;record;screencast;ekran;görüntü;kayıt;yakala;
+StartupWMClass=os-snap
+Terminal=false
