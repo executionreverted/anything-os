@@ -765,8 +765,10 @@ impl Shell {
                 None => OUT_LINES,
             };
             // The column's width (dock.rs `column`): the input under it and the panel on it are as wide.
-            let w = Some(self.desk.dock_full_w).filter(|w| *w > 0.0).unwrap_or_else(|| strip_w(plan.cells().len(), vw));
-            return Some(Target::new(w, strip_h(lines), style::RADIUS_BODY));
+            if let Some(w) = Some(self.desk.dock_full_w).filter(|w| *w > 0.0) {
+                return Some(Target::new(w, strip_h(lines), style::RADIUS_BODY).column());
+            }
+            return Some(Target::new(strip_w(plan.cells().len(), vw), strip_h(lines), style::RADIUS_BODY));
         }
         let r = plan.receipt_now(Instant::now())?;
         let chars = r.text().chars().count() + r.request.chars().count().min(48) + 3;
