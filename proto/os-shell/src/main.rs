@@ -103,6 +103,7 @@ mod doorbell;
 mod overview;
 mod portable;
 mod power;
+mod poweractions;
 mod powermodels;
 mod powerwatch;
 mod present;
@@ -1420,6 +1421,10 @@ impl Shell {
         }
         // A prompt waits while the model changes; before it goes out, the provider list may change the model.
         let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
+        if let Some(text) = poweractions::take_notice() {
+            self.agent_notice(&json!({ "text": text, "level": "quiet" }).to_string());
+            changed = true;
+        }
         // A turn on a local model keeps it loaded on battery (powermodels.rs).
         powermodels::set_busy(self.state != AgentState::Idle && self.model_option().is_some_and(|o| fallback::provider(&o.current) == fallback::LOCAL));
         let front = self.queue.front().map(|(k, t)| (*k, t.clone())).filter(|_| ready);
@@ -1530,8 +1535,10 @@ fn main() {
     }
     timeline::start();
     cachecap::spawn();
-    // On battery: local models off a sleeping discrete GPU (powermodels.rs).
+    // On battery: local models off a sleeping discrete GPU (powermodels.rs), power saver on low battery
+    // and the optional 60 Hz panel (poweractions.rs).
     powermodels::start();
+    poweractions::start();
     gpui_platform::application().run(|cx: &mut App| {
         // A theme change in Settings redraws every window at once (look.rs).
         os_ui::look::watch(cx);

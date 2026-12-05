@@ -616,6 +616,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "info_next_in" => ("Next in {}", "Sonraki {} sonra"),
         "info_next_heartbeat" => ("Heartbeat review in {}", "Kalp atışı {} sonra"),
         "info_recipe" => ("Recipe {}", "Tarif {}"),
+        // Battery (poweractions.rs)
+        "power_low_saver" => ("Low battery: power saver is on until you plug in", "Pil azaldı: prize takana kadar güç tasarrufu açık"),
         "gen_kit" => ("Kit {}", "Kit {}"),
         "gen_patch" => ("Patch", "Yama"),
         "gen_spec" => ("Spec", "Spec"),
