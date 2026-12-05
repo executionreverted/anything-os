@@ -353,6 +353,19 @@ pub const DISK: [u16; 9] = [
     0b001111100,
 ];
 
+/// Stacked layers, widest at the bottom (the local models).
+pub const MODELS: [u16; 9] = [
+    0b000000000,
+    0b000111000,
+    0b000000000,
+    0b001111100,
+    0b000000000,
+    0b011111110,
+    0b000000000,
+    0b111111111,
+    0b000000000,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,7 +444,7 @@ mod tests {
 
     #[test]
     fn icons_are_9_dots_wide() {
-        for icon in [TERMINAL, FILES, SETTINGS, BROWSER, AGENT] {
+        for icon in [TERMINAL, FILES, SETTINGS, BROWSER, AGENT, VIEWER, MONITOR, MODELS] {
             assert!(icon.iter().all(|r| *r < 512));
             assert!(icon.iter().any(|r| *r != 0));
         }

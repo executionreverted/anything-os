@@ -1,0 +1,1983 @@
+//! os-models: the local AI manager, an instrument panel for the models on this machine. Ollama is the
+//! engine (llama.cpp's llama-server is the advanced option on the server tab):
+//!
+//! - the machine column: the engine (installed, running, its version; start and stop), the GPU and
+//!   memory, what is in memory and the downloads under way;
+//! - Library: ollama.com's library (its search page, else a built-in list) and Hugging Face GGUF repos,
+//!   each size or quant with a verdict for this machine (fits on GPU, partial offload, CPU only, too
+//!   big) and a download key;
+//! - Installed: the models on disk (size, quant), load, keep in memory, unload, settings, use with
+//!   the OS agent, delete after a confirm;
+//! - In memory: Ollama's /api/ps with each model's share on the GPU and when it unloads;
+//! - Chat: a quick try of a model, streamed, with its tokens per second;
+//! - Server: the endpoint and its OpenAI-compatible /v1 URL, where it listens (this machine or the
+//!   local network, after a warning), allowed origins, the models folder, code snippets, the request
+//!   log from the journal, and llama-server.
+//!
+//! Per-model settings are saved as an Ollama Modelfile variant, `os-<name>` (POST /api/create with
+//! the parameters and system prompt), not sent as request options: the OS agent talks to the
+//! OpenAI-compatible /v1 endpoint, which has no way to pass Ollama's options (num_ctx, num_gpu), so
+//! only a model that carries its settings gets them everywhere. The original model stays untouched.
+//!
+//! Requests go only to the loopback engine, ollama.com and huggingface.co (net.rs); model names are
+//! checked before they reach a request (names.rs); programs run as argv, and the two terminal scripts
+//! take their values as arguments (engine.rs). Readings refresh every 2 s while the window is drawn.
+//!
+//! Keys: Ctrl+1..5 the tabs, Ctrl+F / search, Ctrl+R refresh, Enter confirm, Esc cancel / close.
+mod agentcfg;
+mod engine;
+mod fit;
+mod gpu;
+mod hf;
+mod i18n;
+mod library;
+mod llamacpp;
+mod names;
+mod net;
+mod ollama;
+#[cfg(test)]
+mod shot;
+mod tilestate;
+
+use gpui::{
+    div, prelude::*, px, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Rgba, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
+};
+use i18n::t;
+use os_ui::icons::{icon, tip, tip_keys, Icon};
+use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::{chrome, dotmatrix, style};
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const HEADER_H: f32 = 48.0;
+const STATUS_H: f32 = 30.0;
+const PAD: f32 = 12.0;
+const ROW_H: f32 = 30.0;
+const SIDE_W: f32 = 272.0;
+/// The UI clock: progress and streams redraw at this pace.
+const TICK: Duration = Duration::from_millis(250);
+/// Readings refresh every this many ticks (2 s); the engine's systemd state every third refresh.
+const REFRESH_TICKS: u32 = 8;
+const HIDDEN_AFTER: Duration = Duration::from_secs(4);
+
+fn label(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+    div().font_family(style::mono()).text_size(px(style::size::LABEL + 1.0)).text_color(color).child(text.into())
+}
+
+fn body(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+    div().font_family(style::sans()).text_size(px(13.0)).line_height(px(19.0)).text_color(color).child(text.into())
+}
+
+/// "4.9 GB" (decimal, as Ollama and Hugging Face print sizes).
+pub fn size_text(b: u64) -> String {
+    let f = b as f64;
+    if f >= 1e12 {
+        format!("{:.1} TB", f / 1e12)
+    } else if f >= 1e9 {
+        format!("{:.1} GB", f / 1e9)
+    } else if f >= 1e6 {
+        format!("{:.0} MB", f / 1e6)
+    } else if f >= 1e3 {
+        format!("{:.0} KB", f / 1e3)
+    } else {
+        format!("{b} B")
+    }
+}
+
+/// "3:05" for seconds left, "1 h 04" for longer.
+fn clock_text(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{} h {:02}", secs / 3600, secs % 3600 / 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tab {
+    Library,
+    Installed,
+    Running,
+    Chat,
+    Server,
+}
+
+impl Tab {
+    const ALL: [Tab; 5] = [Tab::Library, Tab::Installed, Tab::Running, Tab::Chat, Tab::Server];
+
+    fn icon(self) -> Icon {
+        match self {
+            Tab::Library => Icon::Search,
+            Tab::Installed => Icon::HardDrive,
+            Tab::Running => Icon::MemoryStick,
+            Tab::Chat => Icon::Ask,
+            Tab::Server => Icon::Network,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Tab::Library => "tab_library",
+            Tab::Installed => "tab_installed",
+            Tab::Running => "tab_running",
+            Tab::Chat => "tab_chat",
+            Tab::Server => "tab_server",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Ollama,
+    Hf,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Confirm {
+    Delete(String),
+    Lan,
+    Install(gpu::Package),
+}
+
+struct Pull {
+    model: String,
+    progress: Arc<Mutex<ollama::Progress>>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Stream {
+    text: String,
+    done: bool,
+    tps: Option<f64>,
+    error: Option<String>,
+}
+
+struct ChatRun {
+    model: String,
+    out: Arc<Mutex<Stream>>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Edit {
+    model: String,
+    ctx: Entity<TextInput>,
+    ngl: Entity<TextInput>,
+    temp: Entity<TextInput>,
+    top_p: Entity<TextInput>,
+    repeat: Entity<TextInput>,
+    system: Entity<TextInput>,
+    context_max: Option<u64>,
+    loaded: bool,
+}
+
+struct Llama {
+    on: bool,
+    installed: bool,
+    file: Entity<TextInput>,
+    ctx: Entity<TextInput>,
+    ngl: Entity<TextInput>,
+    port: Entity<TextInput>,
+    child: Option<std::process::Child>,
+    serving: Option<u16>,
+    exited: Option<String>,
+    found: Vec<String>,
+}
+
+struct Status {
+    text: String,
+    bad: bool,
+    token: u64,
+}
+
+/// One reading of the machine and the engine, taken off the UI thread.
+struct Snapshot {
+    engine: Option<engine::Status>,
+    version: Option<String>,
+    installed: Option<Vec<ollama::Installed>>,
+    loaded: Option<Vec<ollama::Loaded>>,
+    gpu: gpu::Gpu,
+    ram: (u64, u64),
+    requests: Option<Vec<engine::Request>>,
+}
+
+/// `with_engine`: the systemd state too (a few systemctl calls); `nvidia`: read nvidia-smi (its VRAM
+/// figures exist nowhere else).
+fn snapshot(root: &gpu::Root, base: &str, with_engine: bool, nvidia: bool, with_log: Option<engine::Scope>) -> Snapshot {
+    let engine = with_engine.then(engine::status);
+    let base = engine.as_ref().map(|e| ollama::base_from_host(e.var("OLLAMA_HOST"))).unwrap_or_else(|| base.to_string());
+    let version = ollama::version(&base).ok();
+    let up = version.is_some();
+    Snapshot {
+        installed: up.then(|| ollama::tags(&base).ok()).flatten(),
+        loaded: up.then(|| ollama::ps(&base).ok()).flatten(),
+        version,
+        engine,
+        gpu: gpu::detect(root, if with_engine || nvidia { gpu::nvidia_smi() } else { None }),
+        ram: gpu::ram(root),
+        requests: with_log.map(|s| engine::requests(s, 30)),
+    }
+}
+
+struct Models {
+    focus: FocusHandle,
+    root: gpu::Root,
+    tab: Tab,
+    // The engine and the machine.
+    engine: engine::Status,
+    version: Option<String>,
+    base: String,
+    gpu: gpu::Gpu,
+    ram: (u64, u64),
+    installed: Vec<ollama::Installed>,
+    loaded: Vec<ollama::Loaded>,
+    in_agent: Vec<String>,
+    // Library.
+    source: Source,
+    search: Entity<TextInput>,
+    found: Vec<library::Model>,
+    from_web: bool,
+    repos: Vec<hf::Repo>,
+    picked: Option<String>,
+    tags: Vec<library::Tag>,
+    quants: Vec<hf::Quant>,
+    searching: bool,
+    detail_loading: bool,
+    // Downloads.
+    pulls: Vec<Pull>,
+    // Installed.
+    selected: Option<String>,
+    edit: Option<Edit>,
+    // Chat.
+    chat_model: Option<String>,
+    chat_input: Entity<TextInput>,
+    messages: Vec<(String, String)>,
+    run: Option<ChatRun>,
+    last_tps: Option<f64>,
+    // Server.
+    origins: Entity<TextInput>,
+    requests: Vec<engine::Request>,
+    llama: Llama,
+    // Shared.
+    confirm: Option<Confirm>,
+    status: Option<Status>,
+    status_token: u64,
+    busy: bool,
+    ticks: u32,
+    last_drawn: Instant,
+}
+
+fn single(cx: &mut Context<TextInput>, placeholder: &'static str, text: &str) -> TextInput {
+    let mut i = TextInput::new(cx, t(placeholder));
+    i.set_single_line(cx);
+    if !text.is_empty() {
+        i.replace_text(text.to_string(), cx);
+    }
+    i
+}
+
+impl Models {
+    fn new(root: gpu::Root, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| single(cx, "ph_search", ""));
+        cx.subscribe_in(&search, window, |this, _input, ev: &TextInputEvent, window, cx| match ev {
+            TextInputEvent::Submit(_) => this.run_search(cx),
+            TextInputEvent::Cancel => window.focus(&this.focus, cx),
+            _ => {}
+        })
+        .detach();
+        let chat_input = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("ph_chat"));
+            i.set_max_rows(4, cx);
+            i
+        });
+        cx.subscribe_in(&chat_input, window, |this, _input, ev: &TextInputEvent, window, cx| match ev {
+            TextInputEvent::Submit(_) => this.send_chat(cx),
+            TextInputEvent::Cancel => window.focus(&this.focus, cx),
+            _ => {}
+        })
+        .detach();
+        let origins = cx.new(|cx| single(cx, "ph_origins", ""));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let found = llamacpp::find_gguf(&home, 6);
+        let llama = Llama {
+            on: false,
+            installed: engine::which("llama-server", &std::env::var("PATH").unwrap_or_default()).is_some(),
+            file: cx.new(|cx| single(cx, "ph_llama_file", found.first().map_or("", String::as_str))),
+            ctx: cx.new(|cx| single(cx, "ctx", "8192")),
+            ngl: cx.new(|cx| single(cx, "ngl", "999")),
+            port: cx.new(|cx| single(cx, "port", "8080")),
+            child: None,
+            serving: None,
+            exited: None,
+            found,
+        };
+        Self {
+            focus: cx.focus_handle(),
+            root,
+            tab: Tab::Library,
+            engine: engine::Status::default(),
+            version: None,
+            base: ollama::DEFAULT_URL.into(),
+            gpu: gpu::Gpu::cpu_only(),
+            ram: (0, 0),
+            installed: Vec::new(),
+            loaded: Vec::new(),
+            in_agent: Vec::new(),
+            source: Source::Ollama,
+            search,
+            found: library::builtin(""),
+            from_web: false,
+            repos: Vec::new(),
+            picked: None,
+            tags: Vec::new(),
+            quants: Vec::new(),
+            searching: false,
+            detail_loading: false,
+            pulls: Vec::new(),
+            selected: None,
+            edit: None,
+            chat_model: None,
+            chat_input,
+            messages: Vec::new(),
+            run: None,
+            last_tps: None,
+            origins,
+            requests: Vec::new(),
+            llama,
+            confirm: None,
+            status: None,
+            status_token: 0,
+            busy: false,
+            ticks: 0,
+            last_drawn: Instant::now(),
+        }
+    }
+
+    /// Runs `job` off the UI thread, then `done` on it.
+    fn work<T: Send + 'static>(&mut self, cx: &mut Context<Self>, job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static) {
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { job() }).await;
+            let _ = this.update(cx, |v, cx| {
+                done(v, r, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.refresh(true, cx);
+        self.run_search(cx);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            let alive = this.update(cx, |v, cx| v.tick(cx));
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.ticks = self.ticks.wrapping_add(1);
+        let streaming = !self.pulls.is_empty() || self.run.is_some();
+        if streaming {
+            self.reap_pulls(cx);
+            self.reap_chat(cx);
+        }
+        self.reap_llama();
+        let visible = self.last_drawn.elapsed() < HIDDEN_AFTER;
+        if self.ticks % REFRESH_TICKS == 0 && visible {
+            self.refresh(self.ticks % (REFRESH_TICKS * 3) == 0, cx);
+        }
+        if streaming || self.ticks % REFRESH_TICKS == 0 {
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, with_engine: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let (root, base) = (self.root.clone(), self.base.clone());
+        let log = (self.tab == Tab::Server).then_some(self.engine.scope).flatten();
+        let nvidia = self.gpu.vendor == gpu::Vendor::Nvidia;
+        self.work(cx, move || snapshot(&root, &base, with_engine, nvidia, log), |v, s, _cx| {
+            v.busy = false;
+            if let Some(e) = s.engine {
+                v.base = ollama::base_from_host(e.var("OLLAMA_HOST"));
+                v.engine = e;
+                v.in_agent = v.installed.iter().map(|m| m.name.clone()).filter(|m| agentcfg::in_use(m)).collect();
+            }
+            v.version = s.version;
+            v.installed = s.installed.unwrap_or_default();
+            v.loaded = s.loaded.unwrap_or_default();
+            v.gpu = s.gpu;
+            v.ram = s.ram;
+            if let Some(r) = s.requests {
+                v.requests = r;
+            }
+            if v.chat_model.as_ref().is_some_and(|m| !v.installed.iter().any(|i| &i.name == m)) || v.chat_model.is_none() {
+                v.chat_model = v.installed.iter().find(|m| !m.name.contains("embed")).map(|m| m.name.clone());
+            }
+        });
+    }
+
+    fn api_up(&self) -> bool {
+        self.version.is_some()
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
+        self.status_token += 1;
+        let token = self.status_token;
+        self.status = Some(Status { text: text.into(), bad, token });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(if bad { 5000 } else { 2600 })).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.status.as_ref().is_some_and(|s| s.token == token) {
+                    v.status = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn report(&mut self, r: Result<String, String>, cx: &mut Context<Self>) {
+        match r {
+            Ok(s) => self.set_status(s, false, cx),
+            Err(e) => self.set_status(e, true, cx),
+        }
+        self.refresh(false, cx);
+    }
+
+    // -------------------------------------------------------------- engine
+
+    fn toggle_engine(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.engine.scope else {
+            self.set_status(t("no_service"), true, cx);
+            return;
+        };
+        let on = !self.engine.active;
+        self.work(cx, move || engine::set_running(scope, on), move |v, r, cx| {
+            v.report(r.map(|_| t(if on { "started" } else { "stopped_ok" }).to_string()), cx);
+            v.refresh(true, cx);
+        });
+    }
+
+    fn install(&mut self, pkg: gpu::Package, cx: &mut Context<Self>) {
+        match engine::install(pkg, t("install_term"), t("press_enter")) {
+            Ok(()) => self.set_status(t("opened_terminal"), false, cx),
+            Err(e) => self.set_status(e, true, cx),
+        }
+    }
+
+    // -------------------------------------------------------------- library
+
+    fn set_source(&mut self, s: Source, cx: &mut Context<Self>) {
+        if self.source == s {
+            return;
+        }
+        self.source = s;
+        self.picked = None;
+        self.search.update(cx, |i, cx| i.set_placeholder(t(if s == Source::Hf { "ph_search_hf" } else { "ph_search" }), cx));
+        self.run_search(cx);
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.search.read(cx).text().trim().to_string();
+        self.searching = true;
+        match self.source {
+            Source::Ollama => self.work(cx, move || library::search(&q), |v, (found, web), _| {
+                v.searching = false;
+                v.found = found;
+                v.from_web = web;
+            }),
+            Source::Hf => {
+                // Hugging Face needs words to search for: an empty query lists the popular GGUF repos.
+                let q = if q.is_empty() { "gguf".to_string() } else { q };
+                self.work(cx, move || hf::search(&q), |v, r, cx| {
+                    v.searching = false;
+                    match r {
+                        Ok(r) => v.repos = r,
+                        Err(e) => {
+                            v.repos.clear();
+                            v.set_status(e, true, cx);
+                        }
+                    }
+                })
+            }
+        }
+        cx.notify();
+    }
+
+    fn pick(&mut self, name: String, cx: &mut Context<Self>) {
+        self.picked = Some(name.clone());
+        self.detail_loading = true;
+        self.tags.clear();
+        self.quants.clear();
+        match self.source {
+            Source::Ollama => self.work(cx, move || (name.clone(), library::tags(&name)), |v, (name, tags), _| {
+                if v.picked.as_ref() == Some(&name) {
+                    v.detail_loading = false;
+                    v.tags = tags;
+                }
+            }),
+            Source::Hf => self.work(cx, move || (name.clone(), hf::quants(&name)), |v, (name, r), cx| {
+                if v.picked.as_ref() == Some(&name) {
+                    v.detail_loading = false;
+                    match r {
+                        Ok(q) => v.quants = q,
+                        Err(e) => v.set_status(e, true, cx),
+                    }
+                }
+            }),
+        }
+        cx.notify();
+    }
+
+    /// The room a new model has: free VRAM plus what Ollama's own loaded models hold (it unloads them
+    /// for a new one), and the RAM available now.
+    fn machine(&self) -> fit::Machine {
+        let held: u64 = self.loaded.iter().map(|m| m.vram).sum();
+        let vram = self.gpu.vram_free().map(|f| (f + held).min(self.gpu.vram_total.unwrap_or(0))).unwrap_or(0);
+        fit::Machine { vram_free: if self.gpu.offloads() { vram } else { 0 }, ram_available: self.ram.1 }
+    }
+
+    // -------------------------------------------------------------- downloads
+
+    fn pull(&mut self, model: String, cx: &mut Context<Self>) {
+        if !self.api_up() {
+            self.set_status(t("engine_needed"), true, cx);
+            return;
+        }
+        if !names::model_ok(&model) || self.pulls.iter().any(|p| p.model == model) {
+            return;
+        }
+        let progress = Arc::new(Mutex::new(ollama::Progress::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (p, c, base, m) = (progress.clone(), cancel.clone(), self.base.clone(), model.clone());
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let r = ollama::pull(&base, &m, &c, |ev| {
+                if let Ok(mut g) = p.lock() {
+                    g.apply(ev, t0.elapsed().as_secs_f64());
+                }
+            });
+            if let (Err(e), Ok(mut g)) = (r, p.lock()) {
+                if g.error.is_none() && !g.done {
+                    g.error = Some(e);
+                }
+            }
+        });
+        self.pulls.push(Pull { model, progress, cancel });
+        cx.notify();
+    }
+
+    fn cancel_pull(&mut self, model: &str) {
+        if let Some(p) = self.pulls.iter().find(|p| p.model == model) {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Finished pulls leave the list with a word in the status line.
+    fn reap_pulls(&mut self, cx: &mut Context<Self>) {
+        let mut finished = Vec::new();
+        self.pulls.retain(|p| {
+            let g = p.progress.lock().map(|g| (g.done, g.error.clone())).unwrap_or((true, None));
+            let over = g.0 || g.1.is_some();
+            if over {
+                finished.push((p.model.clone(), g.1, p.cancel.load(Ordering::Relaxed)));
+            }
+            !over
+        });
+        for (model, err, cancelled) in finished {
+            match (err, cancelled) {
+                (Some(_), true) => self.set_status(format!("{} {model}", t("cancelled")), false, cx),
+                (Some(e), false) => self.set_status(format!("{model}: {e}"), true, cx),
+                (None, _) => self.set_status(format!("{} {model}", t("pulled")), false, cx),
+            }
+            self.refresh(false, cx);
+        }
+    }
+
+    // -------------------------------------------------------------- installed and loaded
+
+    fn keep(&mut self, model: String, keep: serde_json::Value, done_key: &'static str, cx: &mut Context<Self>) {
+        let base = self.base.clone();
+        self.set_status(format!("{} {model}", t("loading")), false, cx);
+        self.work(cx, move || ollama::keep_alive(&base, &model, keep).map(|_| format!("{} {model}", t(done_key))), |v, r, cx| v.report(r, cx));
+    }
+
+    fn delete(&mut self, model: String, cx: &mut Context<Self>) {
+        let base = self.base.clone();
+        if self.selected.as_ref() == Some(&model) {
+            self.selected = None;
+        }
+        self.work(cx, move || ollama::delete(&base, &model).map(|_| format!("{} {model}", t("deleted"))), |v, r, cx| v.report(r, cx));
+    }
+
+    fn use_with_agent(&mut self, model: String, cx: &mut Context<Self>) {
+        self.work(cx, move || agentcfg::use_with_agent(&model).map(|_| model), |v, r, cx| match r {
+            Ok(m) => {
+                if !v.in_agent.contains(&m) {
+                    v.in_agent = vec![m];
+                }
+                v.set_status(t("agent_added"), false, cx);
+            }
+            Err(e) => v.set_status(e, true, cx),
+        });
+    }
+
+    fn open_edit(&mut self, model: String, cx: &mut Context<Self>) {
+        let field = |cx: &mut Context<Self>| cx.new(|cx| single(cx, "default", ""));
+        let system = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("default"));
+            i.set_max_rows(4, cx);
+            i.set_enter_newline(true, cx);
+            i
+        });
+        self.edit = Some(Edit { model: model.clone(), ctx: field(cx), ngl: field(cx), temp: field(cx), top_p: field(cx), repeat: field(cx), system, context_max: None, loaded: false });
+        self.selected = Some(model.clone());
+        let base = self.base.clone();
+        self.work(cx, move || ollama::show(&base, &model), |v, r, cx| {
+            let Some(e) = v.edit.as_mut() else { return };
+            match r {
+                Ok(shown) => {
+                    let s = ollama::Settings::from_shown(&shown);
+                    let put = |i: &Entity<TextInput>, val: Option<String>, cx: &mut Context<Self>| i.update(cx, |i, cx| i.replace_text(val.unwrap_or_default(), cx));
+                    put(&e.ctx, s.num_ctx.map(|x| x.to_string()), cx);
+                    put(&e.ngl, s.num_gpu.map(|x| x.to_string()), cx);
+                    put(&e.temp, s.temperature.map(|x| x.to_string()), cx);
+                    put(&e.top_p, s.top_p.map(|x| x.to_string()), cx);
+                    put(&e.repeat, s.repeat_penalty.map(|x| x.to_string()), cx);
+                    put(&e.system, Some(s.system.clone()).filter(|s| !s.is_empty()), cx);
+                    e.context_max = shown.context_max;
+                    e.loaded = true;
+                }
+                Err(err) => v.set_status(err, true, cx),
+            }
+        });
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = &self.edit else { return };
+        fn num<T: std::str::FromStr>(i: &Entity<TextInput>, cx: &App) -> Result<Option<T>, ()> {
+            let s = i.read(cx).text().trim().replace(',', ".");
+            if s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse().map(Some).map_err(|_| ())
+            }
+        }
+        let parsed = (|| -> Result<ollama::Settings, ()> {
+            Ok(ollama::Settings {
+                num_ctx: num(&e.ctx, cx)?,
+                num_gpu: num(&e.ngl, cx)?,
+                temperature: num(&e.temp, cx)?,
+                top_p: num(&e.top_p, cx)?,
+                repeat_penalty: num(&e.repeat, cx)?,
+                system: e.system.read(cx).text().to_string(),
+            })
+        })();
+        let Ok(settings) = parsed else {
+            self.set_status(t("bad_number"), true, cx);
+            return;
+        };
+        if let Err(k) = settings.check() {
+            let msg = match k {
+                "bad_ctx" => t("bad_ctx"),
+                "bad_gpu" => t("bad_gpu"),
+                "bad_temp" => t("bad_temp"),
+                "bad_top_p" => t("bad_top_p"),
+                "bad_repeat" => t("bad_repeat"),
+                _ => t("bad_system"),
+            };
+            self.set_status(msg, true, cx);
+            return;
+        }
+        let (base, from) = (self.base.clone(), e.model.clone());
+        self.work(cx, move || ollama::create(&base, &from, &settings), |v, r, cx| match r {
+            Ok(name) => {
+                v.edit = None;
+                v.selected = Some(name.clone());
+                v.report(Ok(format!("{} {name}", t("saved_as"))), cx);
+            }
+            Err(e) => v.set_status(e, true, cx),
+        });
+    }
+
+    // -------------------------------------------------------------- chat
+
+    fn send_chat(&mut self, cx: &mut Context<Self>) {
+        let text = self.chat_input.read(cx).text().trim().to_string();
+        let Some(model) = self.chat_model.clone() else { return };
+        if text.is_empty() || self.run.is_some() {
+            return;
+        }
+        self.chat_input.update(cx, |i, cx| i.replace_text(String::new(), cx));
+        self.messages.push(("user".into(), text));
+        let out = Arc::new(Mutex::new(Stream::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (o, c, base, m, history) = (out.clone(), cancel.clone(), self.base.clone(), model.clone(), self.messages.clone());
+        std::thread::spawn(move || {
+            let r = ollama::chat(&base, &m, &history, &c, |chunk| {
+                if let Ok(mut g) = o.lock() {
+                    g.text.push_str(&chunk.text);
+                    if let Some(e) = chunk.eval {
+                        g.tps = Some(ollama::tokens_per_sec(e));
+                    }
+                    if let Some(e) = chunk.error {
+                        g.error = Some(e);
+                    }
+                }
+            });
+            if let Ok(mut g) = o.lock() {
+                if let Err(e) = r {
+                    if e != "cancelled" {
+                        g.error.get_or_insert(e);
+                    }
+                }
+                g.done = true;
+            }
+        });
+        self.run = Some(ChatRun { model, out, cancel });
+        cx.notify();
+    }
+
+    fn reap_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else { return };
+        let (done, text, tps, err) = match run.out.lock() {
+            Ok(g) => (g.done, g.text.clone(), g.tps, g.error.clone()),
+            Err(_) => (true, String::new(), None, None),
+        };
+        if !done {
+            return;
+        }
+        let model = run.model.clone();
+        self.run = None;
+        if !text.is_empty() {
+            self.messages.push(("assistant".into(), text));
+        }
+        if let Some(tps) = tps {
+            self.last_tps = Some(tps);
+            tilestate::save(&model, tps);
+        }
+        if let Some(e) = err {
+            self.set_status(e, true, cx);
+        }
+    }
+
+    fn stop_chat(&mut self) {
+        if let Some(r) = &self.run {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // -------------------------------------------------------------- server
+
+    fn set_bind(&mut self, lan: bool, cx: &mut Context<Self>) {
+        let Some(scope) = self.engine.scope else {
+            self.set_status(t("no_service"), true, cx);
+            return;
+        };
+        let port = engine::port_of(self.engine.var("OLLAMA_HOST"));
+        let origins = self.origins.read(cx).text().trim().to_string();
+        let origins = if origins.is_empty() { self.engine.var("OLLAMA_ORIGINS").unwrap_or("").to_string() } else { origins };
+        let text = match engine::render_dropin(if lan { engine::Bind::Lan } else { engine::Bind::Local }, port, &origins) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_status(e, true, cx);
+                return;
+            }
+        };
+        self.work(cx, move || engine::apply_bind(scope, &text, t("bind"), t("press_enter")), |v, r, cx| {
+            match r {
+                Ok(true) => v.set_status(t("applied"), false, cx),
+                Ok(false) => v.set_status(t("opened_terminal"), false, cx),
+                Err(e) => v.set_status(e, true, cx),
+            }
+            v.refresh(true, cx);
+        });
+    }
+
+    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_status(t("copied"), false, cx);
+    }
+
+    fn llama_toggle(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut c) = self.llama.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+            self.llama.serving = None;
+            cx.notify();
+            return;
+        }
+        let num = |i: &Entity<TextInput>, cx: &App| i.read(cx).text().trim().parse::<u32>().ok();
+        let flags = llamacpp::Flags {
+            model: self.llama.file.read(cx).text().trim().to_string(),
+            ctx: num(&self.llama.ctx, cx).unwrap_or(0),
+            ngl: num(&self.llama.ngl, cx).unwrap_or(1000),
+            port: num(&self.llama.port, cx).unwrap_or(0).min(65535) as u16,
+        };
+        match llamacpp::argv(&flags, |p| p.is_file()) {
+            Ok(argv) => match llamacpp::start(&argv, &engine::cache_dir().join("llama-server.log")) {
+                Ok(child) => {
+                    self.llama.child = Some(child);
+                    self.llama.serving = Some(flags.port);
+                    self.llama.exited = None;
+                }
+                Err(e) => self.set_status(e, true, cx),
+            },
+            Err(k) => self.set_status(t(k), true, cx),
+        }
+        cx.notify();
+    }
+
+    fn reap_llama(&mut self) {
+        if let Some(c) = self.llama.child.as_mut() {
+            if let Ok(Some(_)) = c.try_wait() {
+                self.llama.child = None;
+                self.llama.serving = None;
+                self.llama.exited = Some(llamacpp::last_line(&engine::cache_dir().join("llama-server.log")));
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- confirm and keys
+
+    fn ask(&mut self, c: Confirm, cx: &mut Context<Self>) {
+        self.confirm = Some(c);
+        cx.notify();
+    }
+
+    fn confirm_yes(&mut self, cx: &mut Context<Self>) {
+        match self.confirm.take() {
+            Some(Confirm::Delete(m)) => self.delete(m, cx),
+            Some(Confirm::Lan) => self.set_bind(true, cx),
+            Some(Confirm::Install(p)) => self.install(p, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let ctrl = ks.modifiers.control;
+        let asking = self.confirm.is_some();
+        match ks.key.as_str() {
+            "enter" if asking => self.confirm_yes(cx),
+            "escape" if asking => {
+                self.confirm = None;
+                cx.notify();
+            }
+            "escape" if self.edit.is_some() => {
+                self.edit = None;
+                cx.notify();
+            }
+            "escape" => window.remove_window(),
+            "f" if ctrl => {
+                self.tab = Tab::Library;
+                window.focus(&self.search.focus_handle(cx), cx);
+            }
+            "/" => {
+                self.tab = Tab::Library;
+                window.focus(&self.search.focus_handle(cx), cx);
+            }
+            "r" if ctrl => self.refresh(true, cx),
+            k if ctrl && k.len() == 1 && ("1"..="5").contains(&k) => {
+                self.tab = Tab::ALL[k.parse::<usize>().unwrap_or(1) - 1];
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+/// An icon-only key with its words as the tooltip.
+fn key(id: impl Into<gpui::ElementId>, ic: Icon, tip_text: &'static str, ink: Rgba) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(style::key_hover()))
+        .tooltip(tip(t(tip_text)))
+        .child(icon(ic, 15.0, ink))
+}
+
+/// An icon and words, the action colour: the one thing to do here (download, install, save, send).
+fn action(id: impl Into<gpui::ElementId>, ic: Icon, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(28.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(8.0))
+        .bg(style::accent())
+        .cursor_pointer()
+        .child(icon(ic, 14.0, style::accent_ink()))
+        .child(label(t(text), style::accent_ink()))
+}
+
+/// An icon and words on a plain key.
+fn plain(id: impl Into<gpui::ElementId>, ic: Icon, text: impl Into<SharedString>, ink: Rgba) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(28.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(8.0))
+        .bg(style::key())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::key_hover()))
+        .child(icon(ic, 14.0, ink))
+        .child(label(text, ink))
+}
+
+fn segment(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(24.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .when(on, |d| d.bg(style::text()))
+        .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
+        .child(label(t(text), if on { style::bg() } else { style::muted() }))
+}
+
+fn segmented() -> gpui::Div {
+    div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(style::key())
+}
+
+/// A fill bar; `alert` in the alert red.
+fn meter(frac: f32, alert: bool) -> gpui::Div {
+    let f = frac.clamp(0.0, 1.0);
+    let ink = if alert { style::red() } else { style::text() }; // red: NEEDS-YOU (almost full)
+    div().h(px(6.0)).w_full().rounded_full().bg(style::dot_off_tile()).child(div().h_full().w(gpui::relative(f)).rounded_full().bg(ink))
+}
+
+fn panel() -> gpui::Div {
+    div().p(px(14.0)).flex().flex_col().gap(px(10.0)).rounded(px(style::RADIUS_PANEL)).bg(style::tile())
+}
+
+fn head(ic: Icon, text: &'static str) -> gpui::Div {
+    div().flex().items_center().gap(px(6.0)).child(icon(ic, 14.0, style::muted())).child(label(t(text), style::muted()))
+}
+
+fn input_box(input: &Entity<TextInput>) -> gpui::Div {
+    div().h(px(30.0)).px(px(10.0)).flex().items_center().rounded(px(style::RADIUS)).bg(style::key()).child(div().flex_1().min_w_0().child(input.clone()))
+}
+
+fn verdict_cell(v: fit::Verdict) -> gpui::Div {
+    let (ic, text, ink) = match v {
+        fit::Verdict::Gpu => (Icon::Check, t("fit_gpu").to_string(), style::text()),
+        fit::Verdict::Partial(s) => (Icon::Gauge, format!("{} {:.0}%", t("fit_partial"), s * 100.0), style::muted()),
+        fit::Verdict::Cpu => (Icon::Cpu, t("fit_cpu").to_string(), style::muted()),
+        fit::Verdict::TooBig => (Icon::Alert, t("fit_big").to_string(), style::red()), // red: NEEDS-YOU (it will not run)
+    };
+    div().flex().items_center().gap(px(6.0)).child(icon(ic, 13.0, ink)).child(label(text, ink))
+}
+
+impl Models {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = div().flex().items_center().gap(px(4.0)).children(Tab::ALL.iter().enumerate().map(|(i, tab)| {
+            let on = self.tab == *tab;
+            let tab = *tab;
+            div()
+                .id(("tab", i))
+                .h(px(30.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(9.0))
+                .cursor_pointer()
+                .when(on, |d| d.bg(style::key()))
+                .hover(|s| s.bg(style::key_hover()))
+                .tooltip(tip_keys(t(tab.key()), ["CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4", "CTRL 5"][i]))
+                .child(icon(tab.icon(), 15.0, if on { style::text() } else { style::muted() }))
+                .child(label(t(tab.key()), if on { style::text() } else { style::muted() }))
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    this.tab = tab;
+                    if tab == Tab::Server {
+                        this.refresh(false, cx);
+                    }
+                    cx.notify();
+                }))
+        }));
+        div()
+            .h(px(HEADER_H))
+            .flex_none()
+            .px(px(PAD + 4.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(style::edge())
+            .child(dotmatrix::dot_icon(dotmatrix::MODELS, 2.0, style::text(), style::dot_off()))
+            .child(div().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t("title")))
+            .child(div().w(px(12.0)))
+            .child(tabs)
+            .child(div().flex_1())
+            .child(key("m-refresh", Icon::Refresh, "refresh", style::muted()).on_click(cx.listener(|this, _e, _w, cx| this.refresh(true, cx))))
+            .child(div().flex_none().w(px(6.0)))
+            .child(chrome::window_controls())
+    }
+
+    // ---------------------------------------------------------- the machine column
+
+    fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = &self.engine;
+        let (state, ink) = if !st.installed() {
+            (t("not_installed"), style::muted())
+        } else if self.api_up() {
+            (t("running"), style::text())
+        } else if st.scope.is_none() {
+            (t("no_service"), style::muted())
+        } else {
+            (t("stopped"), style::muted())
+        };
+        let engine_box = panel()
+            .child(head(Icon::Cpu, "engine"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().flex().flex_col().gap(px(2.0)).child(body("Ollama", style::text())).child(label(self.version.clone().map(|v| format!("{state}  {v}")).unwrap_or_else(|| state.to_string()), ink)))
+                    .when(st.installed() && st.scope.is_some(), |d| {
+                        let on = st.active;
+                        d.child(key("m-engine", if on { Icon::Stop } else { Icon::Play }, if on { "stop" } else { "start" }, if on { style::muted() } else { style::accent() }).on_click(cx.listener(|this, _e, _w, cx| this.toggle_engine(cx))))
+                    }),
+            );
+        let g = &self.gpu;
+        let frac = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f32 / b as f32 };
+        let gpu_box = panel()
+            .child(head(Icon::Gauge, "gpu"))
+            .child(body(if g.vendor == gpu::Vendor::None { t("cpu_only").to_string() } else { g.name.clone() }, style::text()))
+            .when(g.integrated && g.vendor != gpu::Vendor::None, |d| d.child(label(t("integrated"), style::faint())))
+            .when(g.vendor != gpu::Vendor::None && !g.driver, |d| d.child(label(t("no_driver"), style::faint())))
+            .when_some(g.vram_total.filter(|_| !g.integrated), |d, total| {
+                let used = g.vram_used.unwrap_or(0);
+                d.child(div().flex().justify_between().child(label(t("vram"), style::faint())).child(label(format!("{} / {}", size_text(used), size_text(total)), style::muted())))
+                    .child(meter(frac(used, total), frac(used, total) >= 0.95))
+            })
+            .child({
+                let (total, avail) = self.ram;
+                let used = total.saturating_sub(avail);
+                div().flex().flex_col().gap(px(10.0))
+                    .child(div().flex().justify_between().child(label(t("ram"), style::faint())).child(label(format!("{} / {}", size_text(used), size_text(total)), style::muted())))
+                    .child(meter(frac(used, total), frac(used, total) >= 0.95))
+            });
+        let loaded_box = panel().child(head(Icon::MemoryStick, "loaded_short")).child(if self.loaded.is_empty() {
+            label(t("nothing_loaded"), style::faint()).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .children(self.loaded.iter().map(|m| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().flex().justify_between().gap(px(8.0)).child(label(m.name.clone(), style::text()).min_w_0().truncate()).child(label(format!("{}  {} {:.0}%", size_text(m.size), t("gpu"), m.gpu_share() * 100.0), style::muted()).flex_none()))
+                        .child(meter(m.gpu_share(), false))
+                }))
+                .into_any_element()
+        });
+        let downloads = (!self.pulls.is_empty()).then(|| {
+            panel().child(head(Icon::Download, "downloads")).children(self.pulls.iter().enumerate().map(|(i, p)| {
+                let g = p.progress.lock().map(|g| g.clone()).unwrap_or_default();
+                let model = p.model.clone();
+                let line = if g.total() > 0 {
+                    let eta = g.eta().map(|s| format!("  {}", clock_text(s))).unwrap_or_default();
+                    format!("{:.0}%  {}/s{eta}", g.fraction() * 100.0, size_text(g.speed as u64))
+                } else {
+                    g.status.clone()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(label(p.model.clone(), style::text()).min_w_0().truncate())
+                            .child(key(("cancel-pull", i), Icon::Close, "cancel_pull", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| {
+                                this.cancel_pull(&model);
+                                cx.notify();
+                            }))),
+                    )
+                    .child(meter(g.fraction(), false))
+                    .child(label(line, style::muted()).font_features(style::tabular()))
+            }))
+        });
+        div().w(px(SIDE_W)).flex_none().flex().flex_col().gap(px(PAD)).child(engine_box).child(gpu_box).children(downloads).child(loaded_box)
+    }
+
+    /// Shown where the engine is needed and missing: what to install and the key that opens the
+    /// terminal.
+    fn render_install(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let rec = gpu::recommend(&self.gpu);
+        let note = |p: gpu::Package| match p {
+            gpu::Package::Cuda => t("pkg_cuda"),
+            gpu::Package::Rocm => t("pkg_rocm"),
+            gpu::Package::Vulkan => t("pkg_vulkan"),
+            gpu::Package::Cpu => t("pkg_cpu"),
+        };
+        panel()
+            .flex_1()
+            .p(px(28.0))
+            .gap(px(14.0))
+            .child(dotmatrix::dot_icon(dotmatrix::MODELS, 4.0, style::text(), style::dot_off_tile()))
+            .child(div().font_family(style::sans()).text_size(px(style::size::LEAD)).text_color(style::text()).child(t("install_title")))
+            .child(body(t("install_body"), style::muted()).max_w(px(560.0)))
+            .child(div().flex().flex_col().gap(px(6.0)).max_w(px(560.0)).children(gpu::Package::ALL.iter().enumerate().map(|(i, p)| {
+                let p = *p;
+                let on = p == rec;
+                div()
+                    .id(("pkg", i))
+                    .h(px(ROW_H))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(6.0))
+                    .when(on, |d| d.bg(style::key()))
+                    .child(div().w(px(130.0)).flex_none().child(label(p.name(), style::text())))
+                    .child(label(note(p), style::muted()).flex_1())
+                    .when(on, |d| d.child(label(t("recommended"), style::faint())))
+                    .child(action(("install", i), Icon::Download, "install").on_click(cx.listener(move |this, _e, _w, cx| this.ask(Confirm::Install(p), cx))))
+            })))
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------- library
+
+    fn render_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let src = self.source;
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                segmented()
+                    .child(segment("src-ollama", "src_ollama", src == Source::Ollama).on_click(cx.listener(|this, _e, _w, cx| this.set_source(Source::Ollama, cx))))
+                    .child(segment("src-hf", "src_hf", src == Source::Hf).on_click(cx.listener(|this, _e, _w, cx| this.set_source(Source::Hf, cx)))),
+            )
+            .child(input_box(&self.search).flex_1())
+            .child(key("m-search", Icon::Search, "ph_search", style::muted()).on_click(cx.listener(|this, _e, _w, cx| this.run_search(cx))));
+        let note = if self.searching {
+            Some(label(t("searching"), style::faint()))
+        } else if src == Source::Ollama && !self.from_web {
+            Some(label(t("builtin"), style::faint()))
+        } else {
+            None
+        };
+        let list: Vec<gpui::AnyElement> = match src {
+            Source::Ollama => self
+                .found
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let on = self.picked.as_ref() == Some(&m.name);
+                    let name = m.name.clone();
+                    let mut meta = m.sizes.join(" ");
+                    if !m.caps.is_empty() {
+                        meta = format!("{meta}  {}", m.caps.join(" "));
+                    }
+                    div()
+                        .id(("model", i))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(style::key()))
+                        .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
+                        .child(div().flex().justify_between().gap(px(8.0)).child(body(m.name.clone(), style::text())).child(label(m.pulls.clone(), style::faint())))
+                        .child(body(m.about.clone(), style::muted()).text_size(px(12.0)).line_height(px(17.0)).max_h(px(34.0)).overflow_hidden())
+                        .child(label(meta.trim().to_string(), style::faint()).truncate())
+                        .on_click(cx.listener(move |this, _e, _w, cx| this.pick(name.clone(), cx)))
+                        .into_any_element()
+                })
+                .collect(),
+            Source::Hf => self
+                .repos
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let on = self.picked.as_ref() == Some(&r.id);
+                    let id = r.id.clone();
+                    div()
+                        .id(("repo", i))
+                        .h(px(ROW_H + 4.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(style::key()))
+                        .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
+                        .child(body(r.id.clone(), style::text()).min_w_0().truncate())
+                        .child(div().flex().flex_none().items_center().gap(px(4.0)).child(icon(Icon::Download, 12.0, style::faint())).child(label(compact(r.downloads), style::faint())))
+                        .on_click(cx.listener(move |this, _e, _w, cx| this.pick(id.clone(), cx)))
+                        .into_any_element()
+                })
+                .collect(),
+        };
+        let empty = list.is_empty() && !self.searching;
+        let left = div()
+            .w(gpui::relative(0.44))
+            .flex_none()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(note)
+            .child(if empty { label(t("no_results"), style::faint()).into_any_element() } else { div().id("results").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0)).children(list).into_any_element() });
+        panel().flex_1().min_h_0().child(bar).child(div().flex_1().min_h_0().flex().gap(px(PAD)).child(left).child(self.render_detail(cx))).into_any_element()
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let base = div().flex_1().min_w_0().min_h_0().flex().flex_col().gap(px(8.0)).pl(px(PAD)).border_l_1().border_color(style::edge());
+        let Some(picked) = self.picked.clone() else {
+            return base.items_center().justify_center().child(label(t("pick_model"), style::faint())).into_any_element();
+        };
+        let m = self.machine();
+        let installed = |name: &str| self.installed.iter().any(|i| i.name == name || i.name == format!("{name}:latest"));
+        // (pull name, label, size, extra, params)
+        let rows: Vec<(String, String, u64, String, Option<f64>)> = match self.source {
+            Source::Ollama => self
+                .tags
+                .iter()
+                .map(|tag| {
+                    let short = tag.name.split_once(':').map_or(tag.name.as_str(), |(_, t)| t).to_string();
+                    let params = fit::params_b(short.split('-').next().unwrap_or(""));
+                    (tag.name.clone(), short, tag.size, tag.context.clone(), params)
+                })
+                .collect(),
+            Source::Hf => self
+                .quants
+                .iter()
+                .filter_map(|q| {
+                    let name = names::hf_ref(&picked, &q.quant)?;
+                    let extra = if q.parts > 1 { format!("{} {}", q.parts, t("parts")) } else { String::new() };
+                    // No parameter count on Hugging Face: from the file size and the quant's bits.
+                    let params = Some(q.size as f64 * 8.0 / fit::bits_of(&q.quant) / 1e9);
+                    Some((name, q.quant.clone(), q.size, extra, params))
+                })
+                .collect(),
+        };
+        let about = match self.source {
+            Source::Ollama => self.found.iter().find(|f| f.name == picked).map(|f| f.about.clone()).unwrap_or_default(),
+            Source::Hf => String::new(),
+        };
+        let can_pull = self.api_up();
+        let rows: Vec<gpui::AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, short, size, extra, params))| {
+                let v = (size > 0).then(|| fit::estimate(size, fit::DEFAULT_CTX, None, params, m));
+                let have = installed(&name);
+                let pulling = self.pulls.iter().any(|p| p.model == name);
+                let n = name.clone();
+                div()
+                    .id(("tag", i))
+                    .h(px(ROW_H + 2.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(6.0))
+                    .hover(|s| s.bg(style::key_hover()))
+                    .child(label(short, style::text()).flex_1().min_w_0().truncate())
+                    .child(label(if size > 0 { size_text(size) } else { String::new() }, style::muted()).w(px(64.0)).flex_none().flex().justify_end().font_features(style::tabular()))
+                    .child(label(extra, style::faint()).w(px(56.0)).flex_none().truncate())
+                    .child(div().w(px(150.0)).flex_none().children(v.map(verdict_cell)))
+                    .child(div().w(px(32.0)).flex_none().flex().justify_end().child(if have {
+                        div().size(px(28.0)).flex().items_center().justify_center().child(icon(Icon::Check, 15.0, style::muted())).into_any_element()
+                    } else if pulling {
+                        div().size(px(28.0)).flex().items_center().justify_center().child(icon(Icon::Loader, 15.0, style::muted())).into_any_element()
+                    } else {
+                        key(("pull", i), Icon::Download, "pull", if can_pull { style::accent() } else { style::faint() }).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), cx))).into_any_element()
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let empty = rows.is_empty() && !self.detail_loading;
+        base.child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(picked.clone()))
+            .when(!about.is_empty(), |d| d.child(body(about, style::muted())))
+            .child(label(t("fit_note"), style::faint()))
+            .when(!can_pull, |d| d.child(label(t("engine_needed"), style::muted())))
+            .child(if self.detail_loading {
+                label(t("loading"), style::faint()).into_any_element()
+            } else if empty {
+                label(t(if self.source == Source::Hf { "no_quants" } else { "no_results" }), style::faint()).into_any_element()
+            } else {
+                div().id("tags").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
+            })
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------- installed
+
+    fn render_installed(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let total: u64 = self.installed.iter().map(|m| m.size).sum();
+        let columns = div()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .gap(px(10.0))
+            .child(label(t("col_name"), style::faint()).flex_1())
+            .child(label(t("col_params"), style::faint()).w(px(64.0)).flex_none())
+            .child(label(t("col_quant"), style::faint()).w(px(72.0)).flex_none())
+            .child(label(t("col_size"), style::faint()).w(px(64.0)).flex_none().flex().justify_end())
+            .child(div().w(px(5.0 * 30.0)).flex_none());
+        let rows: Vec<gpui::AnyElement> = self
+            .installed
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let name = m.name.clone();
+                let sel = self.selected.as_ref() == Some(&name);
+                let loaded = self.loaded.iter().find(|l| l.name == name);
+                let pinned = loaded.is_some_and(|l| l.pinned());
+                let agent = self.in_agent.contains(&name);
+                let gid = SharedString::from(format!("row-{i}"));
+                let (n1, n2, n3, n4, n5, n6) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+                div()
+                    .id(("installed", i))
+                    .group(gid.clone())
+                    .h(px(ROW_H + 4.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(6.0))
+                    .when(sel, |d| d.bg(style::key()))
+                    .when(!sel, |d| d.hover(|s| s.bg(style::key_hover())))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.selected = Some(n6.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(body(m.name.clone(), style::text()).truncate())
+                            .when(loaded.is_some(), |d| d.child(icon(Icon::MemoryStick, 12.0, style::muted())))
+                            .when(agent, |d| d.child(icon(Icon::Bot, 12.0, style::agent()))),
+                    )
+                    .child(label(m.params.clone(), style::muted()).w(px(64.0)).flex_none())
+                    .child(label(m.quant.clone(), style::muted()).w(px(72.0)).flex_none().truncate())
+                    .child(label(size_text(m.size), style::muted()).w(px(64.0)).flex_none().flex().justify_end().font_features(style::tabular()))
+                    .child(
+                        div()
+                            .w(px(5.0 * 30.0))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .gap(px(2.0))
+                            .invisible()
+                            .when(sel, |d| d.visible())
+                            .group_hover(gid.clone(), |s| s.visible())
+                            .child(if loaded.is_some() {
+                                key(("unload", i), Icon::Stop, "unload", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n1.clone(), json!(0), "unloaded", cx)))
+                            } else {
+                                key(("load", i), Icon::Play, "load", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n1.clone(), json!("30m"), "loaded", cx)))
+                            })
+                            .child(if pinned {
+                                key(("unpin", i), Icon::PinOff, "unpin", style::text()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n2.clone(), json!("5m"), "loaded", cx)))
+                            } else {
+                                key(("pin", i), Icon::Pin, "pin", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n2.clone(), json!(-1), "pinned", cx)))
+                            })
+                            .child(key(("edit", i), Icon::Sliders, "settings", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.open_edit(n3.clone(), cx))))
+                            .child(key(("agent", i), Icon::Bot, if agent { "agent_on" } else { "use_agent" }, style::agent()).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n4.clone(), cx))))
+                            .child(key(("delete", i), Icon::Trash, "delete", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.ask(Confirm::Delete(n5.clone()), cx)))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let list = panel()
+            .flex_1()
+            .min_h_0()
+            .child(div().flex().items_center().justify_between().child(head(Icon::HardDrive, "tab_installed")).child(label(format!("{} {}", t("on_disk"), size_text(total)), style::muted())))
+            .child(columns)
+            .child(if rows.is_empty() {
+                div().flex_1().flex().items_center().justify_center().child(label(t("none_installed"), style::faint())).into_any_element()
+            } else {
+                div().id("installed").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
+            });
+        match &self.edit {
+            Some(e) => div().flex_1().min_h_0().flex().flex_col().gap(px(PAD)).child(list).child(self.render_edit(e, cx)).into_any_element(),
+            None => list.into_any_element(),
+        }
+    }
+
+    fn render_edit(&self, e: &Edit, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = |k: &'static str, input: &Entity<TextInput>, hint: Option<String>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .w(px(150.0))
+                .child(label(t(k), style::faint()))
+                .child(input_box(input))
+                .children(hint.map(|h| label(h, style::faint())))
+        };
+        panel()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(Icon::Sliders, 14.0, style::muted()))
+                    .child(label(format!("{} {}", t("set_title"), e.model), style::muted()))
+                    .child(div().flex_1())
+                    .child(plain("edit-cancel", Icon::Close, t("cancel"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                        this.edit = None;
+                        cx.notify();
+                    })))
+                    .child(action("edit-save", Icon::Check, "save_variant").on_click(cx.listener(|this, _e, _w, cx| this.save_edit(cx)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(PAD))
+                    .child(field("ctx", &e.ctx, e.context_max.map(|m| format!("{} {m}", t("max_ctx")))))
+                    .child(field("ngl", &e.ngl, None))
+                    .child(field("temp", &e.temp, None))
+                    .child(field("top_p", &e.top_p, None))
+                    .child(field("repeat", &e.repeat, None)),
+            )
+            .child(div().flex().flex_col().gap(px(4.0)).child(label(t("system"), style::faint())).child(div().min_h(px(30.0)).px(px(10.0)).py(px(4.0)).rounded(px(style::RADIUS)).bg(style::key()).child(e.system.clone())))
+            .child(label(t("set_help").replace("<name>", &names::variant_of(&e.model).trim_start_matches("os-").to_string()), style::faint()))
+            .when(!e.loaded, |d| d.child(label(t("loading"), style::faint())))
+    }
+
+    // ---------------------------------------------------------- in memory
+
+    fn render_running(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let now = now_unix();
+        let columns = div()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .gap(px(12.0))
+            .child(label(t("col_name"), style::faint()).flex_1())
+            .child(label(t("col_size"), style::faint()).w(px(72.0)).flex_none().flex().justify_end())
+            .child(label(t("col_gpu"), style::faint()).w(px(150.0)).flex_none())
+            .child(label(t("col_ctx"), style::faint()).w(px(64.0)).flex_none().flex().justify_end())
+            .child(label(t("col_expires"), style::faint()).w(px(72.0)).flex_none().flex().justify_end())
+            .child(div().w(px(60.0)).flex_none());
+        let rows: Vec<gpui::AnyElement> = self
+            .loaded
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let (n1, n2) = (m.name.clone(), m.name.clone());
+                let pinned = m.pinned();
+                let expires = if pinned { t("kept").to_string() } else { ollama::expires_in(&m.expires, now).map(|s| clock_text(s as u64)).unwrap_or_default() };
+                div()
+                    .h(px(ROW_H + 8.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .rounded(px(6.0))
+                    .child(body(m.name.clone(), style::text()).flex_1().min_w_0().truncate())
+                    .child(label(size_text(m.size), style::muted()).w(px(72.0)).flex_none().flex().justify_end().font_features(style::tabular()))
+                    .child(div().w(px(150.0)).flex_none().flex().items_center().gap(px(8.0)).child(div().flex_1().child(meter(m.gpu_share(), false))).child(label(format!("{:.0}%", m.gpu_share() * 100.0), style::muted()).w(px(36.0)).flex().justify_end()))
+                    .child(label(m.context.map(|c| c.to_string()).unwrap_or_default(), style::muted()).w(px(64.0)).flex_none().flex().justify_end())
+                    .child(label(expires, style::muted()).w(px(72.0)).flex_none().flex().justify_end().font_features(style::tabular()))
+                    .child(
+                        div()
+                            .w(px(60.0))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .gap(px(2.0))
+                            .child(if pinned {
+                                key(("r-unpin", i), Icon::PinOff, "unpin", style::text()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n1.clone(), json!("5m"), "loaded", cx)))
+                            } else {
+                                key(("r-pin", i), Icon::Pin, "pin", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n1.clone(), json!(-1), "pinned", cx)))
+                            })
+                            .child(key(("r-unload", i), Icon::Stop, "unload", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n2.clone(), json!(0), "unloaded", cx)))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let used: u64 = self.loaded.iter().map(|m| m.vram).sum();
+        panel()
+            .flex_1()
+            .min_h_0()
+            .child(div().flex().items_center().justify_between().child(head(Icon::MemoryStick, "tab_running")).child(label(format!("{} {}", t("vram"), size_text(used)), style::muted())))
+            .child(columns)
+            .child(if rows.is_empty() {
+                div().flex_1().flex().items_center().justify_center().child(label(t("nothing_loaded"), style::faint())).into_any_element()
+            } else {
+                div().id("loaded").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
+            })
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------- chat
+
+    fn render_chat(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let models: Vec<gpui::AnyElement> = self
+            .installed
+            .iter()
+            .filter(|m| !m.name.contains("embed"))
+            .enumerate()
+            .map(|(i, m)| {
+                let on = self.chat_model.as_ref() == Some(&m.name);
+                let name = m.name.clone();
+                div()
+                    .id(("chat-model", i))
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(style::text()))
+                    .when(!on, |d| d.bg(style::key()).hover(|s| s.bg(style::key_hover())))
+                    .child(label(m.name.clone(), if on { style::bg() } else { style::muted() }))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        if this.run.is_none() && this.chat_model.as_ref() != Some(&name) {
+                            this.chat_model = Some(name.clone());
+                            this.messages.clear();
+                            this.last_tps = None;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        if models.is_empty() {
+            return panel().flex_1().items_center().justify_center().child(label(t("pick_chat"), style::faint())).into_any_element();
+        }
+        let streaming = self.run.as_ref().and_then(|r| r.out.lock().ok().map(|g| g.text.clone()));
+        let bubble = |role: &str, text: String| {
+            let user = role == "user";
+            div()
+                .flex()
+                .when(user, |d| d.justify_end())
+                .child(
+                    div()
+                        .max_w(gpui::relative(0.78))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .when(user, |d| d.bg(style::key()))
+                        .child(body(text, style::text()).text_size(px(13.5))),
+                )
+        };
+        let mut lines: Vec<gpui::AnyElement> = self.messages.iter().map(|(r, txt)| bubble(r, txt.clone()).into_any_element()).collect();
+        if let Some(s) = streaming {
+            lines.push(bubble("assistant", if s.is_empty() { "…".into() } else { s }).into_any_element());
+        }
+        let tps = self.last_tps.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into());
+        let readout = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(if dotmatrix::supports(&tps) { dotmatrix::dot_text(&tps, 2.5, style::text(), style::dot_off_tile()) } else { label(tps.clone(), style::text()).into_any_element() })
+            .child(label(t("tps"), style::faint()));
+        let running = self.run.is_some();
+        panel()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().id("chat-models").flex_1().min_w_0().flex().gap(px(4.0)).overflow_x_scroll().children(models))
+                    .child(readout)
+                    .child(key("chat-clear", Icon::Plus, "clear", style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                        if this.run.is_none() {
+                            this.messages.clear();
+                        }
+                        cx.notify();
+                    }))),
+            )
+            .child(if lines.is_empty() {
+                div().flex_1().flex().items_center().justify_center().child(label(t("chat_empty"), style::faint())).into_any_element()
+            } else {
+                div().id("transcript").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.0)).children(lines).into_any_element()
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_h(px(34.0)).px(px(10.0)).py(px(6.0)).rounded(px(style::RADIUS)).bg(style::key()).child(self.chat_input.clone()))
+                    .child(if running {
+                        key("chat-stop", Icon::Stop, "stop_chat", style::text()).on_click(cx.listener(|this, _e, _w, cx| {
+                            this.stop_chat();
+                            cx.notify();
+                        }))
+                    } else {
+                        key("chat-send", Icon::ArrowUp, "send", style::accent()).on_click(cx.listener(|this, _e, _w, cx| this.send_chat(cx)))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------- server
+
+    fn snippets(&self) -> (String, String) {
+        let model = self.selected.clone().or_else(|| self.installed.first().map(|m| m.name.clone())).unwrap_or_else(|| "llama3.2:3b".into());
+        let v1 = format!("{}/v1", self.base);
+        let curl = format!(
+            "curl {v1}/chat/completions \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\": \"{model}\", \"messages\": [{{\"role\": \"user\", \"content\": \"Hello\"}}]}}'"
+        );
+        let py = format!(
+            "from openai import OpenAI\n\nclient = OpenAI(base_url=\"{v1}\", api_key=\"ollama\")\nr = client.chat.completions.create(\n    model=\"{model}\",\n    messages=[{{\"role\": \"user\", \"content\": \"Hello\"}}],\n)\nprint(r.choices[0].message.content)"
+        );
+        (curl, py)
+    }
+
+    fn render_server(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let st = &self.engine;
+        let host = st.var("OLLAMA_HOST");
+        let bind = engine::Bind::of(host);
+        let v1 = format!("{}/v1", self.base);
+        let row = |id: &'static str, k: &'static str, v: String, copy: bool, cx: &mut Context<Self>| {
+            let value = v.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .py(px(6.0))
+                .border_t_1()
+                .border_color(style::edge())
+                .child(div().w(px(150.0)).flex_none().child(label(t(k), style::faint())))
+                .child(label(v, style::text()).flex_1().min_w_0().truncate())
+                .when(copy, |d| d.child(key(id, Icon::Copy, "copy", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.copy(value.clone(), cx)))))
+        };
+        let bind_row = div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(style::edge())
+            .child(div().w(px(150.0)).flex_none().child(label(t("bind"), style::faint())))
+            .child(
+                segmented()
+                    .child(segment("bind-local", "bind_local", bind == engine::Bind::Local).on_click(cx.listener(|this, _e, _w, cx| {
+                        if engine::Bind::of(this.engine.var("OLLAMA_HOST")) != engine::Bind::Local {
+                            this.set_bind(false, cx);
+                        }
+                    })))
+                    .child(segment("bind-lan", "bind_lan", bind == engine::Bind::Lan).on_click(cx.listener(|this, _e, _w, cx| {
+                        if engine::Bind::of(this.engine.var("OLLAMA_HOST")) != engine::Bind::Lan {
+                            this.ask(Confirm::Lan, cx);
+                        }
+                    }))),
+            )
+            .when(bind == engine::Bind::Lan, |d| d.child(icon(Icon::Alert, 13.0, style::red())).child(label(t("lan_warn"), style::red()))); // red: NEEDS-YOU (open to the network)
+        let origins_row = div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(style::edge())
+            .child(div().w(px(150.0)).flex_none().child(label(t("origins"), style::faint())))
+            .child(input_box(&self.origins).flex_1())
+            .child(plain("origins-apply", Icon::Check, t("apply"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                let lan = engine::Bind::of(this.engine.var("OLLAMA_HOST")) == engine::Bind::Lan;
+                this.set_bind(lan, cx);
+            })));
+        let endpoint = panel()
+            .child(head(Icon::Network, "endpoint"))
+            .child(row("copy-api", "api", self.base.clone(), true, cx))
+            .child(row("copy-v1", "openai", v1, true, cx))
+            .child(bind_row)
+            .child(origins_row)
+            .child(row("copy-dir", "models_dir", engine::models_dir(st), true, cx));
+        let (curl, py) = self.snippets();
+        let snippet = |id: &'static str, text: String, cx: &mut Context<Self>| {
+            let copy = text.clone();
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .p(px(10.0))
+                .rounded(px(style::RADIUS))
+                .bg(style::key())
+                .child(div().font_family(style::mono()).text_size(px(11.0)).line_height(px(16.0)).text_color(style::text()).children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>()))
+                .child(div().absolute().top(px(4.0)).right(px(4.0)).child(key(id, Icon::Copy, "copy", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.copy(copy.clone(), cx)))))
+        };
+        let snippets = panel().child(head(Icon::Code, "snippets")).child(div().flex().gap(px(PAD)).child(snippet("copy-curl", curl, cx)).child(snippet("copy-py", py, cx)));
+        let log = panel().child(head(Icon::Activity, "requests")).child(if self.requests.is_empty() {
+            label(t("no_requests"), style::faint()).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .children(self.requests.iter().rev().take(12).map(|r| {
+                    let ink = if r.status >= 400 { style::red() } else { style::muted() }; // red: NEEDS-YOU (a failed request)
+                    div()
+                        .flex()
+                        .gap(px(12.0))
+                        .py(px(2.0))
+                        .child(label(r.time.clone(), style::faint()).w(px(64.0)).flex_none())
+                        .child(label(r.status.to_string(), ink).w(px(32.0)).flex_none())
+                        .child(label(r.method.clone(), style::muted()).w(px(44.0)).flex_none())
+                        .child(label(r.path.clone(), style::text()).flex_1().min_w_0().truncate())
+                        .child(label(r.client.clone(), style::faint()).w(px(110.0)).flex_none().truncate())
+                        .child(label(r.took.clone(), style::faint()).w(px(80.0)).flex_none().flex().justify_end())
+                }))
+                .into_any_element()
+        });
+        let l = &self.llama;
+        let llama = panel()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(head(Icon::Terminal, "llama"))
+                    .child(label(t(if l.installed { "llama_note" } else { "llama_missing" }), style::faint()).flex_1())
+                    .when(l.installed, |d| d.child(switch("llama-on", l.on).on_click(cx.listener(|this, _e, _w, cx| {
+                        this.llama.on = !this.llama.on;
+                        cx.notify();
+                    })))),
+            )
+            .when(l.installed && l.on, |d| {
+                let small = |k: &'static str, input: &Entity<TextInput>| div().flex().flex_col().gap(px(4.0)).w(px(110.0)).child(label(t(k), style::faint())).child(input_box(input));
+                let running = l.child.is_some();
+                d.child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(PAD))
+                        .child(div().flex_1().flex().flex_col().gap(px(4.0)).child(label(t("llama_file"), style::faint())).child(input_box(&l.file)))
+                        .child(small("ctx", &l.ctx))
+                        .child(small("ngl", &l.ngl))
+                        .child(small("port", &l.port))
+                        .child(if running {
+                            key("llama-stop", Icon::Stop, "llama_stop", style::text()).on_click(cx.listener(|this, _e, _w, cx| this.llama_toggle(cx)))
+                        } else {
+                            key("llama-start", Icon::Play, "llama_start", style::accent()).on_click(cx.listener(|this, _e, _w, cx| this.llama_toggle(cx)))
+                        }),
+                )
+                .when(!l.found.is_empty() && !running, |d| {
+                    d.child(div().flex().flex_wrap().gap(px(4.0)).children(l.found.iter().enumerate().map(|(i, f)| {
+                        let path = f.clone();
+                        let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        div()
+                            .id(("gguf", i))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.0))
+                            .bg(style::key())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::key_hover()))
+                            .child(label(name, style::muted()))
+                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                let p = path.clone();
+                                this.llama.file.update(cx, |i, cx| i.replace_text(p, cx));
+                                cx.notify();
+                            }))
+                    })))
+                })
+                .child(match (l.serving, &l.exited) {
+                    (Some(port), _) => label(format!("{} http://127.0.0.1:{port}/v1", t("llama_running")), style::text()),
+                    (None, Some(why)) => label(format!("{}  {why}", t("llama_exited")), style::muted()),
+                    _ => label(t("llama_exited"), style::faint()),
+                })
+            });
+        div()
+            .id("server")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(PAD))
+            .child(endpoint)
+            .child(snippets)
+            .child(log)
+            .child(llama)
+            .into_any_element()
+    }
+
+    fn render_main(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let needs_engine = matches!(self.tab, Tab::Installed | Tab::Running | Tab::Chat | Tab::Server);
+        if needs_engine && !self.engine.installed() && self.version.is_none() {
+            return self.render_install(cx);
+        }
+        match self.tab {
+            Tab::Library => self.render_library(cx),
+            Tab::Installed => self.render_installed(cx),
+            Tab::Running => self.render_running(cx),
+            Tab::Chat => self.render_chat(cx),
+            Tab::Server => self.render_server(cx),
+        }
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let base = div().h(px(STATUS_H)).flex_none().px(px(PAD + 4.0)).flex().items_center().gap(px(12.0)).border_t_1().border_color(style::edge());
+        if let Some(c) = &self.confirm {
+            let (text, yes_icon, yes, destructive) = match c {
+                Confirm::Delete(m) => (format!("{} {m}?", t("delete_ask")), Icon::Trash, t("delete"), true),
+                Confirm::Lan => (t("lan_ask").to_string(), Icon::Network, t("open_lan"), true),
+                Confirm::Install(p) => (format!("{} {}?", t("install_ask"), p.name()), Icon::Terminal, t("install"), false),
+            };
+            let ink = if destructive { style::red() } else { style::accent() }; // red: DESTRUCTIVE (delete, open to the network)
+            return base
+                .child(icon(Icon::Alert, 14.0, ink))
+                .child(label(text, style::text()).min_w_0().truncate())
+                .child(div().flex_1())
+                .child(plain("c-yes", yes_icon, yes, ink).on_click(cx.listener(|this, _e, _w, cx| this.confirm_yes(cx))))
+                .child(plain("c-no", Icon::Close, t("cancel"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                })))
+                .into_any_element();
+        }
+        let status = self.status.as_ref().map(|s| {
+            let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
+            div().flex().items_center().gap(px(6.0)).min_w_0().child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink).truncate())
+        });
+        base.when(self.engine.installed() && !self.api_up(), |d| d.child(icon(Icon::Info, 13.0, style::faint())).child(label(t("api_down"), style::faint())))
+            .child(div().flex_1())
+            .children(status)
+            .into_any_element()
+    }
+}
+
+fn switch(id: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(40.0))
+        .h(px(22.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px(px(3.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .when(on, |d| d.bg(style::accent()).justify_end())
+        .when(!on, |d| d.bg(style::key()).justify_start())
+        .child(div().size(px(16.0)).rounded(px(4.0)).bg(if on { style::accent_ink() } else { style::key_hover() }))
+}
+
+/// "8.9M", "120K".
+fn compact(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{:.0}K", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+impl Render for Models {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.last_drawn = Instant::now();
+        div()
+            .id("os-models")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(chrome::window_fill())
+            .text_color(style::text())
+            .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
+            .child(self.render_header(cx))
+            .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_main(cx))))
+            .child(self.render_status(cx))
+    }
+}
+
+impl Drop for Models {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.llama.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        for p in &self.pulls {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--help" || a == "-h") {
+        println!("usage: os-models [--class NAME]\n  The local AI manager (Ollama). --class sets the Wayland app id (default os-models).");
+        return;
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let args: Vec<String> = std::env::args().collect();
+    let app_id = args.iter().position(|a| a == "--class").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "os-models".into());
+    gpui_platform::application().run(move |cx: &mut App| {
+        os_ui::look::watch(cx);
+        os_ui::input::bind_keys(cx);
+        let bounds = Bounds::centered(None, gpui::size(px(1180.0), px(800.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("Models".into()), ..Default::default() }),
+            app_id: Some(app_id.clone()),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            let view = cx.new(|cx| Models::new(gpu::Root::system(), window, cx));
+            view.update(cx, |m, cx| m.start(cx));
+            window.focus(&view.read(cx).focus.clone(), cx);
+            view
+        })
+        .expect("could not open the models window");
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+    });
+}

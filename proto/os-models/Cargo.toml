@@ -1,0 +1,25 @@
+[package]
+name = "os-models"
+version = "0.1.0"
+edition = "2021"
+
+# The local AI manager: Ollama (status, install through a terminal that asks, start and stop), the model
+# library (ollama.com and Hugging Face GGUF) with a fit estimate per quant, pulls, loaded models,
+# per-model settings, the API server, a quick chat, the OS agent hook and llama.cpp's llama-server.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
+os-ui = { path = "../os-ui" }
+serde_json = "1"
+# HTTP to the local Ollama, ollama.com and huggingface.co only (net.rs checks every URL).
+ureq = { version = "2", features = ["json"] }
+libc = "0.2"
+env_logger = "0.11"
+log = "0.4"
+
+# The offscreen shots (`cargo test shot -- --ignored`): GPUI's headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"
