@@ -358,6 +358,81 @@ hl.window_rule({
     max_size = { "(monitor_w-48)", "(monitor_h-184)" },
     move = { "((monitor_w-window_w)*0.5)", "(56+(monitor_h-168-window_h)*0.5)" },
 })
+
+-- The rule above only runs while a window opens. A window that turns floating later (Hyprland floats a
+-- toplevel that asks for a fixed size after it maps; Firefox's first window did, at 1024x768 from y -28,
+-- over the bar) is fitted here: capped to the work area (the monitor less what the bar and the dock
+-- reserve) and centred in it when any edge sticks out. Fullscreen windows are left alone.
+local function os_xy(v)
+    if type(v) ~= "table" then
+        return nil
+    end
+    return tonumber(v.x or v[1]), tonumber(v.y or v[2])
+end
+local function os_work_area(m)
+    local mx, my = os_xy(m.position)
+    local scale = tonumber(m.scale) or 1
+    local mw, mh = tonumber(m.width), tonumber(m.height)
+    if not (mx and my and mw and mh) or scale <= 0 then
+        return nil
+    end
+    local r = type(m.reserved) == "table" and m.reserved or {}
+    local left = tonumber(r.left or r[1]) or 0
+    local top = tonumber(r.top or r[2]) or 56
+    local right = tonumber(r.right or r[3]) or 0
+    local bottom = tonumber(r.bottom or r[4]) or 112
+    return mx + left, my + top, mw / scale - left - right, mh / scale - top - bottom
+end
+local function os_fit_float(w)
+    if not (w and w.floating and w.monitor) or (tonumber(w.fullscreen) or 0) ~= 0 then
+        return
+    end
+    local addr = tostring(w.address or "")
+    if not addr:match("^0x%x+$") then
+        return
+    end
+    local ax, ay, aw, ah = os_work_area(w.monitor)
+    local x, y = os_xy(w.at)
+    local sw, sh = os_xy(w.size)
+    if not (ax and x and sw) then
+        return
+    end
+    local sel = "address:" .. addr
+    local nw, nh = math.min(sw, math.floor(aw - 48)), math.min(sh, math.floor(ah - 16))
+    if nw ~= sw or nh ~= sh then
+        hl.dispatch(hl.dsp.window.resize({ x = nw, y = nh, window = sel }))
+    end
+    if nw ~= sw or nh ~= sh or x < ax or y < ay or x + nw > ax + aw or y + nh > ay + ah then
+        local cx = math.floor(ax + (aw - nw) / 2)
+        local cy = math.floor(ay + (ah - nh) / 2)
+        hl.dispatch(hl.dsp.window.move({ x = cx, y = cy, window = sel }))
+    end
+end
+-- A browser's main window tiles on a tiled workspace like any app (its dialogs and picture-in-picture
+-- keep floating: their first titles differ). Floating workspaces float it themselves (os-slots.lua).
+local function os_tile_browser(w)
+    local class = tostring(w and w.class or ""):lower()
+    local first = tostring(w and w.initial_title or "")
+    if w and w.floating and (class == "firefox" or class == "chromium" or class == "google-chrome")
+        and (first == "Mozilla Firefox" or first == "Chromium" or first == "Google Chrome" or first == "") then
+        local spec = w.workspace and OS_WS and OS_WS[w.workspace.id]
+        if not (spec and spec.mode == "floating") then
+            hl.dispatch(hl.dsp.window.float({ action = "unset", window = "address:" .. tostring(w.address) }))
+            return true
+        end
+    end
+    return false
+end
+pcall(hl.on, "window.open", function(w)
+    local ok, tiled = pcall(os_tile_browser, w)
+    if not (ok and tiled) then
+        pcall(os_fit_float, w)
+    end
+end)
+pcall(hl.on, "window.update_state", function(w)
+    pcall(os_fit_float, w)
+end)
+
 hl.window_rule({
     name = "os-float-prompts",
     match = { class = "^(xdg-desktop-portal-.*|hyprpolkitagent|hyprland-polkit-agent|polkit-gnome-authentication-agent-1|org\\.kde\\.polkit-kde-authentication-agent-1|gcr-prompter|pinentry-.*)$" },
