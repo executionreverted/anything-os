@@ -1,0 +1,12 @@
+[package]
+name = "os-notes"
+version = "0.1.0"
+edition = "2021"
+description = "The second brain: the user's Markdown vault (Obsidian's), its links, tags, daily notes and search"
+
+# Shared by os-mcp (the notes_* tools), os-shell (the vault tiles' data and writes) and os-note (the
+# note view). No GPUI here.
+[dependencies]
+serde_json = "1"
+chrono = "0.4"
+regex = "1"
