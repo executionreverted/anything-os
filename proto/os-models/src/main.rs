@@ -37,6 +37,7 @@ mod gpu;
 mod hf;
 mod i18n;
 mod import;
+mod imports;
 mod library;
 mod llamacpp;
 #[cfg(test)]
@@ -332,6 +333,10 @@ struct Models {
     /// The new name being typed for a copy or a rename.
     naming: Option<(NameOp, Entity<TextInput>)>,
     import: Option<ImportForm>,
+    /// The models made from a GGUF file (they are re-imported, never pulled).
+    imports: imports::Imports,
+    /// The model being re-imported from its file.
+    reimporting: Option<String>,
     // Chat.
     chat_model: Option<String>,
     chat_input: Entity<TextInput>,
@@ -455,6 +460,8 @@ impl Models {
             show_modelfile: false,
             naming: None,
             import: None,
+            imports: imports::Imports::default(),
+            reimporting: None,
             chat_model: None,
             chat_input,
             messages: Vec::new(),
@@ -497,6 +504,7 @@ impl Models {
         // The downloads left from last time, paused (only the real window reads and writes the file).
         self.persist = true;
         self.queue = downloads::load(&downloads::state_path());
+        self.imports = imports::load(&imports::state_path());
         self.refresh(true, cx);
         self.run_search(cx);
         cx.spawn(async move |this, cx| loop {
@@ -706,6 +714,11 @@ impl Models {
         if !names::model_ok(&model) {
             return;
         }
+        // An import has nothing to pull from; its update is a re-import.
+        if self.imports.is_import(&model) {
+            self.set_status(t("import_no_pull"), true, cx);
+            return;
+        }
         if self.queue.add(&model, size_hint) {
             self.queue_changed(cx);
         }
@@ -863,7 +876,55 @@ impl Models {
         if self.selected.as_ref() == Some(&model) {
             self.selected = None;
         }
-        self.work(cx, move || ollama::delete(&base, &model).map(|_| format!("{} {model}", t("deleted"))), |v, r, cx| v.report(r, cx));
+        self.work(cx, move || ollama::delete(&base, &model).map(|_| model), |v, r, cx| {
+            let r = r.map(|model| {
+                if v.imports.remove(&model) {
+                    v.imports_changed();
+                }
+                format!("{} {model}", t("deleted"))
+            });
+            v.report(r, cx)
+        });
+    }
+
+    /// Keeps the import records in their file (the real window only).
+    fn imports_changed(&mut self) {
+        if self.persist {
+            imports::save(&imports::state_path(), &self.imports);
+        }
+    }
+
+    /// Makes an imported model again from the file it came from, under the same name (the engine
+    /// replaces it). Never a pull: there is nothing to pull it from.
+    fn reimport(&mut self, model: String, cx: &mut Context<Self>) {
+        let Some(rec) = self.imports.get(&model).cloned() else { return };
+        if self.reimporting.is_some() || !self.api_up() {
+            return;
+        }
+        let path = std::path::PathBuf::from(&rec.file);
+        if let Err(k) = import::check_file(&path) {
+            self.set_status(format!("{}: {}", t(k), rec.file), true, cx);
+            return;
+        }
+        // The engine lists "name:latest"; the import is made under the name it was given.
+        let name = model.strip_suffix(":latest").unwrap_or(&model).to_string();
+        self.reimporting = Some(model.clone());
+        self.set_status(format!("{} {model}…", t("reimporting")), false, cx);
+        let base = self.base.clone();
+        self.work(
+            cx,
+            move || import::run(&base, &path, &name, &rec.system, Arc::new(AtomicBool::new(false)), |_| {}),
+            move |v, r, cx| {
+                v.reimporting = None;
+                if v.shown.as_ref().is_some_and(|(n, _)| n == &model) {
+                    v.shown = None;
+                }
+                if v.selected.as_ref() == Some(&model) {
+                    v.select(model.clone(), cx);
+                }
+                v.report(r.map(|_| format!("{} {model}", t("reimported"))), cx);
+            },
+        );
     }
 
     /// Selects an installed model and reads its details.
@@ -931,6 +992,7 @@ impl Models {
         let typed = f.name.read(cx).text().trim().to_ascii_lowercase();
         let name = if typed.is_empty() { import::name_from_file(&path) } else { typed };
         let system = f.system.read(cx).text().to_string();
+        let record = (path.to_string_lossy().into_owned(), system.clone());
         let fail = |f: &mut ImportForm, e: String| *f.step.lock().unwrap() = Some(import::Step::Failed(e));
         if let Err(k) = import::check_file(&path) {
             fail(f, t(k).to_string());
@@ -965,6 +1027,8 @@ impl Models {
                     });
                 }
                 if let Ok(n) = r {
+                    v.imports.add(&n, &record.0, &record.1);
+                    v.imports_changed();
                     v.selected = Some(n);
                     v.refresh(false, cx);
                 }
@@ -1004,6 +1068,7 @@ impl Models {
             return;
         }
         let base = self.base.clone();
+        let from_name = from.clone();
         self.naming = None;
         self.work(
             cx,
@@ -1016,6 +1081,13 @@ impl Models {
             },
             move |v, r, cx| match r {
                 Ok(to) => {
+                    let moved = match op {
+                        NameOp::Copy => v.imports.copy(&from_name, &to),
+                        NameOp::Rename => v.imports.rename(&from_name, &to),
+                    };
+                    if moved {
+                        v.imports_changed();
+                    }
                     v.select(to.clone(), cx);
                     v.report(Ok(format!("{} {to}", t(if op == NameOp::Copy { "copied_as" } else { "renamed_to" }))), cx);
                 }
@@ -2150,10 +2222,23 @@ impl Models {
                         kit::text_key("agent-main", Some(Icon::Bot), t("as_main"), false).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n2.clone(), true, cx)))
                     }),
             );
-        let can_update = ollama::pullable(name) && !self.downloading(name);
+        // An import is made again from its file (while the file is there); a pulled model updates.
+        let imported = self.imports.get(name).map(|r| std::path::Path::new(&r.file).is_file());
+        let pullable = ollama::pullable(name) && imported.is_none();
+        let can_update = pullable && !self.downloading(name);
+        let can_reimport = imported == Some(true) && self.reimporting.is_none();
         let keys = kit::cluster()
-            .when(ollama::pullable(name), |d| {
+            .when(pullable, |d| {
                 d.child(Key::new("d-update", Icon::Refresh, t("update")).enabled(can_update).el().when(can_update, |k| k.on_click(cx.listener(move |this, _e, _w, cx| this.pull(n3.clone(), 0, cx)))))
+            })
+            .when_some(imported, |d, there| {
+                let n = n.clone();
+                d.child(
+                    Key::new("d-reimport", Icon::FilePlus, t(if there { "reimport" } else { "reimport_gone" }))
+                        .enabled(can_reimport)
+                        .el()
+                        .when(can_reimport, |k| k.on_click(cx.listener(move |this, _e, _w, cx| this.reimport(n.clone(), cx)))),
+                )
             })
             .child(Key::new("d-copy", Icon::Copy, t("copy_as")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Copy)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Copy, w, cx))))
             .child(Key::new("d-rename", Icon::Rename, t("rename")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Rename)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Rename, w, cx))))
