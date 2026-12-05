@@ -2504,12 +2504,12 @@ impl Models {
                 let name = m.name.clone();
                 div()
                     .id(("chat-model", i))
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .px(px(10.0))
                     .flex()
                     .flex_none()
                     .items_center()
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
                     .when(on, |d| d.bg(style::text()))
                     .when(!on, |d| d.bg(style::key()).hover(|s| s.bg(style::key_hover())))
@@ -2550,7 +2550,9 @@ impl Models {
         }
         let tps = self.last_tps.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into());
         let readout = div()
+            .h(px(28.0))
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(8.0))
             .child(if dotmatrix::supports(&tps) { dotmatrix::dot_text(&tps, 2.5, style::text(), style::dot_off_tile()) } else { label(tps.clone(), style::text()).into_any_element() })
@@ -2567,9 +2569,10 @@ impl Models {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(10.0))
-                    .child(div().id("chat-models").flex_1().min_w_0().flex().gap(px(4.0)).overflow_x_scroll().children(models))
+                    // Every model shows, the picked one too: the chips wrap instead of scrolling out of sight.
+                    .child(div().flex_1().min_w_0().flex().flex_wrap().gap(px(4.0)).children(models))
                     .child(readout)
                     .child(key("chat-clear", Icon::Plus, "clear", style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
                         if this.run.is_none() {
@@ -2681,7 +2684,7 @@ impl Models {
             };
             panel()
                 .child(head(Icon::Power, "service"))
-                .child(kit::row(t("state"), label(format!("{state} · {scope}{}", if version.is_empty() { String::new() } else { format!(" · {version}") }), style::text())))
+                .child(kit::row(t("state"), label(format!("{state} · {scope}{}", if version.is_empty() { String::new() } else { format!(" · {version}") }), style::text()).min_w_0().truncate()))
                 .child(kit::row(
                     t("actions"),
                     kit::cluster()
@@ -2765,7 +2768,7 @@ impl Models {
         let free = downloads::free_bytes(std::path::Path::new(&dir)).map(size_text).map(|f| format!("{f} {}", t("free_on_disk"))).unwrap_or_default();
         let storage = panel()
             .child(head(Icon::HardDrive, "storage"))
-            .child(kit::row(t("models_dir"), label(format!("{dir}{}", if free.is_empty() { String::new() } else { format!(" · {free}") }), style::text())))
+            .child(kit::row(t("models_dir"), label(format!("{dir}{}", if free.is_empty() { String::new() } else { format!(" · {free}") }), style::text()).min_w_0().truncate()))
             .child(kit::row(t("move_to"), div().flex_1().flex().items_center().gap(px(kit::m::KEY_GAP)).child(div().flex_1().child(input_box(&self.models_input))).child(browse_key("dir-browse", "browse_dir").on_click({
                 let field = self.models_input.clone();
                 cx.listener(move |this, _e, window, cx| this.browse(field.clone(), true, "move_to", window, cx))
@@ -2924,7 +2927,7 @@ impl Models {
                     .gap(px(10.0))
                     .child(head(Icon::Terminal, "llama"))
                     .child(label(t(if l.installed { "llama_note" } else { "llama_missing" }), style::faint()).flex_1())
-                    .when(l.installed, |d| d.child(switch("llama-on", l.on).on_click(cx.listener(|this, _e, _w, cx| {
+                    .when(l.installed, |d| d.child(kit::switch("llama-on", l.on).on_click(cx.listener(|this, _e, _w, cx| {
                         this.llama.on = !this.llama.on;
                         cx.notify();
                     })))),
@@ -3030,7 +3033,12 @@ impl Models {
         }
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The status bar, only when it has something to say (a confirm, a result, the API down).
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let api_down = self.engine.installed() && !self.api_up();
+        if self.confirm.is_none() && self.status.is_none() && !api_down {
+            return None;
+        }
         let base = kit::status_bar();
         if let Some(c) = &self.confirm {
             let (text, yes_icon, yes, destructive) = match c {
@@ -3049,33 +3057,15 @@ impl Models {
                     this.confirm = None;
                     cx.notify();
                 })))
-                .into_any_element();
+                .into_any_element()
+                .into();
         }
         let status = self.status.as_ref().map(|s| {
             let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
             div().flex().items_center().gap(px(6.0)).min_w_0().child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink).truncate())
         });
-        base.when(self.engine.installed() && !self.api_up(), |d| d.child(icon(Icon::Info, 13.0, style::faint())).child(label(t("api_down"), style::faint())))
-            .child(div().flex_1())
-            .children(status)
-            .into_any_element()
+        Some(base.when(api_down, |d| d.child(icon(Icon::Info, 13.0, style::faint())).child(label(t("api_down"), style::faint()))).child(div().flex_1()).children(status).into_any_element())
     }
-}
-
-fn switch(id: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(40.0))
-        .h(px(22.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .px(px(3.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .when(on, |d| d.bg(style::accent()).justify_end())
-        .when(!on, |d| d.bg(style::key()).justify_start())
-        .child(div().size(px(16.0)).rounded(px(4.0)).bg(if on { style::accent_ink() } else { style::key_hover() }))
 }
 
 /// The words of a capability ("tools" → cap_tools).
@@ -3134,7 +3124,7 @@ impl Render for Models {
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
             .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_main(cx))))
-            .child(self.render_status(cx))
+            .children(self.render_status(cx))
             .children(self.picker.clone())
     }
 }

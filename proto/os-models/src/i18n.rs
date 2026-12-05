@@ -134,7 +134,7 @@ pub fn t(key: &'static str) -> &'static str {
         "api_down" => ("The API does not answer", "API yanıt vermiyor"),
         "gpu" => ("GPU", "GPU"),
         "cpu_only" => ("CPU only", "Yalnız işlemci"),
-        "vram" => ("Vram", "Vram"),
+        "vram" => ("VRAM", "VRAM"),
         "ram" => ("Memory", "Bellek"),
         "integrated" => ("Integrated, shares memory", "Tümleşik, belleği paylaşır"),
         "no_driver" => ("Its driver is not loaded", "Sürücüsü yüklü değil"),
