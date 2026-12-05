@@ -81,10 +81,12 @@ fn grab_audio(cx: &Cx) -> Result<Value, String> {
         // Beside the key: the newest job, its percent or its age.
         row(vec![(4, el("Keypad", json!({ "key": "grab", "columns": 1, "keys": [key] }))), (8, jobs_list(cx, Some(1)))])
     } else {
-        // The key over how many are under way.
+        // The key beside how many are under way, and how many are done.
+        let count = el("Metric", json!({ "key": "count", "label": cx.t("Getting", "İniyor"), "value": "{{active}}", "delta": format!("{{{{done}}}} {}", cx.t("done", "bitti")) }));
         let mut b = key;
         b["key"] = json!("grab");
-        col(vec![el("Button", b), el("Badge", json!({ "key": "active", "icon": "download", "text": "{{active}}" }))])
+        // Two halves (a one-cell body is narrower than twelve grid columns and their gaps).
+        json!({ "type": "Stack", "props": { "direction": "horizontal", "gap": 16 }, "children": [el("Button", b), count] })
     };
     Ok(json!({ "title": cx.t("Grab audio", "Sesi kap"), "spec": spec, "source": jobs_source() }))
 }
