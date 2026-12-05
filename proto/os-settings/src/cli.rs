@@ -8,6 +8,8 @@
 //!   in ms, or the provider's error on stderr.
 //! - `os-settings region keyboard|zone|locale <value>` and `os-settings region detect`: the region steps
 //!   of setup (region.rs).
+//! - `os-settings agent local-url [URL]`: the local model endpoint (any OpenAI-compatible server); with
+//!   no URL prints the saved one, else saves it as `http(s)://host:port/v1` and prints that.
 //! - `os-settings theme NAME`: the colour theme (a shipped one or one of the user's own, os_ui::theme_file),
 //!   applied by os-theme too, as Settings > Appearance switches it.
 //! - `os-settings theme-list`: every theme, `NAME<TAB>DISPLAY NAME<TAB>shipped|custom|overridden<TAB>FAMILY`.
@@ -23,6 +25,18 @@ pub fn run(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) == Some("region") {
         let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
         return Some(match crate::region::run(&rest) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    if let Some(r) = agent_command(args) {
+        return Some(match r {
             Ok(out) => {
                 println!("{out}");
                 0
@@ -63,6 +77,21 @@ pub fn run(args: &[String]) -> Option<i32> {
             1
         }
     })
+}
+
+/// `agent local-url [URL]`: prints the saved local endpoint, or saves URL (host:port, with or without
+/// scheme and /v1) and prints it normalised. None: not an agent command.
+fn agent_command(args: &[String]) -> Option<Result<String, String>> {
+    let rest: Vec<&str> = args.iter().map(String::as_str).collect();
+    match rest.as_slice() {
+        ["agent", "local-url"] => Some(Ok(match providers::saved_local_url() {
+            u if u.is_empty() => providers::LOCAL_URLS[0].to_string(),
+            u => u,
+        })),
+        ["agent", "local-url", url] => Some(providers::save_local_url(url)),
+        ["agent", ..] => Some(Err("usage: os-settings agent local-url [URL]".into())),
+        _ => None,
+    }
 }
 
 /// The theme commands (None: not one of them). Ok holds what to print.
@@ -187,5 +216,29 @@ mod tests {
         assert_eq!(run(&["theme".into(), "plaid".into()]), Some(1), "an unknown theme changes nothing");
         assert_eq!(run(&["theme-resolve".into(), "--bogus".into()]), Some(1));
         assert_eq!(run(&["theme-resolve".into(), "paper".into(), "--os-theme".into()]), Some(0));
+    }
+    #[test]
+    fn local_url_command_and_round_trip() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(agent_command(&a(&["theme", "x"])).is_none());
+        assert!(agent_command(&a(&["agent"])).unwrap().is_err());
+        assert!(agent_command(&a(&["agent", "local-url", "a", "b"])).unwrap().is_err());
+        assert!(agent_command(&a(&["agent", "local-url", "ftp://x:1"])).unwrap().is_err(), "a bad address saves nothing");
+        // One test owns HOME: set, print, and the chain survives the save.
+        let home = std::env::temp_dir().join(format!("os-settings-localurl-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/os")).unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CACHE_HOME", home.join("cache"));
+        std::fs::write(home.join(".config/os/providers.json"), r#"{"chain":[{"model":"ollama/zai-org/glm-4.7-flash","on":true}]}"#).unwrap();
+        assert_eq!(agent_command(&a(&["agent", "local-url"])).unwrap().unwrap(), providers::LOCAL_URLS[0]);
+        assert_eq!(agent_command(&a(&["agent", "local-url", "192.168.1.5:1234"])).unwrap().unwrap(), "http://192.168.1.5:1234/v1");
+        assert_eq!(agent_command(&a(&["agent", "local-url"])).unwrap().unwrap(), "http://192.168.1.5:1234/v1");
+        assert_eq!(providers::saved_local_url(), "http://192.168.1.5:1234/v1");
+        let text = std::fs::read_to_string(home.join(".config/os/providers.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let e = providers::entries(&v);
+        assert_eq!(e[0].value(), "ollama/zai-org/glm-4.7-flash");
+        assert!(e[0].on, "the chain is kept when the endpoint changes");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

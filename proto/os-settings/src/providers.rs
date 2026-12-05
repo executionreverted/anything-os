@@ -209,9 +209,54 @@ fn list_models(url: &str) -> Result<Vec<String>, String> {
     Ok(v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect())
 }
 
-/// The local endpoint: the saved one, else the first of LOCAL_URLS that answers. Nothing is installed.
+/// A typed endpoint as the OpenAI-compatible base URL: `host:port`, `http(s)://host:port` and the same
+/// with `/v1` all become `http(s)://host:port/v1` (http when no scheme is typed).
+pub fn normalize_url(typed: &str) -> Result<String, String> {
+    let t = typed.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return Err(crate::i18n::t("local_url_bad").to_string());
+    }
+    let (scheme, rest) = match t.split_once("://") {
+        Some((s, r)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => (s.to_ascii_lowercase(), r),
+        Some(_) => return Err(crate::i18n::t("local_url_bad").to_string()),
+        None => ("http".to_string(), t),
+    };
+    let rest = rest.trim_end_matches('/');
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || host.starts_with(':') || host.contains('@') {
+        return Err(crate::i18n::t("local_url_bad").to_string());
+    }
+    let path = rest[host.len()..].trim_end_matches('/');
+    let path = path.strip_suffix("/v1").unwrap_or(path);
+    Ok(format!("{scheme}://{host}{path}/v1"))
+}
+
+/// The local endpoint as saved ("" when none).
+pub fn saved_local_url() -> String {
+    saved()["local_url"].as_str().unwrap_or("").to_string()
+}
+
+/// Saves a typed endpoint through the same file as the provider list (chain and task rules kept);
+/// returns the normalised URL.
+pub fn save_local_url(typed: &str) -> Result<String, String> {
+    let url = normalize_url(typed)?;
+    let v = saved();
+    save(&entries(&v), &url, &task_rules(&v))?;
+    Ok(url)
+}
+
+/// The models a typed endpoint lists, for the Test key: how many, or why not.
+pub fn probe(typed: &str) -> Result<usize, String> {
+    list_models(&normalize_url(typed)?).map(|m| m.len())
+}
+
+/// The local endpoint: the saved one (and only it), else the first of LOCAL_URLS that answers. Nothing is installed.
 fn detect_local(saved: Option<&str>) -> (String, Result<Vec<String>, String>) {
-    let urls: Vec<&str> = saved.into_iter().chain(LOCAL_URLS).collect();
+    let saved = saved.map(str::trim).filter(|s| !s.is_empty());
+    let urls: Vec<&str> = match saved {
+        Some(s) => vec![s],
+        None => LOCAL_URLS.to_vec(),
+    };
     let mut first_err = None;
     for url in &urls {
         match list_models(url) {
@@ -434,6 +479,29 @@ mod tests {
         assert!(e[2].on);
         assert!(e[3..].iter().all(|x| !x.on && x.model.is_empty()));
         assert_eq!(entries(&Value::Null).len(), CATALOG.len());
+    }
+
+    #[test]
+    fn urls_normalise() {
+        let n = |t: &str| normalize_url(t).unwrap();
+        assert_eq!(n("localhost:11434"), "http://localhost:11434/v1");
+        assert_eq!(n("  192.168.1.20:1234/v1/ "), "http://192.168.1.20:1234/v1");
+        assert_eq!(n("http://box.lan:8080"), "http://box.lan:8080/v1");
+        assert_eq!(n("HTTPS://host.example/v1"), "https://host.example/v1");
+        assert_eq!(n("http://host:9/openai"), "http://host:9/openai/v1");
+        assert_eq!(n("http://host:9/openai/v1"), "http://host:9/openai/v1");
+        for bad in ["", "  ", "ftp://host:1", "http://", ":8080", "a b:1", "http://u:p@host:1"] {
+            assert!(normalize_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn model_ids_with_slash_and_at_keep_their_value() {
+        for id in ["zai-org/glm-4.7-flash", "qwen3.8-27b@q4_k_m", "llama3.2:3b"] {
+            let text = format!(r#"{{"chain":[{{"model":"ollama/{id}","on":true}}]}}"#);
+            let e = entries(&serde_json::from_str(&text).unwrap());
+            assert_eq!((e[0].model.as_str(), e[0].value()), (id, format!("ollama/{id}")));
+        }
     }
 
     #[test]

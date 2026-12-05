@@ -110,6 +110,8 @@ pub enum Field {
     Password,
     HiddenSsid,
     AgentCmd,
+    /// The local model endpoint (Agent page).
+    LocalUrl,
     Secret,
     Picker,
     Ws(sections::workspaces::WsText),
@@ -134,7 +136,7 @@ fn multi_line(f: Field) -> bool {
     matches!(f, Field::Job(sections::jobs::JobText::Prompt) | Field::Ws(sections::workspaces::WsText::Brief) | Field::MemEdit | Field::KeyText)
 }
 
-const FIELDS: [Field; 27] = {
+const FIELDS: [Field; 28] = {
     use sections::calendar::CalText;
     use sections::jobs::JobText;
     use sections::workspaces::WsText;
@@ -142,6 +144,7 @@ const FIELDS: [Field; 27] = {
         Field::Password,
         Field::HiddenSsid,
         Field::AgentCmd,
+        Field::LocalUrl,
         Field::Secret,
         Field::Picker,
         Field::Ws(WsText::LabelEn),
@@ -273,6 +276,10 @@ pub struct Settings {
     // agent, permissions
     pub agent: Load<agent::AgentCfg>,
     pub cmd_edit: String,
+    /// The local endpoint field, its Test result (Some(None): running) and whether a saved change waits for a reconnect.
+    pub local_edit: String,
+    pub local_test: Option<Option<Result<usize, String>>>,
+    pub local_changed: bool,
     pub secret_name: Option<String>,
     pub secret_edit: String,
     /// The provider row (CATALOG index) the key field opened from; None: the API KEYS module.
@@ -329,7 +336,11 @@ impl Settings {
         let mut inputs = HashMap::new();
         for f in FIELDS {
             let input = cx.new(|cx| {
-                let mut i = TextInput::new(cx, if f == Field::SttPath { "/path/to/ggml-small.bin" } else { "" });
+                let mut i = TextInput::new(cx, match f {
+                    Field::SttPath => "/path/to/ggml-small.bin",
+                    Field::LocalUrl => "http://localhost:11434/v1",
+                    _ => "",
+                });
                 // Text people write more than a line of (a job's prompt, a workspace's brief, a memory, a
                 // shortcut's prompt) wraps and grows to four rows; Enter still saves, Shift+Enter breaks the line.
                 if multi_line(f) {
@@ -421,6 +432,9 @@ impl Settings {
             apps: Load::Loading,
             agent: Load::Loading,
             cmd_edit: String::new(),
+            local_edit: String::new(),
+            local_test: None,
+            local_changed: false,
             secret_name: None,
             secret_edit: String::new(),
             secret_row: None,
@@ -750,6 +764,7 @@ impl Settings {
             Field::Password => Some(&mut self.password),
             Field::HiddenSsid => Some(&mut self.ssid_edit),
             Field::AgentCmd => Some(&mut self.cmd_edit),
+            Field::LocalUrl => Some(&mut self.local_edit),
             Field::Secret => Some(&mut self.secret_edit),
             Field::Picker => self.picker.as_mut().map(|p| &mut p.query),
             Field::Ws(t) => Some(&mut self.ws.texts[t as usize]),
@@ -786,6 +801,7 @@ impl Settings {
                 Field::Password => self.connect_wifi(cx),
                 Field::HiddenSsid => self.field = Some(Field::Password),
                 Field::AgentCmd => self.save_agent_cmd(cx),
+                Field::LocalUrl => self.save_local_url(cx),
                 Field::Secret => self.save_secret(cx),
                 Field::Ws(_) => self.save_ws(cx),
                 Field::KeyName | Field::KeyText => self.add_custom(cx),
@@ -808,6 +824,12 @@ impl Settings {
                     self.field = None;
                     if let Some(a) = self.agent.ready() {
                         self.cmd_edit = a.cmd.clone();
+                    }
+                }
+                Field::LocalUrl => {
+                    self.field = None;
+                    if let Some(a) = self.agent.ready() {
+                        self.local_edit = a.providers.local_url.clone();
                     }
                 }
                 Field::Secret => self.close_secret(),

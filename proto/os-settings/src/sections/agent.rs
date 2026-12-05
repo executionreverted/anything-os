@@ -19,6 +19,9 @@ impl Settings {
                 if this.field != Some(Field::AgentCmd) {
                     this.cmd_edit = c.cmd.clone();
                 }
+                if this.field != Some(Field::LocalUrl) {
+                    this.local_edit = c.providers.local_url.clone();
+                }
                 this.agent.replace(c)
             }
             Err(e) => {
@@ -45,6 +48,45 @@ impl Settings {
         }
         self.field = None;
         self.agent_write(cx, 2, i18n::t("saved_restart").to_string(), move || agent::save_cmd(&cmd));
+    }
+
+    /// Saves the typed local endpoint (normalised to .../v1), then re-reads the models it lists.
+    pub(crate) fn save_local_url(&mut self, cx: &mut Context<Self>) {
+        let typed = self.local_edit.trim().to_string();
+        self.field = None;
+        self.agent_msg_at = 9;
+        let before = self.agent.ready().map(|a| a.providers.local_url.clone()).unwrap_or_default();
+        self.local_test = None;
+        self.bg(cx, move || providers::save_local_url(&typed), move |this, r, cx| {
+            match r {
+                Ok(url) => {
+                    this.local_changed |= url != before;
+                    this.local_edit = url;
+                    this.agent_msg = Some(Ok(i18n::t("saved").to_string()));
+                }
+                Err(e) => this.agent_msg = Some(Err(e)),
+            }
+            this.load_agent(cx);
+        });
+    }
+
+    /// Asks the shell to reconnect the agent so it reads the new endpoint.
+    fn reconnect_for_local(&mut self, cx: &mut Context<Self>) {
+        self.agent_msg_at = 9;
+        self.bg(cx, agent::restart_agent, |this, r, _| match r {
+            Ok(()) => {
+                this.local_changed = false;
+                this.agent_msg = Some(Ok(i18n::t("agent_restarting").to_string()));
+            }
+            Err(e) => this.agent_msg = Some(Err(e)),
+        });
+    }
+
+    /// Lists the models of the typed endpoint off the UI thread (short timeout).
+    fn test_local_url(&mut self, cx: &mut Context<Self>) {
+        let typed = self.local_edit.clone();
+        self.local_test = Some(None);
+        self.bg(cx, move || providers::probe(&typed), |this, r, _| this.local_test = Some(Some(r)));
     }
 
     pub(crate) fn save_secret(&mut self, cx: &mut Context<Self>) {
@@ -131,6 +173,7 @@ impl Settings {
             b.push(p);
         }
         b.push(self.providers_module(&cfg, cx));
+        b.push(self.local_module(cx));
         b.push(self.tasks_module(&cfg, cx));
         b.push(self.prefs_module(&cfg, cx));
         b.push(self.keys_module(&cfg, cx));
@@ -231,6 +274,60 @@ impl Settings {
             .child(ui::label(i18n::t("harness_hint")).text_color(style::faint()))
             .when(std::env::var("OS_AGENT_CMD").is_ok(), |d| d.child(ui::error(i18n::t("env_agent_override"))))
             .when_some(self.agent_msg_for(2), |d, m| d.child(m))
+    }
+
+    /// The endpoint of any OpenAI-compatible local server; Enter or the key saves it.
+    fn local_module(&self, cx: &mut Context<Self>) -> Div {
+        let testing = self.local_test == Some(None);
+        let test = if testing || self.local_edit.trim().is_empty() {
+            ui::icon_key("local-test", Icon::Play, i18n::t("test")).opacity(0.4)
+        } else {
+            ui::icon_key("local-test", Icon::Play, i18n::t("test")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.test_local_url(cx);
+                cx.notify();
+            }))
+        };
+        let save = ui::icon_key("local-save", Icon::Check, i18n::t("save")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.save_local_url(cx);
+            cx.notify();
+        }));
+        let editing = self.field == Some(Field::LocalUrl);
+        let result = match &self.local_test {
+            Some(None) => Some(ui::status(i18n::t("testing"))),
+            Some(Some(Ok(n))) => Some(ui::status(i18n::tf("local_models", n))),
+            Some(Some(Err(e))) => Some(ui::error(e)),
+            None => None,
+        };
+        ui::module()
+            .child(ui::head(i18n::t("local_endpoint")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(text_box("local-url", self.input(Field::LocalUrl), editing).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.field = Some(Field::LocalUrl);
+                        cx.notify();
+                    }))))
+                    .child(test)
+                    .child(save),
+            )
+            .child(ui::label(i18n::t("local_hint")).text_color(style::faint()))
+            .when_some(result, |d, r| d.child(r.truncate()))
+            .when_some(self.agent_msg_for(9), |d, m| d.child(m))
+            .when(self.local_changed, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().flex_1().min_w_0().child(ui::note(i18n::t("local_changed"))))
+                        .child(ui::icon_key("local-reconnect", Icon::RotateCw, i18n::t("reconnect")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.reconnect_for_local(cx);
+                            cx.notify();
+                        }))),
+                )
+            })
     }
 
     /// Options the orb saved (model, effort, mode …): shown, and resettable to the harness default.

@@ -591,6 +591,22 @@ mod tests {
     }
 
     #[test]
+    fn local_model_ids_keep_slash_and_at() {
+        let v: Value = serde_json::from_str(
+            r#"{"chain":[{"model":"ollama/zai-org/glm-4.7-flash","on":true},{"model":"ollama/qwen3.8-27b@q4_k_m","on":true}],"local_url":"http://box.lan:1234/v1"}"#,
+        )
+        .unwrap();
+        let c = parse_chain(&v);
+        assert_eq!(c.models, s(&["ollama/zai-org/glm-4.7-flash", "ollama/qwen3.8-27b@q4_k_m"]));
+        assert!(c.models.iter().all(|m| provider(m) == LOCAL), "the provider is cut at the first slash");
+        let cfg: Value = serde_json::from_str(&local_config(&c).unwrap()).unwrap();
+        let models = &cfg["provider"]["ollama"]["models"];
+        assert_eq!(models["zai-org/glm-4.7-flash"]["name"], "zai-org/glm-4.7-flash");
+        assert!(models["qwen3.8-27b@q4_k_m"].is_object());
+        assert_eq!(cfg["provider"]["ollama"]["options"]["baseURL"], "http://box.lan:1234/v1");
+    }
+
+    #[test]
     fn chain_file() {
         let v: Value = serde_json::from_str(
             r#"{"chain":[{"model":"opencode/a-free","on":true},{"model":"openrouter/x/y","on":false},{"model":"ollama/llama3.2:3b"},{"model":"bad"}],"local_url":"http://127.0.0.1:8080/v1"}"#,
