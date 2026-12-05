@@ -646,30 +646,152 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         bar
     });
 
-    // The surfaces are as big as the screen they opened on. GPUI's layer surfaces do not follow a
-    // resize (it never reaches the compositor), so when the screen's size changes (a new resolution
-    // from Settings, another monitor) the shell quits and os-shell-start opens it again at the new
-    // size; the agent's session resumes as after an update.
-    let _ = (desktop, dock, bar);
+    // The surfaces follow the screen's size by themselves: an axis anchored to both edges is
+    // stretched by the compositor (the vendored backend asks for size 0 there), which sends the new
+    // size when the resolution changes. If a surface hasn't followed within FOLLOW_WAIT of a change,
+    // the shell quits and os-shell-start opens it again at the new size (the agent's session resumes
+    // as after an update), so a compositor that doesn't resize never leaves a part-screen shell.
+    let mut surfaces: Vec<(gpui::AnyWindowHandle, Stretch)> = vec![(desktop.into(), Stretch { w: true, h: true })];
+    if let Ok(d) = dock {
+        surfaces.push((d.into(), Stretch { w: true, h: false }));
+    }
+    if let Ok(b) = bar {
+        surfaces.push((b.into(), Stretch { w: true, h: false }));
+    }
     let rx = shell.read(cx).ws.active.watch();
     let view = shell.read(cx).ws.active.handle();
-    let opened = (f32::from(screen.width), f32::from(screen.height));
+    let mut last = monitor_sizes(&view.view().monitors);
     cx.spawn(async move |cx| {
         while rx.recv().await.is_ok() {
-            let Some(now) = crate::hyprws::screen_of(&view.view().monitors) else { continue };
-            if now == opened {
+            let now = monitor_sizes(&view.view().monitors);
+            if now.is_empty() || now == last {
                 continue;
             }
-            log::info!("[surfaces] the screen is {}x{} now (opened at {}x{}): reopening the shell", now.0, now.1, opened.0, opened.1);
-            cx.update(|cx| cx.quit());
-            break;
+            log::info!("[surfaces] the screens are {now:?} now (were {last:?})");
+            last = now;
+            let started = Instant::now();
+            loop {
+                cx.background_executor().timer(FOLLOW_POLL).await;
+                let monitors = monitor_sizes(&view.view().monitors);
+                let sizes: Vec<Option<(f32, f32)>> = surfaces
+                    .iter()
+                    .map(|(handle, _)| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                let s = window.viewport_size();
+                                (f32::from(s.width), f32::from(s.height))
+                            })
+                            .ok()
+                    })
+                    .collect();
+                // A surface that is gone (its window closed) has nothing to follow.
+                let all = surfaces.iter().zip(&sizes).all(|((_, stretch), s)| s.is_none_or(|s| followed(s, *stretch, &monitors)));
+                match verdict(started.elapsed(), all) {
+                    Verdict::Wait => continue,
+                    Verdict::Followed => {
+                        log::info!("[surfaces] the surfaces follow the screen: {sizes:?}");
+                        break;
+                    }
+                    Verdict::Restart => {
+                        log::warn!("[surfaces] the surfaces did not follow the screen {monitors:?} within {FOLLOW_WAIT:?} ({sizes:?}): reopening the shell");
+                        let _ = cx.update(|cx| cx.quit());
+                        return;
+                    }
+                }
+            }
         }
     })
     .detach();
     true
 }
 
+/// How long the surfaces have to take a new screen size before the shell reopens instead.
+const FOLLOW_WAIT: Duration = Duration::from_millis(1000);
+/// How often a surface's size is looked at while waiting.
+const FOLLOW_POLL: Duration = Duration::from_millis(100);
+/// Fractional scales round a stretched surface's logical size; a pixel or so is still a match.
+const FOLLOW_SLACK: f32 = 2.0;
+
+/// The axes of a surface the compositor stretches (anchored to both edges).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stretch {
+    pub w: bool,
+    pub h: bool,
+}
+
+/// The monitors' sizes in layout pixels, in Hyprland's order.
+fn monitor_sizes(monitors: &[crate::hyprws::Monitor]) -> Vec<(f32, f32)> {
+    monitors.iter().map(|m| (m.rect.2, m.rect.3)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0).collect()
+}
+
+/// Whether a surface of `size` has followed the screen: each stretched axis matches one monitor's
+/// size (the surface sits on one of them, not always the focused one).
+pub(crate) fn followed(size: (f32, f32), stretch: Stretch, monitors: &[(f32, f32)]) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() <= FOLLOW_SLACK;
+    monitors.iter().any(|m| (!stretch.w || near(size.0, m.0)) && (!stretch.h || near(size.1, m.1)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Not followed yet; look again.
+    Wait,
+    Followed,
+    /// Not followed within FOLLOW_WAIT: reopen the shell.
+    Restart,
+}
+
+/// What to do `elapsed` after a screen change, given whether every surface has followed it.
+pub(crate) fn verdict(elapsed: Duration, followed: bool) -> Verdict {
+    if followed {
+        Verdict::Followed
+    } else if elapsed < FOLLOW_WAIT {
+        Verdict::Wait
+    } else {
+        Verdict::Restart
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn open_layer_windows(_cx: &mut App, _shell: Entity<Shell>) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: Stretch = Stretch { w: true, h: true };
+    const WIDE: Stretch = Stretch { w: true, h: false };
+
+    #[test]
+    fn a_surface_follows_when_its_stretched_axes_match_a_monitor() {
+        let one = [(1920.0, 1080.0)];
+        assert!(followed((1920.0, 1080.0), FULL, &one));
+        // The dock and the bar keep their own height.
+        assert!(followed((1920.0, 760.0), WIDE, &one));
+        // Still the old resolution's width.
+        assert!(!followed((1024.0, 1080.0), FULL, &one));
+        assert!(!followed((1024.0, 760.0), WIDE, &one));
+        // A fractional scale rounds the logical size.
+        assert!(followed((1536.0, 863.0), FULL, &[(1536.0, 864.0)]));
+    }
+
+    #[test]
+    fn a_surface_on_another_monitor_has_followed_its_own() {
+        let two = [(2560.0, 1440.0), (1920.0, 1080.0)];
+        assert!(followed((1920.0, 1080.0), FULL, &two));
+        // Both axes must match the same monitor.
+        assert!(!followed((2560.0, 1080.0), FULL, &two));
+        assert!(!followed((1280.0, 1080.0), WIDE, &two));
+        assert!(!followed((1920.0, 1080.0), FULL, &[]));
+    }
+
+    #[test]
+    fn the_shell_waits_for_the_surfaces_then_reopens() {
+        assert_eq!(verdict(Duration::ZERO, true), Verdict::Followed);
+        assert_eq!(verdict(Duration::from_millis(300), false), Verdict::Wait);
+        assert_eq!(verdict(FOLLOW_WAIT - Duration::from_millis(1), false), Verdict::Wait);
+        assert_eq!(verdict(FOLLOW_WAIT, false), Verdict::Restart);
+        assert_eq!(verdict(FOLLOW_WAIT * 3, true), Verdict::Followed);
+    }
 }
