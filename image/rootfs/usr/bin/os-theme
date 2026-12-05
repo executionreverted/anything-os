@@ -1254,8 +1254,8 @@ EOF
 # Neovim: ~/.config/nvim/colors/os.lua, a colorscheme of its own, and lua/lualine/themes/os.lua, the status
 # line in the same colours (the user's init.lua / init.vim are never touched; a file without the marker is the
 # user's and is skipped). The default config (/usr/share/os/nvim, installed by os-nvim-setup) picks both.
-# Greys carry the syntax; colour only where it has a job: agent blue, action orange, alert red (the palette's
-# accent). Every ink is measured against the surfaces it lands on and pulled toward the text colour until it
+# Greys carry the syntax; colour only where it has a job: the theme's agent and action hues (blue and orange
+# when it names none), alert red (the palette's accent). Every ink is measured against the surfaces it lands on and pulled toward the text colour until it
 # reads: 4.5:1 for text, 3:1 for line numbers, borders and signs, 1.5:1 for decoration (indent guides,
 # whitespace marks). The editor background is transparent unless vim.g.os_transparent = false, so the
 # terminal's own shows through; floats, menus and the status line stay solid.

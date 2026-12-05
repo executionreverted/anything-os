@@ -940,6 +940,9 @@ pub fn os_theme_values(r: &Resolved) -> Vec<(String, String)> {
         ("muted", t.ink2),
         ("faint", t.ink3),
         ("accent", t.needs),
+        // The theme's own functional hues (os-theme's editor scheme uses them for action and agent).
+        ("action", t.action),
+        ("agent", t.agent),
     ]
     .into_iter()
     .map(|(k, c)| (k.to_string(), hex(c)))
@@ -1067,7 +1070,12 @@ mod tests {
         }
         // Paper's os-theme palette is the shipped /etc/os/theme/theme.toml palette.
         let defaults = std::fs::read_to_string(shipped().join("../../../../etc/os/theme/theme.toml")).unwrap();
-        for (k, v) in os_theme_values(&resolve("paper", &d)) {
+        let values = os_theme_values(&resolve("paper", &d));
+        for hue in ["action", "agent"] {
+            assert!(values.iter().any(|(k, _)| k == hue), "{hue} is printed for os-theme");
+        }
+        // The defaults file holds the palette keys; the hues are the theme's own and not in it.
+        for (k, v) in values.into_iter().filter(|(k, _)| !["action", "agent"].contains(&k.as_str())) {
             let line = format!("{k} = \"{v}\"");
             assert!(defaults.lines().any(|l| l.trim() == line), "{line} is the shipped default");
         }
