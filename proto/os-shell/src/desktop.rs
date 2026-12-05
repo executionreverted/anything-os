@@ -233,6 +233,45 @@ pub struct Drag {
     /// Pointer offset inside the tile when the drag started.
     pub(crate) grab: (f32, f32),
     pub moved: bool,
+    /// Pressed outside edit mode: a tap opens the tile, a move past `CASUAL_SLOP` drags it.
+    pub(crate) casual: bool,
+}
+
+/// How far a press travels (|dx| + |dy|, px) before it drags the tile: in edit mode, where every press is
+/// for arranging, and outside it, where a tap opens the tile and a hand's tremble must stay a tap.
+pub(crate) const EDIT_SLOP: f32 = 5.0;
+pub(crate) const CASUAL_SLOP: f32 = 10.0;
+
+/// The press that started at `start` drags its tile once the pointer is at `at`.
+pub(crate) fn press_drags(start: (f32, f32), at: (f32, f32), casual: bool) -> bool {
+    let slop = if casual { CASUAL_SLOP } else { EDIT_SLOP };
+    (at.0 - start.0).abs() + (at.1 - start.1).abs() > slop
+}
+
+/// What letting go of a press on a tile does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Release {
+    /// Over another workspace's cartridge: the tile moves there (tilews.rs).
+    ToWorkspace,
+    /// Dragged on the grid: it lands on its cell (a tile history event).
+    Land,
+    /// The corner grip let go without a move.
+    Nothing,
+    /// A tap in edit mode: select, or swap with the selected tile.
+    Select,
+    /// A tap outside edit mode: the tile opens.
+    Open,
+}
+
+/// The release of a press (`moved`: it went past its slop; `over_ws`: over a target cartridge).
+pub(crate) fn release_of(moved: bool, resize: bool, casual: bool, over_ws: bool) -> Release {
+    match (moved, resize) {
+        (true, false) if over_ws => Release::ToWorkspace,
+        (true, _) => Release::Land,
+        (false, true) => Release::Nothing,
+        (false, false) if casual => Release::Open,
+        (false, false) => Release::Select,
+    }
 }
 
 impl Desktop {
@@ -480,7 +519,8 @@ impl Shell {
             dy: ROW_H + GAP,
             cols: COLS,
             top: MARKS_TOP,
-            edit: self.desk.edit,
+            // Its cells show in edit mode, and while a tile is dragged outside it, where it could land.
+            edit: self.desk.edit || dragging.as_ref().is_some_and(|(_, resize, _)| !resize),
         });
         let mut ghost_rect = None;
 
@@ -810,7 +850,7 @@ impl Shell {
         self.desk.pointer = (x, y);
         let Some(d) = self.desk.drag.as_mut() else { return false };
         self.desk.motion.pointer(x, y);
-        if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 5.0 {
+        if !d.moved && press_drags(d.start, (x, y), d.casual) {
             d.moved = true;
             self.desk.selected = None;
             self.fx(Fx::DragLift, Some((x, y)));
@@ -876,7 +916,8 @@ impl Shell {
         let Some(d) = self.desk.drag.take() else { return released };
         let (cell, size) = (self.desk.drop_cell.take(), self.desk.resize_to.take());
         let to_ws = self.desk.ws_drop.take();
-        if let Some(ws) = to_ws.filter(|_| d.moved && !d.resize) {
+        let release = release_of(d.moved, d.resize, d.casual, to_ws.is_some());
+        if let (Release::ToWorkspace, Some(ws)) = (release, to_ws) {
             // Let go over another workspace's cartridge: the tile goes there (tilews.rs).
             if self.move_tile_to_ws(&d.id, ws) {
                 self.fx(Fx::DragDrop, Some(self.desk.pointer));
@@ -884,6 +925,8 @@ impl Shell {
                 // Not written: it springs back to its cell.
                 self.desk.motion.throw(&d.id);
             }
+        } else if release == Release::Open {
+            self.open_tapped(&d.id);
         } else if d.moved {
             // It springs from where the pointer left it into its cell. The move is a tile history event.
             self.desk.motion.throw(&d.id);
@@ -911,6 +954,14 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// A tap on a tile outside edit mode: the focus view opens (morphing from the tile's rect) when there
+    /// is more to see; otherwise the press travel was all that happens.
+    pub(crate) fn open_tapped(&mut self, id: &str) {
+        if self.desk.expanded.is_none() && self.can_expand(id) {
+            self.desk.open_tile(id);
+        }
     }
 
     /// The pointer moved while a widget from the catalog is held (desktop coordinates): its preview
@@ -1017,6 +1068,29 @@ mod tests {
         assert_eq!(t.len(), 2 * COLS as usize);
         assert!((t[t.len() - 1] - (left + 1320.0)).abs() < 1e-3);
         assert!(t.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_press_outside_edit_mode_is_a_tap_until_it_moves_past_its_slop() {
+        let start = (400.0, 300.0);
+        // A tremble while clicking stays a tap: the tile opens on the release.
+        for at in [(400.0, 300.0), (403.0, 302.0), (405.0, 305.0)] {
+            assert!(!press_drags(start, at, true), "{at:?}");
+            assert_eq!(release_of(false, false, true, false), Release::Open);
+        }
+        // Past the slop it drags: no open; on the grid it lands, over a cartridge it moves workspaces.
+        assert!(press_drags(start, (412.0, 300.0), true));
+        assert!(press_drags(start, (400.0, 280.0), true));
+        assert_eq!(release_of(true, false, true, false), Release::Land);
+        assert_eq!(release_of(true, false, true, true), Release::ToWorkspace);
+        // Edit mode keeps its shorter slop and its taps select.
+        assert!(press_drags(start, (403.0, 303.0), false));
+        assert!(!press_drags(start, (403.0, 303.0), true));
+        assert_eq!(release_of(false, false, false, false), Release::Select);
+        assert_eq!(release_of(true, false, false, true), Release::ToWorkspace);
+        // The grip resizes: never a workspace move, never an open.
+        assert_eq!(release_of(true, true, false, true), Release::Land);
+        assert_eq!(release_of(false, true, false, false), Release::Nothing);
     }
 
     #[test]

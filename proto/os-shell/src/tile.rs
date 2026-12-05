@@ -448,7 +448,7 @@ impl Shell {
                             cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                                 let p = (pixels(e.position.x), pixels(e.position.y));
                                 this.desk.pointer = p;
-                                this.desk.drag = Some(Drag { id: id_resize.clone(), resize: true, start: p, grab: (0.0, 0.0), moved: false });
+                                this.desk.drag = Some(Drag { id: id_resize.clone(), resize: true, start: p, grab: (0.0, 0.0), moved: false, casual: false });
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
@@ -467,24 +467,24 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                     this.desk.last_tile = Some(id_s.clone());
-                    if this.desk.edit {
-                        let p = (pixels(e.position.x), pixels(e.position.y));
+                    // Every press on the grid may become a drag (desktop.rs `press_drags`): in edit mode at
+                    // once, outside it once it moves past the threshold. Until then it is a tap, which drag_end
+                    // settles: edit mode selects or swaps, otherwise the tile opens.
+                    let p = (pixels(e.position.x), pixels(e.position.y));
+                    let casual = !this.desk.edit;
+                    if this.desk.edit || !this.desk.rail {
                         this.desk.pointer = p;
-                        this.desk.drag = Some(Drag { id: id_s.clone(), resize: false, start: p, grab: (p.0 - x, p.1 - y), moved: false });
+                        this.desk.drag = Some(Drag { id: id_s.clone(), resize: false, start: p, grab: (p.0 - x, p.1 - y), moved: false, casual });
                     }
-                    if !this.desk.edit {
+                    if casual {
                         this.canvas.keep.touch(&id_open);
                         this.focus_tile(&id_open);
-                        // Open the focus view (morphing from the tile's rect) only when there is more to see;
-                        // otherwise the press travel is all that happens.
+                        // The press travel shows at once; the focus view opens on the release (a tap).
                         this.desk.motion.press(&id_open);
-                        if this.desk.expanded.is_none() && this.can_expand(&id_open) {
-                            this.desk.open_tile(&id_open);
+                        if this.desk.rail {
+                            this.open_tapped(&id_open);
                         }
-                        cx.notify();
-                        return;
                     }
-                    // Edit mode: the press started a drag above; a press without movement is a tap (drag_end).
                     cx.notify();
                 }),
             )
