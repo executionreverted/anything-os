@@ -1,7 +1,7 @@
 # Installs fuzzel + playerctl, renders the theme (fuzzel.ini), reloads Hyprland, opens the launcher for a screenshot.
 set -u
 sudo pacman -S --needed --noconfirm fuzzel playerctl >/dev/null 2>&1 && echo "packages ok"
-[ -f /tmp/os-theme.new ] && sudo install -m 755 /tmp/os-theme.new /usr/local/bin/os-theme
+[ -f /tmp/os-theme.new ] && sudo install -m 755 /tmp/os-theme.new /usr/bin/os-theme
 if [ -f /tmp/hyprland.lua.new ]; then
   sudo install -m 644 /tmp/hyprland.lua.new /etc/os/hypr/.hyprland.lua.tmp && sudo mv -f /etc/os/hypr/.hyprland.lua.tmp /etc/os/hypr/hyprland.lua
 fi

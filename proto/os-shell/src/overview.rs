@@ -1671,7 +1671,7 @@ mod tests {
         assert!(binds.contains("id = \"workspace.list\", keys = { \"ALT + W\" }"));
         assert!(binds.contains("hl.define_submap(\"os-wslist\""));
         assert!(binds.contains("list_end(\"go \" .. k)"));
-        let ctl = include_str!("../../../image/rootfs/usr/local/bin/os-ctl");
+        let ctl = include_str!("../../../image/rootfs/usr/bin/os-ctl");
         assert!(ctl.contains("/overview $2"));
     }
 

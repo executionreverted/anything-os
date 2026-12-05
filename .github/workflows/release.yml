@@ -54,6 +54,9 @@ jobs:
       - name: Refuse to release without the public key
         run: test -s image/rootfs/etc/os/update.pub || { echo "commit image/rootfs/etc/os/update.pub first (see the header of this file)" >&2; exit 1; }
 
+      - name: No leftover /usr/local paths (the OS installs to /usr, proto/prefix.rs)
+        run: bash image/check-prefix.sh
+
       - name: Build (as image/build-shell-linux.sh)
         run: |
           MAXLINES=400 OS_ROOT="$GITHUB_WORKSPACE" OS_TARGET="$GITHUB_WORKSPACE/target" bash image/build-shell-linux.sh

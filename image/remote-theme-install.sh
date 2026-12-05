@@ -10,8 +10,8 @@ rm -rf /tmp/tf && mkdir -p /tmp/tf && tar -xf /tmp/theme-files.tar -C /tmp/tf
 sudo install -Dm644 /tmp/tf/etc/os/theme/theme.toml /etc/os/theme/theme.toml
 sudo install -Dm644 /tmp/tf/etc/os/theme/AGENT.md /etc/os/theme/AGENT.md
 sudo install -Dm644 /tmp/tf/etc/profile.d/os-theme.sh /etc/profile.d/os-theme.sh
-sudo install -Dm755 /tmp/tf/usr/local/bin/os-theme /usr/local/bin/os-theme
-sudo install -Dm755 /tmp/tf/usr/local/bin/os-lock /usr/local/bin/os-lock
+sudo install -Dm755 /tmp/tf/usr/bin/os-theme /usr/bin/os-theme
+sudo install -Dm755 /tmp/tf/usr/bin/os-lock /usr/bin/os-lock
 # hyprland.lua: atomic replace in the same folder
 sudo install -m644 /tmp/tf/etc/os/hypr/hyprland.lua /etc/os/hypr/.hyprland.lua.new
 sudo mv -f /etc/os/hypr/.hyprland.lua.new /etc/os/hypr/hyprland.lua

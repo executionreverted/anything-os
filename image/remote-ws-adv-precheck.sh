@@ -9,4 +9,4 @@ echo "os-ws processes: $(pgrep -fa os-ws | grep -v pgrep | cut -c1-100)"
 ls -la /tmp/ws-test /tmp/ws-adv 2>&1 | head -5
 df -h /tmp / | tail -2
 command -v os-term jq python3
-ls /usr/local/bin/os-ws /etc/os/workspaces 2>&1
+ls /usr/bin/os-ws /etc/os/workspaces 2>&1

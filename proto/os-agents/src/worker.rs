@@ -127,7 +127,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     for d in [".npm-global/bin", ".local/bin", ".opencode/bin", ".claude/local", ".bun/bin", ".cargo/bin"] {
         dirs.push(h.join(d));
     }
-    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin")); // prefix-ok: where npm -g and hand installs put agent CLIs
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 

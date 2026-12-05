@@ -17,7 +17,6 @@ pre_install() {
 }
 
 post_install() {
-  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
   cat <<'EOF'
 ==> os-desktop is installed. Nothing has changed in anyone's home folder yet.
     Start it: pick "OS (experimental)" in your display manager, or run os-desktop-session from a
@@ -34,12 +33,7 @@ pre_upgrade() {
   _warning
 }
 
-post_upgrade() {
-  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
-}
-
 post_remove() {
-  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
   cat <<'EOF'
 ==> os-desktop was removed. Backups in ~/.config/os-backup-*/ and the files the session wrote in
     home folders were left in place.

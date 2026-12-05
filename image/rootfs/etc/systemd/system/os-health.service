@@ -4,5 +4,5 @@ RequiresMountsFor=/mnt/drop
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/os-health --write
+ExecStart=/usr/bin/os-health --write
 StandardOutput=null

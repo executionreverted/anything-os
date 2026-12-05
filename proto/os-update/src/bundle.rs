@@ -19,9 +19,9 @@ pub struct Meta<'a> {
 }
 
 /// Programs go in as 0755; rootfs files keep the modes build-image.sh gives them (scripts in
-/// usr/local/{bin,sbin} 0755, everything else 0644), whatever the checkout's file modes are.
+/// usr/bin and usr/lib/os/bin 0755, everything else 0644), whatever the checkout's file modes are.
 fn rootfs_mode(rel: &str) -> u32 {
-    if rel.starts_with("usr/local/bin/") || rel.starts_with("usr/local/sbin/") {
+    if rel.starts_with("usr/bin/") || rel.starts_with("usr/lib/os/bin/") {
         0o755
     } else {
         0o644
@@ -184,7 +184,7 @@ pub mod tests {
             (bins.join("os-shell"), format!("shell {tag}")),
             (bins.join("os-term"), "term".to_string()),
             (root.join("etc/os/hypr/hyprland.lua"), format!("-- hypr {tag}")),
-            (root.join("usr/local/bin/os-shell-start"), format!("#!/bin/sh\n# {tag}")),
+            (root.join("usr/bin/os-shell-start"), format!("#!/bin/sh\n# {tag}")),
             (root.join("boot/grub/grub.cfg"), "nope".to_string()),
         ] {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -204,8 +204,8 @@ pub mod tests {
         let out = t.path().join("out");
         let (m, skipped) = pack(&bins, Some(&root), &meta("1.0.0"), &out).unwrap();
         assert_eq!(skipped, vec!["boot/grub/grub.cfg"]);
-        assert_eq!(m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["bin/os-shell", "bin/os-term", "rootfs/etc/os/hypr/hyprland.lua", "rootfs/usr/local/bin/os-shell-start"]);
-        assert_eq!(m.file("rootfs/usr/local/bin/os-shell-start").unwrap().mode, 0o755);
+        assert_eq!(m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["bin/os-shell", "bin/os-term", "rootfs/etc/os/hypr/hyprland.lua", "rootfs/usr/bin/os-shell-start"]);
+        assert_eq!(m.file("rootfs/usr/bin/os-shell-start").unwrap().mode, 0o755);
         assert_eq!(Manifest::parse(&fs::read(out.join("manifest.json")).unwrap()).unwrap(), m);
         let bundle = out.join(&m.bundle.name);
         check_bundle(&bundle, &m).unwrap();

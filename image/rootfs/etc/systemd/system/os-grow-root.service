@@ -5,7 +5,7 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/os-grow-root
+ExecStart=/usr/lib/os/bin/os-grow-root
 
 [Install]
 WantedBy=multi-user.target

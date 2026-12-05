@@ -57,7 +57,7 @@ quiet (the shell's own agent runs that way: it reports over ACP).
   (UserPromptSubmit, PermissionRequest, Notification, Stop, StopFailure) run `os-bell --harness claude`;
   the user's own hooks keep working alongside them.
 - Codex CLI: the user adds to `~/.codex/config.toml` (never write it for them; show the line):
-  `notify = ["/usr/local/bin/os-bell", "--harness", "codex"]` (done after each turn; it is the only
+  `notify = ["/usr/bin/os-bell", "--harness", "codex"]` (done after each turn; it is the only
   event `notify` sends). Approvals ring through os-term (below) when Codex's TUI notifications
   (`[tui] notifications`) come out as OSC 9, or through the idle guess.
 - OpenCode in a terminal: opt in with

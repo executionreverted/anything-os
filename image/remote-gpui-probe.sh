@@ -6,7 +6,7 @@ export OS_AGENT_CMD="true"   # no real agent for the probe
 for mode in single layer; do
   echo "===== $mode"
   if [ "$mode" = single ]; then export OS_SINGLE_WINDOW=1; else unset OS_SINGLE_WINDOW; fi
-  WAYLAND_DEBUG=1 RUST_LOG=info /usr/local/bin/os-shell > /tmp/probe-$mode.log 2>&1 &
+  WAYLAND_DEBUG=1 RUST_LOG=info /usr/bin/os-shell > /tmp/probe-$mode.log 2>&1 &
   pid=$!
   sleep 4
   echo "-- hyprland clients:"; hyprctl clients 2>/dev/null | grep -E 'class:|title:|mapped|size:' | head -8

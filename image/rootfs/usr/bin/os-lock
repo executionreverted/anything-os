@@ -71,14 +71,14 @@ esac
 
 pidof hyprlock >/dev/null && exit 0
 cfg=$HOME/.config/hypr
-/usr/local/bin/os-ctl away lock 2>/dev/null
+/usr/bin/os-ctl away lock 2>/dev/null
 if has_password "$USER"; then
   hyprlock --config "$cfg/hyprlock.conf"
-  /usr/local/bin/os-ctl away unlock 2>/dev/null
+  /usr/bin/os-ctl away unlock 2>/dev/null
   exit 0
 fi
 hyprlock --config "$cfg/hyprlock-open.conf"
-/usr/local/bin/os-ctl away unlock 2>/dev/null
+/usr/bin/os-ctl away unlock 2>/dev/null
 # Unlocked without a password: offer to set one. Its default action (the toast's key, or a click on
 # it) opens Settings › User. Waits in the background so os-lock returns at once.
 if grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; then

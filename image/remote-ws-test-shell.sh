@@ -13,14 +13,14 @@ mode() { stat -c %a "$1" 2>/dev/null; }
 
 SOCK=$XDG_RUNTIME_DIR/os-shell/ctl.sock
 STATE=$HOME/.local/state/os/workspaces
-M=/usr/local/bin/os-mcp
+M=/usr/bin/os-mcp
 
 echo "== ctl socket"
 check "socket exists" '[ -S "$SOCK" ]'
 check "socket dir is 0700" '[ "$(mode "$(dirname "$SOCK")")" = 700 ]'
 check "socket is 0600" '[ "$(mode "$SOCK")" = 600 ]'
 
-# Another program (python, not /usr/local/bin/os-ws) must get no reply.
+# Another program (python, not /usr/bin/os-ws) must get no reply.
 REPLY=$(python3 - "$SOCK" <<'EOF'
 import socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -35,7 +35,7 @@ EOF
 )
 check "hello from a non-os-ws peer gets no reply" '[ "$REPLY" = none ]'
 
-STATUS=$(/usr/local/bin/os-ws --json status 2>/dev/null)
+STATUS=$(/usr/bin/os-ws --json status 2>/dev/null)
 check "os-ws sees the shell caps" 'echo "$STATUS" | jq -e ".caps.shell | index(\"ws_compose\") and index(\"ws_filter\") and index(\"ws_toast\") and index(\"ws_review\")" >/dev/null'
 check "os-ws sees the os-mcp caps" 'echo "$STATUS" | jq -e ".caps.mcp | index(\"workspace_field\") and index(\"composer_profile\") and index(\"seed_fixed\")" >/dev/null'
 echo "$STATUS" | jq -c '{daemon, caps}' 2>/dev/null

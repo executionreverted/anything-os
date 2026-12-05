@@ -1,6 +1,6 @@
 # LLM-first OS theme: shipped defaults (the single source for everything outside the GPUI apps).
 # Flat TOML subset: `key = "string"` or `key = integer`, one per line, no tables, no inline comments.
-# Read by /usr/local/bin/os-theme (bash) and /etc/os/hypr/hyprland.lua (Lua).
+# Read by /usr/bin/os-theme (bash) and /etc/os/hypr/hyprland.lua (Lua).
 # Per-user overrides live in ~/.config/os/theme.toml and are written only through `os-theme set`.
 # Agent reference: /etc/os/theme/AGENT.md
 

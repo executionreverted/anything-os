@@ -8,10 +8,9 @@
 #   git archive --prefix=llm-first-os-0.1.0/ -o packaging/arch/os-desktop-0.1.0.tar.gz HEAD
 # then `makepkg -si` uses it (makepkg takes an existing source file instead of downloading it).
 #
-# Layout. Paths are the same as in the image, because the programs and scripts name them (about 130
-# references to /usr/local/{bin,sbin,share}). Arch packages normally never install to /usr/local, and
-# namcap says so; moving everything to /usr is a separate change.
-# Installed: the release binaries and the OS scripts (/usr/local/bin, three helpers in /usr/local/sbin),
+# Layout. Paths are the same as in the image (the programs take them from proto/prefix.rs, built with
+# the default prefix /usr): programs and the OS scripts in /usr/bin, root helpers in /usr/lib/os/bin.
+# Installed: the release binaries and the OS scripts (/usr/bin, three helpers in /usr/lib/os/bin),
 # /etc/os (defaults the session and the apps read), app entries for our apps, fonts, icons, polkit
 # actions, the lock screen's PAM file, and a display-manager session entry.
 # Left out on purpose (the image's, not a guest's on someone else's system): boot and kernel (GRUB
@@ -131,23 +130,24 @@ package() {
   local rel="$srcdir/target/release" root=image/rootfs f
 
   for f in "${_bins[@]}"; do
-    install -Dm755 "$rel/$f" "$pkgdir/usr/local/bin/$f"
+    install -Dm755 "$rel/$f" "$pkgdir/usr/bin/$f"
   done
-  for f in "$root"/usr/local/bin/*; do
-    install -Dm755 "$f" "$pkgdir/usr/local/bin/${f##*/}"
+  for f in "$root"/usr/bin/*; do
+    install -Dm755 "$f" "$pkgdir/usr/bin/${f##*/}"
   done
-  install -Dm755 "$srcdir/os-migrate" "$pkgdir/usr/local/bin/os-migrate"
-  install -Dm755 "$srcdir/os-desktop-session" "$pkgdir/usr/local/bin/os-desktop-session"
+  install -Dm755 "$srcdir/os-migrate" "$pkgdir/usr/bin/os-migrate"
+  install -Dm755 "$srcdir/os-desktop-session" "$pkgdir/usr/bin/os-desktop-session"
   # Root helpers behind polkit (the actions ask for an administrator's password).
   for f in os-agent-policy os-firewall os-update-root; do
-    install -Dm755 "$root/usr/local/sbin/$f" "$pkgdir/usr/local/sbin/$f"
+    install -Dm755 "$root/usr/lib/os/bin/$f" "$pkgdir/usr/lib/os/bin/$f"
   done
 
-  # Our apps' entries and the tile file type (the other entries there only hide programs in the image).
-  for f in "$root"/usr/local/share/applications/os-*.desktop; do
-    install -Dm644 "$f" "$pkgdir/usr/local/share/applications/${f##*/}"
+  # Our apps' entries and the tile file type (pacman's hooks update the desktop and mime databases). The
+  # image's overrides of other packages' entries (/usr/local/share/applications) are not packaged.
+  for f in "$root"/usr/share/applications/os-*.desktop; do
+    install -Dm644 "$f" "$pkgdir/usr/share/applications/${f##*/}"
   done
-  install -Dm644 "$root/usr/local/share/mime/packages/os-tile.xml" "$pkgdir/usr/local/share/mime/packages/os-tile.xml"
+  install -Dm644 "$root/usr/share/mime/packages/os-tile.xml" "$pkgdir/usr/share/mime/packages/os-tile.xml"
   install -Dm644 "$srcdir/os-desktop.desktop" "$pkgdir/usr/share/wayland-sessions/os-desktop.desktop"
 
   # Defaults the session and the apps read. Never an update key: OS releases are off for the package.

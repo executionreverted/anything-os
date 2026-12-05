@@ -70,7 +70,7 @@ printf '#!/bin/sh\n[ "$1" = --caps ] && echo %s\n' "'[\"workspace_field\",\"comp
 chmod 755 $T/fake-os-mcp
 cat > $T/etc/apps.toml <<EOF
 [apps.advterm]
-argv = ["/usr/local/bin/os-term", "--class", "$CLASS", "-e", "sleep", "300"]
+argv = ["/usr/bin/os-term", "--class", "$CLASS", "-e", "sleep", "300"]
 class = "$CLASS"
 [apps.browser]
 argv = ["$T/bin/argv-dump"]

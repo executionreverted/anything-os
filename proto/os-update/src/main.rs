@@ -243,7 +243,7 @@ fn verify(args: &[String]) -> Res<String> {
     Ok(format!("{} verifies: signature, bundle and {} files", m.version, m.files.len()))
 }
 
-/// The privileged half. Reached only through /usr/local/sbin/os-update-root (pkexec, polkit action
+/// The privileged half. Reached only through /usr/lib/os/bin/os-update-root (pkexec, polkit action
 /// org.os.update); takes no paths except the release directory to verify and copy from.
 fn root(args: &[String]) -> Res<String> {
     if util::euid() != Some(0) {

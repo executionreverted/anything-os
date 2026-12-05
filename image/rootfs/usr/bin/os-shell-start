@@ -10,11 +10,11 @@ LOG=$HOME/.local/state/os-shell.log
 GPU_UI_ENV=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os/gpu-ui.env
 [ -f "$GPU_UI_ENV" ] && { set -a; . "$GPU_UI_ENV"; set +a; }
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-  /usr/local/bin/os-backdrop-start &
+  /usr/bin/os-backdrop-start &
   # An OS update applied but not yet confirmed: once the session settles, keep it or roll it back.
-  [ -x /usr/local/bin/os-update ] && /usr/local/bin/os-update session-check >> "$HOME/.local/state/os-update.log" 2>&1 &
+  [ -x /usr/bin/os-update ] && /usr/bin/os-update session-check >> "$HOME/.local/state/os-update.log" 2>&1 &
   while true; do
-    /usr/local/bin/os-shell >> "$LOG" 2>&1
+    /usr/bin/os-shell >> "$LOG" 2>&1
     echo "[os-shell-start $(date '+%F %T')] os-shell exited rc=$?, restarting" >> "$LOG"
     sleep 1
   done
@@ -28,4 +28,4 @@ if [ -f "$CONF" ] && command -v wlr-randr >/dev/null; then
     wlr-randr --output "$output" --mode "$mode" && echo "[os-shell-start] $output -> $mode"
   done < "$CONF"
 fi
-exec /usr/local/bin/os-shell
+exec /usr/bin/os-shell

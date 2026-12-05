@@ -322,7 +322,7 @@ mod tests {
         let binds = include_str!("../../../image/rootfs/etc/os/hypr/binds.lua");
         assert!(binds.contains("hl.define_submap(\"os-esc\""));
         assert!(binds.contains("OSCTL .. \" escape\""));
-        let ctl = include_str!("../../../image/rootfs/usr/local/bin/os-ctl");
+        let ctl = include_str!("../../../image/rootfs/usr/bin/os-ctl");
         assert!(ctl.contains("escape) send \"/escape\""));
     }
 }

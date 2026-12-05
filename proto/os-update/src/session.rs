@@ -31,8 +31,8 @@ impl Effects {
             match p.as_str() {
                 "bin/os-shell" => e.shell = true,
                 "bin/os-backdrop" => e.backdrop = true,
-                "rootfs/usr/local/bin/os-shell-start" | "rootfs/usr/local/bin/os-session" | "rootfs/usr/local/bin/os-backdrop-start" => {
-                    e.next_session.push(p.trim_start_matches("rootfs/usr/local/bin/").to_string())
+                "rootfs/usr/bin/os-shell-start" | "rootfs/usr/bin/os-session" | "rootfs/usr/bin/os-backdrop-start" => {
+                    e.next_session.push(p.trim_start_matches("rootfs/usr/bin/").to_string())
                 }
                 _ if hypr_related(p) => e.hypr = true,
                 _ if p.starts_with("rootfs/etc/systemd/user/") => e.user_units = true,
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn effects_of_changes() {
         let c = |v: &[&str]| Effects::of(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let e = c(&["bin/os-shell", "bin/os-term", "rootfs/etc/os/hypr/binds.lua", "rootfs/usr/local/bin/os-shell-start"]);
+        let e = c(&["bin/os-shell", "bin/os-term", "rootfs/etc/os/hypr/binds.lua", "rootfs/usr/bin/os-shell-start"]);
         assert!(e.shell && e.hypr && !e.backdrop);
         assert_eq!((e.next_launch.clone(), e.next_session.clone()), (vec!["os-term".to_string()], vec!["os-shell-start".to_string()]));
         assert!(c(&["rootfs/etc/os/workspaces/os-slots.lua"]).hypr && c(&["rootfs/etc/os/theme/theme.toml"]).hypr);

@@ -15,15 +15,20 @@ $Scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
 $Opts = @('-i', $Key, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=5')
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-function Invoke-RemoteScript([string]$Spec) {
-  # $Spec: "script.sh [arguments]". Send a copy without CRLF.
-  $parts = $Spec -split ' ', 2
-  $Name = $parts[0]
-  $ScriptArgs = if ($parts.Count -gt 1) { ' ' + $parts[1] } else { '' }
+function Send-RemoteScript([string]$Name) {
+  # Copies image\$Name to /tmp/$Name on the machine, without CRLF.
   $tmp = Join-Path $env:TEMP $Name
   $text = (Get-Content -Raw -Encoding UTF8 "$Here\$Name").Replace("`r", '')
   [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding $false))
   & $Scp @Opts $tmp "cnr@${HostName}:/tmp/$Name"
+}
+
+function Invoke-RemoteScript([string]$Spec) {
+  # $Spec: "script.sh [arguments]".
+  $parts = $Spec -split ' ', 2
+  $Name = $parts[0]
+  $ScriptArgs = if ($parts.Count -gt 1) { ' ' + $parts[1] } else { '' }
+  Send-RemoteScript $Name
   & $Ssh @Opts "cnr@$HostName" "bash /tmp/$Name$ScriptArgs"
 }
 
@@ -36,6 +41,8 @@ switch ($Action) {
     tar -cf $tar -C "$Here\rootfs" .
     & $Scp @Opts $tar "cnr@${HostName}:/tmp/rootfs.tar"
     Invoke-RemoteScript 'remote-apply-rootfs.sh'
+    # Machines set up before the move to /usr: link the old /usr/local names to the new paths.
+    Invoke-RemoteScript 'remote-migrate-prefix.sh'
   }
   'clip' {   # .\dev.ps1 clip <host> -> Windows clipboard text into the machine's Wayland clipboard (Hyper-V can't)
     $text = Get-Clipboard -Raw
@@ -60,11 +67,18 @@ switch ($Action) {
     $target = if ($env:OS_TARGET) { $env:OS_TARGET } else { '/home/cnr/os-proto/target-linux' }
     wsl -d archlinux -u cnr --cd /home/cnr -- env OS_ROOT=$wslRoot OS_TARGET=$target bash "$wslRoot/image/build-shell-linux.sh"
     $rel = '\\wsl.localhost\archlinux' + $target.Replace('/', '\') + '\release'
-    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor") {
+    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor") {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
+    # The OS's scripts, root helpers, app entries and polkit actions (remote-restart.sh installs them
+    # under /usr first, then links the old /usr/local/{bin,sbin} names to them; see its header).
+    $usrTar = Join-Path $env:TEMP 'os-usr.tar'
+    tar -cf $usrTar -C "$Hereootfs" usr/bin usr/lib/os/bin usr/share/applications usr/share/mime usr/share/polkit-1
+    & $Scp @Opts $usrTar "cnr@${HostName}:/tmp/os-usr.tar"
+    Remove-Item $usrTar
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\binds.lua" "cnr@${HostName}:/tmp/binds.lua.new"
+    Send-RemoteScript 'remote-migrate-prefix.sh'
     Invoke-RemoteScript 'remote-restart.sh'
   }
   default { throw "Unknown action: $Action (status | ssh | deploy)" }

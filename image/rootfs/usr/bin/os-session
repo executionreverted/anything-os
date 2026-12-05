@@ -217,7 +217,7 @@ detect_gpus
 apply_gpus
 
 # AC/battery state for the shell; lives as long as the session, across compositor restarts.
-/usr/local/bin/os-power watch >/dev/null 2>>"$LOG" &
+/usr/bin/os-power watch >/dev/null 2>>"$LOG" &
 POWER_PID=$!
 trap 'kill "$POWER_PID" 2>/dev/null' EXIT
 
@@ -249,7 +249,7 @@ while true; do
     Hyprland --config /etc/os/hypr/hyprland.lua >> "$LOG" 2>&1
   else
     log "compositor: cage"
-    cage -s -- /usr/local/bin/os-shell-start >> "$LOG" 2>&1
+    cage -s -- /usr/bin/os-shell-start >> "$LOG" 2>&1
   fi
   rc=$?
   dur=$(( $(date +%s) - start ))

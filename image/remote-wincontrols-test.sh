@@ -2,9 +2,9 @@
 # and restores it with os-ctl (only our own test window is touched).
 set -u
 for b in os-term os-files os-settings os-agents; do
-  [ -f /tmp/$b.new ] && sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new
+  [ -f /tmp/$b.new ] && sudo install -m 755 /tmp/$b.new /usr/bin/$b && rm -f /tmp/$b.new
 done
-[ -f /tmp/os-ctl.new ] && sudo install -m 755 /tmp/os-ctl.new /usr/local/bin/os-ctl
+[ -f /tmp/os-ctl.new ] && sudo install -m 755 /tmp/os-ctl.new /usr/bin/os-ctl
 export XDG_RUNTIME_DIR=/run/user/1000
 export WAYLAND_DISPLAY=$(cd /run/user/1000 && ls -t | grep -E '^wayland-[0-9]+$' | head -1)
 export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/1000/hypr | head -1)

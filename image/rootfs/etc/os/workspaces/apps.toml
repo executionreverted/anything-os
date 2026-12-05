@@ -4,11 +4,11 @@
 # Desktop-entry ids from /usr/share/applications (root-owned) are accepted too.
 
 [apps.os-term]
-argv = ["/usr/local/bin/os-term"]
+argv = ["/usr/bin/os-term"]
 class = "os-terminal"
 
 [apps.files]
-argv = ["/usr/local/bin/os-files"]
+argv = ["/usr/bin/os-files"]
 class = "os-files"
 
 # Used only by [browser]; the confirmed URLs are appended as separate argv items (one window, tabs).

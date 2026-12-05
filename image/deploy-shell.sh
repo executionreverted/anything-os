@@ -12,4 +12,4 @@ SSH_OPTS=(-i /home/cnr/.ssh/os_dev -o Port="$PORT" -o StrictHostKeyChecking=no -
 
 bash "$HERE/build-shell-linux.sh"
 scp "${SSH_OPTS[@]}" "$BIN" "cnr@$HOST:/tmp/os-shell.new"
-ssh "${SSH_OPTS[@]}" "cnr@$HOST" 'sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell && pkill -x os-shell; sleep 3; pgrep -x os-shell >/dev/null && echo "os-shell restarted" || echo "WARNING: os-shell is not running"; tail -n 5 ~/.local/state/os-shell.log'
+ssh "${SSH_OPTS[@]}" "cnr@$HOST" 'sudo install -m 755 /tmp/os-shell.new /usr/bin/os-shell && pkill -x os-shell; sleep 3; pgrep -x os-shell >/dev/null && echo "os-shell restarted" || echo "WARNING: os-shell is not running"; tail -n 5 ~/.local/state/os-shell.log'

@@ -7,7 +7,7 @@ RequiresMountsFor=/mnt/drop
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/true
-ExecStop=/usr/local/bin/os-health --write --all
+ExecStop=/usr/bin/os-health --write --all
 StandardOutput=null
 
 [Install]

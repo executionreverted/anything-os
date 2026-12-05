@@ -1219,7 +1219,7 @@ mode = \"monocle\"
 
     fn allow() -> Allowlist {
         let mut a = Allowlist::default();
-        a.apps.insert("os-term".into(), AppSpec { argv: vec!["/usr/local/bin/os-term".into()], class: "os-terminal".into() });
+        a.apps.insert("os-term".into(), AppSpec { argv: vec!["/usr/bin/os-term".into()], class: "os-terminal".into() });
         a.apps.insert("browser".into(), AppSpec { argv: vec!["/usr/bin/firefox".into()], class: "firefox".into() });
         a.applications_dir = PathBuf::from("/nonexistent");
         a

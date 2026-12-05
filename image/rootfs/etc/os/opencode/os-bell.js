@@ -3,7 +3,7 @@
 // The shell's own agent runs with OS_BELL_OFF=1 (it already reports over ACP), so it stays quiet there.
 import { spawn } from "node:child_process";
 
-const BELL = "/usr/local/bin/os-bell";
+const BELL = "/usr/bin/os-bell";
 
 function ring(args) {
   if (process.env.OS_BELL_OFF) return;

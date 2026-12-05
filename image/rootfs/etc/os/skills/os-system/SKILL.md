@@ -18,7 +18,7 @@ Claude Code and Codex optional; Settings > Agent).
 ## Rules that always hold
 
 1. **Root-owned is read-only.** `/etc/os/**` (Hyprland config, binds, workspaces, theme defaults,
-   skills, opencode.json) and `/usr/local/bin/os-*` belong to the system. Never edit them, never copy
+   skills, opencode.json) and `/usr/bin/os-*` belong to the system. Never edit them, never copy
    them over with sudo. Every behaviour has a user-owned override: see [reference/files.md](reference/files.md).
 2. **Use the verb, not the file.** In the shell's agent use the os-mcp tools. From any other harness
    (Claude Code or Codex in a terminal) run the same tool: `os-mcp tool <name> '<json args>'`. Then

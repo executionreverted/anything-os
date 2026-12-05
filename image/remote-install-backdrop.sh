@@ -1,9 +1,9 @@
 #!/bin/bash
 # Installs os-backdrop (the light field under the desktop) and its session pieces from /tmp. Restarts
 # nothing; running it again is harmless. Files it takes, each only when present (copied by the lead):
-#   /tmp/os-backdrop.new         -> /usr/local/bin/os-backdrop
-#   /tmp/os-backdrop-start.new   -> /usr/local/bin/os-backdrop-start   (supervisor)
-#   /tmp/os-shell-start.new      -> /usr/local/bin/os-shell-start      (starts the supervisor next session)
+#   /tmp/os-backdrop.new         -> /usr/bin/os-backdrop
+#   /tmp/os-backdrop-start.new   -> /usr/bin/os-backdrop-start   (supervisor)
+#   /tmp/os-shell-start.new      -> /usr/bin/os-shell-start      (starts the supervisor next session)
 #   /tmp/hyprland.lua.new        -> /etc/os/hypr/hyprland.lua           (layer rules; config reload only)
 # Usage: remote-install-backdrop.sh [start]
 #   start: also launches the supervisor now, through Hyprland, but only when the running shell already
@@ -25,15 +25,15 @@ put() {
   sudo install -m "$mode" "$src" "$dst.new-tmp" && sudo mv -f "$dst.new-tmp" "$dst" && rm -f "$src" && echo "installed $dst"
 }
 
-put /tmp/os-backdrop.new /usr/local/bin/os-backdrop 755
-put /tmp/os-backdrop-start.new /usr/local/bin/os-backdrop-start 755
-put /tmp/os-shell-start.new /usr/local/bin/os-shell-start 755
+put /tmp/os-backdrop.new /usr/bin/os-backdrop 755
+put /tmp/os-backdrop-start.new /usr/bin/os-backdrop-start 755
+put /tmp/os-shell-start.new /usr/bin/os-shell-start 755
 if put /tmp/hyprland.lua.new /etc/os/hypr/hyprland.lua 644 && [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
   hyprctl reload >/dev/null && echo "hyprland config reloaded"
 fi
 
-[ -x /usr/local/bin/os-backdrop ] || { echo "os-backdrop is not installed"; exit 1; }
-missing=$(ldd /usr/local/bin/os-backdrop | grep 'not found')
+[ -x /usr/bin/os-backdrop ] || { echo "os-backdrop is not installed"; exit 1; }
+missing=$(ldd /usr/bin/os-backdrop | grep 'not found')
 [ -z "$missing" ] && echo "ldd: no missing libraries" || echo "ldd: MISSING $missing"
 
 layer_of() {
@@ -50,7 +50,7 @@ if [ "${1:-}" = start ]; then
   fi
   mkdir -p "$XDG_RUNTIME_DIR/os"
   if flock -n "$XDG_RUNTIME_DIR/os/backdrop.lock" true; then
-    hyprctl dispatch 'hl.dsp.exec_cmd("/usr/local/bin/os-backdrop-start")' >/dev/null && echo "supervisor started"
+    hyprctl dispatch 'hl.dsp.exec_cmd("/usr/bin/os-backdrop-start")' >/dev/null && echo "supervisor started"
     sleep 3
   else
     echo "supervisor already running"
@@ -60,7 +60,7 @@ fi
 if pgrep -x os-backdrop >/dev/null; then
   echo "os-backdrop pid $(pgrep -xo os-backdrop), tier $(cat "$XDG_RUNTIME_DIR/os/gfx-tier" 2>/dev/null || echo '?')"
   echo "layers: os-backdrop $(layer_of os-backdrop), os-desktop $(layer_of os-desktop), os-dock $(layer_of os-dock), os-bar $(layer_of os-bar)"
-  /usr/local/bin/os-backdrop ctl ping
+  /usr/bin/os-backdrop ctl ping
   tail -n 4 "$HOME/.local/state/os-backdrop.log" 2>/dev/null
 else
   echo "os-backdrop is not running"

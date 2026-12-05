@@ -489,7 +489,7 @@ hyprlock_conf() {
   # Unlit dots: 60% of the way from the desk to the seam.
   local off; off=$(mixc "$bg" "$edge" 60)
   local name initial; name=$(id -un 2>/dev/null | tr '[:lower:]' '[:upper:]'); initial=${name:0:1}
-  local L=/usr/local/bin/os-lock
+  local L=/usr/bin/os-lock
   # hyprlang: '##' is a literal '#'.
   cat <<EOF
 # $MARK from $DEFAULTS
@@ -693,7 +693,7 @@ EOF
 LOCK_ART=
 render_lock_art() {
   LOCK_ART=
-  local bin=${OS_BACKDROP_BIN:-/usr/local/bin/os-backdrop} out=${XDG_CACHE_HOME:-$HOME/.cache}/os/lock-heartbeat.png
+  local bin=${OS_BACKDROP_BIN:-/usr/bin/os-backdrop} out=${XDG_CACHE_HOME:-$HOME/.cache}/os/lock-heartbeat.png
   [ -z "$ROOT" ] && [ -x "$bin" ] || return 0
   local pal size
   case ${bg,,} in
@@ -722,24 +722,24 @@ render_hypridle() {
     cat <<EOF
 # $MARK from $DEFAULTS
 general {
-    lock_cmd = /usr/local/bin/os-lock
+    lock_cmd = /usr/bin/os-lock
     before_sleep_cmd = loginctl lock-session
     after_sleep_cmd = $dpms_on
 }
 EOF
     # Automations' idle and resume triggers (os-rules): five minutes without input.
-    listener 300 "/usr/local/bin/os-ctl rules idle" "/usr/local/bin/os-ctl rules resume"
+    listener 300 "/usr/bin/os-ctl rules idle" "/usr/bin/os-ctl rules resume"
     # The screensaver (os-shell: the heartbeat, os-backdrop saver, or the ambient face): before the lock
     # and the screen going off; its resume wakes the desktop and, after a long absence, shows what
     # happened meanwhile.
     local first=0 v
     for v in "$lock" "$off"; do [ "$v" -gt 0 ] && { [ "$first" = 0 ] || [ "$v" -lt "$first" ]; } && first=$v; done
     [ "$amb" -gt 0 ] && { [ "$first" = 0 ] || [ "$amb" -lt "$first" ]; } \
-      && listener "$amb" "/usr/local/bin/os-ctl away idle $amb" "/usr/local/bin/os-ctl away resume"
+      && listener "$amb" "/usr/bin/os-ctl away idle $amb" "/usr/bin/os-ctl away resume"
     [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -c backlight -s set 10%" "brightnessctl -c backlight -r"
     [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
     [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"
-    [ "$sus" -gt 0 ] && listener "$sus" "/usr/local/bin/os-power on-battery && systemctl suspend"
+    [ "$sus" -gt 0 ] && listener "$sus" "/usr/bin/os-power on-battery && systemctl suspend"
     true
   } | emit "$CFG/hypr/hypridle.conf"
 }
@@ -1687,7 +1687,7 @@ render_system() {
   vars
   render_fontconfig; render_firefox; render_icons; render_grub
   if [ -z "$ROOT" ]; then
-    chmod 755 /usr/local/bin/os-theme /usr/local/bin/os-lock /usr/local/bin/os-icons 2>/dev/null
+    chmod 755 /usr/bin/os-theme /usr/bin/os-lock /usr/bin/os-icons 2>/dev/null
     chmod 644 /etc/os/theme/theme.toml /etc/os/theme/AGENT.md /etc/profile.d/os-theme.sh 2>/dev/null
     if printf '%s\n' "${CHANGED[@]}" | grep -q '^/boot/grub\|^/etc/default/grub' \
        && command -v grub-mkconfig >/dev/null && [ -f /boot/grub/grub.cfg ]; then

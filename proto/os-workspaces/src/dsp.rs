@@ -91,13 +91,13 @@ mod tests {
     #[test]
     fn refuses_evil_names_and_apps() {
         for e in EVIL {
-            assert!(exec_spawn("/usr/local/bin/os-ws", e, "os-term", 1, false).is_err(), "ws {e:?}");
-            assert!(exec_spawn("/usr/local/bin/os-ws", "work", e, 1, false).is_err(), "app {e:?}");
+            assert!(exec_spawn("/usr/bin/os-ws", e, "os-term", 1, false).is_err(), "ws {e:?}");
+            assert!(exec_spawn("/usr/bin/os-ws", "work", e, 1, false).is_err(), "app {e:?}");
         }
-        assert!(exec_spawn("/usr/local/bin/os-ws\" x", "work", "os-term", 1, false).is_err());
+        assert!(exec_spawn("/usr/bin/os-ws\" x", "work", "os-term", 1, false).is_err());
         assert!(exec_spawn("/tmp/../x", "work", "os-term", 1, false).is_err());
-        assert!(exec_spawn("/usr/local/bin/os-ws", "work", "os-term", 0, false).is_err());
-        assert!(exec_spawn("/usr/local/bin/os-ws", "work", "os-term", 10, false).is_err());
+        assert!(exec_spawn("/usr/bin/os-ws", "work", "os-term", 0, false).is_err());
+        assert!(exec_spawn("/usr/bin/os-ws", "work", "os-term", 10, false).is_err());
         for a in ["0x", "0xZZ", "0x12345678901234567", "12ab", "0x12\")", "0x1 2"] {
             assert!(close(a).is_err(), "addr {a:?}");
         }
@@ -105,11 +105,11 @@ mod tests {
 
     #[test]
     fn produces_exactly_one_dispatch() {
-        let s = exec_spawn("/usr/local/bin/os-ws", "work", "os-term", 1, true).unwrap();
+        let s = exec_spawn("/usr/bin/os-ws", "work", "os-term", 1, true).unwrap();
         assert_eq!(s.matches("hl.dsp.").count(), 1);
         assert_eq!(
             s,
-            "hl.dsp.exec_cmd(\"/usr/local/bin/os-ws spawn work os-term\", { workspace = \"1 silent\", no_initial_focus = true })"
+            "hl.dsp.exec_cmd(\"/usr/bin/os-ws spawn work os-term\", { workspace = \"1 silent\", no_initial_focus = true })"
         );
         let c = close("0x55d0c8a1b2c0").unwrap();
         assert_eq!(c.matches("hl.dsp.").count(), 1);

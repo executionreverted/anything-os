@@ -15,7 +15,7 @@ starts=()
 still=
 while true; do
   # LP_NUM_THREADS caps llvmpipe's thread pool for this process only (Lean machines render on the CPU).
-  LP_NUM_THREADS=2 OS_FORCE_STILL=$still /usr/local/bin/os-backdrop >> "$LOG" 2>&1 9>&-
+  LP_NUM_THREADS=2 OS_FORCE_STILL=$still /usr/bin/os-backdrop >> "$LOG" 2>&1 9>&-
   rc=$?
   if [ "$rc" = 3 ]; then
     echo "[os-backdrop-start $(date '+%F %T')] no layer-shell, not restarting" >> "$LOG"

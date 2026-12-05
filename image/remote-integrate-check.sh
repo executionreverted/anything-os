@@ -1,5 +1,5 @@
 # Post-deploy check: binaries installed, disk space, theme tool through os-mcp.
-ls -la /usr/local/bin/os-shell /usr/local/bin/os-mcp /usr/local/bin/os-term /usr/local/bin/os-files /usr/local/bin/os-settings /usr/local/bin/os-theme 2>&1 | awk '{print $5, $9}'
+ls -la /usr/bin/os-shell /usr/bin/os-mcp /usr/bin/os-term /usr/bin/os-files /usr/bin/os-settings /usr/bin/os-theme 2>&1 | awk '{print $5, $9}'
 df -h / | tail -1
 printf '%s\n' \
  '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"theme","arguments":{"action":"get","keys":["accent","radius"]}}}' \

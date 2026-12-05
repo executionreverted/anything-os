@@ -11,4 +11,4 @@ Target = usr/share/pixmaps/*
 [Action]
 Description = Restyling app icons (OS-Mono)...
 When = PostTransaction
-Exec = /usr/local/bin/os-icons --system
+Exec = /usr/bin/os-icons --system

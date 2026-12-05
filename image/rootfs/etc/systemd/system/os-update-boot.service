@@ -9,7 +9,7 @@ ConditionPathExists=/var/lib/os/update/state.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/os-update-root boot
+ExecStart=/usr/lib/os/bin/os-update-root boot
 
 [Install]
 WantedBy=multi-user.target

@@ -6,7 +6,7 @@ set -u
 PKGS="firefox xdg-utils imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip
       noto-fonts-cjk noto-fonts-emoji"
 FILES="etc/xdg/mimeapps.list etc/mpv/mpv.conf etc/zathurarc etc/os/theme/AGENT.md
-       usr/local/share/applications/os-files.desktop usr/local/share/applications/mpv.desktop
+       usr/share/applications/os-files.desktop usr/local/share/applications/mpv.desktop
        usr/local/share/applications/org.xfce.mousepad.desktop usr/local/share/applications/org.pwmt.zathura.desktop
        usr/local/share/applications/gtk3-demo.desktop usr/local/share/applications/gtk3-icon-browser.desktop
        usr/local/share/applications/gtk3-widget-factory.desktop usr/local/share/applications/qv4l2.desktop
@@ -29,7 +29,7 @@ for f in $FILES; do
   [ -f "/tmp/basics/$f" ] || { echo "not in the tar: $f"; exit 1; }
   sudo install -Dm644 "/tmp/basics/$f" "/$f"
 done
-sudo install -Dm755 /tmp/basics/usr/local/bin/os-theme /usr/local/bin/os-theme
+sudo install -Dm755 /tmp/basics/usr/bin/os-theme /usr/bin/os-theme
 sudo update-desktop-database -q /usr/local/share/applications
 rm -rf /tmp/basics
 echo "installed $(echo $FILES | wc -w) files + os-theme"

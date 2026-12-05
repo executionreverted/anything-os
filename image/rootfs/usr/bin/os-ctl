@@ -356,7 +356,7 @@ case "${1:-}" in
     # (autologin starts a fresh one).
     case "${2:-}" in
       "") send /power ;;
-      lock) exec /usr/local/bin/os-lock ;;
+      lock) exec /usr/bin/os-lock ;;
       suspend) exec systemctl suspend ;;
       logout) [ -n "${XDG_SESSION_ID:-}" ] && exec loginctl terminate-session "$XDG_SESSION_ID"
         exec hyprctl dispatch "hl.dsp.exit()" ;;

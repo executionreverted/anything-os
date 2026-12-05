@@ -10,6 +10,6 @@ L=$(losetup -P --find --show "$IMG"); sleep 1
 trap 'umount "$M" 2>/dev/null; losetup -d "$L"' EXIT
 mount -o subvol=@ "${L}p4" "$M"
 cp -r "$HERE/rootfs/." "$M/"
-chmod 755 "$M"/usr/local/sbin/* "$M"/usr/local/bin/os-session "$M"/usr/local/bin/os-health "$M"/usr/local/bin/os-shell-start
+for f in "$HERE"/rootfs/usr/bin/* "$HERE"/rootfs/usr/lib/os/bin/*; do chmod 755 "$M/${f#"$HERE"/rootfs/}"; done
 sync
 echo "rootfs copied to image: $IMG"

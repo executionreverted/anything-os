@@ -13,7 +13,7 @@
 set -u
 LIST=${OS_PRELOAD_LIST:-/var/lib/os-preload/files}
 MAX_MB=${OS_PRELOAD_MAX_MB:-1024}
-SEED=(/usr/local/bin/os-shell /usr/bin/Hyprland /usr/bin/hyprland /usr/local/bin/os-backdrop)
+SEED=(/usr/bin/os-shell /usr/bin/Hyprland /usr/bin/hyprland /usr/bin/os-backdrop)
 
 root_on_usb() {
   local src disk

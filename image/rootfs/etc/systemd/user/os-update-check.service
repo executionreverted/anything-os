@@ -5,7 +5,7 @@ Description=Check for OS updates
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/os-update auto-check
+ExecStart=/usr/bin/os-update auto-check
 # The notification's "Open" action outlives the check.
 KillMode=process
 Nice=10

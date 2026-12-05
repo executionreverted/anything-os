@@ -2,5 +2,5 @@
 [[ -f ~/.bashrc ]] && . ~/.bashrc
 
 if [ "$(tty)" = "/dev/tty1" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-  /usr/local/bin/os-session
+  /usr/bin/os-session
 fi

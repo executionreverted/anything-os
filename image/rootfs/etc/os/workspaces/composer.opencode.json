@@ -14,6 +14,6 @@
     "ws-web": { "tools": { "webfetch": true }, "permission": { "webfetch": "allow" } }
   },
   "mcp": {
-    "os": { "type": "local", "command": ["/usr/local/bin/os-mcp"], "environment": { "OS_MCP_PROFILE": "composer" } }
+    "os": { "type": "local", "command": ["/usr/bin/os-mcp"], "environment": { "OS_MCP_PROFILE": "composer" } }
   }
 }

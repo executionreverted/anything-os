@@ -18,4 +18,4 @@ case "${1:-}" in
   boot|system-upgrade) [ $# = 1 ] && ok=1 ;;
 esac
 [ -n "$ok" ] || { echo "usage: os-update-root install DIR | stage DIR | rollback [REASON] | confirm VERSION | boot | system-upgrade" >&2; exit 2; }
-exec /usr/local/bin/os-update root "$@"
+exec /usr/bin/os-update root "$@"

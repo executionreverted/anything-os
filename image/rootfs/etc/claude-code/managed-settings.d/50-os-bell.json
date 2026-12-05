@@ -1,22 +1,22 @@
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "/usr/local/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "/usr/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
     ],
     "PermissionRequest": [
-      { "hooks": [{ "type": "command", "command": "/usr/local/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "/usr/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
     ],
     "Notification": [
       {
         "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|agent_completed",
-        "hooks": [{ "type": "command", "command": "/usr/local/bin/os-bell --harness claude", "async": true, "timeout": 5 }]
+        "hooks": [{ "type": "command", "command": "/usr/bin/os-bell --harness claude", "async": true, "timeout": 5 }]
       }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "/usr/local/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "/usr/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
     ],
     "StopFailure": [
-      { "hooks": [{ "type": "command", "command": "/usr/local/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "/usr/bin/os-bell --harness claude", "async": true, "timeout": 5 }] }
     ]
   }
 }

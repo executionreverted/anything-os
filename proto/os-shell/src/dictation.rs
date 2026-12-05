@@ -498,11 +498,11 @@ mod tests {
 
     #[test]
     fn the_engine_is_local_and_says_what_is_missing() {
-        let bin = || Some(PathBuf::from("/usr/local/bin/os-stt"));
+        let bin = || Some(PathBuf::from("/usr/bin/os-stt"));
         let model = || Some(PathBuf::from("/h/.local/share/os/whisper/ggml-small-q5_1.bin"));
         assert_eq!(
             choose(true, true, bin(), model()),
-            Choice::Ready(Engine { bin: "/usr/local/bin/os-stt".into(), model: "/h/.local/share/os/whisper/ggml-small-q5_1.bin".into() })
+            Choice::Ready(Engine { bin: "/usr/bin/os-stt".into(), model: "/h/.local/share/os/whisper/ggml-small-q5_1.bin".into() })
         );
         assert_eq!(choose(true, true, bin(), None), Choice::Setup("dict_setup_model"));
         assert_eq!(choose(true, true, None, model()), Choice::Setup("dict_setup_engine"));

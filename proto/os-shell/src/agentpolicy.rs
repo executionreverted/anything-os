@@ -1,5 +1,5 @@
 //! The agent settings the agent itself must not change, in a root-owned file: /etc/os/agent-policy
-//! (`key=value` lines, written only by /usr/local/sbin/os-agent-policy through pkexec from Settings):
+//! (`key=value` lines, written only by /usr/lib/os/bin/os-agent-policy through pkexec from Settings):
 //!   sudo=on|off                 the agent may escalate (sudo, pkexec, setuid). Off (the default): the
 //!                               agent starts with no_new_privs, so no command it runs can gain privileges.
 //!   approvals=ask|session|all   how permission requests are answered (main.rs `Approvals`).

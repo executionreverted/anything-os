@@ -10,13 +10,13 @@ set -u
 LOG=${XDG_STATE_HOME:-$HOME/.local/state}/os-desktop-session.log
 mkdir -p "$(dirname "$LOG")"
 
-if ! /usr/local/bin/os-migrate >> "$LOG" 2>&1; then
+if ! /usr/bin/os-migrate >> "$LOG" 2>&1; then
   msg="os-desktop: backing up your settings failed, so the OS session did not start (see $LOG)."
   echo "$msg" >&2
   command -v notify-send > /dev/null && notify-send -u critical "OS session" "$msg" 2> /dev/null
   exit 1
 fi
-bash /usr/local/bin/os-theme auto >> "$LOG" 2>&1 || echo "os-theme auto failed (the session starts anyway)" >> "$LOG"
+bash /usr/bin/os-theme auto >> "$LOG" 2>&1 || echo "os-theme auto failed (the session starts anyway)" >> "$LOG"
 # A clean compositor exit ends the session (back to the display manager) instead of restarting it.
 export OS_SESSION_LOGOUT=1
-exec /usr/local/bin/os-session
+exec /usr/bin/os-session

@@ -10,7 +10,7 @@ local HOME = os.getenv("HOME") or ""
 -- OS_WS_LAYOUT_OVERRIDE / OS_WS_STATE_OVERRIDE: set only by tests that load a copy via `hyprctl eval`.
 local STATE = OS_WS_STATE_OVERRIDE or (HOME .. "/.local/state/os/workspaces")
 local DATA = OS_WS_LAYOUT_OVERRIDE or (STATE .. "/layout.txt")
-local SUPERVISOR = "/usr/local/bin/os-ws daemon --supervise"
+local SUPERVISOR = "/usr/bin/os-ws daemon --supervise"
 OS_WS = {}
 
 local function valid_slot(s)
@@ -172,7 +172,7 @@ end)
 -- Start the workspace supervisor once per compositor start (it exits with this Hyprland instance).
 -- Only when the binary is installed, so a missing os-ws never shows an exec error.
 pcall(hl.on, "hyprland.start", function()
-    local f = io.open("/usr/local/bin/os-ws", "r")
+    local f = io.open("/usr/bin/os-ws", "r")
     if f then
         f:close()
         hl.exec_cmd(SUPERVISOR)

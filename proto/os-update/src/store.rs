@@ -1,6 +1,6 @@
 //! The installed versions (root side). Every release lives in its own directory,
 //! /usr/lib/os/versions/<v>/{bin,rootfs,manifest.json,journal.json,saved/}, and /usr/lib/os/current is
-//! a symlink to one of them. /usr/local/bin/<program> are symlinks to /usr/lib/os/current/bin/<program>,
+//! a symlink to one of them. /usr/bin/<program> are symlinks to /usr/lib/os/current/bin/<program>,
 //! so switching versions is one rename of `current`: a running program keeps its inode and is never
 //! overwritten in place. Files outside /usr/lib/os (the rootfs overlay: /etc/os, scripts, units) are
 //! installed by copy + rename; whatever they replace is first saved into the new version's journal, so
@@ -376,7 +376,7 @@ pub fn apply(l: &Layout, v: &str) -> Res<Applied> {
                 let link = l.bin_link(name);
                 let want = l.bin_target(name);
                 if fs::read_link(&link).ok().as_deref() != Some(want.as_path()) {
-                    journal.save(l, &format!("usr/local/bin/{name}"))?;
+                    journal.save(l, &crate::manifest::bin_rel(name))?;
                     symlink_atomic(&want, &link)?;
                 }
                 if old.as_deref() != Some(f.sha256.as_str()) {
@@ -398,7 +398,7 @@ pub fn apply(l: &Layout, v: &str) -> Res<Applied> {
     if let Some(prev) = &from_m {
         for f in prev.files.iter().filter(|f| m.file(&f.path).is_none()) {
             let rel = match target(&f.path) {
-                Some(Target::Bin(n)) => format!("usr/local/bin/{n}"),
+                Some(Target::Bin(n)) => crate::manifest::bin_rel(n),
                 Some(Target::Rootfs(r)) => r.to_string(),
                 None => continue,
             };
@@ -546,7 +546,7 @@ pub fn boot(l: &Layout) -> Res<Vec<String>> {
     Ok(done)
 }
 
-/// Programs in /usr/local/bin that a release ships but that are not its links (a developer deploy
+/// Programs in /usr/bin that a release ships but that are not its links (a developer deploy
 /// replaced them): the next apply saves and replaces them.
 pub fn local_overrides(l: &Layout, st: &State) -> Vec<String> {
     let Some(v) = &st.current else { return Vec::new() };
@@ -572,11 +572,11 @@ mod tests {
     fn machine(t: &Path) -> (Layout, minisign::SecretKey) {
         let l = Layout::at(&t.join("root"));
         let (pk, sk) = keypair();
-        for (p, body) in [("/etc/os/update.pub", pk.as_str()), ("/usr/local/bin/os-shell", "image shell"), ("/etc/os/hypr/hyprland.lua", "-- image hypr"), ("/etc/os/hypr/keep.lua", "-- untouched")] {
+        for (p, body) in [("/etc/os/update.pub", pk.as_str()), ("/usr/bin/os-shell", "image shell"), ("/etc/os/hypr/hyprland.lua", "-- image hypr"), ("/etc/os/hypr/keep.lua", "-- untouched")] {
             fs::create_dir_all(l.path(p).parent().unwrap()).unwrap();
             fs::write(l.path(p), body).unwrap();
         }
-        fs::set_permissions(l.path("/usr/local/bin/os-shell"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(l.path("/usr/bin/os-shell"), fs::Permissions::from_mode(0o755)).unwrap();
         (l, sk)
     }
 
@@ -604,16 +604,16 @@ mod tests {
         let m = stage(&l, &r1).unwrap();
         assert_eq!(m.version, "1.0.0");
         // Staging alone changes nothing outside versions/.
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "image shell");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "image shell");
         let a = apply(&l, "1.0.0").unwrap();
         assert_eq!(a.from, None);
         assert!(a.changed.contains(&"bin/os-shell".to_string()) && a.changed.contains(&"rootfs/etc/os/hypr/hyprland.lua".to_string()));
         assert_eq!(fs::read_link(l.bin_link("os-shell")).unwrap(), l.bin_target("os-shell"));
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell one");
-        assert_eq!(read(&l, "/usr/local/bin/os-term"), "term");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell one");
+        assert_eq!(read(&l, "/usr/bin/os-term"), "term");
         assert_eq!(read(&l, "/etc/os/hypr/hyprland.lua"), "-- hypr one");
         assert_eq!(read(&l, "/etc/os/hypr/keep.lua"), "-- untouched");
-        assert_eq!(fs::metadata(l.path("/usr/local/bin/os-shell-start")).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(l.path("/usr/bin/os-shell-start")).unwrap().permissions().mode() & 0o777, 0o755);
         let st = State::load(&l).unwrap();
         assert_eq!((st.current.as_deref(), st.previous.clone(), st.pending_health.clone().unwrap().version), (Some("1.0.0"), vec![None], "1.0.0".into()));
         // The same release again, and anything older, is refused.
@@ -621,9 +621,9 @@ mod tests {
 
         let back = rollback(&l, "test").unwrap();
         assert_eq!((back.from.as_str(), back.to.clone()), ("1.0.0", None));
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "image shell");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "image shell");
         assert!(fs::symlink_metadata(l.bin_link("os-shell")).unwrap().is_file(), "the image's program is back as a file");
-        assert!(!l.bin_link("os-term").exists() && !l.path("/usr/local/bin/os-shell-start").exists(), "files the release created are gone");
+        assert!(!l.bin_link("os-term").exists() && !l.path("/usr/bin/os-shell-start").exists(), "files the release created are gone");
         assert_eq!(read(&l, "/etc/os/hypr/hyprland.lua"), "-- image hypr");
         assert!(fs::symlink_metadata(l.current_link()).is_err());
         let st = State::load(&l).unwrap();
@@ -648,11 +648,11 @@ mod tests {
         kept.sort();
         assert_eq!(kept, ["1.1.0", "1.2.0", "1.3.0"]);
         rollback(&l, "test").unwrap();
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell three");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell three");
         assert_eq!(read(&l, "/etc/os/hypr/hyprland.lua"), "-- hypr three");
         assert_eq!(fs::read_link(l.current_link()).unwrap(), Path::new("versions/1.2.0"));
         rollback(&l, "test").unwrap();
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell two");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell two");
         assert!(rollback(&l, "test").unwrap_err().contains("no previous"));
     }
 
@@ -683,7 +683,7 @@ mod tests {
         fs::remove_file(l.pubkey()).unwrap();
         assert!(stage(&l, &r).unwrap_err().contains("no update key"));
         assert!(!l.version_dir("1.0.0").exists() && !l.versions().join(".incoming").exists());
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "image shell");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "image shell");
     }
 
     #[test]
@@ -701,11 +701,11 @@ mod tests {
         assert!(rollback(&l, "x").is_err(), "nothing else runs while a transaction is open");
         let done = boot(&l).unwrap();
         assert_eq!(done[0], "finished applying 1.0.0");
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell one");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell one");
         // The resumed apply kept the image's file in the journal (not its own half-written one).
         rollback(&l, "test").unwrap();
         assert_eq!(read(&l, "/etc/os/hypr/hyprland.lua"), "-- image hypr");
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "image shell");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "image shell");
     }
 
     #[test]
@@ -716,14 +716,14 @@ mod tests {
         apply(&l, "1.0.0").unwrap();
         confirm(&l, "1.0.0").unwrap();
         stage_for_boot(&l, &release(t.path(), &sk, "1.1.0", "two")).unwrap();
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell one", "nothing changes before the restart");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell one", "nothing changes before the restart");
         assert_eq!(boot(&l).unwrap(), vec!["applied 1.1.0"]);
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell two");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell two");
         assert_eq!(State::load(&l).unwrap().pending_health.unwrap().boots, 1);
         boot(&l).unwrap();
         let done = boot(&l).unwrap();
         assert_eq!(done, vec!["rolled back 1.1.0"]);
-        assert_eq!(read(&l, "/usr/local/bin/os-shell"), "shell one");
+        assert_eq!(read(&l, "/usr/bin/os-shell"), "shell one");
         let st = State::load(&l).unwrap();
         assert_eq!((st.current.as_deref(), st.bad.clone()), (Some("1.0.0"), vec!["1.1.0".to_string()]));
     }

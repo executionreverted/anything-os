@@ -2,8 +2,8 @@
 set -u
 # Windows tar records entries as 777: let the umask set the modes.
 sudo tar -xf /tmp/apps.tar -C / --no-same-owner --no-same-permissions && echo "entries + icons installed"
-[ -f /tmp/os-theme.new ] && sudo install -m 755 /tmp/os-theme.new /usr/local/bin/os-theme
-sudo -n /usr/local/bin/os-theme apply >/dev/null 2>&1; os-theme apply | tail -2
+[ -f /tmp/os-theme.new ] && sudo install -m 755 /tmp/os-theme.new /usr/bin/os-theme
+sudo -n /usr/bin/os-theme apply >/dev/null 2>&1; os-theme apply | tail -2
 sudo gtk-update-icon-cache -f /usr/share/icons/OS-Mono 2>/dev/null
 export XDG_RUNTIME_DIR=/run/user/1000
 export WAYLAND_DISPLAY=$(cd /run/user/1000 && ls -t | grep -E '^wayland-[0-9]+$' | head -1)

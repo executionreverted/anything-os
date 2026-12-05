@@ -1,23 +1,68 @@
-sudo install -m 755 /tmp/os-shell.new /usr/local/bin/os-shell
-[ -f /tmp/os-mcp.new ] && sudo install -m 755 /tmp/os-mcp.new /usr/local/bin/os-mcp
+#!/bin/bash
+# Runs on the development machine after `dev.ps1 deploy` sent the new programs (/tmp/<name>.new), the
+# OS's scripts, root helpers, app entries and polkit actions (/tmp/os-usr.tar) and the Hyprland config
+# (/tmp/hyprland.lua.new, /tmp/binds.lua.new). Installs them under /usr (bin, lib/os/bin, share) and
+# restarts only what changed.
+#
+# Machines set up before the move to /usr keep working: remote-migrate-prefix.sh (step 3) links the old
+# /usr/local/{bin,sbin} names to the new paths.
+set -u
+BIN=/usr/bin
+HELPERS=/usr/lib/os/bin
+
+# put SRC DEST MODE: install next to DEST, then rename over it (a running program keeps its old inode,
+# a reader never sees a half-written file). Prints DEST when it changed.
+put() {
+  if [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2"; then
+    sudo chmod "$3" "$2"
+    return 1
+  fi
+  sudo install -D -m "$3" "$1" "$2.os-new" && sudo mv -fT "$2.os-new" "$2" && echo "installed $2"
+}
+
+# 1. Scripts, root helpers, entries and polkit actions, before the programs and the Hyprland config
+#    that call them.
+if [ -f /tmp/os-usr.tar ]; then
+  rm -rf /tmp/os-usr && mkdir -p /tmp/os-usr
+  tar -xf /tmp/os-usr.tar -C /tmp/os-usr --no-same-owner
+  for f in /tmp/os-usr/usr/bin/os-* /tmp/os-usr/usr/lib/os/bin/os-*; do
+    [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 755
+  done
+  for f in /tmp/os-usr/usr/share/applications/os-*.desktop /tmp/os-usr/usr/share/mime/packages/os-*.xml \
+           /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy; do
+    [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
+  done
+  rm -rf /tmp/os-usr
+  rm -f /tmp/os-usr.tar
+fi
+
+# 2. The programs.
 backdrop=
 ws=
 stt=
-for b in os-term os-files os-settings os-agents os-scroll os-ws os-backdrop os-proof os-update os-stt os-bell os-bay os-view os-monitor; do
-  if [ -f /tmp/$b.new ]; then
-    [ "$b" = os-backdrop ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && backdrop=1
-    [ "$b" = os-ws ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && ws=1
-    [ "$b" = os-stt ] && ! cmp -s /tmp/$b.new /usr/local/bin/$b && stt=1
-    sudo install -m 755 /tmp/$b.new /usr/local/bin/$b && rm -f /tmp/$b.new
+for b in os-shell os-mcp os-term os-files os-settings os-agents os-scroll os-note os-ws os-backdrop os-proof os-update os-stt os-bell os-bay os-view os-monitor; do
+  [ -f "/tmp/$b.new" ] || continue
+  cur=$BIN/$b
+  [ -e "$cur" ] || cur=/usr/local/bin/$b
+  if ! cmp -s "/tmp/$b.new" "$cur"; then
+    [ "$b" = os-backdrop ] && backdrop=1
+    [ "$b" = os-ws ] && ws=1
+    [ "$b" = os-stt ] && stt=1
   fi
+  put "/tmp/$b.new" "$BIN/$b" 755 >/dev/null
+  rm -f "/tmp/$b.new"
 done
+
+# 3. Migration from /usr/local (remote-migrate-prefix.sh, sent along by dev.ps1).
+[ -f /tmp/remote-migrate-prefix.sh ] && bash /tmp/remote-migrate-prefix.sh
+
+# 4. Restart what changed.
 # A new light field: its supervisor (os-backdrop-start) starts the new binary a second later.
 [ -n "$backdrop" ] && pkill -x os-backdrop && echo "os-backdrop restarted"
 # A new workspace daemon: its supervisor (os-ws daemon --supervise) starts the new binary again.
-[ -n "$ws" ] && pkill -f '^/usr/local/bin/os-ws daemon$' && echo "os-ws daemon restarted"
+[ -n "$ws" ] && pkill -f '^/usr(/local)?/bin/os-ws daemon$' && echo "os-ws daemon restarted"
 # A new dictation engine: stop the old server; the next dictation starts the new one.
 [ -n "$stt" ] && pkill -x os-stt && echo "os-stt server stopped"
-# Hyprland reloads its config by itself when the file changes.
 # Copy next to it, then rename (atomic), so Hyprland's file watcher never sees a missing config; then reload.
 # binds.lua (the shortcut table hyprland.lua loads) goes in first.
 changed=
@@ -25,11 +70,15 @@ for f in binds hyprland; do
   if [ -f /tmp/$f.lua.new ] && ! cmp -s /tmp/$f.lua.new /etc/os/hypr/$f.lua; then
     sudo install -m 644 /tmp/$f.lua.new /etc/os/hypr/.$f.lua.tmp && sudo mv -f /etc/os/hypr/.$f.lua.tmp /etc/os/hypr/$f.lua && changed=1
   fi
+  rm -f /tmp/$f.lua.new
 done
 if [ -n "$changed" ]; then
   XDG_RUNTIME_DIR=/run/user/1000 HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/1000/hypr | head -1) hyprctl reload >/dev/null && echo "hyprland config reloaded"
 fi
+# The shell: os-shell-start's loop starts it again. A session that began before the move runs the
+# loop of /usr/local/bin/os-shell-start, whose /usr/local/bin/os-shell is now the link to /usr/bin/os-shell;
+# the next session starts /usr/bin/os-shell-start directly.
 pkill -x os-shell
 sleep 4
-if pgrep -x os-shell >/dev/null; then echo "os-shell restarted"; else echo "WARNING: os-shell is not running"; fi
+if pgrep -x os-shell >/dev/null; then echo "os-shell restarted ($(readlink -f /proc/"$(pgrep -xo os-shell)"/exe))"; else echo "WARNING: os-shell is not running"; fi
 grep -aE 'os-session|\[system\]|\[agent\]' ~/.local/state/os-shell.log | tail -n 4

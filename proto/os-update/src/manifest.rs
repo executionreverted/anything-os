@@ -22,9 +22,13 @@ pub const ROOTFS_ALLOWED: &[&str] = &[
     "etc/systemd/system/",
     "etc/systemd/user/",
     "etc/xdg/",
-    "usr/local/bin/",
-    "usr/local/sbin/",
-    "usr/local/share/",
+    // The OS's programs and session scripts, root helpers, desktop entries and mime type (only ours).
+    "usr/bin/os-",
+    "usr/lib/os/bin/",
+    "usr/share/applications/os-",
+    "usr/share/mime/packages/os-",
+    // The image's own overrides of other packages' desktop entries (they hide or rename them).
+    "usr/local/share/applications/",
     "usr/share/icons/OS-Mono/",
     "usr/share/fonts/os/",
     "usr/share/polkit-1/actions/",
@@ -69,7 +73,7 @@ pub struct Asset {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileEntry {
-    /// `bin/<name>` (a program, linked from /usr/local/bin) or `rootfs/<path under />`.
+    /// `bin/<name>` (a program, linked from <prefix>/bin) or `rootfs/<path under />`.
     pub path: String,
     pub sha256: String,
     pub size: u64,
@@ -96,6 +100,11 @@ pub struct Manifest {
 pub enum Target<'a> {
     Bin(&'a str),
     Rootfs(&'a str),
+}
+
+/// Where a program's link lives, relative to / (`usr/bin/<name>` for the default prefix).
+pub fn bin_rel(name: &str) -> String {
+    crate::prefix::bin(name).trim_start_matches('/').to_string()
 }
 
 pub fn target(path: &str) -> Option<Target<'_>> {
@@ -154,9 +163,9 @@ impl Manifest {
             if !seen.insert(f.path.as_str()) {
                 return Err(format!("manifest: duplicate path {}", f.path));
             }
-            // A program and a rootfs script must not both claim /usr/local/bin/<name>.
+            // A program and a rootfs script must not both claim <prefix>/bin/<name>.
             let dest = match t {
-                Target::Bin(n) => crate::prefix::bin(n).trim_start_matches('/').to_string(),
+                Target::Bin(n) => bin_rel(n),
                 Target::Rootfs(r) => r.to_string(),
             };
             if !dests.insert(dest) {
@@ -264,7 +273,7 @@ pub mod tests {
             Box::new(|m| m.files[0].path = "rootfs/etc/os/../../etc/shadow".into()),
             Box::new(|m| m.files[0].path = "rootfs/etc/os/update.pub".into()),
             Box::new(|m| m.files[0].path = "rootfs//etc/os/x".into()),
-            Box::new(|m| m.files.push(FileEntry { path: "rootfs/usr/local/bin/os-shell".into(), sha256: "d".repeat(64), size: 1, mode: 0o755 })),
+            Box::new(|m| m.files.push(FileEntry { path: "rootfs/usr/bin/os-shell".into(), sha256: "d".repeat(64), size: 1, mode: 0o755 })),
             Box::new(|m| m.files[0].mode = 0o4755),
             Box::new(|m| m.files[1].path = m.files[0].path.clone()),
             Box::new(|m| m.files.push(FileEntry { path: "rootfs/etc/os/hypr/hyprland.lua/x".into(), sha256: "d".repeat(64), size: 1, mode: 0o644 })),
@@ -279,7 +288,11 @@ pub mod tests {
     #[test]
     fn targets() {
         assert_eq!(target("bin/os-shell"), Some(Target::Bin("os-shell")));
-        assert_eq!(target("rootfs/usr/local/bin/os-session"), Some(Target::Rootfs("usr/local/bin/os-session")));
+        assert_eq!(target("rootfs/usr/bin/os-session"), Some(Target::Rootfs("usr/bin/os-session")));
+        assert_eq!(target("rootfs/usr/lib/os/bin/os-firewall"), Some(Target::Rootfs("usr/lib/os/bin/os-firewall")));
+        assert_eq!(target("rootfs/usr/bin/sudo"), None, "only the OS's own programs");
+        assert_eq!(target("rootfs/usr/lib/os/current"), None, "never the update store");
+        assert_eq!(target("rootfs/usr/share/applications/firefox.desktop"), None);
         assert_eq!(target("bin/Os"), None);
         assert_eq!(target("rootfs/etc/os/.os-update-tmp.x"), None);
         assert_eq!(target("rootfs/boot/grub/grub.cfg"), None);

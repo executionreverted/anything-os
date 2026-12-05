@@ -2,7 +2,7 @@
 # Tests for os-theme render btop / firefox (and the policies stylesheet pref). Run: bash image/test-os-theme.sh
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-BIN=$HERE/rootfs/usr/local/bin/os-theme
+BIN=$HERE/rootfs/usr/bin/os-theme
 export OS_THEME_DEFAULTS=$HERE/rootfs/etc/os/theme/theme.toml
 # Act as if Firefox were installed (the first-run profile is only pre-created where it is).
 export OS_THEME_FIREFOX=1

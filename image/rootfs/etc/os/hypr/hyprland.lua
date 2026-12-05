@@ -112,7 +112,7 @@ hl.layer_rule({ name = "os-saver", match = { namespace = "^os-saver$" }, no_anim
 -- The attention cues' overlay (os-shell cue.rs) draws its own short rings and goes: no compositor pop.
 hl.layer_rule({ name = "os-fx", match = { namespace = "^os-fx$" }, no_anim = true })
 hl.on("hyprland.start", function()
-    hl.exec_cmd("/usr/local/bin/os-shell-start")
+    hl.exec_cmd("/usr/bin/os-shell-start")
     -- ---- Session services (system baseline) ----
     -- The user manager and D-Bus activation get the session's variables first, so the portals
     -- (hyprland + gtk, /etc/xdg/xdg-desktop-portal), the polkit agent and gnome-keyring see this display.
@@ -128,7 +128,7 @@ hl.on("hyprland.start", function()
     -- ---- end session services ----
     -- ---- Capture and clipboard ----
     -- Clipboard history for the launcher (os-ctl clip store; Settings, Data turns it off).
-    hl.exec_cmd("/usr/local/bin/os-ctl clip watch")
+    hl.exec_cmd("/usr/bin/os-ctl clip watch")
     -- ---- end capture and clipboard ----
 end)
 

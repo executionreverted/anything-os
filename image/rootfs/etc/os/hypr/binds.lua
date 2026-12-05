@@ -18,7 +18,7 @@
 -- or ask the agent.
 
 local home = os.getenv("HOME") or ""
-local OSCTL = "/usr/local/bin/os-ctl"
+local OSCTL = "/usr/bin/os-ctl"
 
 local function exec(cmd)
     return function()
@@ -124,7 +124,7 @@ local ACTIONS = {
     { id = "capture.ask", keys = { "SUPER + A" }, run = osctl("ask") },
     { id = "apps.conversations", keys = { "SUPER + SHIFT + A" }, run = osctl("sessions") },
     { id = "apps.settings", keys = { "SUPER + comma" }, run = osctl("settings") },
-    { id = "system.lock", keys = { "SUPER + L" }, run = exec("/usr/local/bin/os-lock") },
+    { id = "system.lock", keys = { "SUPER + L" }, run = exec("/usr/bin/os-lock") },
     { id = "window.focus", keys = { "SUPER" }, each = "arrows", run = function(k) return hl.dsp.focus({ direction = k }) end },
     { id = "workspace.go", keys = { "SUPER" }, each = "digits", run = function(k) return hl.dsp.focus({ workspace = tonumber(k) }) end },
     { id = "workspace.send", keys = { "SUPER + SHIFT" }, each = "digits", run = function(k) return hl.dsp.window.move({ workspace = tonumber(k) }) end },

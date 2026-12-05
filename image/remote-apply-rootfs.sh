@@ -9,7 +9,9 @@ sudo bash -c 'while read -r p; do if [ -d "$p" ]; then chmod 755 "$p"; else chmo
 sudo chmod 755 /
 # polkit only reads rules from a directory its daemon can enter; keep the package's mode.
 sudo chown root:polkitd /etc/polkit-1/rules.d 2>/dev/null && sudo chmod 750 /etc/polkit-1/rules.d
-sudo chmod 755 /usr/local/bin/* /usr/local/sbin/*
+# The OS's programs and root helpers from the archive (never a blanket chmod over /usr/bin: sudo, su and
+# passwd keep their setuid bits).
+grep -E '^/usr/(bin|lib/os/bin)/os-[^/]+$' /tmp/rootfs.list | sudo xargs -r chmod 755
 sudo chown root:root /etc/os/opencode.json 2>/dev/null || true
 sudo systemctl daemon-reload
 # tar replaces hyprland.lua by unlink + create; Hyprland's file watcher can reload in that gap and keep

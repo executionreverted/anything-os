@@ -17,7 +17,7 @@ sudo -n true 2>/dev/null || { echo "sudo needs a password; not installing"; exit
 
 for b in os-ws os-mcp os-settings; do
   if [ -f "$SRC/bin/$b" ]; then
-    sudo install -o root -g root -m 755 "$SRC/bin/$b" "/usr/local/bin/$b.new" && sudo mv -f "/usr/local/bin/$b.new" "/usr/local/bin/$b" && echo "installed /usr/local/bin/$b"
+    sudo install -o root -g root -m 755 "$SRC/bin/$b" "/usr/bin/$b.new" && sudo mv -f "/usr/bin/$b.new" "/usr/bin/$b" && echo "installed /usr/bin/$b"
   fi
 done
 
@@ -50,15 +50,15 @@ sleep 1
 echo "config errors: [$(hyprctl configerrors | tr -d '\n')]"
 echo "debug:disable_logs = $(hyprctl getoption debug:disable_logs -j | jq -r '.int // .bool // .')"
 
-/usr/local/bin/os-ws sync && echo "os-ws sync done"
+/usr/bin/os-ws sync && echo "os-ws sync done"
 DEFS=$HOME/.local/state/os/workspaces/defs.json
-[ -f "$DEFS" ] && /usr/local/bin/os-mcp seed-fixed --defs "$DEFS"
+[ -f "$DEFS" ] && /usr/bin/os-mcp seed-fixed --defs "$DEFS"
 
 if pgrep -f "os-ws daemon" >/dev/null; then
   echo "os-ws daemon already running (a new binary takes over at the next Hyprland start)"
 else
-  setsid -f /usr/local/bin/os-ws daemon --supervise >/dev/null 2>&1 </dev/null
+  setsid -f /usr/bin/os-ws daemon --supervise >/dev/null 2>&1 </dev/null
   sleep 1
   pgrep -af "os-ws daemon" || echo "WARNING: os-ws daemon did not start"
 fi
-/usr/local/bin/os-ws status
+/usr/bin/os-ws status

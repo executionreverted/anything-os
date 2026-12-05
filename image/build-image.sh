@@ -159,11 +159,11 @@ FSTAB
 cat "$MNT/etc/fstab"
 
 echo "== shell binary"
-install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
-install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
+install -m 755 "$SHELL_BIN" "$MNT/usr/bin/os-shell"
+install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/bin/os-mcp"
 # os-stt: on-device dictation. Its speech models are not part of the image (Settings > Sound downloads one).
 for app in os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor; do
-  [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
+  [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/bin/$app"
 done
 
 echo "== configuration files"
@@ -171,7 +171,8 @@ cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
 # WSL's drvfs reports every file as 777; give rootfs files sane modes: dirs 755, files 644, scripts 755.
 ( cd "$SCRIPT_DIR/rootfs" && find . -type d ) | while read -r d; do chmod 755 "$MNT/$d"; done
 ( cd "$SCRIPT_DIR/rootfs" && find . -type f ) | while read -r f; do chmod 644 "$MNT/$f"; done
-chmod 755 "$MNT"/usr/local/sbin/* "$MNT"/usr/local/bin/*
+# Only the OS's own programs: never a blanket chmod over /usr/bin (it would strip sudo's and su's setuid bits).
+for f in "$SCRIPT_DIR"/rootfs/usr/bin/* "$SCRIPT_DIR"/rootfs/usr/lib/os/bin/*; do chmod 755 "$MNT/${f#"$SCRIPT_DIR"/rootfs/}"; done
 # tty1 logs this image's user in (the rootfs file names the dev user).
 sed -i "s/--autologin cnr /--autologin $USERNAME /" "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
 grep -q -- "--autologin $USERNAME " "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
@@ -213,7 +214,7 @@ systemctl --global enable gcr-ssh-agent.socket >/dev/null 2>&1
 sed -i 's/^SNAPPER_CONFIGS=.*/SNAPPER_CONFIGS="root"/' /etc/conf.d/snapper
 # Firewall: deny incoming, allow outgoing. In the development image (the dev key is installed and sshd
 # runs) SSH stays reachable; Settings › Network can close it. The dist image keeps it closed.
-/usr/local/sbin/os-firewall setup $FIREWALL_SSH >/dev/null
+/usr/lib/os/bin/os-firewall setup $FIREWALL_SSH >/dev/null
 # The rootfs copy made every directory 755; polkit's rules directory belongs to its daemon.
 chown root:polkitd /etc/polkit-1/rules.d && chmod 750 /etc/polkit-1/rules.d
 
@@ -273,7 +274,7 @@ cp "$SCRIPT_DIR/drop-README.txt" /tmp/osdrop/README.txt
 umount /tmp/osdrop
 
 echo "== shell dependencies"
-arch-chroot "$MNT" ldd /usr/local/bin/os-shell | grep "not found" || echo "all libraries present"
+arch-chroot "$MNT" ldd /usr/bin/os-shell | grep "not found" || echo "all libraries present"
 
 du -sh --apparent-size "$MNT" 2>/dev/null | tail -1
 # How well the root compressed (compsize is optional on the build host).

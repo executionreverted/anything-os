@@ -2,7 +2,7 @@
 # RESTARTS THE OWNER'S SESSION (getty@tty1). Refuses to run unless called with --restart-session.
 [ "${1:-}" = "--restart-session" ] || { echo "refusing: this restarts the session; pass --restart-session"; exit 2; }
 sudo rm -f /etc/os/hypr/hyprland.conf
-sudo chmod 755 /usr/local/bin/os-ctl /usr/local/bin/os-shell-start /usr/local/bin/os-session
+sudo chmod 755 /usr/bin/os-ctl /usr/bin/os-shell-start /usr/bin/os-session
 mkdir -p ~/.config/os
 rm -f ~/.config/os/display.conf ~/.config/hypr/user.conf
 echo 'hl.monitor({ output = "Virtual-1", mode = "1920x1080@60", position = "0x0", scale = 1 })' > ~/.config/os/display.lua

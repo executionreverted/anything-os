@@ -12,7 +12,7 @@
 | `/etc/os/agent-policy` (`sudo`, `approvals`, `agent_cmd`) | root-owned; Settings writes it through `os-agent-policy` (pkexec). The agent cannot change it |
 | `/etc/os/providers.json` | the default model list (used until the user saves their own) |
 | `/etc/os/skills/` | these skills |
-| `/usr/local/bin/os-*` | os-session, os-shell-start, os-shell, os-mcp, os-ctl, os-theme, os-ws, os-health, os-backdrop(-start), os-lock, os-power, os-icons, os-proof, os-stt (on-device dictation), the apps (os-term, os-files, os-settings, os-agents) |
+| `/usr/bin/os-*` | os-session, os-shell-start, os-shell, os-mcp, os-ctl, os-theme, os-ws, os-health, os-backdrop(-start), os-lock, os-power, os-icons, os-proof, os-stt (on-device dictation), the apps (os-term, os-files, os-settings, os-agents) |
 
 ## User-owned (`~/.config/os/`)
 

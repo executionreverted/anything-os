@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=OS (experimental)
 Comment=AI-first desktop on Hyprland. Backs up your settings to ~/.config/os-backup-<date>/ before its first start.
-Exec=/usr/local/bin/os-desktop-session
+Exec=/usr/bin/os-desktop-session
 Type=Application
 DesktopNames=Hyprland
