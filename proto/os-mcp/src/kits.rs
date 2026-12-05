@@ -788,17 +788,24 @@ fn kanban(cx: &Cx) -> Result<Value, String> {
     ] });
     // A column: its name and count over its cards.
     let column = |c: &str| d.records(json!({ "label": c, "fields": ["text"], "where": { "status": c }, "move": { "field": "status", "to": columns }, "load": "card", "delete": true, "empty": cx.t("Empty", "Boş") }));
+    // A board with no cards at all: one empty state for the board in place of its columns.
+    let (some, none) = (format!("len({rows}) > 0"), format!("len({rows}) == 0"));
+    let shown = |mut e: Value, cond: &str| {
+        e["props"]["when"] = json!(cond);
+        e
+    };
+    let blank = shown(d.records(json!({ "fields": ["text"], "limit": 1, "empty": cx.t("No cards yet: add the first one above", "Henüz kart yok: ilkini yukarıdan ekle") })), &none);
     let spec = if cx.wide() {
         // The board: its columns side by side.
         let span = 12 / columns.len() as u32;
-        col(vec![form, row(columns.iter().map(|c| (span, column(c))).collect())])
+        col(vec![form, shown(row(columns.iter().map(|c| (span, column(c))).collect()), &some), blank])
     } else {
         // A square board shows one column at a time; the picker says which, with its count.
         let options: Vec<Value> = columns.iter().map(|c| json!(c)).collect();
         let pick = el("Segmented", json!({ "key": "view", "options": options, "value": columns[0] }));
         let first = &columns[0];
         let cards = d.records(json!({ "fields": ["text"], "where": { "status": format!("{{{{= state.view || '{first}'}}}}") }, "move": { "field": "status", "to": columns }, "load": "card", "delete": true, "empty": cx.t("No cards here", "Burada kart yok") }));
-        col(vec![form, pick, cards])
+        col(vec![form, shown(pick, &some), shown(cards, &some), blank])
     };
     Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": spec }), fields))
 }
@@ -1244,8 +1251,12 @@ pub(crate) mod tests {
         let wide = expand(kit, Some(&p), "3x2").unwrap();
         let mut all = Vec::new();
         walk(&wide.args["spec"], &mut all);
-        let cols: Vec<&Value> = all.iter().filter(|e| e["type"] == "Records").collect();
+        let cols: Vec<&Value> = all.iter().filter(|e| e["type"] == "Records" && e["props"]["where"].is_object()).collect();
         assert_eq!(cols.len(), 3, "three columns at most");
+        // An empty board shows one empty state for the board, the columns only once a card is there.
+        let blank = all.iter().find(|e| e["type"] == "Records" && e["props"]["where"].is_null()).unwrap();
+        assert_eq!(blank["props"]["when"], json!("len(state.cards) == 0"));
+        assert!(all.iter().any(|e| e["type"] == "Grid" && e["props"]["when"] == json!("len(state.cards) > 0")));
         assert_eq!(cols[1]["props"]["where"], json!({ "status": "Doing" }));
         assert_eq!(cols[1]["props"]["label"], json!("Doing"));
         assert_eq!(cols[0]["props"]["move"]["to"], json!(["Next", "Doing", "Done"]));

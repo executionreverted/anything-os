@@ -820,10 +820,11 @@ fn metric_h(el: &Value, w: f32, h: f32, value: &str, extra_line: bool) -> f32 {
 fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
     let gap = prop(el, "gap").as_f64().map_or(10.0, |g| g as f32);
     let fixed_h = prop(el, "height").as_f64().map(|x| x as f32);
-    // A block shown only when a source failed (a gh tile's "install", "sign in") is not the tile's content.
+    // A block shown only when a source failed (a gh tile's "install", "sign in") or a list is empty is
+    // not the tile's content.
     let kept: Vec<Value>;
-    let k = if kids(el).iter().any(spec::failure_state) {
-        kept = kids(el).iter().filter(|c| !spec::failure_state(c)).cloned().collect();
+    let k = if kids(el).iter().any(spec::stand_in) {
+        kept = kids(el).iter().filter(|c| !spec::stand_in(c)).cloned().collect();
         &kept[..]
     } else {
         kids(el)

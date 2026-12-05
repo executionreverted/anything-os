@@ -156,6 +156,17 @@ pub fn failure_state(el: &Value) -> bool {
     el["props"]["when"].as_str().is_some_and(|w| w.starts_with("data.gh_error != null"))
 }
 
+/// An element that shows only while a list is empty (`when: "len(state.cards) == 0"`, a board's one
+/// empty state in place of its columns): it stands in for the content, so it is not measured as more.
+pub fn empty_state(el: &Value) -> bool {
+    el["props"]["when"].as_str().is_some_and(|w| w.starts_with("len(") && w.ends_with(") == 0"))
+}
+
+/// A failure or an empty state: shown instead of the tile's content, never beside it.
+pub fn stand_in(el: &Value) -> bool {
+    failure_state(el) || empty_state(el)
+}
+
 /// What one walk over a tree learned. Errors reject; lints warn; the counts feed tile, slide and desktop lint.
 #[derive(Default)]
 pub struct Report {
@@ -205,10 +216,10 @@ impl Report {
         r
     }
 
-    /// A block shown only while a gh source has failed (the "install", "sign in" line) is checked like
-    /// the rest but adds nothing to the tile's density, words, types or accents.
+    /// A block shown only while a gh source has failed (the "install", "sign in" line) or a list is
+    /// empty is checked like the rest but adds nothing to the tile's density, words, types or accents.
     fn walk(&mut self, el: &Value, path: &str) {
-        if !failure_state(el) {
+        if !stand_in(el) {
             return self.walk_inner(el, path);
         }
         let (units, words, prose, types, accents, hero) = (self.units, self.words, self.prose_chars, self.types.clone(), self.accents, self.hero);
