@@ -958,9 +958,10 @@ pub const TOOLS: &[Tool] = &[Tool { name: "tile_kit", describe, schema, run }];
 fn describe() -> String {
     let mut text = format!(
         "A designed small app or live tile in one short call, expanded and checked by the OS: {{entry}} or {{kit, \
-         params}}, + id?, title?, size?, cell?, place?. entry: a tile_catalog id (72 designed widgets), added as is; \
+         params}}, + id?, title?, size?, cell?, place?. entry: a tile_catalog id ({} designed widgets), added as is; \
          params/size/plate given override its own. Data kits (expenses, habits, kanban, reading) take \
          collection:<name> to share records.\nKITS (* required):\n{}",
+        crate::catalog::ENTRIES.len(),
         catalog_text()
     );
     if crate::workspaces::composer() {
