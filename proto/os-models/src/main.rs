@@ -2638,17 +2638,25 @@ impl Models {
             }))
             .child(kit::text_key("set-apply", Some(Icon::Check), t("apply_restart"), can && dirty).when(can && dirty, |k| k.on_click(cx.listener(|this, _e, _w, cx| this.apply_settings(cx)))));
 
+        // The form scrolls; the bar stays at the bottom of the tab, always in reach.
         div()
-            .id("settings")
             .size_full()
-            .overflow_y_scroll()
-            .p(px(PAD))
             .flex()
             .flex_col()
-            .gap(px(PAD))
-            .child(service)
-            .child(div().flex().gap(px(PAD)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(engine_panel).child(storage)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(network).child(gpu_panel)))
-            .child(bar)
+            .child(
+                div()
+                    .id("settings")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(PAD))
+                    .child(service)
+                    .child(div().flex().gap(px(PAD)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(engine_panel).child(storage)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(network).child(gpu_panel))),
+            )
+            .child(bar.flex_none().px(px(PAD)).pb(px(PAD)))
             .into_any_element()
     }
 
