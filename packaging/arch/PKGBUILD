@@ -1,0 +1,163 @@
+# os-desktop: the OS (shell, apps, session) on top of an existing Arch Linux system.
+# EXPERIMENTAL. A clean install from the image is recommended; never install this over a system you
+# rely on. Not published to the AUR.
+#
+# Build from a release tag (the repository must be public for the download):
+#   cd packaging/arch && makepkg -si
+# Build from a checkout instead (no download): put a tarball of the tree next to this file, e.g.
+#   git archive --prefix=llm-first-os-0.1.0/ -o packaging/arch/os-desktop-0.1.0.tar.gz HEAD
+# then `makepkg -si` uses it (makepkg takes an existing source file instead of downloading it).
+#
+# Layout. Paths are the same as in the image, because the programs and scripts name them (about 130
+# references to /usr/local/{bin,sbin,share}). Arch packages normally never install to /usr/local, and
+# namcap says so; moving everything to /usr is a separate change.
+# Installed: the release binaries and the OS scripts (/usr/local/bin, three helpers in /usr/local/sbin),
+# /etc/os (defaults the session and the apps read), app entries for our apps, fonts, icons, polkit
+# actions, the lock screen's PAM file, and a display-manager session entry.
+# Left out on purpose (the image's, not a guest's on someone else's system): boot and kernel (GRUB
+# theme, mkinitcpio, modprobe), journald/logind/sysctl/udev/zram, snapper, sshd, tty1 autologin, sudoers,
+# /etc/profile.d (the session renders its look itself), system-wide defaults for other programs (fonts,
+# Firefox policies, mpv, zathura, nvim, mimeapps, portals, Claude Code managed settings), the pacman
+# icon hook, the passwordless polkit rules, the root-growing and USB preload services, OS release
+# updates (no /etc/os/update.pub: updates come with this package).
+pkgname=os-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="AI-first desktop on Hyprland: shell, apps and session (experimental)"
+arch=(x86_64)
+url="https://github.com/executionreverted/llm-first-os"
+# The project has no licence yet (RELEASE-CHECKLIST.md); Geist fonts are OFL-1.1.
+license=('LicenseRef-TBD' 'OFL-1.1')
+depends=(
+  # compositor and session
+  hyprland hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
+  wayland libxkbcommon libxkbcommon-x11 vulkan-icd-loader mesa fontconfig freetype2 alsa-lib dbus polkit
+  pipewire pipewire-pulse pipewire-alsa wireplumber rtkit gnome-keyring libnotify
+  # what the shell and the scripts call
+  bash jq grim slurp satty wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
+  ffmpeg librsvg udisks2 unzip 7zip pacman-contrib
+  # the look
+  noto-fonts ttf-dejavu ttf-jetbrains-mono ttf-jetbrains-mono-nerd inter-font
+  adw-gtk-theme adwaita-icon-theme adwaita-cursors qt6ct
+)
+optdepends=(
+  'networkmanager: Wi-Fi and network settings (Settings › Network)'
+  'bluez: Bluetooth (Settings › Bluetooth)'
+  'bluez-utils: Bluetooth pairing from Settings'
+  'power-profiles-daemon: power modes (Settings › Power, the battery menu)'
+  'ufw: the firewall switch (Settings › Network)'
+  'firefox: the default browser (sign-in flows of the coding agents open it)'
+  'nodejs: coding agents installed with npm (Claude Code, Codex, OpenCode)'
+  'npm: installing the coding agents'
+  'git: the agents work in repositories'
+  'github-cli: GitHub from the agents'
+  'ripgrep: fast search for the agents'
+  'imv: image viewer'
+  'mpv: video and audio player'
+  'zathura: PDF viewer'
+  'zathura-pdf-poppler: PDF support for zathura'
+  'poppler: PDF previews in Files'
+  'mousepad: text editor'
+  'neovim: terminal editor (the theme renders a colorscheme)'
+  'btop: system monitor in the terminal'
+  'fastfetch: system summary in the terminal'
+  'fuzzel: fallback launcher'
+  'noto-fonts-cjk: Chinese, Japanese and Korean text'
+  'noto-fonts-emoji: emoji'
+  'vulkan-intel: GPU rendering on Intel graphics'
+  'vulkan-radeon: GPU rendering on AMD graphics'
+  'nvidia-utils: GPU rendering on NVIDIA graphics'
+  'nvidia-prime: prime-run on hybrid laptops'
+  'vulkan-swrast: software rendering fallback'
+  'vulkan-tools: vulkaninfo in health reports'
+  'cage: fallback compositor when Hyprland does not start'
+  'snapper: snapshots before package upgrades'
+  'snap-pac: snapper pre/post snapshots for pacman'
+)
+makedepends=(rust cargo clang cmake pkgconf git wayland libxkbcommon fontconfig freetype2 alsa-lib vulkan-headers)
+options=(!lto !debug)
+backup=(etc/os/providers.json etc/os/opencode.json)
+install=os-desktop.install
+_srcname=llm-first-os-$pkgver
+source=(
+  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+  os-migrate
+  os-desktop-session
+  os-desktop.desktop
+)
+# The release tarball's checksum is filled in at release time (updpkgsums); the other three are this folder's.
+sha256sums=('SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP')
+
+# The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
+_crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-workspaces os-sound
+         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor)
+_bins=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-ws os-sound os-backdrop
+       os-proof os-update os-stt os-bell os-view os-monitor)
+
+prepare() {
+  cd "$_srcname"
+  export RUSTUP_TOOLCHAIN=stable
+  local c
+  for c in "${_crates[@]}"; do
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')" --manifest-path "proto/$c/Cargo.toml"
+  done
+}
+
+build() {
+  cd "$_srcname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  # whisper.cpp (os-stt) for a portable x86-64-v3 baseline, never the build machine's -march=native.
+  export GGML_NATIVE=OFF
+  local c
+  for c in "${_crates[@]}"; do
+    cargo build --frozen --release --manifest-path "proto/$c/Cargo.toml"
+  done
+}
+
+check() {
+  cd "$_srcname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --frozen --release --manifest-path proto/os-update/Cargo.toml
+}
+
+package() {
+  cd "$_srcname"
+  local rel="$srcdir/target/release" root=image/rootfs f
+
+  for f in "${_bins[@]}"; do
+    install -Dm755 "$rel/$f" "$pkgdir/usr/local/bin/$f"
+  done
+  for f in "$root"/usr/local/bin/*; do
+    install -Dm755 "$f" "$pkgdir/usr/local/bin/${f##*/}"
+  done
+  install -Dm755 "$srcdir/os-migrate" "$pkgdir/usr/local/bin/os-migrate"
+  install -Dm755 "$srcdir/os-desktop-session" "$pkgdir/usr/local/bin/os-desktop-session"
+  # Root helpers behind polkit (the actions ask for an administrator's password).
+  for f in os-agent-policy os-firewall os-update-root; do
+    install -Dm755 "$root/usr/local/sbin/$f" "$pkgdir/usr/local/sbin/$f"
+  done
+
+  # Our apps' entries and the tile file type (the other entries there only hide programs in the image).
+  for f in "$root"/usr/local/share/applications/os-*.desktop; do
+    install -Dm644 "$f" "$pkgdir/usr/local/share/applications/${f##*/}"
+  done
+  install -Dm644 "$root/usr/local/share/mime/packages/os-tile.xml" "$pkgdir/usr/local/share/mime/packages/os-tile.xml"
+  install -Dm644 "$srcdir/os-desktop.desktop" "$pkgdir/usr/share/wayland-sessions/os-desktop.desktop"
+
+  # Defaults the session and the apps read. Never an update key: OS releases are off for the package.
+  (cd "$root" && find etc/os -type f ! -name update.pub) | while read -r f; do
+    install -Dm644 "$root/$f" "$pkgdir/$f"
+  done
+  install -Dm644 "$root/etc/pam.d/os-lock" "$pkgdir/etc/pam.d/os-lock"
+
+  for f in "$root"/usr/share/polkit-1/actions/*.policy; do
+    install -Dm644 "$f" "$pkgdir/usr/share/polkit-1/actions/${f##*/}"
+  done
+  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono -type f) | while read -r f; do
+    install -Dm644 "$root/$f" "$pkgdir/$f"
+  done
+  install -Dm644 "$root/usr/share/fonts/geist/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/geist-OFL.txt"
+}

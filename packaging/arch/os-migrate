@@ -1,0 +1,76 @@
+#!/bin/bash
+# os-migrate: once per user, before the OS session writes anything, copies what it may change into
+# ~/.config/os-backup-<date>/ (same relative paths as under ~). It never deletes or moves anything, and
+# writes what it saved to MANIFEST.txt in the backup and to ~/.local/state/os/migrate.log.
+# Run by os-desktop-session (the package's session entry); a no-op once it succeeded for this user.
+#   os-migrate          back up (once)
+#   os-migrate --force  back up again into a new folder (the marker is ignored)
+#   os-migrate --list   print what would be backed up, copy nothing
+set -euo pipefail
+umask 077
+
+[ "$(id -u)" -ne 0 ] || { echo "os-migrate: run as the user, not root" >&2; exit 1; }
+[ -n "${HOME:-}" ] && [ -d "$HOME" ] || { echo "os-migrate: no home folder" >&2; exit 1; }
+cd "$HOME"
+
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/os
+MARKER=$STATE/migrated
+LOG=$STATE/migrate.log
+
+# What os-session, os-theme (its user renderers), os-icons --user and the shell write, relative to ~.
+# Folders are copied whole (symlinks stay links); missing ones are skipped.
+DIRS=(
+  .config/hypr .config/os .config/gtk-3.0 .config/gtk-4.0 .config/qt6ct .config/fuzzel .config/fastfetch
+  .config/imv .config/mpv .config/zathura .config/btop .config/nvim
+  .local/share/icons/default .local/share/icons/OS-Mono .icons/default
+  .local/share/gtksourceview-4/styles .local/share/applications
+  .claude/skills .agents/skills .gemini/config/skills
+)
+FILES=(.bashrc .bash_profile .config/mimeapps.list)
+# Firefox: os-theme appends one marked block to these files of every profile (the profiles themselves,
+# which can be gigabytes, are not copied).
+FIREFOX_FILES=(chrome/userChrome.css chrome/userContent.css user.js)
+
+case ${1:-} in
+  --force|--list|'') ;;
+  *) echo "usage: os-migrate [--force|--list]" >&2; exit 2 ;;
+esac
+if [ -z "${1:-}" ] && [ -f "$MARKER" ]; then
+  exit 0
+fi
+
+items=()
+for d in "${DIRS[@]}"; do [ -e "$d" ] && items+=("$d"); done
+for f in "${FILES[@]}"; do [ -e "$f" ] && items+=("$f"); done
+for base in .mozilla/firefox .config/mozilla/firefox; do
+  [ -f "$base/profiles.ini" ] && items+=("$base/profiles.ini")
+  for p in "$base"/*/; do
+    for f in "${FIREFOX_FILES[@]}"; do [ -e "$p$f" ] && items+=("$p$f"); done
+  done
+done
+
+if [ "${1:-}" = --list ]; then
+  printf '%s\n' "${items[@]}"
+  exit 0
+fi
+
+stamp=$(date +%Y%m%d-%H%M%S)
+DEST=.config/os-backup-$stamp
+n=1
+while [ -e "$DEST" ]; do DEST=.config/os-backup-$stamp-$n; n=$((n + 1)); done
+mkdir -p "$DEST" "$STATE"
+
+{
+  echo "os-migrate $(date -Is): backup of what the OS session may change, before it first ran."
+  echo "Nothing was deleted or moved. Restore a file by copying it back to the same path under ~."
+  echo
+} > "$DEST/MANIFEST.txt"
+for it in "${items[@]}"; do
+  cp -a --parents -- "$it" "$DEST/"
+  echo "saved ~/$it" >> "$DEST/MANIFEST.txt"
+done
+[ ${#items[@]} -gt 0 ] || echo "(none of these existed: nothing to save)" >> "$DEST/MANIFEST.txt"
+
+echo "$(date -Is) saved ${#items[@]} item(s) to ~/$DEST" >> "$LOG"
+echo "$stamp ~/$DEST" > "$MARKER"
+echo "os-migrate: saved ${#items[@]} item(s) to ~/$DEST (see MANIFEST.txt there)"

@@ -254,6 +254,10 @@ while true; do
   rc=$?
   dur=$(( $(date +%s) - start ))
   log "exited rc=$rc duration=${dur}s"
+  # Started by a display manager (os-desktop-session, the package): a clean exit is a logout.
+  if [ -n "${OS_SESSION_LOGOUT:-}" ] && [ "$rc" = 0 ]; then
+    exit 0
+  fi
 
   if [ "$dur" -lt 10 ]; then
     fast_fails=$((fast_fails + 1))

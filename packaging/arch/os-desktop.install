@@ -1,0 +1,47 @@
+# pacman scriptlets for os-desktop. pacman runs them as root with no terminal input, so they only
+# print; the per-user backup happens at each user's first OS session (os-migrate, run by
+# os-desktop-session), because only then is it known whose files the session will change.
+
+_warning() {
+  cat <<'EOF'
+==> os-desktop: WARNING
+    This is EXPERIMENTAL software. A clean install (the bootable image) is recommended.
+    Do NOT install it over a system you rely on.
+    It is provided as is, without warranty of any kind; the authors accept no liability for
+    damage or data loss (see the licence).
+EOF
+}
+
+pre_install() {
+  _warning
+}
+
+post_install() {
+  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
+  cat <<'EOF'
+==> os-desktop is installed. Nothing has changed in anyone's home folder yet.
+    Start it: pick "OS (experimental)" in your display manager, or run os-desktop-session from a
+    text console.
+    Before its first start, each user's settings that the session may change (~/.config/hypr, gtk,
+    qt6ct, nvim, mpv, btop, ~/.bashrc, Firefox chrome files, ...) are copied to
+    ~/.config/os-backup-<date>/ (os-migrate; MANIFEST.txt lists them). Nothing is deleted.
+    See what would be saved: os-migrate --list
+    OS releases (os-update) are off on this install: updates come with the package.
+EOF
+}
+
+pre_upgrade() {
+  _warning
+}
+
+post_upgrade() {
+  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
+}
+
+post_remove() {
+  update-mime-database /usr/local/share/mime > /dev/null 2>&1 || true
+  cat <<'EOF'
+==> os-desktop was removed. Backups in ~/.config/os-backup-*/ and the files the session wrote in
+    home folders were left in place.
+EOF
+}
