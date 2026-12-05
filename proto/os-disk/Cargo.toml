@@ -1,0 +1,25 @@
+[package]
+name = "os-disk"
+version = "0.1.0"
+edition = "2021"
+
+# The storage manager: every mounted filesystem as an instrument, a parallel scan of one of them
+# (streamed into the view), a squarified treemap and a ring of the tree, the type breakdown, the
+# largest files and folders, and the known reclaimable places. Deletes go to the freedesktop trash
+# (os-files' trash.rs, shared by path); a permanent delete takes a second confirm.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
+os-ui = { path = "../os-ui" }
+serde_json = "1"
+libc = "0.2"
+env_logger = "0.11"
+log = "0.4"
+mime_guess = "2"
+
+# The offscreen shots (`cargo test shot -- --ignored`): GPUI's headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"
