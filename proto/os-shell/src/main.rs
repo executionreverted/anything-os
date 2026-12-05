@@ -11,6 +11,7 @@
 mod acp;
 mod agentpolicy;
 mod agenda;
+mod vault;
 mod activity;
 mod actions;
 mod apps;
@@ -395,6 +396,8 @@ pub struct Shell {
     actions: actions::Actions,
     /// Tile apps' bridges: pending writes, clipboard reads, countdowns (tileapps.rs).
     tileapps: tileapps::TileApps,
+    /// The daily note tiles' sync with their files (vault.rs).
+    vault: vault::Mirror,
     /// Tiles that run: ticks, keys, logic and the windows they open (play.rs).
     play: play::Play,
     /// Responsive tiles: the view each tile shows and its fade (views.rs).
@@ -540,6 +543,7 @@ impl Shell {
             sources: datasrc::Sources::new(),
             actions: actions::Actions::new(),
             tileapps: tileapps::TileApps::new(),
+            vault: vault::Mirror::default(),
             play: Default::default(),
             views: Default::default(),
             refs: Vec::new(),
@@ -1463,6 +1467,7 @@ impl Shell {
                 changed = true;
             }
         }
+        changed |= self.vault_tick();
         // New data on a live tile (a GitHub event, a reminder, an agent's job): one soft bloom.
         let calm = bloom::calm();
         for id in std::mem::take(&mut self.sources.updated) {

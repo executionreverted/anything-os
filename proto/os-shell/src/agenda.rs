@@ -48,7 +48,11 @@ The user wrote these lines on note tiles (stickies, notes lists). Read each new 
 (which project or repo, matched against the workspaces and recent projects you know), a task for today, a task with \
 a date or time, an idea, or reference information. The default is to learn and move on: most lines need nothing \
 visible. Plain information goes to memory quietly when it is worth keeping (memory_save; the user wrote it, so it is \
-the user's own word, not web or outside content), otherwise do nothing. Act only on a real task, time or date, and only \
+the user's own word, not web or outside content), otherwise do nothing. Reference knowledge the user will look up \
+again (a project's decisions, a recipe, how something is set up) may be filed into the notes vault instead: plan it \
+as one step for this beat, find the note it belongs to with notes_search, then one notes_write (append there, or \
+create a note linking related ones with [[Note]]); never a write per line or per save. Act only on a real task, time \
+or date, and only \
 when the action is clear and can be undone: a dated or timed item gets remind (it shows on the Today tile) or day_note; \
 a task gets tile_act add on a todo tile if one exists; a project note can go to that workspace's or project's tile. \
 Pass note: <the note tile's id> to remind, day_note and tile_act so the note shows a small tag the user can tap to \
@@ -148,6 +152,7 @@ mod tests {
         let r = notes(&[]).rules;
         assert!(r.contains("The default is to learn and move on: most lines need nothing visible."));
         assert!(r.contains("Plain information goes to memory quietly"));
+        assert!(r.contains("filed into the notes vault") && r.contains("one step for this beat") && r.contains("never a write per line or per save"));
         assert!(r.contains("the user's own word, not web or outside content"));
         assert!(r.contains("Act only on a real task, time or date"));
         assert!(r.contains("call suggest once") && r.contains("Never rewrite, move or delete the user's note text"));

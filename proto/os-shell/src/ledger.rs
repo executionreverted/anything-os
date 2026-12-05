@@ -461,6 +461,8 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
         }
         "restore" => (Act::Restored, s("name"), Undo::None),
         "save" | "save_anywhere" | "import_image" => (Act::FileWritten, shown(&path(&s("path"))), Undo::None),
+        // A note in the vault: its vault-relative path.
+        "notes_write" => (Act::FileWritten, short(&format!("notes/{}", s("path")), 60), Undo::None),
         "open" | "open_any" => (Act::Opened, short(&s("target"), 60), Undo::None),
         "theme" if matches!(s("action").as_str(), "set" | "apply") => {
             let keys: Vec<String> = input["values"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();

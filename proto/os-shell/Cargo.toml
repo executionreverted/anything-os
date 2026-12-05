@@ -50,6 +50,8 @@ libc = "0.2"
 os-calc = { path = "../os-calc" }
 # The timeline: the collector writes its journal (timeline.rs), the Island segment searches it (timeline_ui.rs).
 os-timeline = { path = "../os-timeline" }
+# The notes vault: the vault tiles' source and their writes (datasrc.rs, vault.rs).
+os-notes = { path = "../os-notes" }
 # The scrolls the agent writes (artifacts.rs: the panel and the orb's artifacts key).
 os-docs = { path = "../os-docs" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).

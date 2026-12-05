@@ -4026,6 +4026,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-notes"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "os-protect"
 version = "0.1.0"
 
@@ -4068,6 +4077,7 @@ dependencies = [
  "os-keybinds",
  "os-logic",
  "os-memory",
+ "os-notes",
  "os-protect",
  "os-rules",
  "os-sense",

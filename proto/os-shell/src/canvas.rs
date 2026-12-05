@@ -179,7 +179,7 @@ pub struct Canvas {
     /// Editable fields of Input elements, by "artifact#key" (kept across frames).
     inputs: RefCell<HashMap<String, TileField>>,
     /// Interactive elements with a drag in progress (not saved yet), by "artifact#key".
-    drafts: HashSet<String>,
+    pub(crate) drafts: HashSet<String>,
     /// The time scrubber shows a snapshot (scrub.rs): no scans, and the layout is not written.
     pub(crate) frozen: bool,
     /// Tiles whose state the user saved, and when (the heartbeat's NOTES item takes them, notes.rs).
@@ -631,6 +631,8 @@ impl GenuiHost for Shell {
         } else {
             self.canvas.drafts.remove(&draft);
             self.canvas.save_state(&artifact);
+            // A daily note tile writes its file now (vault.rs).
+            self.vault_tick();
             if let Some(line) = tell {
                 self.user_prompt(line);
             }
@@ -646,6 +648,15 @@ impl GenuiHost for Shell {
 
     /// Links from tiles open like the tile's own menu links (a workspace tile asks first).
     fn on_url(&mut self, artifact: String, url: String, cx: &mut Context<Self>) {
+        // A note's [[wikilink]] opens that note in the note view; a #tag is no address.
+        if let Some(target) = url.strip_prefix("wiki:") {
+            self.expect_window();
+            crate::vault::open(target);
+            return;
+        }
+        if url.starts_with("tag:") {
+            return;
+        }
         let action = if self.tile_ws(&artifact).is_some() { Action::UrlAsk(url) } else { Action::Url(url) };
         self.run_action(action, cx);
     }

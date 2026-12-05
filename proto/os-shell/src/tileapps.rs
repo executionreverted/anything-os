@@ -70,7 +70,7 @@ pub(crate) struct TileApps {
     tx: Sender<Pasted>,
     rx: Receiver<Pasted>,
     /// Tiles whose Input fields must show their state again (a form saved, cleared or loaded).
-    resync: HashSet<String>,
+    pub(crate) resync: HashSet<String>,
     /// The second the countdowns were last checked.
     checked: i64,
     /// A countdown was running then: they are looked at every second.
@@ -255,6 +255,8 @@ impl Shell {
         view.changed_at = std::time::Instant::now();
         self.canvas.save_state(&artifact);
         self.tileapps.resync.insert(artifact.clone());
+        // A daily note tile's added line goes to its file now (vault.rs).
+        self.vault_tick();
         for effect in effects {
             self.carry_out(&artifact, &key, effect);
         }
@@ -319,6 +321,10 @@ impl Shell {
             Effect::Scroll(id) => self.show_scroll(&id),
             // Written before the state was saved (write_collections).
             Effect::Collection { .. } => {}
+            Effect::Note(path) => {
+                self.expect_window();
+                crate::vault::open(&path);
+            }
         }
     }
 

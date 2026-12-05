@@ -13,6 +13,8 @@
 //!           changes: [`PathWatch`], inotify on its folder)
 //!        or {"watch": "~/Downloads"}                 (a folder: {entries: [{name, dir, size, modified}],
 //!           count, files, folders}, newest first, no hidden entries; also followed by inotify)
+//!        or {"notes": "recent" | "daily" | "graph"} (the notes vault, os-notes tiles.rs; vault.rs keeps a
+//!           daily note tile and its file in step)
 //!        or {"watch": ["df", "-h", "/"], "every": 10} (a read-only command's output, os-genui action.rs
 //!           `check_read`; at least every 2 s, only while its tile is on screen)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
@@ -151,6 +153,8 @@ fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String>
         read_file(f)
     } else if source["windows"].as_bool() == Some(true) {
         windows()
+    } else if source.get("notes").is_some_and(Value::is_string) {
+        os_notes::tiles::data(&os_notes::Vault::open(), source, chrono::Local::now().date_naive())
     } else if let Some(w) = source.get("watch").filter(|w| !w.is_null()) {
         watch(w)
     } else if let Some(name) = source["collection"].as_str() {
@@ -258,6 +262,9 @@ pub fn every(source: &Value) -> Duration {
         (5, 30)
     } else if source.get("windows").is_some() {
         (2, 5)
+    } else if source.get("notes").is_some() {
+        // Today's note follows Obsidian's saves within seconds; the vault walks are slower.
+        (5, if source["notes"] == "daily" { 5 } else { 60 })
     } else if source.get("collection").is_some() {
         // Writes are noticed at once (the watcher); this only re-reads now and then.
         (60, 3600)
