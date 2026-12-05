@@ -735,6 +735,7 @@ fn pair(id: &str) -> Option<(&'static str, &'static str)> {
         "window.to_scratchpad" => ("Move window to the scratchpad", "Pencereyi karalama alanına taşı"),
         "apps.scratchpad" => ("Drop-down terminal (scratchpad)", "Açılır terminal (karalama alanı)"),
         "workspace.overview" => ("Overview of workspaces", "Çalışma alanlarına genel bakış"),
+        "workspace.list" => ("Workspace list: a digit switches", "Çalışma alanı listesi: rakam geçer"),
         "workspace.scrub_back" => ("Tape: rewind the desktop a change at a time (hold)", "Kayıt: masaüstünü değişiklik değişiklik geri sar (basılı tut)"),
         "workspace.scrub_forward" => ("Tape: wind the desktop forward (hold)", "Kayıt: masaüstünü ileri sar (basılı tut)"),
         "apps.timeline" => ("Tape: your day as tracks, searchable, rewinds the desktop", "Kayıt: gününüz izler hâlinde, aranabilir, masaüstünü geri sarar"),

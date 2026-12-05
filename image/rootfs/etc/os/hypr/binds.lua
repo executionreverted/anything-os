@@ -101,6 +101,13 @@ local function scratch()
     hl.dispatch(hl.dsp.exec_cmd("os-term --class " .. SCRATCH))
 end
 
+-- Alt+W (Windows' Win+Tab): the workspace list (the shell's overview). It enters the os-wslist submap
+-- (below) at once, so a digit pressed right after it already switches, before the list has the keyboard.
+local function ws_list()
+    hl.dispatch(hl.dsp.submap("os-wslist"))
+    hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " overview list"))
+end
+
 -- Workspaces 1-9 by numeric id (intent workspaces 1 Work, 2 Focus, 3 Fun are ids with a default name).
 -- Always address workspaces by id: focus({ workspace = "name:x" }) creates a second workspace.
 local ACTIONS = {
@@ -138,6 +145,7 @@ local ACTIONS = {
     { id = "window.to_scratchpad", keys = { "SUPER + ALT + S" }, run = function() return hl.dsp.window.move({ workspace = "special:scratch", follow = false }) end },
     { id = "apps.scratchpad", keys = { "SUPER + S" }, run = function() return scratch end },
     { id = "workspace.overview", keys = { "SUPER + code:49" }, run = osctl("overview") },
+    { id = "workspace.list", keys = { "ALT + W" }, run = function() return ws_list end },
     -- The Tape: held, the key repeats and steps its playhead back through the desktop's snapshots.
     { id = "workspace.scrub_back", keys = { "SUPER + ALT + code:49" }, repeating = true, run = osctl("scrub back") },
     { id = "workspace.scrub_forward", keys = { "SUPER + ALT + SHIFT + code:49" }, repeating = true, run = osctl("scrub forward") },
@@ -327,6 +335,8 @@ local overrides = type(user.binds) == "table" and user.binds or {}
 -- os-switch submap, where the same key (Shift: backwards) moves the highlight, releasing the modifier
 -- focuses the window and Esc leaves it as it was.
 local switch_keys = {}
+-- The combinations of the workspace list (Alt+W or the user's own): inside its submap they close it.
+local list_keys = {}
 local function switch(dir)
     return function()
         hl.dispatch(hl.dsp.submap("os-switch"))
@@ -380,6 +390,9 @@ local function bind_actions(collect)
                 end
             else
                 bind(combo, a.run(), opts)
+                if collect and a.id == "workspace.list" then
+                    list_keys[#list_keys + 1] = combo
+                end
             end
         end
     end
@@ -429,6 +442,37 @@ hl.define_submap("os-switch", function()
         bind(key, function() end, { ignore_mods = true })
     end
     bind("catchall", switch_end("cancel"), { ignore_mods = true })
+end)
+
+-- The workspace list: a digit goes to that workspace and closes it, the arrows move its highlight, Enter
+-- goes to the highlighted window or workspace, Esc (or the list's own combination again) closes it. The
+-- modifier may still be held. The shell leaves the submap whenever the list closes (a click, a digit)
+-- and while the new-workspace card takes a sentence; other keys reach the list's surface.
+local function list_cmd(args)
+    return hl.dsp.exec_cmd(OSCTL .. " overview " .. args)
+end
+local function list_end(args)
+    return function()
+        hl.dispatch(list_cmd(args))
+        hl.dispatch(hl.dsp.submap("reset"))
+    end
+end
+hl.define_submap("os-wslist", function()
+    for _, k in ipairs(SETS.digits) do
+        bind(k, list_end("go " .. k), { ignore_mods = true })
+    end
+    for _, k in ipairs(SETS.arrows) do
+        bind(k, list_cmd("key " .. k), { ignore_mods = true, repeating = true })
+    end
+    for _, key in ipairs({ "Return", "KP_Enter" }) do
+        bind(key, list_cmd("key enter"), { ignore_mods = true })
+    end
+    bind("Escape", list_end("close"), { ignore_mods = true })
+    for _, combo in ipairs(list_keys) do
+        bind(combo, list_end("close"))
+    end
+    -- A press on the list must reach its surface (a card, a window, the new-workspace card).
+    bind("mouse:272", function() end, { ignore_mods = true, non_consuming = true })
 end)
 
 -- While Settings records a new combination it enters this submap (and resets it when done), so the

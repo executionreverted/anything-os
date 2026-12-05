@@ -12,8 +12,9 @@
 //! usual and Esc runs `os-ctl escape`, which lands here (`/escape`) whoever has the keyboard. The shell
 //! leaves the submap when the stack is empty. Not while a permission ask waits, dictation records,
 //! first-run setup has the keys or the window switcher runs (its own `os-switch` submap): those keep the
-//! key as they had it. The overview, the capture picker and the ambient face are surfaces with exclusive
-//! keyboard: they get Esc directly and are not layers here.
+//! key as they had it. The overview (the workspace list) runs in its own `os-wslist` submap while it is
+//! open and is held the same way; it, the capture picker and the ambient face are surfaces with
+//! exclusive keyboard: they get Esc directly and are not layers here.
 use crate::island::Top;
 use crate::Shell;
 use gpui::Context;
@@ -104,11 +105,18 @@ pub(crate) struct Hold {
     pub onboarding: bool,
     /// The window switcher runs in its own submap.
     pub switcher: bool,
+    /// The workspace list (overview.rs) runs in its own submap, `os-wslist`.
+    pub overview: bool,
 }
 
 impl Hold {
     fn any(&self) -> bool {
-        self.permission || self.dictating || self.onboarding || self.switcher
+        self.permission || self.dictating || self.onboarding || self.switcher || self.overview
+    }
+
+    /// Another submap is Hyprland's now.
+    fn own_submap(&self) -> bool {
+        self.switcher || self.overview
     }
 }
 
@@ -163,6 +171,7 @@ impl Shell {
             dictating: self.dictation.phase != crate::dictation::Phase::Idle,
             onboarding: self.onboard_has_keys(),
             switcher: self.island.switcher.open,
+            overview: self.overview.open,
         }
     }
 
@@ -223,9 +232,9 @@ impl Shell {
             return;
         }
         let hold = self.esc_hold();
-        // The switcher's submap is Hyprland's now: after it, the state is not known (it resets to the
-        // global map), so the next look sends what it wants.
-        if hold.switcher {
+        // The switcher's or the workspace list's submap is Hyprland's now: after it, the state is not
+        // known (it resets to the global map), so the next look sends what it wants.
+        if hold.own_submap() {
             self.esc_submap = None;
             return;
         }
@@ -282,6 +291,7 @@ mod tests {
             Hold { dictating: true, ..Hold::default() },
             Hold { onboarding: true, ..Hold::default() },
             Hold { switcher: true, ..Hold::default() },
+            Hold { overview: true, ..Hold::default() },
         ] {
             assert!(!wants_submap(&open, hold), "{hold:?}");
         }

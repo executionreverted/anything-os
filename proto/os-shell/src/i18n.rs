@@ -927,11 +927,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "keys_filter" => ("TYPE TO FILTER", "SÜZMEK İÇİN YAZ"),
         "keys_none" => ("NO MATCHING SHORTCUT", "EŞLEŞEN KISAYOL YOK"),
         // The workspace overview (overview.rs)
-        "overview_filter" => ("Type to filter windows", "Pencereleri süzmek için yaz"),
         "overview_ws" => ("Workspace {}", "Çalışma alanı {}"),
         "overview_hint" => (
-            "Esc close   Enter go   Arrows move   Drag a window onto another workspace",
-            "Esc kapat   Enter git   Oklar gez   Pencereyi başka bir çalışma alanına sürükle",
+            "1-9 go   Arrows move   Enter go   Esc close   Drag a window onto another workspace",
+            "1-9 git   Oklar gez   Enter git   Esc kapat   Pencereyi başka bir çalışma alanına sürükle",
         ),
         "overview_new" => ("Describe a new workspace…", "Yeni bir çalışma alanı tarif et…"),
         "overview_new_example" => ("e.g. Write the grant proposal", "ör. Hibe başvurusunu yaz"),

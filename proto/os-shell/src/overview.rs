@@ -1,12 +1,16 @@
-//! The workspace overview (Super+`, `os-ctl overview`, or the active workspace tab in the top bar): one
-//! card per workspace, the intent workspaces with their dot glyph and the plain numbered ones in use, the
-//! current one lit. A card shows a blueprint of its workspace: its windows as outlined rects with the app's
-//! glyph and title, where Hyprland put them, over its tiles as faint blocks. No screenshots: the overview
-//! costs a few rects, also on Lean.
+//! The workspace overview, the workspace list (Alt+W like Windows' Win+Tab, Super+`, `os-ctl overview`,
+//! or the active workspace tab in the top bar): one card per workspace, the intent workspaces with their
+//! dot glyph and the plain numbered ones in use, the current one lit. A card shows a blueprint of its
+//! workspace: its windows as outlined rects with the app's glyph and title, where Hyprland put them, over
+//! its tiles as faint blocks. No screenshots: the overview costs a few rects, also on Lean.
 //!
-//! - Typing filters windows by title, class or app name across every workspace; the arrows move between
-//!   the windows that match (left / right through all of them, up / down to the previous / next card);
-//!   Enter focuses the highlighted window (Hyprland switches workspace with it).
+//! - A digit 1-9 goes to that workspace and closes the list. The arrows move the highlight (left / right
+//!   through every window, a workspace without windows as its card; up / down to the previous / next
+//!   card); Enter goes to the highlighted window or workspace; Esc closes.
+//! - While it is open Hyprland is in the `os-wslist` submap (binds.lua), entered by Alt+W itself or by
+//!   the shell when the list opened another way: the digits, arrows, Enter and Esc reach the list at once
+//!   (`os-ctl overview go N | key K | close`), even before its surface has the keyboard, and the os-esc
+//!   submap (escape.rs) stays out of the way. Describing a new workspace leaves the submap (the keys type).
 //! - A click on a window focuses it; a click on a card goes to that workspace; dragging a window onto
 //!   another card moves it there (it stays where you are); a right click opens its menu (pin to every
 //!   workspace, close).
@@ -49,11 +53,13 @@ pub(crate) type Rect = (f32, f32, f32, f32);
 const MARGIN: f32 = 56.0;
 const PAD: f32 = 20.0;
 const GAP: f32 = 16.0;
-/// The filter line above the cards and the key hints under them.
-const TOP: f32 = 44.0;
+/// The key hints under the cards.
 const FOOT: f32 = 30.0;
-/// A card's head (glyph, name, number), the inset of its blueprint and its widest size.
-const HEAD: f32 = 30.0;
+/// A card's head (glyph, name, number), the inset of its blueprint and its widest size. The glyph's key
+/// (a 20 px glyph in 3 px padding) keeps the menus' 6 px above and below it (menu.rs `PAD`).
+const MARK: f32 = crate::bar::ui::GLYPH + 6.0;
+const MARK_PAD: f32 = 6.0;
+const HEAD: f32 = MARK + 2.0 * MARK_PAD;
 const INSET: f32 = 8.0;
 const CARD_MAX: f32 = 400.0;
 /// The pill under the bar the panel grows out of.
@@ -142,9 +148,26 @@ pub(crate) fn card_ids(defined: &[i64], snap: &Snap, active: Option<i64>) -> Vec
     ids
 }
 
-/// The window matches the filter (already lowercased): its title, class or app name contains it.
-pub(crate) fn matches(w: &Win, app: &str, query: &str) -> bool {
-    query.is_empty() || [w.title.as_str(), w.class.as_str(), app].iter().any(|t| i18n::lower(t).contains(query))
+/// The workspace a key names: the digits 1-9 (the top row or the keypad).
+pub(crate) fn workspace_digit(key: &str) -> Option<i64> {
+    let d = key.strip_prefix("kp_").unwrap_or(key);
+    d.parse::<i64>().ok().filter(|n| (1..=9).contains(n) && d.len() == 1)
+}
+
+/// What the keyboard can highlight, in order: each card's windows (a card without windows is itself),
+/// then the new-workspace card.
+pub(crate) fn sel_items(ids: &[i64], wins: &[&Win]) -> Vec<Sel> {
+    let mut items = Vec::new();
+    for id in ids {
+        let mine: Vec<Sel> = wins.iter().filter(|w| w.ws == *id).map(|w| Sel::Win(w.address.clone())).collect();
+        if mine.is_empty() {
+            items.push(Sel::Card(*id));
+        } else {
+            items.extend(mine);
+        }
+    }
+    items.push(Sel::New);
+    items
 }
 
 /// A Hyprland window address as it may go into a dispatch string: `0x` and hex digits only.
@@ -168,7 +191,7 @@ pub(crate) fn layout(vw: f32, vh: f32, n: usize, aspect: f32) -> Layout {
     let rows = n.div_ceil(cols);
     let (cf, rf) = (cols as f32, rows as f32);
     let avail_w = (vw - 2.0 * MARGIN - 2.0 * PAD).max(120.0);
-    let avail_h = (vh - 2.0 * MARGIN - 2.0 * PAD - TOP - FOOT).max(120.0);
+    let avail_h = (vh - 2.0 * MARGIN - 2.0 * PAD - FOOT).max(120.0);
     let by_w = ((avail_w - GAP * (cf - 1.0)) / cf).min(CARD_MAX);
     // The card height for a width, and the widest card whose rows still fit the height.
     let card_h = |w: f32| HEAD + (w - 2.0 * INSET) * aspect + INSET;
@@ -176,7 +199,7 @@ pub(crate) fn layout(vw: f32, vh: f32, n: usize, aspect: f32) -> Layout {
     let cw = by_w.min(by_h).max(2.0 * INSET + 40.0);
     let ch = card_h(cw);
     let pw = cf * cw + (cf - 1.0) * GAP + 2.0 * PAD;
-    let ph = TOP + rf * ch + (rf - 1.0) * GAP + FOOT + 2.0 * PAD;
+    let ph = rf * ch + (rf - 1.0) * GAP + FOOT + 2.0 * PAD;
     let (px0, py0) = ((vw - pw) / 2.0, ((vh - ph) / 2.0).max(MARGIN / 2.0));
     let mut cards = Vec::with_capacity(n);
     let mut minis = Vec::with_capacity(n);
@@ -186,7 +209,7 @@ pub(crate) fn layout(vw: f32, vh: f32, n: usize, aspect: f32) -> Layout {
         let in_row = if i / cols == rows - 1 { n - (rows - 1) * cols } else { cols } as f32;
         let row_x = px0 + PAD + (cf - in_row) * (cw + GAP) / 2.0;
         let x = row_x + c * (cw + GAP);
-        let y = py0 + PAD + TOP + r * (ch + GAP);
+        let y = py0 + PAD + r * (ch + GAP);
         cards.push((x, y, cw, ch));
         minis.push((x + INSET, y + HEAD, cw - 2.0 * INSET, ch - HEAD - INSET));
     }
@@ -241,6 +264,8 @@ fn mark_rows(icon: &str, name: &str) -> Option<Rows> {
 pub(crate) enum Sel {
     None,
     Win(String),
+    /// A workspace without windows.
+    Card(i64),
     New,
 }
 
@@ -273,8 +298,9 @@ pub(crate) struct Overview {
     snap: Snap,
     read: Arc<Mutex<Option<Snap>>>,
     last_read: Instant,
-    query: String,
     sel: Sel,
+    /// Hyprland is in the `os-wslist` submap for the list.
+    submap: bool,
     /// The new-workspace card takes a sentence.
     describing: Option<String>,
     /// A window's menu: its address and where it opened.
@@ -329,8 +355,8 @@ impl Overview {
             snap: Snap::default(),
             read: Arc::default(),
             last_read: Instant::now(),
-            query: String::new(),
             sel: Sel::None,
+            submap: false,
             describing: None,
             menu: None,
             drag: None,
@@ -425,6 +451,25 @@ fn hyprctl(args: &[&str]) {
 /// One dispatch off the UI thread.
 fn dispatch(expr: String) {
     std::thread::spawn(move || hyprctl(&["dispatch", &expr]));
+}
+
+/// The dispatch that enters the list's submap (binds.lua) or leaves it.
+pub(crate) fn submap_dispatch(on: bool) -> &'static str {
+    if on {
+        "hl.dsp.submap(\"os-wslist\")"
+    } else {
+        "hl.dsp.submap(\"reset\")"
+    }
+}
+
+/// Enters or leaves the submap, off the UI thread.
+fn list_submap(on: bool) {
+    let d = submap_dispatch(on);
+    std::thread::spawn(move || {
+        if crate::hyprws::request(&format!("dispatch {d}")).map(|r| r.trim() == "ok") != Some(true) {
+            log::warn!("[overview] {d} failed");
+        }
+    });
 }
 
 fn focus_workspace(id: i64) -> String {
@@ -552,7 +597,48 @@ impl Shell {
             self.toggle_overview(cx);
         }
         self.overview.sel = Sel::New;
-        self.overview.describing = Some(String::new());
+        self.overview_describe();
+    }
+
+    /// The new-workspace card takes a sentence: the keys type into it (out of the list's submap).
+    fn overview_describe(&mut self) {
+        let o = &mut self.overview;
+        if o.describing.is_none() {
+            o.describing = Some(String::new());
+        }
+        if std::mem::take(&mut o.submap) {
+            list_submap(false);
+        }
+    }
+
+    /// `/overview list | go N | key K | close` (Alt+W and the os-wslist submap, binds.lua). Plain
+    /// `/overview` toggles it (inbox.rs).
+    pub(crate) fn overview_command(&mut self, arg: &str) {
+        let mut words = arg.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some("list"), None) if !self.overview.open => self.overview.request(),
+            (Some("list"), None) => {}
+            (Some("close"), None) => self.close_overview(),
+            (Some("go"), Some(n)) => match workspace_digit(n) {
+                Some(id) => self.overview_go(id),
+                None => log::warn!("[inbox] /overview go: not a workspace digit: {n:?}"),
+            },
+            (Some("key"), Some(k)) => {
+                self.overview_press(k, false, None);
+            }
+            _ => log::warn!("[inbox] /overview: unknown {arg:?}"),
+        }
+    }
+
+    /// Goes to workspace `id` and closes the list, zooming into its card.
+    fn overview_go(&mut self, id: i64) {
+        if !self.overview.open {
+            return;
+        }
+        // The list named it: no Island hint for this switch.
+        crate::hyprws::mark_click(id);
+        dispatch(focus_workspace(id));
+        self.close_overview_into(Some(id));
     }
 
     /// Opens or closes the overview (the bar's active workspace tab, the inbox through the ticker).
@@ -567,8 +653,13 @@ impl Shell {
     fn open_overview(&mut self, cx: &mut Context<Self>) {
         let o = &mut self.overview;
         o.open = true;
-        o.query.clear();
         o.describing = None;
+        // The digits, arrows, Enter and Esc reach the list through Hyprland's submap (Alt+W entered it
+        // already; opened another way, the shell enters it). Only with layer-shell surfaces.
+        if self.dock_window.is_some() && !o.submap {
+            o.submap = true;
+            list_submap(true);
+        }
         o.menu = None;
         o.drag = None;
         // The focused window is highlighted (from the last read until the fresh one lands).
@@ -614,6 +705,9 @@ impl Shell {
         o.open = false;
         o.menu = None;
         o.drag = None;
+        if std::mem::take(&mut o.submap) {
+            list_submap(false);
+        }
         o.begin(Preset::Tuck, 2);
         // From where it is drawn now (mid-zoom included); the first frame places it at its card otherwise.
         let from = o.zoom.take().filter(|z| Some(z.id) == ws).and_then(|z| z.rect);
@@ -638,8 +732,8 @@ impl Shell {
             o.reread(Vec::new());
         }
         let Some(snap) = landed.filter(|s| *s != o.snap) else { return false };
-        // Nothing highlighted and no filter (just opened): the focused window.
-        if o.sel == Sel::None && o.query.is_empty() {
+        // Nothing highlighted (just opened): the focused window.
+        if o.sel == Sel::None {
             if let Some(w) = snap.wins.iter().find(|w| w.focus == 0) {
                 o.sel = Sel::Win(w.address.clone());
             }
@@ -755,17 +849,12 @@ impl Shell {
         self.island.launcher.app_for_class(class).map_or_else(|| class.rsplit('.').next().unwrap_or(class).to_string(), |e| e.name.clone())
     }
 
-    /// The cards' workspace ids and the windows that match the filter, in keyboard order.
+    /// The cards' workspace ids and their windows, in keyboard order.
     fn overview_order(&self) -> (Vec<i64>, Vec<&Win>) {
         let o = &self.overview;
         let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
         let ids = card_ids(&defined, &o.snap, self.ws.active.id);
-        let q = i18n::lower(o.query.trim());
-        let shown = ids
-            .iter()
-            .flat_map(|id| o.snap.wins.iter().filter(move |w| w.ws == *id))
-            .filter(|w| matches(w, &self.overview_app(&w.class), &q))
-            .collect();
+        let shown = ids.iter().flat_map(|id| o.snap.wins.iter().filter(move |w| w.ws == *id)).collect();
         (ids, shown)
     }
 
@@ -773,8 +862,12 @@ impl Shell {
     fn overview_key(&mut self, ev: &KeyDownEvent) -> bool {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
-        let key = ks.key.as_str();
         let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
+        self.overview_press(&ks.key, m.shift, typed)
+    }
+
+    /// A key for the list, from its surface or from the submap (`/overview key K`, no typed text).
+    fn overview_press(&mut self, key: &str, shift: bool, typed: Option<String>) -> bool {
         if !self.overview.open {
             return false;
         }
@@ -802,80 +895,64 @@ impl Shell {
             return true;
         }
         match key {
-            "escape" if !self.overview.query.is_empty() => self.overview.query.clear(),
             "escape" => self.close_overview(),
-            "backspace" => {
-                self.overview.query.pop();
-                self.overview_first_match();
-            }
-            "enter" => self.overview_enter(),
+            "enter" | "return" | "kp_enter" => self.overview_enter(),
             "left" | "right" | "tab" => {
-                let back = key == "left" || (key == "tab" && m.shift);
+                let back = key == "left" || (key == "tab" && shift);
                 self.overview_step_sel(if back { -1 } else { 1 });
             }
             "up" | "down" => self.overview_card_sel(if key == "up" { -1 } else { 1 }),
-            _ => match typed {
-                Some(ch) => {
-                    self.overview.query.push_str(&ch);
-                    self.overview_first_match();
-                }
+            _ => match workspace_digit(key) {
+                Some(id) => self.overview_go(id),
                 None => return false,
             },
         }
         true
     }
 
-    /// Typing highlights the first window that matches (or nothing).
-    fn overview_first_match(&mut self) {
-        let first = self.overview_order().1.first().map(|w| w.address.clone());
-        self.overview.sel = first.map_or(Sel::None, Sel::Win);
-    }
-
-    /// Moves the highlight through the matching windows and the new-workspace card, wrapping.
+    /// Moves the highlight through the windows (a workspace without any as its card) and the
+    /// new-workspace card, wrapping.
     fn overview_step_sel(&mut self, by: isize) {
-        let mut items: Vec<Sel> = self.overview_order().1.iter().map(|w| Sel::Win(w.address.clone())).collect();
-        items.push(Sel::New);
+        let (ids, shown) = self.overview_order();
+        let mut items = sel_items(&ids, &shown);
         let n = items.len() as isize;
         let cur = items.iter().position(|s| *s == self.overview.sel).map_or(if by > 0 { -1 } else { n }, |i| i as isize);
         self.overview.sel = items.swap_remove((cur + by).rem_euclid(n) as usize);
     }
 
-    /// Moves the highlight to the first matching window of the previous / next card that has one (the
+    /// Moves the highlight to the previous / next card: its first window, or the card itself (the
     /// new-workspace card is the last).
     fn overview_card_sel(&mut self, by: isize) {
         let (ids, shown) = self.overview_order();
         let card_of = |s: &Sel| match s {
             Sel::Win(a) => shown.iter().find(|w| w.address == *a).and_then(|w| ids.iter().position(|id| *id == w.ws)),
+            Sel::Card(id) => ids.iter().position(|i| i == id),
             Sel::New => Some(ids.len()),
             Sel::None => None,
         };
-        let cur = card_of(&self.overview.sel).map_or(-1, |c| c as isize);
-        let mut c = cur + by;
-        let next = loop {
-            if c < 0 || c > ids.len() as isize {
-                break None;
+        let c = card_of(&self.overview.sel).map_or(-1, |c| c as isize) + by;
+        let next = match c {
+            c if c < 0 || c > ids.len() as isize => None,
+            c if c == ids.len() as isize => Some(Sel::New),
+            c => {
+                let id = ids[c as usize];
+                Some(shown.iter().find(|w| w.ws == id).map_or(Sel::Card(id), |w| Sel::Win(w.address.clone())))
             }
-            if c == ids.len() as isize {
-                break Some(Sel::New);
-            }
-            if let Some(w) = shown.iter().find(|w| w.ws == ids[c as usize]) {
-                break Some(Sel::Win(w.address.clone()));
-            }
-            c += by;
         };
         if let Some(s) = next {
             self.overview.sel = s;
         }
     }
 
-    /// Enter: focus the highlighted window, or start describing a new workspace.
+    /// Enter: focus the highlighted window, go to the highlighted workspace, or start describing a new one.
     fn overview_enter(&mut self) {
         match self.overview.sel.clone() {
             Sel::Win(a) => {
                 self.close_overview();
                 crate::navigate::go(&a);
             }
-            Sel::New => self.overview.describing = Some(String::new()),
+            Sel::Card(id) => self.overview_go(id),
+            Sel::New => self.overview_describe(),
             Sel::None => {}
         }
     }
@@ -917,11 +994,10 @@ impl Shell {
         true
     }
 
-    /// The overview: the dimmed screen, the panel growing from under the bar, the filter line, the cards
-    /// and the key hints; a dragged window and a window's menu on top.
+    /// The overview: the dimmed screen, the panel growing from under the bar, the cards and the key
+    /// hints; a dragged window and a window's menu on top.
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (ids, shown) = self.overview_order();
-        let shown: Vec<String> = shown.iter().map(|w| w.address.clone()).collect();
+        let ids = self.overview_order().0;
         let o = &self.overview;
         let lay = o.layout(ids.len());
         let p = o.progress(lay.panel);
@@ -941,14 +1017,13 @@ impl Shell {
         let glass = style::surface(style::Level::Panel, look().tier);
 
         let mut content = div().absolute().left(px(tx - x)).top(px(ty - y + shift)).size_full().opacity(alpha);
-        content = content.child(self.overview_filter_line(lay.panel, shown.len()));
         // The zooming card is drawn over the panel, at its zoom rect.
         let zoom = self.overview.zoom.as_ref().and_then(|z| Some((z.id, z.rect.as_ref()?.rect())));
         let mut zoomed = None;
         for (i, id) in ids.iter().enumerate() {
             match zoom.filter(|z| z.0 == *id) {
                 Some((_, r)) => zoomed = Some((*id, r, lay.cards[i])),
-                None => content = content.child(self.overview_card(*id, lay.cards[i], lay.minis[i], lay.panel, &shown, cx)),
+                None => content = content.child(self.overview_card(*id, lay.cards[i], lay.minis[i], lay.panel, cx)),
             }
         }
         if let Some(&card) = lay.cards.last() {
@@ -1034,7 +1109,7 @@ impl Shell {
             // Clear at the screen (the scene itself shows through), opaque at its place.
             let (t, mini) = zoom_frame(r, card, self.overview.view);
             let screen = (0.0, 0.0, self.overview.view.0, self.overview.view.1);
-            root = root.child(div().absolute().size_full().opacity(1.0 - t).child(self.overview_card(id, r, mini, screen, &shown, cx)));
+            root = root.child(div().absolute().size_full().opacity(1.0 - t).child(self.overview_card(id, r, mini, screen, cx)));
         }
         if let Some(ghost) = self.overview_ghost() {
             root = root.child(ghost);
@@ -1045,40 +1120,15 @@ impl Shell {
         root.into_any_element()
     }
 
-    /// The filter: the query with a caret (or its placeholder) and how many windows match.
-    fn overview_filter_line(&self, panel: Rect, matching: usize) -> AnyElement {
-        let o = &self.overview;
-        let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
-        let line = if o.query.is_empty() {
-            div().flex().items_center().gap(px(8.0)).child(caret()).child(mono(11.0, style::faint(), i18n::t("overview_filter").upper()))
-        } else {
-            div().flex().items_center().gap(px(2.0)).child(div().text_size(px(15.0)).child(o.query.clone())).child(caret())
-        };
-        let count = if o.query.is_empty() { o.snap.wins.len() } else { matching };
-        div()
-            .absolute()
-            .left(px(PAD + 4.0))
-            .top(px(PAD))
-            .w(px(panel.2 - 2.0 * PAD - 8.0))
-            .h(px(TOP - 12.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(line)
-            .child(crate::bar::ui::count_chip(os_ui::icons::Icon::AppWindow, count, style::faint()))
-            .into_any_element()
-    }
-
     /// A workspace's card: its glyph, name and number over the blueprint of its tiles and windows.
     /// `card` and `mini` are on the surface; the card is drawn inside the panel at `panel`.
-    fn overview_card(&self, id: i64, card: Rect, mini: Rect, panel: Rect, shown: &[String], cx: &mut Context<Self>) -> AnyElement {
+    fn overview_card(&self, id: i64, card: Rect, mini: Rect, panel: Rect, cx: &mut Context<Self>) -> AnyElement {
         let o = &self.overview;
         let def = self.ws.defs.iter().find(|d| d.index == id);
         let active = self.ws.active.id == Some(id);
-        let filtering = !o.query.trim().is_empty();
+        let selected = o.sel == Sel::Card(id);
         let wins: Vec<&Win> = o.snap.wins.iter().filter(|w| w.ws == id).collect();
-        let lit = !filtering || wins.iter().any(|w| shown.contains(&w.address));
-        let ink = if active { style::text() } else { style::muted() };
+        let ink = if active || selected { style::text() } else { style::muted() };
         // The glyph on a key of the workspace's plate hue (plain ink on a neutral one).
         let hue = def.and_then(|d| d.hue);
         let mark_ink = hue.map_or(ink, |p| p.ink());
@@ -1087,7 +1137,7 @@ impl Shell {
             (None, Some(n)) => glyph(DIGITS[n - 1], DIGITS[n - 1], mark_ink, dim()).into_any_element(),
             (None, None) => mono(11.0, mark_ink, id.to_string()).into_any_element(),
         };
-        let mark = div().flex_none().p(px(3.0)).rounded(px(style::RADIUS_KEY)).when_some(hue, |d, p| d.bg(p.fill())).child(mark);
+        let mark = div().flex_none().size(px(MARK)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).when_some(hue, |d, p| d.bg(p.fill())).child(mark);
         let label = def.map_or_else(|| i18n::tf("overview_ws", id), |d| d.label().to_string());
         let (mx, my, mw, mh) = (mini.0 - card.0, mini.1 - card.1, mini.2, mini.3);
         let (cx0, cy0, cw, ch) = rel(card, panel);
@@ -1103,9 +1153,8 @@ impl Shell {
         }
         for w in &wins {
             let r = scale_rect(w.rect, screen, (0.0, 0.0, mw, mh));
-            let dimmed = filtering && !shown.contains(&w.address);
             let dragging = o.drag.as_ref().is_some_and(|d| d.moved && d.address == w.address);
-            body = body.child(self.overview_window(w, r, (mini.0, mini.1), dimmed, dragging, cx));
+            body = body.child(self.overview_window(w, r, (mini.0, mini.1), dragging, cx));
         }
 
         div()
@@ -1117,11 +1166,10 @@ impl Shell {
             .h(px(ch))
             .rounded(px(14.0))
             .border_1()
-            .border_color(if active { style::text() } else { style::edge_lit() })
-            .bg(style::card())
+            .border_color(if active || selected { style::text() } else { style::edge_lit() })
+            .bg(if selected { style::card_hover() } else { style::card() })
             .hover(|s| s.bg(style::card_hover()))
             .cursor_pointer()
-            .when(!lit, |d| d.opacity(0.35))
             .child(
                 div()
                     .absolute()
@@ -1140,10 +1188,7 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
                 if this.overview.menu.take().is_none() {
-                    // The card named it: no Island hint for this switch.
-                    crate::hyprws::mark_click(id);
-                    dispatch(focus_workspace(id));
-                    this.close_overview_into(Some(id));
+                    this.overview_go(id);
                 }
                 cx.notify();
             }))
@@ -1174,7 +1219,7 @@ fn mini_icon(bits: [u8; 7], on: Rgba) -> gpui::Div {
 impl Shell {
     /// A window in a blueprint at `r` (inside the blueprint whose surface origin is `origin`): an outlined
     /// rect with the app's glyph and its title when there is room, and a 4-dot corner mark when pinned.
-    fn overview_window(&self, w: &Win, r: Rect, origin: (f32, f32), dimmed: bool, dragging: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn overview_window(&self, w: &Win, r: Rect, origin: (f32, f32), dragging: bool, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.overview.sel == Sel::Win(w.address.clone());
         let ink = if selected { style::text() } else { style::muted() };
         let (x, y, rw, rh) = r;
@@ -1208,7 +1253,6 @@ impl Shell {
             .bg(if selected { style::key_hover() } else { style::key() })
             .hover(|s| s.bg(style::key_hover()))
             .overflow_hidden()
-            .when(dimmed, |d| d.opacity(0.25))
             .when(dragging, |d| d.opacity(0.3))
             .when(rw >= 26.0 && rh >= 18.0, |d| {
                 d.child(
@@ -1302,9 +1346,7 @@ impl Shell {
                 cx.stop_propagation();
                 this.overview.menu = None;
                 this.overview.sel = Sel::New;
-                if this.overview.describing.is_none() {
-                    this.overview.describing = Some(String::new());
-                }
+                this.overview_describe();
                 cx.notify();
             }))
             .into_any_element()
@@ -1410,13 +1452,46 @@ mod tests {
     }
 
     #[test]
-    fn filter_matches_title_class_or_app() {
-        let w = win("0x1", 1, "Grant proposal — Firefox");
-        assert!(matches(&w, "Terminal", ""));
-        assert!(matches(&w, "Terminal", "grant"));
-        assert!(matches(&w, "Terminal", "os-term"));
-        assert!(matches(&w, "Terminal", "termi"));
-        assert!(!matches(&w, "Terminal", "music"));
+    fn digits_name_workspaces_one_to_nine() {
+        for n in 1..=9 {
+            assert_eq!(workspace_digit(&n.to_string()), Some(n));
+            assert_eq!(workspace_digit(&format!("kp_{n}")), Some(n));
+        }
+        for k in ["0", "10", "a", "", "f1", "-1", "kp_0"] {
+            assert_eq!(workspace_digit(k), None, "{k:?}");
+        }
+        assert_eq!(submap_dispatch(true), "hl.dsp.submap(\"os-wslist\")");
+        assert_eq!(submap_dispatch(false), "hl.dsp.submap(\"reset\")");
+    }
+
+    #[test]
+    fn the_list_has_no_filter_and_every_workspace_is_reachable_by_the_arrows() {
+        // Workspace 2 has no window: the arrows stop on its card instead of skipping it.
+        let (a, b, c) = (win("0xa", 1, "a"), win("0xb", 1, "b"), win("0xc", 3, "c"));
+        let items = sel_items(&[1, 2, 3], &[&a, &b, &c]);
+        assert_eq!(items, vec![Sel::Win("0xa".into()), Sel::Win("0xb".into()), Sel::Card(2), Sel::Win("0xc".into()), Sel::New]);
+        assert_eq!(sel_items(&[], &[]), vec![Sel::New]);
+        // No filter: typing is not the list's (a letter is no key of it), and its head is gone.
+        let ov = Overview::new();
+        assert!(!ov.open && !ov.submap);
+        let src = include_str!("overview.rs");
+        assert!(!src.contains(&["overview", "_filter"].concat()), "no filter line");
+    }
+
+    #[test]
+    fn a_card_head_keeps_the_menus_padding_around_its_glyph() {
+        assert_eq!(HEAD - MARK, 2.0 * MARK_PAD);
+        assert!(MARK_PAD >= 6.0);
+    }
+
+    #[test]
+    fn alt_w_opens_the_list_in_its_submap() {
+        let binds = include_str!("../../../image/rootfs/etc/os/hypr/binds.lua");
+        assert!(binds.contains("id = \"workspace.list\", keys = { \"ALT + W\" }"));
+        assert!(binds.contains("hl.define_submap(\"os-wslist\""));
+        assert!(binds.contains("list_end(\"go \" .. k)"));
+        let ctl = include_str!("../../../image/rootfs/usr/local/bin/os-ctl");
+        assert!(ctl.contains("/overview $2"));
     }
 
     #[test]

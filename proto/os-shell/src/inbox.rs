@@ -118,6 +118,8 @@ impl Shell {
             "/gravity" => self.toggle_gravity(),
             // "/overview": opens or closes the workspace overview (Super+`, overview.rs).
             "/overview" => self.overview.request(),
+            // "/overview list | go N | key K | close": the workspace list (Alt+W and its os-wslist submap).
+            _ if text.starts_with("/overview ") => self.overview_command(text["/overview ".len()..].trim()),
             // "/power": opens or closes the top bar's power menu (Super+Escape).
             "/power" => self.open_bar_module(crate::topbar::Module::Power),
             // "/launcher [clipboard|emoji]": opens the launcher in a mode or closes it (the catalog key,
