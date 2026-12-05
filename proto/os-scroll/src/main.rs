@@ -9,7 +9,6 @@
 //! document: a second `os-scroll <id>` exits while the first is open. Hyprland floats and centres it
 //! (window rule `os-scroll` in /etc/os/hypr/hyprland.lua). Frames are drawn only while a mark fades.
 mod i18n;
-mod md;
 mod sheet;
 
 use gpui::{
@@ -17,6 +16,7 @@ use gpui::{
     Window, WindowBounds, WindowOptions,
 };
 use i18n::t;
+use os_ui::md;
 use os_docs::{Meta, Store};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::style;

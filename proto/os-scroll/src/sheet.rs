@@ -1,8 +1,8 @@
 //! The paper sheet: a document's blocks set as a calm reading column. The sheet is paper in every
 //! theme (a printed page on the instrument), warm off-white with graphite ink; colour only marks what a
 //! new version brought (the action orange, fading).
-use crate::md::{inline, Align, Block, Marker, Style};
-use gpui::{div, font, prelude::*, px, rgb, rgba, Div, Font, FontStyle, FontWeight, Rgba, StrikethroughStyle, StyledText, TextRun, UnderlineStyle};
+use os_ui::md::{Align, Block, Marker};
+use gpui::{div, font, prelude::*, px, rgb, rgba, Div, Font, FontWeight, Rgba, StyledText};
 use os_ui::icons::{icon, Icon};
 use os_ui::style;
 
@@ -36,29 +36,8 @@ fn mark(a: f32) -> Rgba {
 
 /// One block's inline text as styled runs.
 fn styled(src: &str, color: Rgba, size_weight: FontWeight) -> StyledText {
-    let (text, runs) = inline(src);
     let sans = Font { weight: size_weight, ..font(style::sans()) };
-    let runs = runs
-        .into_iter()
-        .map(|(len, st): (usize, Style)| {
-            let mut f = if st.code { font(style::mono()) } else { sans.clone() };
-            if st.bold {
-                f.weight = FontWeight::BOLD;
-            }
-            if st.italic {
-                f.style = FontStyle::Italic;
-            }
-            TextRun {
-                len,
-                font: f,
-                color: if st.strike { ink3().into() } else { color.into() },
-                background_color: st.code.then(|| well().into()),
-                underline: st.link.then(|| UnderlineStyle { thickness: px(1.0), color: Some(ink3().into()), wavy: false }),
-                strikethrough: st.strike.then(|| StrikethroughStyle { thickness: px(1.0), color: Some(ink3().into()) }),
-            }
-        })
-        .collect::<Vec<_>>();
-    StyledText::new(text).with_runs(runs)
+    os_ui::md::styled(src, sans, font(style::mono()), color.into(), ink3().into(), well().into())
 }
 
 fn text(src: &str, size: f32, leading: f32, color: Rgba, weight: FontWeight) -> Div {
@@ -105,7 +84,7 @@ fn table(head: &[String], align: &[Align], rows: &[Vec<String>]) -> Div {
             Align::Right => d.justify_end(),
         };
         if headrow {
-            d.child(label(crate::md::inline(s).0.to_uppercase(), ink2()))
+            d.child(label(os_ui::md::inline(s).0.to_uppercase(), ink2()))
         } else {
             d.child(text(s, 13.5, 20.0, ink(), FontWeight::NORMAL))
         }
@@ -139,7 +118,7 @@ fn block(b: &Block, n: usize) -> gpui::AnyElement {
             .text_size(px(11.0))
             .line_height(px(16.0))
             .text_color(ink2())
-            .child(crate::md::inline(t).0.to_uppercase())
+            .child(os_ui::md::inline(t).0.to_uppercase())
             .into_any_element(),
         Block::Heading(_, t) => div().pt(px(8.0)).child(text(t, BODY, LEADING, ink(), FontWeight::SEMIBOLD)).into_any_element(),
         Block::Para(t) => text(t, BODY, LEADING, ink(), FontWeight::NORMAL).into_any_element(),

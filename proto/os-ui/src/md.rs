@@ -1,6 +1,8 @@
-//! A small Markdown reader for scrolls: blocks (headings, paragraphs, bullet / numbered / task items,
-//! quotes, fenced code, tables, rules) and inline spans (bold, italic, code, strikethrough, links).
-//! Pure data: the view draws it, and `changed` tells which blocks a new version brought.
+//! A small Markdown reader shared by the scroll (os-scroll) and the tiles (os-genui's notes): blocks
+//! (headings, paragraphs, bullet / numbered / task items, quotes, fenced code, tables, rules) and inline
+//! spans (bold, italic, code, strikethrough, links). Pure data: the views draw it; `changed` tells which
+//! blocks a new version brought, `blocks` where each block starts in the source and `toggle_task` ticks
+//! a task item in the source. `styled` is the inline runs as GPUI text, in the caller's inks.
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -113,12 +115,25 @@ fn separator(line: &str) -> Option<Vec<Align>> {
 
 /// Parses a document into blocks.
 pub fn parse(text: &str) -> Vec<Block> {
+    blocks(text).into_iter().map(|(b, _)| b).collect()
+}
+
+/// Parses a document into blocks, each with the source line (0-based) it starts on.
+pub fn blocks(text: &str) -> Vec<(Block, usize)> {
+    blocks_with(text, false)
+}
+
+/// [`blocks`] for a note: a line break inside a paragraph stays a line break (`breaks`), as the user
+/// typed it, instead of joining the lines into one.
+pub fn blocks_with(text: &str, breaks: bool) -> Vec<(Block, usize)> {
     let lines: Vec<&str> = text.lines().collect();
-    let mut out: Vec<Block> = Vec::new();
+    let mut out: Vec<(Block, usize)> = Vec::new();
     let mut para: Vec<String> = Vec::new();
-    let flush = |para: &mut Vec<String>, out: &mut Vec<Block>| {
+    let mut para_at = 0;
+    let join = if breaks { "\n" } else { " " };
+    let flush = |para: &mut Vec<String>, at: usize, out: &mut Vec<(Block, usize)>| {
         if !para.is_empty() {
-            out.push(Block::Para(std::mem::take(para).join(" ")));
+            out.push((Block::Para(std::mem::take(para).join(join)), at));
         }
     };
     let mut i = 0;
@@ -127,7 +142,8 @@ pub fn parse(text: &str) -> Vec<Block> {
         let line = raw.trim();
         // Fenced code runs to its closing fence (or the end).
         if let Some(fence) = ["```", "~~~"].into_iter().find(|f| line.starts_with(f)) {
-            flush(&mut para, &mut out);
+            flush(&mut para, para_at, &mut out);
+            let at = i;
             let lang = line[3..].trim().to_string();
             let mut body = Vec::new();
             i += 1;
@@ -135,37 +151,38 @@ pub fn parse(text: &str) -> Vec<Block> {
                 body.push(lines[i].trim_end_matches('\r').replace('\t', "    "));
                 i += 1;
             }
-            out.push(Block::Code { lang, lines: body });
+            out.push((Block::Code { lang, lines: body }, at));
             i += 1;
             continue;
         }
         if line.is_empty() {
-            flush(&mut para, &mut out);
+            flush(&mut para, para_at, &mut out);
             i += 1;
             continue;
         }
         // A setext heading: a paragraph line underlined with === or ---.
         if para.len() == 1 && (line.chars().all(|c| c == '=') || (line.chars().all(|c| c == '-') && line.len() >= 2)) {
             let text = para.pop().unwrap_or_default();
-            out.push(Block::Heading(if line.starts_with('=') { 1 } else { 2 }, text));
+            out.push((Block::Heading(if line.starts_with('=') { 1 } else { 2 }, text), para_at));
             i += 1;
             continue;
         }
         if let Some((level, text)) = heading(line) {
-            flush(&mut para, &mut out);
-            out.push(Block::Heading(level, text));
+            flush(&mut para, para_at, &mut out);
+            out.push((Block::Heading(level, text), i));
             i += 1;
             continue;
         }
         if rule(line) {
-            flush(&mut para, &mut out);
-            out.push(Block::Rule);
+            flush(&mut para, para_at, &mut out);
+            out.push((Block::Rule, i));
             i += 1;
             continue;
         }
         if line.starts_with('|') || (line.contains('|') && lines.get(i + 1).is_some_and(|n| separator(n).is_some())) {
             if let Some(align) = lines.get(i + 1).and_then(|n| separator(n)) {
-                flush(&mut para, &mut out);
+                flush(&mut para, para_at, &mut out);
+                let at = i;
                 let head = cells(line);
                 let n = head.len();
                 let mut rows = Vec::new();
@@ -178,23 +195,25 @@ pub fn parse(text: &str) -> Vec<Block> {
                 }
                 let mut align = align;
                 align.resize(n, Align::Left);
-                out.push(Block::Table { head, align, rows });
+                out.push((Block::Table { head, align, rows }, at));
                 continue;
             }
         }
         if let Some(q) = line.strip_prefix('>') {
-            flush(&mut para, &mut out);
+            flush(&mut para, para_at, &mut out);
+            let at = i;
             let mut text = vec![q.trim().to_string()];
             i += 1;
             while i < lines.len() && lines[i].trim().starts_with('>') {
                 text.push(lines[i].trim()[1..].trim().to_string());
                 i += 1;
             }
-            out.push(Block::Quote(text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")));
+            out.push((Block::Quote(text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")), at));
             continue;
         }
         if let Some((depth, marker, text)) = item(raw) {
-            flush(&mut para, &mut out);
+            flush(&mut para, para_at, &mut out);
+            let at = i;
             let mut text = text;
             i += 1;
             // Lazy continuation: indented lines that start nothing new belong to the item.
@@ -208,13 +227,16 @@ pub fn parse(text: &str) -> Vec<Block> {
                 text.push_str(t);
                 i += 1;
             }
-            out.push(Block::Item { depth, marker, text });
+            out.push((Block::Item { depth, marker, text }, at));
             continue;
+        }
+        if para.is_empty() {
+            para_at = i;
         }
         para.push(line.to_string());
         i += 1;
     }
-    flush(&mut para, &mut out);
+    flush(&mut para, para_at, &mut out);
     out
 }
 
@@ -248,6 +270,13 @@ pub struct Style {
 /// Inline Markdown of one block: the visible text and its runs as (byte length, style), covering the
 /// text exactly. `[text](url)` keeps the text; `\*` is a literal star.
 pub fn inline(src: &str) -> (String, Vec<(usize, Style)>) {
+    let (text, runs, _) = inline_links(src);
+    (text, runs)
+}
+
+/// [`inline`], and the links: each one's range in the visible text and its address.
+pub fn inline_links(src: &str) -> (String, Vec<(usize, Style)>, Vec<(std::ops::Range<usize>, String)>) {
+    let mut links = Vec::new();
     let mut out = String::new();
     let mut runs: Vec<(usize, Style)> = Vec::new();
     let push = |out: &mut String, runs: &mut Vec<(usize, Style)>, s: &str, st: Style| {
@@ -283,7 +312,9 @@ pub fn inline(src: &str) -> (String, Vec<(usize, Style)>) {
             if let Some(close) = rest.find("](") {
                 if let Some(end) = rest[close + 2..].find(')') {
                     if close > 1 && !rest[1..close].contains('[') {
+                        let at = out.len();
                         push(&mut out, &mut runs, &rest[1..close], Style { link: true, ..st });
+                        links.push((at..out.len(), rest[close + 2..close + 2 + end].trim().to_string()));
                         rest = &rest[close + 2 + end + 1..];
                         continue;
                     }
@@ -327,7 +358,62 @@ pub fn inline(src: &str) -> (String, Vec<(usize, Style)>) {
         push(&mut out, &mut runs, &rest[..c.len_utf8()], st);
         rest = &rest[c.len_utf8()..];
     }
-    (out, runs)
+    (out, runs, links)
+}
+
+/// The source with the task item on `line` (0-based) ticked or unticked: `- [ ]` becomes `- [x]` and
+/// back; None when that line is no task item. The rest of the text is kept byte for byte.
+pub fn toggle_task(text: &str, line: usize) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 1);
+    let mut found = false;
+    for (i, l) in text.split_inclusive('\n').enumerate() {
+        if i != line {
+            out.push_str(l);
+            continue;
+        }
+        let (_, Marker::Task(done), _) = item(l.trim_end_matches(['\n', '\r']))? else { return None };
+        // The box right after the bullet: the first "[" of the line.
+        let at = l.find('[')?;
+        out.push_str(&l[..at]);
+        out.push_str(if done { "[ ]" } else { "[x]" });
+        out.push_str(&l[at + 3..]);
+        found = true;
+    }
+    found.then_some(out)
+}
+
+/// One block's inline Markdown as GPUI text: `base` is the font of plain text (bold and italic change
+/// its weight and style, code is `mono`), `ink` its colour; struck text and link underlines take
+/// `faint`, inline code sits on `well`.
+pub fn styled(src: &str, base: gpui::Font, mono: gpui::Font, ink: gpui::Hsla, faint: gpui::Hsla, well: gpui::Hsla) -> gpui::StyledText {
+    let (text, runs) = inline(src);
+    styled_runs(text, &runs, base, mono, ink, faint, well)
+}
+
+/// [`styled`] from text already read by [`inline`] or [`inline_links`].
+pub fn styled_runs(text: String, runs: &[(usize, Style)], base: gpui::Font, mono: gpui::Font, ink: gpui::Hsla, faint: gpui::Hsla, well: gpui::Hsla) -> gpui::StyledText {
+    use gpui::{px, FontStyle, FontWeight, StrikethroughStyle, TextRun, UnderlineStyle};
+    let runs = runs
+        .iter()
+        .map(|&(len, st)| {
+            let mut f = if st.code { mono.clone() } else { base.clone() };
+            if st.bold {
+                f.weight = FontWeight::BOLD;
+            }
+            if st.italic {
+                f.style = FontStyle::Italic;
+            }
+            TextRun {
+                len,
+                font: f,
+                color: if st.strike { faint } else { ink },
+                background_color: st.code.then_some(well),
+                underline: st.link.then_some(UnderlineStyle { thickness: px(1.0), color: Some(faint), wavy: false }),
+                strikethrough: st.strike.then_some(StrikethroughStyle { thickness: px(1.0), color: Some(faint) }),
+            }
+        })
+        .collect::<Vec<_>>();
+    gpui::StyledText::new(text).with_runs(runs)
 }
 
 #[cfg(test)]
@@ -400,5 +486,41 @@ mod tests {
         let new = parse("# Plan\n\n- a\n- b2\n- a\n");
         assert_eq!(changed(&old, &new), vec![false, false, true, true]);
         assert_eq!(changed(&new, &new), vec![false; 4]);
+    }
+
+    #[test]
+    fn blocks_know_their_source_line() {
+        let note = "# Alışveriş\n\nSüt al\nekmek de\n\n- [ ] çay\n- [x] şeker\n> not\n```\nkod\n```\n---\n1. bir";
+        let b = blocks_with(note, true);
+        let at: Vec<usize> = b.iter().map(|(_, l)| *l).collect();
+        assert_eq!(at, vec![0, 2, 5, 6, 7, 8, 11, 12]);
+        assert_eq!(b[0].0, Block::Heading(1, "Alışveriş".into()));
+        // A note keeps its line breaks; a scroll joins them.
+        assert_eq!(b[1].0, Block::Para("Süt al\nekmek de".into()));
+        assert_eq!(parse(note)[1], Block::Para("Süt al ekmek de".into()));
+        assert_eq!(b[2].0, Block::Item { depth: 0, marker: Marker::Task(false), text: "çay".into() });
+        assert_eq!(b[7].0, Block::Item { depth: 0, marker: Marker::Number("1.".into()), text: "bir".into() });
+    }
+
+    #[test]
+    fn a_task_ticks_on_its_own_line() {
+        let note = "Liste\n- [ ] çay [önemli]\n  - [x] şeker\r\n- düz madde\n";
+        let ticked = toggle_task(note, 1).unwrap();
+        assert_eq!(ticked, "Liste\n- [x] çay [önemli]\n  - [x] şeker\r\n- düz madde\n");
+        assert_eq!(toggle_task(&ticked, 1).unwrap(), note, "and back");
+        assert_eq!(toggle_task(note, 2).unwrap(), "Liste\n- [ ] çay [önemli]\n  - [ ] şeker\r\n- düz madde\n");
+        assert_eq!(toggle_task("- [X] done", 0).unwrap(), "- [ ] done");
+        // Not a task, or no such line: nothing to toggle.
+        assert_eq!(toggle_task(note, 3), None);
+        assert_eq!(toggle_task(note, 0), None);
+        assert_eq!(toggle_task(note, 9), None);
+    }
+
+    #[test]
+    fn links_keep_their_address() {
+        let (t, _, links) = inline_links("bak: [İstanbul](https://tr.example/ist) ve **[x](y)**");
+        assert_eq!(t, "bak: İstanbul ve x");
+        assert_eq!(links, vec![(5..14, "https://tr.example/ist".to_string()), (18..19, "y".to_string())]);
+        assert_eq!(&t[5..14], "İstanbul");
     }
 }

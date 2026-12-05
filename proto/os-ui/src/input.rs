@@ -1,7 +1,8 @@
 //! A multi-line text input built on [`EditBuffer`].
 //!
 //! The component wraps soft lines, grows from one row to `max_rows`, scrolls internally to keep
-//! the caret visible, and reports submit, cancel, change and mention events.
+//! the caret visible (the wheel scrolls it too; the next edit or caret move brings the caret back
+//! into view), and reports submit, cancel, change and mention events.
 //!
 //! Editing works the same in every app: Ctrl+C/X/V/A/Z, Ctrl+Shift+Z (and Ctrl+Y), Ctrl+Insert,
 //! Shift+Insert, Shift+Delete; on Linux a selection is offered as the primary selection and a middle
@@ -18,7 +19,7 @@ use gpui::{
     ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Render, SharedString, Style, TextAlign, TextRun,
+    MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent, SharedString, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, prelude::*,
 };
 
@@ -117,6 +118,78 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// An editing key a host forwards to an input that does not have the keyboard (the shell's dock input
+/// while its desktop surface holds it): the same keys `bind_keys` binds, less the ones a host steers
+/// itself (Enter, Escape, Up, Down, Backspace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKey {
+    Left,
+    Right,
+    SelectLeft,
+    SelectRight,
+    WordLeft,
+    WordRight,
+    SelectWordLeft,
+    SelectWordRight,
+    Home,
+    End,
+    SelectHome,
+    SelectEnd,
+    SelectAll,
+    Delete,
+    DeleteWordBackward,
+    DeleteWordForward,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// The forwarded keys, as `bind_keys` writes them (modifiers in the order ctrl, alt, shift).
+const EDIT_KEYS: &[(&str, EditKey)] = &[
+    ("left", EditKey::Left),
+    ("right", EditKey::Right),
+    ("shift-left", EditKey::SelectLeft),
+    ("shift-right", EditKey::SelectRight),
+    ("ctrl-left", EditKey::WordLeft),
+    ("ctrl-right", EditKey::WordRight),
+    ("ctrl-shift-left", EditKey::SelectWordLeft),
+    ("ctrl-shift-right", EditKey::SelectWordRight),
+    ("home", EditKey::Home),
+    ("end", EditKey::End),
+    ("shift-home", EditKey::SelectHome),
+    ("shift-end", EditKey::SelectEnd),
+    ("ctrl-a", EditKey::SelectAll),
+    ("delete", EditKey::Delete),
+    ("ctrl-backspace", EditKey::DeleteWordBackward),
+    ("ctrl-delete", EditKey::DeleteWordForward),
+    ("ctrl-c", EditKey::Copy),
+    ("ctrl-insert", EditKey::Copy),
+    ("ctrl-x", EditKey::Cut),
+    ("shift-delete", EditKey::Cut),
+    ("ctrl-v", EditKey::Paste),
+    ("shift-insert", EditKey::Paste),
+    ("ctrl-z", EditKey::Undo),
+    ("ctrl-shift-z", EditKey::Redo),
+    ("ctrl-y", EditKey::Redo),
+];
+
+/// The editing key a keystroke is (`key` as GPUI names it, its modifiers), if any. Super never edits.
+pub fn edit_key(key: &str, ctrl: bool, alt: bool, shift: bool, platform: bool) -> Option<EditKey> {
+    if platform {
+        return None;
+    }
+    let mut name = String::new();
+    for (on, m) in [(ctrl, "ctrl-"), (alt, "alt-"), (shift, "shift-")] {
+        if on {
+            name.push_str(m);
+        }
+    }
+    name.push_str(&key.to_lowercase());
+    EDIT_KEYS.iter().find(|(k, _)| *k == name).map(|(_, e)| *e)
+}
+
 /// Events emitted by [`TextInput`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextInputEvent {
@@ -150,6 +223,10 @@ pub struct TextInput {
     last_layout: Option<TextLayout>,
     last_bounds: Option<Bounds<Pixels>>,
     scroll_row: usize,
+    /// The view follows the caret; the wheel lets go of it until the next edit or caret move.
+    follow: bool,
+    /// Wheel travel not yet turned into whole rows (px).
+    wheel: f32,
     is_selecting: bool,
     last_click: Option<(Instant, Point<Pixels>)>,
     last_mention: Option<(char, String)>,
@@ -185,6 +262,8 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             scroll_row: 0,
+            follow: true,
+            wheel: 0.0,
             is_selecting: false,
             last_click: None,
             last_mention: None,
@@ -318,6 +397,34 @@ impl TextInput {
         self.ask = Some((label.into(), Rc::new(ask)));
     }
 
+    /// Applies an editing key a host forwarded ([`edit_key`]): what the bound key does when the input
+    /// has the keyboard.
+    pub fn apply_key(&mut self, key: EditKey, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            EditKey::Left => self.left(&Left, window, cx),
+            EditKey::Right => self.right(&Right, window, cx),
+            EditKey::SelectLeft => self.select_left(&SelectLeft, window, cx),
+            EditKey::SelectRight => self.select_right(&SelectRight, window, cx),
+            EditKey::WordLeft => self.word_left(&WordLeft, window, cx),
+            EditKey::WordRight => self.word_right(&WordRight, window, cx),
+            EditKey::SelectWordLeft => self.select_word_left(&SelectWordLeft, window, cx),
+            EditKey::SelectWordRight => self.select_word_right(&SelectWordRight, window, cx),
+            EditKey::Home => self.home(&Home, window, cx),
+            EditKey::End => self.end(&End, window, cx),
+            EditKey::SelectHome => self.select_home(&SelectHome, window, cx),
+            EditKey::SelectEnd => self.select_end(&SelectEnd, window, cx),
+            EditKey::SelectAll => self.select_all(&SelectAll, window, cx),
+            EditKey::Delete => self.delete(&Delete, window, cx),
+            EditKey::DeleteWordBackward => self.delete_word_backward(&DeleteWordBackward, window, cx),
+            EditKey::DeleteWordForward => self.delete_word_forward(&DeleteWordForward, window, cx),
+            EditKey::Copy => self.copy(&Copy, window, cx),
+            EditKey::Cut => self.cut(&Cut, window, cx),
+            EditKey::Paste => TextInput::paste(self, &Paste, window, cx),
+            EditKey::Undo => self.undo(&Undo, window, cx),
+            EditKey::Redo => self.redo(&Redo, window, cx),
+        }
+    }
+
     /// The open text menu's bounds in window coordinates (a layer surface that limits its input
     /// region must add them, or the menu can't be clicked).
     pub fn menu_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -331,6 +438,7 @@ impl TextInput {
         edit: impl FnOnce(&mut EditBuffer),
     ) {
         self.menu = None;
+        self.follow = true;
         let before = self.buffer.text().to_string();
         edit(&mut self.buffer);
         if before != self.buffer.text() {
@@ -343,6 +451,7 @@ impl TextInput {
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow = true;
         window.notify_text_selection_changed(&self.focus_handle);
         self.sync_mention(cx);
         self.offer_primary(cx);
@@ -620,6 +729,27 @@ impl TextInput {
         }
         self.is_selecting = true;
         self.selection_changed(window, cx);
+    }
+
+    /// The wheel scrolls the rows (whole rows, the rest kept for the next event) and lets go of the
+    /// caret; an input with nothing hidden leaves the wheel to what is under it.
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.last_layout.as_ref() else { return };
+        let visible = layout.rows.min(self.max_rows).max(1);
+        let max = layout.rows.saturating_sub(visible);
+        if max == 0 {
+            return;
+        }
+        cx.stop_propagation();
+        self.wheel += f32::from(event.delta.pixel_delta(px(self.line_height)).y);
+        let rows = (self.wheel / self.line_height).trunc();
+        if rows == 0.0 {
+            return;
+        }
+        self.wheel -= rows * self.line_height;
+        self.scroll_row = (self.scroll_row as isize - rows as isize).clamp(0, max as isize) as usize;
+        self.follow = false;
+        cx.notify();
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1185,13 +1315,7 @@ impl Element for TextElement {
             let visible = layout.rows.min(input.max_rows).max(1);
             let max_scroll = layout.rows.saturating_sub(visible);
             let caret_row = layout.position_for_index(input.to_display(input.buffer.caret())).0;
-            let mut scroll_row = input.scroll_row.min(max_scroll);
-            if caret_row < scroll_row {
-                scroll_row = caret_row;
-            } else if caret_row >= scroll_row + visible {
-                scroll_row = caret_row + 1 - visible;
-            }
-            scroll_row = scroll_row.min(max_scroll);
+            let scroll_row = scroll_for(input.scroll_row, caret_row, visible, max_scroll, input.follow);
             let selection = selection_quads(&input, &layout, bounds, scroll_row);
             let caret = caret_quad(&input, &layout, bounds, scroll_row);
             (layout, scroll_row, selection, caret)
@@ -1330,12 +1454,27 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(TextElement { input: cx.entity() })
             .children(menu);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let input = input.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
         input
     }
+}
+
+/// The first row shown: `scroll` kept within `max_scroll`, moved just enough to show the caret's row
+/// when the view `follow`s the caret (`visible` rows at a time).
+fn scroll_for(scroll: usize, caret_row: usize, visible: usize, max_scroll: usize, follow: bool) -> usize {
+    let mut row = scroll.min(max_scroll);
+    if follow {
+        if caret_row < row {
+            row = caret_row;
+        } else if caret_row >= row + visible {
+            row = caret_row + 1 - visible;
+        }
+    }
+    row.min(max_scroll)
 }
 
 fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout {
@@ -1559,6 +1698,36 @@ fn offset_in_utf16(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarded_keys_are_the_bound_editing_keys() {
+        assert_eq!(edit_key("a", true, false, false, false), Some(EditKey::SelectAll));
+        assert_eq!(edit_key("A", true, false, false, false), Some(EditKey::SelectAll));
+        assert_eq!(edit_key("left", true, false, true, false), Some(EditKey::SelectWordLeft));
+        assert_eq!(edit_key("home", false, false, true, false), Some(EditKey::SelectHome));
+        assert_eq!(edit_key("z", true, false, true, false), Some(EditKey::Redo));
+        assert_eq!(edit_key("insert", false, false, true, false), Some(EditKey::Paste));
+        // Typing, the keys a host steers, and Super are not editing keys.
+        assert_eq!(edit_key("a", false, false, false, false), None);
+        assert_eq!(edit_key("enter", false, false, false, false), None);
+        assert_eq!(edit_key("backspace", false, false, false, false), None);
+        assert_eq!(edit_key("a", true, false, false, true), None);
+        assert_eq!(edit_key("a", true, true, false, false), None);
+    }
+
+    #[test]
+    fn the_view_keeps_the_caret_in_sight() {
+        // Ten rows, four shown: typing on row 9 scrolls to rows 6..9; going up to row 2 brings 2 to the top.
+        assert_eq!(scroll_for(0, 9, 4, 6, true), 6);
+        assert_eq!(scroll_for(6, 2, 4, 6, true), 2);
+        // A caret already in sight moves nothing.
+        assert_eq!(scroll_for(3, 5, 4, 6, true), 3);
+        // The wheel let go of the caret: the rows stay where it put them, within bounds.
+        assert_eq!(scroll_for(1, 9, 4, 6, false), 1);
+        assert_eq!(scroll_for(12, 9, 4, 6, false), 6);
+        // Everything fits: nothing to scroll.
+        assert_eq!(scroll_for(2, 1, 4, 0, true), 0);
+    }
 
     #[test]
     fn masked_offsets_map_characters_to_bullets_and_back() {
