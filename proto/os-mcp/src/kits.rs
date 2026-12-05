@@ -105,12 +105,12 @@ pub const KITS: &[Kit] = &[
     },
     Kit {
         id: "expenses",
-        about: "amount form, sums, ledger",
+        about: "amount and category form, the month by category, ledger; categories are the user's",
         params: &[p("categories", P::List), p("currency", P::Text), p("budget", P::Num), p("collection", P::Text)],
         sizes: &["2x2", "3x2", "2x1", "1x1"],
         build: expenses,
     },
-    Kit { id: "habits", about: "mark done, today, log", params: &[req("habits", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: habits },
+    Kit { id: "habits", about: "one press marks a habit done today, its streak, today's tally", params: &[req("habits", P::List), p("collection", P::Text)], sizes: &["2x2", "2x1"], build: habits },
     Kit { id: "notes", about: "a page the user writes in place, Markdown (# heading, - [ ] task); note seeds it; file: each line appended to that file instead", params: &[p("note", P::Text), p("file", P::Text), p("placeholder", P::Text)], sizes: gallery::NOTEPAD_SIZES, build: notes },
     Kit { id: "countdown", about: "time left until to (ISO)", params: &[req("to", P::Text), p("label", P::Text), p("done", P::Text)], sizes: &[], build: countdown },
     Kit { id: "weather", about: "now and the next hours", params: &[req("lat", P::Num), req("lon", P::Num), p("place", P::Text)], sizes: &[], build: weather },
@@ -580,12 +580,18 @@ fn timer(cx: &Cx) -> Result<Value, String> {
     Ok(json!({ "title": label, "spec": spec }))
 }
 
+/// What a new Expenses tile sorts into (the edit sheet shows them as its category rows).
+pub(crate) const EXPENSE_CATEGORIES: &[&str] = &["Food", "Transport", "Home", "Other"];
+
 fn expenses(cx: &Cx) -> Result<Value, String> {
-    let mut cats = cx.words("categories");
+    let cats = cx.words("categories");
+    // The user's own categories (the edit sheet's rows); a category goes into the expressions as a
+    // quoted word, so it has no quotes of its own. The picker holds five.
+    let mut cats: Vec<String> = cats.into_iter().map(|c| c.replace(['\'', '"', '\\', '{', '}'], "").chars().take(14).collect::<String>()).filter(|c| !c.is_empty()).take(5).collect();
     if cats.is_empty() {
-        cats = if cx.tr { vec!["Yemek", "Ulaşım", "Ev", "Diğer"] } else { vec!["Food", "Transport", "Home", "Other"] }.into_iter().map(String::from).collect();
+        let own: &[&str] = if cx.tr { &["Yemek", "Ulaşım", "Ev", "Diğer"] } else { EXPENSE_CATEGORIES };
+        cats = own.iter().map(|c| c.to_string()).collect();
     }
-    cats.truncate(5);
     let d = Data::new(cx, "expenses");
     let rows = d.rows();
     let unit = cx.text("currency");
@@ -593,27 +599,34 @@ fn expenses(cx: &Cx) -> Result<Value, String> {
         el("Input", json!({ "key": "amount", "placeholder": cx.t("Amount", "Tutar") })),
         el("Segmented", json!({ "key": "category", "options": cats, "value": cats[0] }))
     ] });
+    let month_sum = format!("sum(month({rows}), 'amount')");
+    let month = |hero: &str| el(hero, json!({ "key": "month", "label": cx.t("This month", "Bu ay"), "unit": if hero == "Metric" { unit.clone() } else { None }, "value": format!("{{{{= {month_sum}}}}}") }));
     let today = el("Metric", json!({ "key": "today", "label": cx.t("Today", "Bugün"), "unit": unit, "value": format!("{{{{= sum(today({rows}), 'amount')}}}}") }));
-    let total = el("Metric", json!({ "key": "total", "label": cx.t("Total", "Toplam"), "unit": unit, "value": format!("{{{{= sum({rows}, 'amount')}}}}") }));
     let budget = cx.num("budget").filter(|b| *b > 0.0).map(|b| {
         el("Progress", json!({ "key": "budget", "label": format!("{} {}", cx.t("Budget", "Bütçe"), num_text(b)), "style": "bar", "warn": 90,
-            "value": format!("{{{{= min(100, round(sum({rows}, 'amount') * 100 / {}))}}}}", num_text(b)) }))
+            "value": format!("{{{{= min(100, round({month_sum} * 100 / {}))}}}}", num_text(b)) }))
     });
+    // The month by category: a chip per category, its name and what went to it this month.
+    let chips = |n: usize| {
+        let kids: Vec<Value> = cats.iter().take(n).enumerate().map(|(i, c)| {
+            el("Badge", json!({ "key": format!("cat{i}"), "text": format!("{{{{= '{c} ' + sum(filter(month({rows}), x => x.category == '{c}'), 'amount')}}}}") }))
+        }).collect();
+        json!({ "type": "Stack", "props": { "direction": "horizontal", "gap": 8 }, "children": kids })
+    };
     let spec = if cx.size == "1x1" {
-        // One cell holds today's sum, large: what was spent is entered at a larger size (or in focus).
-        el("Display", json!({ "key": "today", "label": cx.t("Today", "Bugün"), "value": format!("{{{{= sum(today({rows}), 'amount')}}}}") }))
+        // One cell holds the month's sum, large: what was spent is entered at a larger size.
+        month("Display")
     } else if cx.rows() == 1 {
-        // One row: today's sum beside the budget's use (or the total), no form to squeeze in.
-        row(vec![(5, today), (7, budget.unwrap_or(total))])
+        // One row: the month beside today (or the budget's use), no form to squeeze in.
+        row(vec![(5, month("Metric")), (7, budget.unwrap_or(today))])
     } else if cx.wide() {
-        let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
-        let mut left = vec![form, row(vec![(6, today), (6, total)])];
+        let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "limit": 5, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
+        let mut left = vec![form, row(vec![(6, month("Metric")), (6, today)])];
         left.extend(budget);
-        row(vec![(5, col(left)), (7, ledger)])
+        row(vec![(6, col(left)), (6, col(vec![chips(3), ledger]))])
     } else {
-        // A 2x2 holds the form and one line beside today's sum: the budget when there is one, else the
-        // total. The ledger needs the 3x2's room.
-        col(vec![form, row(vec![(6, today), (6, budget.unwrap_or(total))])])
+        // A 2x2: the form, the month beside today (or the budget), the month by category.
+        col(vec![form, row(vec![(6, month("Metric")), (6, budget.unwrap_or(today))]), chips(3)])
     };
     let fields = json!([{ "name": "amount", "type": "number", "required": true }, { "name": "category", "type": "text" }]);
     Ok(d.finish(json!({ "title": cx.t("Expenses", "Harcamalar"), "spec": spec }), fields))
@@ -624,22 +637,39 @@ fn habits(cx: &Cx) -> Result<Value, String> {
     if names.len() < 2 {
         names.push(cx.t("Other", "Diğer").to_string());
     }
-    names.truncate(5);
+    // A name goes into the tile's expressions as a quoted word: no quotes of its own, kept short.
+    let names: Vec<String> = names.into_iter().map(|n| n.replace(['\'', '"', '\\', '{', '}', '~'], "").chars().take(18).collect::<String>()).filter(|n| !n.is_empty()).take(4).collect();
     let listed = names.join(", ");
     let d = Data::new(cx, "log");
     let rows = d.rows();
-    let form = json!({ "type": "Form", "props": { "key": "mark", "to": d.to(), "submit": cx.t("Done", "Yapıldı") }, "children": [
-        el("Segmented", json!({ "key": "habit", "options": names, "value": names[0] }))
-    ] });
-    let today = el("Metric", json!({ "key": "today", "label": cx.t("Today", "Bugün"), "icon": "check", "value": format!("{{{{= len(today({rows}))}}}}") }));
-    let all = el("Metric", json!({ "key": "all", "label": cx.t("All time", "Toplam"), "value": format!("{{{{= len({rows})}}}}") }));
-    let records = d.records(json!({ "fields": ["habit", "ts"], "delete": true, "limit": 8, "empty": cx.t("Nothing marked yet", "Henüz işaret yok") }));
-    let spec = if cx.wide() {
-        row(vec![(5, col(vec![form, row(vec![(6, today), (6, all)])])), (7, records)])
-    } else {
-        col(vec![form, row(vec![(6, today), (6, all)]), records])
+    // A habit's row: its key (an empty box, ticked once it is done today: one press marks it, a second
+    // takes today's mark back), its name, and its streak as an icon-and-number chip.
+    let done = |n: &str| format!("len(filter(today({rows}), x => x.habit == '{n}')) > 0");
+    let press = |n: &str| match &d.collection {
+        // A collection's record is written through the collection: a press marks it (the collection
+        // tools take one back).
+        Some(_) => json!([{ "set": { "mark.habit": n } }, { "submit": "mark", "to": d.to() }]),
+        None => json!([
+            { "set": { "mark.habit": format!("={} ? '~' : '{n}'", done(n)), "log": format!("=filter(state.log, x => x.habit != '{n}' || len(today([x])) == 0)") } },
+            { "submit": "mark", "to": "log" },
+            { "set": { "log": "=filter(state.log, x => x.habit != '~')" } }
+        ]),
     };
-    let mut out = json!({ "title": cx.t("Habits", "Alışkanlıklar"), "spec": spec });
+    // Two lines' worth: the key and a chip that names the habit with its streak.
+    let habit_row = |i: usize, n: &str| {
+        let key = el("Button", json!({ "key": format!("mark{i}"), "label": n, "icon": format!("{{{{= {} ? 'square-check' : 'square'}}}}", done(n)), "do": press(n) }));
+        let streak = el("Badge", json!({ "key": format!("streak{i}"), "icon": "trending-up", "text": format!("{{{{= '{n} ' + streak(filter({rows}, x => x.habit == '{n}'))}}}}") }));
+        row(vec![(3, key), (9, streak)])
+    };
+    // A one-row tile holds two habits; a 2x2 three under today's tally, or four on their own.
+    let shown = if cx.rows() == 1 { 2 } else { 4 };
+    let list: Vec<Value> = names.iter().take(shown).enumerate().map(|(i, n)| habit_row(i, n)).collect();
+    let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+    let tally = format!("{{{{= len(filter([{}], h => len(filter(today({rows}), x => x.habit == h)) > 0))}}}}", quoted.join(", "));
+    let today = el("Metric", json!({ "key": "today", "label": cx.t("Done today", "Bugün yapılan"), "value": tally, "unit": format!("/ {}", names.len()) }));
+    let tight = json!({ "type": "Stack", "props": { "direction": "vertical", "gap": 8 }, "children": list });
+    let spec = if cx.rows() == 1 || names.len() > 3 { tight } else { col(vec![today, tight]) };
+    let mut out = json!({ "title": cx.t("Habits", "Alışkanlıklar"), "spec": spec, "state": { "mark": {} } });
     // A collection's records go through the collection tools; the tile's own log has actions.
     if d.collection.is_none() {
         out["acts"] = json!({ "mark": { "about": format!("mark a habit done now ({listed})"), "list": "log", "op": "add", "field": "habit" } });
@@ -1127,6 +1157,91 @@ pub(crate) mod tests {
         assert_eq!(p["habits"], json!(["Run", "Read"]));
         assert_eq!(find("habit").unwrap().id, "habits", "a near kit name is taken");
         assert!(find("spaceship").is_err());
+    }
+
+    /// Every element of a spec, depth first.
+    fn walk(v: &Value, out: &mut Vec<Value>) {
+        out.push(v.clone());
+        for c in v["children"].as_array().into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+
+    fn by_key(spec: &Value, key: &str) -> Value {
+        let mut all = Vec::new();
+        walk(spec, &mut all);
+        all.into_iter().find(|e| e["props"]["key"] == key).unwrap_or_else(|| panic!("no {key} in {spec}"))
+    }
+
+    /// A `{{= expr}}` prop of an element evaluated on a state at a moment.
+    fn shown(el: &Value, prop: &str, state: &Value, now: f64, today: f64) -> Value {
+        let src = el["props"][prop].as_str().unwrap().trim_start_matches("{{=").trim_end_matches("}}").trim().to_string();
+        crate::spec::expr::eval_str(&src, &crate::spec::expr::Env::new(state, &Value::Null, now, today)).unwrap_or_else(|e| panic!("{src}: {e}"))
+    }
+
+    /// The user's categories are the picker's options and the chips of the month; they go into the
+    /// expressions cleaned, five at most, and without any the kit's own four are the rows to edit.
+    #[test]
+    fn expenses_sort_into_the_users_own_categories() {
+        let kit = find("expenses").unwrap();
+        let e = expand(kit, Some(&json!({ "categories": ["Rent", "Cat's food", "Books", "Bus", "Gifts", "Extra"], "currency": "EUR" })), "2x2").unwrap();
+        let spec = &e.args["spec"];
+        let picker = by_key(spec, "category");
+        assert_eq!(picker["props"]["options"], json!(["Rent", "Cats food", "Books", "Bus", "Gifts"]));
+        assert_eq!(picker["props"]["value"], "Rent");
+        let (t0, day) = (1_800_000_000.0, 86_400.0);
+        let state = json!({ "expenses": [
+            { "amount": 700, "category": "Rent", "ts": t0 - 2.0 * day },
+            { "amount": 12.5, "category": "Cats food", "ts": t0 - 60.0 },
+            { "amount": 30, "category": "Rent", "ts": t0 - 40.0 * day },
+        ] });
+        assert_eq!(shown(&by_key(spec, "cat0"), "text", &state, t0, t0 - 3600.0), json!("Rent 700"), "this month only");
+        assert_eq!(shown(&by_key(spec, "cat1"), "text", &state, t0, t0 - 3600.0), json!("Cats food 12.5"));
+        assert_eq!(shown(&by_key(spec, "month"), "value", &state, t0, t0 - 3600.0), json!(712.5));
+        assert_eq!(shown(&by_key(spec, "today"), "value", &state, t0, t0 - 3600.0), json!(12.5));
+        let mut all = Vec::new();
+        walk(spec, &mut all);
+        assert!(all.iter().any(|x| x["props"]["key"] == "month" && x["props"]["unit"] == "EUR"));
+        // No categories: the kit's own, and the edit sheet shows them as its rows.
+        let e = expand(kit, Some(&json!({})), "2x2").unwrap();
+        assert_eq!(by_key(&e.args["spec"], "category")["props"]["options"], json!(EXPENSE_CATEGORIES));
+        let view = json!({ "kit": { "id": "expenses", "params": {} } });
+        let form = crate::tileform::form_of("x", &view, &json!({}));
+        let rows = form["fields"].as_array().unwrap().iter().find(|f| f["name"] == "categories").unwrap();
+        assert_eq!((rows["kind"].as_str(), &rows["value"]), (Some("list"), &json!(EXPENSE_CATEGORIES)));
+    }
+
+    /// A habit's key marks it done today with one press and takes today's mark back with the next;
+    /// its chip counts the days in a row, and the tally the habits done today.
+    #[test]
+    fn a_habit_is_marked_with_one_press_and_keeps_its_streak() {
+        use crate::spec::ops;
+        let kit = find("habits").unwrap();
+        let e = expand(kit, Some(&json!({ "habits": ["Run", "Read"] })), "2x2").unwrap();
+        let spec = &e.args["spec"];
+        let (day, t0) = (86_400.0, 1_800_000_000.0);
+        let today = t0 - 3600.0;
+        let mut state = e.args["state"].clone();
+        state["log"] = json!([{ "habit": "Run", "ts": today - day + 10.0 }, { "habit": "Run", "ts": today - 2.0 * day + 10.0 }]);
+        let press = ops::parse(&by_key(spec, "mark0")["props"]["do"]).unwrap();
+        let clock = ops::Clock { now: t0, today };
+        assert_eq!(shown(&by_key(spec, "mark0"), "icon", &state, t0, today), json!("square"));
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 2"), "yesterday's run stands");
+        ops::apply(&mut state, &press, &Value::Null, clock).unwrap();
+        assert_eq!(state["log"].as_array().unwrap().len(), 3);
+        assert_eq!(shown(&by_key(spec, "mark0"), "icon", &state, t0, today), json!("square-check"));
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 3"));
+        assert_eq!(shown(&by_key(spec, "today"), "value", &state, t0, today), json!(1));
+        // The second press takes today's mark back; the days before stay.
+        ops::apply(&mut state, &press, &Value::Null, clock).unwrap();
+        assert_eq!(state["log"].as_array().unwrap().len(), 2, "{}", state["log"]);
+        assert!(state["log"].as_array().unwrap().iter().all(|r| r["habit"] == "Run"));
+        assert_eq!(shown(&by_key(spec, "today"), "value", &state, t0, today), json!(0));
+        // Another habit's press leaves Run alone.
+        let other = ops::parse(&by_key(spec, "mark1")["props"]["do"]).unwrap();
+        ops::apply(&mut state, &other, &Value::Null, clock).unwrap();
+        assert_eq!(shown(&by_key(spec, "streak1"), "text", &state, t0, today), json!("Read 1"));
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 2"));
     }
 
     #[test]

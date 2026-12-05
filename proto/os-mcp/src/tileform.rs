@@ -54,6 +54,7 @@ fn default_of(kit: &str, name: &str) -> Option<Value> {
             kits::gallery::SITES.iter().map(|(label, url, icon)| json!({ "label": label, "url": url, "icon": icon })).collect(),
         )),
         ("tick", "items") => Some(json!(kits::gallery::TICK_ITEMS)),
+        ("expenses", "categories") => Some(json!(kits::EXPENSE_CATEGORIES)),
         ("zones", "zones") => Some(json!(["Europe/London", "Asia/Tokyo"])),
         _ => None,
     }
