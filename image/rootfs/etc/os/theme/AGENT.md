@@ -30,10 +30,12 @@ when restarted; the bash prompt in new shells.
 | key | type | affects |
 |---|---|---|
 | `bg` | color | window/desktop background, lock screen, notifications, GRUB background |
-| `tile` | color | raised surfaces: GTK views, cards, popovers, lock input field |
+| `tile` | color | the window body (os-files' tone ladder): GTK windows, header bars, status bars, popovers, lock input field |
 | `edge` | color | inactive window border, hairlines |
 | `edge_lit` | color | active window border, notification edge, lock input outline, selection |
-| `key` | color | key-like surfaces (tooltips, Qt buttons) |
+| `key` | color | key-like surfaces (tooltips, Qt buttons, a latched GTK header key, the text editor's current line) |
+| `key_hover` | color | a hovered key (GTK header keys); derived from `key` and `text` when a palette leaves it out |
+| `raised` | color | the raised pane on the window body (os-files' main pane): GTK views and cards, the text editor's page; derived from `tile` and `key` when a palette leaves it out |
 | `text` | color | primary text; also GTK "accent" (switches, suggested buttons are white, not coloured) |
 | `muted` | color | secondary text, notification app name, GRUB menu items, prompt user |
 | `faint` | color | tertiary text, separators, unlit dots |
@@ -56,7 +58,7 @@ when restarted; the bash prompt in new shells.
 ## Rules of the aesthetic (Paper Instrument: Teenage Engineering + Nothing dots)
 
 - The colour theme is a whole palette, picked in Settings > Appearance (Paper, Graphite, Signal: settings.json
-  `"theme"`); picking one writes `bg tile edge edge_lit key text muted faint accent gtk_theme` here together.
+  `"theme"`); picking one writes `bg tile edge edge_lit key key_hover raised text muted faint accent gtk_theme` here together.
   A user asking for "light" or "dark" gets a theme switch, not hand-edited greys.
 - Surfaces and inks stay neutral (warm paper greys or graphite). Colour has roles: the action orange, the
   agent blue, the alarm red (`accent`). Never add decorative colour to these keys.

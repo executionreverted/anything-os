@@ -10,7 +10,7 @@ FILES="etc/xdg/mimeapps.list etc/mpv/mpv.conf etc/zathurarc etc/os/theme/AGENT.m
        usr/local/share/applications/org.xfce.mousepad.desktop usr/local/share/applications/org.pwmt.zathura.desktop
        usr/local/share/applications/gtk3-demo.desktop usr/local/share/applications/gtk3-icon-browser.desktop
        usr/local/share/applications/gtk3-widget-factory.desktop usr/local/share/applications/qv4l2.desktop
-       usr/local/share/applications/qvidcap.desktop"
+       usr/local/share/applications/qvidcap.desktop usr/share/glib-2.0/schemas/90_os-mousepad.gschema.override"
 
 echo "== packages"
 # -S without -y: installs from the current sync database, never a partial upgrade.
@@ -31,6 +31,7 @@ for f in $FILES; do
 done
 sudo install -Dm755 /tmp/basics/usr/bin/os-theme /usr/bin/os-theme
 sudo update-desktop-database -q /usr/local/share/applications
+sudo glib-compile-schemas /usr/share/glib-2.0/schemas
 rm -rf /tmp/basics
 echo "installed $(echo $FILES | wc -w) files + os-theme"
 

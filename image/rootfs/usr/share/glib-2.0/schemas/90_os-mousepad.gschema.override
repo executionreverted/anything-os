@@ -1,0 +1,12 @@
+# The text editor in os-files' chrome: its own header (client-side decorations) with the menu in a
+# header key instead of a menu bar, the toolbar keys in the header, the status bar on (os-files' 30 px bar),
+# the os-mono source style os-theme writes. Compiled by glib-compile-schemas at image build.
+[org.xfce.mousepad.preferences.window]
+client-side-decorations=true
+old-style-menu=false
+menubar-visible=false
+toolbar-visible=true
+statusbar-visible=true
+
+[org.xfce.mousepad.preferences.view]
+color-scheme='os-mono'

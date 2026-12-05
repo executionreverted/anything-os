@@ -66,6 +66,8 @@ tile|color|
 edge|color|
 edge_lit|color|
 key|color|
+key_hover|color|
+raised|color|
 text|color|
 muted|color|
 faint|color|
@@ -124,6 +126,11 @@ load() { # [user-file]
   local k
   for k in "${!D[@]}"; do T[$k]=${D[$k]}; done
   for k in "${!U[@]}"; do [ -n "${D[$k]+x}" ] && T[$k]=${U[$k]}; done
+  # A palette written before key_hover and raised existed (a picked theme sets tile and key but not
+  # these): derive them from it so a dark pick never keeps the shipped paper values.
+  if [ -n "${U[key]+x}" ] && [ -z "${U[key_hover]+x}" ]; then T[key_hover]=$(mixc "${T[key]}" "${T[text]}" 6); fi
+  if [ -n "${U[tile]+x}" ] && [ -z "${U[raised]+x}" ]; then T[raised]=$(mixc "${T[tile]}" "${T[key]}" 40); fi
+  return 0
 }
 
 toml_value() { # key value -> rendered right-hand side
@@ -242,7 +249,7 @@ mixc() { # A B PERCENT -> #rrggbb, PERCENT of the way from A to B
 }
 
 vars() { # shorthand variables for templates
-  bg=${T[bg]} tile=${T[tile]} edge=${T[edge]} lit=${T[edge_lit]} keyc=${T[key]}
+  bg=${T[bg]} tile=${T[tile]} edge=${T[edge]} lit=${T[edge_lit]} keyc=${T[key]} khover=${T[key_hover]} raised=${T[raised]}
   text=${T[text]} muted=${T[muted]} faint=${T[faint]} acc=${T[accent]}
   sans=${T[font_sans]} mono=${T[font_mono]} fs=${T[font_size]} fms=${T[font_mono_size]}
   radius=${T[radius]} border=${T[border]}
@@ -267,27 +274,27 @@ render_gtk() {
 @define-color error_color $acc;
 @define-color error_bg_color $acc;
 @define-color error_fg_color $text;
-@define-color window_bg_color $bg;
+@define-color window_bg_color $tile;
 @define-color window_fg_color $text;
-@define-color view_bg_color $tile;
+@define-color view_bg_color $raised;
 @define-color view_fg_color $text;
-@define-color headerbar_bg_color $bg;
+@define-color headerbar_bg_color $tile;
 @define-color headerbar_fg_color $text;
 @define-color headerbar_border_color $edge;
-@define-color headerbar_backdrop_color $bg;
+@define-color headerbar_backdrop_color $tile;
 @define-color headerbar_shade_color $edge;
 @define-color headerbar_darker_shade_color $edge;
-@define-color sidebar_bg_color $bg;
+@define-color sidebar_bg_color $tile;
 @define-color sidebar_fg_color $text;
-@define-color sidebar_backdrop_color $bg;
+@define-color sidebar_backdrop_color $tile;
 @define-color sidebar_border_color $edge;
 @define-color sidebar_shade_color $edge;
-@define-color secondary_sidebar_bg_color $bg;
+@define-color secondary_sidebar_bg_color $tile;
 @define-color secondary_sidebar_fg_color $text;
-@define-color secondary_sidebar_backdrop_color $bg;
+@define-color secondary_sidebar_backdrop_color $tile;
 @define-color secondary_sidebar_border_color $edge;
 @define-color secondary_sidebar_shade_color $edge;
-@define-color card_bg_color $tile;
+@define-color card_bg_color $raised;
 @define-color card_fg_color $text;
 @define-color card_shade_color $edge;
 @define-color dialog_bg_color $tile;
@@ -302,7 +309,23 @@ render_gtk() {
   local rules="
 /* Shape: one radius, flat surfaces, hairline edges. No shadows. */
 window.csd, window.csd decoration, window.solid-csd decoration { border-radius: ${radius}px; box-shadow: none; }
-headerbar .title, .titlebar .title { font-family: \"$mono\"; font-size: ${fms}pt; letter-spacing: 1px; color: $muted; }
+/* The header is os-files' (proto/os-ui kit::title_strip): 48 px on the window body, 12 px sides, a seam
+   under it; the document in sans ink; keys 30 px at radius 9, bare until hovered, a latched key is a key
+   cap with the lit seam; the window keys are small caps with a seam. The text editor (mousepad) gets it
+   with client-side decorations (its gschema override). */
+headerbar, .titlebar { min-height: 48px; padding: 0 12px; background: $tile; border: none; border-bottom: 1px solid $edge; box-shadow: none; }
+headerbar:backdrop, .titlebar:backdrop { background: $tile; }
+headerbar .title, .titlebar .title { font-family: \"$sans\"; font-size: 13px; font-weight: normal; letter-spacing: 0; color: $text; }
+headerbar .subtitle, .titlebar .subtitle { font-family: \"$mono\"; font-size: 10px; color: $faint; }
+headerbar button, .titlebar button { min-width: 30px; min-height: 30px; padding: 0; margin: 0 2px; border-radius: 9px; border: 1px solid transparent; background: none; box-shadow: none; color: $muted; }
+headerbar button:hover, .titlebar button:hover { background: $khover; color: $text; }
+headerbar button:checked, .titlebar button:checked { background: $keyc; border-color: $lit; color: $text; }
+headerbar button:disabled, .titlebar button:disabled { color: $faint; }
+headerbar button.titlebutton, .titlebar button.titlebutton { min-width: 20px; min-height: 16px; margin: 0 0 0 6px; border-radius: 6px; background: $keyc; border: 1px solid $edge; color: $muted; }
+headerbar button.titlebutton:hover, .titlebar button.titlebutton:hover { background: $khover; color: $text; }
+headerbar button.titlebutton.close:hover, .titlebar button.titlebutton.close:hover { color: $acc; }
+/* os-files' status bar: 30 px on the window body, a seam above, quiet mono. */
+statusbar { min-height: 30px; padding: 0 16px; background: $tile; border-top: 1px solid $edge; color: $faint; font-family: \"$mono\"; font-size: 10px; }
 popover > contents, popover.background > contents, menu, .menu, .context-menu { border: 1px solid $lit; box-shadow: none; }
 tooltip, tooltip.background { background-color: $keyc; color: $text; border: 1px solid $lit; box-shadow: none; }
 button.suggested-action { background: $text; color: $bg; }
@@ -316,7 +339,7 @@ gtk-cursor-theme-name=$cursor
 gtk-cursor-theme-size=$csize
 gtk-font-name=$sans $fs
 gtk-application-prefer-dark-theme=1
-gtk-decoration-layout=:close
+gtk-decoration-layout=:minimize,maximize,close
 gtk-enable-animations=true"
   printf '# %s from %s\n%s\n' "$MARK" "$DEFAULTS" "$settings" | emit "$CFG/gtk-3.0/settings.ini"
   printf '# %s from %s\n%s\ngtk-hint-font-metrics=1\n' "$MARK" "$DEFAULTS" "${settings/gtk-theme-name=$gtk$'\n'/}" \
@@ -447,18 +470,19 @@ set recolor-darkcolor "$text"
 EOF
 }
 
-# Text editor (mousepad, GtkSourceView 4): grays only; render_gsettings selects it.
+# Text editor (mousepad, GtkSourceView 4): grays only; render_gsettings selects it. The text sits on
+# os-files' raised pane (raised), the current line is a key cap (key).
 render_sourceview() {
   emit "${XDG_DATA_HOME:-$HOME/.local/share}/gtksourceview-4/styles/os-mono.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- $MARK from $DEFAULTS -->
 <style-scheme id="os-mono" name="OS Mono" version="1.0">
-  <style name="text" foreground="$text" background="$bg"/>
+  <style name="text" foreground="$text" background="$raised"/>
   <style name="selection" foreground="$bg" background="$text"/>
   <style name="cursor" foreground="$text"/>
-  <style name="current-line" background="$tile"/>
-  <style name="line-numbers" foreground="$faint" background="$bg"/>
-  <style name="right-margin" foreground="$edge" background="$bg"/>
+  <style name="current-line" background="$keyc"/>
+  <style name="line-numbers" foreground="$faint" background="$raised"/>
+  <style name="right-margin" foreground="$edge" background="$raised"/>
   <style name="bracket-match" foreground="$text" background="$lit" bold="true"/>
   <style name="search-match" foreground="$bg" background="$muted"/>
   <style name="def:comment" foreground="$faint" italic="true"/>

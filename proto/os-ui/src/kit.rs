@@ -109,6 +109,22 @@ pub mod picture {
     }
 }
 
+/// A theme's raised pane (`style::card`) as one opaque colour over the window body: what apps that
+/// cannot draw glass (GTK, through os-theme's `raised` key) use for os-files' main pane.
+pub fn solid_card(theme: look::Theme) -> u32 {
+    let t = style::tokens_of(theme);
+    if theme == look::Theme::Paper {
+        return t.raised;
+    }
+    // The dark themes lift the panel with a thin white (`card`'s 0x08 alpha); blend it once.
+    let a = 8.0 / 255.0;
+    let ch = |shift: u32| {
+        let v = ((t.panel >> shift) & 0xff) as f32;
+        ((v + (255.0 - v) * a).round() as u32) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
 /// Width of a well holding `n` keys in a row (or height of a rail holding `n`).
 pub fn well_len(n: usize) -> f32 {
     if n == 0 {
@@ -859,6 +875,15 @@ mod tests {
         assert_eq!(key_look(true, false, Tone::Agent, false).ink, style::agent());
         // Danger is red only on hover: at rest it is ink like the others.
         assert_eq!(key_look(true, false, Tone::Danger, false).ink, style::muted());
+    }
+
+    #[test]
+    fn solid_cards_sit_between_the_window_and_the_keys() {
+        assert_eq!(solid_card(look::Theme::Paper), style::PAPER.raised);
+        // Graphite: the panel lifted by 8/255 of white, still darker than a key cap.
+        let g = solid_card(look::Theme::Graphite);
+        assert_eq!(g, 0x262624);
+        assert!(g > style::GRAPHITE.panel && g < style::GRAPHITE.well);
     }
 
     #[test]

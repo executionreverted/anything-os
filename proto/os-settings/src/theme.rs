@@ -67,6 +67,8 @@ pub fn palette(theme: os_ui::look::Theme) -> Vec<(&'static str, String)> {
         ("edge", hex(t.seam)),
         ("edge_lit", hex(t.seam_lit)),
         ("key", hex(t.well)),
+        ("key_hover", hex(t.well_hover)),
+        ("raised", hex(os_ui::kit::solid_card(theme))),
         ("text", hex(t.ink)),
         ("muted", hex(t.ink2)),
         ("faint", hex(t.ink3)),
@@ -98,6 +100,10 @@ mod tests {
         assert!(paper.contains(&("gtk_theme", "adw-gtk3".to_string())));
         let graphite = palette(os_ui::look::Theme::Graphite);
         assert!(graphite.contains(&("text", "#eceae4".to_string())));
+        // os-files' raised pane and hovered key, for GTK (the text editor's view and header keys).
+        assert!(paper.contains(&("raised", "#f7f6f2".to_string())));
+        assert!(graphite.contains(&("raised", "#262624".to_string())));
+        assert!(graphite.contains(&("key_hover", "#3d3c37".to_string())));
         assert!(graphite.contains(&("gtk_theme", "adw-gtk3-dark".to_string())));
         assert!(paper.iter().all(|(k, v)| *k == "gtk_theme" || (v.len() == 7 && v.starts_with('#'))));
     }

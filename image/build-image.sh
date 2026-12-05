@@ -226,6 +226,9 @@ chmod 440 /etc/sudoers.d/10-wheel
 cp /etc/skel-os/.bash_profile /home/$USERNAME/.bash_profile
 chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 
+# Our GSettings defaults (the text editor's header and style: 90_os-mousepad.gschema.override).
+glib-compile-schemas /usr/share/glib-2.0/schemas
+
 # Device-independent hooks (no autodetect, no kms) come from /etc/mkinitcpio.conf.d/os.conf.
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
