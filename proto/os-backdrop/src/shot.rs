@@ -189,7 +189,7 @@ fn shot(args: &[String]) -> Result<(), String> {
     });
     let scene_u = |e: &crate::scene::Engine, u: &mut crate::params::Uniforms| {
         if e.on() {
-            u.scene = [e.grid().pitch as f32, 1.0, if e.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+            (u.scene, u.ground) = e.uniforms();
         }
     };
     let mut u = field.uniforms(t, 1.0);
@@ -295,7 +295,7 @@ fn cpu_shot(a: &Args) -> Result<(), String> {
                 }
                 None => run_scene(e, a.at),
             }
-            u.scene = [e.grid().pitch as f32, if e.on() { 1.0 } else { 0.0 }, if e.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+            (u.scene, u.ground) = e.uniforms();
             crate::still::paint(&u, None, Some(e.grid()), canvas, w as usize, h as usize);
         } else {
             crate::still::paint(&u, None, None, canvas, w as usize, h as usize);

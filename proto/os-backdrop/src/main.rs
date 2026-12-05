@@ -433,8 +433,7 @@ impl App {
                 self.scene.still();
                 fresh = true;
             }
-            let g = self.scene.grid();
-            u.scene = [g.pitch as f32, 1.0, if self.scene.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+            (u.scene, u.ground) = self.scene.uniforms();
         }
         let surface = self.layer.wl_surface().clone();
         if self.role == Role::Saver && !self.opaque_set && self.heart.as_ref().is_some_and(|h| h.faded_in(t) && !h.leaving()) {

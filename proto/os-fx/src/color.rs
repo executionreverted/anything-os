@@ -110,6 +110,9 @@ pub mod named {
     pub const ROSE: [u32; 5] = [0xFDF1F2, 0xF5C6CC, 0xE07C8B, 0xA33A52, 0x3A0F1C];
     /// "Sunset Diamond".
     pub const SUNSET: [u32; 5] = [0xFFF6E5, 0xFFD38A, 0xF59E3B, 0xC2410C, 0x3B1305];
+    /// "Abyss", the jellyfish's night water (the owner's jellyfish example): water, the unlit grid
+    /// dot, light through the water, its brighter haze, a spark. Water first, light last.
+    pub const ABYSS: [u32; 5] = [0x05060F, 0x121A3D, 0x3A5BA0, 0x8FA6E8, 0xEEF1FF];
 }
 
 #[cfg(test)]

@@ -97,7 +97,7 @@ pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, scene: Option<&c
                     let (top, bottom) = if paper { (PAPER_TOP[c], PAPER_BOTTOM[c]) } else { (TOP[c], BOTTOM[c]) };
                     (top + (bottom - top) * t) / 255.0
                 });
-                *px = scene_px(g, x as f32 + 0.5, y as f32 + 0.5, desk, u.scene[2] > 0.5).map(|v| v * 255.0);
+                *px = scene_px(g, x as f32 + 0.5, y as f32 + 0.5, desk).map(|v| v * 255.0);
             }
         }
     }
@@ -113,26 +113,41 @@ pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, scene: Option<&c
     }
 }
 
-/// A dot mode's cell at device pixel (x, y) over `desk` (0..1), as field.wgsl `scene_dot`.
-pub fn scene_px(g: &crate::scene::Grid, x: f32, y: f32, desk: [f32; 3], squares: bool) -> [f32; 3] {
-    use crate::scene::Glyph;
+/// A dot mode's cell at device pixel (x, y) over `desk` (0..1) or the mode's own ground, as
+/// field.wgsl `scene_dot`.
+pub fn scene_px(g: &crate::scene::Grid, x: f32, y: f32, desk: [f32; 3]) -> [f32; 3] {
+    use crate::scene::{Glyph, Shape, RING_R, RING_W};
+    let desk = g.ground.unwrap_or(desk);
     let pitch = g.pitch as f32;
-    let (cx, cy) = ((x / pitch).floor(), (y / pitch).floor());
+    let (qx, qy) = g.to_grid(x, y);
+    let (cx, cy) = ((qx / pitch).floor(), (qy / pitch).floor());
     if cx < 0.0 || cy < 0.0 || cx >= g.cols as f32 || cy >= g.rows as f32 {
         return desk;
     }
     let cell = g.get(cx as u32, cy as u32);
     let (size, glyph) = crate::scene::unpack(cell);
-    let (lx, ly) = (x - (cx + 0.5) * pitch, y - (cy + 0.5) * pitch);
+    let (lx, ly) = (qx - (cx + 0.5) * pitch, qy - (cy + 0.5) * pitch);
     let cover = match glyph {
-        Glyph::Dot => {
-            let r = 0.5 * pitch * size;
-            if squares {
+        Glyph::Dot => match g.shape {
+            Shape::Square => {
+                let r = 0.5 * pitch * size;
                 1.0 - smoothstep(r - 0.5, r + 0.5, lx.abs().max(ly.abs()))
-            } else {
+            }
+            Shape::Ring => {
+                let d = (lx * lx + ly * ly).sqrt();
+                let outer = pitch * (RING_R[0] + RING_R[1] * size);
+                let inner = outer - pitch * (RING_W[0] + RING_W[1] * size);
+                (1.0 - smoothstep(outer - 0.5, outer + 0.5, d)) * smoothstep(inner - 0.5, inner + 0.5, d)
+            }
+            Shape::Diamond => {
+                let r = pitch * size;
+                1.0 - smoothstep(r - 0.7, r + 0.7, lx.abs() + ly.abs())
+            }
+            Shape::Round => {
+                let r = 0.5 * pitch * size;
                 1.0 - smoothstep(r - 0.6, r + 0.6, (lx * lx + ly * ly).sqrt())
             }
-        }
+        },
         g => {
             const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
             let (dir, half) = match g {

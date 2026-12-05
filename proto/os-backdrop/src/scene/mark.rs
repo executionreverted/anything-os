@@ -1,6 +1,6 @@
-//! Two marks in the dot grid. `Logo`: the dotOS mark (one solid round dot) as a halftone sphere, a
-//! slow light travelling round it and one small agent-coloured dot in orbit. `Penguin`: a dot-matrix
-//! Tux, breathing (a one-cell bob) and blinking now and then.
+//! Two marks in the dot grid. `Logo`: the dotOS mark (one solid round dot) as the shell's
+//! dot-matrix glyph of it, large, a slow light passing over it now and then. `Penguin`: a
+//! dot-matrix Tux, breathing (a one-cell bob) and blinking now and then.
 
 use super::{backdrop, smooth, Glyph, Grid, Tones};
 
@@ -56,34 +56,49 @@ impl Mark {
     }
 }
 
+/// The dotOS mark, one solid round dot, as the shell draws it in its dot-matrix places (os-shell
+/// bar/wstabs.rs `DISC`): seven rows of seven dots, the disc lit.
+pub const DISC: [u8; 7] = [0b0011100, 0b0111110, 0b1111111, 0b1111111, 0b1111111, 0b0111110, 0b0011100];
+
+/// The mark's dot at glyph row `r`, column `c` is lit.
+pub fn lit(r: usize, c: usize) -> bool {
+    DISC[r] & (1 << (6 - c)) != 0
+}
+
+/// The light's pass over the mark, every this many seconds.
+const PASS: f32 = 12.0;
+
+/// The mark, large: each of the glyph's 37 lit dots is itself a round dot of grid dots in the theme's
+/// ink, its rim softened by smaller dots. A slow light passes over it diagonally every `PASS`
+/// seconds: the dots it crosses swell a little and take the full ink, then settle. Nothing orbits.
 fn logo(grid: &mut Grid, t: f32, tones: &Tones) {
-    let (cols, rows) = (grid.cols as f32, grid.rows as f32);
-    let (cx, cy) = (cols * 0.5, rows * 0.5);
-    let r = rows * 0.2 * (1.0 + 0.015 * (t * 0.6).sin());
-    // The light circles the sphere slowly, a little above it.
-    let (lx, ly, lz) = ((t * 0.15).cos() * 0.6, -0.45, 0.66);
-    let ink = tones.fade(tones.ink, 0.12);
-    for y in (cy - r - 1.0) as i32..=(cy + r + 1.0) as i32 {
-        for x in (cx - r - 1.0) as i32..=(cx + r + 1.0) as i32 {
-            let (nx, ny) = ((x as f32 - cx) / r, (y as f32 - cy) / r);
-            let d = nx * nx + ny * ny;
-            if d > 1.0 {
+    let (cols, rows) = (grid.cols as i32, grid.rows as i32);
+    // Glyph dot spacing in cells: the mark stands about half the screen's height.
+    let s = ((rows as f32 * 0.52 / 7.0).floor() as i32).max(3);
+    let (x0, y0) = ((cols - 7 * s) / 2, (rows - 7 * s) / 2);
+    let radius = 0.37 * s as f32;
+    let rest = tones.fade(tones.ink, 0.16);
+    // The light's front along the diagonal (0 top left, 1 bottom right), off the mark between passes.
+    let front = (t / PASS).fract() * 2.2 - 0.6;
+    for r in 0..7 {
+        for c in 0..7 {
+            if !lit(r, c) {
                 continue;
             }
-            let nz = (1.0 - d).sqrt();
-            let lit = (nx * lx + ny * ly + nz * lz).max(0.0);
-            grid.put(x, y, tones.fade(ink, 0.35 * (1.0 - lit)), 0.35 + 0.6 * lit, Glyph::Dot);
-        }
-    }
-    // The orbit: a tilted ellipse; the moon hides behind the mark on the far side.
-    let a = t * 0.35;
-    let (ox, oy, front) = (cx + a.cos() * r * 1.8, cy + a.sin() * r * 0.45, a.sin() > 0.0);
-    let inside = ((ox - cx) / r).powi(2) + ((oy - cy) / r).powi(2) < 1.0;
-    if front || !inside {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let edge = dx != 0 && dy != 0;
-                grid.put(ox.round() as i32 + dx, oy.round() as i32 + dy, tones.agent, if edge { 0.55 } else { 0.95 }, Glyph::Dot);
+            let along = (r + c) as f32 / 12.0;
+            let pass = smooth(0.0, 1.0, 1.0 - ((along - front) / 0.18).abs());
+            let colour = [0, 1, 2].map(|i| rest[i] + (tones.ink[i] - rest[i]) * pass);
+            let (cx, cy) = (x0 as f32 + (c as f32 + 0.5) * s as f32, y0 as f32 + (r as f32 + 0.5) * s as f32);
+            let reach = radius.ceil() as i32 + 1;
+            for y in cy as i32 - reach..=cy as i32 + reach {
+                for x in cx as i32 - reach..=cx as i32 + reach {
+                    let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                    let cover = 1.0 - smooth(radius - 0.5, radius + 0.5, d);
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    grid.put(x, y, colour, (0.34 + 0.56 * cover) * (1.0 + 0.08 * pass), Glyph::Dot);
+                }
             }
         }
     }
@@ -129,5 +144,30 @@ mod tests {
     #[test]
     fn tux_rows_are_even() {
         assert!(TUX.iter().all(|r| r.len() == TUX[0].len()));
+    }
+
+    #[test]
+    fn the_logo_is_the_marks_glyph() {
+        use crate::heartbeat::Palette as Theme;
+        // Our mark: the shell's disc glyph, 37 lit dots, symmetric.
+        assert_eq!(DISC, [0b0011100, 0b0111110, 0b1111111, 0b1111111, 0b1111111, 0b0111110, 0b0011100]);
+        assert_eq!((0..49).filter(|i| lit(i / 7, i % 7)).count(), 37);
+        // Drawn: inked cells only inside the mark's square, centred, and none at its empty corners.
+        let tones = Tones::of(Theme::Paper);
+        let mut g = Grid::new(960, 540, 6);
+        Mark::new(Kind::Logo).draw(&mut g, 3.0, &tones);
+        let ink = tones.fade(tones.ink, 0.16).map(|v| (v * 255.0).round() as u8);
+        let inked: Vec<(u32, u32)> = (0..g.rows).flat_map(|y| (0..g.cols).map(move |x| (x, y))).filter(|&(x, y)| g.get(x, y)[0..3] == ink).collect();
+        assert!(inked.len() > 37 * 8, "{} inked cells", inked.len());
+        let (minx, maxx) = (inked.iter().map(|p| p.0).min().unwrap(), inked.iter().map(|p| p.0).max().unwrap());
+        let (miny, maxy) = (inked.iter().map(|p| p.1).min().unwrap(), inked.iter().map(|p| p.1).max().unwrap());
+        assert!(((minx + maxx) as i32 - g.cols as i32).abs() <= 2 && ((miny + maxy) as i32 - g.rows as i32).abs() <= 2, "centred");
+        let s = (g.rows as f32 * 0.52 / 7.0).floor() as u32;
+        let corner = ((g.cols - 7 * s) / 2 + s / 2, (g.rows - 7 * s) / 2 + s / 2);
+        assert!(!inked.contains(&corner), "the glyph's empty corner stays empty");
+        // The same time draws the same cells.
+        let mut h = Grid::new(960, 540, 6);
+        Mark::new(Kind::Logo).draw(&mut h, 3.0, &tones);
+        assert_eq!(g, h);
     }
 }

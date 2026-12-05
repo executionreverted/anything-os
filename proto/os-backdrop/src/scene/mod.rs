@@ -1,19 +1,21 @@
-//! The backdrop's dot modes beside the heartbeat field: a drifting dithered gradient and small
+//! The backdrop's dot modes beside the heartbeat field: a flowing dithered gradient and small
 //! scenes (aquarium, jellyfish, a blob, the dotOS mark, a penguin, a turning object), all drawn into
-//! one fixed grid of cells. The grid is device-pixel aligned (`pitch` is whole device px) and every
-//! threshold is fixed in grid space, so nothing shimmers: a still scene gives the same cells in
-//! every frame.
+//! one fixed grid of cells. The grid's pitch is whole device px and every threshold is fixed in grid
+//! space, so nothing shimmers: a still scene gives the same cells in every frame. An unturned grid
+//! is anchored at the screen's top left on whole device px; a turned one (the Rose print) is centred.
 //!
-//! A scene writes cells; field.wgsl (`scene_dot`) and still.rs (`paint_scene`) draw them as dots, line
-//! glyphs or squares over the desk, under the crop marks and the edge light, which keep working.
+//! A scene writes cells; field.wgsl (`scene_dot`) and still.rs (`scene_px`) draw them as dots (in the
+//! grid's `Shape`) or line glyphs over the desk, or over the mode's own ground (a named palette's
+//! paper, the jellyfish's night water), under the crop marks and the edge light, which keep working.
 //! Settings (settings.json, re-read on change): `backdrop_mode`, `backdrop_motion` (0..100; 0 holds
-//! still) and `backdrop_palette` (theme | ocean | rose | sunset, the gradient's inks).
+//! still) and `backdrop_palette` (theme | ocean | rose | sunset, the gradient's inks and print).
 //!
 //! Only Full animates (at `Mode::fps`, at most 30); Lean, the still tier, turbo and reduce motion
 //! draw one frame of the scene (`Engine::still`), as the field does today.
 
 mod aquarium;
 mod blob;
+mod compose;
 mod gradient;
 mod jelly;
 mod mark;
@@ -23,6 +25,10 @@ use os_fx::color::{hex, oklab, srgb, Palette};
 
 /// Scene cell pitch in logical px (whole device px after scaling).
 pub const PITCH: f32 = 6.0;
+/// The open ring's outer radius and stroke, in cells: at size 0, and added at size 1 (field.wgsl
+/// `RING_R`, `RING_W`).
+pub const RING_R: [f32; 2] = [0.30, 0.19];
+pub const RING_W: [f32; 2] = [0.05, 0.27];
 /// The scene time of the one frame Lean, turbo and reduce motion show.
 pub const STILL_T: f32 = 9.0;
 /// Longest simulation step: a pause (cover, lock) resumes without a jump.
@@ -73,9 +79,11 @@ impl Mode {
         }
     }
 
-    /// The gradient is printed in squares; the scenes in round dots.
-    pub fn squares(self) -> bool {
-        self == Mode::Gradient
+    /// The scene time of the one still frame: the gradient's rest frame is its card and the
+    /// jellyfish's is their composed layout (time 0); the other scenes are run a while first so they
+    /// are under way.
+    pub fn still_t(self) -> f32 {
+        if matches!(self, Mode::Gradient | Mode::Jellyfish) { 0.0 } else { STILL_T }
     }
 }
 
@@ -104,6 +112,17 @@ impl Inks {
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.key() == s.trim().to_ascii_lowercase())
+    }
+
+    /// A named palette's stops, paper first.
+    pub fn stops(self) -> Option<[u32; 5]> {
+        use os_fx::color::named;
+        match self {
+            Inks::Theme => None,
+            Inks::Ocean => Some(named::OCEAN),
+            Inks::Rose => Some(named::ROSE),
+            Inks::Sunset => Some(named::SUNSET),
+        }
     }
 }
 
@@ -169,21 +188,14 @@ impl Tones {
         [0, 1, 2].map(|i| c[i] + (self.desk[i] - c[i]) * k.clamp(0.0, 1.0))
     }
 
-    /// The gradient's palette: the theme's desk to its ink, or a named one (reversed in the dark
-    /// themes, so the desk stays dark).
+    /// The gradient's palette: the theme's desk to its ink, or a named one. On the light theme a
+    /// named palette prints as on its card, on its own paper (`ground`); in the dark themes it is
+    /// reversed and its paper stop is the desk, so the desk stays dark.
     pub fn inks(&self, inks: Inks) -> Palette {
-        let named: Option<[u32; 5]> = match inks {
-            Inks::Theme => None,
-            Inks::Ocean => Some(os_fx::color::named::OCEAN),
-            Inks::Rose => Some(os_fx::color::named::ROSE),
-            Inks::Sunset => Some(os_fx::color::named::SUNSET),
-        };
-        match named {
+        match inks.stops() {
+            Some(stops) if self.paper => Palette::from_hex(&stops),
             Some(mut stops) => {
-                if !self.paper {
-                    stops.reverse();
-                }
-                // The paper stop is the desk itself: empty cells are the desk, never a second paper.
+                stops.reverse();
                 let mut p = Palette::from_hex(&stops);
                 p.stops[0] = oklab(self.desk);
                 p
@@ -195,6 +207,11 @@ impl Tones {
                 Palette { stops: vec![d, to(self.dot), mix(0.3), mix(0.55), mix(0.8)] }
             }
         }
+    }
+
+    /// What the gradient prints on: a named palette's own paper on the light theme, else the desk.
+    pub fn ground(&self, inks: Inks) -> Option<[f32; 3]> {
+        inks.stops().filter(|_| self.paper).map(|s| hex(s[0]))
     }
 }
 
@@ -209,6 +226,31 @@ pub enum Glyph {
     Backslash,
 }
 
+/// How the grid draws its dot cells (field.wgsl `scene_dot`). The size byte is the dot's diameter
+/// (round), side (square), the ring's weight (ring: outer radius and stroke grow with it, `RING_R`,
+/// `RING_W`) or the diamond's radius (diamond: up to the whole pitch, so neighbours meet at 0.5 and
+/// leave paper holes above).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Shape {
+    #[default]
+    Round,
+    Square,
+    Ring,
+    Diamond,
+}
+
+impl Shape {
+    /// The shader's code for the shape (`u.scene.z`).
+    pub fn index(self) -> f32 {
+        match self {
+            Shape::Round => 0.0,
+            Shape::Square => 1.0,
+            Shape::Ring => 2.0,
+            Shape::Diamond => 3.0,
+        }
+    }
+}
+
 /// The grid of cells a scene writes: colour (sRGB 8-bit) and a fourth byte packing the glyph (top
 /// two bits) and its size (0..63, of the cell).
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +260,13 @@ pub struct Grid {
     /// Device px per cell.
     pub pitch: u32,
     pub cells: Vec<[u8; 4]>,
+    pub shape: Shape,
+    /// The grid's turn (radians, clockwise on screen); 0 anchors it at the top left.
+    pub angle: f32,
+    /// The mode's own ground under its cells (sRGB 0..1); None: the desk.
+    pub ground: Option<[f32; 3]>,
+    /// The device size the grid covers.
+    pub screen: (u32, u32),
 }
 
 pub fn pack(rgb: [f32; 3], size: f32, glyph: Glyph) -> [u8; 4] {
@@ -245,9 +294,43 @@ pub fn unpack(cell: [u8; 4]) -> (f32, Glyph) {
 
 impl Grid {
     pub fn new(w: u32, h: u32, pitch: u32) -> Self {
+        Self::turned(w, h, pitch, 0.0)
+    }
+
+    /// A grid turned by `angle` about the screen's centre, large enough to cover the whole screen.
+    pub fn turned(w: u32, h: u32, pitch: u32, angle: f32) -> Self {
         let pitch = pitch.max(3);
-        let (cols, rows) = (w.div_ceil(pitch).max(1), h.div_ceil(pitch).max(1));
-        Self { cols, rows, pitch, cells: vec![[0; 4]; (cols * rows) as usize] }
+        let (cols, rows) = if angle == 0.0 {
+            (w.div_ceil(pitch).max(1), h.div_ceil(pitch).max(1))
+        } else {
+            let (c, s) = (angle.cos().abs(), angle.sin().abs());
+            let (bw, bh) = (w as f32 * c + h as f32 * s, w as f32 * s + h as f32 * c);
+            ((bw / pitch as f32).ceil() as u32 + 2, (bh / pitch as f32).ceil() as u32 + 2)
+        };
+        Self { cols, rows, pitch, cells: vec![[0; 4]; (cols * rows) as usize], shape: Shape::Round, angle, ground: None, screen: (w, h) }
+    }
+
+    /// A device pixel position in grid space (px; cell (i, j) spans i·pitch..(i + 1)·pitch).
+    pub fn to_grid(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.angle == 0.0 {
+            return (x, y);
+        }
+        let (dx, dy) = (x - self.screen.0 as f32 * 0.5, y - self.screen.1 as f32 * 0.5);
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        let p = self.pitch as f32;
+        (c * dx + s * dy + self.cols as f32 * p * 0.5, c * dy - s * dx + self.rows as f32 * p * 0.5)
+    }
+
+    /// The device position of cell (x, y)'s centre (`to_grid` inverted).
+    pub fn centre(&self, x: f32, y: f32) -> (f32, f32) {
+        let p = self.pitch as f32;
+        let (qx, qy) = ((x + 0.5) * p, (y + 0.5) * p);
+        if self.angle == 0.0 {
+            return (qx, qy);
+        }
+        let (gx, gy) = (qx - self.cols as f32 * p * 0.5, qy - self.rows as f32 * p * 0.5);
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        (c * gx - s * gy + self.screen.0 as f32 * 0.5, s * gx + c * gy + self.screen.1 as f32 * 0.5)
     }
 
     /// Writes a cell if it lies on the grid and is at least as large as what is there.
@@ -373,16 +456,33 @@ impl Engine {
         }
     }
 
+    /// Device px per cell for a pitch in logical px.
+    pub fn pitch_of(logical: f32, scale: f32) -> u32 {
+        (logical * scale).round().max(3.0) as u32
+    }
+
     fn rebuild(&mut self) {
-        self.grid = Grid::new(self.size.0, self.size.1, Self::pitch(self.scale));
+        let (w, h) = self.size;
+        let print = gradient::Print::of(self.setting.inks);
+        self.grid = match self.setting.mode {
+            Mode::Gradient => {
+                let mut g = Grid::turned(w, h, Self::pitch_of(print.pitch, self.scale), print.angle);
+                g.shape = print.shape;
+                g.ground = self.tones.ground(self.setting.inks);
+                g
+            }
+            Mode::Jellyfish => {
+                let mut g = Grid::new(w, h, Self::pitch_of(jelly::PITCH, self.scale));
+                g.shape = Shape::Square;
+                g.ground = Some(jelly::water());
+                g
+            }
+            _ => Grid::new(w, h, Self::pitch(self.scale)),
+        };
         let (c, r) = (self.grid.cols as f32, self.grid.rows as f32);
         self.state = match self.setting.mode {
             Mode::Heartbeat => State::None,
-            Mode::Gradient => {
-                // A named palette's deep inks are loud on a dark desk: they print only its first stops.
-                let top = if !self.tones.paper && self.setting.inks != Inks::Theme { 0.36 } else { 0.55 };
-                State::Gradient(gradient::Gradient::new(self.tones.inks(self.setting.inks), top))
-            }
+            Mode::Gradient => State::Gradient(gradient::Gradient::new(print, &self.tones, self.setting.inks)),
             Mode::Aquarium => State::Aquarium(aquarium::Aquarium::new(c, r)),
             Mode::Jellyfish => State::Jelly(jelly::Jellies::new(c, r)),
             Mode::Blob => State::Blob(blob::Blob::new(c, r)),
@@ -415,11 +515,23 @@ impl Engine {
         &self.grid
     }
 
-    /// The one frame shown when the scene does not move: the scene run to `STILL_T` in fixed steps.
+    /// The uniforms the shaders draw the cells with: `scene` (pitch, on, shape, angle) and `ground`
+    /// (params.rs `Uniforms`); zeros when the light field shows.
+    pub fn uniforms(&self) -> ([f32; 4], [f32; 4]) {
+        if !self.on() {
+            return ([0.0; 4], [0.0; 4]);
+        }
+        let g = &self.grid;
+        let ground = g.ground.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+        ([g.pitch as f32, 1.0, g.shape.index(), g.angle], ground)
+    }
+
+    /// The one frame shown when the scene does not move: the scene run to its still time
+    /// (`Mode::still_t`) in fixed steps.
     pub fn still(&mut self) -> &Grid {
         self.rebuild();
         let step = 1.0 / 15.0;
-        let n = (STILL_T / step) as u32;
+        let n = (self.setting.mode.still_t() / step).round() as u32;
         for _ in 0..n {
             self.step(step);
         }
@@ -442,8 +554,8 @@ impl Engine {
         match &mut self.state {
             State::None => {}
             State::Gradient(g) => g.draw(&mut self.grid, t, amp),
+            State::Jelly(j) => j.draw(&mut self.grid, t),
             State::Aquarium(a) => a.draw(&mut self.grid, t, &tones),
-            State::Jelly(j) => j.draw(&mut self.grid, t, &tones),
             State::Blob(b) => b.draw(&mut self.grid, t, &tones),
             State::Mark(m) => m.draw(&mut self.grid, t, &tones),
             State::Spin(s) => s.draw(&mut self.grid, t, &tones),
@@ -465,9 +577,25 @@ pub fn animates(full: bool, turbo: bool, reduce: bool, on: bool, fps: f32) -> bo
 /// little by slow noise (light through water), fixed in grid space.
 pub fn backdrop(grid: &mut Grid, t: f32, tones: &Tones, glow: [f32; 3], amount: f32) {
     let base = pack(tones.dot, 0.30, Glyph::Dot);
+    if amount <= 0.0 {
+        grid.cells.fill(base);
+        return;
+    }
+    // The noise is smooth over many cells: it is evaluated on a lattice of every third cell and
+    // interpolated in between, which keeps a frame cheap.
+    const S: u32 = 3;
+    let lw = grid.cols / S + 2;
+    let lattice: Vec<f32> = (0..grid.rows / S + 2)
+        .flat_map(|j| (0..lw).map(move |i| ((i * S) as f32, (j * S) as f32)))
+        .map(|(x, y)| noise(x * 0.045 + t * 0.03, y * 0.06 - t * 0.02) * 0.65 + noise(x * 0.11 - t * 0.05, y * 0.09) * 0.35)
+        .collect();
     for y in 0..grid.rows {
+        let (j, fy) = ((y / S) as usize, (y % S) as f32 / S as f32);
+        let (r0, r1) = (&lattice[j * lw as usize..], &lattice[(j + 1) * lw as usize..]);
         for x in 0..grid.cols {
-            let n = noise(x as f32 * 0.045 + t * 0.03, y as f32 * 0.06 - t * 0.02) * 0.65 + noise(x as f32 * 0.11 - t * 0.05, y as f32 * 0.09) * 0.35;
+            let (i, fx) = ((x / S) as usize, (x % S) as f32 / S as f32);
+            let top = r0[i] + (r0[i + 1] - r0[i]) * fx;
+            let n = top + (r1[i] + (r1[i + 1] - r1[i]) * fx - top) * fy;
             let k = smooth(0.55, 0.85, n) * amount;
             if k <= 0.02 {
                 grid.set(x, y, base);
@@ -525,10 +653,74 @@ mod tests {
                 assert_eq!(a.frame(t), b.frame(t), "{m:?} frame {i}");
             }
             let g = a.grid();
-            assert_eq!((g.cols, g.rows, g.pitch), (160, 90, 6));
+            let want = if m == Mode::Jellyfish { (80, 45, 12) } else { (160, 90, 6) };
+            assert_eq!((g.cols, g.rows, g.pitch), want, "{m:?}");
             assert!(g.cells.iter().all(|c| c[3] & 63 > 0), "{m:?}: every cell carries a dot");
             assert_eq!(a.still(), b.still(), "{m:?} still");
         }
+    }
+
+    #[test]
+    fn every_palette_and_theme_draws_deterministically() {
+        for theme in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+            for inks in Inks::ALL {
+                let s = Setting { mode: Mode::Gradient, motion: 0.5, inks };
+                let (mut a, mut b) = (Engine::new(s, Tones::of(theme)), Engine::new(s, Tones::of(theme)));
+                a.resize(960, 540, 1.0);
+                b.resize(960, 540, 1.0);
+                for i in 0..20 {
+                    assert_eq!(a.frame(i as f32 / 10.0), b.frame(i as f32 / 10.0), "{theme:?} {inks:?} frame {i}");
+                }
+                // The still frame is the rest frame, and the first moving frame starts from it.
+                let still = a.still().clone();
+                let mut c = Engine::new(s, Tones::of(theme));
+                c.resize(960, 540, 1.0);
+                assert_eq!(c.frame(0.0), &still, "{theme:?} {inks:?}");
+                let (scene, ground) = a.uniforms();
+                assert_eq!(scene[0], Engine::pitch_of(gradient::Print::of(inks).pitch, 1.0) as f32);
+                assert_eq!(scene[2], gradient::Print::of(inks).shape.index());
+                assert_eq!(ground[3] > 0.5, theme == Theme::Paper && inks != Inks::Theme);
+            }
+        }
+    }
+
+    /// The budget: on Full a scene's CPU work (stepping and writing the cells) stays under 1.5% of
+    /// one core at its own rate on a 1920 × 1080 screen. Timing: run in release,
+    /// `cargo test --release -- --ignored scenes_stay_in_budget --nocapture`.
+    #[test]
+    #[ignore]
+    fn scenes_stay_in_budget() {
+        let mut over = Vec::new();
+        for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            for inks in if m == Mode::Gradient { Inks::ALL.to_vec() } else { vec![Inks::Theme] } {
+                let mut e = Engine::new(Setting { mode: m, motion: 1.0, inks }, Tones::of(Theme::Paper));
+                e.resize(1920, 1080, 1.0);
+                let fps = m.fps();
+                e.frame(0.0);
+                let n = 120;
+                let start = std::time::Instant::now();
+                for i in 1..=n {
+                    e.frame(i as f32 / fps);
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                let share = ms * fps as f64 / 1000.0 * 100.0;
+                println!("{:9} {:6}: {ms:.3} ms/frame at {fps} fps = {share:.2}% of a core", m.key(), inks.key());
+                if share >= 1.5 {
+                    over.push(format!("{m:?} {inks:?}: {share:.2}%"));
+                }
+            }
+        }
+        assert!(over.is_empty(), "over 1.5% of a core: {over:?}");
+    }
+
+    #[test]
+    fn uniforms_follow_the_mode() {
+        let mut e = engine(Mode::Heartbeat);
+        assert_eq!(e.uniforms(), ([0.0; 4], [0.0; 4]), "the light field draws no cells");
+        e.set(Setting { mode: Mode::Jellyfish, motion: 0.5, inks: Inks::Theme }, Tones::of(Theme::Paper));
+        let (scene, ground) = e.uniforms();
+        assert_eq!((scene[1], scene[2], scene[3]), (1.0, Shape::Square.index(), 0.0));
+        assert_eq!(ground, [jelly::water()[0], jelly::water()[1], jelly::water()[2], 1.0], "the night water on any theme");
     }
 
     #[test]

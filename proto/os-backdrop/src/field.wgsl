@@ -19,7 +19,8 @@ struct U {
     focus: vec4f,   // focus tile rect x0, y0, x1, y1
     edge: vec4f,    // edge light colour × strength (premultiplied); w: 1 on paper (the light theme)
     shift: vec4f,   // parallax: light layer x, y, grille and marks x, y (logical px)
-    scene: vec4f,   // dot modes (scene/mod.rs): cell pitch (device px), on, squares, unused
+    scene: vec4f,   // dot modes (scene/mod.rs): cell pitch (device px), on, shape, grid angle
+    ground: vec4f,  // the dot mode's own ground (rgb), w 1; w 0: the desk
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -32,6 +33,10 @@ struct U {
 const CELL: f32 = 6.0;
 const PITCH: f32 = 24.0;
 const L_MAX: f32 = 0.28;
+// The open ring (scene/mod.rs `RING_R`, `RING_W`): outer radius and stroke in cells, at size 0 and
+// added at size 1.
+const RING_R: vec2f = vec2f(0.30, 0.19);
+const RING_W: vec2f = vec2f(0.05, 0.27);
 // The dark themes: a graphite room, never black.
 const TOP: vec3f = vec3f(30.0, 30.0, 28.0) / 255.0;    // #1e1e1c
 const BOTTOM: vec3f = vec3f(20.0, 20.0, 19.0) / 255.0; // #141413
@@ -194,12 +199,23 @@ fn bayer4(c: vec2u) -> f32 {
     return m[(c.y % 4u) * 4u + (c.x % 4u)];
 }
 
-// A scene cell drawn over the desk at device pixel `pix`: a round dot (a square in the gradient)
-// or a fine line glyph (| / \) through the cell. still.rs `scene_px` is the same.
-fn scene_dot(pix: vec2f, desk: vec3f) -> vec3f {
+// A scene cell drawn over the desk (or the mode's own ground) at device pixel `pix`. A dot cell is
+// drawn in the grid's shape (round, square, open ring, diamond: scene/mod.rs `Shape`), a line cell
+// as a fine | / \ through the cell. A grid with an angle is turned about the screen's centre.
+// still.rs `scene_px` is the same.
+fn scene_dot(pix: vec2f, desk_in: vec3f) -> vec3f {
+    let desk = select(desk_in, u.ground.xyz, u.ground.w > 0.5);
     let pitch = u.scene.x;
-    let ci = vec2i(floor(pix / pitch));
     let dims = vec2i(textureDimensions(scene_tex));
+    var q = pix;
+    let angle = u.scene.w;
+    if (angle != 0.0) {
+        let d = pix - u.res.xy * u.res.z * 0.5;
+        let cs = cos(angle);
+        let sn = sin(angle);
+        q = vec2f(cs * d.x + sn * d.y, cs * d.y - sn * d.x) + vec2f(dims) * pitch * 0.5;
+    }
+    let ci = vec2i(floor(q / pitch));
     if (any(ci >= dims) || any(ci < vec2i(0))) {
         return desk;
     }
@@ -207,13 +223,23 @@ fn scene_dot(pix: vec2f, desk: vec3f) -> vec3f {
     let packed = u32(round(c.a * 255.0));
     let glyph = packed >> 6u;
     let size = f32(packed & 63u) / 63.0;
-    let local = pix - (vec2f(ci) + 0.5) * pitch;
+    let local = q - (vec2f(ci) + 0.5) * pitch;
     var cover = 0.0;
     if (glyph == 0u) {
-        let r = 0.5 * pitch * size;
-        if (u.scene.z > 0.5) {
+        let shape = u32(u.scene.z + 0.5);
+        if (shape == 1u) {
+            let r = 0.5 * pitch * size;
             cover = 1.0 - smoothstep(r - 0.5, r + 0.5, max(abs(local.x), abs(local.y)));
+        } else if (shape == 2u) {
+            let d = length(local);
+            let outer = pitch * (RING_R.x + RING_R.y * size);
+            let inner = outer - pitch * (RING_W.x + RING_W.y * size);
+            cover = (1.0 - smoothstep(outer - 0.5, outer + 0.5, d)) * smoothstep(inner - 0.5, inner + 0.5, d);
+        } else if (shape == 3u) {
+            let r = pitch * size;
+            cover = 1.0 - smoothstep(r - 0.7, r + 0.7, abs(local.x) + abs(local.y));
         } else {
+            let r = 0.5 * pitch * size;
             cover = 1.0 - smoothstep(r - 0.6, r + 0.6, length(local));
         }
     } else {
