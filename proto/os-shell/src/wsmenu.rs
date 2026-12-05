@@ -326,6 +326,14 @@ pub(crate) fn bar_dropdown(shown: Option<i64>, ws: i64) -> Option<crate::topbar:
     (shown != Some(ws)).then_some(crate::topbar::Module::WsMenu(ws))
 }
 
+/// A picked row that keeps its menu open: a page of the workspace menu replaces the rows in place, so
+/// `ws_menu_page` still sees the menu (and the bar dropdown) it morphs. Every other row closes the menu
+/// before it runs. Were the menu dropped first, the page would ask the bar to open the dropdown that is
+/// already open, and the bar's request toggles it shut.
+pub(crate) fn keeps_menu(action: &Action) -> bool {
+    matches!(action, Action::Ws(WsAct::Open(..)))
+}
+
 /// The new name typed for workspace `ws`: the `set` it runs (None: nothing usable was typed).
 pub fn rename(ws: &str, text: &str) -> Option<WsAct> {
     let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
@@ -489,6 +497,34 @@ mod tests {
         assert_eq!(bar_dropdown(Some(3), 3), None);
         // Another tab's menu: the dropdown moves across to this tab.
         assert_eq!(bar_dropdown(Some(2), 3), Some(Module::WsMenu(3)));
+    }
+
+    /// The bar whose menu is still shown after row `act` is picked in the dropdown under tab `ws`.
+    fn after_pick(ws: i64, act: &WsAct) -> Option<i64> {
+        keeps_menu(&Action::Ws(act.clone())).then_some(ws)
+    }
+
+    #[test]
+    fn a_page_row_in_the_bar_dropdown_opens_its_page_and_the_dropdown_stays_open() {
+        let d = def();
+        // Every row that opens a page (and every page's Back row) keeps the menu: the page asks the bar
+        // for no dropdown (a request for the open one toggles it shut) and morphs inside the open one.
+        let mut pages = 0;
+        for page in [Page::Main, Page::Hue, Page::Logo, Page::Type, Page::Layout, Page::Tiles, Page::Hint] {
+            for act in acts(&rows(&d, page, &[])) {
+                if let WsAct::Open(..) = act {
+                    pages += 1;
+                    assert_eq!(bar_dropdown(after_pick(d.index, &act), d.index), None, "{page:?}: {act:?}");
+                }
+            }
+        }
+        assert!(pages >= 12, "the main page's six page rows and every page's Back row: {pages}");
+        // Rows that run something close the menu (the bar tucks its dropdown away).
+        for act in acts(&rows(&d, Page::Hue, &[])).into_iter().filter(|a| matches!(a, WsAct::Set { .. })) {
+            assert!(!keeps_menu(&Action::Ws(act)));
+        }
+        assert!(!keeps_menu(&Action::Ws(WsAct::Keep(7))), "Keep on a temporary workspace runs and closes");
+        assert!(!keeps_menu(&Action::Ws(WsAct::History("work".into()))), "the history is a dropdown of its own");
     }
 
     fn def() -> WsDef {

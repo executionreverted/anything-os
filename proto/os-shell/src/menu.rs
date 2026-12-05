@@ -486,10 +486,18 @@ impl Shell {
             return;
         }
         if let Some(action) = self.desk.menu.as_ref().and_then(Menu::hovered_action) {
-            self.desk.menu = None;
-            self.fx(Fx::MenuSelect, None);
-            self.run_action(action, cx);
+            self.pick_menu_row(action, cx);
         }
+    }
+
+    /// Runs a picked row of the open menu: the menu closes first, unless the row opens a page of the
+    /// workspace menu, which replaces the rows in place (`wsmenu::keeps_menu`).
+    fn pick_menu_row(&mut self, action: Action, cx: &mut Context<Self>) {
+        if !crate::wsmenu::keeps_menu(&action) {
+            self.desk.menu = None;
+        }
+        self.fx(Fx::MenuSelect, None);
+        self.run_action(action, cx);
     }
 
     /// Transparent layer under the open text input or launcher: a left click outside closes it and goes
@@ -737,10 +745,7 @@ impl Shell {
                             if this.desk.menu.as_ref().is_some_and(|m| m.edit.is_some()) {
                                 return;
                             }
-                            this.desk.menu = None;
-                            this.fx(Fx::MenuSelect, None);
-                            this.run_action(action.clone(), cx);
-                            cx.stop_propagation();
+                            this.pick_menu_row(action.clone(), cx);
                         }),
                     )
                     .into_any_element()
