@@ -45,6 +45,8 @@ pub enum WsAct {
     History(String),
     /// `os-ws order NAME...`: the bar's cartridges in this order (Move left/right, a drag in the bar).
     Order(Vec<String>),
+    /// A temporary workspace becomes a definition on its number (workspaces.rs `kept_definition`).
+    Keep(i64),
 }
 
 impl WsAct {
@@ -267,6 +269,14 @@ pub fn rows(d: &WsDef, page: Page, order: &[String]) -> Vec<Row> {
     }
 }
 
+/// The menu of a temporary workspace (no definition): Keep turns it into one on its number; disabled
+/// when it cannot be kept as it is (a number past 9, or a shelved definition holds it). The other rows
+/// change a definition and come with it.
+pub fn temp_rows(index: i64, keepable: bool) -> Vec<Row> {
+    let keep = row(i18n::t("ws_temp_keep"), Some(Icon::Pin), WsAct::Keep(index));
+    vec![Row { disabled: !keepable, ..keep }]
+}
+
 /// A menu row being edited in place: the workspace's Rename row and the text typed so far.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuEdit {
@@ -323,9 +333,18 @@ impl Shell {
     }
 
     fn ws_menu_page(&mut self, ws: &str, page: Page) {
-        let Some(d) = self.ws.by_name(ws).cloned() else { return };
-        let order = self.ws.bar_order();
-        let items = rows(&d, page, &order)
+        let (title, rows) = match crate::workspaces::temp_index(ws) {
+            Some(index) => {
+                let keepable = crate::workspaces::kept_definition(index, &self.ws.defs, &self.ws.saved).is_some();
+                (i18n::tf("overview_ws", index), temp_rows(index, keepable))
+            }
+            None => {
+                let Some(d) = self.ws.by_name(ws).cloned() else { return };
+                let order = self.ws.bar_order();
+                (d.label().to_string(), rows(&d, page, &order))
+            }
+        };
+        let items = rows
             .into_iter()
             .map(|r| match r.act {
                 None => Item::sep(),
@@ -346,7 +365,27 @@ impl Shell {
         // top segment (as the orb's), which is always above them; on a bare desktop it opens under the tab.
         let windows = self.ws.active.id.map_or(0, |id| self.ws.active.view().dots(id).n);
         let part = if windows > 0 { Part::Dock } else { Part::Desktop };
-        self.open_menu(part, self.ws.menu_x, crate::topbar::BAR_H, d.label().to_string(), items);
+        self.open_menu(part, self.ws.menu_x, crate::topbar::BAR_H, title, items);
+    }
+
+    /// Keep on a temporary workspace: its definition is written (confirmed, as the overview's empty one)
+    /// and os-ws syncs it; defs.json then brings it into the bar as a cartridge of its own.
+    pub(crate) fn keep_temporary(&mut self, index: i64) {
+        let Some((name, text)) = crate::workspaces::kept_definition(index, &self.ws.defs, &self.ws.saved) else {
+            self.show_caption(i18n::t("card_no_slot"), "", true, 3.0);
+            return;
+        };
+        let tx = self.ws.done_tx.clone();
+        std::thread::spawn(move || match os_wsfiles::write_definition(&name, &text, "a temporary workspace kept") {
+            Ok(()) => {
+                crate::workspaces::os_ws(&["sync"]);
+            }
+            Err(e) => {
+                log::warn!("[ws] keep {name}: {e}");
+                let _ = tx.send(crate::workspaces::Done::Failed);
+            }
+        });
+        self.show_caption(i18n::t("ws_temp_kept"), &i18n::tf("overview_ws", index), false, 2.5);
     }
 
     /// Runs a row of the workspace menu.
@@ -357,6 +396,7 @@ impl Shell {
             // Rename is edited in its own row of the open menu (`menu_rename`); without the menu, nothing.
             WsAct::Rename(_) => {}
             WsAct::Order(names) => self.ws_reorder(names),
+            WsAct::Keep(index) => self.keep_temporary(index),
             act => self.ws_run(act),
         }
         cx.notify();
@@ -397,7 +437,9 @@ impl Shell {
 
     /// The bar's cartridges in a new order: shown at once (`Ws::bar_order`), then `os-ws order` renumbers
     /// them and defs.json brings the real numbers; a failure puts the old order back.
-    pub(crate) fn ws_reorder(&mut self, names: Vec<String>) {
+    pub(crate) fn ws_reorder(&mut self, mut names: Vec<String>) {
+        // Temporary cartridges keep their place by number: only the definitions reorder.
+        names.retain(|n| crate::workspaces::temp_index(n).is_none());
         if names == self.ws.bar_order() {
             return;
         }
@@ -430,6 +472,14 @@ mod tests {
               "tiles": { "policy": "agent", "compose_hint": 4, "show_global": false } }
         ] }))
         .remove(0)
+    }
+
+    #[test]
+    fn a_temporary_workspace_offers_keep() {
+        assert_eq!(acts(&temp_rows(7, true)), vec![WsAct::Keep(7)]);
+        assert_eq!(acts(&temp_rows(12, false)), Vec::<WsAct>::new(), "past 9: shown, not usable");
+        assert_eq!(temp_rows(7, true)[0].label, i18n::t("ws_temp_keep"));
+        assert_eq!(WsAct::Keep(7).argv(), None, "the shell writes the definition, not os-ws set");
     }
 
     /// What the usable rows do (a disabled row does nothing).

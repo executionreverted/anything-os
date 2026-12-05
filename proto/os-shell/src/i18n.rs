@@ -47,6 +47,11 @@ pub fn lang_name() -> &'static str {
     }
 }
 
+/// A key's English and Turkish strings (a definition written with both labels, workspaces.rs).
+pub(crate) fn both(key: &str) -> Option<(&'static str, &'static str)> {
+    pair(key)
+}
+
 /// A key's English and Turkish strings (tests check that both exist and carry the same slots).
 #[cfg(test)]
 pub(crate) fn pair_for_test(key: &str) -> Option<(&'static str, &'static str)> {
@@ -953,6 +958,10 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "keys_none" => ("No matching shortcut", "Eşleşen kısayol yok"),
         // The workspace overview (overview.rs)
         "overview_ws" => ("Workspace {}", "Çalışma alanı {}"),
+        // A temporary workspace (a Hyprland number without a definition) in the bar (wsui.rs, wsmenu.rs)
+        "ws_temp_tip" => ("Temporary: it goes when its last window leaves", "Geçici: son penceresi gidince kapanır"),
+        "ws_temp_keep" => ("Keep", "Kalsın"),
+        "ws_temp_kept" => ("Kept as a workspace", "Çalışma alanı olarak tutuldu"),
         "overview_hint" => (
             "1-9 go   Arrows move   Enter go   Esc close   Drag a window onto another workspace",
             "1-9 git   Oklar gez   Enter git   Esc kapat   Pencereyi başka bir çalışma alanına sürükle",

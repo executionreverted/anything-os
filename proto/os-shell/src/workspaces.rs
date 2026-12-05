@@ -283,6 +283,63 @@ pub fn order_settled(defs: &[WsDef], pending: &[String]) -> bool {
     real == pending || shown_order(defs, Some(pending)) == real
 }
 
+/// A temporary workspace's name in the bar's order ("#7"): never a definition's (`name_ok` takes no '#').
+pub fn temp_name(index: i64) -> String {
+    format!("#{index}")
+}
+
+/// The number of a temporary workspace's name; None for a definition's.
+pub fn temp_index(name: &str) -> Option<i64> {
+    name.strip_prefix('#')?.parse().ok().filter(|i| *i >= 1)
+}
+
+/// Temporary workspaces: Hyprland workspaces without a definition that hold a window (Super+Shift+7
+/// sent one there), and the active one (Super+7 went to an empty number), by number. Hyprland drops a
+/// workspace once it is empty and left, and so does this list. None without definitions: the bar shows
+/// no cartridges then.
+pub fn temporary(defs: &[WsDef], windows: impl IntoIterator<Item = i64>, active: Option<i64>) -> Vec<i64> {
+    if defs.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<i64> = windows.into_iter().chain(active).filter(|i| *i >= 1 && !defs.iter().any(|d| d.index == *i)).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The bar's order with the temporary workspaces among the definitions by number: each one before the
+/// first definition with a higher number, the rest at the end.
+pub fn with_temporary(order: &[String], defs: &[WsDef], temps: &[i64]) -> Vec<String> {
+    let mut temps = temps.iter().copied().peekable();
+    let mut out = Vec::with_capacity(order.len() + temps.len());
+    for name in order {
+        if let Some(index) = defs.iter().find(|d| d.name == *name).map(|d| d.index) {
+            while let Some(t) = temps.next_if(|t| *t < index) {
+                out.push(temp_name(t));
+            }
+        }
+        out.push(name.clone());
+    }
+    out.extend(temps.map(temp_name));
+    out
+}
+
+/// "Keep" on a temporary workspace: a plain definition on its number (the default type, nothing composed:
+/// `compose = "manual"`), named and labelled as the cartridge was ("workspace-7", "Workspace 7"; the
+/// Turkish label from the same i18n key). None when the number is not 1-9 or a definition (in the bar
+/// or on the shelf) holds it.
+pub fn kept_definition(index: i64, defs: &[WsDef], saved: &[SavedDef]) -> Option<(String, String)> {
+    if !(1..=9).contains(&index) || defs.iter().any(|d| d.index == index) || saved.iter().any(|d| d.index == index) {
+        return None;
+    }
+    let taken = |n: &str| defs.iter().any(|d| d.name == n) || saved.iter().any(|d| d.name == n);
+    let (en, tr) = i18n::both("overview_ws")?;
+    let name = crate::newws::slug(&en.replacen("{}", &index.to_string(), 1), taken)?;
+    let q = |s: &str| serde_json::to_string(&s.replacen("{}", &index.to_string(), 1)).unwrap_or_else(|_| "\"\"".into());
+    let text = format!("name = \"{name}\"\nindex = {index}\nlabel = {{ en = {}, tr = {} }}\ncompose = \"manual\"\n", q(en), q(tr));
+    Some((name, text))
+}
+
 impl Ws {
     pub fn new() -> Self {
         let (ctl_tx, ctl_rx) = channel();
@@ -349,6 +406,16 @@ impl Ws {
     pub fn bar_order(&self) -> Vec<String> {
         let pending = self.order_pending.as_ref().filter(|(_, at)| at.elapsed() < ORDER_WAIT).map(|(p, _)| p.as_slice());
         shown_order(&self.defs, pending)
+    }
+
+    /// The temporary workspaces as Hyprland has them now (`temporary`).
+    pub fn temporary(&self) -> Vec<i64> {
+        temporary(&self.defs, self.active.view().windows.iter().map(|w| w.ws), self.active.id)
+    }
+
+    /// The cartridges' order (names) with the temporary workspaces (`temp_name`) among them by number.
+    pub fn tab_order(&self) -> Vec<String> {
+        with_temporary(&self.bar_order(), &self.defs, &self.temporary())
     }
 
     /// When the next notice runs out (a deadline of the state loop).
@@ -642,6 +709,85 @@ mod tests {
         assert!(order_settled(&d, &fewer));
         let other = names(&["fun", "work", "focus", "work-two", "nope"]);
         assert_eq!(shown_order(&d, Some(&other)), real);
+    }
+
+    /// `hyprctl -j clients` as Hyprland writes it: windows on workspaces 1, 5 (two), 7 and 9, one on the
+    /// scratchpad (a special workspace) and one not mapped yet.
+    fn clients() -> Value {
+        let c = |addr: &str, ws: i64, name: &str| json!({ "address": addr, "mapped": true, "hidden": false, "at": [0, 0], "size": [800, 600],
+            "workspace": { "id": ws, "name": name }, "floating": false, "pinned": false, "monitor": 0, "class": "app", "title": "t", "focusHistoryID": 1 });
+        let mut unmapped = c("0x7", 6, "6");
+        unmapped["mapped"] = json!(false);
+        json!([c("0x1", 1, "1"), c("0x2", 5, "5"), c("0x3", 5, "5"), c("0x4", 7, "7"), c("0x5", 9, "9"), c("0x6", -98, "special:scratch"), unmapped])
+    }
+
+    fn hypr_ws() -> Vec<i64> {
+        crate::overview::parse(&clients(), &json!([])).wins.iter().map(|w| w.ws).collect()
+    }
+
+    #[test]
+    fn numbers_in_use_without_a_definition_are_temporary() {
+        let d = defs();
+        // 1 and 7 are defined, the scratchpad is special, an unmapped window holds nothing yet.
+        assert_eq!(temporary(&d, hypr_ws(), Some(1)), vec![5, 9]);
+        // Super+6 onto an empty number: temporary while it is the active one.
+        assert_eq!(temporary(&d, hypr_ws(), Some(6)), vec![5, 6, 9]);
+        assert_eq!(temporary(&d, hypr_ws(), Some(2)), vec![5, 9], "a defined empty one is not temporary");
+        // Without definitions the bar has no cartridges: nothing is temporary.
+        assert!(temporary(&[], hypr_ws(), Some(6)).is_empty());
+    }
+
+    #[test]
+    fn a_temporary_workspace_goes_when_it_is_empty_and_left() {
+        let d = defs();
+        // Super+Shift+5 sent a window there.
+        assert_eq!(temporary(&d, [1, 5], Some(1)), vec![5]);
+        // Super+5 went along, then the window closed: still there while it is on screen.
+        assert_eq!(temporary(&d, [1], Some(5)), vec![5]);
+        // Super+1 left it empty: Hyprland drops it, and so does the bar.
+        assert!(temporary(&d, [1], Some(1)).is_empty());
+        let order = with_temporary(&shown_order(&d, None), &d, &temporary(&d, [1], Some(1)));
+        assert_eq!(order, shown_order(&d, None));
+    }
+
+    #[test]
+    fn temporary_cartridges_sit_among_the_definitions_by_number() {
+        let d = defs();
+        let temps = [5, 6, 9];
+        assert_eq!(with_temporary(&shown_order(&d, None), &d, &temps), names(&["work", "focus", "fun", "work-two", "#5", "#6", "read", "#9"]));
+        // A reorder just dropped (not renumbered yet): each before the first definition numbered above it.
+        let pending = names(&["fun", "work", "focus", "work-two", "read"]);
+        assert_eq!(with_temporary(&pending, &d, &temps), names(&["fun", "work", "focus", "work-two", "#5", "#6", "read", "#9"]));
+        assert_eq!(with_temporary(&shown_order(&d, None), &d, &[]), shown_order(&d, None));
+        // The names are never a definition's.
+        assert_eq!(temp_index(&temp_name(7)), Some(7));
+        assert_eq!(temp_index("work"), None);
+        assert_eq!(temp_index("#0"), None);
+        assert!(!os_wsfiles::name_ok(&temp_name(7)));
+    }
+
+    #[test]
+    fn keep_writes_a_plain_definition_on_its_number() {
+        let d = defs();
+        let (name, text) = kept_definition(5, &d, &[]).expect("5 is free");
+        assert_eq!(name, "workspace-5");
+        let form = os_wsfiles::parse_form(&text).expect("valid TOML");
+        let (en, tr) = i18n::both("overview_ws").unwrap();
+        assert_eq!((form.label_en.as_str(), form.label_tr.as_str()), (en.replace("{}", "5").as_str(), tr.replace("{}", "5").as_str()));
+        assert!(form.manual, "nothing is composed for it");
+        // os-ws reads it back as a definition on 5, of the default type.
+        let parsed = parse_defs(&json!({ "workspaces": [{ "name": name, "index": 5, "label": { "en": form.label_en } }] }));
+        assert_eq!(parsed[0].kind, WsType::default());
+        assert!(text.contains("index = 5\n"));
+        // A defined number, one past 9, or one a shelved definition holds: not kept.
+        assert!(kept_definition(7, &d, &[]).is_none());
+        assert!(kept_definition(10, &d, &[]).is_none());
+        let shelved = SavedDef { name: "trip".into(), index: 5, label_en: String::new(), label_tr: String::new(), icon: String::new(), hue: None, brief: String::new() };
+        assert!(kept_definition(5, &d, &[shelved]).is_none());
+        // The name is free: a definition called workspace-6 makes Keep on 6 take the next copy name.
+        let mut taken = d.clone();
+        taken[0].name = "workspace-6".into();
+        assert_eq!(kept_definition(6, &taken, &[]).map(|(n, _)| n), Some("workspace-6-2".into()));
     }
 
     fn defs() -> Vec<WsDef> {

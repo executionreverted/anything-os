@@ -523,7 +523,7 @@ impl Bar {
             _ => None,
         };
         // The bar's order as the shell has it this moment: a reorder just dropped shows at once.
-        let order = self.shell.read(cx).ws.bar_order();
+        let order = self.shell.read(cx).ws.tab_order();
         let mut tabs: Vec<&WsTab> = tabs.iter().collect();
         tabs.sort_by_key(|t| order.iter().position(|n| *n == t.name).unwrap_or(usize::MAX));
         self.ws_tabs.shown = tabs.iter().map(|t| (t.name.clone(), t.index)).collect();
@@ -546,7 +546,8 @@ impl Bar {
                 let lit = active || held || hover == Some(index) || peeked == Some(index) || drop == Some(index);
                 let ink = if lit { style::text() } else { style::muted() };
                 // The logo carries the hue on the active one (the action colour without a hue).
-                let logo_ink = if active { t.hue.map_or(style::accent(), |p| p.fill()) } else { ink };
+                // A temporary workspace stays neutral: its number in the label's ink.
+                let logo_ink = if active && !t.temporary { t.hue.map_or(style::accent(), |p| p.fill()) } else { ink };
                 let label = cart::sticker(&t.label, compact && !active);
                 let shift = offsets.get(&t.name).copied().unwrap_or(0.0);
                 let tab = key_frame(("ws-tab", t.index as usize).into(), active)
@@ -559,6 +560,9 @@ impl Bar {
                     .when(drop == Some(index), |d| d.bg(style::key_hover()))
                     .when(t.busy, |d| d.tooltip(tip(tooltip(t))))
                     .when(!t.busy && label.is_none(), |d| d.tooltip(tip(t.label.clone())))
+                    // A temporary workspace (no definition): a hollow, dashed plate; it goes with its last window.
+                    .when(t.temporary, |d| d.border_1().border_dashed().border_color(style::edge()))
+                    .when(t.temporary && label.is_some(), |d| d.tooltip(tip(i18n::t("ws_temp_tip").to_string())))
                     .child(mark(t, logo_ink))
                     .children(label.map(|l| key_text(l, ink)))
                     .children(window_dots(&view.dots(t.index), None))

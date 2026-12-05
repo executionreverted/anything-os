@@ -203,6 +203,8 @@ pub(crate) struct WsTab {
     pub active: bool,
     /// The composer is preparing it.
     pub busy: bool,
+    /// A Hyprland workspace without a definition (workspaces.rs `temporary`): named "#N", neutral, no hue.
+    pub temporary: bool,
 }
 
 /// The host of a URL as the user should see it before it opens (userinfo and port dropped).
@@ -316,22 +318,36 @@ impl Shell {
         out
     }
 
-    /// The intent workspaces as the top bar shows them: the active one, and those being composed.
+    /// The intent workspaces as the top bar shows them: the active one, and those being composed; the
+    /// temporary ones (a number in use without a definition) among them by number, labelled "Workspace 7",
+    /// their number as their glyph.
     pub(crate) fn ws_tabs(&self) -> Vec<WsTab> {
         let active = self.ws.active.id;
         // In the bar's order: a reorder just made shows before os-ws has renumbered (workspaces.rs).
-        let order = self.ws.bar_order();
+        let order = self.ws.tab_order();
         order
             .iter()
-            .filter_map(|n| self.ws.by_name(n))
-            .map(|d| WsTab {
-                index: d.index,
-                name: d.name.clone(),
-                label: d.label().to_string(),
-                icon: d.icon.clone(),
-                hue: d.hue,
-                active: active == Some(d.index),
-                busy: self.ws_busy(&d.name),
+            .filter_map(|n| match crate::workspaces::temp_index(n) {
+                Some(index) => Some(WsTab {
+                    index,
+                    name: n.clone(),
+                    label: i18n::tf("overview_ws", index),
+                    icon: String::new(),
+                    hue: None,
+                    active: active == Some(index),
+                    busy: false,
+                    temporary: true,
+                }),
+                None => self.ws.by_name(n).map(|d| WsTab {
+                    index: d.index,
+                    name: d.name.clone(),
+                    label: d.label().to_string(),
+                    icon: d.icon.clone(),
+                    hue: d.hue,
+                    active: active == Some(d.index),
+                    busy: self.ws_busy(&d.name),
+                    temporary: false,
+                }),
             })
             .collect()
     }

@@ -1,6 +1,6 @@
 //! The workspace overview, the workspace list (Alt+W like Windows' Win+Tab, Super+`, `os-ctl overview`,
 //! or the active workspace tab in the top bar): one card per workspace, the intent workspaces with their
-//! dot glyph and the plain numbered ones in use, the current one lit. A card shows a blueprint of its
+//! dot glyph and the plain numbered ones in use (temporary workspaces, dashed as in the bar), the current one lit. A card shows a blueprint of its
 //! workspace: its windows as outlined rects with the app's glyph and title, where Hyprland put them, over
 //! its tiles as faint blocks. No screenshots: the overview costs a few rects, also on Lean.
 //!
@@ -1268,6 +1268,8 @@ impl Shell {
             .h(px(ch))
             .rounded(px(14.0))
             .border_1()
+            // A temporary workspace (no definition, as its bar cartridge): dashed.
+            .when(def.is_none() && !self.ws.defs.is_empty(), |d| d.border_dashed())
             .border_color(if active || selected { style::text() } else { style::edge_lit() })
             .bg(if selected { style::card_hover() } else { style::card() })
             .hover(|s| s.bg(style::card_hover()))
