@@ -523,7 +523,8 @@ impl Shell {
     /// height, for the windows under it), with the panel's body for the Island's silhouette while it
     /// is up, coming or going. Records the panel's rect in the input region while it is up.
     pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Placed>) {
-        // As wide as the open input under it: one silhouette, no ledge at the seam.
+        // The column's width (dock.rs `column`): as wide as the open input and the Plan Strip under it, one
+        // silhouette, no ledge at the seam.
         let w = self.desk.dock_full_w.round();
         let x = vw / 2.0 - w / 2.0;
         let bottom = top;

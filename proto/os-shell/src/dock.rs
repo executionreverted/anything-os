@@ -53,6 +53,31 @@ fn key_slots() -> usize {
     apps::APPS.len().div_ceil(2) * 2
 }
 
+/// The column above the dock: the open input, the Plan Strip standing on it and the conversation panel
+/// standing on both (and the @ picker) are one column of one width, so their edges line up on straight
+/// seams. It is the open input's own width, widened to the strip's while a multi-step turn shows its
+/// cells; the input never gets narrower than its own width. The closed dock (keys and orb) is the
+/// Island's base, not part of the column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Column {
+    /// The closed dock: keys and orb.
+    pub closed: f32,
+    /// The open input on its own.
+    pub input: f32,
+    /// The column: the open input, the strip, the conversation panel and the picker.
+    pub w: f32,
+}
+
+/// The column on a screen `vw` wide with `slots` dock keys; `plan_cells`: the Plan Strip shows that many
+/// step cells.
+pub(crate) fn column(vw: f32, slots: usize, plan_cells: Option<usize>) -> Column {
+    let slots = slots as f32;
+    let closed = slots * apps::KEY + slots * 12.0 + ORB + 6.0 + 32.0;
+    let input = (vw - 120.0).min(640.0).max(closed + 40.0);
+    let w = plan_cells.map_or(input, |n| crate::plan::strip_w(n, vw).max(input));
+    Column { closed, input, w }
+}
+
 /// The open input's light line: where it starts and how wide it is. The line starts right of the orb so
 /// the light never touches it, and ends the same distance before the dock's right edge, so the light
 /// shares the screen's centre with the input (a one-sided margin pulled it towards the right).
@@ -139,19 +164,20 @@ impl Shell {
         self.open_input();
     }
 
-    /// The dock's closed width (keys + orb) and its open width (the text input).
+    /// The dock's closed width (keys + orb) and its open width: the column's (`column`).
     fn dock_widths(&mut self, vw: f32) -> (f32, f32) {
-        let slots = key_slots() as f32;
-        let closed_w = slots * apps::KEY + slots * 12.0 + ORB + 6.0 + 32.0;
-        let full_w = (vw - 120.0).min(640.0).max(closed_w + 40.0);
-        self.desk.dock_closed_w = closed_w;
-        self.desk.dock_full_w = full_w;
-        (closed_w, full_w)
+        let cells = self.plan_up().then(|| self.island.plan.cells().len());
+        let c = column(vw, key_slots(), cells);
+        self.desk.dock_closed_w = c.closed;
+        self.desk.dock_input_w = c.input;
+        self.desk.dock_full_w = c.w;
+        (c.closed, c.w)
     }
 
-    /// 0 = closed dock, 1 = fully open input (follows the dock's width morph).
+    /// 0 = closed dock, 1 = fully open input (follows the dock's width morph; a column widened for the
+    /// strip stays at 1).
     fn input_openness(&self) -> f32 {
-        let (w, closed, full) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_full_w);
+        let (w, closed, full) = (self.desk.dock_w, self.desk.dock_closed_w, self.desk.dock_input_w);
         if full <= closed {
             return 0.0;
         }
@@ -202,8 +228,8 @@ impl Shell {
         }
         let picks = self.picks().len();
         if picks > 0 {
-            // As wide as the open input (and the conversation panel standing on it): one column, one silhouette.
-            let w = self.desk.dock_full_w.max(380.0);
+            // The column's width (the open input, the conversation panel standing on it): one silhouette.
+            let w = self.desk.dock_full_w;
             return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
         }
         // First-run setup waits under anything it opens (the tour's launcher, conversations).
@@ -1039,6 +1065,28 @@ mod tests {
         // Sub-pixel motion that rounds to the same px is the same region.
         assert_eq!(region_changed(&last, &[(10.9, 20.2, 300.0, 92.1), (0.0, 0.0, 40.0, 40.0)]), None);
         assert!(region_changed(&last, &[(10.0, 20.0, 340.0, 92.0)]).is_some());
+    }
+
+    #[test]
+    fn the_layers_above_the_dock_are_one_column() {
+        let slots = key_slots();
+        for vw in [1024.0, 1280.0, 1536.0, 1920.0, 2560.0] {
+            let alone = column(vw, slots, None);
+            // Nothing else open: the input, the conversation panel and the picker share the input's width.
+            assert_eq!(alone.w, alone.input, "{vw}");
+            assert!(alone.input > alone.closed, "{vw}");
+            assert!(alone.w <= vw - 120.0 || alone.w == alone.closed + 40.0, "{vw}");
+            for cells in [1, 3, 6, 20] {
+                let c = column(vw, slots, Some(cells));
+                // The strip, the input under it and the panel on it: one width, the strip's or wider.
+                assert_eq!(c.w, crate::plan::strip_w(cells, vw).max(c.input), "{vw} {cells}");
+                // The input never shrinks while another layer is open.
+                assert!(c.w >= alone.w, "{vw} {cells}: {} < {}", c.w, alone.w);
+                assert_eq!(c.input, alone.input);
+                // Centred on one axis with 60 px to the screen's edges at least.
+                assert!(c.w <= (vw - 120.0).max(c.input), "{vw} {cells}");
+            }
+        }
     }
 
     #[test]

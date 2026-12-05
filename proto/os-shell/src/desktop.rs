@@ -151,7 +151,11 @@ pub struct Desktop {
     /// Live tiles whose data just changed: the change bloom (bloom.rs).
     pub(crate) blooms: crate::bloom::Blooms,
     pub(crate) dock_closed_w: f32,
+    /// The open dock's width: the column's (dock.rs `column`), which the conversation panel, the Plan
+    /// Strip and the picker share.
     pub(crate) dock_full_w: f32,
+    /// The open input's own width (the column without a strip): where the dock counts as fully open.
+    pub(crate) dock_input_w: f32,
     /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
     pub(crate) dock_hover: bool,
     /// The pointer as the dock last heard of it, with the grace a leave gets (dock.rs `HoverGrace`).
@@ -266,6 +270,7 @@ impl Desktop {
             blooms: Default::default(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
+            dock_input_w: 0.0,
             dock_hover: false,
             dock_pointer: Default::default(),
             dock_region: None,

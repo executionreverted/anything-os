@@ -44,9 +44,8 @@ const HEAD_H: f32 = 20.0;
 const OUT_LINE: f32 = 15.0;
 const OUT_LINES: usize = 3;
 const OPEN_LINES: usize = 12;
-/// The strip's width: as wide as its cells (at least the open input's 640 px, so the conversation
-/// panel standing on it meets it on a straight seam), at most 1100 px and never closer than 60 px to
-/// the screen's edges.
+/// The strip's width: as wide as its cells (at least the open input's 640 px), at most 1100 px and never
+/// closer than 60 px to the screen's edges. The open input and the conversation panel widen to it.
 const STRIP_MIN_W: f32 = 640.0;
 const STRIP_MAX_W: f32 = 1100.0;
 /// The stop key and the step count, right of the request.
@@ -731,8 +730,9 @@ fn reply_lines(text: &str, w: f32) -> Vec<String> {
     os_ui::mascot::speech::wrap(text, cols)
 }
 
-/// The strip's width for `cells` cells on a screen `vw` wide.
-fn strip_w(cells: usize, vw: f32) -> f32 {
+/// The strip's width for `cells` cells on a screen `vw` wide (the column above the dock widens to it:
+/// dock.rs `column`).
+pub(crate) fn strip_w(cells: usize, vw: f32) -> f32 {
     let fit = cells as f32 * (CELL_W + CELL_GAP) - CELL_GAP + 2.0 * PAD_X;
     let max = (vw - 120.0).min(STRIP_MAX_W);
     fit.max(STRIP_MIN_W).min(max).max(CELL_W + 2.0 * PAD_X)
@@ -764,7 +764,9 @@ impl Shell {
                 Some(i) => 1 + plan.full_output(i).len().clamp(1, OPEN_LINES),
                 None => OUT_LINES,
             };
-            return Some(Target::new(strip_w(plan.cells().len(), vw), strip_h(lines), style::RADIUS_BODY));
+            // The column's width (dock.rs `column`): the input under it and the panel on it are as wide.
+            let w = Some(self.desk.dock_full_w).filter(|w| *w > 0.0).unwrap_or_else(|| strip_w(plan.cells().len(), vw));
+            return Some(Target::new(w, strip_h(lines), style::RADIUS_BODY));
         }
         let r = plan.receipt_now(Instant::now())?;
         let chars = r.text().chars().count() + r.request.chars().count().min(48) + 3;
