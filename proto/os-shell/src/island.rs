@@ -76,18 +76,25 @@ pub(crate) enum Top {
     ModelError,
 }
 
-/// A segment's wanted size, corner radius and gap below it.
+/// A segment's wanted size, corner radius and gap below it. `column`: it is as wide as the column the
+/// dock opens into (dock.rs `column`) and keeps that width instead of snapping to the panel size scale.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Target {
     pub w: f32,
     pub h: f32,
     pub r: f32,
     pub gap: f32,
+    pub column: bool,
 }
 
 impl Target {
     pub fn new(w: f32, h: f32, r: f32) -> Self {
-        Self { w, h, r, gap: 0.0 }
+        Self { w, h, r, gap: 0.0, column: false }
+    }
+
+    /// Stands on the column: as wide as the open input under it, one silhouette with no ledge.
+    pub fn column(self) -> Self {
+        Self { column: true, ..self }
     }
 
     pub fn detached(self) -> Self {
@@ -555,12 +562,7 @@ impl Island {
     /// `t` at its standard size (`os_ui::style::panel_size`) with the dock's corner radius. Without a
     /// scale yet (no dock laid out) it stays as asked.
     fn standard(&self, t: Target) -> Target {
-        let (base, max) = self.scale;
-        if base <= 0.0 {
-            return t;
-        }
-        let (w, h) = style::panel_size(t.w, t.h, base, max);
-        Target { w, h, r: style::RADIUS_STACK, gap: t.gap }
+        standard_of(t, self.scale)
     }
 
     /// Sets what a segment wants this frame (None: it closes).
@@ -788,7 +790,7 @@ impl Island {
         let mut out = Vec::new();
         for p in placed {
             let s = &self.segs[p.slot as usize];
-            let t = s.target.unwrap_or(Target { w: p.w, h: p.h, r: 0.0, gap: s.gap.get() });
+            let t = s.target.unwrap_or(Target { w: p.w, h: p.h, r: 0.0, gap: s.gap.get(), column: false });
             bottom -= t.gap;
             let (tx, ty) = (center_x - t.w / 2.0, bottom - t.h);
             bottom = ty;
@@ -800,6 +802,17 @@ impl Island {
         }
         out
     }
+}
+
+/// `t` at its standard size on the scale `(base, max)` (see `Island::standard`). A column panel keeps
+/// its width (the column's, whole pixels) and only its height snaps to the grid.
+fn standard_of(t: Target, (base, max): (f32, f32)) -> Target {
+    if base <= 0.0 {
+        return t;
+    }
+    let (w, h) = style::panel_size(t.w, t.h, base, max);
+    let w = if t.column { t.w.round() } else { w };
+    Target { w, h, r: style::RADIUS_STACK, ..t }
 }
 
 /// One corner of an outline: the sharp vertex and the radius it is rounded with.
@@ -1514,6 +1527,28 @@ mod tests {
             let between = widths.iter().filter(|w| **w > 401.0 && **w < 599.0).count();
             assert!(between >= 3, "{mode:?}: {widths:?}");
             assert_eq!(*widths.last().unwrap(), 600.0);
+        }
+    }
+
+    #[test]
+    fn a_column_panel_is_as_wide_as_the_column_on_every_screen() {
+        // The @ picker stands on the open input: never wider (or narrower) than it, at any width and key count.
+        for vw in [800.0, 1024.0, 1280.0, 1366.0, 1600.0, 1920.0] {
+            for slots in 4..=10 {
+                let c = crate::dock::column(vw, slots, None);
+                let mut island = Island::new();
+                island.set_scale(c.closed, vw - 120.0);
+                island.want(Slot::Dock, Some(Target::new(c.w, 56.0, style::RADIUS_BODY)));
+                island.want_top(Some((Top::Picker, Target::new(c.w, 12.0 + 30.0 + 3.0 * 36.0, style::RADIUS).column())));
+                let placed = settle(&mut island, FULL);
+                let pick = placed.iter().find(|p| p.slot == Slot::Top).unwrap();
+                let dock = placed.iter().find(|p| p.slot == Slot::Dock).unwrap();
+                assert_eq!(pick.w, c.w.round(), "{vw} / {slots}");
+                assert_eq!(pick.content_w, c.w.round(), "{vw} / {slots}: content laid out at the column");
+                assert!((pick.x + pick.w / 2.0 - (dock.x + dock.w / 2.0)).abs() < 0.01, "{vw} / {slots}: centred on the input");
+                assert_eq!(pick.h % style::GRID, 0.0);
+                assert_eq!(pick.r, style::RADIUS_STACK);
+            }
         }
     }
 }

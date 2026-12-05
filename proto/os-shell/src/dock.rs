@@ -11,7 +11,7 @@ use crate::desktop::pixels;
 use crate::island::{self, stage_wants, Panel, Placed, Slot, Strip, Target, Top};
 use crate::mention::{display_path, Pick};
 use crate::{apps, home_dir, i18n, orb, style, voice, AgentState, Shell};
-use gpui::{canvas, div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
+use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
 use std::time::{Duration, Instant};
 
 const ORB: f32 = 76.0;
@@ -229,8 +229,9 @@ impl Shell {
         let picks = self.picks().len();
         if picks > 0 {
             // The column's width (the open input, the conversation panel standing on it): one silhouette.
+            // A column target keeps that width; snapped to the panel scale it stood wider than the input.
             let w = self.desk.dock_full_w;
-            return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS)));
+            return Some((Top::Picker, Target::new(w, 12.0 + PICK_HEAD + picks as f32 * PICK_ROW, style::RADIUS).column()));
         }
         // First-run setup waits under anything it opens (the tour's launcher, conversations).
         if let Some(t) = self.onboard_target(vw) {
@@ -675,7 +676,9 @@ impl Shell {
                         .child(mono(10.0, style::faint(), id).flex_none()),
                     Pick::Path(f) => {
                         let parent = f.path.parent().map(|p| display_path(p, &home)).unwrap_or_default();
-                        row.child(mono(12.0, style::text(), f.label()).min_w_0().truncate()).child(mono(10.0, style::faint(), parent).flex_none())
+                        // The parent folder gives way first: a long path never pushes the row past the panel.
+                        row.child(mono(12.0, style::text(), f.label()).flex_none().max_w(relative(0.6)).truncate())
+                            .child(mono(10.0, style::faint(), parent).min_w_0().truncate())
                     }
                     Pick::Skill(skill) => row
                         .child(mono(12.0, style::text(), format!("${}", skill.name)).flex_none().max_w(px(170.0)).truncate())
