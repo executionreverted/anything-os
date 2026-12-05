@@ -55,6 +55,9 @@ const VIEW_H: f32 = 7.0 * LINE;
 pub(crate) const PANEL_H: f32 = VIEW_H + 2.0 * PAD_Y;
 /// The compact panel over app windows: one line.
 const COMPACT_H: f32 = LINE + 2.0 * PAD_Y;
+/// The panel's corner radius: the one every panel above the dock takes (island.rs `standard`), so it
+/// rounds like the dock and the panels it morphs with instead of reading square beside them.
+const PANEL_R: f32 = style::RADIUS_STACK;
 /// The scroll affordance: how far the edge fades reach into the text.
 const FADE: f32 = 26.0;
 /// Opacity of earlier turns.
@@ -411,9 +414,9 @@ fn fade(top: bool) -> gpui::Div {
         gpui::linear_color_stop(to, 1.0),
     ));
     if top {
-        d.top_0().rounded_t(px(style::RADIUS_PANEL))
+        d.top_0().rounded_t(px(PANEL_R))
     } else {
-        d.bottom_0().rounded_b(px(style::RADIUS_PANEL))
+        d.bottom_0().rounded_b(px(PANEL_R))
     }
 }
 
@@ -657,7 +660,7 @@ impl Shell {
         if let Some((s, rows)) = drawn.filter(|_| dw >= 0.5 && dh >= 0.5) {
             let content_y = (bottom - full_h).round() - dy;
             out.push(self.render_panel(&rows, s, (dx, dy, dw, dh), (x - dx, content_y, w, full_h), reveal(p), live, cx));
-            body = Some(Placed { slot: Slot::Voice, x: dx, y: dy, w: dw, h: dh, r: style::RADIUS_PANEL, top_r: style::RADIUS_PANEL, content_w: w, content_h: full_h, alpha: 1.0 });
+            body = Some(body_of((dx, dy, dw, dh), w, full_h));
         }
         // The panel's menu: it closes with the panel, and while open it is part of the dock's input region.
         if shape.is_none() {
@@ -733,7 +736,7 @@ impl Shell {
             .w(px(cw))
             .h(px(ch))
             .overflow_hidden()
-            .rounded_t(px(style::RADIUS_PANEL.min(ch / 2.0)))
+            .rounded_t(px(PANEL_R.min(ch / 2.0)))
             .id("voice")
             .child(inner);
         if !live {
@@ -752,6 +755,13 @@ impl Shell {
             }))
             .into_any_element()
     }
+}
+
+/// The panel's body in the Island's silhouette: the rect drawn this frame (`drawn`: x, y, w, h) with
+/// the panels' radius, its content laid out `w` x `full_h`.
+fn body_of(drawn: (f32, f32, f32, f32), w: f32, full_h: f32) -> Placed {
+    let (x, y, dw, dh) = drawn;
+    Placed { slot: Slot::Voice, x, y, w: dw, h: dh, r: PANEL_R, top_r: PANEL_R, content_w: w, content_h: full_h, alpha: 1.0 }
 }
 
 /// The panel's left edge and width on a screen `vw` wide over a column `column_w` wide (dock.rs
@@ -783,6 +793,26 @@ mod tests {
             let c = crate::dock::column(vw, 6, Some(12));
             assert_eq!(panel_span(vw, c.w).1, c.w.round());
         }
+    }
+
+    #[test]
+    fn the_panel_rounds_its_top_corners_like_the_dock() {
+        // At 1920x1080 an 8 px panel corner over the dock's 24 px read as square.
+        for vw in [1920.0, 1366.0, 800.0] {
+            let c = crate::dock::column(vw, 6, None);
+            let (x, w) = panel_span(vw, c.w);
+            let body = body_of((x, 600.0, w, PANEL_H), w, PANEL_H);
+            assert_eq!(body.top_r, style::RADIUS_STACK);
+            let dock = Placed { slot: Slot::Dock, x, y: 600.0 + PANEL_H, w, h: 64.0, r: style::RADIUS_BODY, top_r: 0.0, content_w: w, content_h: 64.0, alpha: 1.0 };
+            let contour = crate::island::contour_for_test(&[dock, body]);
+            // Walked clockwise from the top-left: the first two corners are the panel's top.
+            assert_eq!(contour[0].2, style::RADIUS_STACK, "{vw}: top-left");
+            assert_eq!(contour[1].2, style::RADIUS_STACK, "{vw}: top-right");
+        }
+        // The compact panel is still rounded on both top corners, never past half its height.
+        let body = body_of((0.0, 0.0, 600.0, COMPACT_H), 600.0, COMPACT_H);
+        let contour = crate::island::contour_for_test(&[body]);
+        assert!(contour[0].2 > 0.0 && contour[0].2 <= COMPACT_H / 2.0);
     }
 
     #[test]

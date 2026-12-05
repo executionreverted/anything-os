@@ -813,6 +813,12 @@ fn outlines(placed: &[Placed]) -> Vec<Vec<Corner>> {
     runs(placed).iter().map(|run| contour(run)).collect()
 }
 
+/// The first run's contour of `placed` (bottom to top), for tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) fn contour_for_test(placed: &[Placed]) -> Vec<(f32, f32, f32)> {
+    contour(&runs(placed)[0])
+}
+
 /// The attached runs of drawn segments, each top to bottom.
 fn runs(placed: &[Placed]) -> Vec<Vec<&Placed>> {
     let mut runs: Vec<Vec<&Placed>> = Vec::new();
