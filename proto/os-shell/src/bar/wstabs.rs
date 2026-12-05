@@ -95,6 +95,89 @@ pub(crate) struct Tabs {
     rules_at: Option<Instant>,
     /// The agent's pending proposals for the shelf (bar/cartridge.rs).
     pub(crate) proposals: Vec<os_wsfiles::Proposed>,
+    /// The active cartridge changing hands (`TabSwitch`).
+    pub(crate) switch: TabSwitch,
+}
+
+/// The active cartridge moving from one tab to another: the plate's fill passes from the old one to
+/// the new one, the new one's glyph dots light up in a sweep in the direction of travel
+/// (os_ui::dotmatrix::sweep) and a label that only the active one shows opens out of it while the old
+/// one's closes, so the widths glide too. One MORPH spring (about 180 ms), no glow; on Lean its frames
+/// are paced (os_ui::reveal::paced, four or more steps), with reduce motion it lands at once.
+pub(crate) struct TabSwitch {
+    /// The tab it left, the tab it is on (workspace numbers), and the direction: +1 to the right.
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub dir: f32,
+    p: os_ui::motion::Spring,
+    clock: os_ui::motion::Clock,
+}
+
+impl TabSwitch {
+    pub fn new() -> Self {
+        Self { from: None, to: None, dir: 1.0, p: os_ui::motion::Spring::ratio(os_ui::motion::Preset::Morph, 1.0), clock: os_ui::motion::Clock::new() }
+    }
+
+    /// The active tab now (`order`: the tabs left to right). A change starts a switch; the first one
+    /// seen just is.
+    pub fn track(&mut self, active: Option<i64>, order: &[i64]) {
+        if active == self.to {
+            return;
+        }
+        let from = std::mem::replace(&mut self.to, active);
+        let at = |ws: Option<i64>| ws.and_then(|w| order.iter().position(|o| *o == w));
+        match (at(from), at(active)) {
+            (Some(a), Some(b)) => {
+                self.from = from;
+                self.dir = if b < a { -1.0 } else { 1.0 };
+                self.p.snap(0.0);
+                self.p.to(1.0);
+            }
+            _ => {
+                self.from = None;
+                self.p.snap(1.0);
+            }
+        }
+    }
+
+    /// Steps by `dt` in mode `m`; true while it still moves (the bar wants a frame).
+    pub fn step_with(&mut self, dt: f32, m: os_ui::motion::Mode) -> bool {
+        use os_ui::motion::Animated;
+        let moving = self.p.step(os_ui::reveal::paced(dt, m), m.reduce);
+        if !moving {
+            self.from = None;
+        }
+        moving
+    }
+
+    /// Steps on its own clock in the current motion mode.
+    pub fn step(&mut self) -> bool {
+        let dt = self.clock.tick();
+        let moving = self.step_with(dt, os_ui::motion::mode());
+        if !moving {
+            self.clock.rest();
+        }
+        moving
+    }
+
+    /// 0 at the switch, 1 when it has landed (clamped: MORPH's hair of overshoot never shows).
+    pub fn progress(&self) -> f32 {
+        self.p.get().clamp(0.0, 1.0)
+    }
+
+    /// How much tab `ws` is the active one now: 1 or 0 at rest, between while it changes hands.
+    pub fn share(&self, ws: i64, active: bool) -> f32 {
+        let p = self.progress();
+        if self.to == Some(ws) && self.from.is_some() {
+            p
+        } else if self.from == Some(ws) {
+            1.0 - p
+        } else if active {
+            1.0
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Tabs {
@@ -118,6 +201,7 @@ impl Tabs {
             rules: Arc::default(),
             rules_at: None,
             proposals: Vec::new(),
+            switch: TabSwitch::new(),
         }
     }
 }
@@ -271,6 +355,31 @@ pub(crate) fn pick_el(name: &str, ink: Rgba) -> AnyElement {
 
 fn mark(t: &WsTab, ink: Rgba) -> AnyElement {
     logo_el(&resolve(&t.icon, &t.name, t.index, || custom_logo(&t.name)), ink)
+}
+
+/// The logo of the cartridge becoming active at `share` of the switch: a dot glyph's dots light column
+/// by column in the direction of travel `dir` (the rest stay the grid's dim dots); other logos take
+/// the ink as it passes to the hue.
+fn swept_mark(t: &WsTab, ink: Rgba, share: f32, dir: f32) -> AnyElement {
+    match resolve(&t.icon, &t.name, t.index, || custom_logo(&t.name)) {
+        Logo::Glyph(rows) => glyph(os_ui::dotmatrix::sweep_rows(rows, 7, share, dir), rows, ink, dim()).into_any_element(),
+        logo => logo_el(&logo, ink),
+    }
+}
+
+/// A label opening (`share` 0 → 1) or closing out of its cartridge: it is clipped to that share of its
+/// width, from the side of travel, and the gap before it opens with it, so the cartridge's width glides.
+fn opening_label(label: String, ink: Rgba, share: f32, dir: f32) -> AnyElement {
+    let w = label.chars().count() as f32 * crate::osd::MONO_11;
+    div()
+        .flex_none()
+        .flex()
+        .overflow_hidden()
+        .when(dir < 0.0, |d| d.justify_end())
+        .w(px(w * share))
+        .ml(px(-crate::topbar::KEY_INNER_GAP * (1.0 - share)))
+        .child(key_text(label, ink).flex_none().whitespace_nowrap())
+        .into_any_element()
 }
 
 /// The workspace's glyph on a small key of its plate hue (peek, Island hint); plain ink without a hue.
@@ -531,8 +640,15 @@ impl Bar {
         if easing {
             window.request_animation_frame();
         }
+        // The active cartridge changing hands animates its plate, glyph and label (`TabSwitch`).
+        let seats: Vec<i64> = tabs.iter().map(|t| t.index).collect();
+        self.ws_tabs.switch.track(tabs.iter().find(|t| t.active).map(|t| t.index), &seats);
+        if self.ws_tabs.switch.step() {
+            window.request_animation_frame();
+        }
         let dragged = self.ws_tabs.reorder.press.as_ref().filter(|p| p.dragging()).map(|p| p.name().to_string());
         let p = &self.ws_tabs;
+        let (switching, sweep_dir) = (p.switch.from.is_some(), p.switch.dir);
         let (drop, hover) = (p.drag.target, p.hover);
         let measured = p.tabs.clone();
         let modules = self.rects.clone();
@@ -544,13 +660,23 @@ impl Bar {
                 let name = t.name.clone();
                 let held = dragged.as_deref() == Some(t.name.as_str());
                 let lit = active || held || hover == Some(index) || peeked == Some(index) || drop == Some(index);
+                // How much this one is the active one (between 0 and 1 while it changes hands).
+                let share = p.switch.share(index, active);
+                let changing = switching && share > 0.0 && share < 1.0;
                 let ink = if lit { style::text() } else { style::muted() };
                 // The logo carries the hue on the active one (the action colour without a hue).
+                let hue = t.hue.map_or(style::accent(), |p| p.fill());
                 // A temporary workspace stays neutral: its number in the label's ink.
-                let logo_ink = if active && !t.temporary { t.hue.map_or(style::accent(), |p| p.fill()) } else { ink };
-                let label = cart::sticker(&t.label, compact && !active);
+                let logo_ink = if t.temporary { ink } else if changing { style::blend(ink, hue, share) } else if active { hue } else { ink };
+                // A compact bar shows only the active one's label: it opens out of the cartridge
+                // taking it and closes in the one leaving, so the widths glide.
+                let label = cart::sticker(&t.label, compact && !active && !changing);
+                let label_share = if compact && changing { Some(share) } else { None };
                 let shift = offsets.get(&t.name).copied().unwrap_or(0.0);
-                let tab = key_frame(("ws-tab", t.index as usize).into(), active)
+                let logo = if changing && active { swept_mark(t, logo_ink, share, sweep_dir) } else { mark(t, logo_ink) };
+                let plate = changing.then(|| div().absolute().top_0().left_0().size_full().rounded(px(crate::topbar::MODULE_R)).bg(style::key()).opacity(share));
+                let tab = key_frame(("ws-tab", t.index as usize).into(), active && !changing)
+                    .children(plate)
                     .when(active, |d| d.cursor_default())
                     // Reordering (bar/wsorder.rs): drawn aside from its seat; the dragged one has the
                     // hover fill (the active one keeps its pressed fill).
@@ -563,8 +689,11 @@ impl Bar {
                     // A temporary workspace (no definition): a hollow, dashed plate; it goes with its last window.
                     .when(t.temporary, |d| d.border_1().border_dashed().border_color(style::edge()))
                     .when(t.temporary && label.is_some(), |d| d.tooltip(tip(i18n::t("ws_temp_tip").to_string())))
-                    .child(mark(t, logo_ink))
-                    .children(label.map(|l| key_text(l, ink)))
+                    .child(logo)
+                    .children(label.map(|l| match label_share {
+                        Some(s) => opening_label(l, ink, s, sweep_dir),
+                        None => key_text(l, ink).into_any_element(),
+                    }))
                     .children(window_dots(&view.dots(t.index), None))
                     .when(t.busy, |d| d.child(busy_dot(style::text())))
                     .child(
@@ -959,6 +1088,50 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FULL: os_ui::motion::Mode = os_ui::motion::Mode { lean: false, reduce: false };
+
+    #[test]
+    fn the_active_cartridge_changes_hands_with_a_glide() {
+        let order = [1, 2, 3];
+        let mut s = TabSwitch::new();
+        s.track(Some(2), &order);
+        assert_eq!((s.from, s.share(2, true)), (None, 1.0), "the first active one just is");
+        // To the right: from 2 to 3.
+        s.track(Some(3), &order);
+        assert_eq!((s.from, s.to, s.dir), (Some(2), Some(3), 1.0));
+        assert_eq!((s.share(3, true), s.share(2, false)), (0.0, 1.0));
+        assert!(s.step_with(1.0 / 60.0, FULL));
+        let (a, b) = (s.share(3, true), s.share(2, false));
+        assert!(a > 0.0 && a < 1.0 && (a + b - 1.0).abs() < 1e-6, "the plate passes across: {a} {b}");
+        let mut frames = 1;
+        while s.step_with(1.0 / 60.0, FULL) {
+            frames += 1;
+        }
+        // About 180 ms.
+        assert!((8..=20).contains(&frames), "{frames} frames");
+        assert_eq!((s.from, s.share(3, true), s.share(2, false)), (None, 1.0, 0.0));
+        // To the left.
+        s.track(Some(1), &order);
+        assert_eq!(s.dir, -1.0);
+    }
+
+    #[test]
+    fn the_switch_lands_at_once_with_reduce_motion_and_steps_on_lean() {
+        let order = [1, 2];
+        let mut s = TabSwitch::new();
+        s.track(Some(1), &order);
+        s.track(Some(2), &order);
+        assert!(!s.step_with(1.0 / 60.0, os_ui::motion::Mode { lean: false, reduce: true }));
+        assert_eq!((s.from, s.share(2, true)), (None, 1.0));
+        // Lean, slow frames: at least three drawn steps between.
+        s.track(Some(1), &order);
+        let mut between = 0;
+        while s.step_with(0.25, os_ui::motion::Mode { lean: true, reduce: false }) {
+            between += 1;
+        }
+        assert!(between >= 3, "{between}");
+    }
     use crate::hyprws::Monitor;
 
     #[test]

@@ -43,7 +43,7 @@ pub const BAR_H: f32 = 56.0;
 /// Height of the bar's layer surface: the strip and room for the tallest panel and its shadow.
 pub const SURFACE_H: f32 = 700.0;
 /// The radius a module's highlight has (the panel starts as this pill).
-const MODULE_R: f32 = 10.0;
+pub(crate) const MODULE_R: f32 = 10.0;
 /// A panel target that moved less than this (sum of the edges' travel, px) is not a new target.
 const RETARGET_EPS: f32 = 0.5;
 
@@ -910,7 +910,7 @@ pub(crate) const PAD: f32 = 8.0;
 /// they all sit on one axis.
 pub(crate) const KEY_H: f32 = 30.0;
 const KEY_PX: f32 = 9.0;
-const KEY_INNER_GAP: f32 = 7.0;
+pub(crate) const KEY_INNER_GAP: f32 = 7.0;
 pub(crate) const KEY_GAP: f32 = 4.0;
 /// A bar key's text size (the date's, the modules' values, the cartridges' labels).
 pub(crate) const KEY_TEXT: f32 = 11.0;

@@ -27,7 +27,7 @@ const OSD_H: f32 = 36.0;
 const LEVEL_W: f32 = 300.0;
 /// Advance of a mono 10 and 11 px character and a sans 13 px one (estimates a segment's width).
 const MONO_10: f32 = 6.2;
-const MONO_11: f32 = 6.8;
+pub(crate) const MONO_11: f32 = 6.8;
 const SANS_13: f32 = 7.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]

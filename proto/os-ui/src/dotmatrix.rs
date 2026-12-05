@@ -144,6 +144,29 @@ pub fn body_rows(c: char) -> Option<[u8; 7]> {
     glyph(c).map(|g| g.body)
 }
 
+/// The dot reveal: which columns of a `cols`-wide dot grid are lit at progress `t` (0..1) of a sweep
+/// travelling `dir` (> 0: left to right, < 0: right to left), as a row mask with the leftmost column
+/// in bit `cols - 1` (the glyph rows' convention). Columns light one by one, a whole column at a time,
+/// so a glyph or label arrives as dots switching on in the direction of travel, never as a fade.
+pub fn sweep(cols: usize, t: f32, dir: f32) -> u32 {
+    let cols = cols.min(31);
+    let lit = (t.clamp(0.0, 1.0) * cols as f32).round() as usize;
+    let full = (1u32 << cols) - 1;
+    let left = full & !(full >> lit.min(cols));
+    if dir < 0.0 {
+        // The same count from the right.
+        (1u32 << lit.min(cols)) - 1
+    } else {
+        left
+    }
+}
+
+/// Rows of a glyph with only the columns `sweep` has reached lit.
+pub fn sweep_rows<const R: usize>(rows: [u8; R], cols: usize, t: f32, dir: f32) -> [u8; R] {
+    let mask = sweep(cols, t, dir) as u8;
+    rows.map(|r| r & mask)
+}
+
 /// Can the whole text be drawn as dot matrix?
 pub fn supports(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= 8 && text.chars().all(|c| glyph(c).is_some())
@@ -382,6 +405,24 @@ pub const CUT: [u16; 9] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sweep_lights_columns_in_the_direction_of_travel() {
+        assert_eq!(sweep(7, 0.0, 1.0), 0);
+        assert_eq!(sweep(7, 1.0, 1.0), 0b1111111);
+        assert_eq!(sweep(7, 1.0, -1.0), 0b1111111);
+        // Going right, the leftmost columns light first; going left, the rightmost.
+        assert_eq!(sweep(7, 2.0 / 7.0, 1.0), 0b1100000);
+        assert_eq!(sweep(7, 2.0 / 7.0, -1.0), 0b0000011);
+        // Never backwards while t grows.
+        let mut last = 0;
+        for i in 0..=20 {
+            let m = sweep(7, i as f32 / 20.0, 1.0);
+            assert_eq!(m & last, last);
+            last = m;
+        }
+        assert_eq!(sweep_rows([0b1010101, 0b1111111], 7, 3.0 / 7.0, 1.0), [0b1010000, 0b1110000]);
+    }
 
     const SET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZÇĞİÖŞÜ:%°.,-−+/!?→×~ ";
 
