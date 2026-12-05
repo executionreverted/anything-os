@@ -230,6 +230,12 @@ icons! {
     Blend => "blend",
     MarkIn => "mark-in",
     MarkOut => "mark-out",
+    // The editors' tool rails and transports (os-ui kit): select, ripple trim (our own drawing in the
+    // Lucide frame: a bracket and the arrow it moves by), the J and L shuttle keys.
+    Pointer => "mouse-pointer-2",
+    Trim => "trim",
+    Rewind => "rewind",
+    FastForward => "fast-forward",
 }
 
 thread_local! {

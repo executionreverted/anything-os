@@ -1,11 +1,17 @@
 //! The app kit: the parts every app window is built from, so no app hand-rolls its toolbar again.
-//! Instrument calm (Teenage Engineering, Marathon): keys sit in recessed wells like a hardware key
-//! bank, a latched key is inverted (ink cap, paper glyph) like a pressed one, colour is functional
-//! only (action orange for the one primary act, agent blue for the agent, red for alarm and armed
-//! destruction), dot matrix only for live readouts.
+//! The reference is os-files (the owner's pick): its header, its tone ladder and its keys, here once
+//! so every app reproduces them exactly.
 //!
-//! - **Title strip** (`title_strip`, `doc_name`, `quiet`, `window_keys`): the app's dot glyph and
-//!   name, the document, a quiet status, then the caller's key clusters and the window keys.
+//! **The tone ladder** (all `style::` tokens, nothing hardcoded): the window body
+//! (`chrome::window_fill`, L1) carries the header, the status bar and flat side columns; the working
+//! content sits on a raised pane (`pane`: `style::card`, a 1 px seam, `style::RADIUS`); sunken things
+//! (a picture, a text field being edited, a readout, a well of keys) are the desk (`style::bg`). A
+//! latched key is a key cap (`style::key`) with the lit seam (`style::edge_lit`), the os-files header's
+//! selected key. Colour is functional only: action orange for the one primary act, agent blue for the
+//! agent, red for alarm and armed destruction; dot matrix only for live readouts.
+//!
+//! - **Title strip** (`title_strip`, `doc_name`, `app_name`, `quiet`, `window_keys`): os-files' header:
+//!   the window focus dot, the document, a quiet status, then the caller's keys and the window keys.
 //! - **Keys and clusters** (`Key`, `well`, `well_col`, `divider`, `text_key`): icon keys with their
 //!   words and shortcut in the tooltip; momentary, latched, disabled, destructive and agent keys;
 //!   wells group them in a row (a strip) or a column (a rail).
@@ -16,8 +22,9 @@
 //! - **States** (`empty`, `loading`, `failed`): a dot glyph, a line, a hint and at most one action.
 //! - **Sheets** (`sheet`, `keymap`): a focused surface over a scrim; the `?` key map.
 //!
-//! Every size comes from `m` (copied from the siblings: the top bar's 30 px keys and 4 px gaps,
-//! Settings' segmented strip and 46×26 switch, os-monitor's 48 px header and 14 px modules).
+//! Every size comes from `m` (copied from os-files first: its 48 px header with 12 px padding and
+//! 6 px gaps, 30 px keys at radius 9, 32 px crumb field at radius 10, 12 px body padding, 30 px status
+//! bar; then Settings' segmented strip and 46×26 switch).
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -56,8 +63,18 @@ pub mod m {
     pub const CLUSTER_GAP: f32 = 12.0;
     /// A well's outer height (two pads, a key, the 1 px seam above and below).
     pub const WELL_H: f32 = WELL_KEY + WELL_PAD * 2.0 + 2.0;
-    /// The strip's side padding (os-monitor's `PAD + 4`).
-    pub const STRIP_PX: f32 = 16.0;
+    /// os-files' header: side padding (its `pad`), the gap between its items, the window focus dot.
+    pub const STRIP_PX: f32 = 12.0;
+    pub const STRIP_GAP: f32 = 6.0;
+    pub const FOCUS_DOT: f32 = 6.0;
+    /// os-files' crumb field (the document name in the strip): height and corner.
+    pub const FIELD_H: f32 = 32.0;
+    pub const FIELD_R: f32 = 10.0;
+    /// os-files' body: padding around the panes and between them.
+    pub const BODY_PAD: f32 = 12.0;
+    /// os-files' status bar side padding (`pad + 4`) and gap.
+    pub const STATUS_PX: f32 = 16.0;
+    pub const STATUS_GAP: f32 = 14.0;
     /// Inspector: a section's padding (os-monitor's module), the row height (Settings' `KEY_H`), the
     /// label column.
     pub const SECTION_PAD: f32 = 14.0;
@@ -71,6 +88,25 @@ pub mod m {
     /// The sunken readout window's dot size (the timecode) and the small one (status readouts).
     pub const LCD_DOT: f32 = 2.0;
     pub const LCD_DOT_SMALL: f32 = 1.5;
+}
+
+/// Colours drawn onto a picture (a video frame, a screenshot), not onto the chrome: they mean what
+/// the exported file will show, so they stay the same in every theme. Named here, once, so no app
+/// hardcodes them.
+pub mod picture {
+    use gpui::Rgba;
+    /// What a fade goes to.
+    pub fn fade() -> Rgba {
+        gpui::rgb(0x000000)
+    }
+    /// A burned-in title's ink.
+    pub fn title() -> Rgba {
+        gpui::rgb(0xffffff)
+    }
+    /// A framing guide over the picture (rule of thirds).
+    pub fn guide() -> Rgba {
+        gpui::rgba(0xffffff59)
+    }
 }
 
 /// Width of a well holding `n` keys in a row (or height of a rail holding `n`).
@@ -88,31 +124,55 @@ pub fn label(text: impl Into<SharedString>, color: Rgba) -> Div {
 
 // ------------------------------------------------------------------ title strip
 
-/// The title strip: the app's dot glyph and name; the caller adds `doc_name`, `quiet`, a `spacer`,
-/// its clusters and `window_keys`.
-pub fn title_strip(glyph: [u16; 9], app: impl Into<SharedString>) -> Div {
+/// The title strip, os-files' header: the window's focus dot (ink while the window is active, faint
+/// otherwise: a real state), then the caller's `doc_name` (or `app_name`), `quiet`, a `spacer`, its
+/// keys and `window_keys`.
+pub fn title_strip(focused: bool) -> Div {
     div()
         .h(px(m::HEADER_H))
         .flex_none()
         .px(px(m::STRIP_PX))
         .flex()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(m::STRIP_GAP))
         .border_b_1()
         .border_color(style::edge())
-        .child(dotmatrix::dot_icon(glyph, 1.8, style::text(), style::dot_off()))
-        .child(div().flex_none().font_family(style::sans()).text_size(px(13.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(style::text()).child(app.into()))
+        .child(focus_dot(focused))
 }
 
-/// The document's name in the title strip: the seam before it, the name in ink.
-pub fn doc_name(text: impl Into<SharedString>) -> Div {
+/// os-files' focus dot.
+pub fn focus_dot(focused: bool) -> Div {
+    div().flex_none().size(px(m::FOCUS_DOT)).mr(px(4.0)).rounded_full().bg(if focused { style::text() } else { style::faint() })
+}
+
+/// The document's name in the title strip, set like os-files' crumbs: sans 13 in ink on the crumb
+/// field's measures (the field shows the desk while hovered), an icon before it.
+pub fn doc_name(ic: Icon, text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
+        .h(px(m::FIELD_H))
+        .px(px(8.0))
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(style::edge()))
-        .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(text.into()))
+        .gap(px(8.0))
+        .rounded(px(m::FIELD_R))
+        .child(icon(ic, m::ICON_SMALL, style::muted()))
+        .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(text.into()))
+}
+
+/// The app's name in the strip when there is no document yet (muted: it is not the content).
+pub fn app_name(text: impl Into<SharedString>) -> Div {
+    div().flex_none().px(px(8.0)).font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(text.into())
+}
+
+/// The raised pane that holds an app's working content (os-files' main pane).
+pub fn pane() -> Div {
+    div().relative().rounded(px(style::RADIUS)).bg(style::card()).border_1().border_color(style::edge())
+}
+
+/// A sunken field on the desk (a picture, a readout, a text being edited): os-files' editing crumb.
+pub fn sunken() -> Div {
+    div().relative().rounded(px(style::RADIUS)).bg(style::bg()).border_1().border_color(style::edge())
 }
 
 /// A quiet status beside the name (dimensions, a count, "edited").
@@ -126,7 +186,7 @@ pub fn spacer() -> Div {
 
 /// The window keys at the end of the strip.
 pub fn window_keys() -> Div {
-    div().flex_none().ml(px(m::CLUSTER_GAP - 4.0)).child(chrome::window_controls())
+    div().flex_none().ml(px(m::STRIP_GAP)).child(chrome::window_controls())
 }
 
 // ------------------------------------------------------------------ keys
@@ -155,28 +215,31 @@ pub struct Key {
     in_well: bool,
 }
 
-/// What a key looks like in a state: (fill, glyph ink). `None` fill: the surface shows through.
+/// What a key looks like in a state. `None` fill: the surface shows through; `edge`: its 1 px seam.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyLook {
     pub fill: Option<Rgba>,
+    pub edge: Option<Rgba>,
     pub ink: Rgba,
     pub pointer: bool,
 }
 
-/// The look of a key at rest, from its state. Latched keys are inverted (the pressed key);
-/// disabled keys keep only a faint glyph.
-pub fn key_look(enabled: bool, on: bool, tone: Tone) -> KeyLook {
+/// The look of a key at rest, from its state: os-files' header key. Latched (the selected tool, a
+/// toggle that is on) is a key cap with the lit seam and an ink glyph; inside a well the cap goes
+/// without the seam (the well already has one). Disabled keys keep only a faint glyph.
+pub fn key_look(enabled: bool, on: bool, tone: Tone, in_well: bool) -> KeyLook {
     if !enabled {
-        return KeyLook { fill: None, ink: style::faint(), pointer: false };
+        return KeyLook { fill: None, edge: None, ink: style::faint(), pointer: false };
     }
     if on {
-        return KeyLook { fill: Some(style::text()), ink: style::bg(), pointer: true };
+        let ink = if tone == Tone::Agent { style::agent() } else { style::text() };
+        return KeyLook { fill: Some(style::key()), edge: (!in_well).then(style::edge_lit), ink, pointer: true };
     }
     let ink = match tone {
         Tone::Agent => style::agent(),
         _ => style::muted(),
     };
-    KeyLook { fill: None, ink, pointer: true }
+    KeyLook { fill: None, edge: None, ink, pointer: true }
 }
 
 impl Key {
@@ -223,7 +286,7 @@ impl Key {
         } else {
             (m::KEY, m::KEY_R, m::ICON)
         };
-        let look = key_look(self.enabled, self.on, self.tone);
+        let look = key_look(self.enabled, self.on, self.tone, self.in_well);
         let group: SharedString = SharedString::from(format!("kit-key-{:?}", self.id));
         let danger = self.tone == Tone::Danger && self.enabled && !self.on;
         let mut glyph_el = icon(self.icon, glyph, look.ink);
@@ -240,8 +303,8 @@ impl Key {
             .justify_center()
             .rounded(px(r))
             .when_some(look.fill, |d, f| d.bg(f))
-            .when(look.pointer && !self.on, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())).active(|s| s.bg(style::text())))
-            .when(self.on, |d| d.cursor_pointer())
+            .when_some(look.edge, |d, e| d.border_1().border_color(e))
+            .when(look.pointer, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
             .tooltip(tip_keys(self.words, self.keys))
             .child(glyph_el)
     }
@@ -300,19 +363,9 @@ pub fn text_key(id: impl Into<ElementId>, ic: Option<Icon>, text: impl Into<Shar
 
 // ------------------------------------------------------------------ inspector
 
-/// A side panel: a column of sections divided by seams, the seam on its `left` (or right) edge.
-pub fn side_panel(id: impl Into<ElementId>, w: f32, left_seam: bool) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .w(px(w))
-        .h_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .when(left_seam, |d| d.border_l_1())
-        .when(!left_seam, |d| d.border_r_1())
-        .border_color(style::edge())
+/// A side panel (an inspector): a raised pane holding a column of sections divided by seams.
+pub fn side_panel(id: impl Into<ElementId>, w: f32) -> Stateful<Div> {
+    pane().id(id.into()).flex_none().w(px(w)).h_full().overflow_y_scroll().flex().flex_col()
 }
 
 /// A section of a panel: its head (icon, title, a value or keys on the right), then its rows. `lit`:
@@ -369,7 +422,7 @@ pub fn choice(id: &str, segs: Vec<Seg>, picked: Option<usize>, enabled: bool, on
     let on_pick = Rc::new(on_pick);
     well().w_full().children(segs.into_iter().enumerate().map(|(i, seg)| {
         let on = picked == Some(i);
-        let look = key_look(enabled, on, Tone::Plain);
+        let look = key_look(enabled, on, Tone::Plain, true);
         let pick = on_pick.clone();
         let el = div()
             .id(SharedString::from(format!("{id}-{i}")))
@@ -557,7 +610,7 @@ pub fn swatches(id: &str, colors: Vec<(Rgba, SharedString, SharedString)>, picke
 
 /// The status bar along the window's foot.
 pub fn status_bar() -> Div {
-    div().h(px(m::STATUS_H)).flex_none().px(px(m::STRIP_PX)).flex().items_center().gap(px(14.0)).overflow_hidden().border_t_1().border_color(style::edge())
+    div().h(px(m::STATUS_H)).flex_none().px(px(m::STATUS_PX)).flex().items_center().gap(px(m::STATUS_GAP)).overflow_hidden().border_t_1().border_color(style::edge())
 }
 
 /// A live readout on a sunken window (the timecode): dot matrix when it can be, tabular mono else.
@@ -792,18 +845,27 @@ mod tests {
     }
 
     #[test]
-    fn latched_keys_invert_and_disabled_keys_go_quiet() {
-        let rest = key_look(true, false, Tone::Plain);
-        assert_eq!(rest.fill, None);
+    fn latched_keys_are_os_files_caps_and_disabled_keys_go_quiet() {
+        let rest = key_look(true, false, Tone::Plain, false);
+        assert_eq!((rest.fill, rest.edge), (None, None));
         assert_eq!(rest.ink, style::muted());
-        let on = key_look(true, true, Tone::Plain);
-        assert_eq!(on.fill, Some(style::text()));
-        assert_eq!(on.ink, style::bg());
-        let off = key_look(false, true, Tone::Plain);
+        // os-files' selected header key: a cap with the lit seam, ink glyph.
+        let on = key_look(true, true, Tone::Plain, false);
+        assert_eq!((on.fill, on.edge, on.ink), (Some(style::key()), Some(style::edge_lit()), style::text()));
+        // In a well the cap drops its seam (no border in a border).
+        assert_eq!(key_look(true, true, Tone::Plain, true).edge, None);
+        let off = key_look(false, true, Tone::Plain, false);
         assert_eq!((off.fill, off.ink, off.pointer), (None, style::faint(), false));
-        assert_eq!(key_look(true, false, Tone::Agent).ink, style::agent());
+        assert_eq!(key_look(true, false, Tone::Agent, false).ink, style::agent());
         // Danger is red only on hover: at rest it is ink like the others.
-        assert_eq!(key_look(true, false, Tone::Danger).ink, style::muted());
+        assert_eq!(key_look(true, false, Tone::Danger, false).ink, style::muted());
+    }
+
+    #[test]
+    fn the_strip_matches_os_files() {
+        assert_eq!((m::HEADER_H, m::STRIP_PX, m::STRIP_GAP, m::KEY, m::KEY_R), (48.0, 12.0, 6.0, 30.0, 9.0));
+        assert_eq!((m::STATUS_H, m::STATUS_PX, m::STATUS_GAP, m::BODY_PAD), (30.0, 16.0, 14.0, 12.0));
+        assert_eq!((m::FIELD_H, m::FIELD_R), (32.0, 10.0));
     }
 
     #[test]
