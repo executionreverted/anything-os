@@ -646,30 +646,23 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         bar
     });
 
-    // The surfaces are as wide as the screen they opened on: when the monitors change (a new
-    // resolution from Settings, a monitor plugged in), they take the new size.
-    let mut surfaces: Vec<(gpui::AnyWindowHandle, Option<f32>)> = vec![(desktop.into(), None)];
-    if let Ok(d) = dock {
-        surfaces.push((d.into(), Some(DOCK_H)));
-    }
-    if let Ok(b) = bar {
-        surfaces.push((b.into(), Some(crate::topbar::SURFACE_H)));
-    }
+    // The surfaces are as big as the screen they opened on. GPUI's layer surfaces do not follow a
+    // resize (it never reaches the compositor), so when the screen's size changes (a new resolution
+    // from Settings, another monitor) the shell quits and os-shell-start opens it again at the new
+    // size; the agent's session resumes as after an update.
+    let _ = (desktop, dock, bar);
     let rx = shell.read(cx).ws.active.watch();
     let view = shell.read(cx).ws.active.handle();
-    let mut last = (f32::from(screen.width), f32::from(screen.height));
+    let opened = (f32::from(screen.width), f32::from(screen.height));
     cx.spawn(async move |cx| {
         while rx.recv().await.is_ok() {
             let Some(now) = crate::hyprws::screen_of(&view.view().monitors) else { continue };
-            if now == last {
+            if now == opened {
                 continue;
             }
-            last = now;
-            log::info!("[surfaces] screen is {}x{} now", now.0, now.1);
-            for (handle, h) in &surfaces {
-                let to = size(px(now.0), px(h.unwrap_or(now.1)));
-                let _ = handle.update(cx, |_, window, _| window.resize(to));
-            }
+            log::info!("[surfaces] the screen is {}x{} now (opened at {}x{}): reopening the shell", now.0, now.1, opened.0, opened.1);
+            cx.update(|cx| cx.quit());
+            break;
         }
     })
     .detach();

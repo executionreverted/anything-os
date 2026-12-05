@@ -84,8 +84,8 @@ pub(crate) enum Source {
     Ask(u64),
     /// The agent's choice chips.
     Choices,
-    /// A notification in the history.
-    Note(u32),
+    /// A notification in the history; true when it has an action of its own (a key ✓ can run).
+    Note(u32, bool),
     /// A finished job or turn (`Queue::done`).
     Done(u64),
     /// An outside coding agent's ring (doorbell.rs), by its ticket id.
@@ -248,13 +248,18 @@ impl Act {
     }
 }
 
-/// Whether a ticket offers an act: an ask blocks the agent, so it can't be snoozed; an outside agent
-/// is answered in its own window (↗), so it has no ✓.
+/// Whether a ticket offers an act (a row shows only the keys it offers): an ask blocks the agent, so
+/// it can't be snoozed; an outside agent is answered in its own window (↗), so it has no ✓; a plain
+/// notification (no action of its own) is only read (↗) or dismissed (✕); a finished job is read or
+/// let go.
 pub(crate) fn offers(item: &Item, act: Act) -> bool {
     match item.first().source {
         Source::Ask(_) => act != Act::Snooze,
         Source::Bell(_) => act != Act::Yes,
         Source::Suggest(_) => act != Act::Open,
+        Source::Note(_, acts) => acts || matches!(act, Act::No | Act::Open),
+        Source::Done(_) => matches!(act, Act::No | Act::Open),
+        Source::Choices => act != Act::Snooze,
         _ => true,
     }
 }
@@ -551,9 +556,10 @@ impl Shell {
             });
         }
         for n in self.notices.list.iter().rev().filter(|n| !n.read) {
-            let raw = Raw::Note { critical: n.urgency == Urgency::Critical, actions: n.live && n.actions.iter().any(|(k, l)| k != "default" && !l.is_empty()) };
+            let actions = n.live && n.actions.iter().any(|(k, l)| k != "default" && !l.is_empty());
+            let raw = Raw::Note { critical: n.urgency == Urgency::Critical, actions };
             out.push(Ticket {
-                source: Source::Note(n.id),
+                source: Source::Note(n.id, actions || (n.live && n.actions.iter().any(|(k, _)| k == "default"))),
                 lane: classify(raw),
                 title: n.summary.clone(),
                 detail: if n.body.is_empty() { n.app.clone() } else { format!("{} · {}", n.app, n.body.lines().next().unwrap_or("")) },
@@ -667,9 +673,9 @@ impl Shell {
                     self.island.queue.open = false;
                     leaves = false;
                 }
-                (Source::Note(id), Act::Yes) => self.note_accept(*id),
-                (Source::Note(id), Act::No) => self.note_remove(*id),
-                (Source::Note(id), Act::Open) => {
+                (Source::Note(id, _), Act::Yes) => self.note_accept(*id),
+                (Source::Note(id, _), Act::No) => self.note_remove(*id),
+                (Source::Note(id, _), Act::Open) => {
                     self.note_read(*id);
                     self.island.queue.open = false;
                     self.open_bar_module(crate::topbar::Module::Bell);
@@ -845,8 +851,8 @@ impl Shell {
 
     /// One row: the ticket's text and its four keys (the selected row on the slab).
     fn queue_row(&self, index: usize, item: &Item, selected: bool, home: &str, cx: &mut Context<Self>) -> AnyElement {
-        let keys = ACTS.into_iter().map(|act| {
-            let on = offers(item, act);
+        // Only the keys this ticket offers: a plain notification has ↗ and ✕, not four keys.
+        let keys = ACTS.into_iter().filter(|act| offers(item, *act)).map(|act| {
             let it = item.clone();
             div()
                 .flex_none()
@@ -865,19 +871,20 @@ impl Shell {
                         .justify_center()
                         .rounded(px(style::RADIUS_KEY))
                         .bg(style::key())
-                        .when(on, |d| {
-                            d.cursor_pointer().hover(|s| s.bg(style::key_hover())).tooltip(tip(i18n::t(act_tip(&it, act)))).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _e, _w, cx| {
-                                    this.island.queue.sel = index;
-                                    this.queue_act(it.clone(), act);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            )
-                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::key_hover()))
+                        .tooltip(tip(i18n::t(act_tip(&it, act))))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.island.queue.sel = index;
+                                this.queue_act(it.clone(), act);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
                         // Orange: the key that answers yes acts for the user.
-                        .child(icon(act.icon(), 12.0, if !on { style::faint() } else if act == Act::Yes { style::accent() } else { style::text() })),
+                        .child(icon(act.icon(), 12.0, if act == Act::Yes { style::accent() } else { style::text() })),
                 )
                 .child(div().font_family(style::mono()).text_size(px(8.0)).text_color(style::faint()).child(act.digit().to_string()))
         });
@@ -1025,7 +1032,7 @@ mod tests {
     }
 
     fn note(id: u32, lane: Lane) -> Ticket {
-        Ticket { source: Source::Note(id), lane, title: format!("note {id}"), detail: String::new(), tool: "mail".into(), path: None }
+        Ticket { source: Source::Note(id, false), lane, title: format!("note {id}"), detail: String::new(), tool: "mail".into(), path: None }
     }
 
     #[test]
@@ -1061,7 +1068,7 @@ mod tests {
                 vec![Source::Ask(2)],
                 vec![Source::Ask(5)],
                 vec![Source::Ask(6)],
-                vec![Source::Note(9)],
+                vec![Source::Note(9, false)],
             ]
         );
         assert_eq!(items[0].dir.as_deref(), Some("/home/u/notes"));
@@ -1094,8 +1101,12 @@ mod tests {
         // An ask blocks the agent: it can't be snoozed.
         let item = Item { lane: Lane::Needs, tickets: vec![ask(1, "edit", None)], dir: None };
         assert!(!offers(&item, Act::Snooze) && offers(&item, Act::Yes));
+        // A plain notification: read or dismiss, nothing to approve or snooze.
         let item = Item { lane: Lane::Fyi, tickets: vec![note(1, Lane::Fyi)], dir: None };
-        assert!(offers(&item, Act::Snooze));
+        assert!(offers(&item, Act::No) && offers(&item, Act::Open) && !offers(&item, Act::Yes) && !offers(&item, Act::Snooze));
+        let mut acting = note(2, Lane::Decide);
+        acting.source = Source::Note(2, true);
+        assert!(ACTS.iter().all(|a| offers(&Item { lane: Lane::Decide, tickets: vec![acting.clone()], dir: None }, *a)));
         // An outside agent: jump, dismiss or snooze, never approve from here.
         let bell = Ticket { source: Source::Bell(1), lane: Lane::Needs, title: String::new(), detail: String::new(), tool: "bell:claude".into(), path: None };
         let item = Item { lane: Lane::Needs, tickets: vec![bell], dir: None };
@@ -1106,10 +1117,10 @@ mod tests {
     fn snoozed_tickets_stay_away_for_an_hour() {
         let mut q = Queue::default();
         let t0 = Instant::now();
-        q.snooze(Source::Note(1), t0);
-        assert!(q.snoozed(&Source::Note(1), t0 + Duration::from_secs(60)));
-        assert!(!q.snoozed(&Source::Note(1), t0 + SNOOZE));
-        assert!(!q.snoozed(&Source::Note(2), t0));
+        q.snooze(Source::Note(1, false), t0);
+        assert!(q.snoozed(&Source::Note(1, false), t0 + Duration::from_secs(60)));
+        assert!(!q.snoozed(&Source::Note(1, false), t0 + SNOOZE));
+        assert!(!q.snoozed(&Source::Note(2, false), t0));
     }
 
     #[test]
