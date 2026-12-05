@@ -40,7 +40,7 @@ fi
 backdrop=
 ws=
 stt=
-for b in os-shell os-mcp os-term os-files os-settings os-agents os-scroll os-note os-ws os-backdrop os-proof os-update os-stt os-bell os-bay os-view os-monitor os-disk os-snap os-models; do
+for b in os-shell os-mcp os-term os-files os-settings os-agents os-scroll os-note os-ws os-backdrop os-proof os-update os-stt os-bell os-bay os-view os-monitor os-disk os-snap os-models os-cut; do
   [ -f "/tmp/$b.new" ] || continue
   cur=$BIN/$b
   [ -e "$cur" ] || cur=/usr/local/bin/$b

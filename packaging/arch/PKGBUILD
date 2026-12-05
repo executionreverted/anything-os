@@ -114,9 +114,9 @@ sha256sums=('SKIP'
 
 # The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
 _crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-workspaces os-sound
-         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models)
+         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut)
 _bins=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop
-       os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models)
+       os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut)
 
 prepare() {
   cd "$_srcname"

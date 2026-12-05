@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Cut
+Name[tr]=Kurgu
+GenericName=Video Editor
+GenericName[tr]=Video Düzenleyici
+Exec=os-cut %F
+Icon=os-cut
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-m4v;video/3gpp;
+Keywords=video;edit;cut;trim;clip;export;gif;kurgu;kes;
+StartupWMClass=os-cut
+Terminal=false
