@@ -4,7 +4,9 @@
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
 //! "desktop_cleanup_days" for custom, and the dock's dictation (os-shell dictation.rs): "dictation"
-//! (on | off; the older auto / local / cloud read as on) and "dictation_model" (an os_stt::catalog id), and
+//! (on | off; the older auto / local / cloud read as on), "dictation_language" (an os_stt::lang code or
+//! "auto"; none = the UI language), "dictation_model" (an os_stt::catalog id, or "custom") and
+//! "dictation_custom" (the custom model's path), and
 //! the shell's focus sessions (focus.rs): "focus_minutes" (the default length) and "focus_workspace".
 //! The dock's companion (os-ui mascot): "companion" (nib | oru | orb) and "companion_bubble" (replies in its
 //! speech bubble).
@@ -38,6 +40,10 @@ pub struct Prefs {
     pub cleanup_days: u64,
     pub dictation: bool,
     pub dictation_model: String,
+    /// "" = follow the UI language.
+    pub dictation_language: String,
+    /// The custom model file ("" = none).
+    pub dictation_custom: String,
     pub focus_minutes: String,
     pub focus_workspace: bool,
     pub companion: String,
@@ -62,7 +68,12 @@ pub fn from_value(v: &Value) -> Prefs {
         desktop_cleanup: pick("desktop_cleanup", &CLEANUPS, "weekly"),
         cleanup_days: v["desktop_cleanup_days"].as_u64().unwrap_or(CLEANUP_DAYS.2).clamp(CLEANUP_DAYS.0, CLEANUP_DAYS.1),
         dictation: v["dictation"].as_str() != Some("off"),
-        dictation_model: os_stt::catalog::chosen(v["dictation_model"].as_str()).id.to_string(),
+        dictation_model: match v["dictation_model"].as_str() {
+            Some("custom") => "custom".to_string(),
+            m => os_stt::catalog::chosen(m).id.to_string(),
+        },
+        dictation_language: v["dictation_language"].as_str().filter(|l| os_stt::lang::is_valid(l)).unwrap_or("").to_string(),
+        dictation_custom: v["dictation_custom"].as_str().unwrap_or("").to_string(),
         focus_minutes: v["focus_minutes"]
             .as_u64()
             .map(|m| m.to_string())
@@ -133,6 +144,30 @@ mod tests {
         assert_eq!(from_value(&json!({"dictation_model": "large-v3-turbo-q5_0"})).dictation_model, "large-v3-turbo-q5_0");
         // The old setting held a path; anything not in the catalog is the default.
         assert_eq!(from_value(&json!({"dictation_model": "~/.local/share/whisper/ggml-base.bin"})).dictation_model, "small-q5_1");
+    }
+
+    /// What Settings reads for dictation is what os-stt reads back (os_stt::settings has no JSON
+    /// library and scans the file itself).
+    #[test]
+    fn dictation_round_trip() {
+        let p = from_value(&json!({}));
+        assert_eq!((p.dictation_language.as_str(), p.dictation_custom.as_str()), ("", ""));
+        assert_eq!(from_value(&json!({"dictation_model": "custom"})).dictation_model, "custom");
+        assert_eq!(from_value(&json!({"dictation_language": "klingon"})).dictation_language, "");
+        for code in os_stt::lang::codes() {
+            let doc = json!({"theme": "dark", "dictation_language": code, "dictation_model": "custom", "dictation_custom": "/mnt/usb/My \"x\" é.bin", "nested": {"dictation_language": "de"}});
+            let p = from_value(&doc);
+            assert_eq!((p.dictation_language.as_str(), p.dictation_model.as_str()), (code, "custom"));
+            let read = os_stt::settings::parse(&serde_json::to_string_pretty(&doc).unwrap());
+            assert_eq!(read.language.as_deref(), Some(code));
+            assert_eq!(read.language("tr"), code);
+            assert!(read.is_custom());
+            assert_eq!(read.custom.as_deref().and_then(|c| c.to_str()), Some(p.dictation_custom.as_str()));
+        }
+    }
+
+    #[test]
+    fn look_and_sound_overrides() {
         let p = from_value(&json!({"look": "lean", "ui_sounds": "loud", "ui_sound_level": 3.0, "key_clicks": true}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks), ("lean", "quiet", 1.0, true));
     }

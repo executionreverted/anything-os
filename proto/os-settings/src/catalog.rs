@@ -84,8 +84,9 @@ pub const ITEMS: &[Item] = items![
     "sound_devices", "sound", "l_sound_devices", "", "output input speakers headphones hdmi çıkış giriş hoparlör";
     "sound_apps", "sound", "l_sound_apps", "", "playing recording streams çalan kaydeden";
     "dictation", "sound", "l_dictation", "h_dictation", "dictation microphone speech to text voice typing whisper dikte mikrofon konuşma yazı ses";
-    "dictation_model", "sound", "l_dictation_model", "h_dictation_model", "speech model whisper small large turbo turkish konuşma modeli türkçe";
-    "dictation_download", "sound", "l_dictation_download", "h_dictation_download", "download model install remove offline indir model kur kaldır çevrimdışı";
+    "dictation_language", "sound", "l_dictation_language", "h_dictation_language", "language speak auto detect english turkish chinese hindi spanish french arabic bengali portuguese russian urdu german japanese indonesian dil konuşma türkçe ingilizce";
+    "dictation_models", "sound", "l_dictation_models", "h_dictation_models", "speech model whisper tiny base small medium large turbo download install remove offline konuşma modeli indir kur kaldır çevrimdışı";
+    "dictation_custom", "sound", "l_dictation_custom", "h_dictation_custom", "custom own model file ggml bin whisper.cpp add path kendi model dosya ekle";
     "ui_sounds", "uisounds", "l_ui_sounds", "h_ui_sounds", "sound effects feedback ses efekt";
     "ui_sound_level", "uisounds", "l_ui_sound_level", "", "volume loudness ses düzeyi";
     "key_clicks", "uisounds", "l_key_clicks", "h_key_clicks", "typing keyboard click yazma klavye tık";

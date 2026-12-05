@@ -1,7 +1,7 @@
 //! os-stt: whisper.cpp on the CPU. One recording in, its text out; or `--serve` to keep the model
 //! loaded across dictations (a 200-600 MB model is not read again for every sentence). See lib.rs.
 use os_stt::args::{self, Cmd};
-use os_stt::{wav, wire};
+use os_stt::{model, settings, wav, wire};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -21,20 +21,26 @@ const MAX_LINE: u64 = 8 * 1024;
 struct Engine {
     model: PathBuf,
     ctx: WhisperContext,
+    /// False for an English-only model: it cannot do another language, nor detect one.
+    multilingual: bool,
 }
 
 impl Engine {
     fn load(model: &Path) -> Result<Engine, String> {
-        if !model.is_file() {
-            return Err(format!("no model at {}", model.display()));
-        }
+        // The header first: a file that is not a whisper model never reaches the loader.
+        let info = model::inspect(model).map_err(|e| format!("{}: {e}", model.display()))?;
         let mut params = WhisperContextParameters::default();
         params.use_gpu(false);
         let ctx = WhisperContext::new_with_params(model, params).map_err(|e| format!("loading {}: {e}", model.display()))?;
-        Ok(Engine { model: model.to_path_buf(), ctx })
+        Ok(Engine { model: model.to_path_buf(), ctx, multilingual: info.multilingual })
     }
 
     fn transcribe(&self, lang: &str, samples: &[f32]) -> Result<String, String> {
+        let lang = match (lang, self.multilingual) {
+            ("auto", false) => "en",
+            (l, false) if l != "en" => return Err(format!("this model is English-only and cannot transcribe {l}; pick a multilingual model in Settings")),
+            (l, _) => l,
+        };
         let mut state = self.ctx.create_state().map_err(|e| format!("state: {e}"))?;
         let mut p = FullParams::new(SamplingStrategy::BeamSearch { beam_size: BEAM, patience: -1.0 });
         p.set_n_threads(os_stt::threads() as i32);
@@ -113,6 +119,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Check { model } => match Engine::load(&model) {
+            Ok(e) => {
+                println!("ok	{}", if e.multilingual { "multilingual" } else { "english-only" });
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("os-stt: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Serve { model, idle } => serve(model, Duration::from_secs(idle.max(10))),
         Cmd::Help => ExitCode::SUCCESS,
     }
@@ -189,11 +205,17 @@ fn handle(conn: UnixStream, engine: &mut Option<Engine>) {
 }
 
 fn run(engine: &mut Option<Engine>, req: &wire::Request) -> Result<String, String> {
-    if engine.as_ref().map(|e| e.model.as_path()) != Some(req.model.as_path()) {
+    // The language and the model come from the settings as they are now; what the request names is
+    // the fallback (the UI language, the model the shell found).
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let chosen = settings::load(&home);
+    let lang = chosen.language(&req.lang);
+    let model = chosen.model_path(&home).unwrap_or_else(|| req.model.clone());
+    if engine.as_ref().map(|e| e.model.as_path()) != Some(model.as_path()) {
         // Another model: drop the old one first (two large models need not fit at once).
         *engine = None;
-        *engine = Some(Engine::load(&req.model)?);
+        *engine = Some(Engine::load(&model)?);
     }
     let samples = read_wav(&req.wav)?;
-    engine.as_ref().expect("loaded above").transcribe(&req.lang, &samples)
+    engine.as_ref().expect("loaded above").transcribe(lang, &samples)
 }

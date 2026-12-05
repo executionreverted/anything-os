@@ -11,6 +11,7 @@ mod bluetooth;
 pub mod collections;
 mod data;
 mod datetime;
+pub mod dictation;
 pub mod display;
 mod input;
 pub mod installed;

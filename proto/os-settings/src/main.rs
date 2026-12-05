@@ -117,9 +117,11 @@ pub enum Field {
     Job(sections::jobs::JobText),
     /// A text row of an installed app's section (ext.rs).
     Ext,
+    /// The path of a custom speech model (sections/dictation.rs).
+    SttPath,
 }
 
-const FIELDS: [Field; 22] = {
+const FIELDS: [Field; 23] = {
     use sections::jobs::JobText;
     use sections::workspaces::WsText;
     [
@@ -145,6 +147,7 @@ const FIELDS: [Field; 22] = {
         Field::Job(JobText::Target),
         Field::Job(JobText::Quiet),
         Field::Ext,
+        Field::SttPath,
     ]
 };
 
@@ -218,6 +221,8 @@ pub struct Settings {
     pub sound_msg: Msg,
     /// The speech model download in progress (sound.rs).
     pub stt_dl: Option<std::sync::Arc<sttmodel::Download>>,
+    /// Dictation: free disk space, the typed model path (sections/dictation.rs).
+    pub stt: sections::dictation::SttUi,
     // network
     pub net: Load<wifi::Net>,
     pub net_scanning: bool,
@@ -299,7 +304,7 @@ impl Settings {
         let mut inputs = HashMap::new();
         for f in FIELDS {
             let input = cx.new(|cx| {
-                let mut i = TextInput::new(cx, "");
+                let mut i = TextInput::new(cx, if f == Field::SttPath { "/path/to/ggml-small.bin" } else { "" });
                 // The job's prompt takes several lines.
                 if f != Field::Job(sections::jobs::JobText::Prompt) {
                     i.set_single_line(cx);
@@ -362,6 +367,7 @@ impl Settings {
             sound: Load::Loading,
             sound_msg: None,
             stt_dl: None,
+            stt: sections::dictation::SttUi::new(),
             net: Load::Loading,
             net_scanning: false,
             wifi_sel: None,
@@ -711,6 +717,7 @@ impl Settings {
             Field::MemEdit => self.mem.editing.is_some().then_some(&mut self.mem.edit),
             Field::Job(t) => self.auto.form.as_mut().map(|f| f.text_mut(t)),
             Field::Ext => self.ext.edit.as_mut().map(|(_, t)| t),
+            Field::SttPath => Some(&mut self.stt.typed),
         }
     }
 
@@ -743,6 +750,7 @@ impl Settings {
                 Field::MemEdit => self.save_memory_edit(cx),
                 Field::Job(_) => self.save_job(cx),
                 Field::Ext => self.save_ext_text(cx),
+                Field::SttPath => self.add_custom_model(cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -769,6 +777,7 @@ impl Settings {
                 Field::Ws(_) => self.field = None,
                 Field::Job(_) => self.close_job(),
                 Field::Ext => self.close_ext_edit(),
+                Field::SttPath => self.field = None,
             },
             TextInputEvent::Mention(_) => return,
         }

@@ -1,13 +1,12 @@
 //! The command line:
-//!   os-stt --model <file> --lang tr|en <recording.wav>   transcript to stdout
-//!   os-stt --serve [--model <file>] [--idle <seconds>]   keep a model loaded behind a unix socket
+//!   os-stt --model <file> --lang <code|auto> <recording.wav>   transcript to stdout
+//!   os-stt --serve [--model <file>] [--idle <seconds>]         keep a model loaded behind a unix socket
+//!   os-stt --check <model>                                     load a model to see that it works
 //! and how the client builds both.
+use crate::lang;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: os-stt --model <ggml model> --lang tr|en <recording.wav>\n       os-stt --serve [--model <ggml model>] [--idle <seconds>]";
-
-/// Languages dictation speaks (the UI languages).
-pub const LANGS: [&str; 2] = ["tr", "en"];
+pub const USAGE: &str = "usage: os-stt --model <ggml model> --lang <code|auto> <recording.wav>\n       os-stt --serve [--model <ggml model>] [--idle <seconds>]\n       os-stt --check <ggml model>\nlanguages: en zh hi es fr ar bn pt ru ur tr de ja id, or auto";
 
 /// A server with nothing to do exits after this long, giving its memory back.
 pub const IDLE_SECS: u64 = 600;
@@ -17,17 +16,20 @@ pub enum Cmd {
     Once { model: PathBuf, lang: String, wav: PathBuf },
     /// `model`: loaded at once (while the user is still speaking).
     Serve { model: Option<PathBuf>, idle: u64 },
+    /// Loads the model (header, vocabulary, every tensor) and says whether it works.
+    Check { model: PathBuf },
     Help,
 }
 
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Cmd, String> {
-    let (mut model, mut lang, mut wav, mut serve, mut idle) = (None, None, None, false, IDLE_SECS);
+    let (mut model, mut lang, mut wav, mut serve, mut idle, mut check) = (None, None, None, false, IDLE_SECS, false);
     let mut it = args.iter().map(AsRef::as_ref);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().map(str::to_string).ok_or(format!("{name} needs a value"));
         match a {
             "-h" | "--help" => return Ok(Cmd::Help),
             "--serve" => serve = true,
+            "--check" => check = true,
             "--model" | "-m" => model = Some(PathBuf::from(value("--model")?)),
             "--lang" | "-l" => lang = Some(value("--lang")?),
             "--idle" => idle = value("--idle")?.parse().map_err(|_| "--idle takes seconds".to_string())?,
@@ -35,6 +37,14 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Cmd, String> {
             s if wav.is_none() => wav = Some(PathBuf::from(s)),
             s => return Err(format!("unexpected argument {s}")),
         }
+    }
+    if check {
+        if serve || lang.is_some() || idle != IDLE_SECS {
+            return Err("--check takes only a model".into());
+        }
+        // `--check <model>` or `--check --model <model>`.
+        let model = model.or(wav).ok_or("--check needs a model")?;
+        return Ok(Cmd::Check { model });
     }
     if serve {
         if wav.is_some() || lang.is_some() {
@@ -44,8 +54,8 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Cmd, String> {
     }
     let model = model.ok_or("--model is required")?;
     let lang = lang.ok_or("--lang is required")?;
-    if !LANGS.contains(&lang.as_str()) {
-        return Err(format!("--lang must be one of {}", LANGS.join(", ")));
+    if !lang::is_valid(&lang) {
+        return Err(format!("--lang must be one of {}", lang::codes().join(", ")));
     }
     let wav = wav.ok_or("a recording (.wav) is required")?;
     Ok(Cmd::Once { model, lang, wav })
@@ -74,13 +84,23 @@ mod tests {
         let want = Cmd::Once { model: "/m/ggml-small-q5_1.bin".into(), lang: "tr".into(), wav: "/r/a.wav".into() };
         assert_eq!(parse(&["--model", "/m/ggml-small-q5_1.bin", "--lang", "tr", "/r/a.wav"]), Ok(want.clone()));
         assert_eq!(parse(&["/r/a.wav", "-l", "tr", "-m", "/m/ggml-small-q5_1.bin"]), Ok(want));
-        assert!(parse(&["--model", "m", "--lang", "de", "a.wav"]).unwrap_err().contains("tr, en"));
+        assert!(parse(&["--model", "m", "--lang", "xx", "a.wav"]).unwrap_err().contains("--lang must be one of en, zh"));
+        assert!(parse(&["--model", "m", "--lang", "de", "a.wav"]).is_ok());
+        assert!(parse(&["--model", "m", "--lang", "auto", "a.wav"]).is_ok());
         assert!(parse(&["--lang", "en", "a.wav"]).unwrap_err().contains("--model"));
         assert!(parse(&["--model", "m", "--lang", "en"]).unwrap_err().contains("recording"));
         assert!(parse(&["--model"]).unwrap_err().contains("needs a value"));
         assert!(parse(&["--model", "m", "--lang", "en", "a.wav", "b.wav"]).unwrap_err().contains("b.wav"));
         assert!(parse(&["--gpu"]).unwrap_err().contains("--gpu"));
         assert_eq!(parse(&["--help"]), Ok(Cmd::Help));
+    }
+
+    #[test]
+    fn a_check() {
+        assert_eq!(parse(&["--check", "/m/x.bin"]), Ok(Cmd::Check { model: "/m/x.bin".into() }));
+        assert_eq!(parse(&["--check", "--model", "/m/x.bin"]), Ok(Cmd::Check { model: "/m/x.bin".into() }));
+        assert!(parse(&["--check"]).is_err());
+        assert!(parse(&["--check", "a.bin", "--serve"]).is_err());
     }
 
     #[test]

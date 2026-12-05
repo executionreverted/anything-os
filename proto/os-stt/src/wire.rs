@@ -33,7 +33,7 @@ fn field(p: &Path) -> Option<&str> {
 impl Request {
     /// The line to send; None when a path cannot travel in one (not UTF-8, or a tab or newline in it).
     pub fn line(&self) -> Option<String> {
-        if !crate::args::LANGS.contains(&self.lang.as_str()) {
+        if !crate::lang::is_valid(&self.lang) {
             return None;
         }
         Some(format!("{MAGIC}\t{}\t{}\t{}\n", self.lang, field(&self.model)?, field(&self.wav)?))
@@ -45,7 +45,7 @@ impl Request {
             return None;
         }
         let (lang, model, wav) = (parts.next()?, parts.next()?, parts.next()?);
-        if parts.next().is_some() || !crate::args::LANGS.contains(&lang) || model.is_empty() || wav.is_empty() {
+        if parts.next().is_some() || !crate::lang::is_valid(lang) || model.is_empty() || wav.is_empty() {
             return None;
         }
         Some(Request { lang: lang.into(), model: model.into(), wav: wav.into() })
@@ -85,7 +85,7 @@ mod tests {
         assert!(line.starts_with("stt1\ttr\t/h/") && line.ends_with(".wav\n"));
         assert_eq!(Request::parse(&line), Some(r.clone()));
         assert_eq!(Request { wav: "/a\tb.wav".into(), ..r.clone() }.line(), None);
-        assert_eq!(Request { lang: "de".into(), ..r.clone() }.line(), None);
+        assert_eq!(Request { lang: "xx".into(), ..r.clone() }.line(), None);
         assert_eq!(Request::parse("stt2\ttr\t/m\t/w\n"), None);
         assert_eq!(Request::parse("stt1\ttr\t/m\n"), None);
         assert_eq!(Request::parse("stt1\ttr\t/m\t/w\textra\n"), None);
