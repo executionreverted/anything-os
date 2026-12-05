@@ -239,7 +239,7 @@ fn ring(cx: &Cx) -> Result<Value, String> {
         // A strip: the ring and, beside it, what the tall tile shows under it (the last minutes, or
         // used and free), so the width is not left empty.
         let beside = if metric == "cpu" {
-            el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "when": "len(data.history) > 2" }))
+            el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "height": 64, "when": "len(data.history) > 2" }))
         } else {
             let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
             el("KeyValue", json!({ "key": "sizes", "items": [{ "key": used, "value": "{{used}} GB" }, { "key": free, "value": "{{free}} GB" }] }))
