@@ -1,11 +1,12 @@
 //! Drawing the editor on the os-ui kit: the title strip, the tool rail, the viewer (the picture with
-//! the crop, fade and title previews) and its transport, the inspector (clip, frame, fades, title,
-//! sound), the status bar, the export sheet, the key map, the ask bar and the empty state. The
-//! timeline panel is timeline.rs.
+//! the crop, the fades and the texts, which are selected, dragged and edited in place there) and its
+//! transport, the inspector (clip, frame, fades, text, sound), the status bar, the export sheet, the key
+//! map, the ask bar and the empty state. The timeline panel is timeline.rs.
 use super::*;
-use crate::timeline::{trim_num, PANEL_H};
+use crate::model::{Align, Ink, Overlay, Weight};
+use crate::timeline::{panel_h, trim_num};
 use crate::tools::{bytes_text, estimate_bytes};
-use gpui::{div, img, ExternalPaths, ObjectFit, Rgba, SharedString, StyledImage};
+use gpui::{canvas, div, img, ExternalPaths, ObjectFit, Rgba, SharedString, StyledImage};
 use os_ui::icons::{icon, Icon};
 use os_ui::kit::{self, m, Key, Seg};
 use os_ui::{chrome, dotmatrix, style};
@@ -23,7 +24,25 @@ const KEYMAP_W: f32 = 640.0;
 /// Meter ranges: speed 0.5..2 in 0.05, fades 0..FADE_MAX in 0.25, the title 0.5..10 s in 0.5.
 const SPEED_STEPS: usize = 31;
 const FADE_STEP: f64 = 0.25;
-const TITLE_STEP: f64 = 0.5;
+/// A text's size meter: shares of the short side in 0.005 steps; its fades in 0.1 s.
+const TEXT_SIZE_STEP: f64 = 0.005;
+const TEXT_FADE_STEP: f64 = 0.1;
+/// A text's line on the viewer, as a share of its font size.
+pub const TEXT_LINE: f32 = 1.2;
+
+/// A text's weight as gpui draws it.
+pub fn font_weight(w: Weight) -> gpui::FontWeight {
+    match w {
+        Weight::Regular => gpui::FontWeight::NORMAL,
+        Weight::Medium => gpui::FontWeight::MEDIUM,
+        Weight::Bold => gpui::FontWeight::BOLD,
+    }
+}
+
+/// A text's ink as gpui draws it.
+fn ink_rgb(i: Ink) -> Rgba {
+    gpui::rgb(i.rgb())
+}
 
 pub fn label(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     kit::label(text, color)
@@ -75,16 +94,17 @@ pub fn ago_text(now: u64, then: u64) -> String {
 
 impl Cut {
     /// The viewer's size this frame (laid out by hand, so the crop mask can match the picture).
-    fn stage_size(window: &Window) -> (f32, f32) {
+    fn stage_size(&self, window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
-        Self::stage_for(f32::from(vp.width), f32::from(vp.height))
+        Self::stage_for(f32::from(vp.width), f32::from(vp.height), self.lanes().rows)
     }
 
     /// The viewer in a `vw`×`vh` window: the body's padding, the rail, the inspector and the gaps
-    /// between them across; the strip, the timeline pane, the transport and the paddings down.
-    pub fn stage_for(vw: f32, vh: f32) -> (f32, f32) {
+    /// between them across; the strip, the timeline pane (with `rows` title rows), the transport and
+    /// the paddings down.
+    pub fn stage_for(vw: f32, vh: f32, rows: usize) -> (f32, f32) {
         let w = vw - PAD * 4.0 - RAIL_W - INSPECTOR_W;
-        let h = vh - m::HEADER_H - m::STATUS_H - PANEL_H - TRANSPORT_H - PAD * 3.0;
+        let h = vh - m::HEADER_H - m::STATUS_H - panel_h(rows) - TRANSPORT_H - PAD * 3.0;
         (w.max(80.0), h.max(60.0))
     }
 
@@ -141,7 +161,7 @@ impl Cut {
                 .enabled(has)
                 .on(has && self.tool == tool)
                 .el()
-                .on_click(cx.listener(move |this, _e, _w, cx| this.set_tool(tool, cx)))
+                .on_click(cx.listener(move |this, _e, w, cx| if tool == Tool::Title { this.text_tool(w, cx) } else { this.set_tool(tool, cx) }))
         }))
     }
 
@@ -172,35 +192,6 @@ impl Cut {
                 if tl.fx.fade_out > 0.0 && ph > dur - tl.fx.fade_out {
                     black = black.max(((ph - (dur - tl.fx.fade_out)) / tl.fx.fade_out) as f32);
                 }
-                // The title where drawtext will put it, at its size and fade; under the title tool its
-                // box is outlined so a press reads as "here".
-                let titling = self.tool == Tool::Title;
-                let title = tl.fx.title.as_ref().filter(|ti| titling || (ph >= ti.start && ph <= ti.start + ti.duration)).map(|ti| {
-                    let alpha = if titling { 1.0 } else { (((ph - ti.start) / 0.4).min((ti.start + ti.duration - ph) / 0.4)).clamp(0.0, 1.0) as f32 };
-                    let size = (cw.min(ch) * 0.075).max(8.0);
-                    let row = div()
-                        .absolute()
-                        .left(px(cx0))
-                        .w(px(cw))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .when(titling, |d| d.border_1().border_color(style::accent()).rounded(px(style::RADIUS_KEY)))
-                                .font_family(style::sans())
-                                .text_size(px(size))
-                                .line_height(px(size * 1.3))
-                                .text_color(kit::picture::title())
-                                .opacity(alpha)
-                                .child(ti.text.clone()),
-                        );
-                    match ti.place {
-                        Place::Top => row.top(px(cy0 + ch * 0.08)),
-                        Place::Center => row.top(px(cy0 + (ch - size * 1.3) / 2.0)),
-                        Place::Bottom => row.top(px(cy0 + ch * 0.88 - size * 1.3)),
-                    }
-                });
                 // The frame tool: the crop's corners in the action colour and its thirds.
                 let corners = framing.then(|| {
                     let hot = style::accent();
@@ -225,10 +216,44 @@ impl Cut {
                         .child(bar(r - arm + 2.0, b - 1.0, arm, 3.0))
                         .child(bar(r - 1.0, b - arm + 2.0, 3.0, arm))
                 });
+                // The picture inside the crop, as the texts and the pointer see it; while a text is
+                // dragged here, the whole window's pointer steers it.
+                let pic = self.picture.clone();
+                let dragging = matches!(self.drag, Some(Drag::ViewMove { .. } | Drag::ViewScale { .. }));
+                let weak = cx.entity().downgrade();
+                let picture = canvas(
+                    move |b, _, _| pic.set(b),
+                    move |_, (), window, _| {
+                        if !dragging {
+                            return;
+                        }
+                        let w1 = weak.clone();
+                        window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, _w, cx| {
+                            if phase == gpui::DispatchPhase::Bubble {
+                                let held = e.pressed_button == Some(gpui::MouseButton::Left);
+                                let _ = w1.update(cx, |v, cx| if held { v.on_view_drag(e.position, cx) } else { v.end_view_drag(cx) });
+                            }
+                        });
+                        let w2 = weak.clone();
+                        window.on_mouse_event(move |_e: &gpui::MouseUpEvent, phase, _w, cx| {
+                            if phase == gpui::DispatchPhase::Bubble {
+                                let _ = w2.update(cx, |v, cx| v.end_view_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .left(px(cx0))
+                .top(px(cy0))
+                .w(px(cw))
+                .h(px(ch));
                 div()
                     .size_full()
                     .relative()
                     .child(img(s.image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill))
+                    .child(picture)
+                    // The texts, then the cut's fades over them (the export's order).
+                    .child(self.render_texts((cx0, cy0, cw, ch)))
                     .when(black > 0.0, |d| d.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(kit::picture::fade()).opacity(black.min(1.0))))
                     .when(cropped, |d| {
                         d.child(rect(x, y, w, cy0 - y))
@@ -237,7 +262,6 @@ impl Cut {
                             .child(rect(cx0 + cw, cy0, x + w - cx0 - cw, ch))
                     })
                     .children(corners)
-                    .children(title)
                     .into_any_element()
             }
         };
@@ -249,15 +273,101 @@ impl Cut {
             .overflow_hidden()
             .when(self.tool == Tool::Title, |d| d.cursor(gpui::CursorStyle::IBeam))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
-            .on_click(cx.listener(|this, _e, w, cx| {
-                if this.tool == Tool::Title {
-                    this.place_title(w, cx);
-                } else {
-                    this.toggle_play(cx);
-                }
-            }))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, w, cx| this.on_stage_down(ev, w, cx)))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _w, cx| this.add_paths(ext.paths().to_vec(), cx)))
             .child(body)
+    }
+
+    /// The texts on the picture (`l`, `tp`, `cw`×`ch` inside the viewer): each where the export puts
+    /// it (`Overlay::place` on the picture's size), at its fade; the selected one framed with its
+    /// corner handles; the one being edited holds the field; the snap guides while one is dragged.
+    fn render_texts(&self, (l, tp, cw, ch): (f32, f32, f32, f32)) -> gpui::Div {
+        let ph = self.playhead;
+        let playing = self.playing.is_some() || self.rewind.is_some();
+        let boxes = self.text_boxes.clone();
+        // Last frame's boxes size the field; this frame's are measured as they paint.
+        let last: HashMap<u64, Bounds<Pixels>> = std::mem::take(&mut *boxes.borrow_mut());
+        let hot = style::accent();
+        let mut layer = div().absolute().left(px(l)).top(px(tp)).w(px(cw)).h(px(ch)).overflow_hidden();
+        for o in &self.tl().fx.texts {
+            let editing = self.editing == Some(o.id);
+            let sel = !playing && self.text_sel == Some(o.id);
+            if !(o.shows_at(ph) || editing) {
+                continue;
+            }
+            // Its true fade while it plays; whole while it is worked on.
+            let alpha = if sel || editing || (self.tool == Tool::Title && !playing) { 1.0 } else { o.alpha_at(ph) as f32 };
+            layer = layer.child(self.text_el(o, (cw, ch), alpha, sel, editing, &last));
+        }
+        let (gx, gy) = self.guides;
+        layer
+            .children(gx.map(|g| div().absolute().left(px(g as f32 * cw - 0.5)).top_0().w(px(1.0)).h(px(ch)).bg(hot)))
+            .children(gy.map(|g| div().absolute().top(px(g as f32 * ch - 0.5)).left_0().h(px(1.0)).w(px(cw)).bg(hot)))
+    }
+
+    fn text_el(&self, o: &Overlay, (cw, ch): (f32, f32), alpha: f32, sel: bool, editing: bool, last: &HashMap<u64, Bounds<Pixels>>) -> gpui::Div {
+        let p = o.place(cw as f64, ch as f64);
+        let (font, pad) = (p.font as f32, p.pad as f32);
+        let lh = font * TEXT_LINE;
+        let id = o.id;
+        let boxes = self.text_boxes.clone();
+        let measure = canvas(
+            move |b, _, _| {
+                boxes.borrow_mut().insert(id, b);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let plate = o.plate.then(|| {
+            let (c, a) = o.ink.plate();
+            div().absolute().top(px(-pad)).bottom(px(-pad)).left(px(-pad)).right(px(-pad)).bg(gpui::rgba((c << 8) | (a * 255.0).round() as u32))
+        });
+        // The field sits on the words, a little wider so the caret has room to grow them.
+        let field_w = last.get(&id).map_or(0.0, |b| f32::from(b.size.width)).max(font) + font;
+        let field = editing.then(|| div().absolute().top_0().left_0().h(px(lh)).w(px(field_w)).child(self.inline.clone()));
+        // The frame: a thin line in the action colour, the scale handles at its corners.
+        let gap = self.frame_gap(o);
+        let frame = (sel || editing).then(|| {
+            let knob = || div().absolute().size(px(7.0)).bg(style::accent());
+            div()
+                .absolute()
+                .top(px(-gap))
+                .bottom(px(-gap))
+                .left(px(-gap))
+                .right(px(-gap))
+                .border_1()
+                .border_color(style::accent())
+                .when(!editing, |d| {
+                    d.child(knob().left(px(-4.0)).top(px(-4.0)))
+                        .child(knob().right(px(-4.0)).top(px(-4.0)))
+                        .child(knob().left(px(-4.0)).bottom(px(-4.0)))
+                        .child(knob().right(px(-4.0)).bottom(px(-4.0)))
+                })
+        });
+        let words = div()
+            .relative()
+            .flex_none()
+            .whitespace_nowrap()
+            .font_family(style::sans())
+            .font_weight(font_weight(o.weight))
+            .text_size(px(font))
+            .line_height(px(lh))
+            .text_color(ink_rgb(o.ink))
+            .children(plate)
+            .child(div().when(editing, |d| d.invisible()).child(o.text.clone()))
+            .child(measure)
+            .children(field)
+            .children(frame);
+        // A row as wide as the picture twice over, so the words can sit left of, on or right of the
+        // anchor without measuring them first.
+        let span = cw * 2.0 + font * 4.0;
+        let row = match o.align {
+            Align::Left => div().left(px(p.x as f32)).justify_start(),
+            Align::Center => div().left(px(p.x as f32 - span / 2.0)).justify_center(),
+            Align::Right => div().left(px(p.x as f32 - span)).justify_end(),
+        };
+        row.absolute().top(px(p.y as f32 - lh / 2.0)).w(px(span)).h(px(lh)).flex().items_start().opacity(alpha).child(words)
     }
 
     /// Under the viewer: the timecode, the transport keys, the marks.
@@ -398,56 +508,7 @@ impl Cut {
         };
         let fades = kit::panel_section(Icon::Blend, t("fades"), None, tool == Tool::Fade).child(fade_row(true, tl.fx.fade_in)).child(fade_row(false, tl.fx.fade_out));
 
-        // The title: its words, place, length and start.
-        let ti = tl.fx.title.clone();
-        let remove = ti.is_some().then(|| Key::new("c-title-x", Icon::Trash, t("remove_title")).small().danger().el().on_click(cx.listener(|this, _e, w, cx| this.remove_title(w, cx))).into_any_element());
-        let title_steps = (10.0 / TITLE_STEP) as usize;
-        let title = kit::panel_section(Icon::Text, t("title_text"), remove, tool == Tool::Title)
-            .child(
-                div()
-                    .h(px(m::KEY))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(m::WELL_KEY_R))
-                    .bg(style::key())
-                    .border_1()
-                    .border_color(style::edge())
-                    .when(!has, |d| d.opacity(0.5))
-                    .child(div().flex_1().min_w_0().child(self.title_input.clone())),
-            )
-            .when_some(ti, |d, ti| {
-                d.child(kit::row(
-                    t("place"),
-                    kit::choice(
-                        "c-place",
-                        Place::ALL.iter().map(|p| Seg::Text(t(p.key()).into())).collect(),
-                        Place::ALL.iter().position(|p| *p == ti.place),
-                        true,
-                        cx.listener(|this, i: &usize, _w, cx| this.set_title_place(Place::ALL[*i], cx)),
-                    ),
-                ))
-                .child(kit::row(
-                    t("length"),
-                    kit::meter(
-                        "c-title-len",
-                        to_step(ti.duration, TITLE_STEP, TITLE_STEP),
-                        title_steps,
-                        format!("{} s", trim_num(ti.duration)),
-                        true,
-                        cx.listener(|this, k: &usize, _w, cx| this.set_title_duration(from_step(*k, TITLE_STEP, TITLE_STEP), cx)),
-                    ),
-                ))
-                .child(kit::row(
-                    t("starts"),
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .child(label(clock_text(ti.start), style::text()).flex_1().font_features(style::tabular()))
-                        .child(Key::new("c-title-here", Icon::MarkIn, t("title_start")).small().el().on_click(cx.listener(|this, _e, _w, cx| this.title_here(cx)))),
-                ))
-            });
+        let title = self.render_text_section(has, cx);
 
         // The sound: keep, mute or replace; the replacement's name.
         let s = &tl.fx.sound;
@@ -474,7 +535,164 @@ impl Cut {
             ))
             .children(sound_name.map(|n| div().flex().items_center().gap(px(8.0)).child(icon(Icon::Music, 12.0, style::faint())).child(label(n, style::muted()).min_w_0().truncate())));
 
-        kit::side_panel("inspector", INSPECTOR_W).h(px(h)).child(clip).child(frame).child(fades).child(title).child(sound)
+        // A selected text brings its section to the top, where it is seen without scrolling.
+        let panel = kit::side_panel("inspector", INSPECTOR_W).h(px(h));
+        if self.text_sel.is_some() {
+            panel.child(title).child(clip).child(frame).child(fades).child(sound)
+        } else {
+            panel.child(clip).child(frame).child(fades).child(title).child(sound)
+        }
+    }
+
+    /// The inspector's text section: which text of how many (with previous and next) and a key to
+    /// add one; the selected text's words, size, colour, weight, alignment, plate, fades, place and
+    /// time; with none selected, how to add or pick one.
+    fn render_text_section(&self, has: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let texts = &self.tl().fx.texts;
+        let n = texts.len();
+        let order = self.text_order();
+        let sel = self.text_sel.and_then(|id| texts.iter().find(|o| o.id == id)).cloned();
+        let at = sel.as_ref().and_then(|o| order.iter().position(|x| x.id == o.id));
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(m::KEY_GAP))
+            .when(n > 0, |d| {
+                d.child(kit::head_value(match at {
+                    Some(i) => format!("{} / {n}", i + 1),
+                    None => n.to_string(),
+                }))
+                .child(Key::new("c-text-prev", Icon::ChevronLeft, t("text_prev")).small().el().on_click(cx.listener(|this, _e, _w, cx| this.step_text(-1, cx))))
+                .child(Key::new("c-text-next", Icon::ChevronRight, t("text_next")).small().el().on_click(cx.listener(|this, _e, _w, cx| this.step_text(1, cx))))
+            })
+            .child(Key::new("c-text-add", Icon::Plus, t("add_text")).keys("T").small().enabled(has).el().on_click(cx.listener(|this, _e, w, cx| this.add_text(w, cx))))
+            .when(sel.is_some(), |d| {
+                d.child(Key::new("c-text-x", Icon::Trash, t("remove_text")).keys("DEL").small().danger().el().on_click(cx.listener(|this, _e, _w, cx| {
+                    if let Some(id) = this.text_sel {
+                        this.delete_text(id, cx);
+                    }
+                })))
+            });
+        let section = kit::panel_section(Icon::Text, t("title_text"), Some(head.into_any_element()), self.tool == Tool::Title || sel.is_some());
+        let Some(o) = sel else {
+            return section.when(has, |d| {
+                d.child(label(t(if n > 0 { "text_pick_hint" } else { "text_hint" }), style::faint())).child(
+                    div().flex().child(kit::text_key("c-text-add-big", Some(Icon::Plus), t("add_text"), false).on_click(cx.listener(|this, _e, w, cx| this.add_text(w, cx)))),
+                )
+            });
+        };
+        let size_steps = ((model::TEXT_SIZE_MAX - model::TEXT_SIZE_MIN) / TEXT_SIZE_STEP).round() as usize + 1;
+        let fade_steps = (model::TEXT_FADE_MAX / TEXT_FADE_STEP).round() as usize + 1;
+        let pct = |v: f64| format!("{}%", trim_num((v * 1000.0).round() / 10.0));
+        let fade_row = |which_in: bool, now: f64| {
+            kit::row(
+                t(if which_in { "t_fade_in" } else { "t_fade_out" }),
+                kit::meter(
+                    if which_in { "c-text-fade-in" } else { "c-text-fade-out" },
+                    to_step(now, 0.0, TEXT_FADE_STEP),
+                    fade_steps,
+                    if now > 0.0 { format!("{} s", trim_num((now * 10.0).round() / 10.0)) } else { "0".into() },
+                    true,
+                    cx.listener(move |this, k: &usize, _w, cx| {
+                        let v = from_step(*k, 0.0, TEXT_FADE_STEP);
+                        this.set_text_prop(move |o| if which_in { o.fade_in = v } else { o.fade_out = v }, cx);
+                    }),
+                ),
+            )
+        };
+        let nudge_row = |is_x: bool, now: f64| {
+            kit::row(
+                t(if is_x { "pos_x" } else { "pos_y" }),
+                kit::stepper(
+                    if is_x { "c-text-x" } else { "c-text-y" },
+                    format!("{:.0}%", now * 100.0),
+                    now > 0.0,
+                    now < 1.0,
+                    cx.listener(move |this, d: &i32, _w, cx| {
+                        let d = *d as f64 / 100.0;
+                        this.set_text_prop(move |o| if is_x { o.x = ((o.x + d) * 100.0).round() / 100.0 } else { o.y = ((o.y + d) * 100.0).round() / 100.0 }, cx);
+                    }),
+                ),
+            )
+        };
+        let inks: Vec<(Rgba, SharedString, SharedString)> = Ink::ALL.iter().map(|i| (ink_rgb(*i), SharedString::from(t(i.key())), SharedString::from(""))).collect();
+        section
+            .child(
+                div()
+                    .h(px(m::KEY))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(m::WELL_KEY_R))
+                    .bg(style::key())
+                    .border_1()
+                    .border_color(style::edge())
+                    .child(div().flex_1().min_w_0().child(self.title_input.clone())),
+            )
+            .child(kit::row(
+                t("size"),
+                kit::meter(
+                    "c-text-size",
+                    to_step(o.size, model::TEXT_SIZE_MIN, TEXT_SIZE_STEP),
+                    size_steps,
+                    pct(o.size),
+                    true,
+                    cx.listener(|this, k: &usize, _w, cx| {
+                        let v = from_step(*k, model::TEXT_SIZE_MIN, TEXT_SIZE_STEP);
+                        this.set_text_prop(move |o| o.size = v, cx);
+                    }),
+                ),
+            ))
+            .child(kit::row(
+                t("color"),
+                kit::swatches("c-text-ink", inks, Ink::ALL.iter().position(|i| *i == o.ink).unwrap_or(0), cx.listener(|this, i: &usize, _w, cx| {
+                    let ink = Ink::ALL[*i];
+                    this.set_text_prop(move |o| o.ink = ink, cx);
+                })),
+            ))
+            .child(kit::row(
+                t("weight"),
+                kit::choice(
+                    "c-text-weight",
+                    Weight::ALL.iter().map(|w| Seg::Text(t(w.key()).into())).collect(),
+                    Weight::ALL.iter().position(|w| *w == o.weight),
+                    true,
+                    cx.listener(|this, i: &usize, _w, cx| {
+                        let w = Weight::ALL[*i];
+                        this.set_text_prop(move |o| o.weight = w, cx);
+                    }),
+                ),
+            ))
+            .child(kit::row(
+                t("align"),
+                kit::choice(
+                    "c-text-align",
+                    Align::ALL.iter().map(|a| Seg::Text(t(a.key()).into())).collect(),
+                    Align::ALL.iter().position(|a| *a == o.align),
+                    true,
+                    cx.listener(|this, i: &usize, _w, cx| {
+                        let a = Align::ALL[*i];
+                        this.set_text_prop(move |o| o.align = a, cx);
+                    }),
+                ),
+            ))
+            .child(kit::row(
+                t("plate"),
+                kit::switch("c-text-plate", o.plate).on_click(cx.listener(|this, _e, _w, cx| this.set_text_prop(|o| o.plate = !o.plate, cx))),
+            ))
+            .child(fade_row(true, o.fade_in))
+            .child(fade_row(false, o.fade_out))
+            .child(nudge_row(true, o.x))
+            .child(nudge_row(false, o.y))
+            .child(kit::row(
+                t("shows"),
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .child(label(format!("{} – {}", clock_text(o.start), clock_text(o.end())), style::text()).flex_1().font_features(style::tabular()))
+                    .child(Key::new("c-text-here", Icon::MarkIn, t("title_start")).small().el().on_click(cx.listener(|this, _e, _w, cx| this.text_here(cx)))),
+            ))
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -647,7 +865,8 @@ impl Cut {
         let play: [(&str, &str); 5] = [("SPACE", t("k_play")), ("J K L", t("k_shuttle")), ("← →", t("k_frame")), ("HOME END", t("k_ends")), ("I O", t("k_marks"))];
         let edit: [(&str, &str); 7] = [("S", t("k_split")), ("DEL", t("k_delete")), ("ALT ← →", t("k_move")), ("X", t("k_clear")), ("CTRL Z", t("k_undo")), ("N", t("k_snap")), ("+ − 0", t("k_zoom"))];
         let app: [(&str, &str); 5] = [("E", t("k_export")), ("A", t("k_ask")), ("CTRL O", t("k_open")), ("F11", t("k_full")), ("?", t("keys"))];
-        let groups: [(&str, &[(&str, &str)]); 4] = [(t("g_play"), &play), (t("g_edit"), &edit), (t("g_tools"), &tools), (t("g_app"), &app)];
+        let text: [(&str, &str); 5] = [("T", t("k_text_add")), ("ENTER", t("k_text_edit")), ("← → ↑ ↓", t("k_text_nudge")), ("CTRL D", t("k_text_copy")), ("DEL", t("k_text_delete"))];
+        let groups: [(&str, &[(&str, &str)]); 5] = [(t("g_play"), &play), (t("g_edit"), &edit), (t("g_text"), &text), (t("g_tools"), &tools), (t("g_app"), &app)];
         scrim.on_click(cx.listener(|this, _e, _w, cx| this.toggle_keymap(cx))).child(body.child(head).child(kit::keymap(&groups)))
     }
 
@@ -770,6 +989,7 @@ impl Render for Cut {
         if more {
             window.request_animation_frame();
         }
+        self.style_inline(cx);
         if !self.title_input.focus_handle(cx).is_focused(window) {
             self.refresh_title_input(window, cx);
         }
@@ -777,7 +997,7 @@ impl Render for Cut {
         let body = if empty {
             self.render_empty(window, cx).into_any_element()
         } else {
-            let stage = Self::stage_size(window);
+            let stage = self.stage_size(window);
             let upper_h = stage.1 + TRANSPORT_H;
             // os-files' body: padded, panes apart by the same padding.
             div()
@@ -851,15 +1071,16 @@ mod tests {
         let n = (model::FADE_MAX / FADE_STEP) as usize + 1;
         assert_eq!(to_step(model::FADE_MAX, 0.0, FADE_STEP), n - 1);
         assert_eq!(from_step(6, 0.0, FADE_STEP), 1.5);
-        // The title: 0.5..10 by 0.5.
-        assert_eq!(to_step(3.0, TITLE_STEP, TITLE_STEP), 5);
-        assert_eq!(from_step(5, TITLE_STEP, TITLE_STEP), 3.0);
+        // A text: its size 0.03..0.25 by 0.005, its fades 0..3 s by 0.1.
+        assert_eq!(to_step(model::TEXT_SIZE, model::TEXT_SIZE_MIN, TEXT_SIZE_STEP), 9);
+        assert_eq!(to_step(model::TEXT_SIZE_MAX, model::TEXT_SIZE_MIN, TEXT_SIZE_STEP), 44);
+        assert_eq!(to_step(model::TEXT_FADE_MAX, 0.0, TEXT_FADE_STEP), 30);
     }
 
     #[test]
     fn the_viewer_keeps_room_at_the_shot_size() {
         // 1320×900: the viewer gets most of the width and a usable height.
-        let (w, h) = Cut::stage_for(1320.0, 900.0);
+        let (w, h) = Cut::stage_for(1320.0, 900.0, 1);
         assert!(w > 900.0 && h > 380.0, "{w}×{h}");
         // Across: padding, rail, gap, viewer, gap, inspector, padding.
         assert_eq!(PAD + RAIL_W + PAD + w + PAD + INSPECTOR_W + PAD, 1320.0);

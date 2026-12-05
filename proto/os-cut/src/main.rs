@@ -1,6 +1,6 @@
 //! os-cut: the OS video editor, the simple case done well. One main track of clips and an audio
 //! track under it, over ffmpeg: open clips (a file, a drop from os-files, "Open with"), trim, split,
-//! reorder and delete them, set a speed, crop to an aspect, turn, fade, put a title over the picture,
+//! reorder and delete them, set a speed, crop to an aspect, turn, fade, put texts over the picture,
 //! mute or replace the sound, and export (Share, High quality, GIF, Audio only), losslessly when the
 //! cut allows it. The agent can propose a cut as an edit list (editlist.rs; os-mcp `video_edit` opens
 //! one here with `--edits`).
@@ -15,7 +15,9 @@
 //! X clear marks, S split, Delete delete (the clip, or the marked range), Alt+← → move the clip,
 //! Ctrl+Z / Ctrl+Shift+Z undo/redo, N snapping, + − 0 zoom, E export (in its sheet: 1-4 pick, Enter
 //! exports), A ask the agent, Ctrl+O open, F11 fullscreen, ? the key map, Esc closes a sheet. The tool
-//! rail (tools.rs): V select, B blade, R ripple trim, C frame, T title, P rate stretch, F fades.
+//! rail (tools.rs): V select, B blade, R ripple trim, C frame, T text (and a new text each press),
+//! P rate stretch, F fades. A selected text (texts.rs): arrows nudge it, Enter edits it, Ctrl+D
+//! copies it, Delete removes it, Esc lets it go.
 #[path = "../../os-files/src/fsops.rs"]
 #[allow(dead_code)]
 mod fsops;
@@ -29,6 +31,7 @@ mod i18n;
 mod media;
 mod model;
 mod probe;
+mod texts;
 #[cfg(test)]
 mod shot;
 mod timeline;
@@ -38,7 +41,7 @@ mod view;
 use gpui::{prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels, RenderImage, TitlebarOptions, Window, WindowBounds, WindowOptions};
 use graph::{Encoder, Preset};
 use i18n::t;
-use model::{Aspect, Doc, Place, Sound, Timeline, Title};
+use model::{Aspect, Doc, Sound, Timeline};
 use os_ui::input::{TextInput, TextInputEvent};
 use os_ui::motion::{Animated, Clock, Presence, Preset as Motion, Spring};
 use probe::Probe;
@@ -145,8 +148,20 @@ pub enum Drag {
     Stretch { idx: usize, x0: f32, len0: f64 },
     /// The fade tool: the fade in (true) or out being dragged.
     Fade { fade_in: bool },
-    /// The title block moved along its lane.
-    TitleMove { x0: f32, start0: f64 },
+    /// A text's clip on the title lane: its body moves it in time, its edges trim its start or end.
+    TextTime { id: u64, edge: TextEdge, x0: f32, start0: f64, end0: f64 },
+    /// A text dragged on the viewer: from where the press was (window px), its anchor then and its
+    /// box then (shares of the picture: left, top, width, height).
+    ViewMove { id: u64, p0: (f32, f32), pos0: (f64, f64), box0: [f64; 4], moved: bool },
+    /// A text's corner handle: its size follows the pointer's distance from the box's middle.
+    ViewScale { id: u64, centre: (f32, f32), d0: f32, size0: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEdge {
+    Start,
+    End,
+    Body,
 }
 
 /// A video in ~/Videos the empty editor offers to open.
@@ -211,7 +226,23 @@ pub struct Cut {
     pub stale: Vec<Arc<RenderImage>>,
     pub ask: Entity<TextInput>,
     pub asking: bool,
+    /// The inspector's field for the selected text's words.
     pub title_input: Entity<TextInput>,
+    /// The field on the viewer while a text is edited in place.
+    pub inline: Entity<TextInput>,
+    /// The text selected (on the viewer or its clip on the title lane).
+    pub text_sel: Option<u64>,
+    /// The text being edited in place on the viewer.
+    pub editing: Option<u64>,
+    /// A text just added whose words are not typed yet: a press with the text tool moves it there
+    /// instead of adding another.
+    pub fresh: Option<u64>,
+    /// The picture (inside the crop) on the viewer, in window px, as last painted.
+    pub picture: Rc<Cell<Bounds<Pixels>>>,
+    /// Each text's words on the viewer, in window px, as last painted.
+    pub text_boxes: Rc<std::cell::RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    /// The guide lines a dragged text snapped to (shares of the picture).
+    pub guides: (Option<f64>, Option<f64>),
     /// The note of an edit list the agent opened here.
     pub agent_note: Option<String>,
     pub places: HashMap<u64, Place2>,
@@ -249,20 +280,57 @@ impl Cut {
     pub fn new(paths: Vec<PathBuf>, edits: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ask = cx.new(|cx| TextInput::new(cx, t("ph_ask")));
         cx.subscribe_in(&ask, window, |this, _e, ev: &TextInputEvent, window, cx| this.on_ask(ev, window, cx)).detach();
-        let title_input = cx.new(|cx| TextInput::new(cx, t("ph_title")));
+        let title_input = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("ph_title"));
+            i.set_single_line(cx);
+            i
+        });
         cx.subscribe_in(&title_input, window, |this, input, ev: &TextInputEvent, window, cx| match ev {
-            TextInputEvent::Submit(text) => {
-                this.set_title_text(text.clone(), cx);
+            TextInputEvent::Submit(_) | TextInputEvent::Cancel => {
+                this.end_field(cx);
                 window.focus(&this.focus, cx);
             }
-            TextInputEvent::Cancel => window.focus(&this.focus, cx),
             TextInputEvent::Changed => {
                 let text = input.read(cx).text().to_string();
-                this.set_title_text(text, cx);
+                if let Some(id) = this.text_sel {
+                    this.type_words(id, text, cx);
+                }
             }
             _ => {}
         })
         .detach();
+        let inline = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("ph_title"));
+            i.set_single_line(cx);
+            i
+        });
+        cx.subscribe_in(&inline, window, |this, input, ev: &TextInputEvent, window, cx| match ev {
+            TextInputEvent::Submit(_) | TextInputEvent::Cancel => this.commit_inline(window, cx),
+            TextInputEvent::Changed => {
+                let text = input.read(cx).text().to_string();
+                if let Some(id) = this.editing {
+                    if this.tl().text(id).is_some_and(|o| o.text != text) {
+                        this.fresh = None;
+                    }
+                    this.type_words(id, text, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        // A click elsewhere ends the typing (the field lets go of the keyboard).
+        let weak = cx.entity().downgrade();
+        title_input.update(cx, |i, _| {
+            let weak = weak.clone();
+            i.on_blur(move |_, _w, cx| {
+                let _ = weak.update(cx, |v, cx| v.end_field(cx));
+            })
+        });
+        inline.update(cx, |i, _| {
+            i.on_blur(move |_, w, cx| {
+                let _ = weak.update(cx, |v, cx| v.commit_inline(w, cx));
+            })
+        });
         let mut v = Self {
             focus: cx.focus_handle(),
             sources: Vec::new(),
@@ -290,6 +358,13 @@ impl Cut {
             ask,
             asking: false,
             title_input,
+            inline,
+            text_sel: None,
+            editing: None,
+            fresh: None,
+            picture: Rc::new(Cell::new(Bounds::default())),
+            text_boxes: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            guides: (None, None),
             agent_note: None,
             places: HashMap::new(),
             sound_wave: None,
@@ -527,8 +602,17 @@ impl Cut {
                 self.selected = None;
             }
         }
+        self.forget_gone_texts();
         self.seek(self.playhead, false, cx);
         cx.notify();
+    }
+
+    /// Lets go of texts that are no longer on the cut (an undo, a delete).
+    fn forget_gone_texts(&mut self) {
+        let kept = |id: Option<u64>, tl: &Timeline| id.filter(|id| tl.text(*id).is_some());
+        self.text_sel = kept(self.text_sel, &self.doc.tl);
+        self.editing = kept(self.editing, &self.doc.tl);
+        self.fresh = kept(self.fresh, &self.doc.tl);
     }
 
     /// The springs follow the timeline (`snap`: no glide, as for a direct drag).
@@ -589,8 +673,12 @@ impl Cut {
         }
     }
 
-    /// Deletes the marked range when both marks are set, else the target clip.
+    /// Deletes the selected text, else the marked range when both marks are set, else the target clip.
     pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.text_sel {
+            self.delete_text(id, cx);
+            return;
+        }
         if let (Some(a), Some(b)) = self.marks {
             if self.edit(|tl| tl.delete_range(a, b), cx) {
                 self.marks = (None, None);
@@ -665,75 +753,6 @@ impl Cut {
         );
     }
 
-    /// The title follows its input as it is typed (one undo step per change of text).
-    fn set_title_text(&mut self, text: String, cx: &mut Context<Self>) {
-        let text = text.trim().chars().filter(|c| !c.is_control()).take(editlist::TITLE_MAX).collect::<String>();
-        let at = self.playhead;
-        let len = self.tl().duration();
-        let cur = self.tl().fx.title.clone();
-        if cur.as_ref().map(|t| t.text.as_str()).unwrap_or("") == text {
-            return;
-        }
-        self.doc.edit(|tl| {
-            tl.fx.title = if text.is_empty() {
-                None
-            } else {
-                Some(match cur {
-                    Some(t) => Title { text, ..t },
-                    None => Title { text, start: at.min((len - 0.5).max(0.0)), duration: 3.0, place: Place::Center },
-                })
-            };
-            true
-        });
-        cx.notify();
-    }
-
-    pub fn set_title_place(&mut self, p: Place, cx: &mut Context<Self>) {
-        self.edit(
-            |tl| match tl.fx.title.as_mut() {
-                Some(t) => {
-                    t.place = p;
-                    true
-                }
-                None => false,
-            },
-            cx,
-        );
-    }
-
-    pub fn set_title_duration(&mut self, d: f64, cx: &mut Context<Self>) {
-        self.edit(
-            |tl| match tl.fx.title.as_mut() {
-                Some(t) => {
-                    t.duration = d;
-                    true
-                }
-                None => false,
-            },
-            cx,
-        );
-    }
-
-    /// Moves the title to start at the playhead.
-    pub fn title_here(&mut self, cx: &mut Context<Self>) {
-        let at = self.playhead;
-        self.edit(
-            |tl| match tl.fx.title.as_mut() {
-                Some(t) => {
-                    t.start = at;
-                    true
-                }
-                None => false,
-            },
-            cx,
-        );
-    }
-
-    pub fn remove_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(|tl| tl.fx.title.take().is_some(), cx);
-        self.title_input.update(cx, |i, cx| i.clear(window, cx));
-    }
-
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.doc.undo() {
             self.after_change(cx);
@@ -745,13 +764,6 @@ impl Cut {
         if self.doc.redo() {
             self.after_change(cx);
             self.refresh_title_input(window, cx);
-        }
-    }
-
-    pub fn refresh_title_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.tl().fx.title.as_ref().map(|t| t.text.clone()).unwrap_or_default();
-        if self.title_input.read(cx).text() != text {
-            self.title_input.update(cx, |i, cx| i.set_text(text, window, cx));
         }
     }
 
@@ -782,41 +794,24 @@ impl Cut {
         cx.notify();
     }
 
-    /// The title tool's press on the picture: a title at the playhead (the one there is moves to it),
-    /// its text field focused to type over the placeholder words.
-    pub fn place_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.tl().duration();
-        if len <= 0.0 {
-            return;
-        }
-        let start = self.playhead.min((len - 0.5).max(0.0));
-        let text = t("title_default").to_string();
-        self.edit(
-            |tl| {
-                match tl.fx.title.as_mut() {
-                    Some(ti) => ti.start = start,
-                    None => tl.fx.title = Some(Title { text, start, duration: 3.0f64.min(len - start).max(0.5), place: Place::Bottom }),
-                }
-                true
-            },
-            cx,
-        );
-        self.refresh_title_input(window, cx);
-        window.focus(&self.title_input.focus_handle(cx), cx);
-    }
-
     // ------------------------------------------------------------------ the playhead and the picture
 
-    /// Snapping targets: the cuts, the marks and (for a drag) the playhead.
+    /// Snapping targets: the cuts, the marks, the texts' ends and (for a drag) the playhead.
     pub fn snap_targets(&self, with_playhead: bool) -> Vec<f64> {
+        self.snap_targets_but(with_playhead, None)
+    }
+
+    /// The same without one text's own ends (the one being dragged).
+    pub fn snap_targets_but(&self, with_playhead: bool, text: Option<u64>) -> Vec<f64> {
         let mut v = self.tl().edges();
         v.extend(self.marks.0);
         v.extend(self.marks.1);
         if with_playhead {
             v.push(self.playhead);
         }
-        if let Some(t) = &self.tl().fx.title {
-            v.push(t.start);
+        for o in self.tl().fx.texts.iter().filter(|o| Some(o.id) != text) {
+            v.push(o.start);
+            v.push(o.end());
         }
         v
     }
@@ -1237,7 +1232,7 @@ impl Cut {
         let clips: Vec<String> = probes.iter().enumerate().map(|(i, p)| format!("source {i} \"{}\": {}", p.path.display(), p.summary())).collect();
         format!(
             "In the video editor (os-cut) I am cutting {}. The cut now, as an os-cut edit list: {}. The playhead is at {:.2}s of {:.2}s. {question} \
-             Suggest edits, and to apply them call the os tool video_edit with path \"{}\" and edits: a complete edit list (sources, clips with in/out in source seconds and speed 0.5 to 2, aspect source|16:9|9:16|1:1, rotate, fade, title, audio, note); it opens in os-cut for me to review and export.",
+             Suggest edits, and to apply them call the os tool video_edit with path \"{}\" and edits: a complete edit list (sources, clips with in/out in source seconds and speed 0.5 to 2, aspect source|16:9|9:16|1:1, rotate, fade, texts (each text, start, duration, x, y, size, color, weight, align, plate, fade), audio, note); it opens in os-cut for me to review and export.",
             clips.join("; "),
             list.to_json(),
             self.playhead,
@@ -1307,7 +1302,7 @@ impl Cut {
         if self.asking {
             return;
         }
-        if self.title_input.focus_handle(cx).is_focused(window) {
+        if self.title_input.focus_handle(cx).is_focused(window) || self.inline.focus_handle(cx).is_focused(window) {
             return;
         }
         let ks = &ev.keystroke;
@@ -1345,8 +1340,39 @@ impl Cut {
         if !ctrl && !alt {
             if let Some(tool) = Tool::from_key(&ks.key) {
                 if !self.tl().clips.is_empty() {
-                    self.set_tool(tool, cx);
+                    // T: the text tool, and a new text every time.
+                    if tool == Tool::Title {
+                        self.text_tool(window, cx);
+                    } else {
+                        self.set_tool(tool, cx);
+                    }
                 }
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // A selected text takes the arrows (a nudge), Enter (edit it), Ctrl+D (a copy), Delete and Esc.
+        if let Some(id) = self.text_sel.filter(|_| !alt) {
+            let handled = match ks.key.as_str() {
+                "left" | "right" | "up" | "down" => {
+                    self.nudge_text(id, ks.key.as_str(), shift, cx);
+                    true
+                }
+                "enter" => {
+                    self.begin_inline(id, window, cx);
+                    true
+                }
+                "d" if ctrl => {
+                    self.duplicate_text(id, cx);
+                    true
+                }
+                "escape" => {
+                    self.select_text(None, cx);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
                 cx.stop_propagation();
                 return;
             }

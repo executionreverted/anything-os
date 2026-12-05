@@ -108,7 +108,7 @@ fn edited(v: &mut Cut) {
     tl.add(0, 0.0, 2.6, 1.0);
     tl.add(1, 0.4, 3.6, 1.0);
     tl.add(0, 3.0, 6.0, 1.5);
-    tl.fx.title = Some(Title { text: "Summer, the long way".into(), start: 1.2, duration: 3.0, place: Place::Bottom });
+    tl.add_text(model::Overlay::new("Summer, the long way", 1.2, 3.0, 0.5, 0.85));
     v.doc = Doc::new(tl);
     v.doc.edit(|tl| {
         tl.fx.aspect = Aspect::Square;
@@ -170,6 +170,61 @@ fn shot() {
     shoot(&mut cx, &out, "cut-title", |v, w, cx| {
         main_at(Tool::Title)(v, w, cx);
         frame_at(v, 2.4);
+    })
+    .unwrap();
+    // Texts: two on the picture, one selected and snapped to the centre line (its guide drawn).
+    shoot(&mut cx, &out, "cut-texts", |v, w, cx| {
+        main_at(Tool::Select)(v, w, cx);
+        let mut day = model::Overlay::new("Day one", 1.0, 3.0, 0.08, 0.14);
+        (day.align, day.ink, day.weight, day.plate, day.size) = (model::Align::Left, model::Ink::Yellow, model::Weight::Bold, true, 0.05);
+        v.doc.edit(|tl| {
+            tl.add_text(day);
+            true
+        });
+        let first = v.tl().fx.texts[0].id;
+        v.doc.tl.move_text(first, 0.5, 0.62);
+        v.text_sel = Some(first);
+        v.selected = None;
+        v.guides = (Some(0.5), None);
+        frame_at(v, 2.4);
+        v.refresh_title_input(w, cx);
+    })
+    .unwrap();
+    // The title lane with three texts that overlap in time: three rows.
+    shoot(&mut cx, &out, "cut-texts-lane", |v, w, cx| {
+        main_at(Tool::Title)(v, w, cx);
+        v.doc.edit(|tl| {
+            tl.add_text(model::Overlay::new("Day one", 0.6, 2.5, 0.5, 0.15));
+            tl.add_text(model::Overlay::new("The pier", 2.0, 3.6, 0.5, 0.5));
+            tl.add_text(model::Overlay::new("Home", 6.2, 1.5, 0.5, 0.85));
+            true
+        });
+        v.text_sel = Some(v.tl().fx.texts[2].id);
+        v.selected = None;
+        frame_at(v, 2.6);
+        v.refresh_title_input(w, cx);
+    })
+    .unwrap();
+    // The inspector with a text selected: a yellow bold one on a plate, aligned left.
+    shoot(&mut cx, &out, "cut-texts-inspector", |v, w, cx| {
+        main_at(Tool::Select)(v, w, cx);
+        let id = v.tl().fx.texts[0].id;
+        v.doc.edit(|tl| {
+            tl.edit_text(id, |o| {
+                (o.ink, o.weight, o.plate, o.align, o.x, o.y, o.size) = (model::Ink::Yellow, model::Weight::Bold, true, model::Align::Left, 0.06, 0.12, 0.06);
+            })
+        });
+        v.text_sel = Some(id);
+        v.selected = None;
+        frame_at(v, 2.4);
+        v.refresh_title_input(w, cx);
+    })
+    .unwrap();
+    // A text being typed in place, right after the text tool's press.
+    shoot(&mut cx, &out, "cut-texts-typing", |v, w, cx| {
+        main_at(Tool::Title)(v, w, cx);
+        frame_at(v, 2.4);
+        v.add_text_at(0.5, 0.4, w, cx);
     })
     .unwrap();
     shoot(&mut cx, &out, "cut-fade", |v, w, cx| {

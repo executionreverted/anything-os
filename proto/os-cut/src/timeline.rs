@@ -1,10 +1,10 @@
 //! The timeline panel: its key strip (split, delete, snapping, the selection, zoom), the lane heads
-//! and the lanes: a ruler with the playhead's time flag, the title on its own lane, the main track
+//! and the lanes: a ruler with the playhead's time flag, the texts on the title lane, the main track
 //! (each clip a name band over a filmstrip, with trim handles, its speed and the fade ramps) and the
 //! sound (the waveform in dots, the dot-matrix language of the OS). Over them: the marked range, the
 //! snap guide and the blade's line. What a press does follows the tool on the rail (tools.rs).
 use super::*;
-use crate::tools::lanes::{self, Lane};
+use crate::tools::lanes::{self, Lane, Lanes};
 use crate::tools::{blade_ok, fade_at, fade_side, stretch_speed, trim_in_side};
 use gpui::{canvas, div, fill, img, point, size, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Rgba, ScrollDelta, ScrollEvent, SharedString, StyledImage};
 use os_ui::icons::{icon, Icon};
@@ -17,8 +17,10 @@ pub const BAR_H: f32 = 40.0;
 pub const INNER: f32 = 10.0;
 /// The lane heads' column.
 pub const HEAD_W: f32 = 108.0;
-/// The whole panel's height.
-pub const PANEL_H: f32 = BAR_H + INNER * 1.5 + lanes::H;
+/// The whole panel's height with `rows` title rows.
+pub fn panel_h(rows: usize) -> f32 {
+    BAR_H + INNER * 1.5 + Lanes::new(rows).h
+}
 /// How near a clip's edge a press trims it (select tool).
 const EDGE_PX: f32 = 7.0;
 /// Waveform dots: size, pitch, rows.
@@ -94,6 +96,41 @@ impl Cut {
         self.snap_to(t, &targets)
     }
 
+    /// The lanes as the texts stack this frame.
+    pub fn lanes(&self) -> Lanes {
+        Lanes::new(model::text_rows(&self.tl().fx.texts).1)
+    }
+
+    /// The text clip on title row `row` under track x (the one drawn on top), with its edges in px.
+    fn text_clip_at(&self, row: usize, x: f32, pps: f32) -> Option<(model::Overlay, f32, f32)> {
+        let texts = &self.tl().fx.texts;
+        let (rows, _) = model::text_rows(texts);
+        let last = self.lanes().rows - 1;
+        texts.iter().zip(rows).rev().filter(|(_, r)| (*r).min(last) == row).find_map(|(o, _)| {
+            let (a, z) = (self.x_of(o.start, pps), self.x_of(o.end(), pps));
+            (x >= a - 1.0 && x <= z + 1.0).then(|| (o.clone(), a, z))
+        })
+    }
+
+    /// Drags a text's clip in time (its body) or trims its start or end, snapping.
+    fn drag_text_time(&mut self, id: u64, edge: TextEdge, x0: f32, start0: f64, end0: f64, x: f32, pps: f32) {
+        let dur = self.tl().duration();
+        let targets = self.snap_targets_but(true, Some(id));
+        let dt = ((x - x0) / pps) as f64;
+        let len = end0 - start0;
+        let (start, end) = match edge {
+            TextEdge::Body => {
+                let s = self.snap_to(start0 + dt, &targets);
+                let s = if self.snap_hit.is_some() { s } else { self.snap_to(end0 + dt, &targets) - len };
+                let s = s.clamp(0.0, (dur - len).max(0.0));
+                (s, s + len)
+            }
+            TextEdge::Start => (self.snap_to(start0 + dt, &targets).clamp(0.0, end0 - model::TEXT_MIN_LEN), end0),
+            TextEdge::End => (start0, self.snap_to(end0 + dt, &targets).clamp(start0 + model::TEXT_MIN_LEN, dur)),
+        };
+        self.doc.tl.time_text(id, start, end - start);
+    }
+
     /// The clip under track x, with its index and edges in px.
     fn clip_at(&self, x: f32, pps: f32) -> Option<(usize, f32, f32)> {
         let starts = self.tl().starts();
@@ -112,17 +149,25 @@ impl Cut {
         let pps = self.pps(self.track_w);
         let t = self.t_of(x, pps);
         let dur = self.tl().duration();
-        match lanes::at(y) {
-            Lane::Title => {
-                if let Some(ti) = self.tl().fx.title.clone() {
-                    let (a, z) = (self.x_of(ti.start, pps), self.x_of(ti.start + ti.duration, pps));
-                    if x >= a && x <= z {
-                        self.doc.begin();
-                        self.drag = Some(Drag::TitleMove { x0: x, start0: ti.start });
-                        cx.notify();
-                        return;
-                    }
+        match self.lanes().at(y) {
+            Lane::Title(row) => {
+                // A text's clip: select it and show it; its edges trim it, its body moves it.
+                if let Some((o, a, z)) = self.text_clip_at(row, x, pps) {
+                    self.select_text(Some(o.id), cx);
+                    self.seek_into(o.id, cx);
+                    let edge = if x - a <= EDGE_PX && z - a > EDGE_PX * 3.0 {
+                        TextEdge::Start
+                    } else if z - x <= EDGE_PX {
+                        TextEdge::End
+                    } else {
+                        TextEdge::Body
+                    };
+                    self.doc.begin();
+                    self.drag = Some(Drag::TextTime { id: o.id, edge, x0: x, start0: o.start, end0: o.end() });
+                    cx.notify();
+                    return;
                 }
+                self.select_text(None, cx);
             }
             Lane::Video if self.tool == Tool::Fade && dur > 0.0 => {
                 self.doc.begin();
@@ -136,6 +181,7 @@ impl Cut {
                 if let Some((i, x0, x1)) = self.clip_at(x, pps) {
                     let c = self.tl().clips[i].clone();
                     self.selected = Some(c.id);
+                    self.text_sel = None;
                     match self.tool {
                         Tool::Blade => {
                             let at = self.snapped(t, true);
@@ -200,7 +246,7 @@ impl Cut {
         let (x, y) = self.local(ev.position);
         // The blade's line follows the pointer over the main track.
         if self.drag.is_none() {
-            let hover = (self.tool == Tool::Blade && lanes::at(y) == Lane::Video && (0.0..=self.track_w).contains(&x)).then_some(x);
+            let hover = (self.tool == Tool::Blade && self.lanes().at(y) == Lane::Video && (0.0..=self.track_w).contains(&x)).then_some(x);
             if hover != self.hover_x {
                 self.hover_x = hover;
                 cx.notify();
@@ -255,18 +301,11 @@ impl Cut {
                 self.drag_fade(fade_in, t);
                 cx.notify();
             }
-            Drag::TitleMove { x0, start0 } => {
-                let dur = self.tl().duration();
-                let mut targets = self.tl().edges();
-                targets.extend(self.marks.0);
-                targets.extend(self.marks.1);
-                targets.push(self.playhead);
-                let start = self.snap_to(start0 + ((x - x0) / pps) as f64, &targets).clamp(0.0, (dur - 0.1).max(0.0));
-                if let Some(ti) = self.doc.tl.fx.title.as_mut() {
-                    ti.start = start;
-                }
+            Drag::TextTime { id, edge, x0, start0, end0 } => {
+                self.drag_text_time(id, edge, x0, start0, end0, x, pps);
                 cx.notify();
             }
+            Drag::ViewMove { .. } | Drag::ViewScale { .. } => {}
             Drag::Move { id, x0, moved, .. } => {
                 self.drag = Some(Drag::Move { id, x0, x, moved: moved || (x - x0).abs() > 4.0 });
                 cx.notify();
@@ -275,11 +314,16 @@ impl Cut {
     }
 
     pub fn on_up(&mut self, cx: &mut Context<Self>) {
+        // A drag on the viewer ends there (texts.rs).
+        if matches!(self.drag, Some(Drag::ViewMove { .. } | Drag::ViewScale { .. })) {
+            return;
+        }
         let Some(drag) = self.drag.take() else { return };
         self.snap_hit = None;
         match drag {
+            Drag::ViewMove { .. } | Drag::ViewScale { .. } => {}
             Drag::Scrub => self.seek(self.playhead, false, cx),
-            Drag::TrimIn { .. } | Drag::TrimOut { .. } | Drag::Stretch { .. } | Drag::Fade { .. } | Drag::TitleMove { .. } => {
+            Drag::TrimIn { .. } | Drag::TrimOut { .. } | Drag::Stretch { .. } | Drag::Fade { .. } | Drag::TextTime { .. } => {
                 self.doc.end();
                 self.sync_places(true);
                 self.seek(self.playhead, false, cx);
@@ -358,6 +402,11 @@ impl Cut {
             let name = self.sources.get(c.source).map(|s| s.probe.name()).unwrap_or_default();
             format!("{} {} / {} · {name} · {}", t("clip"), i + 1, self.tl().clips.len(), view::secs_text(c.len()))
         });
+        let sel = sel.or_else(|| {
+            let order = self.text_order();
+            let i = self.text_sel.and_then(|id| order.iter().position(|o| o.id == id))?;
+            Some(format!("{} {} / {} · {} · {}", t("text"), i + 1, order.len(), order[i].text, view::secs_text(order[i].duration)))
+        });
         div()
             .h(px(BAR_H))
             .flex_none()
@@ -392,6 +441,7 @@ impl Cut {
     /// The lane heads: what each lane holds; the sound's head mutes it.
     fn render_heads(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has = !self.tl().clips.is_empty();
+        let ln = self.lanes();
         let head = |ic: Icon, words: &'static str, top: f32, h: f32| {
             div()
                 .absolute()
@@ -416,11 +466,11 @@ impl Cut {
             .relative()
             .flex_none()
             .w(px(HEAD_W))
-            .h(px(lanes::H))
-            .child(head(Icon::Text, "lane_title", lanes::TITLE_Y, lanes::TITLE))
-            .child(head(Icon::Film, "lane_video", lanes::VIDEO_Y, lanes::VIDEO))
+            .h(px(ln.h))
+            .child(head(Icon::Text, "lane_title", lanes::TITLE_Y, ln.title))
+            .child(head(Icon::Film, "lane_video", ln.video_y, lanes::VIDEO))
             .child(
-                head(sound_icon, "lane_sound", lanes::AUDIO_Y, lanes::AUDIO).child(
+                head(sound_icon, "lane_sound", ln.audio_y, lanes::AUDIO).child(
                     Key::new("c-lane-mute", Icon::VolumeOff, t("mute"))
                         .small()
                         .on(muted)
@@ -433,6 +483,7 @@ impl Cut {
 
     pub fn render_timeline(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let tw = self.track_w;
+        let ln = self.lanes();
         let pps = self.pps(tw);
         let tl = self.tl().clone();
         let starts = tl.starts();
@@ -492,30 +543,53 @@ impl Cut {
         .w(px(tw))
         .h(px(lanes::RULER));
 
-        // The title lane: the title as a block, a key cap, with the lit seam under the title tool (os-files' latched key).
-        let title_block = tl.fx.title.as_ref().map(|ti| {
-            let (a, z) = ((ti.start - view_start) as f32 * pps, ((ti.start + ti.duration).min(dur) - view_start) as f32 * pps);
-            let lit = self.tool == Tool::Title || matches!(drag, Some(Drag::TitleMove { .. }));
-            let ink = style::text();
-            div()
-                .absolute()
-                .left(px(a))
-                .top(px(lanes::TITLE_Y + 2.0))
-                .w(px((z - a).max(4.0)))
-                .h(px(lanes::TITLE - 4.0))
-                .px(px(6.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .overflow_hidden()
-                .rounded(px(style::RADIUS_KEY))
-                .bg(style::key())
-                .border_1()
-                .border_color(if lit { style::edge_lit() } else { style::edge() })
-                .cursor_grab()
-                .child(icon(Icon::Text, 11.0, ink))
-                .child(label(ti.text.clone(), ink).truncate())
-        });
+        // The title lane: each text a key cap on its row (texts that overlap in time stack); the
+        // selected one inverted like a selected clip's head, its edges trim it.
+        let (rows, _) = model::text_rows(&tl.fx.texts);
+        let title_blocks: Vec<gpui::AnyElement> = tl
+            .fx
+            .texts
+            .iter()
+            .zip(rows)
+            .filter_map(|(o, row)| {
+                let (a, z) = ((o.start - view_start) as f32 * pps, (o.end().min(dur) - view_start) as f32 * pps);
+                if z < 0.0 || a > tw {
+                    return None;
+                }
+                let sel = self.text_sel == Some(o.id);
+                let (bg, ink) = if sel { (style::text(), style::bg()) } else { (style::key(), style::text()) };
+                let w = (z - a).max(4.0);
+                let edge = |left: bool| {
+                    let d = div().absolute().top_0().bottom_0().w(px(EDGE_PX)).cursor(gpui::CursorStyle::ResizeLeftRight);
+                    if left {
+                        d.left_0()
+                    } else {
+                        d.right_0()
+                    }
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(a))
+                        .top(px(ln.row_y(row) + 2.0))
+                        .w(px(w))
+                        .h(px(lanes::TITLE_ROW - 4.0))
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .overflow_hidden()
+                        .rounded(px(style::RADIUS_KEY))
+                        .bg(bg)
+                        .when(!sel, |d| d.border_1().border_color(style::edge()))
+                        .cursor_grab()
+                        .child(icon(Icon::Text, 11.0, ink))
+                        .child(label(o.text.clone(), ink).truncate())
+                        .when(w > EDGE_PX * 3.0, |d| d.child(edge(true)).child(edge(false)))
+                        .into_any_element(),
+                )
+            })
+            .collect();
 
         // The main track.
         let mut clips: Vec<gpui::AnyElement> = Vec::new();
@@ -642,7 +716,7 @@ impl Cut {
         let video = div()
             .absolute()
             .left_0()
-            .top(px(lanes::VIDEO_Y))
+            .top(px(ln.video_y))
             .w(px(tw))
             .h(px(lanes::VIDEO))
             .children(clips)
@@ -712,13 +786,13 @@ impl Cut {
         )
         .absolute()
         .left_0()
-        .top(px(lanes::AUDIO_Y))
+        .top(px(ln.audio_y))
         .w(px(tw))
         .h(px(lanes::AUDIO));
 
         // Over everything: the fade ramps, the marked range, the snap guide, the blade's line and the
         // playhead.
-        let full_h = lanes::H;
+        let full_h = ln.h;
         let marks = self.marks;
         let mark_x = |t: Option<f64>| t.map(|t| (t - view_start) as f32 * pps);
         let (mi, mo) = (mark_x(marks.0), mark_x(marks.1));
@@ -736,7 +810,7 @@ impl Cut {
                 let clip_x = |x: f32| x.clamp(0.0, tw);
                 // Fade ramps: black stepping down over the picture (in) and up again (out).
                 let (f0, f1, g0, g1) = fade_x;
-                let vy = lanes::VIDEO_Y + lanes::CLIP_HEAD;
+                let vy = ln.video_y + lanes::CLIP_HEAD;
                 let vh = lanes::VIDEO - lanes::CLIP_HEAD;
                 if fades.0 > 0.0 {
                     let step = (f1 - f0) / RAMP as f32;
@@ -772,7 +846,7 @@ impl Cut {
                     }
                 }
                 if let Some(x) = blade_x.filter(|x| *x >= 0.0 && *x <= tw) {
-                    window.paint_quad(fill(at(x - 0.5, lanes::VIDEO_Y - 2.0, 1.0, lanes::VIDEO + 4.0), ink));
+                    window.paint_quad(fill(at(x - 0.5, ln.video_y - 2.0, 1.0, lanes::VIDEO + 4.0), ink));
                 }
                 if let Some(x) = snap_x.filter(|x| *x >= 0.0 && *x <= tw) {
                     window.paint_quad(fill(at(x - 0.5, lanes::RULER - 2.0, 1.0, full_h - lanes::RULER + 2.0), hot));
@@ -810,7 +884,7 @@ impl Cut {
         // The fade handles under the fade tool.
         let fade_handles = (self.tool == Tool::Fade && has).then(|| {
             let (_, f1, g0, _) = fade_x;
-            let knob = |x: f32| div().absolute().left(px(x - 5.0)).top(px(lanes::VIDEO_Y + lanes::CLIP_HEAD - 5.0)).size(px(10.0)).rounded_full().bg(style::accent()).border_2().border_color(style::bg());
+            let knob = |x: f32| div().absolute().left(px(x - 5.0)).top(px(ln.video_y + lanes::CLIP_HEAD - 5.0)).size(px(10.0)).rounded_full().bg(style::accent()).border_2().border_color(style::bg());
             div().absolute().inset_0().child(knob(f1.clamp(0.0, tw))).child(knob(g0.clamp(0.0, tw)))
         });
 
@@ -819,12 +893,12 @@ impl Cut {
             .flex_none()
             .w(px(tw))
             .h(px(full_h))
-            .child(well(lanes::TITLE_Y, lanes::TITLE))
-            .child(well(lanes::VIDEO_Y, lanes::VIDEO))
-            .child(well(lanes::AUDIO_Y, lanes::AUDIO))
+            .child(well(lanes::TITLE_Y, ln.title))
+            .child(well(ln.video_y, lanes::VIDEO))
+            .child(well(ln.audio_y, lanes::AUDIO))
             .child(ruler)
             .children(labels)
-            .children(title_block)
+            .children(title_blocks)
             .child(video)
             .child(audio)
             .child(overlay)
@@ -835,7 +909,7 @@ impl Cut {
         kit::pane()
             .id("timeline")
             .flex_none()
-            .h(px(PANEL_H))
+            .h(px(panel_h(ln.rows)))
             .flex()
             .flex_col()
             .child(self.render_bar(cx))
@@ -920,7 +994,7 @@ mod tests {
 
     #[test]
     fn the_panel_holds_its_lanes() {
-        assert_eq!(PANEL_H, BAR_H + INNER * 1.5 + lanes::H);
-        assert!(PANEL_H < 260.0, "the timeline leaves the viewer most of a 900 px window");
+        assert_eq!(panel_h(1), BAR_H + INNER * 1.5 + Lanes::new(1).h);
+        assert!(panel_h(lanes::TITLE_ROWS_MAX) < 290.0, "the timeline leaves the viewer most of a 900 px window, even with stacked texts");
     }
 }

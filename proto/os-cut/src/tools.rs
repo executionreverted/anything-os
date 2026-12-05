@@ -1,8 +1,9 @@
 //! The editor's tools and the arithmetic behind them, kept apart from drawing so it can be tested:
 //! the tool rail (what a press on the timeline does under each tool), the rate stretch and fade
-//! drags, the trim edge a press picks, the timeline's lanes, and the export size estimate.
+//! drags, the trim edge a press picks, where new texts go and how far a nudge moves one, the
+//! timeline's lanes, and the export size estimate.
 use crate::graph::Preset;
-use crate::model::{FADE_MAX, MIN_LEN, SPEED_MAX, SPEED_MIN};
+use crate::model::{FADE_MAX, MIN_LEN, SPEED_MAX, SPEED_MIN, TEXT_LEN, TEXT_MIN_LEN};
 
 /// The tool rail. Each tool changes what a press on the timeline does, and lights the inspector
 /// section it works with.
@@ -16,7 +17,7 @@ pub enum Tool {
     Trim,
     /// The frame: aspect and rotation (the crop is drawn on the viewer).
     Crop,
-    /// The title: a press on the viewer puts one at the playhead.
+    /// Text: a press on the viewer adds a text there, at the playhead (one more each time).
     Title,
     /// Rate stretch: dragging a clip's right edge changes its speed, not its content.
     Speed,
@@ -102,44 +103,99 @@ pub fn blade_ok(offset: f64, len: f64) -> bool {
     offset >= MIN_LEN && len - offset >= MIN_LEN
 }
 
-/// The timeline's lanes, top to bottom (px from the panel's inner top).
+/// An arrow key's nudge of a text, in shares of a picture `px` pixels across on the viewer: a pixel,
+/// ten with Shift.
+pub fn nudge_step(shift: bool, px: f32) -> f64 {
+    (if shift { 10.0 } else { 1.0 }) / px.max(1.0) as f64
+}
+
+/// Where a text added from the key or the inspector goes: the lower third's middle, a row higher for
+/// each text already there at that time (`taken`: their anchors).
+pub fn new_text_spot(taken: &[(f64, f64)]) -> (f64, f64) {
+    let mut k = 0.0;
+    loop {
+        // Rows 0.1 apart from 0.82 up, as exact as the literals.
+        let y = (82.0 - 10.0 * k) / 100.0;
+        if y <= 0.12 || !taken.iter().any(|(tx, ty)| (tx - 0.5).abs() < 0.05 && (ty - y).abs() < 0.05) {
+            return (0.5, y);
+        }
+        k += 1.0;
+    }
+}
+
+/// When a new text at the playhead shows: from the playhead for `TEXT_LEN`, or to the end of the clip
+/// under it when that comes sooner (but not within a second), kept on a cut `dur` long.
+pub fn new_text_time(playhead: f64, dur: f64, clip_end: f64) -> (f64, f64) {
+    let to_cut = clip_end - playhead;
+    let len = if to_cut >= 1.0 { to_cut.min(TEXT_LEN) } else { TEXT_LEN };
+    let len = len.min(dur).max(TEXT_MIN_LEN);
+    (playhead.min(dur - len).max(0.0), len)
+}
+
+/// The timeline's lanes, top to bottom (px from the panel's inner top). The title lane has a row for
+/// each set of texts that overlap in time (model::text_rows), so it grows as they stack.
 pub mod lanes {
     pub const RULER: f32 = 24.0;
-    pub const TITLE: f32 = 22.0;
+    /// One row of the title lane.
+    pub const TITLE_ROW: f32 = 20.0;
+    /// The rows the title lane shows at most; deeper overlap shares the last row.
+    pub const TITLE_ROWS_MAX: usize = 3;
     pub const VIDEO: f32 = 70.0;
     pub const AUDIO: f32 = 40.0;
     pub const GAP: f32 = 4.0;
     /// The clip's name band over its filmstrip.
     pub const CLIP_HEAD: f32 = 16.0;
-
     pub const TITLE_Y: f32 = RULER + GAP;
-    pub const VIDEO_Y: f32 = TITLE_Y + TITLE + GAP;
-    pub const AUDIO_Y: f32 = VIDEO_Y + VIDEO + GAP;
-    pub const H: f32 = AUDIO_Y + AUDIO;
 
-    /// The lane under `y`.
+    /// The lane under a point.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Lane {
         Ruler,
-        Title,
+        /// The title lane's row.
+        Title(usize),
         Video,
         Audio,
         None,
     }
 
-    pub fn at(y: f32) -> Lane {
-        if y < 0.0 {
-            Lane::None
-        } else if y < RULER {
-            Lane::Ruler
-        } else if (TITLE_Y..TITLE_Y + TITLE).contains(&y) {
-            Lane::Title
-        } else if (VIDEO_Y..VIDEO_Y + VIDEO).contains(&y) {
-            Lane::Video
-        } else if (AUDIO_Y..AUDIO_Y + AUDIO).contains(&y) {
-            Lane::Audio
-        } else {
-            Lane::None
+    /// Where the lanes are with `rows` title rows.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Lanes {
+        pub rows: usize,
+        pub title: f32,
+        pub video_y: f32,
+        pub audio_y: f32,
+        pub h: f32,
+    }
+
+    impl Lanes {
+        pub fn new(rows: usize) -> Self {
+            let rows = rows.clamp(1, TITLE_ROWS_MAX);
+            let title = TITLE_ROW * rows as f32;
+            let video_y = TITLE_Y + title + GAP;
+            let audio_y = video_y + VIDEO + GAP;
+            Self { rows, title, video_y, audio_y, h: audio_y + AUDIO }
+        }
+
+        /// The top of title row `r` (deeper rows share the last).
+        pub fn row_y(&self, r: usize) -> f32 {
+            TITLE_Y + TITLE_ROW * r.min(self.rows - 1) as f32
+        }
+
+        pub fn at(&self, y: f32) -> Lane {
+            if y < 0.0 {
+                Lane::None
+            } else if y < RULER {
+                Lane::Ruler
+            } else if (TITLE_Y..TITLE_Y + self.title).contains(&y) {
+                Lane::Title((((y - TITLE_Y) / TITLE_ROW) as usize).min(self.rows - 1))
+            } else if (self.video_y..self.video_y + VIDEO).contains(&y) {
+                Lane::Video
+            } else if (self.audio_y..self.audio_y + AUDIO).contains(&y) {
+                Lane::Audio
+            } else {
+                Lane::None
+            }
         }
     }
 }
@@ -235,15 +291,44 @@ mod tests {
     #[test]
     fn lanes_stack_without_overlap() {
         use lanes::*;
-        assert_eq!(at(-1.0), Lane::None);
-        assert_eq!(at(3.0), Lane::Ruler);
-        assert_eq!(at(TITLE_Y + 1.0), Lane::Title);
-        assert_eq!(at(VIDEO_Y + VIDEO - 0.5), Lane::Video);
-        assert_eq!(at(AUDIO_Y), Lane::Audio);
-        assert_eq!(at(H + 1.0), Lane::None);
-        // The gaps between lanes belong to none.
-        assert_eq!(at(VIDEO_Y - 1.0), Lane::None);
-        assert!(TITLE_Y >= RULER && VIDEO_Y >= TITLE_Y + TITLE && AUDIO_Y >= VIDEO_Y + VIDEO);
+        for rows in 1..=TITLE_ROWS_MAX {
+            let l = Lanes::new(rows);
+            assert_eq!(l.at(-1.0), Lane::None);
+            assert_eq!(l.at(3.0), Lane::Ruler);
+            assert_eq!(l.at(TITLE_Y + 1.0), Lane::Title(0));
+            assert_eq!(l.at(TITLE_Y + l.title - 1.0), Lane::Title(rows - 1));
+            assert_eq!(l.at(l.video_y + VIDEO - 0.5), Lane::Video);
+            assert_eq!(l.at(l.audio_y), Lane::Audio);
+            assert_eq!(l.at(l.h + 1.0), Lane::None);
+            // The gaps between lanes belong to none.
+            assert_eq!(l.at(l.video_y - 1.0), Lane::None);
+            assert!(l.video_y >= TITLE_Y + l.title && l.audio_y >= l.video_y + VIDEO);
+            assert_eq!(l.row_y(rows - 1) + TITLE_ROW, TITLE_Y + l.title);
+        }
+        // The lane grows with its rows, up to the most it shows.
+        assert!(Lanes::new(2).h > Lanes::new(1).h);
+        assert_eq!(Lanes::new(9), Lanes::new(TITLE_ROWS_MAX));
+        assert_eq!(Lanes::new(0), Lanes::new(1));
+        assert_eq!(Lanes::new(3).row_y(7), Lanes::new(3).row_y(2));
+    }
+
+    #[test]
+    fn nudges_and_new_text_spots() {
+        // Arrow nudges: a pixel's worth, ten with Shift.
+        assert_eq!(nudge_step(false, 500.0), 1.0 / 500.0);
+        assert_eq!(nudge_step(true, 500.0), 10.0 / 500.0);
+        // A new text from the key goes in the lower third, stepping up past texts already there.
+        let spots: Vec<(f64, f64)> = vec![];
+        assert_eq!(new_text_spot(&spots), (0.5, 0.82));
+        assert_eq!(new_text_spot(&[(0.5, 0.82)]), (0.5, 0.72));
+        assert_eq!(new_text_spot(&[(0.5, 0.82), (0.5, 0.72), (0.3, 0.62)]), (0.5, 0.62));
+        // The length: three seconds, or to the end of the clip under the playhead when that comes
+        // sooner (and is not too near), within the cut.
+        assert_eq!(new_text_time(1.0, 10.0, 6.0), (1.0, 3.0));
+        assert_eq!(new_text_time(4.5, 10.0, 6.0), (4.5, 1.5));
+        assert_eq!(new_text_time(5.8, 10.0, 6.0), (5.8, 3.0));
+        assert_eq!(new_text_time(9.5, 10.0, 6.0), (7.0, 3.0));
+        assert_eq!(new_text_time(0.0, 1.0, 1.0), (0.0, 1.0));
     }
 
     #[test]
