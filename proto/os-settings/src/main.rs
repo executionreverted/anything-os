@@ -212,6 +212,8 @@ pub struct Settings {
     // look, sounds
     pub prefs: prefs::Prefs,
     pub theme: Load<theme::Theme>,
+    /// The colour themes for the picker: shipped and the user's own (os_ui::theme_file), with their colours.
+    pub themes: Vec<theme::Card>,
     // display
     pub monitors: Load<Vec<sys::Monitor>>,
     pub picks: HashMap<String, Pick>,
@@ -364,6 +366,7 @@ impl Settings {
             debounces: HashMap::new(),
             prefs: prefs::load(),
             theme: Load::Loading,
+            themes: theme::cards(),
             monitors: Load::Loading,
             picks: HashMap::new(),
             display_busy: false,

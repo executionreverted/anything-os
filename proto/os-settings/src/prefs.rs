@@ -1,5 +1,5 @@
 //! Interface preferences in ~/.config/os/settings.json, the file the shell, os-ui and the sound engine
-//! read: "theme" (paper | graphite | signal, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion",
+//! read: "theme" (a theme folder name: paper | graphite | signal or the user's own, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion",
 //! "transition_fx" (the shell's attention cues, os-shell cue.rs; on when absent),
 //! "performance" (balanced | turbo, os-ui perf.rs; Hyprland reads it too), "ui_sounds" (quiet | full | off),
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
@@ -26,7 +26,6 @@ use serde_json::{Map, Value};
 
 pub const LOOKS: [&str; 3] = ["auto", "full", "lean"];
 pub const PERFORMANCES: [&str; 2] = ["balanced", "turbo"];
-pub const THEMES: [&str; 3] = ["paper", "graphite", "signal"];
 pub const UI_SOUNDS: [&str; 3] = ["quiet", "full", "off"];
 pub const DEFAULT_SOUND_LEVEL: f64 = 0.6;
 pub const CLEANUPS: [&str; 4] = ["off", "daily", "weekly", "custom"];
@@ -100,7 +99,8 @@ pub fn load() -> Prefs {
 pub fn from_value(v: &Value) -> Prefs {
     let pick = |key: &str, allowed: &[&str], default: &str| v[key].as_str().filter(|s| allowed.contains(s)).unwrap_or(default).to_string();
     Prefs {
-        theme: pick("theme", &THEMES, "paper"),
+        // Any theme folder's name (the user's own too); Appearance checks it against the list.
+        theme: v["theme"].as_str().and_then(os_ui::theme_file::normalize_name).unwrap_or_else(|| "paper".into()),
         look: pick("look", &LOOKS, "auto"),
         reduce_motion: v["reduce_motion"].as_bool().unwrap_or(false),
         transition_fx: v[TRANSITION_FX].as_bool().unwrap_or(true),

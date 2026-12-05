@@ -8,8 +8,14 @@
 //!   in ms, or the provider's error on stderr.
 //! - `os-settings region keyboard|zone|locale <value>` and `os-settings region detect`: the region steps
 //!   of setup (region.rs).
-//! - `os-settings theme paper|graphite|signal`: the colour theme with its os-theme palette, as
-//!   Settings > Appearance switches it.
+//! - `os-settings theme NAME`: the colour theme (a shipped one or one of the user's own, os_ui::theme_file),
+//!   applied by os-theme too, as Settings > Appearance switches it.
+//! - `os-settings theme-list`: every theme, `NAME<TAB>DISPLAY NAME<TAB>shipped|custom|overridden<TAB>FAMILY`.
+//! - `os-settings theme-resolve [NAME] [--os-theme|--toml]`: the theme (the current one by default) with
+//!   its whole chain applied: `--os-theme` prints os-theme's `KEY=VALUE` lines (what /usr/bin/os-theme
+//!   reads), `--toml` (the default) a complete theme file. Warnings about the files go to stderr.
+//! - `os-settings theme-new [FROM]`: copies a theme (the current one by default) into
+//!   ~/.config/os/themes/<from>-custom/theme.toml with every key documented; prints `NAME<TAB>PATH`.
 use crate::{agent, providers};
 
 /// Runs a CLI command; None when the arguments are not one (the window opens).
@@ -27,19 +33,17 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
         });
     }
-    if let [cmd, key] = args {
-        if cmd == "theme" {
-            return Some(match color_theme(key) {
-                Ok(()) => {
-                    println!("{key}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            });
-        }
+    if let Some(r) = theme_command(args) {
+        return Some(match r {
+            Ok(out) => {
+                print!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     let (cmd, provider) = match args {
         [cmd, p] if cmd == "key-set" || cmd == "key-test" => (cmd.as_str(), p.as_str()),
@@ -61,12 +65,45 @@ pub fn run(args: &[String]) -> Option<i32> {
     })
 }
 
-/// The colour theme as Settings > Appearance switches it: settings.json, then the palette of everything
-/// outside the GPUI apps (Hyprland's borders, the lock screen, the launcher, GTK light or dark).
-fn color_theme(key: &str) -> Result<(), String> {
-    let t = os_ui::look::Theme::parse(key).ok_or_else(|| format!("not a theme: {key}"))?;
-    crate::prefs::set("theme", serde_json::json!(t.key()))?;
-    crate::theme::set_palette(t).map_err(|e| e.text())
+/// The theme commands (None: not one of them). Ok holds what to print.
+fn theme_command(args: &[String]) -> Option<Result<String, String>> {
+    use os_ui::theme_file::{self as tf, Dirs};
+    let (cmd, rest) = args.split_first()?;
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let dirs = Dirs::system();
+    let named = |n: Option<&&str>| n.map_or_else(|| os_ui::look::theme_name().to_string(), |n| n.to_string());
+    Some(match (cmd.as_str(), rest.as_slice()) {
+        // The colour theme as Settings > Appearance switches it: settings.json, then the palette of
+        // everything outside the GPUI apps (Hyprland's borders, the lock screen, the launcher, GTK).
+        ("theme", [name]) => {
+            let name = name.trim().to_ascii_lowercase();
+            crate::theme::use_theme(&name).map(|()| format!("{name}\n"))
+        }
+        ("theme-list", []) => Ok(tf::list(&dirs)
+            .into_iter()
+            .map(|e| {
+                let kind = if e.custom { "custom" } else if e.overridden { "overridden" } else { "shipped" };
+                format!("{}\t{}\t{kind}\t{}\n", e.name, e.display, e.family.key())
+            })
+            .collect()),
+        ("theme-resolve", rest) if rest.len() <= 2 => {
+            let flags: Vec<&str> = rest.iter().copied().filter(|a| a.starts_with("--")).collect();
+            let names: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with("--")).collect();
+            if names.len() > 1 || flags.len() > 1 || flags.iter().any(|f| !matches!(*f, "--os-theme" | "--toml")) {
+                return Some(Err("usage: os-settings theme-resolve [NAME] [--os-theme|--toml]".into()));
+            }
+            let r = tf::resolve(&named(names.first()), &dirs);
+            for w in &r.warnings {
+                eprintln!("warning: {w}");
+            }
+            Ok(match flags.first() {
+                Some(&"--os-theme") => tf::os_theme_values(&r).into_iter().map(|(k, v)| format!("{k}={v}\n")).collect(),
+                _ => tf::to_toml(&r, &r.name, None),
+            })
+        }
+        ("theme-new", rest) if rest.len() <= 1 => tf::create_from(&named(rest.first()), &dirs).map(|(name, path)| format!("{name}\t{}\n", path.display())),
+        _ => return None,
+    })
 }
 
 fn catalog(provider: &str) -> Result<&'static providers::Provider, String> {
@@ -148,5 +185,7 @@ mod tests {
         assert!(run(&["open".into()]).is_none(), "a section name opens the window");
         assert!(catalog("ollama").is_err() && catalog("anthropic").is_ok());
         assert_eq!(run(&["theme".into(), "plaid".into()]), Some(1), "an unknown theme changes nothing");
+        assert_eq!(run(&["theme-resolve".into(), "--bogus".into()]), Some(1));
+        assert_eq!(run(&["theme-resolve".into(), "paper".into(), "--os-theme".into()]), Some(0));
     }
 }

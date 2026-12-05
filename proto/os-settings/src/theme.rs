@@ -1,7 +1,9 @@
 //! The OS look outside the GPUI apps, through `os-theme` (it validates, backs up to ~/attic, writes
 //! ~/.config/os/theme.toml and reloads Hyprland, GTK, hypridle …). Colours are not offered one by one:
-//! picking a colour theme (Paper, Graphite, Signal) writes its whole palette (`set_palette`), so the
-//! lock screen, the launcher and GTK apps follow the GPUI apps. Sizes, shape and idle times are exposed.
+//! a colour theme is a theme file (os_ui::theme_file: shipped ones and the user's own), and os-theme reads
+//! the theme named in settings.json through `os-settings theme-resolve --os-theme` (cli.rs), so the lock
+//! screen, the launcher and GTK apps follow the GPUI apps. Picking a theme (`use_theme`) drops the
+//! palette overrides an older pick wrote and applies. Sizes, shape and idle times are exposed.
 use crate::sys::{run, run_for, CmdErr};
 use std::collections::HashMap;
 
@@ -56,32 +58,42 @@ pub fn set_value(key: &str, value: &str) -> Result<(), CmdErr> {
     run_for("os-theme", &["set", &format!("{key}={value}")], 30).map(|_| ())
 }
 
-/// The os-theme palette keys for a colour theme: the os-ui tokens, so everything outside the GPUI
-/// apps (lock screen, fuzzel, GTK) matches them. `accent` is the alarm red, as in the shipped file.
-pub fn palette(theme: os_ui::look::Theme) -> Vec<(&'static str, String)> {
-    let t = os_ui::style::tokens_of(theme);
-    let hex = |c: u32| format!("#{c:06x}");
-    vec![
-        ("bg", hex(t.desk)),
-        ("tile", hex(t.panel)),
-        ("edge", hex(t.seam)),
-        ("edge_lit", hex(t.seam_lit)),
-        ("key", hex(t.well)),
-        ("key_hover", hex(t.well_hover)),
-        ("raised", hex(os_ui::kit::solid_card(theme))),
-        ("text", hex(t.ink)),
-        ("muted", hex(t.ink2)),
-        ("faint", hex(t.ink3)),
-        ("accent", hex(t.needs)),
-        ("gtk_theme", if theme.is_light() { "adw-gtk3" } else { "adw-gtk3-dark" }.to_string()),
-    ]
+/// One colour theme in the picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub name: String,
+    pub display: String,
+    pub description: Option<String>,
+    /// The user's own theme (not shipped).
+    pub custom: bool,
+    pub family: os_ui::look::Theme,
+    pub tokens: os_ui::style::Tokens,
 }
 
-/// Writes a colour theme's palette and applies it (one os-theme run, one reload).
-pub fn set_palette(theme: os_ui::look::Theme) -> Result<(), CmdErr> {
-    let args: Vec<String> = std::iter::once("set".to_string()).chain(palette(theme).into_iter().map(|(k, v)| format!("{k}={v}"))).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_for("os-theme", &args, 30).map(|_| ())
+/// Every theme with its resolved colours: the built-in ones first, the user's own last (a few small
+/// files: cheap enough for the UI thread when the section loads).
+pub fn cards() -> Vec<Card> {
+    let dirs = os_ui::theme_file::Dirs::system();
+    os_ui::theme_file::list(&dirs)
+        .into_iter()
+        .map(|e| {
+            let r = os_ui::theme_file::resolve(&e.name, &dirs);
+            Card { name: e.name, display: e.display, description: r.description, custom: e.custom, family: e.family, tokens: r.tokens }
+        })
+        .collect()
+}
+
+/// Makes `name` the colour theme: settings.json, then os-theme applies it to everything outside the GPUI
+/// apps, without the palette overrides an older pick (or `os-theme set`) left in ~/.config/os/theme.toml.
+pub fn use_theme(name: &str) -> Result<(), String> {
+    let r = os_ui::theme_file::resolve(name, &os_ui::theme_file::Dirs::system());
+    if r.name != name {
+        return Err(format!("not a theme: {name}"));
+    }
+    crate::prefs::set("theme", serde_json::json!(r.name))?;
+    os_ui::look::invalidate();
+    let args: Vec<&str> = std::iter::once("unset").chain(os_ui::theme_file::APP_PALETTE_KEYS).collect();
+    run_for("os-theme", &args, 30).map(|_| ()).map_err(|e| e.text())
 }
 
 /// Drops every user override (backed up first) and applies the shipped look.
@@ -94,18 +106,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palettes_follow_the_tokens() {
-        let paper = palette(os_ui::look::Theme::Paper);
-        assert!(paper.contains(&("bg", "#e3e1db".to_string())));
-        assert!(paper.contains(&("gtk_theme", "adw-gtk3".to_string())));
-        let graphite = palette(os_ui::look::Theme::Graphite);
-        assert!(graphite.contains(&("text", "#eceae4".to_string())));
-        // os-files' raised pane and hovered key, for GTK (the text editor's view and header keys).
-        assert!(paper.contains(&("raised", "#f7f6f2".to_string())));
-        assert!(graphite.contains(&("raised", "#262624".to_string())));
-        assert!(graphite.contains(&("key_hover", "#3d3c37".to_string())));
-        assert!(graphite.contains(&("gtk_theme", "adw-gtk3-dark".to_string())));
-        assert!(paper.iter().all(|(k, v)| *k == "gtk_theme" || (v.len() == 7 && v.starts_with('#'))));
+    fn os_theme_gets_the_palette_the_old_picker_wrote() {
+        // The values Settings once wrote with `os-theme set` for each theme: os-theme now resolves them
+        // from the theme files (cli.rs `theme-resolve --os-theme`), and they must not move.
+        let dirs = os_ui::theme_file::Dirs { shipped: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../image/rootfs/usr/share/os/themes"), user: None };
+        let of = |n: &str| os_ui::theme_file::os_theme_values(&os_ui::theme_file::resolve(n, &dirs));
+        let paper = of("paper");
+        assert!(paper.contains(&("bg".into(), "#e3e1db".into())));
+        assert!(paper.contains(&("gtk_theme".into(), "adw-gtk3".into())));
+        assert!(paper.contains(&("raised".into(), "#f7f6f2".into())));
+        let graphite = of("graphite");
+        assert!(graphite.contains(&("text".into(), "#eceae4".into())));
+        assert!(graphite.contains(&("raised".into(), "#262624".into())));
+        assert!(graphite.contains(&("key_hover".into(), "#3d3c37".into())));
+        assert!(graphite.contains(&("gtk_theme".into(), "adw-gtk3-dark".into())));
+        let keys: Vec<&str> = paper.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, os_ui::theme_file::APP_PALETTE_KEYS, "a switch unsets exactly the keys a theme gives");
     }
 
     #[test]

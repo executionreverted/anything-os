@@ -1,4 +1,5 @@
-//! Appearance: the colour theme (three swatch cards), the performance mode (balanced or turbo, os-ui
+//! Appearance: the colour theme (a swatch card per theme file: the shipped ones, then the user's own,
+//! marked Custom; a new theme from the current one, the user's themes folder), the performance mode (balanced or turbo, os-ui
 //! perf.rs), the look tier, reduce motion and the shell's transition effects, the dock's companion and its speech bubble (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
 //! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame),
@@ -25,10 +26,12 @@ const SIZES: [(&str, i64, &str); 8] = [
 impl Settings {
     pub(crate) fn load_theme(&mut self, cx: &mut Context<Self>) {
         self.bg(cx, theme::load, |this, r, _| this.theme = r.into());
+        self.bg(cx, theme::cards, |this, c, _| this.themes = c);
     }
 
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
+        self.rows(b, None, &["theme_new", "theme_folder"], cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion", "transition_fx"], cx);
         self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_tone", "backdrop_motion", "backdrop_palette"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
@@ -39,10 +42,9 @@ impl Settings {
 
     pub(super) fn appearance_ctl(&self, id: &str) -> Ctl {
         match id {
-            "theme" => Ctl::Choice(
-                opts(&[("paper", "theme_paper"), ("graphite", "theme_graphite"), ("signal", "theme_signal")]),
-                self.prefs.theme.clone(),
-            ),
+            "theme" => Ctl::Choice(self.themes.iter().map(|c| (c.name.clone(), card_name(c))).collect(), self.prefs.theme.clone()),
+            "theme_new" => Ctl::Action { label: i18n::t("theme_new").to_string(), value: String::new(), danger: false },
+            "theme_folder" => Ctl::Action { label: i18n::t("open").to_string(), value: String::new(), danger: false },
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
             // Reduce motion and turbo already silence them.
@@ -117,6 +119,31 @@ impl Settings {
     pub(super) fn appearance_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {
         match (id, v) {
             ("theme", Val::Pick(t)) => self.set_color_theme(&t, cx),
+            // A copy of the current theme in the user's folder, every key documented; it becomes the theme
+            // in use (it looks the same), so an edit of the file shows at once.
+            ("theme_new", Val::Press) => {
+                let from = self.prefs.theme.clone();
+                let work = move || {
+                    let (name, path) = os_ui::theme_file::create_from(&from, &os_ui::theme_file::Dirs::system())?;
+                    theme::use_theme(&name)?;
+                    Ok((name, path))
+                };
+                self.bg(cx, work, |this, r: Result<(String, std::path::PathBuf), String>, cx| {
+                    this.row_msg = Some(("theme_new", r.as_ref().map(|(_, p)| format!("{} {}", i18n::t("theme_new_done"), p.display())).map_err(Clone::clone)));
+                    if let Ok((name, _)) = r {
+                        this.prefs.theme = name;
+                    }
+                    os_ui::look::invalidate();
+                    this.load_theme(cx);
+                });
+            }
+            ("theme_folder", Val::Press) => {
+                let work = || {
+                    let dir = os_ui::theme_file::user_dir().ok_or("no home folder")?;
+                    sys::open_folder(&dir).map_err(|e| e.text())
+                };
+                self.row_work(id, None, cx, work, |this, cx| this.load_theme(cx));
+            }
             ("look", Val::Pick(l)) => {
                 self.prefs.look = l.clone();
                 // Hyprland reads the tier for its blur behind windows (hyprland.lua) at a reload.
@@ -199,13 +226,9 @@ impl Settings {
     /// Switches the colour theme: settings.json first (every GPUI window follows within a second), then
     /// the palette for everything outside them through os-theme (lock screen, launcher, GTK).
     pub(crate) fn set_color_theme(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(t) = Theme::parse(key) else { return };
-        self.prefs.theme = t.key().to_string();
-        let work = move || {
-            prefs::set("theme", json!(t.key()))?;
-            os_ui::look::invalidate();
-            theme::set_palette(t).map_err(|e| e.text())
-        };
+        let Some(name) = self.themes.iter().find(|c| c.name == key).map(|c| c.name.clone()) else { return };
+        self.prefs.theme = name.clone();
+        let work = move || theme::use_theme(&name);
         // The new theme shows at once in this window; os-theme's reload follows in the background.
         os_ui::look::invalidate();
         self.row_work("theme", Some(i18n::t("theme_applied").to_string()), cx, work, |this, cx| {
@@ -216,24 +239,27 @@ impl Settings {
         cx.notify();
     }
 
-    /// The theme picker: three swatch cards, each a small print of the theme (desk, a tile with its
-    /// seam and dots, the Island, the action and agent colours).
+    /// The theme picker: a swatch card per theme, each a small print of the theme (desk, a tile with its
+    /// seam and dots, the Island, the action and agent colours). The cards wrap: the user may have many.
     fn theme_cards(&mut self, b: &mut Body, cx: &mut Context<Self>) {
-        let current = Theme::parse(&self.prefs.theme).unwrap_or_default();
         let msg = self.row_msg.as_ref().filter(|(r, _)| *r == "theme").map(|(_, m)| m.clone());
-        let cards = Theme::ALL.into_iter().map(|t| {
-            let on = t == current;
-            swatch(t, on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.prefs.theme != t.key() {
-                    this.set_color_theme(t.key(), cx);
-                }
-            }))
-        });
+        let cards: Vec<_> = self
+            .themes
+            .iter()
+            .map(|c| {
+                let name = c.name.clone();
+                swatch(c, c.name == self.prefs.theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.prefs.theme != name {
+                        this.set_color_theme(&name, cx);
+                    }
+                }))
+            })
+            .collect();
         b.push(
             ui::module()
                 .child(ui::head(i18n::t("grp_theme")).child(ui::label(i18n::t("h_theme")).text_color(style::faint()).min_w_0().truncate()))
                 // A narrow window stacks the cards instead of cutting the last one off.
-                .child(div().flex().when(ui::narrow(), |d| d.flex_col()).gap(px(if ui::narrow() { 10.0 } else { 16.0 })).children(cards))
+                .child(div().flex().flex_wrap().when(ui::narrow(), |d| d.flex_col()).gap(px(if ui::narrow() { 10.0 } else { 16.0 })).children(cards))
                 .when_some(ui::message(&msg), |d, m| d.child(m)),
         );
     }
@@ -249,15 +275,34 @@ impl Settings {
     }
 }
 
+/// A theme's name in the picker: the built-in ones in the UI's language, the others as their file says.
+fn card_name(c: &theme::Card) -> String {
+    Theme::parse(&c.name).map_or_else(|| c.display.clone(), |t| family_name(t).to_string())
+}
+
+fn family_name(t: Theme) -> &'static str {
+    i18n::t(match t {
+        Theme::Paper => "theme_paper",
+        Theme::Graphite => "theme_graphite",
+        Theme::Signal => "theme_signal",
+    })
+}
+
+/// The line under a card: the built-in ones' in the UI's language, else the file's description, else
+/// which theme it is built on.
+fn card_line(c: &theme::Card) -> String {
+    match Theme::parse(&c.name) {
+        Some(Theme::Paper) => i18n::t("theme_paper_h").to_string(),
+        Some(Theme::Graphite) => i18n::t("theme_graphite_h").to_string(),
+        Some(Theme::Signal) => i18n::t("theme_signal_h").to_string(),
+        None => c.description.clone().unwrap_or_else(|| format!("{} {}", i18n::t("theme_built_on"), family_name(c.family))),
+    }
+}
+
 /// One swatch card: a print of the theme on top, its name and line below. The card in use carries a
-/// 2 px ink frame and an IN USE mark in the action colour.
-fn swatch(t: Theme, on: bool) -> gpui::Stateful<gpui::Div> {
-    let k = style::tokens_of(t);
-    let (name, line) = match t {
-        Theme::Paper => ("theme_paper", "theme_paper_h"),
-        Theme::Graphite => ("theme_graphite", "theme_graphite_h"),
-        Theme::Signal => ("theme_signal", "theme_signal_h"),
-    };
+/// 2 px ink frame and an IN USE mark in the action colour; a theme of the user's own says Custom.
+fn swatch(c: &theme::Card, on: bool) -> gpui::Stateful<gpui::Div> {
+    let k = c.tokens;
     // A small print of the desktop in this theme, laid out with flex so it fills any card width:
     // the top bar with the workspace pill, two tiles (one on the panel, one on a plate) and the dock.
     let bar_line = |w: f32, c: u32| div().w(px(w)).h(px(2.0)).rounded_full().bg(rgb(c));
@@ -330,7 +375,7 @@ fn swatch(t: Theme, on: bool) -> gpui::Stateful<gpui::Div> {
         .child(dock);
     let mark = div().flex().items_center().gap(px(6.0)).child(div().size(px(6.0)).rounded_full().bg(style::accent())).child(ui::label(i18n::t("theme_active")).text_color(style::text()));
     div()
-        .id(SharedString::from(format!("theme-{}", t.key())))
+        .id(SharedString::from(format!("theme-{}", c.name)))
         .flex_1()
         .min_w(px(180.0))
         .flex()
@@ -349,8 +394,9 @@ fn swatch(t: Theme, on: bool) -> gpui::Stateful<gpui::Div> {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().font_family(style::mono()).text_size(px(style::size::SMALL)).font_weight(FontWeight::MEDIUM).text_color(style::text()).child(i18n::t(name)))
-                .when(on, |d| d.child(mark)),
+                .child(div().font_family(style::mono()).text_size(px(style::size::SMALL)).font_weight(FontWeight::MEDIUM).text_color(style::text()).min_w_0().truncate().child(card_name(c)))
+                .when(on, |d| d.child(mark))
+                .when(!on && c.custom, |d| d.child(ui::label(i18n::t("theme_custom")).text_color(style::faint()))),
         )
-        .child(div().px(px(4.0)).child(ui::note(i18n::t(line))))
+        .child(div().px(px(4.0)).child(ui::note(card_line(c))))
 }

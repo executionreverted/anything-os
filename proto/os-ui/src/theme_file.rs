@@ -798,14 +798,22 @@ pub fn list(dirs: &Dirs) -> Vec<Entry> {
 // --------------------------------------------------------------------------------------- writing
 
 /// A full theme file for `r`: a header documenting every key, then every value it resolved to, so the
-/// copy is a working theme on its own. `name` is the new folder name, `extends` its parent.
-pub fn to_toml(r: &Resolved, name: &str, extends: &str) -> String {
+/// copy is a working theme on its own. `name` is the new folder name, `extends` its parent: with None it
+/// is `r` itself as resolved (`os-settings theme-resolve`), with no `extends` line.
+pub fn to_toml(r: &Resolved, name: &str, extends: Option<&str>) -> String {
     let mut s = String::new();
-    s.push_str(&format!(
-        "# {display}: a theme of your own, made from \"{from}\".\n\
-         # Folder: ~/.config/os/themes/{name}/theme.toml. Pick it in Settings > Appearance; edits show at once\n\
-         # in the shell and the apps (run `os-theme apply` for GTK, Hyprland, the terminal tools and Firefox).\n\
-         #\n\
+    match extends {
+        Some(_) => s.push_str(&format!(
+            "# {display}: a theme of your own, made from \"{from}\".\n\
+             # Folder: ~/.config/os/themes/{name}/theme.toml. Pick it in Settings > Appearance; edits show at once\n\
+             # in the shell and the apps (run `os-theme apply` for GTK, Hyprland, the terminal tools and Firefox).\n",
+            display = display_name(name),
+            from = r.name,
+        )),
+        None => s.push_str(&format!("# {}: the theme \"{name}\" with every file of its chain applied ({}).\n", r.display, r.chain.join(" < "))),
+    }
+    s.push_str(
+        "#\n\
          # Every key is optional: what is left out comes from `extends` (paper when unset). The family at the\n\
          # end of the chain sets the materials: paper prints opaque light surfaces, graphite keeps the glass,\n\
          # signal prints opaque dark ones. Colours are \"#rrggbb\". Keep body ink at 4.5:1 or more on desk,\n\
@@ -816,9 +824,7 @@ pub fn to_toml(r: &Resolved, name: &str, extends: &str) -> String {
          # description  one line shown under the name\n\
          #\n\
          # [colors]\n",
-        display = display_name(name),
-        from = r.name,
-    ));
+    );
     for (k, doc) in COLOR_KEYS {
         s.push_str(&format!("#   {k:<12} {doc}\n"));
     }
@@ -838,7 +844,10 @@ pub fn to_toml(r: &Resolved, name: &str, extends: &str) -> String {
          #   from [colors] (desk panel seam seam_lit well well_hover raised ink ink2 ink3 needs); set one\n\
          #   here only to make the outside differ from the GPUI apps\n\n",
     );
-    s.push_str(&format!("name = \"{}\"\nextends = \"{extends}\"\n", display_name(name)));
+    match extends {
+        Some(parent) => s.push_str(&format!("name = \"{}\"\nextends = \"{parent}\"\n", display_name(name))),
+        None => s.push_str(&format!("name = \"{}\"\n", quote(&r.display))),
+    }
     s.push_str("\n[colors]\n");
     for (k, _) in COLOR_KEYS {
         s.push_str(&format!("{k} = \"{}\"\n", hex(r.tokens.get(k).unwrap_or(0))));
@@ -857,7 +866,7 @@ pub fn to_toml(r: &Resolved, name: &str, extends: &str) -> String {
             if k == "motion" && v.parse::<i64>().is_ok() {
                 s.push_str(&format!("{k} = {v}\n"));
             } else {
-                s.push_str(&format!("{k} = \"{}\"\n", v.replace('\\', "\\\\").replace('"', "\\\"")));
+                s.push_str(&format!("{k} = \"{}\"\n", quote(v)));
             }
         }
     }
@@ -868,6 +877,11 @@ pub fn to_toml(r: &Resolved, name: &str, extends: &str) -> String {
         }
     }
     s
+}
+
+/// A basic string's body: backslashes and quotes escaped, newlines as \n.
+fn quote(v: &str) -> String {
+    v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")
 }
 
 /// A free folder name for a copy of `base` in the user's folder: base-custom, base-custom-2 ...
@@ -890,7 +904,7 @@ pub fn create_from(from: &str, dirs: &Dirs) -> Result<(String, PathBuf), String>
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dir.join(FILE);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    std::io::Write::write_all(&mut f, to_toml(&r, &name, &r.name).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::io::Write::write_all(&mut f, to_toml(&r, &name, Some(&r.name)).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok((name, file))
 }
 
