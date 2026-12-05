@@ -204,6 +204,25 @@ pub(crate) const CAL_MIN_CELL: f32 = 9.0;
 pub(crate) const CAL_MAX_CELL: f32 = 36.0;
 /// The box height a Countdown needs for its sentence line (IN 2 H 05 MIN) under the time left.
 pub const COUNTDOWN_LINE_MIN: f32 = 80.0;
+/// A box too short for that line but at least this wide sets it beside the time left (a 2x1 strip).
+pub const COUNTDOWN_ASIDE_MIN: f32 = 300.0;
+const ASIDE_GAP: f32 = 16.0;
+
+/// The moment a Countdown counts to: Thu 24 Dec 18:00, or Fri 1 Jan at midnight.
+pub(crate) fn moment_words(t: NaiveDateTime, lang: Lang) -> String {
+    let day = format!("{} {} {}", weekdays(lang)[t.weekday().num_days_from_monday() as usize], t.day(), months(lang)[t.month0() as usize]);
+    if t.time() == NaiveTime::MIN {
+        day
+    } else {
+        format!("{day} {}", t.format("%H:%M"))
+    }
+}
+
+/// The share (0..1) of the wait from `from` to `to` gone at `now`; None when `from` is not before `to`.
+pub(crate) fn wait_gone(from: NaiveDateTime, to: NaiveDateTime, now: NaiveDateTime) -> Option<f32> {
+    let span = (to - from).num_seconds();
+    (span > 0).then(|| ((now - from).num_seconds() as f64 / span as f64).clamp(0.0, 1.0) as f32)
+}
 
 /// The weekday-initials row with its gap.
 pub(crate) const CAL_HEAD: f32 = 18.0;
@@ -212,12 +231,51 @@ const CAL_NUMBERS: f32 = 16.0;
 
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn countdown(&self, el: &Value, path: &str) -> AnyElement {
-        let mut m = countdown_metric(el, now(), self.sc.lang);
-        // A one-row tile has room for the time left, not the sentence under it.
-        if self.host.body().1 < COUNTDOWN_LINE_MIN {
+        let now = now();
+        let mut m = countdown_metric(el, now, self.sc.lang);
+        let (bw, bh) = self.host.body();
+        // A one-row tile has room for the time left, not the sentence under it; a wide one sets the
+        // sentence beside it with the moment and the share of the wait gone.
+        if bh < COUNTDOWN_LINE_MIN {
+            let line = m["props"]["delta"].as_str().unwrap_or("").to_string();
             m["props"]["delta"] = json!("");
+            if self.sc.compact && bw >= COUNTDOWN_ASIDE_MIN {
+                return self.countdown_aside(el, &m, &line, path, now);
+            }
         }
         self.metric(&m, path)
+    }
+
+    /// The time left on the left half; on the right the moment it counts to (weekday, date and the
+    /// time unless midnight), the sentence (In 18 d 04 h) and, with `from`, a bar of the wait gone.
+    fn countdown_aside(&self, el: &Value, m: &Value, line: &str, path: &str, now: NaiveDateTime) -> AnyElement {
+        let pal = *self.pal();
+        let lang = self.sc.lang;
+        let (bw, bh) = self.host.body();
+        let target = props::get(el, "to").and_then(instant);
+        let side_w = (bw * 0.5).floor();
+        self.host.set_body((bw - side_w - ASIDE_GAP, bh));
+        let figure = self.metric(m, path);
+        self.host.set_body((bw, bh));
+        let mut side = div().w(px(side_w)).flex_none().flex().flex_col().justify_center().gap(px(8.0));
+        if let Some(t) = target {
+            side = side.child(self.label(&moment_words(t, lang)));
+        }
+        if !line.is_empty() {
+            side = side.child(div().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(line.to_string()));
+        }
+        if let Some(share) = target.and_then(|t| wait_gone(props::get(el, "from").and_then(instant)?, t, now)) {
+            side = side.child(
+                div()
+                    .relative()
+                    .h(px(4.0))
+                    .w_full()
+                    .rounded_full()
+                    .bg(pal.off)
+                    .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(share)).rounded_full().bg(self.value_ink(el, props::red_tone(el)))),
+            );
+        }
+        div().flex().items_center().gap(px(ASIDE_GAP)).child(div().flex_1().min_w_0().child(figure)).child(side).into_any_element()
     }
 
     /// A day (or few days) schedule: a time column, the items and a hairline at the current time.

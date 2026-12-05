@@ -1022,11 +1022,12 @@ fn progress_preview(n: usize, now: usize, pct: &str, left: u32) -> Value {
     json!({ "pct": pct, "now": now, "left": left, "cells": (0..n).map(|i| u8::from(i < now)).collect::<Vec<_>>() })
 }
 
-/// The next new year, local midnight; the kit shows the moment's name as the tile's title only.
+/// The next new year, local midnight, its wait the year; the kit shows the moment's name as the tile's
+/// title only.
 fn countdown_params(tr: bool) -> Value {
     use chrono::Datelike;
     let year = chrono::Local::now().year() + 1;
-    json!({ "to": format!("{year}-01-01T00:00"), "label": if tr { "Yeni yıl" } else { "New year" } })
+    json!({ "to": format!("{year}-01-01T00:00"), "from": format!("{}-01-01T00:00", year - 1), "label": if tr { "Yeni yıl" } else { "New year" } })
 }
 
 /// The moon kit's 11x11 disc at `phase` (0 new .. 0.5 full .. 1), as its command draws it.

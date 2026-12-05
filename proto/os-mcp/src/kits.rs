@@ -116,7 +116,7 @@ pub const KITS: &[Kit] = &[
     },
     Kit { id: "habits", about: "one press marks a habit done today, its streak, today's tally", params: &[req("habits", P::List), p("collection", P::Text)], sizes: &["2x2", "2x1"], build: habits },
     Kit { id: "notes", about: "a page the user writes in place, Markdown (# heading, - [ ] task); note seeds it; file: each line appended to that file instead", params: &[p("note", P::Text), p("file", P::Text), p("placeholder", P::Text)], sizes: gallery::NOTEPAD_SIZES, build: notes },
-    Kit { id: "countdown", about: "time left until to (ISO)", params: &[req("to", P::Text), p("label", P::Text), p("done", P::Text)], sizes: &[], build: countdown },
+    Kit { id: "countdown", about: "time left until to (ISO); from: when the wait began", params: &[req("to", P::Text), p("label", P::Text), p("done", P::Text), p("from", P::Text)], sizes: &[], build: countdown },
     Kit { id: "weather", about: "now and the next hours", params: &[req("lat", P::Num), req("lon", P::Num), p("place", P::Text)], sizes: &[], build: weather },
     Kit {
         id: "stat",
@@ -699,7 +699,12 @@ fn notes(cx: &Cx) -> Result<Value, String> {
 fn countdown(cx: &Cx) -> Result<Value, String> {
     let label = cx.text("label");
     Ok(json!({ "title": label.clone().unwrap_or_else(|| cx.t("Countdown", "Geri sayım").into()), "recipe": "countdown",
-        "fields": { "to": cx.text("to"), "label": label, "done": cx.text("done") } }))
+        "fields": { "to": cx.text("to"), "label": label, "done": cx.text("done"), "from": wait_from(cx) } }))
+}
+
+/// When a countdown's wait began: the `from` param, else the moment the tile is set up.
+pub(crate) fn wait_from(cx: &Cx) -> String {
+    cx.text("from").unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%dT%H:%M").to_string())
 }
 
 fn weather(cx: &Cx) -> Result<Value, String> {

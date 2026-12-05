@@ -186,8 +186,8 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         name: "countdown",
-        about: "time left until `to` (ISO), with `label` and `done` (what it says after)",
-        fields: &[req("to", Kind::When), f("label", Kind::Words), f("done", Kind::Words)],
+        about: "time left until `to` (ISO), with `label`, `done` (what it says after) and `from` (when the wait began: a strip shows the share gone)",
+        fields: &[req("to", Kind::When), f("label", Kind::Words), f("done", Kind::Words), f("from", Kind::When)],
         sizes: &["1x1", "2x1", "3x1", "2x2", "3x2"],
         default_size: "2x1",
         defaults: &[],
@@ -1081,7 +1081,8 @@ fn todo(cx: &Cx) -> Value {
 fn countdown(cx: &Cx) -> Value {
     // On one row the tile's title names the moment; the face is the time left alone.
     let label = if cx.rows == 1 { Value::Null } else { cx.text("label") };
-    let left = el("Countdown", json!({ "key": "left", "to": cx.text("to"), "label": label, "done": cx.text("done") }));
+    // A strip sets the moment, the sentence and the wait gone (`from`) beside the time left.
+    let left = el("Countdown", json!({ "key": "left", "to": cx.text("to"), "label": label, "done": cx.text("done"), "from": cx.text("from") }));
     let month = el("Calendar", json!({ "key": "month", "month": cx.text("to"), "marked": [cx.text("to")] }));
     match (cx.rows, cx.cols) {
         (1, _) => left,

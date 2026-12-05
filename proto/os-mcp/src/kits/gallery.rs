@@ -25,7 +25,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "ring", about: "cpu|memory|disk|battery as a ring of dots", params: &[p("metric", P::Choice(METRICS))], sizes: &["2x1", "1x1", "2x2"], build: ring },
     Kit { id: "volume", about: "output volume as a dot column, with keys", params: &[], sizes: &["2x1", "1x1", "2x2"], build: volume },
     Kit { id: "launch", about: "icon keys that open apps and folders", params: &[], sizes: &["2x1"], build: launch },
-    Kit { id: "until", about: "days and hours to a moment (to, label)", params: &[p("to", P::Text), p("label", P::Text)], sizes: &["2x2", "2x1", "1x1"], build: until },
+    Kit { id: "until", about: "days and hours to a moment (to, label, from: when the wait began)", params: &[p("to", P::Text), p("label", P::Text), p("from", P::Text)], sizes: &["2x2", "2x1", "1x1"], build: until },
     Kit { id: "zones", about: "the time in one or two places", params: &[p("zones", P::List), p("labels", P::List)], sizes: &["2x1", "1x1"], build: zones },
     Kit { id: "uptime", about: "how long the machine has been up", params: &[], sizes: &["2x1", "1x1", "2x2"], build: uptime },
     Kit { id: "network", about: "download and upload speed", params: &[], sizes: &["2x1", "1x1", "2x2"], build: network },
@@ -355,13 +355,18 @@ pub(crate) fn notepad_acts() -> Value {
     })
 }
 
-/// A countdown to a moment: the title says what it is, so the face carries only the time left (and the
-/// month it falls in when the tile is tall).
+/// A countdown to a moment: the title says what it is, so the face carries the time left (beside it in
+/// a strip the moment, the sentence and the wait gone since `from`; the month it falls in when the tile
+/// is tall). The new year's wait is the year itself.
 fn until(cx: &Cx) -> Result<Value, String> {
     use chrono::Datelike;
-    let to = cx.text("to").unwrap_or_else(|| format!("{}-01-01T00:00", chrono::Local::now().year() + 1));
+    let year = chrono::Local::now().year();
+    let (to, from) = match cx.text("to") {
+        Some(to) => (to, super::wait_from(cx)),
+        None => (format!("{}-01-01T00:00", year + 1), cx.text("from").unwrap_or_else(|| format!("{year}-01-01T00:00"))),
+    };
     let label = cx.text_or("label", "New year", "Yeni yıl");
-    Ok(json!({ "title": label, "recipe": "countdown", "fields": { "to": to } }))
+    Ok(json!({ "title": label, "recipe": "countdown", "fields": { "to": to, "from": from } }))
 }
 
 // ---------------------------------------------------------------------------------------------

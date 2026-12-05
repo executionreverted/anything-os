@@ -306,6 +306,7 @@
         "to": { "type": "text", "required": true, "desc": "ISO date-time or unix seconds; a {{binding}} works" },
         "label": { "type": "text" },
         "done": { "type": "text", "desc": "shown once the moment has passed" },
+        "from": { "type": "text", "desc": "when the wait began (ISO): a 2x1 strip sets the moment, the sentence and a bar of the wait gone beside the time left" },
         "tone": { "type": "tone" }
       }
     },

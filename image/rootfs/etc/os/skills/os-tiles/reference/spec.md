@@ -15,10 +15,13 @@ element shows only when it is true). Never a Card at the root, never colour prop
 - Numbers: Metric (a number and a label), Delta (value against `previous`), Display (dot-matrix
   hero), Gauge, Ring (a value or up to 4 segments), Progress, Rating, Sparkline, Chart (line, bar,
   area, dots; at most 200 points), Heatmap (rows 7 = a contribution calendar).
-- Time: Countdown (`to`, `done`), Agenda (the day or days: `items` `{at, end?, text}`, `empty`),
+- Time: Countdown (`to`, `done`; `from`, when the wait began: a 2x1 strip sets the moment, the
+  sentence and a bar of the wait gone beside the time left), Agenda (the day or days: `items` `{at, end?, text}`, `empty`),
   Calendar (a month: `month`, `marked` days, `edit: "day"` opens the edit sheet on a pressed day),
   Timer (countdown or stopwatch with its own icon keys; no source needed; `laps: true` adds a lap
-  key and lists the laps under the keys on a tall tile; `on_done` operations when a countdown ends).
+  key and lists the laps under the keys on a tall tile; `on_done` operations when a countdown ends;
+  `log`, the state list `on_done` appends `"=now"` to: a tall tile marks today's runs and their
+  minutes under the keys, or says how to start).
 - People and media: Avatar, LinkCard (https), Image (dithered greyscale unless `tone: "color"`;
   `empty` is the line shown while `src` is empty, `edit: "file"` adds the icon key that opens the
   tile's edit sheet at that param, a failed file says "Can't open: name"), NowPlaying (for a media
