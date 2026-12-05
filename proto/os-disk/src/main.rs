@@ -54,6 +54,7 @@ use layout::Rect;
 use mounts::Mount;
 use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::motion::{self, Animated, Clock, Preset, Spring};
+use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
 use scan::{Scan, Tree};
 use std::cell::Cell as StdCell;
@@ -63,8 +64,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-const HEADER_H: f32 = 48.0;
-const STATUS_H: f32 = 30.0;
 const PAD: f32 = 12.0;
 const SIDE_W: f32 = 280.0;
 const ROW_H: f32 = 30.0;
@@ -796,60 +795,39 @@ impl Disk {
 
     // -------------------------------------------------------------------------------- drawing
 
+    /// A header key: the kit's (os-files' look).
     fn key(&self, id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(30.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(9.0))
-            .cursor_pointer()
-            .when(on, |d| d.bg(style::key()))
-            .hover(|s| s.bg(style::key_hover()))
-            .tooltip(tip_keys(t(tip_key), keys))
-            .child(icon(ic, 16.0, if on { style::text() } else { style::muted() }))
+        Key::new(id, ic, t(tip_key)).keys(keys).on(on).el()
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// os-files' header: the focus dot, the filesystem being looked at, the views, scan and ask.
+    fn render_header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let view_key = |this: &Self, id: &'static str, ic: Icon, tip: &'static str, keys: &'static str, v: View| {
             this.key(id, ic, tip, keys, this.view == v).on_click(cx.listener(move |this, _e, _w, cx| this.set_view(v, cx)))
         };
         let scanning = self.scanning();
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .border_b_1()
-            .border_color(style::edge())
-            .child(dotmatrix::dot_icon(dotmatrix::DISK, 2.0, style::text(), style::dot_off()))
-            .child(div().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t("title")))
-            .child(label(self.target.display().to_string(), style::faint()).min_w_0().truncate())
-            .child(div().flex_1())
+        kit::title_strip(focused)
+            .child(kit::doc_name(Icon::HardDrive, fsops::display_path(&self.target)))
+            .child(kit::spacer())
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
+                kit::cluster()
                     .child(view_key(self, "v-map", Icon::Grid, "view_map", "1", View::Map))
                     .child(view_key(self, "v-ring", Icon::ChartPie, "view_ring", "2", View::Ring))
                     .child(view_key(self, "v-top", Icon::List, "view_top", "3", View::Top))
                     .child(view_key(self, "v-clean", Icon::Erase, "view_clean", "4", View::Clean)),
             )
-            .child(div().flex_none().w(px(1.0)).h(px(18.0)).bg(style::edge()))
-            .child(if scanning {
-                self.key("d-stop", Icon::Stop, "stop", "ESC", false).on_click(cx.listener(|this, _e, _w, cx| this.stop_scan(cx)))
-            } else {
-                let idle = self.phase() == Phase::Idle;
-                self.key("d-scan", if idle { Icon::Search } else { Icon::Refresh }, if idle { "scan_this" } else { "rescan" }, "F5", false).on_click(cx.listener(|this, _e, _w, cx| this.start_scan(cx)))
-            })
-            .child(self.key("d-ask", Icon::Sparkles, "ask", "", false).on_click(cx.listener(|this, _e, _w, cx| this.ask_agent(cx))))
-            .child(div().flex_none().w(px(6.0)))
-            .child(chrome::window_controls())
+            .child(kit::divider())
+            .child(
+                kit::cluster()
+                    .child(if scanning {
+                        self.key("d-stop", Icon::Stop, "stop", "ESC", false).on_click(cx.listener(|this, _e, _w, cx| this.stop_scan(cx)))
+                    } else {
+                        let idle = self.phase() == Phase::Idle;
+                        self.key("d-scan", if idle { Icon::Search } else { Icon::Refresh }, if idle { "scan_this" } else { "rescan" }, "F5", false).on_click(cx.listener(|this, _e, _w, cx| this.start_scan(cx)))
+                    })
+                    .child(Key::new("d-ask", Icon::Sparkles, t("ask")).agent().el().on_click(cx.listener(|this, _e, _w, cx| this.ask_agent(cx)))),
+            )
+            .child(kit::window_keys())
     }
 
     /// One filesystem as an instrument: the used share in dots, a meter, the numbers, what it is.
@@ -876,10 +854,14 @@ impl Disk {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(if on { style::key() } else { style::tile() })
+            // os-files' sidebar on the window body: bare until hovered, the open one latched (a key
+            // cap with the lit seam).
+            .rounded(px(style::RADIUS))
+            .border_1()
+            .border_color(if on { style::edge_lit() } else { style::edge() })
+            .when(on, |d| d.bg(style::key()))
             .cursor_pointer()
-            .when(!on, |d| d.hover(|s| s.bg(style::tile_hover())))
+            .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
             .on_click(cx.listener(move |this, _e, _w, cx| {
                 if this.target != point || this.scan.is_none() && !this.cached {
                     this.open(point.clone(), cx);
@@ -1206,8 +1188,8 @@ impl Disk {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .rounded(px(style::RADIUS_PANEL))
-                .bg(style::tile())
+                .rounded(px(style::RADIUS))
+                .bg(style::card()).border_1().border_color(style::edge()) // os-files' main pane (kit::pane)
                 .child(div().flex().items_center().gap(px(6.0)).child(icon(if title == "largest_dirs" { Icon::Folder } else { Icon::File }, 14.0, style::muted())).child(label(t(title), style::muted())))
                 .child(div().id(title).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows))
         };
@@ -1310,8 +1292,8 @@ impl Disk {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::tile())
+            .rounded(px(style::RADIUS))
+            .bg(style::card()).border_1().border_color(style::edge()) // os-files' main pane (kit::pane)
             .child(
                 div()
                     .flex()
@@ -1400,8 +1382,8 @@ impl Disk {
             .flex_col()
             .items_center()
             .justify_center()
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::tile())
+            .rounded(px(style::RADIUS))
+            .bg(style::card()).border_1().border_color(style::edge()) // os-files' main pane (kit::pane)
             .child(picture)
             .child(div().h(px(28.0)).flex_none())
             .child(div().font_family(style::sans()).text_size(px(style::size::LEAD)).text_color(style::text()).child(self.target.display().to_string()))
@@ -1432,8 +1414,8 @@ impl Disk {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .rounded(px(style::RADIUS_PANEL))
-                    .bg(style::tile())
+                    .rounded(px(style::RADIUS))
+                    .bg(style::card()).border_1().border_color(style::edge()) // os-files' main pane (kit::pane)
                     .child(crumbs)
                     .child(picture)
                     .child(types)
@@ -1443,7 +1425,7 @@ impl Disk {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div().h(px(STATUS_H)).flex_none().px(px(PAD + 4.0)).flex().items_center().gap(px(12.0)).border_t_1().border_color(style::edge());
+        let base = kit::status_bar();
         let action = |id: &'static str, ic: Icon, text: &'static str, ink: Rgba| {
             div()
                 .id(id)
@@ -1582,7 +1564,7 @@ impl Render for Disk {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
-            .child(self.render_header(cx))
+            .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().flex().flex_col().child(main)))
             .child(self.render_status(cx))
     }
