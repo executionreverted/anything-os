@@ -194,6 +194,18 @@ pub fn t(key: &'static str) -> &'static str {
         "llama_bad_file" => ("A full path to a .gguf file", ".gguf dosyasının tam yolu"),
         "llama_no_file" => ("That file does not exist", "Bu dosya yok"),
         "llama_bad_port" => ("A port from 1024, not 11434", "1024'ten büyük bir port, 11434 olmasın"),
+        // Library filters
+        "cap_all" => ("All", "Tümü"),
+        "cap_tools" => ("Tools", "Araçlar"),
+        "cap_vision" => ("Vision", "Görme"),
+        "cap_thinking" => ("Thinking", "Düşünme"),
+        "cap_embedding" => ("Embedding", "Gömme"),
+        "cap_completion" => ("Text", "Metin"),
+        "cap_insert" => ("Fill in", "Ara doldurma"),
+        "cap_other" => ("Other", "Diğer"),
+        "fits_only" => ("Fits this machine", "Bu makineye sığanlar"),
+        "pull_typed" => ("Download", "İndir"),
+        "context" => ("context", "bağlam"),
         _ => (key, key),
     };
     match lang() {

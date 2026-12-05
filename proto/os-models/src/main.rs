@@ -249,6 +249,10 @@ struct Models {
     quants: Vec<hf::Quant>,
     searching: bool,
     detail_loading: bool,
+    /// Only models with this capability (library::CAPS).
+    cap_filter: Option<&'static str>,
+    /// Only models whose smallest size fits this machine.
+    fits_only: bool,
     // Downloads.
     pulls: Vec<Pull>,
     // Installed.
@@ -339,6 +343,8 @@ impl Models {
             quants: Vec::new(),
             searching: false,
             detail_loading: false,
+            cap_filter: None,
+            fits_only: false,
             pulls: Vec::new(),
             selected: None,
             edit: None,
@@ -580,6 +586,11 @@ impl Models {
         });
         self.pulls.push(Pull { model, progress, cancel });
         cx.notify();
+    }
+
+    /// Whether a pull of the model is under way.
+    fn downloading(&self, model: &str) -> bool {
+        self.pulls.iter().any(|p| p.model == model)
     }
 
     fn cancel_pull(&mut self, model: &str) {
@@ -1217,17 +1228,65 @@ impl Models {
         } else {
             None
         };
+        // Capability filters and "fits this machine" (the Ollama library only: Hugging Face repos carry
+        // neither).
+        let filters = (src == Source::Ollama).then(|| {
+            let this = cx.entity().downgrade();
+            let picked = self.cap_filter.and_then(|c| library::CAPS.iter().position(|x| *x == c)).map_or(0, |i| i + 1);
+            let segs = std::iter::once("cap_all").chain(library::CAPS.iter().map(|c| cap_key(c))).map(|k| kit::Seg::Text(t(k).into())).collect();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(440.0)).flex_none().child(kit::choice("caps", segs, Some(picked), true, move |i, _w, cx| {
+                    let _ = this.update(cx, |v, cx| {
+                        v.cap_filter = if *i == 0 { None } else { library::CAPS.get(*i - 1).copied() };
+                        cx.notify();
+                    });
+                })))
+                .child(div().flex_1())
+                .child(label(t("fits_only"), if self.fits_only { style::text() } else { style::muted() }))
+                .child(kit::switch("fits-only", self.fits_only).on_click(cx.listener(|this, _e, _w, cx| {
+                    this.fits_only = !this.fits_only;
+                    cx.notify();
+                })))
+        });
+        // Any `name:tag` (or `namespace/name`) typed in the search field can be pulled as it is.
+        let typed = self.search.read(cx).text().trim().to_string();
+        let free_pull = (src == Source::Ollama && (typed.contains(':') || typed.contains('/')) && names::model_ok(&typed)).then(|| {
+            let have = self.installed.iter().any(|m| m.name == typed);
+            let pulling = self.downloading(&typed);
+            let n = typed.clone();
+            div()
+                .h(px(ROW_H + 4.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .rounded(px(6.0))
+                .bg(style::bg())
+                .child(icon(Icon::Download, 14.0, style::muted()))
+                .child(label(format!("{} {typed}", t("pull_typed")), style::text()).flex_1().min_w_0().truncate())
+                .child(if have || pulling {
+                    icon(if have { Icon::Check } else { Icon::Loader }, 15.0, style::muted()).into_any_element()
+                } else {
+                    key("pull-typed", Icon::Download, "pull", style::accent()).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), cx))).into_any_element()
+                })
+        });
+        let machine = self.machine();
+        let fits = |name: &str| library::smallest(name).is_none_or(|b| fit::estimate(b, fit::DEFAULT_CTX, None, None, machine) != fit::Verdict::TooBig);
         let list: Vec<gpui::AnyElement> = match src {
             Source::Ollama => self
                 .found
                 .iter()
+                .filter(|m| library::has_cap(m, self.cap_filter) && (!self.fits_only || fits(&m.name)))
                 .enumerate()
                 .map(|(i, m)| {
                     let on = self.picked.as_ref() == Some(&m.name);
                     let name = m.name.clone();
                     let mut meta = m.sizes.join(" ");
                     if !m.caps.is_empty() {
-                        meta = format!("{meta}  {}", m.caps.join(" "));
+                        meta = format!("{meta}  {}", m.caps.iter().map(|c| t(cap_key(c))).collect::<Vec<_>>().join(" "));
                     }
                     div()
                         .id(("model", i))
@@ -1282,8 +1341,9 @@ impl Models {
             .flex_col()
             .gap(px(6.0))
             .children(note)
+            .children(free_pull)
             .child(if empty { label(t("no_results"), style::faint()).into_any_element() } else { div().id("results").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0)).children(list).into_any_element() });
-        panel().flex_1().min_h_0().child(bar).child(div().flex_1().min_h_0().flex().gap(px(PAD)).child(left).child(self.render_detail(cx))).into_any_element()
+        panel().flex_1().min_h_0().child(bar).children(filters).child(div().flex_1().min_h_0().flex().gap(px(PAD)).child(left).child(self.render_detail(cx))).into_any_element()
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1300,8 +1360,10 @@ impl Models {
                 .iter()
                 .map(|tag| {
                     let short = tag.name.split_once(':').map_or(tag.name.as_str(), |(_, t)| t).to_string();
-                    let params = fit::params_b(short.split('-').next().unwrap_or(""));
-                    (tag.name.clone(), short, tag.size, tag.context.clone(), params)
+                    // The catalogue's count, else the tag's own label ("8b", "8b-instruct-q8_0").
+                    let params = fit::params_b(&tag.params).or_else(|| fit::params_b(short.split('-').next().unwrap_or("")));
+                    let extra = if tag.quant.is_empty() { tag.context.clone() } else { tag.quant.clone() };
+                    (tag.name.clone(), short, tag.size, extra, params)
                 })
                 .collect(),
             Source::Hf => self
@@ -1316,10 +1378,21 @@ impl Models {
                 })
                 .collect(),
         };
-        let about = match self.source {
-            Source::Ollama => self.found.iter().find(|f| f.name == picked).map(|f| f.about.clone()).unwrap_or_default(),
-            Source::Hf => String::new(),
+        let model = match self.source {
+            Source::Ollama => self.found.iter().find(|f| f.name == picked).cloned().unwrap_or_default(),
+            Source::Hf => library::Model::default(),
         };
+        let about = model.about.clone();
+        // "128K context  Apache 2.0  qwen3  tools thinking": what the catalogue knows.
+        let facts: Vec<String> = [
+            model.context.map(|c| format!("{} {}", library::context_text(c), t("context"))),
+            Some(model.license.clone()).filter(|l| !l.is_empty()),
+            Some(model.family.clone()).filter(|f| !f.is_empty()),
+            Some(model.caps.iter().map(|c| t(cap_key(c))).collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let can_pull = self.api_up();
         let rows: Vec<gpui::AnyElement> = rows
             .into_iter()
@@ -1327,7 +1400,7 @@ impl Models {
             .map(|(i, (name, short, size, extra, params))| {
                 let v = (size > 0).then(|| fit::estimate(size, fit::DEFAULT_CTX, None, params, m));
                 let have = installed(&name);
-                let pulling = self.pulls.iter().any(|p| p.model == name);
+                let pulling = self.downloading(&name);
                 let n = name.clone();
                 div()
                     .id(("tag", i))
@@ -1340,7 +1413,7 @@ impl Models {
                     .hover(|s| s.bg(style::key_hover()))
                     .child(label(short, style::text()).flex_1().min_w_0().truncate())
                     .child(label(if size > 0 { size_text(size) } else { String::new() }, style::muted()).w(px(64.0)).flex_none().flex().justify_end().font_features(style::tabular()))
-                    .child(label(extra, style::faint()).w(px(56.0)).flex_none().truncate())
+                    .child(label(extra, style::faint()).w(px(64.0)).flex_none().truncate())
                     .child(div().w(px(150.0)).flex_none().children(v.map(verdict_cell)))
                     .child(div().w(px(32.0)).flex_none().flex().justify_end().child(if have {
                         div().size(px(28.0)).flex().items_center().justify_center().child(icon(Icon::Check, 15.0, style::muted())).into_any_element()
@@ -1355,6 +1428,7 @@ impl Models {
         let empty = rows.is_empty() && !self.detail_loading;
         base.child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(picked.clone()))
             .when(!about.is_empty(), |d| d.child(body(about, style::muted())))
+            .when(!facts.is_empty(), |d| d.child(label(facts.join("  "), style::muted())))
             .child(label(t("fit_note"), style::faint()))
             .when(!can_pull, |d| d.child(label(t("engine_needed"), style::muted())))
             .child(if self.detail_loading {
@@ -1922,6 +1996,19 @@ fn switch(id: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
         .when(on, |d| d.bg(style::accent()).justify_end())
         .when(!on, |d| d.bg(style::key()).justify_start())
         .child(div().size(px(16.0)).rounded(px(4.0)).bg(if on { style::accent_ink() } else { style::key_hover() }))
+}
+
+/// The words of a capability ("tools" → cap_tools).
+fn cap_key(c: &str) -> &'static str {
+    match c {
+        "tools" => "cap_tools",
+        "vision" => "cap_vision",
+        "thinking" => "cap_thinking",
+        "embedding" => "cap_embedding",
+        "completion" => "cap_completion",
+        "insert" => "cap_insert",
+        _ => "cap_other",
+    }
 }
 
 /// "8.9M", "120K".

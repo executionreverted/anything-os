@@ -2,13 +2,16 @@
 //! the search page (`/search?q=`) lists models with their description, capabilities and sizes, and a
 //! model's tags page (`/library/{name}/tags`) lists every tag with its download size and context. Both
 //! are server-rendered HTML read with plain string matching; when ollama.com cannot be reached or its
-//! markup changes so nothing parses, the built-in list below answers instead (sizes per tag as of
-//! late 2026, the Q4_K_M default of each).
+//! markup changes so nothing parses, the curated catalogue answers instead (catalog.json beside
+//! Cargo.toml, built into the program: family, licence, context, capabilities and each tag's
+//! parameters and download size). Web results are enriched from it by name.
 use crate::names;
 use crate::net;
+use serde_json::Value;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub name: String,
     pub about: String,
@@ -16,11 +19,17 @@ pub struct Model {
     pub caps: Vec<String>,
     /// "1b", "3b", "8b"...
     pub sizes: Vec<String>,
-    /// "45.7M" (empty in the built-in list).
+    /// "45.7M" (empty in the catalogue).
     pub pulls: String,
+    /// "llama", "qwen3" (catalogue only).
+    pub family: String,
+    /// "Apache 2.0" (catalogue only).
+    pub license: String,
+    /// The trained context window, tokens (catalogue only).
+    pub context: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tag {
     /// "qwen3:8b".
     pub name: String,
@@ -28,58 +37,129 @@ pub struct Tag {
     pub size: u64,
     /// "40K" context window, when listed.
     pub context: String,
+    /// "8.2B" (catalogue only).
+    pub params: String,
+    /// "Q4_K_M" (catalogue only).
+    pub quant: String,
 }
 
-/// (name, about, caps, [(tag, size in GB)]).
-type Builtin = (&'static str, &'static str, &'static [&'static str], &'static [(&'static str, f64)]);
+/// One model of the catalogue with its tags.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub model: Model,
+    pub tags: Vec<Tag>,
+}
 
-const BUILTIN: &[Builtin] = &[
-    ("llama3.2", "Meta's small Llama 3.2 models, good on a laptop", &["tools"], &[("1b", 1.3), ("3b", 2.0)]),
-    ("llama3.1", "Meta's Llama 3.1, a solid general model", &["tools"], &[("8b", 4.9), ("70b", 43.0)]),
-    ("llama3.3", "Meta's Llama 3.3 70B", &["tools"], &[("70b", 43.0)]),
-    ("qwen3", "Alibaba's Qwen3, dense and mixture of experts, with thinking", &["tools", "thinking"], &[("0.6b", 0.52), ("1.7b", 1.4), ("4b", 2.5), ("8b", 5.2), ("14b", 9.3), ("30b", 19.0), ("32b", 20.0)]),
-    ("qwen2.5", "Alibaba's Qwen2.5, multilingual, long context", &["tools"], &[("0.5b", 0.4), ("1.5b", 0.99), ("3b", 1.9), ("7b", 4.7), ("14b", 9.0), ("32b", 20.0), ("72b", 47.0)]),
-    ("qwen2.5-coder", "Qwen2.5 tuned for code", &["tools"], &[("1.5b", 0.99), ("7b", 4.7), ("14b", 9.0), ("32b", 20.0)]),
-    ("gemma3", "Google's Gemma 3, sees images too", &["vision"], &[("1b", 0.82), ("4b", 3.3), ("12b", 8.1), ("27b", 17.0)]),
-    ("gemma2", "Google's Gemma 2", &[], &[("2b", 1.6), ("9b", 5.4), ("27b", 16.0)]),
-    ("mistral", "Mistral 7B, quick and capable", &["tools"], &[("7b", 4.4)]),
-    ("mistral-nemo", "Mistral NeMo 12B with a 128K context", &["tools"], &[("12b", 7.1)]),
-    ("mistral-small", "Mistral Small 24B", &["tools"], &[("24b", 14.0)]),
-    ("phi4", "Microsoft's Phi-4 14B, strong reasoning for its size", &[], &[("14b", 9.1)]),
-    ("phi4-mini", "Microsoft's Phi-4 mini", &["tools"], &[("3.8b", 2.5)]),
-    ("deepseek-r1", "DeepSeek-R1 reasoning, distilled into small models", &["thinking"], &[("1.5b", 1.1), ("7b", 4.7), ("8b", 5.2), ("14b", 9.0), ("32b", 20.0), ("70b", 43.0)]),
-    ("gpt-oss", "OpenAI's open-weight models", &["tools", "thinking"], &[("20b", 14.0), ("120b", 65.0)]),
-    ("granite3.3", "IBM's Granite 3.3", &["tools"], &[("2b", 1.5), ("8b", 4.9)]),
-    ("smollm2", "Hugging Face's tiny SmolLM2", &["tools"], &[("135m", 0.27), ("360m", 0.73), ("1.7b", 1.8)]),
-    ("llava", "LLaVA, a vision model", &["vision"], &[("7b", 4.7), ("13b", 8.0)]),
-    ("nomic-embed-text", "Text embeddings for search and memory", &["embedding"], &[("latest", 0.27)]),
-    ("mxbai-embed-large", "Larger text embeddings", &["embedding"], &[("latest", 0.67)]),
-    ("bge-m3", "Multilingual embeddings", &["embedding"], &[("latest", 1.2)]),
-];
+const CATALOG_JSON: &str = include_str!("../catalog.json");
 
-/// The built-in list, filtered by a query (name or description; empty: all).
+/// Reads the catalogue; an entry with a bad name or tag is left out rather than failing the whole list.
+pub fn parse_catalog(text: &str) -> Result<Vec<Entry>, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let list = v["models"].as_array().ok_or("no \"models\" list")?;
+    let strs = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    Ok(list
+        .iter()
+        .filter_map(|m| {
+            let name = m["name"].as_str().filter(|n| names::model_ok(n) && !n.contains(':'))?;
+            let quant = m["quant"].as_str().unwrap_or("").to_string();
+            let tags: Vec<Tag> = m["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| {
+                    let tag = t["tag"].as_str().filter(|t| names::tag_ok(t))?;
+                    Some(Tag {
+                        name: format!("{name}:{tag}"),
+                        size: (t["gb"].as_f64().unwrap_or(0.0) * 1e9) as u64,
+                        context: String::new(),
+                        params: t["params"].as_str().unwrap_or("").to_string(),
+                        quant: t["quant"].as_str().map(str::to_string).unwrap_or_else(|| quant.clone()),
+                    })
+                })
+                .collect();
+            let model = Model {
+                name: name.to_string(),
+                about: m["about"].as_str().unwrap_or("").to_string(),
+                caps: strs(&m["caps"]),
+                sizes: tags.iter().filter_map(|t| t.name.split_once(':').map(|(_, s)| s.to_string())).filter(|t| t != "latest").collect(),
+                pulls: String::new(),
+                family: m["family"].as_str().unwrap_or("").to_string(),
+                license: m["license"].as_str().unwrap_or("").to_string(),
+                context: m["context"].as_u64(),
+            };
+            Some(Entry { model, tags })
+        })
+        .collect())
+}
+
+pub fn catalog() -> &'static [Entry] {
+    static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
+    CATALOG.get_or_init(|| parse_catalog(CATALOG_JSON).unwrap_or_default())
+}
+
+/// The catalogue, filtered by a query (name, family or description; empty: all).
 pub fn builtin(query: &str) -> Vec<Model> {
     let q = query.trim().to_lowercase();
-    BUILTIN
+    catalog()
         .iter()
-        .filter(|(n, a, _, _)| q.is_empty() || n.contains(&q) || a.to_lowercase().contains(&q))
-        .map(|(n, a, caps, tags)| Model {
-            name: n.to_string(),
-            about: a.to_string(),
-            caps: caps.iter().map(|c| c.to_string()).collect(),
-            sizes: tags.iter().map(|t| t.0.to_string()).filter(|t| t != "latest").collect(),
-            pulls: String::new(),
-        })
+        .map(|e| &e.model)
+        .filter(|m| q.is_empty() || m.name.contains(&q) || m.family.contains(&q) || m.about.to_lowercase().contains(&q))
+        .cloned()
         .collect()
 }
 
-/// The built-in tags of a model.
+/// The catalogue's tags of a model.
 pub fn builtin_tags(name: &str) -> Vec<Tag> {
-    BUILTIN
-        .iter()
-        .find(|b| b.0 == name)
-        .map(|(n, _, _, tags)| tags.iter().map(|(t, gb)| Tag { name: format!("{n}:{t}"), size: (gb * 1e9) as u64, context: String::new() }).collect())
-        .unwrap_or_default()
+    catalog().iter().find(|e| e.model.name == name).map(|e| e.tags.clone()).unwrap_or_default()
+}
+
+/// The catalogue's facts filled into a web result (family, licence, context; the web's own
+/// description and capabilities win).
+pub fn enrich(m: &mut Model) {
+    if let Some(e) = catalog().iter().find(|e| e.model.name == m.name) {
+        m.family.clone_from(&e.model.family);
+        m.license.clone_from(&e.model.license);
+        m.context = e.model.context;
+        if m.about.is_empty() {
+            m.about.clone_from(&e.model.about);
+        }
+    }
+}
+
+/// Fills the catalogue's parameters and quant into web tags of the same name (their sizes stay).
+pub fn enrich_tags(tags: &mut [Tag]) {
+    for t in tags {
+        let Some((model, _)) = t.name.split_once(':') else { continue };
+        if let Some(c) = catalog().iter().find(|e| e.model.name == model).and_then(|e| e.tags.iter().find(|c| c.name == t.name)) {
+            t.params.clone_from(&c.params);
+            t.quant.clone_from(&c.quant);
+        }
+    }
+}
+
+/// The capability filters of the library.
+pub const CAPS: [&str; 4] = ["tools", "vision", "thinking", "embedding"];
+
+/// Whether a model has the capability (`None`: no filter).
+pub fn has_cap(m: &Model, cap: Option<&str>) -> bool {
+    cap.is_none_or(|c| m.caps.iter().any(|x| x == c))
+}
+
+/// The smallest download of a model the catalogue knows, bytes.
+pub fn smallest(name: &str) -> Option<u64> {
+    catalog().iter().find(|e| e.model.name == name)?.tags.iter().map(|t| t.size).filter(|s| *s > 0).min()
+}
+
+/// "128K" for a context window in tokens.
+pub fn context_text(tokens: u64) -> String {
+    // Round thousands (128000) as they are; everything else in binary K (131072, 40960).
+    if tokens >= 1000 && tokens % 1000 == 0 {
+        format!("{}K", tokens / 1000)
+    } else if tokens >= 1024 {
+        format!("{}K", (tokens as f64 / 1024.0).round() as u64)
+    } else {
+        tokens.to_string()
+    }
 }
 
 /// Text between `open`'s end and the next `close`.
@@ -144,7 +224,7 @@ pub fn parse_search(html: &str) -> Vec<Model> {
             continue;
         }
         caps.retain(|c| c != "cloud");
-        out.push(Model { name: name.to_string(), about, caps, sizes, pulls: pulls.unwrap_or_default() });
+        out.push(Model { name: name.to_string(), about, caps, sizes, pulls: pulls.unwrap_or_default(), ..Default::default() });
     }
     out
 }
@@ -194,7 +274,7 @@ pub fn parse_tags_page(html: &str, model: &str) -> Vec<Tag> {
                 context = c.trim().to_string();
             }
         }
-        out.push(Tag { name, size, context });
+        out.push(Tag { name, size, context, ..Default::default() });
     }
     out
 }
@@ -207,7 +287,8 @@ pub fn search(query: &str) -> (Vec<Model>, bool) {
     if query.trim().is_empty() || names::query_ok(query) {
         let url = format!("https://ollama.com/search?q={}", names::encode(query));
         if let Ok(html) = net::get_text(&url, WEB) {
-            let found = parse_search(&html);
+            let mut found = parse_search(&html);
+            found.iter_mut().for_each(enrich);
             if !found.is_empty() {
                 return (found, true);
             }
@@ -220,7 +301,8 @@ pub fn search(query: &str) -> (Vec<Model>, bool) {
 pub fn tags(model: &str) -> Vec<Tag> {
     if names::model_ok(model) && !model.contains(':') {
         if let Ok(html) = net::get_text(&format!("https://ollama.com/library/{model}/tags"), WEB) {
-            let found = parse_tags_page(&html, model);
+            let mut found = parse_tags_page(&html, model);
+            enrich_tags(&mut found);
             if !found.is_empty() {
                 return found;
             }
@@ -297,7 +379,7 @@ mod tests {
     fn tags_page_fixture() {
         let t = parse_tags_page(TAGS, "qwen3");
         assert_eq!(t.len(), 3, "{t:?}");
-        assert_eq!(t[0], Tag { name: "qwen3:latest".into(), size: 5_200_000_000, context: "40K".into() });
+        assert_eq!(t[0], Tag { name: "qwen3:latest".into(), size: 5_200_000_000, context: "40K".into(), ..Default::default() });
         assert_eq!(t[1].size, 523_000_000);
         assert_eq!(t[2].name, "qwen3:235b-a22b-q8_0");
         assert_eq!(t[2].size, 250_000_000_000);
@@ -327,19 +409,71 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_list() {
-        assert!(builtin("").len() >= 15);
+    fn the_shipped_catalogue() {
+        // Every entry of the shipped file survives the checks: none was dropped for a bad name.
+        let raw: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        assert_eq!(catalog().len(), raw["models"].as_array().unwrap().len());
+        assert!(catalog().len() >= 30);
+        for e in catalog() {
+            let m = &e.model;
+            assert!(!m.about.is_empty() && !m.license.is_empty() && !m.family.is_empty(), "{}", m.name);
+            assert!(m.context.is_some_and(|c| c >= 512), "{}", m.name);
+            assert!(m.caps.iter().all(|c| CAPS.contains(&c.as_str())), "{}", m.name);
+            assert!(!e.tags.is_empty(), "{}", m.name);
+            for t in &e.tags {
+                assert!(names::model_ok(&t.name) && t.size > 0, "{}", t.name);
+                assert!(crate::fit::params_b(&t.params).is_some(), "{}: {}", t.name, t.params);
+            }
+            assert_eq!(catalog().iter().filter(|x| x.model.name == m.name).count(), 1, "{} twice", m.name);
+        }
+        assert!(builtin("").len() >= 30);
         let q = builtin("qwen");
-        assert!(q.iter().all(|m| m.name.contains("qwen") || m.about.to_lowercase().contains("qwen")) && q.len() >= 3);
+        assert!(q.iter().all(|m| m.name.contains("qwen") || m.family.contains("qwen") || m.about.to_lowercase().contains("qwen")) && q.len() >= 3);
         assert!(builtin("embed").iter().any(|m| m.name == "nomic-embed-text"));
         let t = builtin_tags("llama3.2");
-        assert_eq!(t[1], Tag { name: "llama3.2:3b".into(), size: 2_000_000_000, context: String::new() });
+        assert_eq!(t[1], Tag { name: "llama3.2:3b".into(), size: 2_000_000_000, context: String::new(), params: "3.2B".into(), quant: "Q4_K_M".into() });
         assert!(builtin_tags("nope").is_empty());
-        for (n, _, _, tags) in BUILTIN {
-            assert!(names::model_ok(n));
-            for (t, _) in *tags {
-                assert!(names::model_ok(&format!("{n}:{t}")));
-            }
-        }
+        assert_eq!(builtin_tags("gpt-oss")[0].quant, "MXFP4");
+        assert_eq!(smallest("qwen3"), Some(520_000_000));
+        assert_eq!(smallest("nope"), None);
+    }
+
+    #[test]
+    fn catalogue_parsing_drops_bad_entries() {
+        let c = parse_catalog(r#"{"models":[
+            {"name":"ok","about":"a","caps":["tools"],"license":"MIT","context":4096,"quant":"Q4_K_M","tags":[{"tag":"1b","params":"1B","gb":0.7},{"tag":"bad tag","gb":1}]},
+            {"name":"bad name","tags":[]},
+            {"name":"x:y","tags":[]}
+        ]}"#)
+        .unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].tags.len(), 1);
+        assert_eq!(c[0].tags[0], Tag { name: "ok:1b".into(), size: 700_000_000, context: String::new(), params: "1B".into(), quant: "Q4_K_M".into() });
+        assert_eq!(c[0].model.sizes, vec!["1b"]);
+        assert!(parse_catalog("[]").is_err() && parse_catalog("nope").is_err());
+    }
+
+    #[test]
+    fn web_results_take_the_catalogue_facts() {
+        let mut m = Model { name: "qwen3".into(), about: "From the web".into(), ..Default::default() };
+        enrich(&mut m);
+        assert_eq!((m.about.as_str(), m.license.as_str(), m.context), ("From the web", "Apache 2.0", Some(40960)));
+        let mut unknown = Model { name: "nobody".into(), ..Default::default() };
+        enrich(&mut unknown);
+        assert_eq!(unknown, Model { name: "nobody".into(), ..Default::default() });
+        let mut tags = vec![Tag { name: "qwen3:8b".into(), size: 5_300_000_000, ..Default::default() }, Tag { name: "qwen3:8b-fp16".into(), ..Default::default() }];
+        enrich_tags(&mut tags);
+        assert_eq!((tags[0].params.as_str(), tags[0].quant.as_str(), tags[0].size), ("8.2B", "Q4_K_M", 5_300_000_000));
+        assert!(tags[1].params.is_empty());
+    }
+
+    #[test]
+    fn filters_and_context() {
+        let m = Model { caps: vec!["tools".into(), "vision".into()], ..Default::default() };
+        assert!(has_cap(&m, None) && has_cap(&m, Some("vision")) && !has_cap(&m, Some("embedding")));
+        assert_eq!(context_text(131072), "128K");
+        assert_eq!(context_text(40960), "40K");
+        assert_eq!(context_text(128000), "128K");
+        assert_eq!(context_text(512), "512");
     }
 }
