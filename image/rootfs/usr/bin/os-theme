@@ -171,6 +171,9 @@ load() { # [user-file]
   # these): derive them from it so a dark pick never keeps the shipped paper values.
   if [ -n "${U[key]+x}" ] && [ -z "${U[key_hover]+x}" ]; then T[key_hover]=$(mixc "${T[key]}" "${T[text]}" 6); fi
   if [ -n "${U[tile]+x}" ] && [ -z "${U[raised]+x}" ]; then T[raised]=$(mixc "${T[tile]}" "${T[key]}" 40); fi
+  # Defaults older than these keys (a system /etc/os/theme/theme.toml from before them): derive them too.
+  [ -n "${T[key_hover]+x}" ] || T[key_hover]=$(mixc "${T[key]}" "${T[text]}" 6)
+  [ -n "${T[raised]+x}" ] || T[raised]=$(mixc "${T[tile]}" "${T[key]}" 40)
   return 0
 }
 
