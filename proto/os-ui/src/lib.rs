@@ -21,6 +21,7 @@ pub mod powermode;
 pub mod reveal;
 pub mod style;
 pub mod textmenu;
+pub mod theme_file;
 pub mod turns;
 
 /// Sentence case for display: the first letter capital, the rest as written. The old all-caps

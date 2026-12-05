@@ -7,148 +7,32 @@
 //! live timer and counter readouts. Tiles and workspaces may own one hue from the plate ring (`Plate`):
 //! on a tile it is only the square hue chip in its header.
 //!
-//! Three themes share one token table (`Tokens`): Paper (default, light), Graphite (its dark variant,
-//! never black) and Signal (graphite with acid poster blocks). The theme comes from settings.json
-//! `"theme"` (look.rs) and every function here reads it, so call sites stay theme-free.
+//! Three built-in themes share one token table (`Tokens`): Paper (default, light), Graphite (its dark
+//! variant, never black) and Signal (graphite with acid poster blocks). Their colours come from theme
+//! files (theme_file.rs: /usr/share/os/themes, overridden or extended from ~/.config/os/themes); the
+//! theme's name comes from settings.json `"theme"` (look.rs) and every function here reads it, so call
+//! sites stay theme-free. `theme()` is the theme's *family* (the built-in it extends), which picks the
+//! materials; `tokens()` is its resolved colours.
 //!
-//! `text`, `muted`, `faint`, `red` (the theme's `accent`), the fonts and `RADIUS` mirror the
-//! shipped defaults in /etc/os/theme/theme.toml (os-theme renders everything outside the GPUI apps).
+//! The fonts and `RADIUS` mirror the shipped defaults in /etc/os/theme/theme.toml (os-theme renders
+//! everything outside the GPUI apps from the same theme files).
 use gpui::{rgb, rgba, Hsla, Rgba};
 
 use crate::look::{self, Theme, Tier};
+pub use crate::theme_file::{Tokens, GRAPHITE, PAPER, SIGNAL};
 
-/// One theme's colours, as 0xRRGGBB. Every text pair used on these surfaces is checked against WCAG
-/// in the tests below: body ink ≥ 4.5:1, labels (`faint`) ≥ 3:1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tokens {
-    /// L0: the desk (the field behind everything, sunken wells inside a window).
-    pub desk: u32,
-    /// L1: tiles and app window bodies.
-    pub panel: u32,
-    /// L2: raised surfaces (the Island, menus, dropdowns, cards inside a window).
-    pub raised: u32,
-    /// L3: keys and wells.
-    pub well: u32,
-    pub well_hover: u32,
-    /// The 1 px seam between modules, and its hover / focus state.
-    pub seam: u32,
-    pub seam_lit: u32,
-    /// Keycap outlines.
-    pub cap: u32,
-    /// Ink levels: body, secondary, labels.
-    pub ink: u32,
-    pub ink2: u32,
-    pub ink3: u32,
-    /// Unlit matrix dots on a tile.
-    pub dot_off: u32,
-    /// Action / active: a fill (with `action_ink` on it) and a text-safe tone of it.
-    pub action: u32,
-    pub action_ink: u32,
-    pub action_text: u32,
-    /// The agent: presence fills and marks, and a text-safe tone for what it wrote.
-    pub agent: u32,
-    pub agent_text: u32,
-    /// NEEDS-YOU / destructive / the key datum (the red ledger).
-    pub needs: u32,
-    /// A healthy state (fills only, never text).
-    pub ok: u32,
-    /// The theme's opposite slab (the old ceramic): one important fact, opt-in by the agent.
-    pub slab: u32,
-    pub slab_ink: u32,
-    /// The shadow tint (light themes cast a warm, soft shadow; dark ones a black one).
-    pub shadow: u32,
-}
-
-/// Paper Instrument (TE-led, light). Values from the design research, §6.3 System A.
-pub const PAPER: Tokens = Tokens {
-    desk: 0xE3E1DB,
-    panel: 0xECEAE4,
-    raised: 0xF7F6F2,
-    // Keys are white caps with a seam (TE), not grey wells: the recess is the desk itself (`bg`).
-    well: 0xFBFAF7,
-    well_hover: 0xEEECE6,
-    seam: 0xCFCBC1,
-    seam_lit: 0x8C8980,
-    cap: 0xBDB9AF,
-    ink: 0x151513,
-    ink2: 0x57554F,
-    ink3: 0x78756C,
-    dot_off: 0xD3D0C8,
-    action: 0xFF5F1F,
-    action_ink: 0x151513,
-    action_text: 0xB23E00,
-    agent: 0x2F5BFF,
-    agent_text: 0x2A4FE0,
-    needs: 0xC21D15,
-    ok: 0x1FA463,
-    slab: 0x1F1F1D,
-    slab_ink: 0xECEAE4,
-    shadow: 0x3A332A,
-};
-
-/// Paper's dark variant: graphite, never black.
-pub const GRAPHITE: Tokens = Tokens {
-    desk: 0x191918,
-    panel: 0x1F1F1D,
-    raised: 0x2A2A27,
-    well: 0x34332F,
-    well_hover: 0x3D3C37,
-    seam: 0x3A3935,
-    seam_lit: 0x6B6963,
-    cap: 0x45443F,
-    ink: 0xECEAE4,
-    ink2: 0xA3A099,
-    ink3: 0x807D76,
-    dot_off: 0x2C2B28,
-    action: 0xFF6A2B,
-    action_ink: 0x151513,
-    action_text: 0xFF6A2B,
-    agent: 0x5C83FF,
-    agent_text: 0x6F92FF,
-    needs: 0xFF5A4A,
-    ok: 0x1FA463,
-    slab: 0xECEAE4,
-    slab_ink: 0x151513,
-    shadow: 0x000000,
-};
-
-/// Signal (Marathon-led): graphite with acid poster blocks.
-pub const SIGNAL: Tokens = Tokens {
-    desk: 0x17181B,
-    panel: 0x202226,
-    raised: 0x2A2D32,
-    well: 0x33363C,
-    well_hover: 0x3C4047,
-    seam: 0x383B42,
-    seam_lit: 0x6E727A,
-    cap: 0x4A4E56,
-    ink: 0xF1F1EC,
-    ink2: 0x9EA1A8,
-    ink3: 0x7E828A,
-    dot_off: 0x2E3136,
-    action: 0xC8FF2E,
-    action_ink: 0x111111,
-    action_text: 0xC8FF2E,
-    agent: 0x2EE6FF,
-    agent_text: 0x2EE6FF,
-    needs: 0xFF5784,
-    ok: 0x3DDC84,
-    slab: 0xC8FF2E,
-    slab_ink: 0x111111,
-    shadow: 0x000000,
-};
-
+/// A built-in theme's compiled table (previews of the family, tests). What is on screen is `tokens()`.
 pub fn tokens_of(theme: Theme) -> &'static Tokens {
-    match theme {
-        Theme::Paper => &PAPER,
-        Theme::Graphite => &GRAPHITE,
-        Theme::Signal => &SIGNAL,
-    }
+    theme.builtin()
 }
 
-/// The current theme's tokens.
+/// The current theme's tokens (its file resolved): one atomic load once the look is resolved.
 pub fn tokens() -> &'static Tokens {
-    tokens_of(look::theme())
+    if let Some(r) = crate::theme_file::current() {
+        return &r.tokens;
+    }
+    look::look();
+    crate::theme_file::current().map_or_else(|| tokens_of(look::theme()), |r| &r.tokens)
 }
 
 pub fn theme() -> Theme {
@@ -177,13 +61,13 @@ pub fn tile_hover() -> Rgba { mix(tokens().panel, tokens().raised, 0.5) }
 /// window body, so it reads raised instead of a hole.
 pub fn card() -> Rgba {
     match theme() {
-        Theme::Paper => rgb(PAPER.raised),
+        Theme::Paper => rgb(tokens().raised),
         _ => rgba(0xffffff08),
     }
 }
 pub fn card_hover() -> Rgba {
     match theme() {
-        Theme::Paper => rgb(0xFBFAF7),
+        Theme::Paper => rgb(tokens().well),
         _ => rgba(0xffffff10),
     }
 }
@@ -255,21 +139,20 @@ fn solid_glass(fill: u32, hover: u32, t: &Tokens) -> Glass {
 
 /// G1: tiles (numbers, status, short labels).
 pub fn g1() -> Glass {
+    let k = tokens();
     match theme() {
+        // The panel as glass; its hover a few levels lighter.
         Theme::Graphite => Glass {
-            fill: rgba(0x1F1F1Db8),
-            fill_hover: rgba(0x252523c7),
-            fill_dense: rgba(0x1F1F1Df0),
+            fill: with_alpha(k.panel, 0xb8),
+            fill_hover: with_alpha(lift(k.panel, 6), 0xc7),
+            fill_dense: with_alpha(k.panel, 0xf0),
             edge: rgba(0xffffff12),
             edge_lit: rgba(0xffffff26),
             bevel_l: rgba(0x00000000),
             bevel_r: rgba(0x00000000),
             tint: None,
         },
-        t => {
-            let k = tokens_of(t);
-            solid_glass(k.panel, mix_u32(k.panel, k.raised, 0.5), k)
-        }
+        _ => solid_glass(k.panel, mix_u32(k.panel, k.raised, 0.5), k),
     }
 }
 
@@ -303,7 +186,7 @@ pub enum Level {
 /// The level's material for the current theme.
 pub fn surface(level: Level, tier: Tier) -> Glass {
     let l = look::look();
-    let g = surface_of(theme(), level, tier, l.window_opacity);
+    let g = surface_of(theme(), tokens(), level, tier, l.window_opacity);
     if level == Level::Panel {
         translucent(g, l.panel_opacity, tier, rgb(tokens().ink))
     } else {
@@ -372,10 +255,9 @@ pub fn translucent(g: Glass, panel_opacity: u8, tier: Tier, ink: Rgba) -> Glass 
     Glass { fill: fade(g.fill), fill_hover: fade(g.fill_hover), fill_dense: fade(g.fill_dense), ..g }
 }
 
-fn surface_of(theme: Theme, level: Level, tier: Tier, opacity: u8) -> Glass {
-    let k = tokens_of(theme);
+fn surface_of(theme: Theme, k: &Tokens, level: Level, tier: Tier, opacity: u8) -> Glass {
     match theme {
-        Theme::Graphite => scale(level, tier, opacity),
+        Theme::Graphite => scale(k, level, tier, opacity),
         _ => match level {
             Level::Window => solid_glass(k.panel, k.panel, k),
             Level::Panel => solid_glass(k.raised, mix_u32(k.raised, k.panel, 0.4), k),
@@ -384,8 +266,8 @@ fn surface_of(theme: Theme, level: Level, tier: Tier, opacity: u8) -> Glass {
     }
 }
 
-/// Graphite's glass scale: `opacity` is the theme's window opacity in percent.
-fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
+/// Graphite's glass scale over the tokens `k`: `opacity` is the theme's window opacity in percent.
+fn scale(k: &Tokens, level: Level, tier: Tier, opacity: u8) -> Glass {
     let window = f32::from(opacity.min(100)) / 100.0;
     let window = match tier {
         Tier::Full => window,
@@ -393,15 +275,15 @@ fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
     };
     // (share of the remaining gap closed, lifted graphite tint, edge alpha): never black, warm.
     let (close, tint, edge) = match level {
-        Level::Window => (0.0, GRAPHITE.panel, 0x1a),
-        Level::Panel => (0.3, 0x252522, 0x22),
-        Level::Popover => (0.6, GRAPHITE.raised, 0x26),
+        Level::Window => (0.0, k.panel, 0x1a),
+        Level::Panel => (0.3, mix_u32(k.panel, k.raised, 0.5), 0x22),
+        Level::Popover => (0.6, k.raised, 0x26),
     };
     let alpha = window + (1.0 - window) * close;
     let fill = |rgb: u32, a: f32| rgba(rgb << 8 | (a.clamp(0.0, 1.0) * 255.0).round() as u32);
     Glass {
         fill: fill(tint, alpha),
-        fill_hover: fill(tint + 0x050505, alpha + (1.0 - alpha) * 0.3),
+        fill_hover: fill(lift(tint, 5), alpha + (1.0 - alpha) * 0.3),
         fill_dense: fill(tint, alpha + (1.0 - alpha) * 0.6),
         edge: rgba(0xffffff00 | edge),
         edge_lit: rgba(0xffffff2e),
@@ -415,13 +297,13 @@ fn scale(level: Level, tier: Tier, opacity: u8) -> Glass {
 pub fn g3() -> Glass {
     match theme() {
         Theme::Paper => {
-            let clear = rgba(0x00000000);
+            let (clear, k) = (rgba(0x00000000), tokens());
             Glass {
-                fill: rgba(0x1515130a),
-                fill_hover: rgba(0x15151312),
-                fill_dense: rgba(0x1515130a),
-                edge: rgb(PAPER.seam),
-                edge_lit: rgb(PAPER.seam_lit),
+                fill: with_alpha(k.ink, 0x0a),
+                fill_hover: with_alpha(k.ink, 0x12),
+                fill_dense: with_alpha(k.ink, 0x0a),
+                edge: rgb(k.seam),
+                edge_lit: rgb(k.seam_lit),
                 bevel_l: clear,
                 bevel_r: clear,
                 tint: None,
@@ -442,7 +324,7 @@ pub fn g3() -> Glass {
 
 /// The G3 inner ring, inset 3 px. Drawn only on the stage plate (the double edge).
 pub fn g3_ring() -> Rgba {
-    if is_light() { rgba(0x1515130f) } else { rgba(0xffffff0d) }
+    if is_light() { with_alpha(tokens().ink, 0x0f) } else { rgba(0xffffff0d) }
 }
 
 /// The slab (was CERAMIC): the theme's opposite surface for the single most important fact, opt-in by
@@ -471,10 +353,10 @@ pub fn scrim_at(presence: f32) -> Rgba {
 }
 
 pub fn dot_off_glass() -> Rgba {
-    if is_light() { rgba(0x1515131c) } else { rgba(0xffffff0f) }
+    if is_light() { with_alpha(tokens().ink, 0x1c) } else { rgba(0xffffff0f) }
 }
 pub fn dot_off_lens() -> Rgba {
-    if is_light() { rgba(0x15151312) } else { rgba(0xffffff0a) }
+    if is_light() { with_alpha(tokens().ink, 0x12) } else { rgba(0xffffff0a) }
 }
 /// Unlit dots on the slab.
 pub fn dot_off_ceramic() -> Rgba {
@@ -533,7 +415,8 @@ pub struct Keycap {
 /// On paper a key is a white cap with a seam (TE's keys); on the dark themes a glass key.
 pub fn keycap() -> Keycap {
     if is_light() {
-        Keycap { fill: rgb(PAPER.well), fill_pressed: rgb(PAPER.well_hover), edge: rgb(PAPER.seam), bevel: rgba(0x00000000) }
+        let k = tokens();
+        Keycap { fill: rgb(k.well), fill_pressed: rgb(k.well_hover), edge: rgb(k.seam), bevel: rgba(0x00000000) }
     } else {
         Keycap { fill: rgba(0xffffff0d), fill_pressed: rgba(0xffffff05), edge: rgba(0xffffff1a), bevel: rgba(0x00000000) }
     }
@@ -555,7 +438,11 @@ fn geist() -> bool {
     })
 }
 
+/// The theme's mono family (`[fonts] mono`), else the OS's own.
 pub fn mono() -> &'static str {
+    if let Some(f) = crate::theme_file::current().and_then(|r| r.mono.as_deref()) {
+        return f;
+    }
     if cfg!(windows) {
         "Consolas"
     } else if geist() {
@@ -570,7 +457,11 @@ pub fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
+/// The theme's sans family (`[fonts] sans`), else the OS's own.
 pub fn sans() -> &'static str {
+    if let Some(f) = crate::theme_file::current().and_then(|r| r.sans.as_deref()) {
+        return f;
+    }
     if cfg!(windows) {
         "Segoe UI"
     } else if geist() {
@@ -714,6 +605,12 @@ fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
     let ch = |c: u32, s: u32| ((c >> s) & 0xff) as f32;
     let m = |s: u32| (ch(a, s) + (ch(b, s) - ch(a, s)) * t).round().clamp(0.0, 255.0) as u32;
     m(16) << 16 | m(8) << 8 | m(0)
+}
+
+/// Each channel of 0xRRGGBB raised by `by` (held at 255).
+fn lift(c: u32, by: u32) -> u32 {
+    let ch = |s: u32| (((c >> s) & 0xff) + by).min(255) << s;
+    ch(16) | ch(8) | ch(0)
 }
 
 fn mix(a: u32, b: u32, t: f32) -> Rgba {
@@ -887,14 +784,14 @@ mod tests {
 
     #[test]
     fn graphite_glass_scale_by_level_and_tier() {
-        let a = |level, tier, o| (scale(level, tier, o).fill.a * 100.0).round() as u32;
+        let a = |level, tier, o| (scale(&GRAPHITE, level, tier, o).fill.a * 100.0).round() as u32;
         // The shipped 80%: Full 80 / 86 / 92, Lean (lifted 40% to opaque) 88 / 92 / 95.
         assert_eq!([Level::Window, Level::Panel, Level::Popover].map(|l| a(l, Tier::Full, 80)), [80, 86, 92]);
         assert_eq!([Level::Window, Level::Panel, Level::Popover].map(|l| a(l, Tier::Lean, 80)), [88, 92, 95]);
         assert_eq!(a(Level::Window, Tier::Full, 100), 100);
         for o in [50, 80, 100] {
             for tier in [Tier::Full, Tier::Lean] {
-                let [w, p, q] = [Level::Window, Level::Panel, Level::Popover].map(|l| scale(l, tier, o));
+                let [w, p, q] = [Level::Window, Level::Panel, Level::Popover].map(|l| scale(&GRAPHITE, l, tier, o));
                 assert!(w.fill.a <= p.fill.a && p.fill.a <= q.fill.a);
                 assert!(w.fill.a <= w.fill_hover.a && w.fill_hover.a <= w.fill_dense.a);
                 // Graphite, never black.
@@ -908,7 +805,7 @@ mod tests {
         for th in [Theme::Paper, Theme::Graphite, Theme::Signal] {
             for level in [Level::Window, Level::Panel, Level::Popover] {
                 for tier in [Tier::Full, Tier::Lean] {
-                    let g = surface_of(th, level, tier, 60);
+                    let g = surface_of(th, tokens_of(th), level, tier, 60);
                     assert_eq!((g.bevel_l.a, g.bevel_r.a), (0.0, 0.0), "{th:?} {level:?} {tier:?}");
                 }
             }
@@ -925,7 +822,7 @@ mod tests {
             let t = tokens_of(th);
             let ink = rgb(t.ink);
             for tier in [Tier::Full, Tier::Lean] {
-                let g = surface_of(th, Level::Panel, tier, look::WINDOW_OPACITY_DEFAULT);
+                let g = surface_of(th, t, Level::Panel, tier, look::WINDOW_OPACITY_DEFAULT);
                 assert_eq!(translucent(g, 100, tier, ink), g, "100% is the panel as it was");
                 let low = translucent(g, look::PANEL_OPACITY.0, tier, ink);
                 let mid = translucent(g, 75, tier, ink);
@@ -943,7 +840,7 @@ mod tests {
             }
         }
         // Paper's light panel really does let the backdrop through at the low end.
-        let g = surface_of(Theme::Paper, Level::Panel, Tier::Full, 80);
+        let g = surface_of(Theme::Paper, &PAPER, Level::Panel, Tier::Full, 80);
         assert!(translucent(g, 50, Tier::Full, rgb(PAPER.ink)).fill.a < 0.6);
         // The contrast helpers agree with the token checks.
         assert!((contrast(rgb(PAPER.ink), rgb(PAPER.raised)) as f64 - ratio(PAPER.ink, PAPER.raised)).abs() < 0.01);
@@ -952,7 +849,7 @@ mod tests {
     #[test]
     fn paper_surfaces_are_opaque_and_stepped() {
         for level in [Level::Window, Level::Panel, Level::Popover] {
-            let g = surface_of(Theme::Paper, level, Tier::Lean, 60);
+            let g = surface_of(Theme::Paper, &PAPER, level, Tier::Lean, 60);
             assert_eq!(g.fill.a, 1.0, "{level:?}");
             assert_eq!(g.bevel_l.a, 0.0);
         }
@@ -997,6 +894,17 @@ mod tests {
         assert_eq!(CellState::Rest.max(CellState::Failing), CellState::Failing);
         assert_eq!(CellState::Failing.max(CellState::Attention), CellState::Failing);
         assert_eq!(CellState::Attention.max(CellState::Rest), CellState::Attention);
+    }
+
+    /// The materials once took literals from the Paper and Graphite tables; they are derived from the
+    /// tokens now (so a theme file moves them too) and must still come out the same for the built-ins.
+    #[test]
+    fn derived_materials_match_the_old_literals() {
+        assert_eq!(mix_u32(GRAPHITE.panel, GRAPHITE.raised, 0.5), 0x252522);
+        assert_eq!(lift(GRAPHITE.panel, 6), 0x252523);
+        assert_eq!(lift(0x252522, 5), 0x252522 + 0x050505);
+        assert_eq!(lift(0xFAFFFE, 5), 0xFFFFFF);
+        assert_eq!((PAPER.raised, PAPER.well, PAPER.ink), (0xF7F6F2, 0xFBFAF7, 0x151513));
     }
 
     #[test]

@@ -10,16 +10,24 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// Watches `files`; `on_change` runs on the watcher's thread after each read that touched one of them
-/// (or made a folder on the way to one). Err when inotify is not available.
-pub fn spawn(files: Vec<PathBuf>, mut on_change: impl FnMut() + Send + 'static) -> std::io::Result<()> {
+/// (or made a folder on the way to one). Err when inotify is not available. The watches are in place
+/// when it returns: a change made right after it is seen.
+pub fn spawn(files: Vec<PathBuf>, on_change: impl FnMut() + Send + 'static) -> std::io::Result<()> {
+    spawn_with(move || files.clone(), on_change)
+}
+
+/// `spawn` for a list of files that may change: `files` is asked again after every read (on the watcher's
+/// thread), before the watches are armed again, so a file that joins the list is watched from then on.
+pub fn spawn_with(mut files: impl FnMut() -> Vec<PathBuf> + Send + 'static, mut on_change: impl FnMut() + Send + 'static) -> std::io::Result<()> {
     // SAFETY: plain inotify_init1 with no pointers.
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    let mut watches = Watches { fd, wd: HashMap::new() };
+    let mut list = files();
+    watches.arm(&list);
     std::thread::Builder::new().name("fswatch".into()).spawn(move || {
-        let mut watches = Watches { fd, wd: HashMap::new() };
-        watches.arm(&files);
         let mut buf = [0u8; 4096];
         loop {
             // SAFETY: the buffer outlives the call and its length is passed.
@@ -31,9 +39,11 @@ pub fn spawn(files: Vec<PathBuf>, mut on_change: impl FnMut() + Send + 'static) 
                 return;
             }
             let events = parse(&buf[..n as usize]);
-            let hit = events.iter().any(|(wd, name)| watches.wd.get(wd).is_some_and(|dir| touches(dir, name, &files)));
-            // A folder made or removed on the way: watch again from the deepest one that exists now.
-            if watches.arm(&files) || hit {
+            let hit = events.iter().any(|(wd, name)| watches.wd.get(wd).is_some_and(|dir| touches(dir, name, &list)));
+            // A folder made or removed on the way, or a new file on the list: watch again from the deepest
+            // folder that exists now.
+            list = files();
+            if watches.arm(&list) || hit {
                 on_change();
             }
         }
@@ -129,6 +139,39 @@ mod tests {
         quiet(&rx);
         std::fs::write(&file, "{}").unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "a write in place wakes");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_joins_the_list_is_watched() {
+        let root = std::env::temp_dir().join(format!("os-ui-fswatch-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        let (first, second) = (root.join("a/theme.toml"), root.join("b/theme.toml"));
+        let current = std::sync::Arc::new(std::sync::Mutex::new(vec![first.clone()]));
+        let list = current.clone();
+        let (tx, rx) = channel();
+        spawn_with(move || list.lock().unwrap().clone(), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        // Armed on return: no sleep before the first write.
+        std::fs::write(&first, "x").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "the first file wakes");
+        // A new file is a create and a write: let both pass.
+        std::thread::sleep(Duration::from_millis(100));
+        while rx.try_recv().is_ok() {}
+        std::fs::write(&second, "x").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "not on the list yet");
+        // It joins; the next event on the list (any) re-arms with it.
+        current.lock().unwrap().push(second.clone());
+        std::fs::write(&first, "y").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        std::thread::sleep(Duration::from_millis(100));
+        while rx.try_recv().is_ok() {}
+        std::fs::write(&second, "y").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "the new file wakes");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

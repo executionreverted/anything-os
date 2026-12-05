@@ -109,20 +109,11 @@ pub mod picture {
     }
 }
 
-/// A theme's raised pane (`style::card`) as one opaque colour over the window body: what apps that
-/// cannot draw glass (GTK, through os-theme's `raised` key) use for os-files' main pane.
+/// A built-in theme's raised pane (`style::card`) as one opaque colour over the window body: what apps
+/// that cannot draw glass (GTK, through os-theme's `raised` key) use for os-files' main pane. The dark
+/// themes lift the panel with a thin white (`card`'s 0x08 alpha), blended once (theme_file.rs).
 pub fn solid_card(theme: look::Theme) -> u32 {
-    let t = style::tokens_of(theme);
-    if theme == look::Theme::Paper {
-        return t.raised;
-    }
-    // The dark themes lift the panel with a thin white (`card`'s 0x08 alpha); blend it once.
-    let a = 8.0 / 255.0;
-    let ch = |shift: u32| {
-        let v = ((t.panel >> shift) & 0xff) as f32;
-        ((v + (255.0 - v) * a).round() as u32) << shift
-    };
-    ch(16) | ch(8) | ch(0)
+    crate::theme_file::solid_card(theme, style::tokens_of(theme))
 }
 
 /// Width of a well holding `n` keys in a row (or height of a rail holding `n`).

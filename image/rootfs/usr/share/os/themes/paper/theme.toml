@@ -1,0 +1,32 @@
+# Paper: a shipped theme (/usr/share/os/themes/paper/theme.toml). Do not edit it here:
+# ~/.config/os/themes/paper/theme.toml overrides any key of it, and a new folder there with
+# `extends = "paper"` is a theme of your own (Settings > Appearance > New theme from current
+# writes one with every key documented).
+# These values are the compiled tables in proto/os-ui/src/theme_file.rs (a test keeps them equal).
+
+name = "Paper"
+description = "Warm paper, graphite ink. Light, calm, all day. The default."
+
+[colors]
+desk = "#e3e1db"
+panel = "#eceae4"
+raised = "#f7f6f2"
+well = "#fbfaf7"
+well_hover = "#eeece6"
+seam = "#cfcbc1"
+seam_lit = "#8c8980"
+cap = "#bdb9af"
+ink = "#151513"
+ink2 = "#57554f"
+ink3 = "#78756c"
+dot_off = "#d3d0c8"
+action = "#ff5f1f"
+action_ink = "#151513"
+action_text = "#b23e00"
+agent = "#2f5bff"
+agent_text = "#2a4fe0"
+needs = "#c21d15"
+ok = "#1fa463"
+slab = "#1f1f1d"
+slab_ink = "#eceae4"
+shadow = "#3a332a"

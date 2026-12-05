@@ -1,0 +1,32 @@
+# Signal: a shipped theme (/usr/share/os/themes/signal/theme.toml). Do not edit it here:
+# ~/.config/os/themes/signal/theme.toml overrides any key of it, and a new folder there with
+# `extends = "signal"` is a theme of your own (Settings > Appearance > New theme from current
+# writes one with every key documented).
+# These values are the compiled tables in proto/os-ui/src/theme_file.rs (a test keeps them equal).
+
+name = "Signal"
+description = "Graphite with acid poster blocks: lime action, cyan agent."
+
+[colors]
+desk = "#17181b"
+panel = "#202226"
+raised = "#2a2d32"
+well = "#33363c"
+well_hover = "#3c4047"
+seam = "#383b42"
+seam_lit = "#6e727a"
+cap = "#4a4e56"
+ink = "#f1f1ec"
+ink2 = "#9ea1a8"
+ink3 = "#7e828a"
+dot_off = "#2e3136"
+action = "#c8ff2e"
+action_ink = "#111111"
+action_text = "#c8ff2e"
+agent = "#2ee6ff"
+agent_text = "#2ee6ff"
+needs = "#ff5784"
+ok = "#3ddc84"
+slab = "#c8ff2e"
+slab_ink = "#111111"
+shadow = "#000000"

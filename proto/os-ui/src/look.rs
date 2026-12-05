@@ -11,9 +11,11 @@
 //! Reduce motion comes from settings.json `"reduce_motion": true` or env `OS_MOTION=off`.
 //! Turbo (perf.rs: settings.json `"performance": "turbo"`, or env `OS_PERFORMANCE=turbo`) forces the Lean
 //! tier and reduce motion on top of those (env `OS_LOOK` still wins for the tier).
-//! The colour theme comes from env `OS_THEME`, then settings.json `"theme": "paper"|"graphite"|"signal"`
-//! (default paper); style.rs reads it through `theme()` on every colour call, so a window follows a
-//! change at its next frame (`watch` makes that frame happen in apps that are otherwise idle).
+//! The colour theme comes from env `OS_THEME`, then settings.json `"theme"` (default paper): the name of
+//! a theme folder (theme_file.rs: shipped in /usr/share/os/themes, the user's in ~/.config/os/themes).
+//! Resolving it installs its colours for style.rs's `tokens()`; `theme()` is its family (the built-in
+//! it extends). style.rs reads both on every colour call, so a window follows a change, or an edit of a
+//! theme file, at its next frame (`watch` makes that frame happen in apps that are otherwise idle).
 //! Window opacity is the theme key `window_opacity` (percent): `/etc/os/theme/theme.toml`, overridden by
 //! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
 //! Panel opacity is settings.json `"panel_opacity"` (0.5 to 1.0, default 1.0, Settings › Appearance): it
@@ -42,44 +44,8 @@ pub enum Backdrop {
     Absent,
 }
 
-/// The colour theme (style.rs holds its tokens).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Theme {
-    /// Paper Instrument: warm light paper, graphite ink, colour only as a role (the default).
-    #[default]
-    Paper,
-    /// The dark variant of Paper: graphite, never black.
-    Graphite,
-    /// Graphite with acid poster blocks (lime action, cyan agent).
-    Signal,
-}
-
-impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::Paper, Theme::Graphite, Theme::Signal];
-
-    pub fn parse(s: &str) -> Option<Theme> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "paper" => Some(Theme::Paper),
-            "graphite" => Some(Theme::Graphite),
-            "signal" => Some(Theme::Signal),
-            _ => None,
-        }
-    }
-
-    /// The settings.json value.
-    pub fn key(self) -> &'static str {
-        match self {
-            Theme::Paper => "paper",
-            Theme::Graphite => "graphite",
-            Theme::Signal => "signal",
-        }
-    }
-
-    /// Light surfaces with dark ink.
-    pub fn is_light(self) -> bool {
-        self == Theme::Paper
-    }
-}
+/// The colour theme's family (style.rs's materials); theme_file.rs holds the colours.
+pub use crate::theme_file::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
@@ -91,6 +57,7 @@ pub struct Look {
     pub window_opacity: u8,
     /// How opaque the shell's panels are, in percent (`PANEL_OPACITY` bounds it; 100 by default).
     pub panel_opacity: u8,
+    /// The theme's family (a theme of the user's own reports the built-in it extends).
     pub theme: Theme,
     /// Turbo performance mode (perf.rs): implies Lean and reduce motion; surfaces drop their remaining
     /// fluff (idle glows, peek thumbnails) on it.
@@ -113,9 +80,11 @@ pub fn panel_opacity_of(v: &serde_json::Value) -> Option<u8> {
     Some((share * 100.0).round().clamp(f64::from(PANEL_OPACITY.0), f64::from(PANEL_OPACITY.1)) as u8)
 }
 
-/// Modification times of the files the look depends on: settings.json, gfx-tier, the shipped theme,
-/// the user's theme.
-type Stamp = [Option<SystemTime>; 4];
+/// Modification times of the files the look depends on: settings.json, gfx-tier, os-theme's shipped file,
+/// the user's os-theme file, then the theme files of the current theme's chain (`theme_file::Resolved::
+/// sources`, the absent ones too, so a new override is seen). Fixed size: no allocation per check.
+type Stamp = [Option<SystemTime>; STAMP_FILES];
+const STAMP_FILES: usize = 4 + 2 * (crate::theme_file::MAX_DEPTH + 2);
 
 const THEME_DEFAULTS: &str = "/etc/os/theme/theme.toml";
 
@@ -137,7 +106,11 @@ pub fn look() -> Look {
     if let Some((look, _)) = *cache {
         return look;
     }
-    let look = resolve(&Inputs::read());
+    let mut inputs = Inputs::read();
+    let look = resolve(&inputs);
+    if let Some(r) = inputs.theme_file.take() {
+        crate::theme_file::install(r);
+    }
     *cache = Some((look, stamp()));
     THEME.store(look.theme as u8 + 1, Ordering::Relaxed);
     look
@@ -195,14 +168,34 @@ pub fn watch(cx: &mut gpui::App) {
     .detach();
 }
 
-/// Starts the inotify watcher on the look's files; true when it runs.
+/// Starts the inotify watcher on the look's files; true when it runs. The theme's files are listed again
+/// after every change (a new theme in settings.json, a new `extends`), from the disk itself: the look is
+/// resolved on another thread, maybe after the watcher armed again.
 #[cfg(target_os = "linux")]
 fn watch_files(tx: async_channel::Sender<()>) -> bool {
-    let files = [settings_path(), gfx_tier_path(), Some(THEME_DEFAULTS.into()), user_theme_path()].into_iter().flatten().collect();
-    crate::fswatch::spawn(files, move || {
+    crate::fswatch::spawn_with(watched, move || {
         let _ = tx.try_send(());
     })
     .is_ok()
+}
+
+/// Every file the look reads now: its own, then the theme's chain.
+#[cfg(target_os = "linux")]
+fn watched() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = [settings_path(), gfx_tier_path(), Some(THEME_DEFAULTS.into()), user_theme_path()].into_iter().flatten().collect();
+    let i = Inputs { env_theme: std::env::var("OS_THEME").ok(), settings: read_settings(), ..Default::default() };
+    files.extend(crate::theme_file::resolve(&name_of(&i), &crate::theme_file::Dirs::system()).sources);
+    files
+}
+
+/// The name of the theme in use (`OS_THEME`, then settings.json), as resolved (an unknown one is paper).
+pub fn theme_name() -> &'static str {
+    look();
+    crate::theme_file::current().map_or("paper", |r| r.name.as_str())
+}
+
+fn read_settings() -> Option<serde_json::Value> {
+    settings_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -229,7 +222,17 @@ fn mtime(path: Option<PathBuf>) -> Option<SystemTime> {
 }
 
 fn stamp() -> Stamp {
-    [mtime(settings_path()), mtime(gfx_tier_path()), mtime(Some(THEME_DEFAULTS.into())), mtime(user_theme_path())]
+    let mut s: Stamp = [None; STAMP_FILES];
+    s[0] = mtime(settings_path());
+    s[1] = mtime(gfx_tier_path());
+    s[2] = mtime(Some(THEME_DEFAULTS.into()));
+    s[3] = mtime(user_theme_path());
+    if let Some(r) = crate::theme_file::current() {
+        for (slot, p) in s[4..].iter_mut().zip(&r.sources) {
+            *slot = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        }
+    }
+    s
 }
 
 /// An integer `key = N` line of the theme's flat TOML subset.
@@ -252,21 +255,26 @@ struct Inputs {
     render_node: bool,
     /// The shipped theme file, then the user's overrides.
     themes: [Option<String>; 2],
+    /// The colour theme's files, resolved (None in tests: the name alone picks a built-in).
+    theme_file: Option<crate::theme_file::Resolved>,
 }
 
 impl Inputs {
     fn read() -> Self {
         let read = |p: Option<PathBuf>| p.and_then(|p| std::fs::read_to_string(p).ok());
-        Inputs {
+        let mut i = Inputs {
             env_look: std::env::var("OS_LOOK").ok(),
             env_motion: std::env::var("OS_MOTION").ok(),
             env_theme: std::env::var("OS_THEME").ok(),
             env_perf: std::env::var("OS_PERFORMANCE").ok(),
-            settings: read(settings_path()).and_then(|s| serde_json::from_str(&s).ok()),
+            settings: read_settings(),
             gfx_tier: read(gfx_tier_path()),
             render_node: (128..=135).any(|n| std::path::Path::new(&format!("/dev/dri/renderD{n}")).exists()),
             themes: [read(Some(THEME_DEFAULTS.into())), read(user_theme_path())],
-        }
+            theme_file: None,
+        };
+        i.theme_file = Some(crate::theme_file::resolve(&name_of(&i), &crate::theme_file::Dirs::system()));
+        i
     }
 }
 
@@ -276,6 +284,17 @@ fn parse_tier(s: &str) -> Option<Tier> {
         "lean" => Some(Tier::Lean),
         _ => None,
     }
+}
+
+/// The theme's name: env `OS_THEME`, then settings.json `"theme"`, else paper (not checked here: an
+/// unknown name resolves to paper in theme_file.rs).
+fn name_of(i: &Inputs) -> String {
+    let named = |s: &str| crate::theme_file::normalize_name(s);
+    i.env_theme
+        .as_deref()
+        .and_then(named)
+        .or_else(|| i.settings.as_ref().and_then(|s| s.get("theme")).and_then(|v| v.as_str()).and_then(named))
+        .unwrap_or_else(|| "paper".into())
 }
 
 fn resolve(i: &Inputs) -> Look {
@@ -304,12 +323,15 @@ fn resolve(i: &Inputs) -> Look {
             Backdrop::Absent => None,
         })
         .unwrap_or(if i.render_node { Tier::Full } else { Tier::Lean });
-    let theme = i
-        .env_theme
-        .as_deref()
-        .and_then(Theme::parse)
-        .or_else(|| setting("theme").and_then(|v| v.as_str()).and_then(Theme::parse))
-        .unwrap_or_default();
+    let theme = match &i.theme_file {
+        Some(r) => r.family,
+        None => i
+            .env_theme
+            .as_deref()
+            .and_then(Theme::parse)
+            .or_else(|| setting("theme").and_then(|v| v.as_str()).and_then(Theme::parse))
+            .unwrap_or_default(),
+    };
     let reduce_motion = turbo
         || setting("reduce_motion").and_then(|v| v.as_bool()).unwrap_or(false)
         || i.env_motion.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("off"));
@@ -446,6 +468,21 @@ mod tests {
         for t in Theme::ALL {
             assert_eq!(Theme::parse(t.key()), Some(t));
         }
+    }
+
+    #[test]
+    fn a_theme_of_the_users_own_reports_its_family() {
+        let root = std::env::temp_dir().join(format!("os-ui-look-family-{}", std::process::id()));
+        let dirs = crate::theme_file::Dirs { shipped: root.join("none"), user: Some(root.clone()) };
+        std::fs::create_dir_all(root.join("night")).unwrap();
+        std::fs::write(root.join("night/theme.toml"), "extends = \"signal\"\n[colors]\naction = \"#ff00ff\"\n").unwrap();
+        let i = Inputs { settings: Some(json!({"theme": "Night"})), ..Default::default() };
+        assert_eq!(name_of(&i), "night");
+        let r = crate::theme_file::resolve(&name_of(&i), &dirs);
+        let i = Inputs { theme_file: Some(r), ..i };
+        assert_eq!(resolve(&i).theme, Theme::Signal);
+        assert_eq!(name_of(&Inputs { env_theme: Some("../x".into()), settings: Some(json!({"theme": "graphite"})), ..Default::default() }), "graphite");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

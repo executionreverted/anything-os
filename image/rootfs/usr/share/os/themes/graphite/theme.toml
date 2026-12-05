@@ -1,0 +1,32 @@
+# Graphite: a shipped theme (/usr/share/os/themes/graphite/theme.toml). Do not edit it here:
+# ~/.config/os/themes/graphite/theme.toml overrides any key of it, and a new folder there with
+# `extends = "graphite"` is a theme of your own (Settings > Appearance > New theme from current
+# writes one with every key documented).
+# These values are the compiled tables in proto/os-ui/src/theme_file.rs (a test keeps them equal).
+
+name = "Graphite"
+description = "Paper in the dark: graphite, never black. App windows keep the glass."
+
+[colors]
+desk = "#191918"
+panel = "#1f1f1d"
+raised = "#2a2a27"
+well = "#34332f"
+well_hover = "#3d3c37"
+seam = "#3a3935"
+seam_lit = "#6b6963"
+cap = "#45443f"
+ink = "#eceae4"
+ink2 = "#a3a099"
+ink3 = "#807d76"
+dot_off = "#2c2b28"
+action = "#ff6a2b"
+action_ink = "#151513"
+action_text = "#ff6a2b"
+agent = "#5c83ff"
+agent_text = "#6f92ff"
+needs = "#ff5a4a"
+ok = "#1fa463"
+slab = "#eceae4"
+slab_ink = "#151513"
+shadow = "#000000"
