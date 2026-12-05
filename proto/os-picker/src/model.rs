@@ -856,6 +856,22 @@ mod tests {
     }
 
     #[test]
+    fn a_big_folder_stays_quick() {
+        let many: Vec<Entry> = (0..50_000).map(|i| entry(&format!("clip{i}.mp4"), i % 50 == 0, i as u64, i as u64 % 999)).collect();
+        let t = std::time::Instant::now();
+        let mut b = Browser::new(Mode::OpenMany, PathBuf::from("/x"), vec![Filter::videos()]);
+        b.set_entries(PathBuf::from("/x"), many, None);
+        assert_eq!(b.visible.len(), 50_000);
+        for c in ["1", "2", "3"] {
+            b.key(c, false, false, false, Some(c));
+        }
+        b.key("a", true, false, false, Some("a"));
+        b.set_sort(SortKey::Size);
+        assert!(!b.visible.is_empty() && b.picked_files().len() > 1);
+        assert!(t.elapsed().as_millis() < 4000, "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn save_mode_names_and_tab() {
         let mut b = browser(Mode::Save, vec![]);
         assert_eq!(b.key("tab", false, false, false, None), Act::FocusName);

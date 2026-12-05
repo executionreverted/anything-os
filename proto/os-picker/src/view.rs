@@ -123,6 +123,10 @@ pub fn open<T: 'static>(opts: Options, window: &mut Window, cx: &mut Context<T>,
     cx.subscribe_in(&picker, window, move |this, _p, ev: &PickerEvent, window, cx| done(this, ev.paths(), window, cx)).detach();
     let focus = picker.read(cx).focus.clone();
     window.focus(&focus, cx);
+    // Saving starts in the name field, its stem selected.
+    if picker.read(cx).opts.mode == Mode::Save {
+        picker.update(cx, |p, cx| p.focus_name(window, cx));
+    }
     picker
 }
 
@@ -222,8 +226,18 @@ impl Picker {
         self.notice = None;
         self.confirm = None;
         let read = dir.clone();
+        let (sort, desc) = (self.browser.sort, self.browser.desc);
         cx.spawn(async move |this, cx| {
-            let listed = cx.background_executor().spawn(async move { list(&read) }).await;
+            // Sorted on the worker too: the UI thread's sort of an already sorted list is one pass.
+            let listed = cx
+                .background_executor()
+                .spawn(async move {
+                    list(&read).map(|mut v| {
+                        fsops::sort(&mut v, sort, desc);
+                        v
+                    })
+                })
+                .await;
             let _ = this.update(cx, |p, cx| {
                 if p.gen == gen {
                     p.listed(dir, listed, focus);
