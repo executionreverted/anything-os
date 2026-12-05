@@ -9,7 +9,8 @@
 //! `os-mcp tile-export <id>` writes ~/Documents/Tiles/<id>.tile; `os-mcp tile-import --plan <path>`
 //! prints what a .tile file will do (JSON) and `os-mcp tile-import <path>` brings it in (portable.rs);
 //! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
-//! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
+//! writes the fixed tiles of the intent workspaces and `os-mcp seed-tiles --defs <path>` the catalog tiles an
+//! accepted workspace starts with. `OS_MCP_PROFILE=composer` restricts the tools for
 //! workspace compose turns (workspaces.rs). Downloads (media.rs): `os-mcp media-start <audio|video> <url>`,
 //! `os-mcp media-cancel <id>` (the shell's download keys), `os-mcp media-jobs` (the download tiles' data)
 //! and `os-mcp media-run <id>` (a job's own runner). `os-mcp artifacts-list` is the artifacts tile's data.
@@ -186,6 +187,13 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        ["seed-tiles", "--defs", path] => match workspaces::seed_tiles(path) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         ["tile-export", id] => match portable::export(id) {
             Ok(path) => println!("{}", path.display()),
             Err(e) => {
@@ -254,7 +262,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp catalog | os-mcp agent-state <what> | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path>");
+            eprintln!("usage: os-mcp (MCP server on stdio) | os-mcp catalog | os-mcp agent-state <what> | os-mcp desktop-revert <snapshot> | os-mcp tool <name> <json> | os-mcp tile-revert <id> <version> | os-mcp --caps | os-mcp seed-fixed --defs <path> | os-mcp seed-tiles --defs <path>");
             std::process::exit(2);
         }
     }

@@ -4,7 +4,8 @@
   "tools": {
     "bash": false, "edit": false, "write": false, "patch": false, "read": false, "glob": false,
     "grep": false, "list": false, "task": false, "todowrite": false, "todoread": false,
-    "webfetch": false, "os_*": false, "os_render_ui": true, "os_remove_ui": true,
+    "webfetch": false, "os_*": false, "os_tile_kit": true, "os_tile_catalog": true, "os_tile_spec": true,
+    "os_tile_patch": true, "os_tile_recall": true, "os_render_ui": true, "os_remove_ui": true,
     "os_list_ui": true, "os_workspace_state": true, "os_workspace_mark_composed": true
   },
   "permission": { "edit": "deny", "bash": { "*": "deny" }, "webfetch": "deny" },
