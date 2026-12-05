@@ -351,6 +351,8 @@ fn events(path: PathBuf, tx: crate::wake::Sender<(i64, Instant)>, shared: Arc<Sh
             shared.windows.store(true, Ordering::Release);
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
+                // A new window takes the creation cue once it is laid out (cue.rs).
+                crate::cue::window_opened(&line);
                 match change(&line) {
                     Some(Change::Windows) => {
                         read_view(&shared, false);

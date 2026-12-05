@@ -30,6 +30,7 @@ mod catalog;
 mod childenv;
 mod clipboard;
 mod companion;
+mod cue;
 mod cmdgate;
 mod secretgate;
 mod skillgate;
@@ -1078,6 +1079,10 @@ impl Shell {
                 if status == "completed" || status == "failed" {
                     self.tool_until = None;
                 }
+                // A failed tool: the Plan Strip that lists it takes the error cue (the dock without one).
+                if status == "failed" && !self.loading {
+                    self.cue(cue::Target::slot(island::Slot::Plan), cue::Cue::Error);
+                }
             }
             // Outside a replay the shell's own prompts are never echoed: a user message now is one the harness
             // wrote itself (OpenCode's "Continue if you have next steps…" after a compaction).
@@ -1439,11 +1444,12 @@ impl Shell {
             if fresh {
                 self.hist_appeared(&id);
                 if !self.adopt_build(&id) {
-                    self.desk.born.insert(id, Instant::now());
+                    self.desk.born.insert(id.clone(), Instant::now());
                 }
                 self.end_building();
         changed |= self.tick_scrub();
                 self.fx(Fx::TilePrint, None);
+                self.cue(cue::Target::tile(&id), cue::Cue::Create);
             }
         }
         if (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max()) != before {
@@ -1459,6 +1465,10 @@ impl Shell {
         changed |= self.tick_tileapps() | self.tick_ledger() | self.tick_play();
         let (refresh, keys_changed) = self.actions.tick();
         changed |= keys_changed;
+        // A tile's key that failed: the tile takes the error cue.
+        for id in std::mem::take(&mut self.actions.failed) {
+            changed |= self.cue(cue::Target::tile(&id), cue::Cue::Error);
+        }
         for id in refresh {
             self.sources.refresh_now(&id);
         }
@@ -1481,6 +1491,7 @@ impl Shell {
         }
         changed |= self.sync_backdrop();
         self.drain_fx();
+        changed |= self.drain_cues();
         changed
     }
 }

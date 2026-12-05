@@ -54,5 +54,7 @@ os-timeline = { path = "../os-timeline" }
 os-notes = { path = "../os-notes" }
 # The scrolls the agent writes (artifacts.rs: the panel and the orb's artifacts key).
 os-docs = { path = "../os-docs" }
+# The prism effect's overlay (dots and split outline) behind the attention cues (cue.rs); the core only.
+os-fx = { path = "../os-fx" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).
 zbus = "5"

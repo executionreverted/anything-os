@@ -131,9 +131,12 @@ pub(crate) fn go(address_raw: &str) {
         return;
     };
     let fallback = crate::apps::focus_dispatch(address_raw);
+    let addr = address_raw.to_string();
     std::thread::spawn(move || {
         let said = crate::hyprws::request(&format!("eval {code}")).unwrap_or_default();
         if said.trim() == "ok" {
+            // The prism's ring and split along the window's border, with the bloom under it (cue.rs).
+            crate::cue::window(&addr, crate::cue::Cue::Focus);
             return;
         }
         log::warn!("[nav] eval: {}", said.trim());

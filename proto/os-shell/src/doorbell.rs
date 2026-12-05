@@ -166,6 +166,9 @@ impl Shell {
         for cue in cues {
             self.fx(cue, None);
             self.desk.orb.pulse_ring();
+            // The dock takes the ring's cue: a blocked agent asks for the user (cue.rs).
+            let prism = if cue == Fx::Permission { crate::cue::Cue::Attention } else { crate::cue::Cue::Notify };
+            self.cue(crate::cue::Target::slot(crate::island::Slot::Dock), prism);
         }
         changed
     }

@@ -296,6 +296,8 @@ impl Shell {
         self.island.want(Slot::Tray, tray);
         self.want_plan(vw);
         let top = self.top_target(vw);
+        // What the Island holds this frame, for its cues (cue.rs).
+        let wanted = (toast.is_some(), choices.is_some(), top.as_ref().map(|(kind, _)| *kind));
         self.island.want_top(top);
 
         let placed = self.island.step(center, base);
@@ -354,6 +356,7 @@ impl Shell {
         // The companion's speech bubble stands on the same top edge (companion.rs).
         out.extend(self.render_bubble(vw, top, cx));
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
+        self.cue_dock(&placed, wanted.0, wanted.1, wanted.2);
         out
     }
 

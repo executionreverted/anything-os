@@ -23,6 +23,8 @@ pub struct Actions {
     states: HashMap<String, (RunState, Instant)>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    /// Tiles whose run failed since the shell last looked (their error cue, cue.rs).
+    pub failed: Vec<String>,
 }
 
 /// Runs `cmd`, killing it after `timeout`. Returns stdout on a zero exit, else stderr (or why).
@@ -103,7 +105,7 @@ fn execute(run: &Run) -> Result<(), String> {
 impl Actions {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Self { states: HashMap::new(), tx, rx }
+        Self { states: HashMap::new(), tx, rx, failed: Vec::new() }
     }
 
     /// Starts a run for button `key` of `artifact`. A key that is still running ignores the press.
@@ -120,9 +122,10 @@ impl Actions {
         });
     }
 
-    /// Marks a key failed without a run (a tile app's operations were refused).
-    pub fn fail(&mut self, key: String, why: String) {
+    /// Marks a key of `artifact` failed without a run (a tile app's operations were refused).
+    pub fn fail(&mut self, artifact: &str, key: String, why: String) {
         self.states.insert(key, (RunState::Failed(why), Instant::now()));
+        self.failed.push(artifact.to_string());
     }
 
     pub fn state(&self, key: &str) -> RunState {
@@ -148,6 +151,7 @@ impl Actions {
                 Some(why) => {
                     log::warn!("[run] {artifact} {key}: {why}");
                     self.states.insert(key, (RunState::Failed(why), Instant::now()));
+                    self.failed.push(artifact.clone());
                 }
                 None => {
                     self.states.remove(&key);

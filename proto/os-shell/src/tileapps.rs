@@ -228,7 +228,7 @@ impl Shell {
             }
             Err(why) => {
                 log::warn!("[tileapps] {artifact} {key}: {why}");
-                self.actions.fail(key.to_string(), why);
+                self.actions.fail(&artifact, key.to_string(), why);
             }
         }
     }
@@ -247,7 +247,7 @@ impl Shell {
         if let Err(why) = result {
             log::warn!("[tileapps] {artifact} {key}: {why}");
             self.show_caption(crate::i18n::t("m_not_saved"), &why, false, 4.0);
-            self.actions.fail(key, why);
+            self.actions.fail(&artifact, key, why);
             return;
         }
         let Some(view) = self.canvas.views.get_mut(&artifact) else { return };
@@ -279,7 +279,7 @@ impl Shell {
                     self.expect_window();
                     crate::apps::spawn(&if e.terminal { format!("os-term -e {}", crate::launcher::quote(&e.exec)) } else { e.exec.clone() });
                 }
-                None => self.actions.fail(key.to_string(), format!("no app {id}")),
+                None => self.actions.fail(&artifact, key.to_string(), format!("no app {id}")),
             },
             Effect::Write { file, line } => {
                 if self.tileapps.allowed.contains(&format!("{artifact}\t{file}")) {
@@ -298,7 +298,7 @@ impl Shell {
             Effect::Ask(text) => self.tile_prompt(artifact, text, None),
             Effect::Key(k) => {
                 if !self.play_logic_key(artifact, &k) {
-                    self.actions.fail(key.to_string(), format!("key {k}: the tile has no logic"));
+                    self.actions.fail(&artifact, key.to_string(), format!("key {k}: the tile has no logic"));
                 }
             }
             Effect::Download { url, kind } => {
@@ -347,7 +347,7 @@ impl Shell {
             }
             Err(why) => {
                 log::warn!("[tileapps] {artifact} {file}: {why}");
-                self.actions.fail(key.to_string(), why);
+                self.actions.fail(&artifact, key.to_string(), why);
             }
         }
     }

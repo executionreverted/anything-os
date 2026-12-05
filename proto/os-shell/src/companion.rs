@@ -204,10 +204,16 @@ impl Companion {
         }
     }
 
+    /// The companion speaks: the reply streams, or the bubble still reveals it (also the speaking cue,
+    /// cue.rs).
+    pub(crate) fn speaking(&self, now: Instant) -> bool {
+        self.last_chunk.is_some_and(|c| now.saturating_duration_since(c) < SPEAKING_FOR) || self.bubble.as_ref().is_some_and(Bubble::revealing)
+    }
+
     /// The state from the shell's signals (`base` carries the agent, listening, tool and away).
     fn signals(&self, base: Signals, now: Instant) -> Signals {
         Signals {
-            speaking: self.last_chunk.is_some_and(|c| now.saturating_duration_since(c) < SPEAKING_FOR) || self.bubble.as_ref().is_some_and(Bubble::revealing),
+            speaking: self.speaking(now),
             error: self.error_until.is_some_and(|e| now < e),
             done: self.done_until.is_some_and(|d| now < d),
             ..base
@@ -310,6 +316,8 @@ impl Shell {
         let x = (vw / 2.0 - w / 2.0).round();
         let y = (top - GAP - 3.0 * p - h).round();
         let live = b.revealing();
+        // The speaking cue plays on the bubble while it is drawn (cue.rs).
+        self.desk.cues.bubble = Some([x, y, w, h]);
 
         let outline = speech::outline(cols, rows);
         let tail = speech::tail(cols, rows);

@@ -3988,6 +3988,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-fx"
+version = "0.1.0"
+
+[[package]]
 name = "os-genui"
 version = "0.1.0"
 dependencies = [
@@ -4073,6 +4077,7 @@ dependencies = [
  "os-calc",
  "os-collections",
  "os-docs",
+ "os-fx",
  "os-genui",
  "os-keybinds",
  "os-logic",

@@ -206,6 +206,8 @@ impl Shell {
                 Ok(v) => {
                     if let Some(s) = crate::queue::Suggestion::parse(&v) {
                         self.island.queue.suggest(s);
+                        // A decision waits in the Queue: the dock takes the attention cue (cue.rs).
+                        self.cue(crate::cue::Target::slot(crate::island::Slot::Dock), crate::cue::Cue::Attention);
                     }
                 }
                 Err(e) => log::warn!("[inbox] /suggest: {e}"),

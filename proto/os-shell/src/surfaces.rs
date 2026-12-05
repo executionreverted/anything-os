@@ -108,6 +108,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let changed = shell.sync_overview(cx) || changed;
                 let changed = shell.sync_grab(cx) || changed;
                 shell.sync_ambient(cx);
+                shell.sync_cue_layer(cx);
                 shell.sync_gravity(cx);
                 shell.sync_input_lock(cx);
                 shell.sync_escape(cx);
@@ -310,13 +311,15 @@ impl Shell {
 
     /// The desktop surface needs another frame: OR of its parts (non-short-circuit, every part steps).
     fn desktop_animating(&mut self, dt: f32) -> bool {
-        self.desk.animating(dt) | self.present.animating(dt) | self.views.animating() | self.desk.blooms.animating(std::time::Instant::now())
+        // The single window draws every cue layer (cue.rs).
+        let cues = self.cues_animating(if self.dock_window.is_some() { Part::Desktop } else { Part::All });
+        self.desk.animating(dt) | self.present.animating(dt) | self.views.animating() | self.desk.blooms.animating(std::time::Instant::now()) | cues
     }
 
     /// The dock surface needs another frame: OR of its parts (non-short-circuit, every part steps).
     fn dock_animating(&mut self, dt: f32) -> bool {
         let menu = self.desk.menu.as_mut().map_or(false, |m| m.animating(dt));
-        self.dock_busy() | menu | self.desk.orb.animating(dt) | self.island.animating(dt)
+        self.dock_busy() | menu | self.desk.orb.animating(dt) | self.island.animating(dt) | self.cues_animating(Part::Dock)
     }
 
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -337,7 +340,10 @@ impl Shell {
         if part != Part::Dock && self.tile_edit.as_mut().is_some_and(|s| s.take_root_focus()) {
             window.focus(&focus, cx);
         }
-        let layers = self.render_part(part, window, cx);
+        let mut layers = self.render_part(part, window, cx);
+        // The attention cues go over everything else on the surface (cue.rs).
+        let vp = window.viewport_size();
+        layers.extend(self.render_cues(part, pixels(vp.width), pixels(vp.height)));
         // What opened or closed on the dock this frame moves Esc to or from the shell (escape.rs).
         if part != Part::Desktop {
             self.sync_escape(cx);

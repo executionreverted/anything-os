@@ -109,6 +109,8 @@ hl.layer_rule({ name = "os-overview", match = { namespace = "^os-overview$" }, n
 hl.layer_rule({ name = "os-ambient", match = { namespace = "^os-ambient$" }, no_anim = true })
 -- The heartbeat screensaver (os-backdrop saver) fades itself in over the desktop: no compositor pop.
 hl.layer_rule({ name = "os-saver", match = { namespace = "^os-saver$" }, no_anim = true })
+-- The attention cues' overlay (os-shell cue.rs) draws its own short rings and goes: no compositor pop.
+hl.layer_rule({ name = "os-fx", match = { namespace = "^os-fx$" }, no_anim = true })
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/local/bin/os-shell-start")
     -- ---- Session services (system baseline) ----

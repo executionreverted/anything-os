@@ -150,6 +150,8 @@ pub struct Desktop {
     pub born: HashMap<String, Instant>,
     /// Live tiles whose data just changed: the change bloom (bloom.rs).
     pub(crate) blooms: crate::bloom::Blooms,
+    /// The attention cues playing, and what they follow (cue.rs).
+    pub(crate) cues: crate::cue::Cues,
     pub(crate) dock_closed_w: f32,
     /// The open dock's width: the column's (dock.rs `column`), which the conversation panel, the Plan
     /// Strip and the picker share.
@@ -268,6 +270,7 @@ impl Desktop {
             agent: Default::default(),
             born: HashMap::new(),
             blooms: Default::default(),
+            cues: Default::default(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
             dock_input_w: 0.0,

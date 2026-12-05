@@ -450,6 +450,8 @@ impl Shell {
 
     /// Removes a tile; a workspace tile also sets that workspace's override and is not re-added.
     pub(crate) fn remove_tile(&mut self, id: &str) {
+        // It dissolves where it was drawn (cue.rs).
+        self.cue_tile_gone(id);
         if let Some(ws) = self.tile_ws(id) {
             os_ws_bg(vec!["override".into(), ws, "--tile".into(), id.to_string()]);
         }
@@ -504,7 +506,11 @@ impl Shell {
             changed = true;
         }
         changed |= self.poll_switch();
-        changed |= self.ws.reload_defs();
+        if self.ws.reload_defs() {
+            changed = true;
+            // A new workspace: the desk takes the creation cue (cue.rs).
+            self.cue_workspaces();
+        }
         while let Ok(msg) = self.ws.ctl_rx.try_recv() {
             log::info!("[ctl] {msg:?}");
             self.on_ctl(msg);
