@@ -144,9 +144,11 @@ fn refresh(hub: &Hub) {
     if let Link::Wifi { ssid, signal } = &mut link {
         *signal = aps.iter().find(|a| a.in_use && &a.ssid == ssid).or_else(|| aps.iter().find(|a| a.in_use)).map_or(0, |a| a.signal);
     }
+    let mut came_up = false;
     hub.update(|s| {
         let net = s.net.get_or_insert_with(Net::default);
         let before = (net.link.clone(), net.has_wifi, net.radio_on);
+        came_up = before.0 == Link::None && link != Link::None;
         net.link = link;
         net.has_wifi = has_wifi;
         net.radio_on = radio_on;
@@ -155,6 +157,11 @@ fn refresh(hub: &Hub) {
         }
         before != (net.link.clone(), net.has_wifi, net.radio_on)
     });
+    // Online again: the connected calendars sync now rather than at the timer's next turn (nothing
+    // happens without a calendar account).
+    if came_up {
+        os_calendar::sync::request(&os_calendar::Paths::new(&crate::home_dir()));
+    }
 }
 
 /// Scans for networks (a few seconds) and fills the list.

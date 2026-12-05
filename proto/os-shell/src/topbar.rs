@@ -222,6 +222,8 @@ pub struct Bar {
     pub(crate) ws_tabs: crate::bar::wstabs::Tabs,
     /// The calendar dropdown's month and picked day (bar/calendar.rs).
     pub(crate) cal: crate::bar::calendar::Cal,
+    /// The calendar dropdown's add field ("Dentist 14:30 1h").
+    pub(crate) cal_input: Entity<TextInput>,
     /// The media module's marquee, wake-ups and progress (bar/media.rs).
     pub(crate) media: crate::bar::media::MediaView,
     /// A wake-up is scheduled for the recording's next second.
@@ -289,6 +291,11 @@ impl Bar {
             input.set_masked(true, cx);
             input
         });
+        let cal_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, bar::calendar::placeholder());
+            input.set_single_line(cx);
+            input
+        });
         let mut subs = vec![
             cx.observe(&shell, |bar, shell, cx| {
                 let (m, view, drag) = shell.update(cx, |shell, _| (shell.bar_request.take(), shell.bar_agent.take(), shell.bar_drag.take()));
@@ -332,6 +339,20 @@ impl Bar {
                 }
                 _ => {}
             }),
+            // The calendar's add field (bar/calendar.rs): Enter saves the line, Esc closes the field.
+            cx.subscribe_in(&cal_input, window, |bar, _, ev: &TextInputEvent, window, cx| match ev {
+                TextInputEvent::Submit(text) => {
+                    bar.calendar_submit(text, window, cx);
+                    if bar.cal.form.is_none() {
+                        window.focus(&bar.focus, cx);
+                    }
+                }
+                TextInputEvent::Cancel => {
+                    bar.calendar_escape(window, cx);
+                    window.focus(&bar.focus, cx);
+                }
+                _ => {}
+            }),
         ];
         if own_surface {
             // Clicking a window or another surface takes the keyboard from the bar: close the dropdown.
@@ -356,6 +377,7 @@ impl Bar {
             agent_ledger: false,
             password,
             focus_password: false,
+            cal_input,
             track: Rc::new(Cell::new(None)),
             dragging: false,
             ws_tabs: crate::bar::wstabs::Tabs::new(seats),
@@ -498,6 +520,13 @@ impl Bar {
                 cx.stop_propagation();
                 return;
             }
+        }
+        // Esc closes the calendar's add field before the dropdown.
+        if key == "escape" && self.cal.form.is_some() {
+            self.cal.form = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
         if key == "escape" {
             self.close(cx);
@@ -1070,6 +1099,10 @@ impl Render for Bar {
         if self.focus_password && self.password_for.is_some() {
             self.focus_password = false;
             window.focus(&self.password.focus_handle(cx), cx);
+        }
+        if self.cal.focus_input {
+            self.cal.focus_input = false;
+            window.focus(&self.cal_input.focus_handle(cx), cx);
         }
         // Open: the whole (grown) surface takes the pointer, so a click beside the panel closes it.
         // Closed, and from the moment it starts tucking away: only the strip.

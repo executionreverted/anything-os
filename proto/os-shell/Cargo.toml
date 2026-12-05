@@ -52,6 +52,9 @@ os-calc = { path = "../os-calc" }
 os-timeline = { path = "../os-timeline" }
 # The notes vault: the vault tiles' source and their writes (datasrc.rs, vault.rs).
 os-notes = { path = "../os-notes" }
+# The calendars: the clock's dropdown reads and writes them (bar/calendar.rs), the calendar tiles' source
+# (datasrc.rs), a sync when the network comes up (bar/net.rs).
+os-calendar = { path = "../os-calendar" }
 # The scrolls the agent writes (artifacts.rs: the panel and the orb's artifacts key).
 os-docs = { path = "../os-docs" }
 # The prism effect's overlay (dots and split outline) behind the attention cues (cue.rs); the core only.

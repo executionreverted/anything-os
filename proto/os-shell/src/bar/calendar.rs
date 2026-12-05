@@ -1,31 +1,30 @@
 //! The clock's dropdown: the month as a grid of dot digits (today lit, weekends dim, a dot under days
-//! that hold something) and the picked day's agenda below it: events from the user's own calendars,
-//! read-only, and the notes the agent pinned to that day (os-mcp `day_note`). ASK ABOUT THIS DAY opens
-//! the composer with the date.
+//! that hold something) and the picked day's agenda below it: events from the user's calendars and the
+//! notes the agent pinned to that day (os-mcp `day_note`). ASK ABOUT THIS DAY opens the composer with the
+//! date.
 //!
 //! Sources, all optional, read off the UI thread only when the dropdown opens or turns to another
-//! month (nothing polls, nothing draws at rest):
-//! - `~/.local/share/os/calendar.ics`;
-//! - khal's calendars: the `path` entries of `~/.config/khal/config`, every `.ics` file in each vdir;
-//! - calcurse's appointments (`~/.local/share/calcurse/apts` or `~/.calcurse/apts`);
-//! - an .ics URL in settings.json (`"calendar_url"`, https, http or webcal), fetched at most every
-//!   15 minutes into `~/.cache/os/calendar.ics`: the only network use, and only when configured;
-//! - day notes, `~/.local/state/os/day-notes.json` (`{"2026-12-04": [{"text", "at"}]}`).
+//! month (nothing polls, nothing draws at rest): every calendar os-calendar reads (the synced CalDAV
+//! accounts and the read-only ones: `~/.local/share/os/calendar.ics`, khal's vdirs, calcurse, the .ics
+//! URL), and the day notes, `~/.local/state/os/day-notes.json` (`{"2026-12-04": [{"text", "at"}]}`).
+//! The .ics URL in settings.json (`"calendar_url"`, https, http or webcal) is fetched here, at most every
+//! 15 minutes, into `~/.cache/os/calendar.ics`: the shell's only calendar network use, only when set.
 //!
-//! Recurrence: DAILY, WEEKLY (BYDAY), MONTHLY (BYDAY with an ordinal, "2TU", "-1FR"), YEARLY, with
-//! INTERVAL, COUNT, UNTIL, EXDATE and moved instances (RECURRENCE-ID); calcurse's `{nD|nW|nM|nY -> until
-//! !except}`. Times with a TZID are read as local wall time.
-use super::panels::{nothing, Rows, HEAD, LABEL_H, ROW, SEP};
-use super::ui::{dim, glyph, key, label, line, rule, value, SPARKLE};
+//! Writing: the plus key adds an event to the default synced calendar (Settings > Calendar picks it) on
+//! the picked day from one line, "Dentist 14:30 1h" (a title, then a time and a length if it has them;
+//! without a time it is all day). A synced event that does not repeat can be changed (the same line) or
+//! deleted (pressed twice); read-only calendars stay read-only. Each write asks for a sync.
+use super::panels::{nothing, Rows, HEAD, KEYS, LABEL_H, ROW, SEP};
+use super::ui::{button_row, dim, glyph, icon_key_tip, key, label, line, rule, value, SPARKLE};
 use super::Hub;
 use crate::i18n::{lang, Lang};
 use crate::style;
 use crate::topbar::{short, Bar, Module};
-use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
+use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
 use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton};
 use os_ui::icons::{icon, Icon};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -40,9 +39,8 @@ const MAX_AGENDA: usize = 6;
 /// The URL calendar is fetched again after this long.
 const URL_FRESH: Duration = Duration::from_secs(15 * 60);
 const URL_MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// Recurrence periods walked at most per event (a daily event 100 years long).
-const MAX_PERIODS: u32 = 40_000;
-const MAX_FILES: usize = 20_000;
+/// The length a timed event gets when the line names none.
+const DEFAULT_MINUTES: i64 = 60;
 
 fn s(key: &str) -> &'static str {
     let (en, tr) = match key {
@@ -53,6 +51,19 @@ fn s(key: &str) -> &'static str {
         "all_day" => ("All day", "Tüm gün"),
         "more" => ("+{} more", "+{} daha"),
         "week" => ("Wk", "Hf"),
+        "add" => ("Add an event", "Etkinlik ekle"),
+        "save" => ("Save", "Kaydet"),
+        "cancel" => ("Cancel", "Vazgeç"),
+        "edit" => ("Change", "Değiştir"),
+        "delete" => ("Delete", "Sil"),
+        "again" => ("Press again", "Tekrar bas"),
+        "placeholder" => ("Dentist 14:30 1h", "Dişçi 14:30 1sa"),
+        "goes_to" => ("Title, time, length · goes to {}", "Başlık, saat, süre · {} takvimine"),
+        "changes_in" => ("Title, time, length · in {}", "Başlık, saat, süre · {} takviminde"),
+        "added" => ("Added to {}", "{} takvimine eklendi"),
+        "changed" => ("Changed in {}", "{} takviminde değişti"),
+        "deleted" => ("Deleted from {}", "{} takviminden silindi"),
+        "no_title" => ("Type a title", "Bir başlık yaz"),
         _ => ("?", "?"),
     };
     if lang() == Lang::Tr {
@@ -60,6 +71,11 @@ fn s(key: &str) -> &'static str {
     } else {
         en
     }
+}
+
+/// The add field's example line.
+pub(crate) fn placeholder() -> &'static str {
+    s("placeholder")
 }
 
 pub(crate) fn month_name(m0: usize) -> &'static str {
@@ -90,14 +106,7 @@ fn monday_first() -> bool {
 
 // ----- data ---------------------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Event {
-    pub day: NaiveDate,
-    /// None: all day.
-    pub time: Option<NaiveTime>,
-    pub title: String,
-    pub place: String,
-}
+pub use os_calendar::Event;
 
 /// What the dropdown shows for the days it asked for.
 #[derive(Clone, Default)]
@@ -109,6 +118,10 @@ pub struct Agenda {
     pub notes: Arc<BTreeMap<NaiveDate, Vec<String>>>,
     /// Some calendar source exists (else an empty day says none is connected).
     pub connected: bool,
+    /// The synced calendar new events go to (its name); None: nothing can be added.
+    pub target: Option<String>,
+    /// The synced calendars' names by id ("account/calendar").
+    pub names: Arc<BTreeMap<String, String>>,
 }
 
 impl Agenda {
@@ -170,25 +183,11 @@ pub fn load(hub: &Hub, from: NaiveDate, to: NaiveDate) {
 
 /// Every source for `from..=to`, read now (off the UI thread: the bar's dropdown and the ambient face).
 pub(crate) fn read(home: &Path, from: NaiveDate, to: NaiveDate) -> Agenda {
-    let mut events = Vec::new();
-    let mut connected = false;
-    let mut ics: Vec<PathBuf> = vec![home.join(".local/share/os/calendar.ics"), url_cache(home)];
-    ics.extend(khal_dirs(home).iter().flat_map(|d| ics_in(d)).take(MAX_FILES));
-    for path in ics {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            connected = true;
-            ics_events(&text, from, to, &mut events);
-        }
-    }
-    for path in [home.join(".local/share/calcurse/apts"), home.join(".calcurse/apts")] {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            connected = true;
-            calcurse_events(&text, from, to, &mut events);
-        }
-    }
-    events.sort_by(|a, b| (a.day, a.time, &a.title).cmp(&(b.day, b.time, &b.title)));
-    events.dedup();
-    Agenda { range: Some((from, to)), events: Arc::new(events), notes: Arc::new(day_notes(home, from, to)), connected }
+    let r = os_calendar::sources::read(home, from, to);
+    let p = os_calendar::Paths::new(home);
+    let target = os_calendar::vdir::default_calendar(&p).map(|c| c.name);
+    let names = os_calendar::vdir::calendars(&p).into_iter().map(|c| (c.id, c.name)).collect();
+    Agenda { range: Some((from, to)), events: Arc::new(r.events), notes: Arc::new(day_notes(home, from, to)), connected: r.connected, target, names: Arc::new(names) }
 }
 
 /// The day notes of `from..=to`.
@@ -222,7 +221,7 @@ fn normalize_url(url: &str) -> Option<String> {
 }
 
 fn url_cache(home: &Path) -> PathBuf {
-    home.join(".cache/os/calendar.ics")
+    os_calendar::sources::url_cache(home)
 }
 
 /// The cache is missing, older than URL_FRESH, or from another URL (its sidecar names the URL).
@@ -254,345 +253,131 @@ fn fetch_url(home: &Path, url: &str) -> Result<(), String> {
     crate::statefile::write_if_changed(&cache.with_extension("url"), url.as_bytes()).map(|_| ()).map_err(|e| e.to_string())
 }
 
-// ----- khal ---------------------------------------------------------------------------------------
+// ----- writing ------------------------------------------------------------------------------------
 
-/// The vdirs khal reads: each `path = ...` of its config (`~` expanded, a trailing `*` lists folders).
-fn khal_dirs(home: &Path) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(home.join(".config/khal/config")) else { return Vec::new() };
-    let mut dirs = Vec::new();
-    for line in text.lines() {
-        let Some(v) = line.trim().strip_prefix("path").map(str::trim_start).and_then(|v| v.strip_prefix('=')) else { continue };
-        let v = v.trim();
-        let p = match v.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None => PathBuf::from(v),
-        };
-        match p.to_string_lossy().strip_suffix("/*").map(PathBuf::from) {
-            Some(parent) => dirs.extend(std::fs::read_dir(parent).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir())),
-            None => dirs.push(p),
+/// What one line of the add field asks for: "Dentist 14:30 1h", "14:30 Dentist", "Trip" (all day).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Quick {
+    pub title: String,
+    pub time: Option<NaiveTime>,
+    pub minutes: Option<i64>,
+}
+
+/// "14:30", "9:05", "14.30", "9am", "2pm" (a word that is only a time).
+fn quick_time(w: &str) -> Option<NaiveTime> {
+    let w = w.to_ascii_lowercase();
+    if let Some((h, m)) = w.split_once([':', '.']) {
+        if h.len() <= 2 && m.len() == 2 && h.chars().chain(m.chars()).all(|c| c.is_ascii_digit()) {
+            return NaiveTime::from_hms_opt(h.parse().ok()?, m.parse().ok()?, 0);
         }
+        return None;
     }
-    dirs
-}
-
-fn ics_in(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics")))
-        .collect()
-}
-
-// ----- iCalendar ----------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Freq {
-    Daily,
-    Weekly,
-    Monthly,
-    Yearly,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Rule {
-    freq: Freq,
-    interval: u32,
-    count: Option<u32>,
-    until: Option<NaiveDate>,
-    /// (ordinal, weekday); ordinal 0 = every such weekday (only MONTHLY reads ordinals).
-    by_day: Vec<(i32, Weekday)>,
-}
-
-/// A DTSTART-like value: a day, and its time unless it is all day.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct When {
-    day: NaiveDate,
-    time: Option<NaiveTime>,
-}
-
-#[derive(Default)]
-struct Raw {
-    uid: String,
-    start: Option<When>,
-    end: Option<When>,
-    title: String,
-    place: String,
-    rule: Option<Rule>,
-    except: Vec<NaiveDate>,
-    moved: Option<NaiveDate>,
-    cancelled: bool,
-}
-
-/// Joins folded lines (a line starting with a space or tab continues the previous one).
-fn unfold(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.lines() {
-        match (line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')), out.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ => out.push(line.to_string()),
-        }
-    }
-    out
-}
-
-fn unescape(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    let mut chars = v.chars();
-    while let Some(c) = chars.next() {
-        match (c, c == '\\') {
-            (_, true) => match chars.next() {
-                Some('n') | Some('N') => out.push(' '),
-                Some(n) => out.push(n),
-                None => {}
-            },
-            (c, false) => out.push(c),
-        }
-    }
-    out.trim().to_string()
-}
-
-/// "20261204", "20261204T153000", "20261204T123000Z" (UTC, shown in local time).
-fn when(v: &str, params: &str) -> Option<When> {
-    let v = v.trim();
-    let date_only = params.to_ascii_uppercase().contains("VALUE=DATE") && !params.to_ascii_uppercase().contains("VALUE=DATE-TIME");
-    if date_only || v.len() == 8 {
-        return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok().map(|day| When { day, time: None });
-    }
-    let naive = NaiveDateTime::parse_from_str(v.get(..15)?, "%Y%m%dT%H%M%S").ok()?;
-    let local = if v.ends_with('Z') { Utc.from_utc_datetime(&naive).with_timezone(&Local).naive_local() } else { naive };
-    Some(When { day: local.date(), time: Some(local.time()) })
-}
-
-fn weekday(code: &str) -> Option<Weekday> {
-    Some(match code {
-        "MO" => Weekday::Mon,
-        "TU" => Weekday::Tue,
-        "WE" => Weekday::Wed,
-        "TH" => Weekday::Thu,
-        "FR" => Weekday::Fri,
-        "SA" => Weekday::Sat,
-        "SU" => Weekday::Sun,
+    let (n, pm) = match (w.strip_suffix("am"), w.strip_suffix("pm")) {
+        (Some(n), _) => (n, false),
+        (_, Some(n)) => (n, true),
         _ => return None,
-    })
-}
-
-/// An RRULE; None for what is not drawn (HOURLY and finer).
-fn rrule(v: &str) -> Option<Rule> {
-    let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, by_day: Vec::new() };
-    let mut freq = None;
-    for part in v.split(';') {
-        let Some((k, val)) = part.split_once('=') else { continue };
-        match k.trim().to_ascii_uppercase().as_str() {
-            "FREQ" => {
-                freq = Some(match val.trim().to_ascii_uppercase().as_str() {
-                    "DAILY" => Freq::Daily,
-                    "WEEKLY" => Freq::Weekly,
-                    "MONTHLY" => Freq::Monthly,
-                    "YEARLY" => Freq::Yearly,
-                    _ => return None,
-                })
-            }
-            "INTERVAL" => rule.interval = val.trim().parse::<u32>().ok()?.max(1),
-            "COUNT" => rule.count = val.trim().parse().ok(),
-            "UNTIL" => rule.until = when(val, "").map(|w| w.day),
-            "BYDAY" => {
-                rule.by_day = val
-                    .split(',')
-                    .filter_map(|d| {
-                        let d = d.trim().to_ascii_uppercase();
-                        let split = d.len().checked_sub(2)?;
-                        let n = if split == 0 { 0 } else { d[..split].trim_start_matches('+').parse().ok()? };
-                        Some((n, weekday(&d[split..])?))
-                    })
-                    .collect()
-            }
-            _ => {}
-        }
-    }
-    rule.freq = freq?;
-    Some(rule)
-}
-
-/// The events of an .ics text that fall in `from..=to`.
-fn ics_events(text: &str, from: NaiveDate, to: NaiveDate, out: &mut Vec<Event>) {
-    let mut raws: Vec<Raw> = Vec::new();
-    let mut cur: Option<Raw> = None;
-    // Inside a VALARM (or another block nested in the event): its fields are not the event's.
-    let mut nested = 0usize;
-    for line in unfold(text) {
-        let upper = line.trim().to_ascii_uppercase();
-        if upper == "BEGIN:VEVENT" {
-            cur = Some(Raw::default());
-            nested = 0;
-            continue;
-        }
-        let Some(raw) = cur.as_mut() else { continue };
-        if upper == "END:VEVENT" {
-            raws.extend(cur.take());
-            continue;
-        }
-        if upper.starts_with("BEGIN:") {
-            nested += 1;
-        } else if upper.starts_with("END:") {
-            nested = nested.saturating_sub(1);
-        }
-        if nested > 0 {
-            continue;
-        }
-        let Some((head, val)) = line.split_once(':') else { continue };
-        let (name, params) = head.split_once(';').unwrap_or((head, ""));
-        match name.trim().to_ascii_uppercase().as_str() {
-            "UID" => raw.uid = val.trim().to_string(),
-            "DTSTART" => raw.start = when(val, params),
-            "DTEND" => raw.end = when(val, params),
-            "SUMMARY" => raw.title = unescape(val),
-            "LOCATION" => raw.place = unescape(val),
-            "RRULE" => raw.rule = rrule(val),
-            "EXDATE" => raw.except.extend(val.split(',').filter_map(|v| when(v, params)).map(|w| w.day)),
-            "RECURRENCE-ID" => raw.moved = when(val, params).map(|w| w.day),
-            "STATUS" => raw.cancelled = val.trim().eq_ignore_ascii_case("CANCELLED"),
-            _ => {}
-        }
-    }
-    // A moved (or cancelled) instance replaces its series' occurrence on the original day.
-    let moved: HashSet<(String, NaiveDate)> = raws.iter().filter_map(|r| Some((r.uid.clone(), r.moved?))).collect();
-    for r in raws {
-        let Some(start) = r.start else { continue };
-        if r.cancelled {
-            continue;
-        }
-        let mut except = r.except.clone();
-        if r.moved.is_none() {
-            except.extend(moved.iter().filter(|(uid, _)| *uid == r.uid).map(|(_, d)| *d));
-        }
-        // An all-day event runs to its end day (exclusive); a timed one shows on its first day.
-        let span = match (start.time, r.end) {
-            (None, Some(end)) if end.day > start.day => (end.day - start.day).num_days().clamp(1, 62) as u64,
-            _ => 1,
-        };
-        let title = if r.title.is_empty() { "—".to_string() } else { r.title };
-        let early = from.checked_sub_days(Days::new(span - 1)).unwrap_or(from);
-        for day in occurrences(start.day, r.rule.as_ref(), &except, early, to) {
-            for k in 0..span {
-                let d = day + Days::new(k);
-                if (from..=to).contains(&d) {
-                    out.push(Event { day: d, time: start.time, title: title.clone(), place: r.place.clone() });
-                }
-            }
-        }
-    }
-}
-
-/// The days in `from..=to` a series starting on `start` falls on.
-fn occurrences(start: NaiveDate, rule: Option<&Rule>, except: &[NaiveDate], from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
-    let mut out = Vec::new();
-    let Some(r) = rule else {
-        if (from..=to).contains(&start) && !except.contains(&start) {
-            out.push(start);
-        }
-        return out;
     };
-    let mut seen = 0u32;
-    let week0 = start - Days::new(start.weekday().num_days_from_monday() as u64);
-    for k in 0..MAX_PERIODS {
-        let step = k * r.interval;
-        // The period's first day, and the days of it the rule picks.
-        let (begin, mut days): (NaiveDate, Vec<NaiveDate>) = match r.freq {
-            Freq::Daily => {
-                let d = start + Days::new(step as u64);
-                (d, vec![d])
-            }
-            Freq::Weekly => {
-                let monday = week0 + Days::new(7 * step as u64);
-                let picks: Vec<Weekday> = if r.by_day.is_empty() { vec![start.weekday()] } else { r.by_day.iter().map(|(_, w)| *w).collect() };
-                (monday, picks.into_iter().map(|w| monday + Days::new(w.num_days_from_monday() as u64)).collect())
-            }
-            Freq::Monthly => {
-                let Some(first) = start.with_day(1).and_then(|f| f.checked_add_months(Months::new(step))) else { break };
-                let days = if r.by_day.is_empty() { first.with_day(start.day()).into_iter().collect() } else { month_days(first, &r.by_day) };
-                (first, days)
-            }
-            Freq::Yearly => {
-                let Some(first) = NaiveDate::from_ymd_opt(start.year() + step as i32, 1, 1) else { break };
-                (first, NaiveDate::from_ymd_opt(first.year(), start.month(), start.day()).into_iter().collect())
-            }
-        };
-        if begin > to || r.until.is_some_and(|u| begin > u) {
-            break;
-        }
-        days.sort();
-        days.dedup();
-        for d in days.into_iter().filter(|d| *d >= start) {
-            if d > to || r.until.is_some_and(|u| d > u) {
-                return out;
-            }
-            seen += 1;
-            if r.count.is_some_and(|c| seen > c) {
-                return out;
-            }
-            if d >= from && !except.contains(&d) {
-                out.push(d);
-            }
-        }
-    }
-    out
+    let h: u32 = n.parse().ok().filter(|h| (1..=12).contains(h))?;
+    NaiveTime::from_hms_opt(h % 12 + if pm { 12 } else { 0 }, 0, 0)
 }
 
-/// The days of the month starting at `first` that BYDAY picks ("2TU": the second Tuesday, "-1FR":
-/// the last Friday, "MO": every Monday).
-fn month_days(first: NaiveDate, by_day: &[(i32, Weekday)]) -> Vec<NaiveDate> {
-    let all: Vec<NaiveDate> = first.iter_days().take_while(|d| d.month() == first.month()).collect();
-    let mut out = Vec::new();
-    for (n, w) in by_day {
-        let hits: Vec<NaiveDate> = all.iter().copied().filter(|d| d.weekday() == *w).collect();
-        match *n {
-            0 => out.extend(hits),
-            n if n > 0 => out.extend(hits.get(n as usize - 1)),
-            n => out.extend(hits.len().checked_sub(n.unsigned_abs() as usize).and_then(|i| hits.get(i))),
+/// "45m", "90min", "1h", "2h30", "1h30m", "20dk", "1sa" (saat): a length in minutes.
+fn quick_minutes(w: &str) -> Option<i64> {
+    let w = w.to_lowercase();
+    let num = |s: &str| -> Option<i64> { s.parse::<i64>().ok().filter(|n| *n > 0 && *n <= 24 * 60) };
+    for unit in ["min", "dk", "m"] {
+        if let Some(n) = w.strip_suffix(unit) {
+            return num(n);
         }
     }
-    out
+    for unit in ["sa", "h"] {
+        if let Some(n) = w.strip_suffix(unit) {
+            return num(n).map(|h| h * 60);
+        }
+    }
+    let (h, m) = w.split_once('h')?;
+    let m = m.strip_suffix('m').unwrap_or(m);
+    Some(num(h)? * 60 + m.parse::<i64>().ok().filter(|m| *m < 60)?).filter(|t| *t <= 24 * 60)
 }
 
-// ----- calcurse -----------------------------------------------------------------------------------
-
-/// calcurse's `apts`: "12/24/2026 @ 10:00 -> 12/24/2026 @ 11:00 {1W -> 01/31/2027 !12/31/2026} |Text"
-/// for appointments, "12/24/2026 [1] {1Y} |Text" for all-day events.
-fn calcurse_events(text: &str, from: NaiveDate, to: NaiveDate, out: &mut Vec<Event>) {
-    let date = |s: &str| NaiveDate::parse_from_str(s.trim(), "%m/%d/%Y").ok();
-    for line in text.lines() {
-        let Some((spec, desc)) = line.split_once('|') else { continue };
-        let Some(day) = spec.get(..10).and_then(date) else { continue };
-        let time = spec.split_once(" @ ").and_then(|(_, r)| NaiveTime::parse_from_str(r.get(..5)?, "%H:%M").ok());
-        let mut except = Vec::new();
-        let rule = spec.split_once('{').and_then(|(_, r)| r.split_once('}')).and_then(|(r, _)| {
-            let mut words = r.split_whitespace();
-            let first = words.next()?;
-            let (n, unit) = first.split_at(first.len().checked_sub(1)?);
-            let freq = match unit {
-                "D" => Freq::Daily,
-                "W" => Freq::Weekly,
-                "M" => Freq::Monthly,
-                "Y" => Freq::Yearly,
-                _ => return None,
-            };
-            let mut until = None;
-            while let Some(w) = words.next() {
-                if w == "->" {
-                    until = words.next().and_then(date);
-                } else if let Some(x) = w.strip_prefix('!') {
-                    except.extend(date(x));
-                }
+/// Reads the add field: the first word that is a time and the first that is a length; the rest is the title.
+pub(crate) fn parse_quick(text: &str) -> Result<Quick, &'static str> {
+    let mut q = Quick { title: String::new(), time: None, minutes: None };
+    let mut words = Vec::new();
+    for w in text.split_whitespace() {
+        if q.time.is_none() {
+            if let Some(t) = quick_time(w) {
+                q.time = Some(t);
+                continue;
             }
-            Some(Rule { freq, interval: n.parse::<u32>().ok()?.max(1), count: None, until, by_day: Vec::new() })
-        });
-        let title = desc.trim().to_string();
-        for d in occurrences(day, rule.as_ref(), &except, from, to) {
-            out.push(Event { day: d, time, title: title.clone(), place: String::new() });
+        }
+        if q.minutes.is_none() {
+            if let Some(m) = quick_minutes(w) {
+                q.minutes = Some(m);
+                continue;
+            }
+        }
+        words.push(w);
+    }
+    q.title = words.join(" ");
+    if q.title.is_empty() {
+        return Err(s("no_title"));
+    }
+    Ok(q)
+}
+
+/// The line that describes an event (the edit field's first text): "14:30 Dentist 1h".
+pub(crate) fn quick_text(e: &Event) -> String {
+    let Some(t) = e.time else { return e.title.clone() };
+    let mins = e.end.map(|end| (end - e.start()).num_minutes()).filter(|m| *m > 0 && *m != DEFAULT_MINUTES);
+    let len = match mins {
+        Some(m) if m % 60 == 0 => format!(" {}h", m / 60),
+        Some(m) if m > 60 => format!(" {}h{:02}", m / 60, m % 60),
+        Some(m) => format!(" {m}m"),
+        None => String::new(),
+    };
+    format!("{} {}{len}", t.format("%H:%M"), e.title)
+}
+
+/// Adds the event the line describes on `day` to the default synced calendar, or changes `editing` to it.
+/// Returns what to say (the calendar's name in it).
+pub(crate) fn save_quick(home: &Path, day: NaiveDate, text: &str, editing: Option<&Event>, now_utc: NaiveDateTime) -> Result<String, String> {
+    use os_calendar::ics::{Changes, NewEvent, Time};
+    let q = parse_quick(text)?;
+    let p = os_calendar::Paths::new(home);
+    let (start, end) = match q.time {
+        Some(t) => {
+            let at = day.and_time(t);
+            let end = at + chrono::Duration::minutes(q.minutes.unwrap_or(DEFAULT_MINUTES));
+            (Time::local(at).ok_or("that time does not exist on that day (a clock change)")?, Time::local(end))
+        }
+        None => (Time::Day(day), None),
+    };
+    match editing.and_then(|e| e.origin.as_ref()) {
+        Some(o) => {
+            let changes = Changes { title: Some(q.title), start: Some(start), end: Some(end.unwrap_or_else(|| Time::Day(day.succ_opt().unwrap_or(day)))), ..Default::default() };
+            let (cal, _) = os_calendar::vdir::edit(&p, &o.uid, &changes, now_utc)?;
+            Ok(s("changed").replacen("{}", &cal.name, 1))
+        }
+        None => {
+            let ev = NewEvent { title: q.title, start, end, place: String::new(), notes: String::new() };
+            let (cal, _) = os_calendar::vdir::add(&p, None, &ev, now_utc)?;
+            Ok(s("added").replacen("{}", &cal.name, 1))
         }
     }
+}
+
+/// Deletes a synced event (a read-only one cannot be).
+pub(crate) fn delete_event(home: &Path, e: &Event) -> Result<String, String> {
+    let o = e.origin.as_ref().ok_or("this calendar is read-only")?;
+    let (cal, _) = os_calendar::vdir::delete(&os_calendar::Paths::new(home), &o.uid)?;
+    Ok(s("deleted").replacen("{}", &cal.name, 1))
+}
+
+/// A synced event the dropdown may change or delete: one that does not repeat (a series is changed in
+/// a calendar app, or by the agent).
+fn writable(e: &Event) -> bool {
+    e.origin.as_ref().is_some_and(|o| !o.recurring)
 }
 
 // ----- the dropdown -------------------------------------------------------------------------------
@@ -606,6 +391,15 @@ pub(crate) struct Cal {
     day: Option<NaiveDate>,
     /// The days last asked for (read once per opening and month).
     asked: Option<(NaiveDate, NaiveDate)>,
+    /// The add field is open, for a new event (None) or to change this one.
+    pub(crate) form: Option<Option<Event>>,
+    /// The synced event whose keys show (its uid), and whether its delete key was pressed once.
+    selected: Option<String>,
+    armed: bool,
+    /// What the last write said.
+    msg: Option<Result<String, String>>,
+    /// The add field takes the keyboard at the next frame.
+    pub(crate) focus_input: bool,
 }
 
 /// 3×5 digits, bit 2 is the left column.
@@ -702,6 +496,10 @@ impl Bar {
     /// The open dropdown's keys: arrows move the picked day, Page Up/Down the month, Home goes to
     /// today, Enter asks about the day. False for any other key.
     pub(crate) fn calendar_key_down(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        // The add field has the keyboard: its keys are its own.
+        if self.cal.form.is_some() {
+            return false;
+        }
         let today = Local::now().date_naive();
         let picked = self.cal.day.unwrap_or(today);
         let day = match key {
@@ -724,6 +522,71 @@ impl Bar {
             cx.notify();
         }
         true
+    }
+
+    /// Opens the add field: empty for a new event, or with the line of the event to change.
+    fn cal_open_form(&mut self, editing: Option<Event>, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let text = editing.as_ref().map(quick_text).unwrap_or_default();
+        self.cal_input.update(cx, |i, cx| i.set_text(text, window, cx));
+        self.cal.form = Some(editing);
+        self.cal.armed = false;
+        self.cal.msg = None;
+        self.cal.focus_input = true;
+        cx.notify();
+    }
+
+    /// Esc in the dropdown: closes the add field first. False when it was not open.
+    pub(crate) fn calendar_escape(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        if self.cal.form.take().is_none() {
+            return false;
+        }
+        self.cal_input.update(cx, |i, cx| i.clear(window, cx));
+        cx.notify();
+        true
+    }
+
+    /// The add field's line was entered: the event is added (or changed), the month read again and a
+    /// sync asked for.
+    pub(crate) fn calendar_submit(&mut self, text: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.cal.form.clone() else { return };
+        let day = editing.as_ref().map_or_else(|| self.cal.day.unwrap_or_else(|| Local::now().date_naive()), |e| e.day);
+        let home = crate::home_dir();
+        let result = save_quick(&home, day, text, editing.as_ref(), Utc::now().naive_utc());
+        if result.is_ok() {
+            self.cal.form = None;
+            self.cal.selected = None;
+            self.cal_input.update(cx, |i, cx| i.clear(window, cx));
+            self.calendar_written(&home);
+        }
+        self.cal.msg = Some(result);
+        cx.notify();
+    }
+
+    /// The delete key of the selected event: the first press arms it, the second deletes.
+    fn calendar_delete(&mut self, e: &Event, cx: &mut Context<Self>) {
+        if !self.cal.armed {
+            self.cal.armed = true;
+            cx.notify();
+            return;
+        }
+        let home = crate::home_dir();
+        let result = delete_event(&home, e);
+        if result.is_ok() {
+            self.cal.selected = None;
+            self.calendar_written(&home);
+        }
+        self.cal.armed = false;
+        self.cal.msg = Some(result);
+        cx.notify();
+    }
+
+    /// After a write: the month is read again now, and the change goes to the server at the next sync,
+    /// asked for now.
+    fn calendar_written(&mut self, home: &Path) {
+        if let Some((from, to)) = self.cal.asked {
+            load(&self.hub, from, to);
+        }
+        os_calendar::sync::request(&os_calendar::Paths::new(home));
     }
 
     fn cal_show(&mut self, month: (i32, u32), cx: &mut Context<Self>) {
@@ -824,7 +687,36 @@ impl Bar {
                 bar.ask_about(picked, cx);
             }),
         );
-        r.add(LABEL_H + 8.0, line(label(day_label, style::muted()), ask));
+        // Plus: a new event on this day, in the default synced calendar (none connected: no key).
+        let add = a.target.is_some().then(|| {
+            icon_key_tip("cal-add", Icon::Plus, s("add"), true).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|bar, _, window, cx| {
+                    cx.stop_propagation();
+                    bar.cal_open_form(None, window, cx);
+                }),
+            )
+        });
+        r.add(LABEL_H + 8.0, line(label(day_label, style::muted()), div().flex().items_center().gap(px(6.0)).children(add).child(ask)));
+        if let Some(editing) = &self.cal.form {
+            r.add(KEYS, self.cal_form_row(cx));
+            let target = match editing.as_ref().and_then(|e| e.origin.as_ref()) {
+                Some(o) => a.names.get(&o.calendar).cloned().unwrap_or_else(|| o.calendar.clone()),
+                None => a.target.clone().unwrap_or_default(),
+            };
+            let hint = if editing.is_some() { s("changes_in") } else { s("goes_to") }.replacen("{}", &target, 1);
+            let (text, ink) = match &self.cal.msg {
+                Some(Err(e)) => (e.clone(), style::red()),
+                _ => (hint, style::faint()),
+            };
+            r.add(ROW, line(value(short(&text, 56), ink), nothing()));
+        } else if let Some(msg) = &self.cal.msg {
+            let (text, ink) = match msg {
+                Ok(m) => (m.clone(), style::muted()),
+                Err(e) => (e.clone(), style::red()),
+            };
+            r.add(ROW, line(value(short(&text, 56), ink), nothing()));
+        }
 
         let events = a.events_on(picked);
         let notes = a.notes_on(picked);
@@ -839,10 +731,27 @@ impl Bar {
             let text = div().flex().items_center().gap(px(10.0)).child(glyph(SPARKLE, SPARKLE, style::text(), dim())).child(sans(short(n, 52), style::text()));
             r.add(ROW, line(text, nothing()));
         }
-        for e in events.iter().take(shown.saturating_sub(notes.len())) {
+        for (i, e) in events.iter().take(shown.saturating_sub(notes.len())).enumerate() {
             let time = e.time.map_or_else(|| s("all_day").to_string(), |t| t.format("%H:%M").to_string());
             let text = div().flex().items_center().gap(px(10.0)).child(div().flex_none().w(px(52.0)).child(value(time, style::muted()))).child(sans(short(&e.title, 40), style::text()));
-            r.add(ROW, line(text, value(short(&e.place, 16), style::faint())));
+            if !writable(e) {
+                r.add(ROW, line(text, value(short(&e.place, 16), style::faint())));
+                continue;
+            }
+            // A synced event: a click shows its keys (change, delete) in place of the place.
+            let uid = e.origin.as_ref().map(|o| o.uid.clone()).unwrap_or_default();
+            let selected = self.cal.selected.as_deref() == Some(uid.as_str());
+            let right = if selected { self.cal_event_keys(e, cx) } else { value(short(&e.place, 16), style::faint()).into_any_element() };
+            let row = button_row(format!("cal-ev-{i}")).when(selected, |d| d.bg(style::key())).child(line(text, right)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |bar, _, _, cx| {
+                    cx.stop_propagation();
+                    bar.cal.selected = if bar.cal.selected.as_deref() == Some(uid.as_str()) { None } else { Some(uid.clone()) };
+                    bar.cal.armed = false;
+                    cx.notify();
+                }),
+            );
+            r.add(ROW, row);
         }
         if total > shown {
             r.add(ROW, line(value(s("more").replacen("{}", &(total - shown).to_string(), 1), style::faint()), nothing()));
@@ -852,6 +761,77 @@ impl Bar {
             r.add(ROW * spare as f32, nothing());
         }
         r
+    }
+
+    /// The add field and its keys (save, cancel), drawn like the Wi-Fi password row.
+    fn cal_form_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(style::keycap().fill)
+                    .border_1()
+                    .border_color(style::edge_lit())
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(self.cal_input.clone()),
+            )
+            .child(icon_key_tip("cal-save", Icon::Check, s("save"), true).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|bar, _, window, cx| {
+                    cx.stop_propagation();
+                    let text = bar.cal_input.read(cx).text().to_string();
+                    bar.calendar_submit(&text, window, cx);
+                }),
+            ))
+            .child(icon_key_tip("cal-cancel", Icon::Close, s("cancel"), true).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|bar, _, window, cx| {
+                    cx.stop_propagation();
+                    bar.calendar_escape(window, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// The selected synced event's keys: change it (the add field with its line), delete it (twice).
+    fn cal_event_keys(&self, e: &Event, cx: &mut Context<Self>) -> AnyElement {
+        let edit = e.clone();
+        let del = e.clone();
+        let delete = if self.cal.armed {
+            key("cal-del", s("again"), true).into_any_element()
+        } else {
+            icon_key_tip("cal-del", Icon::Trash, s("delete"), true).into_any_element()
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(icon_key_tip("cal-edit", Icon::Rename, s("edit"), true).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |bar, _, window, cx| {
+                    cx.stop_propagation();
+                    bar.cal_open_form(Some(edit.clone()), window, cx);
+                }),
+            ))
+            .child(div().id("cal-del-hit").child(delete).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |bar, _, _, cx| {
+                    cx.stop_propagation();
+                    bar.calendar_delete(&del, cx);
+                }),
+            ))
+            .into_any_element()
     }
 
     /// One day: today filled with ink, the picked day outlined, weekends dim, other months faint, a
@@ -916,62 +896,11 @@ mod tests {
     }
 
     #[test]
-    fn ics_single_all_day_and_folded() {
-        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261204T150000\r\nSUMMARY:Dentist\\, Dr. A\r\n  (bring card)\r\nLOCATION:Kadıköy\r\nBEGIN:VALARM\r\nDTSTART:20200101T000000\r\nEND:VALARM\r\nEND:VEVENT\r\n\
-                   BEGIN:VEVENT\r\nUID:b\r\nDTSTART;VALUE=DATE:20261230\r\nDTEND;VALUE=DATE:20270102\r\nSUMMARY:Trip\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let mut out = Vec::new();
-        ics_events(ics, d(2026, 11, 30), d(2027, 1, 10), &mut out);
-        out.sort_by_key(|e| e.day);
-        assert_eq!(out[0], Event { day: d(2026, 12, 4), time: NaiveTime::from_hms_opt(15, 0, 0), title: "Dentist, Dr. A (bring card)".into(), place: "Kadıköy".into() });
-        let trip: Vec<NaiveDate> = out.iter().filter(|e| e.title == "Trip").map(|e| e.day).collect();
-        assert_eq!(trip, vec![d(2026, 12, 30), d(2026, 12, 31), d(2027, 1, 1)], "DTEND of an all-day event is exclusive");
-    }
-
-    #[test]
-    fn ics_recurrence_with_exceptions_and_moved_instances() {
-        let ics = "BEGIN:VEVENT\nUID:s\nDTSTART:20261102T093000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261231T000000Z\nEXDATE:20261209T093000\nSUMMARY:Standup\nEND:VEVENT\n\
-                   BEGIN:VEVENT\nUID:s\nRECURRENCE-ID:20261207T093000\nDTSTART:20261208T100000\nSUMMARY:Standup (moved)\nEND:VEVENT\n";
-        let mut out = Vec::new();
-        ics_events(ics, d(2026, 12, 1), d(2026, 12, 13), &mut out);
-        out.sort_by_key(|e| e.day);
-        let days: Vec<(NaiveDate, &str)> = out.iter().map(|e| (e.day, e.title.as_str())).collect();
-        assert_eq!(days, vec![(d(2026, 12, 2), "Standup"), (d(2026, 12, 8), "Standup (moved)")]);
-    }
-
-    #[test]
-    fn rules_count_monthly_byday_and_yearly() {
-        let r = rrule("FREQ=MONTHLY;BYDAY=-1FR;COUNT=3").unwrap();
-        assert_eq!(occurrences(d(2026, 10, 30), Some(&r), &[], d(2026, 1, 1), d(2027, 12, 31)), vec![d(2026, 10, 30), d(2026, 11, 27), d(2026, 12, 25)]);
-        let r = rrule("FREQ=YEARLY").unwrap();
-        assert_eq!(occurrences(d(2000, 2, 29), Some(&r), &[], d(2026, 1, 1), d(2028, 12, 31)), vec![d(2028, 2, 29)], "no Feb 29 is invented");
-        let r = rrule("FREQ=DAILY;INTERVAL=3").unwrap();
-        assert_eq!(occurrences(d(2026, 12, 1), Some(&r), &[d(2026, 12, 4)], d(2026, 12, 1), d(2026, 12, 8)), vec![d(2026, 12, 1), d(2026, 12, 7)]);
-        assert!(rrule("FREQ=HOURLY").is_none());
-    }
-
-    #[test]
-    fn calcurse_lines() {
-        let apts = "12/04/2026 @ 10:00 -> 12/04/2026 @ 11:00 |Review\n12/25/2025 [1] {1Y} |Christmas\n11/30/2026 @ 08:00 -> 11/30/2026 @ 08:15 {1W -> 12/14/2026 !12/07/2026} |Gym\nbroken line\n";
-        let mut out = Vec::new();
-        calcurse_events(apts, d(2026, 12, 1), d(2026, 12, 31), &mut out);
-        out.sort_by_key(|e| e.day);
-        let got: Vec<(NaiveDate, Option<NaiveTime>, &str)> = out.iter().map(|e| (e.day, e.time, e.title.as_str())).collect();
-        assert_eq!(
-            got,
-            vec![
-                (d(2026, 12, 4), NaiveTime::from_hms_opt(10, 0, 0), "Review"),
-                (d(2026, 12, 14), NaiveTime::from_hms_opt(8, 0, 0), "Gym"),
-                (d(2026, 12, 25), None, "Christmas"),
-            ]
-        );
-    }
-
-    #[test]
     fn agenda_height_is_the_busiest_day_of_the_grid() {
         let note = |n: usize| (0..n).map(|i| format!("n{i}")).collect::<Vec<_>>();
         let notes = BTreeMap::from([(d(2026, 12, 2), note(3)), (d(2026, 12, 9), note(9))]);
-        let ev = |day| Event { day, time: None, title: "e".into(), place: String::new() };
-        let a = Agenda { range: None, events: Arc::new(vec![ev(d(2026, 12, 2)), ev(d(2026, 12, 3))]), notes: Arc::new(notes), connected: true };
+        let ev = |day| Event { day, time: None, end: None, title: "e".into(), place: String::new(), notes: String::new(), origin: None };
+        let a = Agenda { events: Arc::new(vec![ev(d(2026, 12, 2)), ev(d(2026, 12, 3))]), notes: Arc::new(notes), connected: true, ..Default::default() };
         assert_eq!(a.rows_on(d(2026, 12, 1)), 1, "an empty day shows one row");
         assert_eq!(a.rows_on(d(2026, 12, 3)), 1);
         assert_eq!(a.rows_on(d(2026, 12, 2)), 4);
@@ -1006,8 +935,93 @@ mod tests {
         assert_eq!(a.events_on(d(2026, 12, 4)).len(), 1);
         assert!(a.marked(d(2026, 12, 4)) && !a.marked(d(2026, 12, 5)));
         assert!(a.notes.get(&d(2030, 1, 1)).is_none(), "notes outside the range are not read");
+        assert_eq!(a.target, None, "no synced calendar: nothing can be added");
         if home.starts_with(std::env::temp_dir()) && home.to_string_lossy().contains("os-cal-test-") {
             std::fs::remove_dir_all(&home).unwrap();
         }
+    }
+
+    fn t(h: u32, m: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn the_add_line() {
+        let q = |text: &str| parse_quick(text).unwrap();
+        assert_eq!(q("Dentist 14:30 1h"), Quick { title: "Dentist".into(), time: Some(t(14, 30)), minutes: Some(60) });
+        assert_eq!(q("9:05 Standup 15m"), Quick { title: "Standup".into(), time: Some(t(9, 5)), minutes: Some(15) });
+        assert_eq!(q("Lunch with Ayşe 2pm 1h30"), Quick { title: "Lunch with Ayşe".into(), time: Some(t(14, 0)), minutes: Some(90) });
+        assert_eq!(q("Dişçi 14.30 1sa"), Quick { title: "Dişçi".into(), time: Some(t(14, 30)), minutes: Some(60) });
+        assert_eq!(q("Trip to Izmir"), Quick { title: "Trip to Izmir".into(), time: None, minutes: None });
+        assert_eq!(q("Call 10:00 at 11:00"), Quick { title: "Call at 11:00".into(), time: Some(t(10, 0)), minutes: None }, "one time is read");
+        assert_eq!(q("Review 25:00"), Quick { title: "Review 25:00".into(), time: None, minutes: None }, "not a time");
+        assert!(parse_quick("14:30 1h").is_err(), "a title is needed");
+        assert!(parse_quick("  ").is_err());
+
+        let ev = |time: Option<NaiveTime>, mins: Option<i64>| Event {
+            day: d(2026, 12, 10),
+            time,
+            end: time.and_then(|tm| mins.map(|m| d(2026, 12, 10).and_time(tm) + chrono::Duration::minutes(m))),
+            title: "Dentist".into(),
+            place: String::new(),
+            notes: String::new(),
+            origin: None,
+        };
+        assert_eq!(quick_text(&ev(Some(t(14, 30)), Some(60))), "14:30 Dentist");
+        assert_eq!(quick_text(&ev(Some(t(14, 30)), Some(90))), "14:30 Dentist 1h30");
+        assert_eq!(quick_text(&ev(Some(t(9, 0)), Some(45))), "09:00 Dentist 45m");
+        assert_eq!(quick_text(&ev(Some(t(9, 0)), Some(120))), "09:00 Dentist 2h");
+        assert_eq!(quick_text(&ev(None, None)), "Dentist");
+        for text in ["14:30 Dentist 1h30", "09:00 Dentist 45m"] {
+            let back = parse_quick(text).unwrap();
+            assert_eq!(back.title, "Dentist", "the line it writes reads back");
+        }
+    }
+
+    #[test]
+    fn add_change_and_delete_from_the_dropdown() {
+        let home = std::env::temp_dir().join(format!("os-cal-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let p = os_calendar::Paths::new(&home);
+        let cfg = os_calendar::account::Config {
+            accounts: vec![os_calendar::account::Account {
+                id: "acct".into(),
+                provider: os_calendar::account::Provider::CalDav,
+                url: "https://dav.example.org/".into(),
+                username: "u".into(),
+                secret: os_calendar::account::SecretStore::File,
+            }],
+            ..Default::default()
+        };
+        cfg.save(&p).unwrap();
+        std::fs::create_dir_all(p.account_dir("acct").join("home")).unwrap();
+        std::fs::write(p.account_dir("acct").join("home/displayname"), "Home").unwrap();
+        let now = d(2026, 12, 6).and_hms_opt(12, 0, 0).unwrap();
+        let day = d(2026, 12, 10);
+
+        assert_eq!(save_quick(&home, day, "Dentist 14:30 45m", None, now).unwrap(), "Added to Home");
+        let a = read(&home, d(2026, 12, 1), d(2026, 12, 31));
+        assert_eq!(a.target.as_deref(), Some("Home"));
+        assert_eq!(a.names.get("acct/home").map(String::as_str), Some("Home"));
+        let e = a.events_on(day)[0].clone();
+        assert_eq!((e.time, e.title.as_str(), writable(&e)), (Some(t(14, 30)), "Dentist", true));
+        assert_eq!(e.end, Some(day.and_time(t(15, 15))));
+
+        assert_eq!(save_quick(&home, day, "Dentist moved 16:00", Some(&e), now).unwrap(), "Changed in Home");
+        let a = read(&home, d(2026, 12, 1), d(2026, 12, 31));
+        let moved = a.events_on(day)[0].clone();
+        assert_eq!((moved.time, moved.title.as_str(), moved.end), (Some(t(16, 0)), "Dentist moved", Some(day.and_time(t(17, 0)))));
+
+        // All day: no time on the line.
+        save_quick(&home, d(2026, 12, 12), "Trip", None, now).unwrap();
+        assert_eq!(read(&home, d(2026, 12, 12), d(2026, 12, 12)).events[0].time, None);
+
+        assert_eq!(delete_event(&home, &moved).unwrap(), "Deleted from Home");
+        assert!(read(&home, day, day).events.is_empty());
+        // A read-only event cannot be deleted; a bad line changes nothing.
+        let ro = Event { origin: None, ..moved.clone() };
+        assert!(delete_event(&home, &ro).is_err() && !writable(&ro));
+        assert!(save_quick(&home, day, "15:00", None, now).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

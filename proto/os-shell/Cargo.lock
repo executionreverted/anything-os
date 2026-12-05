@@ -3970,6 +3970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-calendar"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-collections"
 version = "0.1.0"
 dependencies = [
@@ -4073,6 +4081,7 @@ dependencies = [
  "os-bell",
  "os-bento",
  "os-calc",
+ "os-calendar",
  "os-collections",
  "os-docs",
  "os-fx",

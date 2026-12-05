@@ -15,6 +15,8 @@
 //!           count, files, folders}, newest first, no hidden entries; also followed by inotify)
 //!        or {"notes": "recent" | "daily" | "graph"} (the notes vault, os-notes tiles.rs; vault.rs keeps a
 //!           daily note tile and its file in step)
+//!        or {"calendar": "upcoming", "days": 14}   (the events of every calendar and the pending reminders
+//!           of the next days, by time: {items: [{at, end, text, all_day, kind}]}, os-calendar sources.rs)
 //!        or {"watch": ["df", "-h", "/"], "every": 10} (a read-only command's output, os-genui action.rs
 //!           `check_read`; at least every 2 s, only while its tile is on screen)
 //! Spec strings bind to the fetched JSON with {{path|filter}} (e.g. {{current.temperature_2m|round}},
@@ -155,14 +157,26 @@ fn fetch(source: &Value, collections: &std::path::Path) -> Result<Value, String>
         windows()
     } else if source.get("notes").is_some_and(Value::is_string) {
         os_notes::tiles::data(&os_notes::Vault::open(), source, chrono::Local::now().date_naive())
+    } else if source.get("calendar").is_some_and(Value::is_string) {
+        Ok(calendar(source, &crate::home_dir(), chrono::Local::now().naive_local()))
     } else if let Some(w) = source.get("watch").filter(|w| !w.is_null()) {
         watch(w)
     } else if let Some(name) = source["collection"].as_str() {
         let q = os_collections::Query::from_json(source)?;
         os_collections::Store::at(collections).query(name, &q, os_collections::Clock::now())
     } else {
-        Err("source needs a url, a command, media, a file, the windows or a collection".into())
+        Err("source needs a url, a command, media, a file, the windows, a collection or the calendar".into())
     }
+}
+
+/// Calendar events this many days ahead at most, and items listed at most.
+const CALENDAR_DAYS_MAX: u64 = 60;
+const CALENDAR_ITEMS: usize = 20;
+
+/// A `calendar` source: what is coming up (os_calendar::sources::upcoming).
+fn calendar(source: &Value, home: &std::path::Path, now: chrono::NaiveDateTime) -> Value {
+    let days = source["days"].as_u64().unwrap_or(14).clamp(1, CALENDAR_DAYS_MAX);
+    os_calendar::sources::upcoming(home, now, days, CALENDAR_ITEMS)
 }
 
 /// A `watch` source: a file or a folder under ~, or a read-only command's output.
@@ -268,6 +282,9 @@ pub fn every(source: &Value) -> Duration {
     } else if source.get("collection").is_some() {
         // Writes are noticed at once (the watcher); this only re-reads now and then.
         (60, 3600)
+    } else if source.get("calendar").is_some() {
+        // Local files: the sync brings changes every 10 minutes, the dropdown and the agent write at once.
+        (30, 300)
     } else if source.get("watch").is_some_and(Value::is_string) {
         // inotify reads it again as it changes; this is the safety net.
         (60, 600)
@@ -656,6 +673,20 @@ mod tests {
         // GitHub's rate limit: a gh source is never faster than every two minutes.
         assert_eq!(every(&json!({ "watch": ["gh", "api", "/notifications"], "every": 5 })), Duration::from_secs(120));
         assert_eq!(every(&json!({ "watch": ["gh", "api", "/notifications"] })), Duration::from_secs(300));
+        assert_eq!(every(&json!({ "calendar": "upcoming", "every": 1 })), Duration::from_secs(30));
+        assert_eq!(every(&json!({ "calendar": "upcoming" })), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn the_calendar_source_lists_what_is_coming_up() {
+        let home = std::env::temp_dir().join(format!("os-datasrc-cal-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".local/share/os")).unwrap();
+        std::fs::write(home.join(".local/share/os/calendar.ics"), "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261210\nSUMMARY:Far\nEND:VEVENT\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:20261205\nSUMMARY:Soon\nEND:VEVENT\n").unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        let texts = |v: Value| v["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(texts(calendar(&json!({ "calendar": "upcoming" }), &home, now)), ["Soon", "Far"]);
+        assert_eq!(texts(calendar(&json!({ "calendar": "upcoming", "days": 3 }), &home, now)), ["Soon"], "only the days asked for");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
