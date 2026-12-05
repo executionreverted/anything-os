@@ -196,12 +196,17 @@ fn moon(cx: &Cx) -> Result<Value, String> {
 // Ring: one machine reading as a ring of dots; the CPU keeps a minute of history for a tall tile.
 // ---------------------------------------------------------------------------------------------
 
+/// {v, status, left}: the first battery's charge, its status as the kernel names it and the time left.
+const BATTERY_CMD: &str = r#"b=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1); if [ -n "$b" ]; then n=$(cat "$b/energy_now" "$b/charge_now" 2>/dev/null | head -n 1); f=$(cat "$b/energy_full" "$b/charge_full" 2>/dev/null | head -n 1); p=$(cat "$b/power_now" "$b/current_now" 2>/dev/null | head -n 1); awk -v v="$(cat "$b/capacity")" -v s="$(cat "$b/status")" -v n="${n:-0}" -v f="${f:-0}" -v p="${p:-0}" 'BEGIN{h=-1; if(p>0&&s=="Discharging")h=n/p; if(p>0&&s=="Charging")h=(f-n)/p; l=""; if(h>=0&&h<100)l=sprintf("%d:%02d",int(h),int(h*60)%60); printf "{\"v\":%d,\"status\":\"%s\",\"left\":\"%s\"}", v, s, l}'; else printf '{"v":null,"status":"none","left":""}'; fi"#;
+
 fn ring_command(metric: &str) -> String {
     match metric {
         "memory" => r#"free -m | awk '/^Mem:/{printf "{\"v\":%.0f,\"used\":\"%.1f\",\"free\":\"%.1f\"}", $3/$2*100, $3/1024, $7/1024}'"#.to_string(),
         "disk" => r#"df -P -k / | awk 'NR==2{printf "{\"v\":%d,\"used\":\"%.0f\",\"free\":\"%.0f\"}", $5+0, $3/1048576, $4/1048576}'"#.to_string(),
         "temp" => r#"cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | awk 'BEGIN{m=-1} {if($1>m)m=$1} END{if(m<0) printf "{\"v\":null}"; else printf "{\"v\":%d}", m/1000}'"#.to_string(),
-        "battery" => r#"b=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1); if [ -n "$b" ]; then printf '{"v":%s,"status":"%s"}' "$(cat "$b/capacity")" "$(cat "$b/status")"; else printf '{"v":null,"status":"none"}'; fi"#.to_string(),
+        // `left`: H:MM to empty (discharging) or to full (charging) at the present draw, "" when the
+        // battery reports no draw (full, plugged in, or no power reading).
+        "battery" => BATTERY_CMD.to_string(),
         _ => r#"c=$(top -bn1 | awk '/^%Cpu/{printf "%.0f", 100-$8; exit}'); h=${XDG_RUNTIME_DIR:-/tmp}/os-ring-cpu; echo "$c" >> "$h"; tail -n 40 "$h" > "$h.new" && mv "$h.new" "$h"; printf '{"v":%s,"history":[%s]}' "$c" "$(paste -sd, "$h")""#.to_string(),
     }
 }
@@ -234,6 +239,22 @@ fn ring(cx: &Cx) -> Result<Value, String> {
         let every = if metric == "cpu" { 5 } else { 60 };
         let spec = if metric == "temp" { el("Display", reading("temp", "thermometer", label, cx.t("No temperature sensor", "Sıcaklık sensörü yok"), None)) } else { el("Display", hero) };
         return Ok(json!({ "title": title, "spec": spec, "source": { "command": ring_command(&metric), "every": every } }));
+    }
+    if cx.rows() == 1 && metric == "battery" {
+        // A strip: the charge, and beside it where the power comes from and how long it lasts (or
+        // how long until full), as the Memory and Disk strips set their sizes beside the ring.
+        let status = format!(
+            "{{{{= data.status == 'Charging' ? '{}' : data.status == 'Full' ? '{}' : data.status == 'Discharging' ? '{}' : '{}'}}}}",
+            cx.t("Charging", "Şarj oluyor"),
+            cx.t("Full", "Dolu"),
+            cx.t("On battery", "Pilde"),
+            cx.t("Plugged in", "Prizde")
+        );
+        let left_key = format!("{{{{= data.status == 'Charging' ? '{}' : '{}'}}}}", cx.t("Until full", "Dolmasına"), cx.t("Time left", "Kalan süre"));
+        let left = format!("{{{{= data.left || (data.status == 'Charging' || data.status == 'Discharging' ? '…' : '{}')}}}}", cx.t("On power", "Prizde"));
+        let state = el("KeyValue", json!({ "key": "power", "when": "data.v != null", "items": [{ "key": cx.t("Power", "Güç"), "value": status }, { "key": left_key, "value": left }] }));
+        let charge = el("Metric", reading("ring", "battery", label, cx.t("No battery", "Pil yok"), Some("%")));
+        return Ok(json!({ "title": title, "spec": row(vec![(5, charge), (7, state)]), "source": { "command": ring_command(&metric), "every": 60 } }));
     }
     if cx.rows() == 1 && matches!(metric.as_str(), "cpu" | "memory" | "disk") {
         // A strip: the ring and, beside it, what the tall tile shows under it (the last minutes, or
@@ -1165,6 +1186,11 @@ mod tests {
             assert_eq!(shown(v, "value", json!({ "v": null, "status": "none" })), "", "{size}");
             assert_eq!(shown(v, "value", json!({ "v": 76, "status": "Charging" })), 76, "{size}");
         }
+        // The strip's power and time left stand only beside a battery.
+        let strip = expand("ring", json!({ "metric": "battery" }), "2x1").unwrap();
+        let power = find_key(&strip["spec"], "power").unwrap();
+        assert_eq!(shown(power, "when", json!({ "v": null, "status": "none", "left": "" })), json!(false));
+        assert_eq!(shown(power, "when", json!({ "v": 76, "status": "Discharging", "left": "3:12" })), json!(true));
     }
 
     #[test]

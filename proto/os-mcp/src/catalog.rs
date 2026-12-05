@@ -152,11 +152,11 @@ pub const ENTRIES: &[Entry] = &[
         id: "battery",
         kit: "ring",
         name: ("Battery", "Pil"),
-        about: ("The battery's charge as a ring of dots", "Pilin şarjı bir nokta halkası olarak"),
+        about: ("The battery's charge, its power and time left", "Pilin şarjı, güç kaynağı ve kalan süresi"),
         category: "system",
         sizes: &["2x1", "1x1"],
         params: |_| json!({ "metric": "battery" }),
-        preview: |_| json!({ "v": 76, "status": "Discharging" }),
+        preview: |_| json!({ "v": 76, "status": "Discharging", "left": "3:12" }),
         plate: None,
     },
     Entry {
