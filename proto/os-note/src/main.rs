@@ -8,6 +8,8 @@
 //! The note's file is watched (inotify): a save in Obsidian shows at once. Keys: Esc or Ctrl+W closes,
 //! Alt+Left goes back, arrows and Page keys scroll. Hyprland floats it (window rule `os-note`).
 mod i18n;
+#[cfg(test)]
+mod shot;
 
 use gpui::{
     div, font, point, prelude::*, px, size, App, Bounds, Context, FocusHandle, FontWeight, InteractiveText, KeyDownEvent, MouseButton, ScrollHandle,
@@ -158,6 +160,10 @@ impl Note {
         cx.notify();
     }
 
+    fn open_in_vault_app(&self) {
+        spawn(Command::new("xdg-open").arg(obsidian_uri(&self.vault.root, &self.open.rel)));
+    }
+
     fn link(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Some(target) = url.strip_prefix("wiki:") {
             self.go(target, cx);
@@ -195,7 +201,7 @@ impl Note {
     }
 
     /// os-files' header: the focus dot, back (after a link was followed), the note as the document and
-    /// its vault path as quiet info, write it (when it does not exist yet), open it in the vault app,
+    /// its vault path as quiet info, open it in the vault app,
     /// the window keys. Dragging the strip moves the window.
     fn header(&self, focused: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let key = |id: &'static str, glyph: Icon, words: &'static str| Key::new(id, glyph, words).el();
@@ -214,25 +220,14 @@ impl Note {
             .child(kit::doc_name(Icon::FileText, self.title.clone()))
             .child(kit::quiet(self.open.rel.clone()).flex_shrink(1.0).min_w_0().max_w(px(220.0)).truncate())
             .child(kit::spacer())
-            .child(
-                kit::cluster()
-                    .when(!self.open.exists, |d| {
-                        d.child(key("create", Icon::FilePlus, t("create")).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _e, _w, cx| {
-                                cx.stop_propagation();
-                                this.create(cx);
-                            }),
-                        ))
-                    })
-                    .child(key("obsidian", Icon::ExternalLink, t("obsidian")).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _e, _w, cx| {
-                            cx.stop_propagation();
-                            spawn(Command::new("xdg-open").arg(obsidian_uri(&this.vault.root, &this.open.rel)));
-                        }),
-                    )),
-            )
+            // Writing a missing note is the empty state's one action, not a second key up here.
+            .child(kit::cluster().child(key("obsidian", Icon::ExternalLink, t("obsidian")).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    cx.stop_propagation();
+                    this.open_in_vault_app();
+                }),
+            )))
             .child(kit::window_keys())
     }
 
@@ -380,8 +375,17 @@ impl gpui::Render for Note {
             kit::empty(
                 dotmatrix::FILES,
                 t("missing"),
-                "",
+                t("missing_hint"),
                 Some(kit::text_key("create-note", Some(Icon::FilePlus), t("create"), true).on_click(cx.listener(|this, _e, _w, cx| this.create(cx))).into_any_element()),
+            )
+            .into_any_element()
+        } else if self.blocks.is_empty() && self.error.is_none() {
+            // An empty note says where it is written; its one action opens it there.
+            kit::empty(
+                dotmatrix::FILES,
+                t("empty"),
+                t("empty_hint"),
+                Some(kit::text_key("open-note", Some(Icon::ExternalLink), t("obsidian"), true).on_click(cx.listener(|this, _e, _w, _cx| this.open_in_vault_app())).into_any_element()),
             )
             .into_any_element()
         } else {

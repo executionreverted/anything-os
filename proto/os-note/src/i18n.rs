@@ -29,12 +29,14 @@ pub fn lang() -> Lang {
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "back" => ("Back", "Geri"),
-        "obsidian" => ("Open in obsidian", "Obsıdıan'da aç"),
+        "obsidian" => ("Open in Obsidian", "Obsidian'da aç"),
         "close" => ("Close", "Kapat"),
         "backlinks" => ("Linked from", "Bağlantı verenler"),
         "missing" => ("No such note yet", "Böyle bir not yok"),
+        "missing_hint" => ("Writing it adds the file to your vault", "Yazınca dosya kasana eklenir"),
         "create" => ("Write this note", "Bu notu yaz"),
-        "empty" => ("This note is empty.", "Bu not boş."),
+        "empty" => ("This note is empty", "Bu not boş"),
+        "empty_hint" => ("Write in it there; it shows here as you save", "Orada yaz; kaydettikçe burada görünür"),
         "no_vault" => ("There is no notes vault yet.", "Henüz bir not kasası yok."),
         "usage" => ("usage: os-note <note path or name>", "kullanım: os-note <not yolu veya adı>"),
         "title" => ("Note", "Not"),
@@ -60,7 +62,7 @@ pub fn t(key: &'static str) -> &'static str {
 mod tests {
     #[test]
     fn every_key_has_both_languages() {
-        for k in ["back", "obsidian", "close", "backlinks", "missing", "create", "empty", "no_vault", "usage", "title"] {
+        for k in ["back", "obsidian", "close", "backlinks", "missing", "missing_hint", "create", "empty", "empty_hint", "no_vault", "usage", "title"] {
             let (en, tr) = super::pair(k).unwrap_or_else(|| panic!("{k}"));
             assert!(!en.is_empty() && !tr.is_empty(), "{k}");
         }
