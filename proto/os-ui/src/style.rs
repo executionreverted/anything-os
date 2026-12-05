@@ -54,6 +54,11 @@ pub fn ink_alpha(a: f32) -> Rgba {
     with_alpha(tokens().ink, (a.clamp(0.0, 1.0) * 255.0).round() as u32)
 }
 
+/// Selected text's wash in an input: the ink, thin, so it reads on light and dark themes alike.
+pub fn selection() -> Rgba {
+    ink_alpha(0.2)
+}
+
 pub fn bg() -> Rgba { rgb(tokens().desk) }
 pub fn tile() -> Rgba { rgb(tokens().panel) }
 pub fn tile_hover() -> Rgba { mix(tokens().panel, tokens().raised, 0.5) }

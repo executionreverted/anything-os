@@ -8,6 +8,36 @@
 //! Shift+Insert, Shift+Delete; on Linux a selection is offered as the primary selection and a middle
 //! click pastes it. A right click opens the text menu (textmenu.rs). A masked input (passwords) shows
 //! bullets and never gives its text away: no cut, copy or primary selection.
+//!
+//! Keys (Shift with any movement extends the selection from its anchor):
+//!
+//! | Key | Does |
+//! |---|---|
+//! | Left / Right | one grapheme cluster (a selection collapses to its edge) |
+//! | Ctrl+Left / Ctrl+Right | one word |
+//! | Home / End | line start / end (the logical line) |
+//! | Ctrl+Home / Ctrl+End | document start / end |
+//! | Up / Down | one wrapped row, keeping the column (first / last row: document start / end) |
+//! | Ctrl+A | select all |
+//! | Backspace / Delete | one cluster, or the selection |
+//! | Ctrl+Backspace / Ctrl+Delete | to the word start / end |
+//! | Ctrl+C, Ctrl+Insert | copy |
+//! | Ctrl+X, Shift+Delete | cut |
+//! | Ctrl+V, Shift+Insert | paste (one-line fields turn line breaks into spaces) |
+//! | Ctrl+Z / Ctrl+Shift+Z, Ctrl+Y | undo / redo |
+//! | Enter | submit (a text area: a line break) |
+//! | Shift+Enter | a line break (one-line fields: nothing) |
+//! | Ctrl+Enter | submit in a text area |
+//! | Tab | left to the host (focus moves), or types a tab (`set_tab_inserts`) |
+//! | Escape | cancel |
+//!
+//! Mouse: click places the caret, drag selects, double click selects a word, triple click the line
+//! (a one-line or masked field: everything), Shift+click extends, right click opens the text menu,
+//! middle click pastes the primary selection (Linux).
+//!
+//! A one-line field (`set_single_line`) never wraps: it scrolls sideways to keep the caret in sight.
+//! A multi-line field wraps, grows to `max_rows` and then scrolls. The editing model itself (every
+//! rule above that is not about pixels) lives in edit.rs and is unit tested there.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -15,7 +45,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    actions, div, fill, font, point, px, relative, rgb, size, AnyElement, App, AvailableSpace, Bounds,
+    actions, div, fill, font, point, px, relative, size, AnyElement, App, AvailableSpace, Bounds,
     ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -23,9 +53,9 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WrappedLine, prelude::*,
 };
 
-use crate::edit::EditBuffer;
+use crate::edit::{normalize_newlines, Clipboard, Command, EditBuffer, Motion, Policy};
 use crate::style;
-use crate::textmenu::{Ask, Command, Row, TextMenu};
+use crate::textmenu::{Ask, Command as MenuCommand, Row, TextMenu};
 
 // Actions that move the caret or edit the buffer under the `OsTextInput` key context.
 actions!(
@@ -47,6 +77,11 @@ actions!(
         End,
         SelectHome,
         SelectEnd,
+        DocStart,
+        DocEnd,
+        SelectDocStart,
+        SelectDocEnd,
+        InsertTab,
         Backspace,
         Delete,
         DeleteWordBackward,
@@ -87,6 +122,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", End, context),
         KeyBinding::new("shift-home", SelectHome, context),
         KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("ctrl-home", DocStart, context),
+        KeyBinding::new("ctrl-end", DocEnd, context),
+        KeyBinding::new("ctrl-shift-home", SelectDocStart, context),
+        KeyBinding::new("ctrl-shift-end", SelectDocEnd, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
@@ -108,6 +147,8 @@ pub fn bind_keys(cx: &mut App) {
     // A text area (`set_enter_newline`): Enter breaks the line, Ctrl+Enter submits.
     let area = Some("OsTextArea");
     cx.bind_keys([KeyBinding::new("enter", Newline, area), KeyBinding::new("ctrl-enter", Submit, area)]);
+    // A field that types tabs (`set_tab_inserts`); elsewhere Tab is left to the host.
+    cx.bind_keys([KeyBinding::new("tab", InsertTab, Some("OsTabInsert"))]);
     // While the text menu is open (bound later, so these outrank the input's own keys).
     let menu = Some("OsTextMenu");
     cx.bind_keys([
@@ -135,6 +176,10 @@ pub enum EditKey {
     End,
     SelectHome,
     SelectEnd,
+    DocStart,
+    DocEnd,
+    SelectDocStart,
+    SelectDocEnd,
     SelectAll,
     Delete,
     DeleteWordBackward,
@@ -160,6 +205,10 @@ const EDIT_KEYS: &[(&str, EditKey)] = &[
     ("end", EditKey::End),
     ("shift-home", EditKey::SelectHome),
     ("shift-end", EditKey::SelectEnd),
+    ("ctrl-home", EditKey::DocStart),
+    ("ctrl-end", EditKey::DocEnd),
+    ("ctrl-shift-home", EditKey::SelectDocStart),
+    ("ctrl-shift-end", EditKey::SelectDocEnd),
     ("ctrl-a", EditKey::SelectAll),
     ("delete", EditKey::Delete),
     ("ctrl-backspace", EditKey::DeleteWordBackward),
@@ -208,7 +257,6 @@ const CARET_WIDTH: f32 = 2.0;
 const PLACEHOLDER_INDENT: f32 = CARET_WIDTH + 4.0;
 const DOUBLE_CLICK_MS: u128 = 300;
 const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
-const SELECTION: u32 = 0x3a3a3a;
 /// What a masked input shows for each character.
 const BULLET: char = '•';
 
@@ -228,7 +276,16 @@ pub struct TextInput {
     /// Wheel travel not yet turned into whole rows (px).
     wheel: f32,
     is_selecting: bool,
-    last_click: Option<(Instant, Point<Pixels>)>,
+    /// The last press: when, where, and how many presses in a row (1 to 3).
+    last_click: Option<(Instant, Point<Pixels>, usize)>,
+    /// The column Up / Down keep while they walk rows (None after any other move).
+    goal_x: Option<Pixels>,
+    /// A one-line field's sideways scroll (px), kept at the last paint.
+    scroll_x: f32,
+    /// Tab types a tab instead of going to the host.
+    tab_inserts: bool,
+    /// The host forwards keys to the field (it keeps the keyboard): the caret shows without focus.
+    forwarded: bool,
     last_mention: Option<(char, String)>,
     masked: bool,
     /// One line only: Shift+Enter adds nothing and pasted text keeps its first line.
@@ -271,6 +328,10 @@ impl TextInput {
             wheel: 0.0,
             is_selecting: false,
             last_click: None,
+            goal_x: None,
+            scroll_x: 0.0,
+            tab_inserts: false,
+            forwarded: false,
             last_mention: None,
             masked: false,
             single_line: false,
@@ -337,9 +398,30 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Read-only: the text can be selected and copied but not changed, and no caret shows.
     pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
         self.locked = locked;
         cx.notify();
+    }
+
+    /// The most characters the field takes (None: no limit); typing and pasting stop there.
+    pub fn set_max_chars(&mut self, max: Option<usize>) {
+        self.buffer.set_max_chars(max);
+    }
+
+    /// Tab types a tab character (true) or is left to the host to move the focus (false, the default).
+    pub fn set_tab_inserts(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.tab_inserts = on;
+        cx.notify();
+    }
+
+    /// The host keeps the keyboard and forwards keys ([`TextInput::forward_key`]): the caret shows
+    /// while the field is not focused.
+    pub fn set_forwarded(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.forwarded != on {
+            self.forwarded = on;
+            cx.notify();
+        }
     }
 
     /// A password field: bullets instead of the text, and no cut, copy or primary selection.
@@ -436,6 +518,10 @@ impl TextInput {
             EditKey::End => self.end(&End, window, cx),
             EditKey::SelectHome => self.select_home(&SelectHome, window, cx),
             EditKey::SelectEnd => self.select_end(&SelectEnd, window, cx),
+            EditKey::DocStart => self.run(Command::Move(Motion::DocStart), window, cx),
+            EditKey::DocEnd => self.run(Command::Move(Motion::DocEnd), window, cx),
+            EditKey::SelectDocStart => self.run(Command::Select(Motion::DocStart), window, cx),
+            EditKey::SelectDocEnd => self.run(Command::Select(Motion::DocEnd), window, cx),
             EditKey::SelectAll => self.select_all(&SelectAll, window, cx),
             EditKey::Delete => self.delete(&Delete, window, cx),
             EditKey::DeleteWordBackward => self.delete_word_backward(&DeleteWordBackward, window, cx),
@@ -446,6 +532,30 @@ impl TextInput {
             EditKey::Undo => self.undo(&Undo, window, cx),
             EditKey::Redo => self.redo(&Redo, window, cx),
         }
+    }
+
+    /// A key from a host that keeps the keyboard (a panel's filter line in the shell): the editing keys
+    /// ([`edit_key`]), Backspace, and typed text (`typed`, the keystroke's character). Returns true when
+    /// the field took the key; Enter, Escape, Up, Down and Tab are always left to the host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_key(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        platform: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match forwarded(key, typed, ctrl, alt, shift, platform) {
+            Some(Forwarded::Key(k)) => self.apply_key(k, window, cx),
+            Some(Forwarded::Backspace) => self.run(Command::Backspace, window, cx),
+            Some(Forwarded::Type(text)) => self.run(Command::Type(text), window, cx),
+            None => return false,
+        }
+        true
     }
 
     /// The open text menu's bounds in window coordinates (a layer surface that limits its input
@@ -462,11 +572,39 @@ impl TextInput {
     ) {
         self.close_menu();
         self.follow = true;
+        self.goal_x = None;
         let before = self.buffer.text().to_string();
         edit(&mut self.buffer);
         if before != self.buffer.text() {
             window.notify_text_input_changed(&self.focus_handle);
             cx.emit(TextInputEvent::Changed);
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        self.sync_mention(cx);
+        cx.notify();
+    }
+
+    fn policy(&self) -> Policy {
+        Policy {
+            single_line: self.single_line,
+            masked: self.masked,
+            read_only: self.locked,
+            tab_inserts: self.tab_inserts,
+        }
+    }
+
+    /// Runs an editing command (edit.rs) against the system clipboard.
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu();
+        self.follow = true;
+        self.goal_x = None;
+        let policy = self.policy();
+        let changed = self.buffer.apply(&command, &policy, &mut AppClipboard(cx));
+        if changed {
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.emit(TextInputEvent::Changed);
+        } else {
+            self.offer_primary(cx);
         }
         window.notify_text_selection_changed(&self.focus_handle);
         self.sync_mention(cx);
@@ -495,13 +633,9 @@ impl TextInput {
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     fn offer_primary(&mut self, _cx: &mut Context<Self>) {}
 
-    /// Text coming in (paste, typing, IME): line ends normalized; a one-line field keeps the first line.
+    /// Text coming in (paste, typing, IME): line ends normalized; a one-line field gets spaces for them.
     fn incoming(&self, text: &str) -> String {
-        let text = normalize_newlines(text);
-        match text.split_once('\n') {
-            Some((first, _)) if self.single_line => first.to_string(),
-            _ => text,
-        }
+        self.policy().incoming(text)
     }
 
     /// The text as drawn: the text itself, or a bullet per character when masked.
@@ -532,189 +666,174 @@ impl TextInput {
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_left(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::Left), window, cx);
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_right(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::Right), window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_left(true);
-        self.selection_changed(window, cx);
+        self.run(Command::Select(Motion::Left), window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_right(true);
-        self.selection_changed(window, cx);
+        self.run(Command::Select(Motion::Right), window, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.word_left(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::WordLeft), window, cx);
     }
 
     fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.word_right(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::WordRight), window, cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.word_left(true);
-        self.selection_changed(window, cx);
+        self.run(Command::Select(Motion::WordLeft), window, cx);
     }
 
-    fn select_word_right(
-        &mut self,
-        _: &SelectWordRight,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.buffer.word_right(true);
-        self.selection_changed(window, cx);
+    fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Select(Motion::WordRight), window, cx);
+    }
+
+    /// Up / Down walk the wrapped rows as drawn, keeping the column they started from; without a
+    /// layout that matches the text they walk logical lines (edit.rs).
+    fn vertical(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.row_target(down) {
+            Some((target, goal)) => {
+                self.close_menu();
+                self.buffer.move_to(target, extend);
+                self.goal_x = Some(goal);
+                self.selection_changed(window, cx);
+            }
+            None => {
+                let motion = if down { Motion::Down } else { Motion::Up };
+                let command = if extend { Command::Select(motion) } else { Command::Move(motion) };
+                self.run(command, window, cx);
+            }
+        }
+    }
+
+    /// The offset one drawn row up or down from the caret, at the goal column, and that column.
+    fn row_target(&self, down: bool) -> Option<(usize, Pixels)> {
+        let layout = self.last_layout.as_ref()?;
+        if self.buffer.text().is_empty() || layout.text.as_ref() != self.display().as_ref() {
+            return None;
+        }
+        let (row, x) = layout.position_for_index(self.to_display(self.buffer.caret()));
+        let goal = self.goal_x.unwrap_or(x);
+        let target_row = match (down, row) {
+            (false, 0) => return Some((0, goal)),
+            (false, row) => row - 1,
+            (true, row) if row + 1 >= layout.rows => return Some((self.buffer.text().len(), goal)),
+            (true, row) => row + 1,
+        };
+        let line = layout.lines.get(layout.line_index_for_row(target_row))?;
+        let local_row = target_row.saturating_sub(line.row_start).min(line.row_count() - 1);
+        let local = point(goal, px(local_row as f32 * layout.lh + layout.lh / 2.0));
+        let index = match line.wrapped.closest_index_for_position(local, px(layout.lh)) {
+            Ok(index) | Err(index) => index,
+        };
+        Some((self.from_display(line.start + index.min(line.content_len())), goal))
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_up(false);
-        self.selection_changed(window, cx);
+        self.vertical(false, false, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_down(false);
-        self.selection_changed(window, cx);
+        self.vertical(true, false, window, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_up(true);
-        self.selection_changed(window, cx);
+        self.vertical(false, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_down(true);
-        self.selection_changed(window, cx);
+        self.vertical(true, true, window, cx);
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_line_start(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::LineStart), window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_line_end(false);
-        self.selection_changed(window, cx);
+        self.run(Command::Move(Motion::LineEnd), window, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_line_start(true);
-        self.selection_changed(window, cx);
+        self.run(Command::Select(Motion::LineStart), window, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_line_end(true);
-        self.selection_changed(window, cx);
+        self.run(Command::Select(Motion::LineEnd), window, cx);
+    }
+
+    fn doc_start(&mut self, _: &DocStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Move(Motion::DocStart), window, cx);
+    }
+
+    fn doc_end(&mut self, _: &DocEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Move(Motion::DocEnd), window, cx);
+    }
+
+    fn select_doc_start(&mut self, _: &SelectDocStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Select(Motion::DocStart), window, cx);
+    }
+
+    fn select_doc_end(&mut self, _: &SelectDocEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Select(Motion::DocEnd), window, cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.select_all();
-        self.selection_changed(window, cx);
+        self.run(Command::SelectAll, window, cx);
+    }
+
+    fn insert_tab(&mut self, _: &InsertTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Tab, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| buffer.backspace());
+        self.run(Command::Backspace, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| buffer.delete());
+        self.run(Command::Delete, window, cx);
     }
 
-    fn delete_word_backward(
-        &mut self,
-        _: &DeleteWordBackward,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| buffer.delete_word_left());
+    fn delete_word_backward(&mut self, _: &DeleteWordBackward, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::DeleteWordLeft, window, cx);
     }
 
-    fn delete_word_forward(
-        &mut self,
-        _: &DeleteWordForward,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| buffer.delete_word_right());
+    fn delete_word_forward(&mut self, _: &DeleteWordForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::DeleteWordRight, window, cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = self.incoming(&text);
-            self.edit(window, cx, |buffer| buffer.insert(&text));
-        }
+        self.run(Command::Paste, window, cx);
     }
 
-    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.masked {
-            return;
-        }
-        let text = self.buffer.selected_text().to_string();
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Command::Copy, window, cx);
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked || self.masked {
-            return;
-        }
-        let text = self.buffer.selected_text().to_string();
-        if text.is_empty() {
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let selection = self.buffer.selection();
-        self.edit(window, cx, |buffer| buffer.replace_range(selection, ""));
+        self.run(Command::Cut, window, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| {
-            buffer.undo();
-        });
+        self.marked_range = None;
+        self.run(Command::Undo, window, cx);
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        self.edit(window, cx, |buffer| {
-            buffer.redo();
-        });
+        self.marked_range = None;
+        self.run(Command::Redo, window, cx);
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked || self.single_line {
-            return;
-        }
-        self.edit(window, cx, |buffer| buffer.newline());
+        self.run(Command::Newline, window, cx);
     }
 
     fn submit(&mut self, _: &Submit, _window: &mut Window, cx: &mut Context<Self>) {
@@ -736,21 +855,25 @@ impl TextInput {
 
         let index = self.index_for_mouse_position(event.position);
         let now = Instant::now();
-        let double_click = self.last_click.is_some_and(|(time, position)| {
-            now.duration_since(time).as_millis() <= DOUBLE_CLICK_MS
-                && (position - event.position).magnitude() <= DOUBLE_CLICK_DISTANCE
-        });
-        self.last_click = Some((now, event.position));
+        let count = click_count(
+            self.last_click.map(|(time, position, count)| {
+                (now.duration_since(time).as_millis(), f64::from((position - event.position).magnitude()), count)
+            }),
+            event.modifiers.shift,
+        );
+        self.last_click = Some((now, event.position, count));
 
         self.close_menu();
-        if double_click && self.masked {
-            self.buffer.select_all();
-        } else if double_click {
-            self.buffer.select_word_at(index);
-        } else {
-            self.buffer.move_to(index, event.modifiers.shift);
+        self.goal_x = None;
+        match count {
+            // A one-line or masked field has one "line": all of it.
+            3 if self.single_line || self.masked => self.buffer.select_all(),
+            3 => self.buffer.select_line_at(index),
+            2 if self.masked => self.buffer.select_all(),
+            2 => self.buffer.select_word_at(index),
+            _ => self.buffer.move_to(index, event.modifiers.shift),
         }
-        self.is_selecting = true;
+        self.is_selecting = count == 1;
         self.selection_changed(window, cx);
     }
 
@@ -797,22 +920,22 @@ impl TextInput {
         let editable = !self.locked;
         let clip = cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|t| !t.is_empty());
         let mut rows: Vec<Row> = vec![
-            Some((Command::Undo, editable && self.buffer.can_undo())),
-            Some((Command::Redo, editable && self.buffer.can_redo())),
+            Some((MenuCommand::Undo, editable && self.buffer.can_undo())),
+            Some((MenuCommand::Redo, editable && self.buffer.can_redo())),
             None,
         ];
         if !self.masked {
-            rows.push(Some((Command::Cut, editable && selected)));
-            rows.push(Some((Command::Copy, selected)));
+            rows.push(Some((MenuCommand::Cut, editable && selected)));
+            rows.push(Some((MenuCommand::Copy, selected)));
         }
-        rows.push(Some((Command::Paste, editable && clip)));
-        rows.push(Some((Command::Delete, editable && selected)));
+        rows.push(Some((MenuCommand::Paste, editable && clip)));
+        rows.push(Some((MenuCommand::Delete, editable && selected)));
         rows.push(None);
-        rows.push(Some((Command::SelectAll, !self.buffer.text().is_empty())));
+        rows.push(Some((MenuCommand::SelectAll, !self.buffer.text().is_empty())));
         let ask = self.ask.as_ref().filter(|_| !self.masked).map(|(label, _)| label.clone());
         if ask.is_some() {
             rows.push(None);
-            rows.push(Some((Command::Ask, selected)));
+            rows.push(Some((MenuCommand::Ask, selected)));
         }
         self.menu = Some(TextMenu::new(rows, ask, event.position, window.viewport_size()));
         cx.notify();
@@ -830,30 +953,22 @@ impl TextInput {
         let index = self.index_for_mouse_position(event.position);
         self.buffer.move_to(index, false);
         match cx.read_from_primary().and_then(|item| item.text()) {
-            Some(text) => {
-                let text = self.incoming(&text);
-                self.edit(window, cx, |buffer| buffer.insert(&text));
-            }
+            Some(text) => self.run(Command::Type(text), window, cx),
             None => self.selection_changed(window, cx),
         }
     }
 
-    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_command(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu();
         match command {
-            Command::Undo => self.undo(&Undo, window, cx),
-            Command::Redo => self.redo(&Redo, window, cx),
-            Command::Cut => self.cut(&Cut, window, cx),
-            Command::Copy => self.copy(&Copy, window, cx),
-            Command::Paste => self.paste(&Paste, window, cx),
-            Command::Delete => {
-                if !self.locked {
-                    let selection = self.buffer.selection();
-                    self.edit(window, cx, |buffer| buffer.replace_range(selection, ""));
-                }
-            }
-            Command::SelectAll => self.select_all(&SelectAll, window, cx),
-            Command::Ask => {
+            MenuCommand::Undo => self.undo(&Undo, window, cx),
+            MenuCommand::Redo => self.redo(&Redo, window, cx),
+            MenuCommand::Cut => self.cut(&Cut, window, cx),
+            MenuCommand::Copy => self.copy(&Copy, window, cx),
+            MenuCommand::Paste => self.paste(&Paste, window, cx),
+            MenuCommand::Delete => self.run(Command::Delete, window, cx),
+            MenuCommand::SelectAll => self.select_all(&SelectAll, window, cx),
+            MenuCommand::Ask => {
                 let text = self.buffer.selected_text().to_string();
                 if let Some((_, ask)) = self.ask.clone().filter(|_| !text.is_empty() && !self.masked) {
                     ask(text, window, cx);
@@ -984,7 +1099,7 @@ impl TextInput {
         };
         let local_row = (row - line.row_start).min(line.row_count().saturating_sub(1));
         let local = point(
-            (position.x - bounds.left()).max(px(0.0)),
+            (position.x - bounds.left() + px(self.scroll_x)).max(px(0.0)),
             px(local_row as f32 * lh + lh / 2.0),
         );
         let local_index = match line
@@ -1106,7 +1221,6 @@ impl EntityInputHandler for TextInput {
             return;
         }
         if let Some(text) = item.text() {
-            let text = normalize_newlines(&text);
             self.replace_text_in_range(None, &text, window, cx);
         }
     }
@@ -1121,14 +1235,27 @@ impl EntityInputHandler for TextInput {
         if self.locked {
             return;
         }
+        let text = self.incoming(new_text);
+        // Plain typing (no range, no composition) goes through the typing rules (undo by word).
+        if range_utf16.is_none() && self.marked_range.is_none() {
+            self.run(Command::Type(text), window, cx);
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range| self.utf8_range(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.buffer.selection());
-        let text = self.incoming(new_text);
-        self.marked_range = None;
-        self.edit(window, cx, |buffer| buffer.replace_range(range, &text));
+        let composing = self.marked_range.take().is_some();
+        self.edit(window, cx, |buffer| {
+            if composing {
+                // The commit ends the composition's undo step.
+                buffer.compose(range, &text);
+                buffer.break_group();
+            } else {
+                buffer.replace_range(range, &text);
+            }
+        });
     }
 
     fn replace_and_mark_text_in_range(
@@ -1148,19 +1275,18 @@ impl EntityInputHandler for TextInput {
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.buffer.selection());
         let text = self.incoming(new_text);
-        self.marked_range = if text.is_empty() {
-            None
-        } else {
-            Some(range.start..range.start + text.len())
-        };
+        let mut landed = range.start..range.start;
         self.edit(window, cx, |buffer| {
-            buffer.replace_range(range.clone(), &text);
+            // Every preedit of one composition is one undo step (edit.rs `compose`).
+            landed = buffer.compose(range.clone(), &text);
             if let Some(selected) = new_selected_range_utf16.as_ref() {
-                let start = range.start + offset_in_utf16(&text, selected.start);
-                let end = range.start + offset_in_utf16(&text, selected.end);
+                let composed = &buffer.text()[landed.clone()];
+                let start = landed.start + offset_in_utf16(composed, selected.start);
+                let end = landed.start + offset_in_utf16(composed, selected.end);
                 buffer.select_range(start..end);
             }
         });
+        self.marked_range = (!landed.is_empty()).then_some(landed);
     }
 
     fn bounds_for_range(
@@ -1177,6 +1303,7 @@ impl EntityInputHandler for TextInput {
         let range = self.utf8_range(&range_utf16);
         let (start_row, start_x) = layout.position_for_index(self.to_display(range.start));
         let (end_row, end_x) = layout.position_for_index(self.to_display(range.end));
+        let (start_x, end_x) = (start_x - px(self.scroll_x), end_x - px(self.scroll_x));
         let top = element_bounds.top()
             + px((start_row as isize - self.scroll_row as isize) as f32 * self.line_height);
         let bottom = element_bounds.top()
@@ -1276,6 +1403,7 @@ impl TextLayout {
 struct PrepaintState {
     layout: Option<TextLayout>,
     scroll_row: usize,
+    scroll_x: f32,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
 }
@@ -1350,20 +1478,28 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let wrap = (bounds.size.width > px(0.0)).then_some(bounds.size.width);
-        let (layout, scroll_row, selection, caret) = {
+        let (layout, scroll_row, scroll_x, selection, caret) = {
             let input = self.input.read(cx);
             let layout = shape(&input, wrap, window);
             let visible = layout.rows.min(input.max_rows).max(1);
             let max_scroll = layout.rows.saturating_sub(visible);
-            let caret_row = layout.position_for_index(input.to_display(input.buffer.caret())).0;
+            let (caret_row, caret_x) = layout.position_for_index(input.to_display(input.buffer.caret()));
             let scroll_row = scroll_for(input.scroll_row, caret_row, visible, max_scroll, input.follow);
-            let selection = selection_quads(&input, &layout, bounds, scroll_row);
-            let caret = caret_quad(&input, &layout, bounds, scroll_row);
-            (layout, scroll_row, selection, caret)
+            // A one-line field slides sideways instead of wrapping.
+            let scroll_x = if input.single_line && !input.buffer.text().is_empty() {
+                let content = layout.lines.first().map_or(0.0, |line| f32::from(line.wrapped.unwrapped_layout.width));
+                hscroll_for(input.scroll_x, f32::from(caret_x), f32::from(bounds.size.width), content)
+            } else {
+                0.0
+            };
+            let selection = selection_quads(&input, &layout, bounds, scroll_row, scroll_x);
+            let caret = caret_quad(&input, &layout, bounds, scroll_row, scroll_x);
+            (layout, scroll_row, scroll_x, selection, caret)
         };
         PrepaintState {
             layout: Some(layout),
             scroll_row,
+            scroll_x,
             selection,
             caret,
         }
@@ -1379,10 +1515,10 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, locked, indent) = {
+        let (focus_handle, locked, forwarded, indent) = {
             let input = self.input.read(cx);
             let indent = if input.buffer.text().is_empty() { PLACEHOLDER_INDENT } else { 0.0 };
-            (input.focus_handle.clone(), input.locked, indent)
+            (input.focus_handle.clone(), input.locked, input.forwarded, indent - prepaint.scroll_x)
         };
 
         window.handle_input(
@@ -1413,7 +1549,7 @@ impl Element for TextElement {
                     );
                 }
             }
-            if !locked && focus_handle.is_focused(window) {
+            if !locked && (forwarded || focus_handle.is_focused(window)) {
                 if let Some(caret) = prepaint.caret.take() {
                     window.paint_quad(caret);
                 }
@@ -1421,11 +1557,12 @@ impl Element for TextElement {
         });
 
         let layout = prepaint.layout.take();
-        let scroll_row = prepaint.scroll_row;
+        let (scroll_row, scroll_x) = (prepaint.scroll_row, prepaint.scroll_x);
         self.input.update(cx, |input, _cx| {
             input.last_layout = layout;
             input.last_bounds = Some(bounds);
             input.scroll_row = scroll_row;
+            input.scroll_x = scroll_x;
         });
     }
 }
@@ -1445,16 +1582,11 @@ impl Render for TextInput {
             }));
         }
         let menu = self.render_menu(window, cx);
-        let context = match (menu.is_some(), self.enter_newline) {
-            (true, true) => "OsTextInput OsTextArea OsTextMenu",
-            (true, false) => "OsTextInput OsTextMenu",
-            (false, true) => "OsTextInput OsTextArea",
-            (false, false) => "OsTextInput",
-        };
+        let context = key_context(self.enter_newline, self.tab_inserts, menu.is_some());
         let input = div()
             .flex()
             .w_full()
-            .key_context(context)
+            .key_context(context.as_str())
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -1473,6 +1605,11 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
+            .on_action(cx.listener(Self::select_doc_start))
+            .on_action(cx.listener(Self::select_doc_end))
+            .on_action(cx.listener(Self::insert_tab))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -1520,6 +1657,8 @@ fn scroll_for(scroll: usize, caret_row: usize, visible: usize, max_scroll: usize
 
 fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout {
     let placeholder = input.buffer.text().is_empty();
+    // A one-line field never wraps its text (it scrolls sideways); its placeholder still wraps.
+    let wrap = if input.single_line && !placeholder { None } else { wrap };
     // The placeholder is drawn indented (PLACEHOLDER_INDENT), so it wraps in what is left.
     let wrap = if placeholder { wrap.map(|w| (w - px(PLACEHOLDER_INDENT)).max(px(0.0))) } else { wrap };
     let display: SharedString = if placeholder {
@@ -1644,13 +1783,18 @@ fn selection_quads(
     layout: &TextLayout,
     bounds: Bounds<Pixels>,
     scroll_row: usize,
+    scroll_x: f32,
 ) -> Vec<PaintQuad> {
     let selection = input.buffer.selection();
     if selection.is_empty() {
         return Vec::new();
     }
     let selection = input.to_display(selection.start)..input.to_display(selection.end);
-    let color: Hsla = rgb(SELECTION).into();
+    // The theme's selection wash; a field with its own ink (drawn over a picture) washes in that ink.
+    let color: Hsla = match input.ink {
+        Some(ink) => Hsla { a: 0.3, ..ink },
+        None => style::selection().into(),
+    };
     let mut quads = Vec::new();
 
     for line in &layout.lines {
@@ -1677,7 +1821,7 @@ fn selection_quads(
             let y = bounds.top() + px(row_offset as f32 * layout.lh);
             quads.push(fill(
                 Bounds::new(
-                    point(bounds.left() + x1, y),
+                    point(bounds.left() + x1 - px(scroll_x), y),
                     size(x2 - x1, px(layout.lh)),
                 ),
                 color,
@@ -1693,6 +1837,7 @@ fn caret_quad(
     layout: &TextLayout,
     bounds: Bounds<Pixels>,
     scroll_row: usize,
+    scroll_x: f32,
 ) -> Option<PaintQuad> {
     if input.locked || !input.buffer.selection().is_empty() {
         return None;
@@ -1703,7 +1848,7 @@ fn caret_quad(
     let color: Hsla = input.ink.unwrap_or_else(|| style::text().into());
     Some(fill(
         Bounds::new(
-            point(bounds.left() + x, y),
+            point(bounds.left() + x - px(scroll_x), y),
             size(px(CARET_WIDTH), px(layout.lh)),
         ),
         color,
@@ -1720,8 +1865,71 @@ fn unmasked_offset(text: &str, offset: usize) -> usize {
     text.char_indices().nth(offset / BULLET.len_utf8()).map_or(text.len(), |(i, _)| i)
 }
 
-fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+/// The input's key context: the text area and tab bindings when on, the menu's while it is open.
+fn key_context(area: bool, tab: bool, menu: bool) -> String {
+    let mut context = String::from("OsTextInput");
+    for (on, name) in [(area, " OsTextArea"), (tab, " OsTabInsert"), (menu, " OsTextMenu")] {
+        if on {
+            context.push_str(name);
+        }
+    }
+    context
+}
+
+/// The system clipboard behind edit.rs's commands.
+struct AppClipboard<'a>(&'a mut App);
+
+impl Clipboard for AppClipboard<'_> {
+    fn read_text(&mut self) -> Option<String> {
+        self.0.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    fn write_text(&mut self, text: String) {
+        self.0.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+/// How many presses in a row this one is (1 to 3): a press within `DOUBLE_CLICK_MS` and
+/// `DOUBLE_CLICK_DISTANCE` of the last continues its run (`previous`: ms since it, the distance, its
+/// count); a fourth starts over. Shift+click always places (extends) rather than selecting words.
+fn click_count(previous: Option<(u128, f64, usize)>, shift: bool) -> usize {
+    match previous {
+        Some((ms, distance, count)) if !shift && ms <= DOUBLE_CLICK_MS && distance <= DOUBLE_CLICK_DISTANCE && count < 3 => count + 1,
+        _ => 1,
+    }
+}
+
+/// A one-line field's sideways scroll (px): `scroll` kept within the text, moved just enough to show
+/// the caret at `caret_x` in a field `width` wide holding text `content` wide.
+fn hscroll_for(scroll: f32, caret_x: f32, width: f32, content: f32) -> f32 {
+    let max = (content + CARET_WIDTH - width).max(0.0);
+    let mut scroll = scroll.clamp(0.0, max);
+    if caret_x < scroll {
+        scroll = caret_x;
+    } else if caret_x + CARET_WIDTH > scroll + width {
+        scroll = caret_x + CARET_WIDTH - width;
+    }
+    scroll.clamp(0.0, max)
+}
+
+/// What a forwarded key does to a field ([`TextInput::forward_key`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Forwarded {
+    Key(EditKey),
+    Backspace,
+    Type(String),
+}
+
+fn forwarded(key: &str, typed: Option<&str>, ctrl: bool, alt: bool, shift: bool, platform: bool) -> Option<Forwarded> {
+    if let Some(k) = edit_key(key, ctrl, alt, shift, platform) {
+        return Some(Forwarded::Key(k));
+    }
+    if key == "backspace" && !(ctrl || alt || platform) {
+        return Some(Forwarded::Backspace);
+    }
+    // Enter, Escape and Tab carry control characters; the host steers them.
+    let text = typed.filter(|t| !t.is_empty() && !(ctrl || alt || platform) && !t.chars().any(char::is_control))?;
+    Some(Forwarded::Type(text.to_string()))
 }
 
 fn offset_in_utf16(text: &str, offset: usize) -> usize {
@@ -1755,6 +1963,68 @@ mod tests {
         assert_eq!(edit_key("backspace", false, false, false, false), None);
         assert_eq!(edit_key("a", true, false, false, true), None);
         assert_eq!(edit_key("a", true, true, false, false), None);
+    }
+
+    #[test]
+    fn document_keys_are_forwarded_too() {
+        assert_eq!(edit_key("home", true, false, false, false), Some(EditKey::DocStart));
+        assert_eq!(edit_key("end", true, false, true, false), Some(EditKey::SelectDocEnd));
+        assert_eq!(edit_key("delete", true, false, false, false), Some(EditKey::DeleteWordForward));
+    }
+
+    #[test]
+    fn forwarded_keys_edit_type_or_go_back_to_the_host() {
+        assert_eq!(forwarded("left", None, true, false, false, false), Some(Forwarded::Key(EditKey::WordLeft)));
+        assert_eq!(forwarded("backspace", None, false, false, false, false), Some(Forwarded::Backspace));
+        assert_eq!(forwarded("backspace", None, true, false, false, false), Some(Forwarded::Key(EditKey::DeleteWordBackward)));
+        assert_eq!(forwarded("ş", Some("ş"), false, false, false, false), Some(Forwarded::Type("ş".into())));
+        assert_eq!(forwarded("i", Some("İ"), false, false, true, false), Some(Forwarded::Type("İ".into())));
+        assert_eq!(forwarded("space", Some(" "), false, false, false, false), Some(Forwarded::Type(" ".into())));
+        // The host keeps Enter, Escape, Tab, Up and Down, and every shortcut that is not an editing key.
+        assert_eq!(forwarded("enter", Some("\n"), false, false, false, false), None);
+        assert_eq!(forwarded("escape", None, false, false, false, false), None);
+        assert_eq!(forwarded("tab", Some("\t"), false, false, false, false), None);
+        assert_eq!(forwarded("up", None, false, false, false, false), None);
+        assert_eq!(forwarded("down", None, false, false, true, false), None);
+        assert_eq!(forwarded("n", Some("n"), true, false, false, false), None);
+        assert_eq!(forwarded("1", Some("1"), false, true, false, false), None);
+        assert_eq!(forwarded("a", Some("a"), false, false, false, true), None);
+    }
+
+    #[test]
+    fn presses_in_a_row_count_up_to_three() {
+        assert_eq!(click_count(None, false), 1);
+        assert_eq!(click_count(Some((120, 1.0, 1)), false), 2);
+        assert_eq!(click_count(Some((120, 1.0, 2)), false), 3);
+        // A fourth press starts over; a slow or distant press is a new first press.
+        assert_eq!(click_count(Some((120, 1.0, 3)), false), 1);
+        assert_eq!(click_count(Some((DOUBLE_CLICK_MS + 1, 1.0, 1)), false), 1);
+        assert_eq!(click_count(Some((50, DOUBLE_CLICK_DISTANCE + 1.0, 1)), false), 1);
+        // Shift+click extends the selection, never selects a word.
+        assert_eq!(click_count(Some((50, 0.0, 1)), true), 1);
+    }
+
+    #[test]
+    fn a_one_line_field_slides_to_keep_the_caret_in_sight() {
+        // 100 px field, 300 px of text.
+        // The caret at the start: no scroll.
+        assert_eq!(hscroll_for(0.0, 0.0, 100.0, 300.0), 0.0);
+        // Typing at the end: the caret's right edge meets the field's.
+        assert_eq!(hscroll_for(0.0, 300.0, 100.0, 300.0), 300.0 + CARET_WIDTH - 100.0);
+        // Home from there: back to the start.
+        assert_eq!(hscroll_for(202.0, 0.0, 100.0, 300.0), 0.0);
+        // A caret already in sight moves nothing.
+        assert_eq!(hscroll_for(50.0, 120.0, 100.0, 300.0), 50.0);
+        // Text that fits never scrolls, and a scroll past the text (it got shorter) comes back.
+        assert_eq!(hscroll_for(40.0, 60.0, 100.0, 80.0), 0.0);
+        assert_eq!(hscroll_for(500.0, 150.0, 100.0, 160.0), 160.0 + CARET_WIDTH - 100.0);
+    }
+
+    #[test]
+    fn the_key_context_carries_the_modes() {
+        assert_eq!(key_context(false, false, false), "OsTextInput");
+        assert_eq!(key_context(true, false, false), "OsTextInput OsTextArea");
+        assert_eq!(key_context(false, true, true), "OsTextInput OsTabInsert OsTextMenu");
     }
 
     #[test]
