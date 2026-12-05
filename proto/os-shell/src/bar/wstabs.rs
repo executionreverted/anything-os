@@ -186,9 +186,11 @@ impl Tabs {
         self.tabs.borrow().clone()
     }
 
-    pub fn new() -> Self {
+    /// `seats`: where the seats are kept, shared with the desktop (a tile dragged up onto a cartridge,
+    /// tilews.rs).
+    pub fn new(seats: crate::tilews::TabRects) -> Self {
         Self {
-            tabs: Rc::default(),
+            tabs: seats,
             drag: Default::default(),
             watching: false,
             hover: None,
@@ -649,7 +651,8 @@ impl Bar {
         let dragged = self.ws_tabs.reorder.press.as_ref().filter(|p| p.dragging()).map(|p| p.name().to_string());
         let p = &self.ws_tabs;
         let (switching, sweep_dir) = (p.switch.from.is_some(), p.switch.dir);
-        let (drop, hover) = (p.drag.target, p.hover);
+        // A window (bar/wsdrop.rs) or a tile (tilews.rs) dragged over a cartridge lands there when let go.
+        let (drop, hover) = (p.drag.target.or(self.shell.read(cx).desk.ws_drop), p.hover);
         let measured = p.tabs.clone();
         let modules = self.rects.clone();
         let compact = tabs.len() > ROOMY;

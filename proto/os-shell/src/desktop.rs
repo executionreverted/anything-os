@@ -133,6 +133,11 @@ pub struct Desktop {
     grid: (f32, f32),
     /// The cell a held tile would land on (its top-left corner), while it is dragged.
     drop_cell: Option<(u32, u32)>,
+    /// The workspace cartridge a held tile is over (its number), where letting go moves it (tilews.rs);
+    /// the bar lights it.
+    pub(crate) ws_drop: Option<i64>,
+    /// The cartridges' seats as the bar last laid them out, shared with the bar (tilews.rs).
+    pub(crate) bar_tabs: crate::tilews::TabRects,
     /// The size a tile resized from its grip would snap to, while the grip is dragged.
     resize_to: Option<os_bento::Size>,
     /// The tile pressed last: Super+Alt+arrows move it (or the tile selected in edit mode).
@@ -266,6 +271,8 @@ impl Desktop {
             full: crate::layout::Cells { cols: COLS, col_w: 100.0, row_h: ROW_H },
             grid: (0.0, TOP),
             drop_cell: None,
+            ws_drop: None,
+            bar_tabs: Default::default(),
             resize_to: None,
             last_tile: None,
             index: HashMap::new(),
@@ -836,8 +843,21 @@ impl Shell {
                 }
             }
         } else {
+            // Up in the bar's strip over another workspace's cartridge: letting go moves it there
+            // (tilews.rs); the grid keeps its tiles where they are meanwhile.
+            let over = self.tile_ws_target(&id, (x, y));
+            if over != self.desk.ws_drop {
+                if over.is_some() {
+                    self.fx(Fx::DragSnap, Some((x, y)));
+                }
+                self.desk.ws_drop = over;
+            }
+            if over.is_some() {
+                self.desk.drop_cell = None;
+                return true;
+            }
             // The cell under the held tile's top-left corner: the others make room there (render_grid).
-            let w = self.desk.layout.placed().iter().find(|p| p.id == id).map_or(1, |p| p.w);
+            let w =self.desk.layout.placed().iter().find(|p| p.id == id).map_or(1, |p| p.w);
             let cell = Some(crate::layout::cell_under((x, y), grab, (left, top), self.desk.scroll, pitch, w, self.desk.drop_cell));
             if cell != self.desk.drop_cell {
                 if self.desk.drop_cell.is_some() {
@@ -855,7 +875,16 @@ impl Shell {
         let released = self.desk.motion.release();
         let Some(d) = self.desk.drag.take() else { return released };
         let (cell, size) = (self.desk.drop_cell.take(), self.desk.resize_to.take());
-        if d.moved {
+        let to_ws = self.desk.ws_drop.take();
+        if let Some(ws) = to_ws.filter(|_| d.moved && !d.resize) {
+            // Let go over another workspace's cartridge: the tile goes there (tilews.rs).
+            if self.move_tile_to_ws(&d.id, ws) {
+                self.fx(Fx::DragDrop, Some(self.desk.pointer));
+            } else {
+                // Not written: it springs back to its cell.
+                self.desk.motion.throw(&d.id);
+            }
+        } else if d.moved {
             // It springs from where the pointer left it into its cell. The move is a tile history event.
             self.desk.motion.throw(&d.id);
             self.hist_mark(&d.id);

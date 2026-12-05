@@ -193,6 +193,8 @@ pub(crate) struct Snap {
     /// A fullscreen window covers the bar (no scrim then, bar/scrim.rs). Tiled windows start under the
     /// bar, so the bar always sits on the backdrop otherwise.
     pub(crate) fullscreen: bool,
+    /// The cartridge a tile dragged up from the desktop would go to (tilews.rs), lit like a window's.
+    pub(crate) tile_drop: Option<i64>,
 }
 
 pub struct Bar {
@@ -245,7 +247,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone(), fullscreen: shell.running.fullscreen() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone(), fullscreen: shell.running.fullscreen(), tile_drop: shell.desk.ws_drop }
 }
 
 /// The harness's current model, by its display name.
@@ -339,6 +341,8 @@ impl Bar {
                 }
             }));
         }
+        // The cartridges' seats are kept where the desktop reads them too (tilews.rs).
+        let seats = shell.read(cx).desk.bar_tabs.clone();
         Self {
             shell,
             hub,
@@ -354,7 +358,7 @@ impl Bar {
             focus_password: false,
             track: Rc::new(Cell::new(None)),
             dragging: false,
-            ws_tabs: crate::bar::wstabs::Tabs::new(),
+            ws_tabs: crate::bar::wstabs::Tabs::new(seats),
             cal: Default::default(),
             media: crate::bar::media::MediaView::new(),
             rec_tick: false,

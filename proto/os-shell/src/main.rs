@@ -125,6 +125,7 @@ mod surfaces;
 mod switcher;
 mod tile;
 mod tilehist;
+mod tilews;
 mod tileedit;
 mod tileedit_ui;
 mod play;

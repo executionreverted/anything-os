@@ -374,6 +374,7 @@ impl Shell {
             NoticeKind::ComposeFailed(why) => named("ws_compose_failed").replace("{why}", why),
             NoticeKind::OpenUrl(url) => i18n::t("ws_open_host").replace("{host}", &host_of(url)),
             NoticeKind::Cleaned { titles, .. } => i18n::tf("cleanup_done", titles),
+            NoticeKind::TileMoved(_) => named("tile_moved"),
         }
     }
 
@@ -499,6 +500,21 @@ impl Shell {
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
                                     this.undo_cleanup(id, entries.clone());
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                NoticeKind::TileMoved(moved) => {
+                    let moved = moved.clone();
+                    keys.push(
+                        key(format!("n-undo-{id}"), Icon::Undo, i18n::t("ws_undo"), false)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _e, _w, cx| {
+                                    this.undo_tile_move(id, &moved);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),

@@ -212,6 +212,8 @@ pub enum NoticeKind {
     /// The desktop cleanup moved unused tiles to the attic (keep.rs): their titles, and (id, attic
     /// entry) for Undo.
     Cleaned { titles: String, entries: Vec<(String, std::path::PathBuf)> },
+    /// A tile dragged onto another workspace's cartridge went there (tilews.rs): Undo brings it back.
+    TileMoved(crate::tilews::Moved),
 }
 
 #[derive(Clone)]

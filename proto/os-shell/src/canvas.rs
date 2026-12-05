@@ -402,6 +402,16 @@ impl Canvas {
         added
     }
 
+    /// Sets the workspace a tile belongs to (its view.json `workspace` field; None: removed), on disk and
+    /// in the view at once (tilews.rs).
+    pub fn set_workspace(&mut self, id: &str, ws: Option<&str>) -> Result<(), String> {
+        crate::tilews::write_field(&self.dir.join(id), ws)?;
+        if let Some(v) = self.views.get_mut(id) {
+            v.workspace = ws.map(String::from);
+        }
+        Ok(())
+    }
+
     /// The folder os-mcp writes the drafts of tiles being built into (live.rs).
     pub fn drafts_dir(&self) -> PathBuf {
         self.dir.join(".building")

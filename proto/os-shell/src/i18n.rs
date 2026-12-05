@@ -847,6 +847,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ws_apps" => ("{} app(s)", "{} uygulama"),
         "ws_tabs" => ("{} tab(s)", "{} sekme"),
         "ws_undo" => ("Undo", "Geri al"),
+        "tile_moved" => ("Moved to {name}", "{name} alanına taşındı"),
         "ws_dont" => ("Don't do this", "Bunu yapma"),
         "ws_changed_outside" => ("{name} was changed outside Settings", "{name} Ayarlar dışında değiştirildi"),
         "ws_review" => ("Review", "İncele"),
