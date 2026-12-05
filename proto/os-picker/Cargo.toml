@@ -1,0 +1,22 @@
+[package]
+name = "os-picker"
+version = "0.1.0"
+edition = "2021"
+
+# The OS file and folder picker: a sheet inside the calling window in os-files' look (places, a path
+# bar with completion, a sortable list read on a worker thread, filters, one or many files, a folder,
+# or a name to save under). os-files' fsops.rs is shared by path for listing, kinds and sorting.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+os-ui = { path = "../os-ui" }
+serde_json = "1"
+libc = "0.2"
+mime_guess = "2"
+log = "0.4"
+
+# The offscreen shots (`cargo test shot -- --ignored`): GPUI's headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"
