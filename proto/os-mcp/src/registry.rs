@@ -40,7 +40,7 @@ pub fn all() -> Vec<&'static Tool> {
         crate::preview::TOOLS,
         crate::brief::TOOLS,
     ];
-    let tail: &[&'static [Tool]] = &[crate::scrolls::TOOLS, crate::media::TOOLS, crate::memory::TOOLS, crate::notes::TOOLS, crate::timeline::TOOLS, crate::collections::TOOLS, crate::rules::TOOLS, crate::setext::TOOLS, crate::attic::TOOLS, crate::workspaces::TOOLS, crate::bays::TOOLS];
+    let tail: &[&'static [Tool]] = &[crate::scrolls::TOOLS, crate::media::TOOLS, crate::video::TOOLS, crate::memory::TOOLS, crate::notes::TOOLS, crate::timeline::TOOLS, crate::collections::TOOLS, crate::rules::TOOLS, crate::setext::TOOLS, crate::attic::TOOLS, crate::workspaces::TOOLS, crate::bays::TOOLS];
     let tools = groups.iter().chain(crate::ostools::GROUPS).chain(tail).copied().flat_map(|g: &'static [Tool]| g.iter());
     // Workspace compose turns get a small, fixed set (docs/workspaces.md 10.2); the composer's own
     // bookkeeping tools are not offered to the OS agent's turns.

@@ -25,6 +25,8 @@ schema is what `tools/list` returns; the names:
 - Media from the web (yt-dlp: YouTube, SoundCloud and more): `media_info` (reads, downloads nothing),
   `media_download` (asks; audio or video into ~/Downloads/Media as a background job), `media_jobs`
   (progress; `cancel` stops one)
+- Video: `video_edit` (asks; opens a proposed cut, an os-cut edit list, in the video editor for the
+  user to review and export; renders nothing itself)
 - Look and keys: `theme`, `theme_reset` (asks), `shortcuts`, `shortcut_set` (asks)
 - Memory: `memory_save`, `memory_search`, `memory_update`, `memory_forget`
 - Collections (typed records shared by tiles): `collection_create`, `collection_query`,

@@ -62,6 +62,7 @@ mod tileform;
 mod tiles;
 mod timeline;
 mod turnlog;
+mod video;
 mod workspaces;
 
 use serde_json::{json, Value};
