@@ -34,8 +34,12 @@ pub fn defs_json(loaded: &Loaded, caps: &Value) -> Value {
             // The intent and the apps in effect (the confirmed ones), for the bar's cartridge card.
             "brief": d.eff.brief,
             "apps": d.eff.apps,
+            // The user's instructions for the agent while this workspace is on screen (confirmed).
+            "agent": d.eff.agent,
+            "open_apps": d.launches_apps(),
+            // `seed`: the catalog tiles os-mcp places once (seed-fixed), confirmed like the fixed ones.
             "tiles": { "policy": d.policy.as_str(), "compose_hint": d.compose_hint, "show_global": d.show_global, "pinned": d.pinned,
-                       "fixed": d.eff.fixed },
+                       "fixed": d.eff.fixed, "seed": d.eff.seed },
         }));
     }
     // Disabled definitions: the cartridges on the bar's shelf, which `os-ws set NAME enabled true` puts back.
@@ -89,6 +93,9 @@ pub fn sync(paths: &Paths, hypr: Option<&Hypr>, reload: bool, caps: Option<Value
     drop(_lock);
     if defs_changed {
         seed_fixed(paths, &caps);
+        if loaded.defs.iter().any(|d| !d.eff.seed.is_empty()) {
+            seed_tiles(paths, &caps);
+        }
     }
 
     let no_reload = std::env::var_os("OS_WS_NO_RELOAD").is_some();
@@ -99,6 +106,31 @@ pub fn sync(paths: &Paths, hypr: Option<&Hypr>, reload: bool, caps: Option<Value
         }
     }
     Ok((loaded, SyncReport { layout_changed, reloaded, defs_changed }))
+}
+
+/// The catalog tiles an accepted workspace starts with (`[[tiles.seed]]`): os-mcp places the ones it
+/// never placed. It tries each tile's source once, which can take seconds, so it runs in the background
+/// (absolute path, no stdin or output) and keeps its own ledger and lock.
+fn seed_tiles(paths: &Paths, caps: &Value) {
+    let has = caps["mcp"].as_array().is_some_and(|a| a.iter().any(|c| c == "seed_tiles"));
+    if !has || !paths.mcp.is_file() {
+        return;
+    }
+    let spawned = std::process::Command::new(&paths.mcp)
+        .arg("seed-tiles")
+        .arg("--defs")
+        .arg(paths.defs_json())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    util::log(paths, if spawned.is_ok() { "os-mcp seed-tiles started" } else { "os-mcp seed-tiles could not start" });
+    // The daemon lives on: reap the child when it ends (a CLI sync exits first; init reaps it then).
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 /// Fixed tiles (docs 10.3): once os-mcp reports `seed_fixed`, let it create/update the

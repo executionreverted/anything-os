@@ -32,6 +32,8 @@ usage: os-ws [--json] COMMAND
   order NAME... | move NAME left|right   the bar's order: numbers 1..n in this order (every workspace in
                                   the bar, once); windows follow, the user stays on their workspace
   propose NAME KEY VALUE | propose-new NAME [--index N] --brief TEXT [--mode M] [--hue H] [--icon I] [--logo SVG]
+                                  [--spec JSON]  (label type agent open_apps columns default_slot apps urls
+                                  hints local web policy compose_hint show_global refresh_ttl seed)
   settings [KEY [VALUE]]          non-consent keys; consent keys can only be lowered (via the shell)
   budget | log [-n N]
   test-ctl-sink SOCK [...]        test stand-in for the shell control socket
@@ -425,6 +427,7 @@ fn def_json(paths: &Paths, d: &Def) -> Value {
         "confirmed": d.confirmed, "sensitive_hash": d.sens.hash(),
         "apps": d.eff_apps().iter().map(|a| json!({ "app": a.app, "slot": a.slot })).collect::<Vec<_>>(),
         "urls": d.eff.urls.len(), "web": d.eff.web, "local": d.eff.local,
+        "open_apps": d.launches_apps(), "agent": !d.eff.agent.is_empty(), "seed": d.eff.seed.len(),
         "stale": state::stale_reason(d, &st, &now), "pending": st.compose_pending_since,
         "last_composed": st.last_composed, "override": st.user_override.set_at, "last_error": st.last_error,
         "failures_today": st.failures_on(&util::day(&now)), "warnings": d.warnings,
@@ -650,7 +653,7 @@ pub fn mark_composed(paths: &Paths, loaded: &Loaded, name: &str, stop: Option<&s
 // writes the user file and its confirmation.
 
 const PROPOSE_KEYS: &[&str] = &[
-    "brief", "label.en", "label.tr", "hue", "type", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.compose_hint", "tiles.max", "tiles.hints",
+    "brief", "agent", "label.en", "label.tr", "hue", "type", "refresh_ttl", "compose", "layout.mode", "layout.columns", "tiles.compose_hint", "tiles.max", "tiles.hints",
     "browser.urls", "enabled",
 ];
 
@@ -774,7 +777,184 @@ fn propose_new(paths: &Paths, rest: &[String]) -> i32 {
     doc["brief"] = toml_edit::value(brief.as_str());
     doc["layout"] = toml_edit::table();
     doc["layout"]["mode"] = toml_edit::value(mode.as_str());
+    // The rest of a complete workspace (os-mcp workspace_create): a JSON file the definition is built
+    // from, checked below with the same rules as any definition.
+    if let Some(file) = opt(rest, "--spec") {
+        let spec = match util::read_limited(std::path::Path::new(&file), 64 * 1024).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            Some(v) if v.is_object() => v,
+            _ => {
+                eprintln!("os-ws propose: --spec must be a JSON object file of at most 64 KB");
+                return 2;
+            }
+        };
+        if let Err(e) = apply_spec(&mut doc, &spec) {
+            eprintln!("os-ws propose: {e}");
+            return 1;
+        }
+    }
     write_proposal(paths, name, &doc.to_string())
+}
+
+/// Keys a `--spec` file may carry; name, index, brief, mode, hue and the logo come from the flags.
+const SPEC_KEYS: &[&str] = &[
+    "label", "type", "agent", "open_apps", "refresh_ttl", "columns", "default_slot", "apps", "urls", "hints", "local", "web", "policy",
+    "compose_hint", "show_global", "seed",
+];
+
+/// A JSON value as a TOML value (null has none).
+fn toml_of(v: &Value) -> Option<toml_edit::Value> {
+    Some(match v {
+        Value::Bool(b) => (*b).into(),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => i.into(),
+            None => n.as_f64()?.into(),
+        },
+        Value::String(s) => s.as_str().into(),
+        Value::Array(a) => {
+            let mut out = toml_edit::Array::new();
+            for x in a {
+                out.push(toml_of(x)?);
+            }
+            out.into()
+        }
+        Value::Object(o) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, x) in o {
+                t.insert(k, toml_of(x)?);
+            }
+            t.into()
+        }
+        Value::Null => return None,
+    })
+}
+
+fn strings(v: &Value, key: &str) -> Result<toml_edit::Item, String> {
+    match v.as_array() {
+        Some(a) if a.iter().all(Value::is_string) => Ok(toml_edit::value(toml_of(v).ok_or_else(|| format!("{key}: invalid"))?)),
+        _ => Err(format!("{key} must be a list of strings")),
+    }
+}
+
+/// Writes a `--spec` object into a new definition: the per-workspace agent instructions, the layout
+/// columns, the apps and browser tabs it opens, the tile settings and the catalog tiles it starts
+/// with (`[[tiles.seed]]`). Values are checked by `parse_def` afterwards; here only their shape.
+fn apply_spec(doc: &mut toml_edit::DocumentMut, spec: &Value) -> Result<(), String> {
+    let o = spec.as_object().ok_or("the spec must be an object")?;
+    if let Some(k) = o.keys().find(|k| !SPEC_KEYS.contains(&k.as_str())) {
+        return Err(format!("unknown spec key {k} (one of {})", SPEC_KEYS.join(", ")));
+    }
+    let str_of = |k: &str| -> Result<Option<String>, String> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("{k} must be a string")),
+        }
+    };
+    let bool_of = |k: &str| -> Result<Option<bool>, String> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("{k} must be true or false")),
+        }
+    };
+    match o.get("label") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s)) => {
+            let mut t = toml_edit::InlineTable::new();
+            t.insert("en", s.as_str().into());
+            doc["label"] = toml_edit::value(t);
+        }
+        Some(Value::Object(l)) => {
+            let mut t = toml_edit::InlineTable::new();
+            for lang in ["en", "tr"] {
+                if let Some(s) = l.get(lang).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    t.insert(lang, s.trim().into());
+                }
+            }
+            doc["label"] = toml_edit::value(t);
+        }
+        Some(_) => return Err("label must be a string or {en, tr}".into()),
+    }
+    for k in ["type", "agent", "refresh_ttl"] {
+        if let Some(s) = str_of(k)?.filter(|s| !s.trim().is_empty()) {
+            doc[k] = toml_edit::value(s.trim());
+        }
+    }
+    if let Some(b) = bool_of("open_apps")? {
+        doc["open_apps"] = toml_edit::value(b);
+    }
+    if let Some(c) = o.get("columns").filter(|v| !v.is_null()) {
+        doc["layout"]["columns"] = strings(c, "columns")?;
+    }
+    if let Some(s) = str_of("default_slot")? {
+        doc["layout"]["default_slot"] = toml_edit::value(s);
+    }
+    if let Some(apps) = o.get("apps").filter(|v| !v.is_null()) {
+        let list = apps.as_array().ok_or("apps must be a list of {app, slot?}")?;
+        let mut aot = toml_edit::ArrayOfTables::new();
+        for a in list {
+            let (app, slot) = match a {
+                Value::String(s) => (s.as_str(), None),
+                Value::Object(m) => (m.get("app").and_then(Value::as_str).unwrap_or(""), m.get("slot").and_then(Value::as_str)),
+                _ => return Err("apps must be a list of {app, slot?}".into()),
+            };
+            let mut t = toml_edit::Table::new();
+            t["app"] = toml_edit::value(app);
+            if let Some(s) = slot {
+                t["slot"] = toml_edit::value(s);
+            }
+            aot.push(t);
+        }
+        if !aot.is_empty() {
+            doc["apps"] = toml_edit::Item::ArrayOfTables(aot);
+        }
+    }
+    if let Some(u) = o.get("urls").filter(|v| !v.is_null()) {
+        doc["browser"] = toml_edit::table();
+        doc["browser"]["urls"] = strings(u, "urls")?;
+    }
+    let mut tiles = toml_edit::Table::new();
+    if let Some(p) = str_of("policy")? {
+        tiles["policy"] = toml_edit::value(p);
+    }
+    match o.get("compose_hint") {
+        None | Some(Value::Null) => {}
+        Some(v) => tiles["compose_hint"] = toml_edit::value(v.as_i64().ok_or("compose_hint must be a number")?),
+    }
+    if let Some(b) = bool_of("show_global")? {
+        tiles["show_global"] = toml_edit::value(b);
+    }
+    if let Some(b) = bool_of("web")? {
+        tiles["web"] = toml_edit::value(b);
+    }
+    for k in ["hints", "local"] {
+        if let Some(v) = o.get(k).filter(|v| !v.is_null()) {
+            tiles[k] = strings(v, k)?;
+        }
+    }
+    if let Some(seed) = o.get("seed").filter(|v| !v.is_null()) {
+        let list = seed.as_array().ok_or("seed must be a list of {entry, params?, size?, id?}")?;
+        let mut aot = toml_edit::ArrayOfTables::new();
+        for s in list {
+            let m = s.as_object().ok_or("seed must be a list of {entry, params?, size?, id?}")?;
+            let mut t = toml_edit::Table::new();
+            for (k, v) in m {
+                if v.is_null() {
+                    continue;
+                }
+                let tv = toml_of(v).ok_or_else(|| format!("seed.{k}: null is not allowed inside it"))?;
+                t[k.as_str()] = toml_edit::value(tv);
+            }
+            aot.push(t);
+        }
+        if !aot.is_empty() {
+            tiles["seed"] = toml_edit::Item::ArrayOfTables(aot);
+        }
+    }
+    if !tiles.is_empty() {
+        doc["tiles"] = toml_edit::Item::Table(tiles);
+    }
+    Ok(())
 }
 
 fn write_proposal(paths: &Paths, name: &str, text: &str) -> i32 {
@@ -863,5 +1043,57 @@ fn settings(paths: &Paths, rest: &[String], json_mode: bool) -> i32 {
             }
         }
         _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> toml_edit::DocumentMut {
+        "name = \"dev\"\nindex = 4\nhue = \"mint\"\nbrief = \"Rust work\"\n[layout]\nmode = \"tiled\"\n".parse().unwrap()
+    }
+
+    fn allow() -> defs::Allowlist {
+        let mut allow = defs::Allowlist::default();
+        allow.apps.insert("os-term".into(), defs::AppSpec { argv: vec!["/usr/local/bin/os-term".into()], class: "os-terminal".into() });
+        allow.applications_dir = std::path::PathBuf::from("/nonexistent");
+        allow
+    }
+
+    #[test]
+    fn a_spec_builds_the_whole_workspace() {
+        let spec = json!({
+            "label": { "en": "Dev", "tr": "Geliştirme" }, "type": "tiles", "agent": "Be terse; ask before pushing.",
+            "open_apps": true, "columns": ["main:0.6", "side:0.4"], "default_slot": "main",
+            "apps": [{ "app": "os-term", "slot": "side" }], "urls": ["https://docs.rs/"], "hints": ["CI of the os repo"],
+            "local": ["projects"], "policy": "fixed",
+            "seed": [{ "entry": "gh-repo", "params": { "repo": "rust-lang/rust", "n": 3 }, "size": "2x2" }, { "entry": "coding-agents" }],
+        });
+        let mut doc = base();
+        apply_spec(&mut doc, &spec).unwrap();
+        let text = doc.to_string();
+        let d = defs::parse_def("dev", &text, &allow()).unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!((d.label_en.as_str(), d.label_tr.as_str()), ("Dev", "Geliştirme"));
+        assert_eq!(d.sens.agent, "Be terse; ask before pushing.");
+        assert!(d.launches_apps() && d.apps[0].slot == "side" && d.columns.len() == 2);
+        assert_eq!(d.sens.urls, vec!["https://docs.rs/".to_string()]);
+        assert_eq!(d.sens.seed.len(), 2);
+        assert_eq!(d.sens.seed[0]["params"], json!({ "repo": "rust-lang/rust", "n": 3 }));
+        assert_eq!(d.policy, defs::Policy::Fixed);
+        // The flags' fields stay as they were.
+        assert_eq!((d.index, d.hue.as_deref(), d.sens.brief.as_str()), (4, Some("mint"), "Rust work"));
+    }
+
+    #[test]
+    fn a_spec_cannot_set_the_name_number_or_unknown_keys() {
+        for bad in [json!({ "index": 1 }), json!({ "name": "work" }), json!({ "exec": "sh" }), json!({ "apps": "os-term" }), json!({ "urls": [1] })] {
+            assert!(apply_spec(&mut base(), &bad).is_err(), "{bad}");
+        }
+        // An app outside the allowlist passes the shape check and fails the definition's rules.
+        let mut doc = base();
+        apply_spec(&mut doc, &json!({ "apps": [{ "app": "htop" }] })).unwrap();
+        assert!(defs::parse_def("dev", &doc.to_string(), &allow()).is_err());
     }
 }

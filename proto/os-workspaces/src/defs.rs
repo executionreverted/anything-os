@@ -130,6 +130,17 @@ pub struct Sensitive {
     pub web: bool,
     pub local: Vec<String>,
     pub fixed: Vec<Value>,
+    /// What the OS agent is told while this workspace is on screen (the user's instructions for it).
+    /// This field and the two below are left out of the hash when empty, so the definitions written
+    /// before them keep their confirmation.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// A tile board that also opens its [[apps]] on entry.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open_apps: bool,
+    /// Catalog tiles placed once when the workspace is accepted: `{entry, id, params?, size?}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seed: Vec<Value>,
 }
 
 impl Sensitive {
@@ -226,9 +237,10 @@ impl Def {
         self.kind == WsType::Tiles && self.policy == Policy::Agent
     }
 
-    /// Its [[apps]] are launched on entry: only an app workspace.
+    /// Its [[apps]] are launched on entry: an app workspace, or a tile board whose confirmed
+    /// `open_apps` says so (the flag starts programs, so only the confirmed value counts).
     pub fn launches_apps(&self) -> bool {
-        self.kind == WsType::Apps
+        self.kind == WsType::Apps || self.eff.open_apps
     }
 
     /// The tiles that belong to no workspace show here: a tile board that shows them.
@@ -446,9 +458,24 @@ pub const COMPOSE_HINT: i64 = 4;
 pub const COMPOSE_HINT_MAX: i64 = 24;
 
 const TOP_KEYS: &[&str] = &[
-    "name", "index", "label", "icon", "hue", "type", "enabled", "brief", "compose", "refresh_ttl", "background_refresh",
-    "layout", "apps", "browser", "tiles", "habits",
+    "name", "index", "label", "icon", "hue", "type", "enabled", "brief", "agent", "open_apps", "compose", "refresh_ttl",
+    "background_refresh", "layout", "apps", "browser", "tiles", "habits",
 ];
+
+/// The longest per-workspace agent instructions (`agent`).
+pub const AGENT_MAX: usize = 800;
+/// The most catalog tiles a definition seeds (`[[tiles.seed]]`).
+pub const SEED_MAX: usize = 12;
+/// The largest params table of a seeded tile, as JSON.
+const SEED_PARAMS_MAX: usize = 1024;
+/// Tile sizes a seeded tile may ask for (os-mcp tiles::SIZES).
+const SEED_SIZES: &[&str] = &["1x1", "2x1", "3x1", "2x2", "1x2", "3x2", "4x2", "6x1", "2x3", "3x3", "4x3"];
+
+/// A catalog entry or kit id: `^[a-z][a-z0-9-]{0,31}$`.
+fn entry_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty() && b.len() <= 32 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
 
 struct P<'a> {
     t: &'a Table,
@@ -621,6 +648,11 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     if brief.chars().count() > 600 {
         p.errs.push("brief is longer than 600 characters".into());
     }
+    let agent = p.str("agent").unwrap_or_default();
+    if agent.chars().count() > AGENT_MAX || agent.chars().any(|c| c.is_control() && c != '\n') {
+        p.errs.push(format!("agent is at most {AGENT_MAX} characters without control characters"));
+    }
+    let open_apps = p.bool("open_apps", false);
     let compose_manual = match p.str("compose").as_deref() {
         None | Some("on_entry") => false,
         Some("manual") => true,
@@ -778,7 +810,7 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
     let mut tp = P { t: tiles_t, sec: "tiles", errs };
     // `region` (the tiles column) is gone: older files that still set it load with an unknown-key warning.
     // `max` is the older name of `compose_hint` (it was a cap; now it is a hint and nothing is refused).
-    tp.unknown(&["policy", "compose_hint", "max", "show_global", "pinned", "hints", "web", "local", "fixed"], &mut warns);
+    tp.unknown(&["policy", "compose_hint", "max", "show_global", "pinned", "hints", "web", "local", "fixed", "seed"], &mut warns);
     let policy = match tp.str("policy").as_deref() {
         None | Some("agent") => Policy::Agent,
         Some("fixed") => Policy::Fixed,
@@ -855,6 +887,7 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         }
         Some(_) => errs.push("tiles.fixed must be [[tiles.fixed]] tables".into()),
     }
+    let seed = parse_seed(stem, tiles_t.get("seed"), errs);
 
     let mut hp = P { t: habits_t, sec: "habits", errs };
     hp.unknown(&["learn"], &mut warns);
@@ -873,6 +906,9 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         web,
         local,
         fixed,
+        agent,
+        open_apps,
+        seed,
     };
     let kind = kind_raw.unwrap_or_else(|| WsType::derive(policy, !apps.is_empty()));
     Ok(Def {
@@ -917,6 +953,79 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
         }
         d
     })
+}
+
+/// `[[tiles.seed]]`: catalog tiles (os-mcp `tile_catalog` ids) placed once when the definition is
+/// accepted; os-mcp checks the entry and its params when it places them. Each becomes
+/// `{entry, id, params?, size?}`, the id `ws-<name>-<entry>` unless one with that prefix is given.
+fn parse_seed(stem: &str, item: Option<&toml::Value>, errs: &mut Vec<String>) -> Vec<Value> {
+    let list = match item {
+        None => return Vec::new(),
+        Some(toml::Value::Array(list)) => list,
+        Some(_) => {
+            errs.push("tiles.seed must be [[tiles.seed]] tables".into());
+            return Vec::new();
+        }
+    };
+    if list.len() > SEED_MAX {
+        errs.push(format!("tiles.seed: at most {SEED_MAX} tiles"));
+        return Vec::new();
+    }
+    let prefix = format!("ws-{stem}-");
+    let mut out: Vec<Value> = Vec::new();
+    for item in list {
+        let Some(t) = item.as_table() else {
+            errs.push("tiles.seed must be [[tiles.seed]] tables".into());
+            continue;
+        };
+        if let Some(k) = t.keys().find(|k| !["entry", "params", "size", "id"].contains(&k.as_str())) {
+            errs.push(format!("tiles.seed: unknown key {k}"));
+            continue;
+        }
+        let entry = t.get("entry").and_then(|v| v.as_str()).unwrap_or("");
+        if !entry_ok(entry) {
+            errs.push("tiles.seed.entry must be a catalog id (^[a-z][a-z0-9-]{0,31}$)".into());
+            continue;
+        }
+        let id = match t.get("id").and_then(|v| v.as_str()) {
+            Some(id) if id.starts_with(&prefix) && id.len() > prefix.len() && id.len() <= 48 && token_ok(id) && !id.contains(['.', ':']) => id.to_string(),
+            Some(_) => {
+                errs.push(format!("tiles.seed.id must start with {prefix}"));
+                continue;
+            }
+            None => format!("{prefix}{entry}"),
+        };
+        if out.iter().any(|s| s["id"] == id.as_str()) {
+            errs.push(format!("tiles.seed: two tiles with the id {id} (give one its own id)"));
+            continue;
+        }
+        let mut v = json!({ "entry": entry, "id": id });
+        match t.get("size").map(|s| s.as_str()) {
+            None => {}
+            Some(Some(s)) if SEED_SIZES.contains(&s) => v["size"] = json!(s),
+            Some(_) => {
+                errs.push("tiles.seed.size is not a known tile size".into());
+                continue;
+            }
+        }
+        match t.get("params") {
+            None => {}
+            Some(toml::Value::Table(p)) => {
+                let pj = serde_json::to_value(p).unwrap_or(Value::Null);
+                if pj.to_string().len() > SEED_PARAMS_MAX {
+                    errs.push(format!("tiles.seed.params: at most {SEED_PARAMS_MAX} bytes"));
+                    continue;
+                }
+                v["params"] = pj;
+            }
+            Some(_) => {
+                errs.push("tiles.seed.params must be a table".into());
+                continue;
+            }
+        }
+        out.push(v);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1295,5 +1404,75 @@ policy = \"none\"
         for h in HUES {
             assert!(style.contains(&format!("=> \"{h}\",")), "{h} is not an os_ui Plate");
         }
+    }
+
+    const DEV: &str = r#"
+name = "dev"
+index = 4
+type = "tiles"
+brief = "Rust work on the os repo"
+agent = "Be terse. Run the tests before saying a change works."
+open_apps = true
+[layout]
+mode = "tiled"
+columns = ["main:0.6", "side:0.4"]
+[[apps]]
+app = "os-term"
+slot = "side"
+[tiles]
+policy = "fixed"
+[[tiles.seed]]
+entry = "gh-repo"
+params = { repo = "rust-lang/rust" }
+size = "2x2"
+[[tiles.seed]]
+entry = "coding-agents"
+[[tiles.seed]]
+entry = "gh-ci"
+id = "ws-dev-ci"
+params = { repo = "rust-lang/rust" }
+"#;
+
+    #[test]
+    fn a_complete_workspace_has_agent_instructions_apps_and_seeded_tiles() {
+        let d = parse_def("dev", DEV, &allow()).unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(d.sens.agent, "Be terse. Run the tests before saying a change works.");
+        assert!(d.sens.open_apps && d.kind == WsType::Tiles);
+        // A tile board that opens its apps too; the policy is fixed, so the seeded tiles stay as they are.
+        assert!(d.launches_apps() && !d.agent_composes() && d.shows_global());
+        assert_eq!(d.sens.seed.len(), 3);
+        assert_eq!(d.sens.seed[0], json!({ "entry": "gh-repo", "id": "ws-dev-gh-repo", "params": { "repo": "rust-lang/rust" }, "size": "2x2" }));
+        assert_eq!(d.sens.seed[1], json!({ "entry": "coding-agents", "id": "ws-dev-coding-agents" }));
+        assert_eq!(d.sens.seed[2]["id"], "ws-dev-ci");
+        // Every one of them is in the hash: the user confirms what starts programs and reaches a prompt.
+        let h = d.sens.hash();
+        for changed in [DEV.replace("Be terse.", "Be chatty."), DEV.replace("open_apps = true", "open_apps = false"), DEV.replace("rust-lang/rust\" }\nsize", "x/y\" }\nsize")] {
+            assert_ne!(parse_def("dev", &changed, &allow()).unwrap().sens.hash(), h);
+        }
+        // Without them a definition hashes as before (no new keys in its JSON).
+        let w = serde_json::to_value(&parse_def("work", WORK, &allow()).unwrap().sens).unwrap();
+        assert!(w.get("agent").is_none() && w.get("open_apps").is_none() && w.get("seed").is_none(), "{w}");
+        // Only the confirmed flag opens apps.
+        let mut unconfirmed = parse_def("dev", DEV, &allow()).unwrap();
+        unconfirmed.eff = Sensitive::default();
+        assert!(!unconfirmed.launches_apps());
+    }
+
+    #[test]
+    fn seeded_tiles_and_agent_instructions_are_checked() {
+        let bad = |from: &str, to: &str| parse_def("dev", &DEV.replacen(from, to, 1), &allow()).is_err();
+        assert!(bad("entry = \"gh-repo\"", "entry = \"Gh Repo\""), "an entry is a catalog id");
+        assert!(bad("id = \"ws-dev-ci\"", "id = \"ws-work-ci\""), "ids stay in their workspace");
+        assert!(bad("id = \"ws-dev-ci\"", "id = \"ws-dev-coding-agents\""), "two tiles, one id");
+        assert!(bad("size = \"2x2\"", "size = \"9x9\""));
+        assert!(bad("params = { repo = \"rust-lang/rust\" }\nsize", "params = \"rust\"\nsize"));
+        assert!(bad("size = \"2x2\"", "size = \"2x2\"\ncommand = \"rm -rf ~\""), "no other keys");
+        assert!(bad("Be terse.", &"x".repeat(AGENT_MAX + 1)));
+        assert!(bad("Be terse.", "Be terse.\u{7}"));
+        let many: String = (0..=SEED_MAX).map(|i| format!("[[tiles.seed]]\nentry = \"clock\"\nid = \"ws-dev-c{i}\"\n")).collect();
+        assert!(parse_def("dev", &format!("index = 4\n{many}"), &allow()).is_err(), "at most {SEED_MAX}");
+        let long = format!("[[tiles.seed]]\nentry = \"notepad\"\nparams = {{ note = \"{}\" }}\n", "x".repeat(SEED_PARAMS_MAX));
+        assert!(parse_def("dev", &format!("index = 4\n{long}"), &allow()).is_err(), "params are small");
     }
 }
