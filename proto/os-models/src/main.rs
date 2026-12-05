@@ -46,14 +46,13 @@ use gpui::{
 use i18n::t;
 use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const HEADER_H: f32 = 48.0;
-const STATUS_H: f32 = 30.0;
 const PAD: f32 = 12.0;
 const ROW_H: f32 = 30.0;
 const SIDE_W: f32 = 272.0;
@@ -968,13 +967,15 @@ fn segment(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<gpu
         .items_center()
         .rounded(px(6.0))
         .cursor_pointer()
-        .when(on, |d| d.bg(style::text()))
+        // The kit's latched segment (os-files' key cap, without a seam inside the well's).
+        .when(on, |d| d.bg(style::key()))
         .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
-        .child(label(t(text), if on { style::bg() } else { style::muted() }))
+        .child(label(t(text), if on { style::text() } else { style::muted() }))
 }
 
+/// A well of segments on the desk with a seam (the kit's `well`, at this row's height).
 fn segmented() -> gpui::Div {
-    div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(style::key())
+    div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(style::bg()).border_1().border_color(style::edge())
 }
 
 /// A fill bar; `alert` in the alert red.
@@ -984,8 +985,9 @@ fn meter(frac: f32, alert: bool) -> gpui::Div {
     div().h(px(6.0)).w_full().rounded_full().bg(style::dot_off_tile()).child(div().h_full().w(gpui::relative(f)).rounded_full().bg(ink))
 }
 
+/// os-files' raised pane (`kit::pane`), padded like a section.
 fn panel() -> gpui::Div {
-    div().p(px(14.0)).flex().flex_col().gap(px(10.0)).rounded(px(style::RADIUS_PANEL)).bg(style::tile())
+    kit::pane().p(px(kit::m::SECTION_PAD)).flex().flex_col().gap(px(10.0))
 }
 
 fn head(ic: Icon, text: &'static str) -> gpui::Div {
@@ -993,7 +995,8 @@ fn head(ic: Icon, text: &'static str) -> gpui::Div {
 }
 
 fn input_box(input: &Entity<TextInput>) -> gpui::Div {
-    div().h(px(30.0)).px(px(10.0)).flex().items_center().rounded(px(style::RADIUS)).bg(style::key()).child(div().flex_1().min_w_0().child(input.clone()))
+    // os-files' edit field: sunken on the desk with a seam.
+    kit::sunken().h(px(30.0)).px(px(10.0)).flex().items_center().child(div().flex_1().min_w_0().child(input.clone()))
 }
 
 fn verdict_cell(v: fit::Verdict) -> gpui::Div {
@@ -1007,8 +1010,10 @@ fn verdict_cell(v: fit::Verdict) -> gpui::Div {
 }
 
 impl Models {
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = div().flex().items_center().gap(px(4.0)).children(Tab::ALL.iter().enumerate().map(|(i, tab)| {
+    /// os-files' header: the focus dot, the tabs as its keys with words (latched: a key cap with the
+    /// lit seam), refresh and the window keys.
+    fn render_header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = kit::cluster().children(Tab::ALL.iter().enumerate().map(|(i, tab)| {
             let on = self.tab == *tab;
             let tab = *tab;
             div()
@@ -1018,8 +1023,10 @@ impl Models {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .rounded(px(9.0))
+                .rounded(px(kit::m::KEY_R))
                 .cursor_pointer()
+                .border_1()
+                .border_color(if on { gpui::Hsla::from(style::edge_lit()) } else { gpui::transparent_black() })
                 .when(on, |d| d.bg(style::key()))
                 .hover(|s| s.bg(style::key_hover()))
                 .tooltip(tip_keys(t(tab.key()), ["CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4", "CTRL 5"][i]))
@@ -1033,23 +1040,11 @@ impl Models {
                     cx.notify();
                 }))
         }));
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .border_b_1()
-            .border_color(style::edge())
-            .child(dotmatrix::dot_icon(dotmatrix::MODELS, 2.0, style::text(), style::dot_off()))
-            .child(div().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t("title")))
-            .child(div().w(px(12.0)))
+        kit::title_strip(focused)
             .child(tabs)
-            .child(div().flex_1())
-            .child(key("m-refresh", Icon::Refresh, "refresh", style::muted()).on_click(cx.listener(|this, _e, _w, cx| this.refresh(true, cx))))
-            .child(div().flex_none().w(px(6.0)))
-            .child(chrome::window_controls())
+            .child(kit::spacer())
+            .child(Key::new("m-refresh", Icon::Refresh, t("refresh")).el().on_click(cx.listener(|this, _e, _w, cx| this.refresh(true, cx))))
+            .child(kit::window_keys())
     }
 
     // ---------------------------------------------------------- the machine column
@@ -1867,7 +1862,7 @@ impl Models {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div().h(px(STATUS_H)).flex_none().px(px(PAD + 4.0)).flex().items_center().gap(px(12.0)).border_t_1().border_color(style::edge());
+        let base = kit::status_bar();
         if let Some(c) = &self.confirm {
             let (text, yes_icon, yes, destructive) = match c {
                 Confirm::Delete(m) => (format!("{} {m}?", t("delete_ask")), Icon::Trash, t("delete"), true),
@@ -1923,7 +1918,7 @@ fn compact(n: u64) -> String {
 }
 
 impl Render for Models {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.last_drawn = Instant::now();
         div()
             .id("os-models")
@@ -1934,7 +1929,7 @@ impl Render for Models {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
-            .child(self.render_header(cx))
+            .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_main(cx))))
             .child(self.render_status(cx))
     }
