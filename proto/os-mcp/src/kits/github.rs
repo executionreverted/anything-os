@@ -19,7 +19,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "ghnotes", about: "unread GitHub notifications", params: &[], sizes: &["2x1", "2x2"], build: notes },
     Kit { id: "ghactivity", about: "PRs and issues opened, a streak of days", params: &[], sizes: &["2x2", "2x1"], build: activity },
     Kit { id: "ghmine", about: "my repos by last push, one key opens GitHub", params: &[], sizes: &["2x2", "2x1", "3x2"], build: mine },
-    Kit { id: "ghfeed", about: "one repo's events: pushes, PRs, issues, releases", params: &[p("repo", P::Text)], sizes: &["3x2", "2x2"], build: feed },
+    Kit { id: "ghfeed", about: "one repo's events: pushes, PRs, issues, releases", params: &[p("repo", P::Text)], sizes: &["3x2", "2x2", "2x1"], build: feed },
 ];
 
 const QUEUES: &[&str] = &["mine", "review"];
@@ -378,7 +378,10 @@ fn feed(cx: &Cx) -> Result<Value, String> {
             kv(cx.t("Releases", "Sürümler"), "{{releases}}"),
         ] }),
     );
-    let body = if cx.wide() {
+    let body = if cx.rows() == 1 {
+        // The strip: the newest two events.
+        row(vec![(11, el("List", json!({ "key": "events", "items": "{{items|take:2}}", "empty": empty }))), (1, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))])
+    } else if cx.wide() {
         row(vec![(5, counts), (6, el("List", json!({ "key": "events", "items": "{{items|take:7}}", "empty": empty }))), (1, open(cx, cx.t("Open on GitHub", "GitHub'da aç"), &url))])
     } else {
         col(vec![

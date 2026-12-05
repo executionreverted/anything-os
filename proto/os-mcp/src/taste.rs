@@ -786,11 +786,14 @@ fn lines(chars: usize, size: f32, width: f32) -> usize {
     ((chars as f32 * size * SANS_EM / width.max(size)).ceil() as usize).max(1)
 }
 
-/// Rows in an items prop: the array's length, or N of a `take:N` binding (5 otherwise).
+/// Rows in an items prop: the array's length, N of a `take:N` binding or of an expression that ends
+/// in `slice(…, 0, N)` (5 otherwise).
 fn rows(el: &Value, k: &str) -> f32 {
+    let lead = |n: &str| n.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok();
     match prop(el, k) {
         Value::Array(a) => a.len() as f32,
-        Value::String(s) => s.split("take:").nth(1).and_then(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).unwrap_or(5.0),
+        Value::String(s) if s.starts_with("{{=") && s.contains("slice(") => s.rsplit_once(", 0,").and_then(|(_, n)| lead(n)).unwrap_or(5.0),
+        Value::String(s) => s.split("take:").nth(1).and_then(lead).unwrap_or(5.0),
         _ => 0.0,
     }
 }
@@ -896,7 +899,8 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         "Code" => s(el, "text").lines().count().clamp(1, 8) as f32 * 18.0 + 20.0,
         "Metric" => metric_h(el, w, h, &text_of(prop(el, "value")), false),
         "Delta" => metric_h(el, w, h, &text_of(prop(el, "value")), true),
-        "Countdown" => metric_h(el, w, h, "0:00", true),
+        // A one-row Countdown drops its sentence line (os-genui time.rs, COUNTDOWN_LINE_MIN).
+        "Countdown" => metric_h(el, w, h, "0:00", h >= 80.0),
         // A numeral as wide as its box fills it, whatever its height.
         "Display" => {
             let label = if s(el, "label").is_empty() { 0.0 } else { LABEL_LINE + 10.0 };

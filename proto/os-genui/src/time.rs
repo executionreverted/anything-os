@@ -167,6 +167,9 @@ pub(crate) fn marked_days(el: &Value, year: i32, month: u32) -> Vec<u32> {
 /// The smallest Calendar cell inside a tile, and the largest anywhere.
 pub(crate) const CAL_MIN_CELL: f32 = 9.0;
 pub(crate) const CAL_MAX_CELL: f32 = 36.0;
+/// The box height a Countdown needs for its sentence line (IN 2 H 05 MIN) under the time left.
+pub const COUNTDOWN_LINE_MIN: f32 = 80.0;
+
 /// The weekday-initials row with its gap.
 pub(crate) const CAL_HEAD: f32 = 18.0;
 /// Day numbers are drawn from this cell size up; smaller cells are dots.
@@ -174,7 +177,12 @@ const CAL_NUMBERS: f32 = 16.0;
 
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn countdown(&self, el: &Value, path: &str) -> AnyElement {
-        self.metric(&countdown_metric(el, now(), self.sc.lang), path)
+        let mut m = countdown_metric(el, now(), self.sc.lang);
+        // A one-row tile has room for the time left, not the sentence under it.
+        if self.host.body().1 < COUNTDOWN_LINE_MIN {
+            m["props"]["delta"] = json!("");
+        }
+        self.metric(&m, path)
     }
 
     /// A day (or few days) schedule: a time column, the items and a hairline at the current time.

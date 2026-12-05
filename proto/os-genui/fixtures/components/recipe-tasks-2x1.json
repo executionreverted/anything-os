@@ -1,0 +1,30 @@
+{
+  "size": "2x1",
+  "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "left",
+          "label": "Open",
+          "span": 4,
+          "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}"
+        },
+        "type": "Metric"
+      },
+      {
+        "props": {
+          "empty": "Nothing to do",
+          "items": "{{= slice(map(filter(state.tasks, x => !x.done), x => x.text), 0, 2)}}",
+          "key": "next",
+          "span": 8
+        },
+        "type": "List"
+      }
+    ],
+    "props": {
+      "columns": 12,
+      "gap": 16
+    },
+    "type": "Grid"
+  }
+}

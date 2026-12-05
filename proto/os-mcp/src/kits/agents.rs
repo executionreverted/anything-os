@@ -8,11 +8,11 @@ use serde_json::{json, Value};
 pub const KITS: &[Kit] = &[
     Kit { id: "agentnow", about: "the agent now: working or idle, context, last action", params: &[], sizes: &["2x2", "2x1"], build: now },
     Kit { id: "agentbudget", about: "agent runs from automations today against the cap", params: &[], sizes: &["2x2", "2x1"], build: budget },
-    Kit { id: "agentmodels", about: "the model each kind of turn uses", params: &[], sizes: &["2x2"], build: models },
+    Kit { id: "agentmodels", about: "the model each kind of turn uses", params: &[], sizes: &["2x2", "2x1"], build: models },
     Kit { id: "agentjobs", about: "the next scheduled automations", params: &[], sizes: &["2x2", "2x1"], build: jobs },
     Kit { id: "agentmemory", about: "what the agent remembers, the newest", params: &[], sizes: &["2x2", "2x1"], build: memory },
     Kit { id: "agentledger", about: "what the agent did today, and what can be undone", params: &[], sizes: &["2x2", "2x1"], build: ledger },
-    Kit { id: "agentsessions", about: "Claude Code, Codex and OpenCode running now", params: &[], sizes: &["2x2"], build: sessions },
+    Kit { id: "agentsessions", about: "Claude Code, Codex and OpenCode running now", params: &[], sizes: &["2x2", "2x1"], build: sessions },
 ];
 
 /// The widgets whose source is the `os-mcp agent-state` command.
@@ -84,6 +84,9 @@ fn budget(cx: &Cx) -> Result<Value, String> {
 fn models(cx: &Cx) -> Result<Value, String> {
     let item = |i: usize, en: &'static str, tr: &'static str| kv(cx.t(en, tr), &format!("{{{{rows[{i}].value}}}}"));
     let tasks = el("KeyValue", json!({ "key": "models", "items": [item(0, "Chat", "Sohbet"), item(1, "Background", "Arka plan"), item(2, "Automation", "Otomasyon")] }));
+    if cx.rows() == 1 {
+        return Ok(json!({ "title": cx.t("Agent models", "Ajan modelleri"), "spec": tasks, "source": source("models", 300) }));
+    }
     let head = el("Heading", json!({ "key": "head", "text": cx.t("Fallback order", "Yedek sırası"), "level": 3 }));
     let chain = el("List", json!({ "key": "chain", "items": "{{chain|take:3}}", "empty": cx.t("No providers on", "Açık sağlayıcı yok") }));
     Ok(json!({ "title": cx.t("Agent models", "Ajan modelleri"), "spec": col(vec![tasks, head, chain]), "source": source("models", 300) }))
@@ -156,7 +159,11 @@ fn ledger(cx: &Cx) -> Result<Value, String> {
 
 fn sessions(cx: &Cx) -> Result<Value, String> {
     let each = el("KeyValue", json!({ "key": "each", "items": [kv("Claude Code", "{{claude}}"), kv("Codex", "{{codex}}"), kv("OpenCode", "{{opencode}}")] }));
-    let body = col(vec![el("Display", json!({ "key": "total", "label": cx.t("Agents running", "Çalışan ajan"), "value": "{{total}}" })), each]);
+    let body = if cx.rows() == 1 {
+        row(vec![(4, el("Metric", json!({ "key": "total", "label": cx.t("Running", "Çalışan"), "value": "{{total}}" }))), (8, each)])
+    } else {
+        col(vec![el("Display", json!({ "key": "total", "label": cx.t("Agents running", "Çalışan ajan"), "value": "{{total}}" })), each])
+    };
     Ok(json!({ "title": cx.t("Coding agents", "Kodlama ajanları"), "spec": body, "source": source("sessions", 15) }))
 }
 

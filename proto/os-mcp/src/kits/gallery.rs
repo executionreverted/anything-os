@@ -19,25 +19,25 @@ const FITS: &[&str] = &["cover", "contain"];
 const TONES: &[&str] = &["color", "mono"];
 
 pub const KITS: &[Kit] = &[
-    Kit { id: "today", about: "big date and the reminders ahead", params: &[], sizes: &["2x2", "4x2"], build: today },
+    Kit { id: "today", about: "big date and the reminders ahead", params: &[], sizes: &["2x2", "4x2", "2x1"], build: today },
     Kit { id: "progress", about: "share of the day|week|month|year gone, as a dot grid", params: &[p("span", P::Choice(SPANS))], sizes: &["2x1", "2x2"], build: progress },
     Kit { id: "moon", about: "the moon's phase in dots", params: &[], sizes: &["2x2", "2x1"], build: moon },
     Kit { id: "ring", about: "cpu|memory|disk|battery as a ring of dots", params: &[p("metric", P::Choice(METRICS))], sizes: &["2x1", "1x1", "2x2"], build: ring },
     Kit { id: "volume", about: "output volume as a dot column, with keys", params: &[], sizes: &["2x1", "1x1", "2x2"], build: volume },
     Kit { id: "launch", about: "icon keys that open apps and folders", params: &[], sizes: &["2x1"], build: launch },
-    Kit { id: "until", about: "days and hours to a moment (to, label)", params: &[p("to", P::Text), p("label", P::Text)], sizes: &["2x2"], build: until },
+    Kit { id: "until", about: "days and hours to a moment (to, label)", params: &[p("to", P::Text), p("label", P::Text)], sizes: &["2x2", "2x1", "1x1"], build: until },
     Kit { id: "zones", about: "the time in one or two places", params: &[p("zones", P::List), p("labels", P::List)], sizes: &["2x1", "1x1"], build: zones },
     Kit { id: "uptime", about: "how long the machine has been up", params: &[], sizes: &["2x1", "1x1", "2x2"], build: uptime },
     Kit { id: "network", about: "download and upload speed", params: &[], sizes: &["2x1", "1x1", "2x2"], build: network },
-    Kit { id: "processes", about: "the busiest processes right now", params: &[], sizes: &["2x2"], build: processes },
+    Kit { id: "processes", about: "the busiest processes right now", params: &[p("count", P::Num)], sizes: &["2x2", "2x1"], build: processes },
     Kit { id: "brightness", about: "screen brightness with icon keys", params: &[], sizes: &["2x1"], build: brightness },
     Kit { id: "mic", about: "microphone level and mute key", params: &[], sizes: &["2x1"], build: mic },
     Kit { id: "folder", about: "files in Downloads|Documents|Pictures|Desktop|Music", params: &[p("dir", P::Choice(DIRS))], sizes: &["2x1", "2x2"], build: folder },
     Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["2x1", "2x2"], build: chance },
     Kit { id: "since", about: "days since something, one key resets", params: &[p("label", P::Text)], sizes: &["2x1", "2x2"], build: since },
     Kit { id: "dateinfo", about: "week number and day of the year", params: &[], sizes: &["2x1", "1x1"], build: dateinfo },
-    Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2"], build: month },
-    Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2"], build: tick },
+    Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2", "2x1"], build: month },
+    Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2", "2x1"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::Links)], sizes: &["2x1"], build: sites },
@@ -81,11 +81,23 @@ pub fn line() -> String {
 const TODAY_CMD: &str = "f=\"$HOME/.local/state/os-shell/reminders.json\"; if [ -s \"$f\" ]; then printf '{\"items\":%s}' \"$(cat \"$f\")\"; else printf '{\"items\":[]}'; fi";
 
 fn today(cx: &Cx) -> Result<Value, String> {
-    let date = el("Display", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }));
-    let rows = if cx.wide() { 6 } else { 3 };
+    let date = if cx.rows() == 1 {
+        el("Metric", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }))
+    } else {
+        el("Display", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }))
+    };
+    let rows = if cx.rows() == 1 { 1 } else if cx.wide() { 6 } else { 3 };
     let agenda = el("Agenda", json!({ "key": "next", "items": format!("{{{{items|take:{rows}}}}}"), "when": "len(data.items) > 0" }));
     let none = el("Text", json!({ "key": "none", "text": cx.t("Nothing reminded today", "Bugün hatırlatma yok"), "tone": "muted", "when": "len(data.items) == 0" }));
-    let spec = if cx.wide() { row(vec![(5, date), (7, col(vec![agenda, none]))]) } else { col(vec![date, agenda, none]) };
+    let spec = if cx.rows() == 1 {
+        // The strip: the date and the next reminder (a List keeps its own empty line).
+        let next = el("List", json!({ "key": "next", "icon": "bell", "items": "{{items|take:1|pluck:text}}", "empty": cx.t("Nothing reminded today", "Bugün hatırlatma yok") }));
+        row(vec![(5, date), (7, next)])
+    } else if cx.wide() {
+        row(vec![(5, date), (7, col(vec![agenda, none]))])
+    } else {
+        col(vec![date, agenda, none])
+    };
     Ok(json!({ "title": cx.t("Today", "Bugün"), "spec": spec, "source": { "command": TODAY_CMD, "every": 60 } }))
 }
 
@@ -438,7 +450,13 @@ fn network(cx: &Cx) -> Result<Value, String> {
 const PROCESSES_CMD: &str = r#"LC_ALL=C top -bn2 -d0.5 -w 512 | awk '/^top -/{f++; h=0; next} f==2 && h && $12!="top" && $12!~/^(kworker|ksoftirqd|kswapd|rcu_|migration)/ {a[$12]+=$9} f==2 && /^ *PID/{h=1} END{for(n in a) if(a[n]>=0.1) printf "%.1f %s\n", a[n], n}' | sort -rn | head -n 7 | awk 'BEGIN{printf "{\"rows\":["} {n=$2; gsub(/[^A-Za-z0-9._+-]/,"",n); printf "%s{\"key\":\"%s\",\"value\":\"%s %%\"}", (c++?",":""), n, $1} END{printf "]}"}'"#;
 
 fn processes(cx: &Cx) -> Result<Value, String> {
-    let list = el("KeyValue", json!({ "key": "busy", "items": "{{rows}}" }));
+    // How many to show (Edit): as many as the tile holds, two on the strip.
+    let most = if cx.rows() == 1 { 3 } else { 5 };
+    let n = cx.num("count").map(|n| n.round().clamp(1.0, most as f64) as usize).unwrap_or(most);
+    let list = el("KeyValue", json!({ "key": "busy", "items": format!("{{{{rows|take:{n}}}}}") }));
+    if cx.rows() == 1 {
+        return Ok(json!({ "title": cx.t("Processes", "İşlemler"), "spec": list, "source": { "command": PROCESSES_CMD, "every": 5 } }));
+    }
     let head = el("Heading", json!({ "key": "head", "text": cx.t("Busiest now, share of one core", "En yoğunlar, çekirdek payı"), "level": 3 }));
     Ok(json!({ "title": cx.t("Processes", "İşlemler"), "spec": col(vec![head, list]), "source": { "command": PROCESSES_CMD, "every": 5 } }))
 }
@@ -588,6 +606,11 @@ fn dateinfo(cx: &Cx) -> Result<Value, String> {
 
 /// A day pressed opens the tile's edit sheet on that day's reminders (set through `remind`).
 fn month(cx: &Cx) -> Result<Value, String> {
+    if cx.rows() == 1 {
+        // The strip: today's date, large.
+        let date = el("Display", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }));
+        return Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": date }));
+    }
     Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": el("Calendar", json!({ "key": "month", "edit": "day" })) }))
 }
 
@@ -603,8 +626,8 @@ fn tick(cx: &Cx) -> Result<Value, String> {
     if items.is_empty() {
         items = TICK_ITEMS.iter().map(|s| s.to_string()).collect();
     }
-    let per = if cx.rows() == 1 { 2 } else { 8 };
-    let lists: Vec<Value> = items.chunks(per).take(if cx.rows() == 1 { 2 } else { 1 }).enumerate().map(|(i, part)| el("Checklist", json!({ "key": format!("t{i}"), "items": part }))).collect();
+    let per = if cx.rows() == 1 { 3 } else { 8 };
+    let lists: Vec<Value> = items.chunks(per).take(1).enumerate().map(|(i, part)| el("Checklist", json!({ "key": format!("t{i}"), "items": part }))).collect();
     let spec = if lists.len() == 1 { lists.into_iter().next().unwrap_or(Value::Null) } else { row(lists.into_iter().map(|l| (6, l)).collect()) };
     Ok(json!({ "title": cx.text_or("title", "Groceries", "Market"), "spec": spec, "acts": super::checklist_acts() }))
 }

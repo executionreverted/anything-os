@@ -266,7 +266,7 @@ pub const RECIPES: &[Recipe] = &[
         name: "tasks",
         about: "a to-do list the user adds to: a field, saved tasks with ticks, edit (press a row) and delete",
         fields: &[f("placeholder", Kind::Words)],
-        sizes: &["2x2", "3x2"],
+        sizes: &["2x2", "3x2", "2x1"],
         default_size: "2x2",
         defaults: &[],
         source: None,
@@ -983,13 +983,22 @@ fn quicknote(cx: &Cx) -> Value {
         "placeholder": placeholder,
         "do": [{ "write": file, "line": "='- ' + state.line" }, { "clear": "line" }]
     }));
-    let n = if cx.rows == 1 { 1 } else { 6 };
-    let latest = el("List", json!({ "key": "latest", "icon": "file-text", "items": format!("{{{{tail|tail:{n}}}}}") }));
+    if cx.rows == 1 {
+        // The strip: the field, and the last line written under it.
+        return row(vec![(7, field), (5, el("Text", json!({ "key": "latest", "text": "{{tail|last}}", "tone": "muted" })))]);
+    }
+    let latest = el("List", json!({ "key": "latest", "icon": "file-text", "items": "{{tail|tail:6}}" }));
     col(vec![field, latest])
 }
 
 /// Tasks the user adds: a form of one field, and the saved tasks with ticks, newest first.
 fn tasks(cx: &Cx) -> Value {
+    if cx.rows == 1 {
+        // The strip: how many are open and the next two (the larger tile adds and ticks them).
+        let left = el("Metric", json!({ "key": "left", "label": cx.t("Open", "Açık"), "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}" }));
+        let next = el("List", json!({ "key": "next", "items": "{{= slice(map(filter(state.tasks, x => !x.done), x => x.text), 0, 2)}}", "empty": cx.t("Nothing to do", "Yapılacak yok") }));
+        return row(vec![(4, left), (8, next)]);
+    }
     let placeholder = match cx.word("placeholder") {
         p if p.is_empty() => cx.t("New task", "Yeni görev").to_string(),
         p => p,
@@ -1036,7 +1045,9 @@ fn todo(cx: &Cx) -> Value {
 }
 
 fn countdown(cx: &Cx) -> Value {
-    let left = el("Countdown", json!({ "key": "left", "to": cx.text("to"), "label": cx.text("label"), "done": cx.text("done") }));
+    // On one row the tile's title names the moment; the face is the time left alone.
+    let label = if cx.rows == 1 { Value::Null } else { cx.text("label") };
+    let left = el("Countdown", json!({ "key": "left", "to": cx.text("to"), "label": label, "done": cx.text("done") }));
     let month = el("Calendar", json!({ "key": "month", "month": cx.text("to"), "marked": [cx.text("to")] }));
     match (cx.rows, cx.cols) {
         (1, _) => left,

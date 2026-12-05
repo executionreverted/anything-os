@@ -26,23 +26,25 @@
             }
           ],
           "key": "line",
-          "placeholder": "Add a note"
+          "placeholder": "Add a note",
+          "span": 7
         },
         "type": "Input"
       },
       {
         "props": {
-          "icon": "file-text",
-          "items": "{{tail|tail:1}}",
-          "key": "latest"
+          "key": "latest",
+          "span": 5,
+          "text": "{{tail|last}}",
+          "tone": "muted"
         },
-        "type": "List"
+        "type": "Text"
       }
     ],
     "props": {
-      "direction": "vertical",
+      "columns": 12,
       "gap": 16
     },
-    "type": "Stack"
+    "type": "Grid"
   }
 }

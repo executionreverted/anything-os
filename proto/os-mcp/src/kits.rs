@@ -122,8 +122,8 @@ pub const KITS: &[Kit] = &[
         build: stat,
     },
     Kit { id: "links", about: "keys opening [{label,url}] or urls", params: &[req("links", P::Links)], sizes: &["2x1", "3x1", "2x2"], build: links },
-    Kit { id: "kanban", about: "cards with a status", params: &[p("columns", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: kanban },
-    Kit { id: "reading", about: "titles, ticked when read", params: &[p("placeholder", P::Text), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: reading },
+    Kit { id: "kanban", about: "cards with a status", params: &[p("columns", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2", "2x1"], build: kanban },
+    Kit { id: "reading", about: "titles, ticked when read", params: &[p("placeholder", P::Text), p("collection", P::Text)], sizes: &["2x2", "3x2", "2x1"], build: reading },
     Kit { id: "calculator", about: "keys, result and history; units and conversions (wide: a field for typed questions)", params: &[], sizes: &[], build: calculator },
     Kit { id: "converter", about: "pair km-mi|kg-lb|c-f|m-ft|cm-in|l-gal or reversed for one fixed pair; without pair the user picks the units", params: &[p("pair", P::Choice(PAIR_IDS))], sizes: &["2x1", "3x1", "2x2"], build: converter },
     Kit { id: "worldclock", about: "IANA zones (Europe/London)", params: &[req("zones", P::List), p("labels", P::List)], sizes: &["2x1", "3x1", "2x2"], build: worldclock },
@@ -762,6 +762,23 @@ fn kanban(cx: &Cx) -> Result<Value, String> {
     ] });
     let cards = d.records(json!({ "fields": ["text", "status"], "load": "card", "delete": true, "empty": cx.t("No cards yet", "Henüz kart yok") }));
     let count = el("Metric", json!({ "key": "count", "label": cx.t("Cards", "Kart"), "value": format!("{{{{= len({rows})}}}}") }));
+    // The strip: the cards in each column, as chips.
+    let per_column = || {
+        let chips: Vec<Value> = columns
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, c)| {
+                let c = c.replace(['\'', '\\'], "");
+                el("Badge", json!({ "key": format!("col{i}"), "text": format!("{{{{= '{c} ' + len(filter({rows}, x => x.status == '{c}'))}}}}") }))
+            })
+            .collect();
+        json!({ "type": "Stack", "props": { "key": "columns", "direction": "vertical", "gap": 4 }, "children": chips })
+    };
+    if cx.rows() == 1 {
+        let fields = json!([{ "name": "text", "type": "text", "required": true }, { "name": "status", "type": "text" }]);
+        return Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": row(vec![(4, count), (8, per_column())]) }), fields));
+    }
     let spec = if cx.wide() { row(vec![(5, col(vec![form, count])), (7, cards)]) } else { col(vec![form, cards]) };
     let fields = json!([{ "name": "text", "type": "text", "required": true }, { "name": "status", "type": "text" }]);
     Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": spec }), fields))
@@ -775,7 +792,11 @@ fn reading(cx: &Cx) -> Result<Value, String> {
     ] });
     let books = d.records(json!({ "fields": ["title", "ts"], "check": "read", "load": "book", "delete": true, "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
     let left = el("Metric", json!({ "key": "left", "label": cx.t("To read", "Okunacak"), "value": format!("{{{{= len({rows}) - sum({rows}, 'read')}}}}") }));
-    let spec = if cx.wide() { row(vec![(5, col(vec![form, left])), (7, books)]) } else { col(vec![form, books]) };
+    let spec = if cx.rows() == 1 {
+        // The strip: how many are left and the next two (the larger tile adds and ticks them).
+        let next = el("List", json!({ "key": "next", "items": format!("{{{{= slice(map(filter({rows}, x => !x.read), x => x.title), 0, 2)}}}}"), "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
+        row(vec![(4, left), (8, next)])
+    } else if cx.wide() { row(vec![(5, col(vec![form, left])), (7, books)]) } else { col(vec![form, books]) };
     let fields = json!([{ "name": "title", "type": "text", "required": true }, { "name": "read", "type": "bool" }]);
     let mut out = json!({ "title": cx.t("Reading", "Okuma listesi"), "spec": spec });
     if d.collection.is_none() {
@@ -823,9 +844,15 @@ fn converter_pick(cx: &Cx) -> Result<Value, String> {
     let to = format!("{{{{= (state.rev ? {ua} : {ub}){at}}}}}");
     let options: Vec<Value> = pairs.iter().enumerate().map(|(i, p)| json!({ "value": i.to_string(), "label": format!("{} {}", p.1, p.2) })).collect();
     let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
-    let out = el("Display", json!({ "key": "out", "label": to, "value": value }));
     let swap = el("Button", json!({ "icon": "arrow-up-down", "label": cx.t("Swap", "Çevir"), "do": { "set": { "rev": "=!state.rev" } } }));
     let pick = el("Segmented", json!({ "key": "pair", "options": options, "value": "0" }));
+    if cx.size == "2x1" {
+        // The strip: the number and its conversion; the pair is the one picked on the larger tile
+        // (or set in Edit).
+        let out = el("Metric", json!({ "key": "out", "label": to.clone(), "value": value.clone() }));
+        return Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x1", "spec": row(vec![(5, input), (2, swap), (5, out)]) }));
+    }
+    let out = el("Display", json!({ "key": "out", "label": to, "value": value }));
     Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x2",
         "spec": col(vec![row(vec![(10, input), (2, swap)]), out, pick]) }))
 }
@@ -852,10 +879,16 @@ fn worldclock(cx: &Cx) -> Result<Value, String> {
     let metric = |i: usize, z: &str| el("Metric", json!({ "key": format!("z{i}"), "label": label(i, z), "value": format!("{{{{t{i}}}}}"), "delta": format!("{{{{d{i}}}}}") }));
     let size = match cx.size.as_str() {
         "2x2" => "2x2",
+        // The compact strip shows the first two places.
+        "2x1" => "2x1",
         _ if n > 2 => "3x1",
         s => s,
     };
-    let spec = if size == "2x2" {
+    let spec = if size == "2x1" {
+        // Two places, their times alone (the day would not fit under them).
+        let bare = |i: usize, z: &str| el("Metric", json!({ "key": format!("z{i}"), "label": label(i, z), "value": format!("{{{{t{i}}}}}") }));
+        row(zones.iter().take(2).enumerate().map(|(i, z)| (12 / n.min(2), bare(i, z))).collect())
+    } else if size == "2x2" {
         let cells: Vec<(u32, Value)> = zones.iter().enumerate().map(|(i, z)| (if n == 1 { 12 } else { 6 }, metric(i, z))).collect();
         row(cells)
     } else {
