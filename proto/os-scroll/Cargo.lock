@@ -3674,6 +3674,7 @@ dependencies = [
  "gpui-pre",
  "libc",
  "serde_json",
+ "unicode-segmentation",
  "unicode-width",
 ]
 
