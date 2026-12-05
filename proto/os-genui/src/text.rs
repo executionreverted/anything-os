@@ -118,6 +118,7 @@ pub(crate) enum Word {
     CantOpen,
     Lap,
     NoLaps,
+    NoRuns,
     Choose,
     AllDay,
 }
@@ -160,6 +161,16 @@ pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
         (Word::Lap, Lang::Tr) => "Tur",
         (Word::NoLaps, Lang::En) => "Laps show here while it runs",
         (Word::NoLaps, Lang::Tr) => "Turlar çalışırken burada görünür",
+        (Word::NoRuns, Lang::En) => "Press play to start",
+        (Word::NoRuns, Lang::Tr) => "Başlamak için oynata bas",
+    }
+}
+
+/// A Timer's finished runs of the day and their minutes: 3 today, 75 min / Bugün 3, 75 dk.
+pub(crate) fn runs_line(n: usize, mins: i64, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!("{n} today, {mins} min"),
+        Lang::Tr => format!("Bugün {n}, {mins} dk"),
     }
 }
 

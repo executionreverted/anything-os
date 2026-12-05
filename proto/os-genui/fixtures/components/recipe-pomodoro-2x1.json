@@ -4,6 +4,7 @@
     "props": {
       "done": "Break",
       "key": "pomo",
+      "log": "sessions",
       "on_done": [
         {
           "notify": "Focus: time for a break"
@@ -13,7 +14,7 @@
           "value": "=now"
         }
       ],
-      "seconds": 1500
+      "seconds": "{{= (state.mins || 25) * 60}}"
     },
     "type": "Timer"
   }

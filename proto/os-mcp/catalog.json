@@ -494,6 +494,7 @@
         "done": { "type": "text", "desc": "shown when a countdown has ended" },
         "on_done": { "type": "ops", "desc": "operations when a countdown ends, e.g. {\"notify\": \"Break time\"}" },
         "laps": { "type": "boolean", "desc": "a stopwatch: a lap key while it runs, the laps listed under the keys" },
+        "log": { "type": "string", "desc": "a countdown: the state list its on_done appends to ({\"append\": \"runs\", \"value\": \"=now\"}); a tall tile marks today's runs and their minutes under the keys" },
         "tone": { "type": "tone" }
       }
     },

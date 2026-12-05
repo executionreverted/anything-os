@@ -152,7 +152,8 @@ Each is a fault the tile reviews found in real tiles.
 7. **Text keys and zeros on a timer.**
    Wrong: a "Start" pill, a giant "0 Runs today".
    Right: `{"type":"Timer","props":{"key":"w","mode":"stopwatch","laps":true}}` (icon keys, numerals
-   sized to the tile, laps listed under the keys on a tall tile); the secondary fact as a Text.
+   sized to the tile, laps listed under the keys on a tall tile). A countdown's finished runs:
+   `log: "runs"` with `on_done: [{"append": "runs", "value": "=now"}]` marks today's under the keys.
 8. **A number in a sentence.**
    Wrong: `"text": "Humidity 75% and wind 12 km/h"` (refused).
    Right: KeyValue `items:[{"key":"Humidity","value":"{{humidity}}%"},{"key":"Wind","value":"{{wind}}"}]`.

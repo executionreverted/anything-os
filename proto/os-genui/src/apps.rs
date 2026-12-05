@@ -27,7 +27,7 @@ use crate::interact::{Act, CHIP_H, INPUT_H};
 use crate::ops::{self, Arg, Op};
 use crate::props;
 use crate::render::Ren;
-use crate::text::{relative, word, Word};
+use crate::text::{relative, runs_line, word, Word};
 use crate::{GenuiHost, RunState, Tier};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use os_ui::dotmatrix;
@@ -44,6 +44,9 @@ const RECORDS_MAX: usize = 50;
 pub(crate) const TIMER_STACKED: f32 = 110.0;
 /// A Timer's square icon keys.
 pub(crate) const TIMER_KEY: f32 = 34.0;
+/// A finished run's mark under a tall Timer's keys, and the room its count line keeps.
+const RUN_MARK: f32 = 8.0;
+const RUNS_TEXT_W: f32 = 140.0;
 /// The gap between Keypad keys and the smallest and largest key heights in a tile.
 pub(crate) const KEY_GAP: f32 = 6.0;
 pub(crate) const KEY_MIN: f32 = 26.0;
@@ -517,14 +520,21 @@ impl<H: GenuiHost> Ren<'_, H> {
         let laps: Vec<f64> = if laps_on { self.state_at(&format!("{}.laps", props::s(el, "key"))).and_then(Value::as_array).map(|a| a.iter().filter_map(props::as_num).collect()).unwrap_or_default() } else { Vec::new() };
         // A one-row tile puts the keys beside the time.
         let beside = self.sc.compact && bh < TIMER_STACKED;
+        // `log` (a countdown): the state list a finished run is appended to; a tall tile marks today's
+        // runs under the keys.
+        let log = props::s(el, "log");
+        let runs: Option<usize> = (!log.is_empty() && r.left.is_some() && !beside).then(|| {
+            let day = clock_now().today;
+            self.state_at(log).and_then(Value::as_array).map_or(0, |a| a.iter().filter_map(props::as_num).filter(|t| *t >= day).count())
+        });
         let label = props::text(el, "label");
         let has_head = !label.is_empty() || done;
         let head_h = if has_head { 22.0 } else { 0.0 };
         let n_keys = 1.0 + if r.elapsed > 0.0 { 1.0 } else { 0.0 } + if laps_on && r.running { 1.0 } else { 0.0 };
         let keys_w = n_keys * (TIMER_KEY + KEY_GAP);
         let unit_w = if unit.is_some() { 40.0 } else { 0.0 } + if beside { keys_w + 16.0 } else { 0.0 };
-        // The face takes the height the keys (and a stopwatch's laps) leave.
-        let laps_h = if laps_on && !beside { (bh * 0.42).max(0.0) } else { 0.0 };
+        // The face takes the height the keys (and a stopwatch's laps, or the day's runs) leave.
+        let laps_h = if laps_on && !beside { (bh * 0.42).max(0.0) } else { 0.0 } + if runs.is_some() { RECORD_ROW + 8.0 } else { 0.0 };
         let hi = if beside { ((bh - head_h - 6.0) / (7.0 * 1.45)).clamp(2.5, 7.0) } else { ((bh - head_h - TIMER_KEY - 14.0 - laps_h) / (7.0 * 1.45)).clamp(3.0, 10.0) };
         let dot = self.fit_dot(value.chars().count(), bw - 4.0 - unit_w, 2.5, hi);
         let ink = self.value_ink(el, props::red_tone(el));
@@ -572,7 +582,28 @@ impl<H: GenuiHost> Ren<'_, H> {
         if laps_on {
             out = out.child(self.lap_rows(&laps, laps_h));
         }
+        if let Some(n) = runs {
+            let mins = props::num(el, "seconds").unwrap_or(0.0) / 60.0;
+            out = out.child(self.run_marks(n, n as f64 * mins, bw));
+        }
         out.into_any_element()
+    }
+
+    /// Today's finished runs of a Timer: a mark for each and how many, with their minutes; none yet,
+    /// a quiet line that says how to start.
+    fn run_marks(&self, n: usize, mins: f64, width: f32) -> AnyElement {
+        let pal = *self.pal();
+        let lang = self.sc.lang;
+        let row = div().h(px(RECORD_ROW)).flex().items_center().gap(px(10.0));
+        if n == 0 {
+            return row.font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.faint).child(word(Word::NoRuns, lang)).into_any_element();
+        }
+        // As many marks as fit beside the count; the count says the rest.
+        let fit = (((width - RUNS_TEXT_W) / (RUN_MARK + 4.0)).floor().max(1.0)) as usize;
+        let marks = div().flex().flex_none().gap(px(4.0)).children((0..n.min(fit)).map(|_| div().size(px(RUN_MARK)).rounded_full().bg(pal.dot)));
+        row.child(marks)
+            .child(div().flex_none().font_family(style::mono()).text_size(px(style::size::SMALL)).text_color(pal.muted).child(runs_line(n, mins.round() as i64, lang)))
+            .into_any_element()
     }
 
     /// A stopwatch's laps, newest first: the lap's number, its own time and the time so far.

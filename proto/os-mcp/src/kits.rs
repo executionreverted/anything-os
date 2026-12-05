@@ -568,18 +568,17 @@ fn timer(cx: &Cx) -> Result<Value, String> {
         el("Timer", json!({ "key": "watch", "mode": "stopwatch", "laps": cx.rows() > 1 }))
     } else {
         // The minutes are the tile's own (a tall tile steps them; the edit sheet sets where they start).
+        // Every size logs a finished run, so a tile made taller marks the day's runs under its keys.
         el("Timer", json!({ "key": "timer", "mode": "countdown", "seconds": format!("{{{{= (state.mins || {}) * 60}}}}", num_text(minutes)),
-            "done": cx.t("Done", "Bitti"), "on_done": { "notify": format!("{label}: {}", cx.t("time is up", "süre doldu")) } }))
+            "done": cx.t("Done", "Bitti"), "log": "runs",
+            "on_done": [{ "notify": format!("{label}: {}", cx.t("time is up", "süre doldu")) }, { "append": "runs", "value": "=now" }] }))
     };
-    // A tall countdown steps its minutes beside today's finished runs.
+    // A tall countdown: the time, its keys and today's runs, and the minutes stepped under them.
     let spec = if cx.rows() == 1 || mode == "stopwatch" {
         timer
     } else {
-        let runs = el("Metric", json!({ "key": "runs", "label": cx.t("Runs today", "Bugün"), "value": "{{= len(today(state.runs))}}" }));
         let step = el("Stepper", json!({ "key": "mins", "label": cx.t("Minutes", "Dakika"), "min": 1, "max": 180, "value": mins }));
-        let mut t = timer;
-        t["props"]["on_done"] = json!([{ "notify": format!("{label}: {}", cx.t("time is up", "süre doldu")) }, { "append": "runs", "value": "=now" }]);
-        col(vec![t, row(vec![(5, runs), (7, step)])])
+        col(vec![timer, step])
     };
     // The tile's title is the label: the face does not repeat it.
     Ok(json!({ "title": label, "spec": spec }))

@@ -953,6 +953,8 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         // A stopwatch with laps lists them under its keys: a square tile's height (genui TIMER_LAPS_MIN).
         "Timer" if h >= 110.0 && prop(el, "laps").as_bool() == Some(true) && prop(el, "mode").as_str() == Some("stopwatch") => 180.0,
         "Timer" if h < 110.0 => LABEL_LINE + 8.0 + 31.0,
+        // A countdown with a `log` marks the day's runs on a row under its keys (genui run_marks).
+        "Timer" if !s(el, "log").is_empty() => metric_h(el, w, h - 64.0, "25:00", false) + 64.0,
         "Timer" => metric_h(el, w, h - 34.0, "25:00", false) + 34.0,
         "Skeleton" => 48.0,
         // A rotating list: one item in a box two lines tall (one with marquee) over its position dots.

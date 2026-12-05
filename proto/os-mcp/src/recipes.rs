@@ -1049,17 +1049,19 @@ fn tasks(cx: &Cx) -> Value {
     }
 }
 
-/// A countdown of `minutes` that notifies when it ends and logs the session; taller tiles count today's.
+/// A countdown of `minutes` that notifies when it ends and logs the session; a taller tile marks today's
+/// sessions under its keys and steps the minutes.
 fn pomodoro(cx: &Cx) -> Value {
-    let minutes = cx.num("minutes").filter(|m| *m > 0.0 && *m <= 600.0).unwrap_or(25.0);
+    let minutes = cx.num("minutes").filter(|m| *m > 0.0 && *m <= 600.0).unwrap_or(25.0).round();
     // The tile's header already says "Focus": the face shows a label only when one was asked for.
     let asked = cx.word("label");
     let label = if asked.is_empty() { cx.t("Focus", "Odak").to_string() } else { asked.clone() };
     let done = cx.t("Break", "Mola");
     let mut timer = el("Timer", json!({
         "key": "pomo",
-        "seconds": (minutes * 60.0).round() as i64,
+        "seconds": format!("{{{{= (state.mins || {minutes}) * 60}}}}"),
         "done": done,
+        "log": "sessions",
         "on_done": [{ "notify": format!("{label}: {}", cx.t("time for a break", "mola zamanı")) }, { "append": "sessions", "value": "=now" }]
     }));
     if !asked.is_empty() {
@@ -1068,9 +1070,8 @@ fn pomodoro(cx: &Cx) -> Value {
     if cx.rows == 1 {
         return timer;
     }
-    let today = el("Metric", json!({ "key": "today", "label": cx.t("Sessions today", "Bugün"), "value": "{{= len(today(state.sessions))}}" }));
-    let mins = el("Metric", json!({ "key": "minutes", "label": cx.t("Minutes", "Dakika"), "value": format!("{{{{= len(today(state.sessions)) * {minutes}}}}}") }));
-    col(vec![timer, row(vec![(6, today), (6, mins)])])
+    let step = el("Stepper", json!({ "key": "mins", "label": cx.t("Minutes", "Dakika"), "min": 5, "max": 120, "value": minutes as i64 }));
+    col(vec![timer, step])
 }
 
 fn todo(cx: &Cx) -> Value {
