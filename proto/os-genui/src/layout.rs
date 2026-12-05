@@ -58,7 +58,7 @@ impl Est {
 }
 
 /// Lines `text` wraps to at `width`.
-fn lines(m: &dyn Measure, text: &str, size: f32, width: f32, mono: bool) -> usize {
+pub(crate) fn lines(m: &dyn Measure, text: &str, size: f32, width: f32, mono: bool) -> usize {
     let width = width.max(size);
     text.split('\n').map(|l| ((m.advance(l, size, 400, mono) / width).ceil() as usize).max(1)).sum::<usize>().max(1)
 }
@@ -121,6 +121,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             let size = heading_size(el);
             clamped(m, &props::text(el, "text"), size, width, m.line_height(size) * 0.9, clamp(2))
         }
+        "Text" | "Markdown" if props::flag(el, "markdown") => Est::fixed(crate::note::height(&props::text(el, "text"), width, m)),
         "Text" | "Markdown" => {
             let size = text_size(el);
             clamped(m, &props::text(el, "text"), size, width, m.line_height(size), clamp(3))
@@ -307,6 +308,8 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             let head = !props::s(el, "label").is_empty() || !props::s(el, "unit").is_empty();
             Est::fixed(if head { interact::FIELD_LABEL } else { 0.0 } + interact::SLIDER_H)
         }
+        // A note fills what its column leaves (stretch); its smallest box is a text area's.
+        "Input" if props::flag(el, "page") || props::flag(el, "markdown") => Est::fixed(interact::INPUT_AREA_H),
         "Segmented" | "Input" => {
             let label = if props::s(el, "label").is_empty() { 0.0 } else { interact::FIELD_LABEL };
             let field = match ty(el) {
@@ -397,6 +400,7 @@ fn stretch(el: &Value) -> f32 {
     match ty(el) {
         "Display" | "Timer" | "Gauge" => 2.0,
         "Metric" | "Delta" | "Records" | "Chart" | "Pattern" | "Cells" | "Image" | "Ring" | "Sparkline" | "Heatmap" => 1.0,
+        "Input" if props::flag(el, "page") => 1.0,
         "Stack" | "Grid" | "Card" if children(el).iter().any(|c| stretch(c) > 0.0) => 1.0,
         _ => 0.0,
     }

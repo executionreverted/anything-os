@@ -62,12 +62,26 @@ pub struct Field {
     pub cancel: Vec<Op>,
     /// The field is shown only in a state (`when`): when it appears, it takes the keyboard.
     pub autofocus: bool,
+    /// A note (`autosave`): what is typed is kept a moment after the typing stops and when the field lets
+    /// go of the keyboard; Escape only leaves the field (nothing is put back) and Enter breaks the line.
+    pub autosave: bool,
+    /// The rows of text the field shows at most (it scrolls past them); 0 for the usual (1, or 3 in a
+    /// text area).
+    pub rows: usize,
 }
 
 impl Field {
-    /// The same element (its value aside): the host keeps its editor and only refreshes the text.
+    /// The same element (its value and its rows aside): the host keeps its editor, refreshes the text and
+    /// sets the rows (a note tile resized keeps its editor, caret and undo).
     pub fn same_element(&self, other: &Field) -> bool {
-        Field { value: String::new(), ..self.clone() } == Field { value: String::new(), ..other.clone() }
+        let bare = |f: &Field| Field { value: String::new(), rows: 0, ..f.clone() };
+        bare(self) == bare(other)
+    }
+
+    /// The change an autosave makes: the text as typed (a note keeps its spacing and line ends), kept
+    /// quietly (no sentence to the agent: the heartbeat reads notes).
+    pub fn keep(&self, text: String) -> Change {
+        Change { artifact: self.artifact.clone(), key: self.key.clone(), value: Value::String(text), tell: None, commit: true }
     }
 
     /// Escape: the kept text goes back into the field (a `live` field's draft too), then `cancel` runs.
@@ -79,6 +93,16 @@ impl Field {
     pub fn submit(&self, text: String) -> Change {
         let tell = self.agent.then(|| format!("Tile \"{}\": the user entered \"{text}\" in {}.", self.artifact, self.subject));
         Change { artifact: self.artifact.clone(), key: self.key.clone(), value: Value::String(text), tell, commit: true }
+    }
+}
+
+/// A Checklist's box: outlined, or filled with a check when done (a note's `- [x]` too).
+pub(crate) fn tick(done: bool, pal: &crate::Palette) -> gpui::Div {
+    let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    if done {
+        tick.bg(pal.fg).border_color(pal.fg).child(icon(Icon::Check, 11.0, pal.bg))
+    } else {
+        tick.border_color(pal.faint)
     }
 }
 
@@ -331,8 +355,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let (agent, artifact, key, subject) = (tells_agent(el), self.sc.artifact.to_string(), self.field_key(el), subject(el));
         let compact = self.sc.compact;
         let rows = items.into_iter().enumerate().map(|(i, (id, text, done))| {
-            let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
-            let tick = if done { tick.bg(pal.fg).border_color(pal.fg).child(icon(Icon::Check, 11.0, pal.bg)) } else { tick.border_color(pal.faint) };
+            let tick = tick(done, &pal);
             let mut label = div().flex_1().min_w_0().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(if done { pal.muted } else { pal.fg }).child(text.clone());
             if done {
                 label = label.line_through();
@@ -569,7 +592,13 @@ impl<H: GenuiHost> Ren<'_, H> {
             multiline,
             cancel,
             autofocus: props::get(el, "when").is_some(),
+            autosave: props::flag(el, "autosave"),
+            rows: 0,
         };
+        // A note: the field is the page (no frame), rendered Markdown until it is clicked.
+        if props::flag(el, "page") || props::flag(el, "markdown") {
+            return self.note(el, path, field, cx);
+        }
         let placeholder = field.placeholder.clone();
         let body = match self.host.text_input(field, cx) {
             Some(editor) => editor,
@@ -655,6 +684,8 @@ mod tests {
             multiline: false,
             cancel: Vec::new(),
             autofocus: false,
+            autosave: false,
+            rows: 0,
         };
         let c = f.submit("Rome".into());
         assert_eq!(c.tell.as_deref(), Some("Tile \"trip\": the user entered \"Rome\" in City."));
@@ -664,8 +695,12 @@ mod tests {
         let back = f.restore();
         assert!(back.value == json!("Oslo") && back.tell.is_none() && !back.commit);
         assert!(Field { live: true, ..f.clone() }.restore().commit);
-        // A new value is the same field (the editor stays); another key is not.
+        // A new value is the same field (the editor stays), and so are other rows (a resized note); another key is not.
         assert!(f.same_element(&Field { value: "Rome".into(), ..f.clone() }));
+        assert!(f.same_element(&Field { rows: 9, ..f.clone() }));
+        // An autosave keeps the text as typed, quietly.
+        let kept = Field { agent: true, ..f.clone() }.keep("  a\n- b\n".into());
+        assert!(kept.commit && kept.tell.is_none() && kept.value == json!("  a\n- b\n"));
         assert!(!f.same_element(&Field { key: "town".into(), ..f.clone() }));
     }
 

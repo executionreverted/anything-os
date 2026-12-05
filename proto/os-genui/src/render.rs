@@ -147,6 +147,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Grid" => self.grid(el, path, cx),
             "Button" => self.button(el, path, cx),
             "Heading" => self.heading(el, path, cx),
+            "Text" | "Markdown" if props::flag(el, "markdown") => self.markdown_text(el, path, cx),
             "Text" | "Markdown" => self.text(el, path, cx),
             "Quote" => self.quote(el, path),
             "Code" => self.code(el),

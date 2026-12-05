@@ -30,6 +30,7 @@ pub mod apps;
 mod cards;
 mod lists;
 mod motion;
+pub mod note;
 mod numbers;
 mod paint;
 mod props;
@@ -172,6 +173,18 @@ pub trait GenuiHost: Sized + 'static {
     /// An editable single-line field for an Input element. Hosts without a keyboard (os-proof, the
     /// contact sheet) return None and the field is drawn read-only.
     fn text_input(&self, _field: Field, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
+    /// Is a note's editor open (a Markdown Input shows its source while the user edits it, the rendered
+    /// text otherwise)? Hosts without a keyboard never edit.
+    fn field_editing(&self, _artifact: &str, _key: &str) -> bool {
+        false
+    }
+    /// The rendered note was clicked: open its editor and give it the keyboard.
+    fn edit_field(&mut self, _artifact: String, _key: String, _cx: &mut Context<Self>) {}
+    /// The scroll position of a scrolling element (a note's rendered text), kept by the host across
+    /// frames; None draws it from the top, without scrolling.
+    fn scroll_handle(&self, _key: &str) -> Option<gpui::ScrollHandle> {
         None
     }
     /// An element was right-clicked; the host merges these into its context menu.
