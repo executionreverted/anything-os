@@ -312,7 +312,7 @@ impl Cut {
         );
         let fades = module(Icon::Blend, "fades", None).child(Self::fade_row(true, tl.fx.fade_in, has, cx)).child(Self::fade_row(false, tl.fx.fade_out, has, cx));
         let ti = tl.fx.title.clone();
-        let title = module(Icon::Type, "title_text", ti.as_ref().map(|x| format!("{} – {}", clock_text(x.start), clock_text(x.start + x.duration))))
+        let title = module(Icon::Text, "title_text", ti.as_ref().map(|x| format!("{} – {}", clock_text(x.start), clock_text(x.start + x.duration))))
             .child(div().h(px(30.0)).px(px(10.0)).flex().items_center().rounded(px(style::RADIUS)).bg(style::key()).child(div().flex_1().min_w_0().child(self.title_input.clone())))
             .when_some(ti, |d, ti| {
                 d.child(segmented().children(Place::ALL.iter().enumerate().map(|(i, p)| {

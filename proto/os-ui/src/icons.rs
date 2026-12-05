@@ -227,7 +227,6 @@ icons! {
     // The video editor (os-cut): crop, snapping, the title, fades; the in and out marks are our own
     // drawings in the Lucide frame (a bracket and a tick), not Lucide's.
     Magnet => "magnet",
-    Type => "type",
     Blend => "blend",
     MarkIn => "mark-in",
     MarkOut => "mark-out",
