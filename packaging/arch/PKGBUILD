@@ -91,6 +91,7 @@ optdepends=(
   'vulkan-swrast: software rendering fallback'
   'vulkan-tools: vulkaninfo in health reports'
   'cage: fallback compositor when Hyprland does not start'
+  'ollama: local models (Models; ollama-cuda, ollama-rocm or ollama-vulkan for a GPU)'
   'snapper: snapshots before package upgrades'
   'snap-pac: snapper pre/post snapshots for pacman'
 )
@@ -113,9 +114,9 @@ sha256sums=('SKIP'
 
 # The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
 _crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-workspaces os-sound
-         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap)
+         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models)
 _bins=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop
-       os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap)
+       os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models)
 
 prepare() {
   cd "$_srcname"

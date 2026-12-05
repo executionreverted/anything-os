@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Models
+Name[tr]=Modeller
+GenericName=Local AI Models
+GenericName[tr]=Yerel Yapay Zekâ Modelleri
+Exec=os-models
+Icon=os-models
+Categories=Development;Utility;
+Keywords=ollama;llm;model;ai;gguf;llama;local;yapay zeka;model;
+StartupWMClass=os-models
+Terminal=false
