@@ -18,7 +18,7 @@ pub const TOOLS: &[Tool] = &[
              (due), and decisions about the OS (\"background prompts use free providers only\"). Never save \
              secrets, passwords, keys or card numbers, health details unless the user explicitly asks, or what \
              is already on screen. A nearly identical memory is updated instead of duplicated. For a \
-             notification at a set time use remind."
+             notification at a set time use remind; a dated plan also goes in the calendar (calendar_add)."
                 .into()
         },
         schema: || {

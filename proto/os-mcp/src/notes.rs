@@ -54,7 +54,7 @@ pub const TOOLS: &[Tool] = &[
              vault-relative (\"Ideas/Garden.md\"); \"today\" is today's daily note (Daily/YYYY-MM-DD.md). Write \
              Markdown in the user's language; link related notes with [[Note name]] and tag with #tag. File \
              durable reference knowledge here (a project's decisions, a recipe, a contact's details the user \
-             gave); quick facts about the user belong in memory, dated items in remind or day_note."
+             gave); quick facts about the user belong in memory, dated items in the calendar (calendar_add), remind or day_note."
                 .into()
         },
         schema: || {

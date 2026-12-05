@@ -21,7 +21,8 @@ pub const TOOLS: &[Tool] = &[Tool {
          day). Use it for what matters on a date: today's plan from the new-day review, a deadline, something \
          the user asked to remember for a day. date: \"today\", \"tomorrow\", \"2026-12-24\", \"next friday\". \
          text: one line in the user's language (at most 200 characters); an empty text clears that day's notes. \
-         Read-only calendars (khal, calcurse, .ics) are shown next to them; this does not change them."
+         An event with a time or a place belongs in the user's real calendar (calendar_add) when an account is \
+         connected; a day note is for the rest."
             .into()
     },
     schema: || object(json!({ "date": { "type": "string" }, "text": { "type": "string" }, "note": { "type": "string", "description": crate::tileact::NOTE_ARG } }), &["date", "text"]),

@@ -193,6 +193,9 @@ pub fn explain(output: &str) -> String {
     if has(&["no password is stored"]) {
         return "The password is missing. Connect the account again.".into();
     }
+    if has(&["failed to execute command"]) {
+        return "The password could not be fetched (os-calendar-sync is missing).".into();
+    }
     if has(&["401", "unauthorized"]) {
         return "The server refused the username or password.".into();
     }
@@ -371,6 +374,7 @@ mod tests {
         assert_eq!(explain("critical: no password is stored for x"), "The password is missing. Connect the account again.");
         assert_eq!(explain("Syncing a/b\nerror: a/b: something odd\n"), "a/b: something odd");
         assert_eq!(explain("vdirsyncer is not installed"), "vdirsyncer is not installed");
+        assert!(explain("critical: Failed to execute command: /usr/lib/os/bin/os-calendar-sync password a\ncritical: [Errno 2] No such file").contains("could not be fetched"));
     }
 
     #[test]

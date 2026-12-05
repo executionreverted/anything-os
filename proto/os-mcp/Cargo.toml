@@ -35,3 +35,5 @@ os-logic = { path = "../os-logic" }
 # Bays: isolated copies of a repo per coding task (bays.rs).
 os-bay = { path = "../os-bay" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# The user's calendars (ostools/calendar.rs, the calendar tile source): the synced vdirs and the read-only sources.
+os-calendar = { path = "../os-calendar" }
