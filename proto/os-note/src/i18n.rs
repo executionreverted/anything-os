@@ -32,7 +32,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "obsidian" => ("Open in obsidian", "Obsıdıan'da aç"),
         "close" => ("Close", "Kapat"),
         "backlinks" => ("Linked from", "Bağlantı verenler"),
-        "missing" => ("No such note yet. Press the new-file key to write it.", "Böyle bir not yok. Yazmak için yeni dosya tuşuna bas."),
+        "missing" => ("No such note yet", "Böyle bir not yok"),
         "create" => ("Write this note", "Bu notu yaz"),
         "empty" => ("This note is empty.", "Bu not boş."),
         "no_vault" => ("There is no notes vault yet.", "Henüz bir not kasası yok."),

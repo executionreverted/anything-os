@@ -15,14 +15,14 @@ use gpui::{
 };
 use i18n::t;
 use os_notes::Vault;
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::{icon, Icon};
+use os_ui::kit::{self, Key};
 use os_ui::md::{self, Block, Marker};
-use os_ui::style;
+use os_ui::{dotmatrix, style};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const HEAD_H: f32 = 44.0;
 /// The reading column.
 const COLUMN: f32 = 640.0;
 const BODY: f32 = style::size::BODY;
@@ -194,72 +194,46 @@ impl Note {
         cx.stop_propagation();
     }
 
-    /// A header key: 24 px, icon-first, its words in the tooltip (the scroll's keys).
-    fn key(id: &'static str, glyph: Icon, words: &'static str) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(6.0))
-            .bg(style::key())
-            .border_1()
-            .border_color(style::edge())
-            .cursor_pointer()
-            .hover(|s| s.border_color(style::edge_lit()))
-            .tooltip(tip(words))
-            .child(icon(glyph, 13.0, style::text()))
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut head = div()
+    /// os-files' header: the focus dot, back (after a link was followed), the note as the document and
+    /// its vault path as quiet info, write it (when it does not exist yet), open it in the vault app,
+    /// the window keys. Dragging the strip moves the window.
+    fn header(&self, focused: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let key = |id: &'static str, glyph: Icon, words: &'static str| Key::new(id, glyph, words).el();
+        kit::title_strip(focused)
             .id("head")
-            .h(px(HEAD_H))
-            .flex_none()
-            .px(px(14.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .on_mouse_down(MouseButton::Left, |_e, window, _cx| window.start_window_move());
-        if !self.history.is_empty() {
-            head = head.child(Self::key("back", Icon::ArrowLeft, t("back")).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    cx.stop_propagation();
-                    this.back(cx);
-                }),
-            ));
-        } else {
-            head = head.child(icon(Icon::FileText, 14.0, style::muted()));
-        }
-        head.child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(self.title.clone()))
-            .child(div().flex_none().max_w(px(220.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(self.open.rel.clone()))
-            .child(div().w(px(4.0)))
-            .when(!self.open.exists, |d| {
-                d.child(Self::key("create", Icon::FilePlus, t("create")).on_mouse_down(
+            .on_mouse_down(MouseButton::Left, |_e, window, _cx| window.start_window_move())
+            .when(!self.history.is_empty(), |d| {
+                d.child(key("back", Icon::ArrowLeft, t("back")).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _e, _w, cx| {
                         cx.stop_propagation();
-                        this.create(cx);
+                        this.back(cx);
                     }),
                 ))
             })
-            .child(Self::key("obsidian", Icon::ExternalLink, t("obsidian")).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    cx.stop_propagation();
-                    spawn(Command::new("xdg-open").arg(obsidian_uri(&this.vault.root, &this.open.rel)));
-                }),
-            ))
+            .child(kit::doc_name(Icon::FileText, self.title.clone()))
+            .child(kit::quiet(self.open.rel.clone()).flex_shrink(1.0).min_w_0().max_w(px(220.0)).truncate())
+            .child(kit::spacer())
             .child(
-                // red: DESTRUCTIVE (only while hovered, like the window controls)
-                Self::key("close", Icon::Close, t("close")).hover(|s| s.border_color(style::red())).on_mouse_down(MouseButton::Left, |_e, window, cx| {
-                    cx.stop_propagation();
-                    window.remove_window();
-                }),
+                kit::cluster()
+                    .when(!self.open.exists, |d| {
+                        d.child(key("create", Icon::FilePlus, t("create")).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _e, _w, cx| {
+                                cx.stop_propagation();
+                                this.create(cx);
+                            }),
+                        ))
+                    })
+                    .child(key("obsidian", Icon::ExternalLink, t("obsidian")).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            cx.stop_propagation();
+                            spawn(Command::new("xdg-open").arg(obsidian_uri(&this.vault.root, &this.open.rel)));
+                        }),
+                    )),
             )
+            .child(kit::window_keys())
     }
 
     /// One block's inline Markdown, its links pressable (wikilinks navigate, tags are links too).
@@ -400,8 +374,20 @@ impl Note {
 }
 
 impl gpui::Render for Note {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.page(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A note that does not exist yet is the kit's empty state, its one action writing it.
+        let body: gpui::AnyElement = if !self.open.exists && self.error.is_none() {
+            kit::empty(
+                dotmatrix::FILES,
+                t("missing"),
+                "",
+                Some(kit::text_key("create-note", Some(Icon::FilePlus), t("create"), true).on_click(cx.listener(|this, _e, _w, cx| this.create(cx))).into_any_element()),
+            )
+            .into_any_element()
+        } else {
+            let page = self.page(cx);
+            div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().w_full().flex().justify_center().child(page)).into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -409,12 +395,9 @@ impl gpui::Render for Note {
             .bg(os_ui::chrome::window_fill())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.header(cx))
-            .child(
-                div().flex_1().min_h_0().mx(px(8.0)).mb(px(8.0)).rounded(px(8.0)).overflow_hidden().bg(style::tile()).border_1().border_color(style::edge()).child(
-                    div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().w_full().flex().justify_center().child(page)),
-                ),
-            )
+            .child(self.header(window.is_window_active(), cx))
+            // The page is os-files' raised pane on the padded body.
+            .child(div().flex_1().min_h_0().p(px(kit::m::BODY_PAD)).child(kit::pane().size_full().overflow_hidden().child(body)))
     }
 }
 
