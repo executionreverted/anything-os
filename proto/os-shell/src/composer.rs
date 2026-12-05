@@ -5,8 +5,9 @@
 //!   `~/.local/state/os/workspaces/composer-cwd` (empty).
 //! - One ACP session per compose, set up through its config options before the prompt: the agent
 //!   (`ws-web` or `ws-local`) as the mode, low effort, and the model the user picked for the OS agent.
-//! - A turn is cancelled (and counted as a failure) after 3 min, after 60 s without any update, or past
-//!   its tool budget. A provider refusal (a spent free quota) is retried silently by the harness and
+//! - A turn is cancelled (and counted as a failure) after 3 min, after 60 s without any update while
+//!   no tool call runs (a running tool reports nothing until it ends; liveturn.rs), or past its tool
+//!   budget. A provider refusal (a spent free quota) is retried silently by the harness and
 //!   never reaches ACP: after `offline::SILENT` without an update the harness log is read for the
 //!   session (offline.rs, as for the user's turns); a refusal ends the turn at once and that provider
 //!   rests for the composer alone (the user's turns may still be served by it).
@@ -163,6 +164,8 @@ struct Turn {
     heard: Instant,
     reply: String,
     tools: usize,
+    /// Its open tool calls (a silence while one runs is no stall).
+    live: crate::liveturn::Live,
     /// The tiles its tool calls placed or changed (ids).
     tiles: std::collections::HashSet<String>,
 }
@@ -225,7 +228,7 @@ impl Composer {
         match t.phase {
             Phase::Preparing => None,
             _ if now.duration_since(t.since) > TURN_TIMEOUT => Some("timeout"),
-            Phase::Running if now.duration_since(t.heard) > STALL_TIMEOUT => Some("stalled"),
+            Phase::Running if !t.live.tool_running() && now.duration_since(t.heard) > STALL_TIMEOUT => Some("stalled"),
             Phase::Running if t.tools > TOOL_BUDGET => Some("tool_budget"),
             _ => None,
         }
@@ -275,6 +278,7 @@ impl Shell {
                         heard: now,
                         reply: String::new(),
                         tools: 0,
+                        live: Default::default(),
                         tiles: Default::default(),
                     });
                     let tx = self.ws.done_tx.clone();
@@ -417,7 +421,8 @@ impl Shell {
     /// A provider refusal of the running turn in the harness log, looked at once the turn has been
     /// silent for `offline::SILENT`, then every `offline::RECHECK`.
     fn composer_refusal(&mut self) -> Option<crate::offline::Offline> {
-        let t = self.composer.turn.as_mut().filter(|t| t.phase == Phase::Running)?;
+        // A running tool is not the provider: nothing to look for while it runs.
+        let t = self.composer.turn.as_mut().filter(|t| t.phase == Phase::Running && !t.live.tool_running())?;
         if t.heard.elapsed() < crate::offline::SILENT || t.checked.map_or(false, |c| c.elapsed() < crate::offline::RECHECK) {
             return None;
         }
@@ -521,6 +526,7 @@ impl Shell {
                     let u = &params["update"];
                     if let Some(turn) = self.composer.turn.as_mut() {
                         turn.heard = Instant::now();
+                        turn.live.on_update(u);
                         match u["sessionUpdate"].as_str().unwrap_or("") {
                             "agent_message_chunk" => turn.reply.push_str(u["content"]["text"].as_str().unwrap_or("")),
                             "tool_call" => turn.tools += 1,
@@ -670,6 +676,7 @@ mod tests {
             heard: now - silent,
             reply: String::new(),
             tools: 0,
+            live: Default::default(),
             tiles: Default::default(),
         }
     }
@@ -688,6 +695,14 @@ mod tests {
         assert_eq!(turn.ws, "fun");
         assert!(!c.busy_with("fun"));
         assert!(!crate::workspaces::preparing(&pending, &c, "fun"), "no dot, tooltip or breathing after a stall");
+        // A tool call that runs long is no stall; the turn's own limit still holds.
+        let mut t = running("fun", STALL_TIMEOUT + Duration::from_secs(1));
+        t.live.on_update(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "status": "in_progress" }));
+        c.turn = Some(t);
+        assert_eq!(c.overdue(Instant::now()), None, "a running tool is not a stall");
+        c.turn.as_mut().unwrap().since = Instant::now() - TURN_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(c.overdue(Instant::now()), Some("timeout"));
+        c.end_turn(&mut pending);
         // Another workspace's pending mark (queued behind it) stays.
         pending.insert("work".into());
         c.turn = Some(running("fun", Duration::ZERO));

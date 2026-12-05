@@ -282,7 +282,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "new_session" => ("New session", "Yeni oturum"),
         "new_session_text" => ("Conversation reset; memory and desktop are kept.", "Sohbet sıfırlandı, hafıza ve masaüstü korunuyor."),
         "timeout_title" => ("Agent not responding", "Ajan cevap vermiyor"),
-        "timeout_text" => ("No reply for 90 s. Check the model or its quota.", "90 sn'dir yanıt yok. Modeli ya da kotasını kontrol et."),
+        "timeout_text" => ("No reply for {} s, so the turn was stopped. Check the model or its quota.", "{} sn'dir yanıt yok, tur durduruldu. Modeli ya da kotasını kontrol et."),
         "choice_switch_model" => ("Switch model", "Modeli değiştir"),
         "choice_reconnect" => ("Reconnect", "Yeniden bağlan"),
         // The agent offline state (offline.rs).

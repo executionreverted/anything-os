@@ -85,6 +85,7 @@ mod verbui;
 mod layout;
 mod ledger;
 mod live;
+mod liveturn;
 mod media;
 mod memory;
 mod mention;
@@ -343,9 +344,6 @@ fn mcp_servers() -> Value {
     json!([{ "name": "os", "command": path.to_string_lossy(), "args": [], "env": env }])
 }
 
-/// The agent stays silent this long -> the prompt is cancelled.
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(90);
-
 pub struct Shell {
     focus: FocusHandle,
     dock_focus: FocusHandle,
@@ -441,6 +439,8 @@ pub struct Shell {
     escape_pending: bool,
     /// Time of the last event from the agent (for the timeout).
     last_activity: Instant,
+    /// The running turn's open tool calls: how long it may stay silent (liveturn.rs).
+    live: liveturn::Live,
     /// What the agent reported about its token use and cost (shown by the top bar).
     usage: topbar::Usage,
     /// The top bar's view (its own surface under layer-shell, embedded in the single dev window).
@@ -580,6 +580,7 @@ impl Shell {
             esc_submap: Some(true),
             escape_pending: false,
             last_activity: Instant::now(),
+            live: liveturn::Live::default(),
             usage: topbar::Usage::default(),
             bar: None,
             bar_request: None,
@@ -694,6 +695,7 @@ impl Shell {
         self.remember_prompt(kind, text);
         self.fallback.begin(text);
         self.watch.start();
+        self.live.begin();
         // Every prompt carries the desktop and the local time, so a turn starts building instead of listing.
         let text = format!("{text}\n\n{}{}", self.desktop_context(kind), memory::context(kind, text));
         // Attached images go as image blocks (mention.rs); an agent without images gets their paths.
@@ -1074,6 +1076,9 @@ impl Shell {
         let Some(u) = params.get("update") else { return };
         let kind = u.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
         let text = u.pointer("/content/text").and_then(|t| t.as_str()).unwrap_or("");
+        if !self.loading {
+            self.live.on_update(u);
+        }
         if kind.starts_with("tool_call") && !self.loading {
             // What a tool call works on glows (presence.rs); a tile it builds grows in place (live.rs).
             self.note_presence(u);
@@ -1403,8 +1408,11 @@ impl Shell {
         changed |= self.tick_focus();
         // A silent turn whose provider refused ends at once (offline.rs).
         changed |= self.check_silent_turn();
-        // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn.
-        if self.state == AgentState::Thinking && self.last_activity.elapsed() >= PROMPT_TIMEOUT {
+        // Timeout: if the agent sends nothing for a long time, cancel the prompt and warn. A running tool
+        // call reports nothing until it ends, so it gets longer (liveturn.rs).
+        let limit = self.live.silence_limit();
+        if self.state == AgentState::Thinking && self.last_activity.elapsed() >= limit {
+            log::warn!("[agent] turn silent for {} s (a tool running: {}): cancelled", limit.as_secs(), self.live.tool_running());
             if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
                 agent.notify("session/cancel", json!({ "sessionId": sid }));
             }
@@ -1412,7 +1420,7 @@ impl Shell {
             self.state = AgentState::Idle;
             self.streaming = None;
             self.end_building();
-            self.show_caption(i18n::t("timeout_title"), i18n::t("timeout_text"), true, 0.0);
+            self.show_caption(i18n::t("timeout_title"), &i18n::tf("timeout_text", limit.as_secs()), true, 0.0);
             self.island.choices = Some(island::Choices::recovery(true));
             self.fx(Fx::Error, None);
             changed = true;
