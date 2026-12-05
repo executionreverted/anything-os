@@ -50,19 +50,32 @@ use gpui::{
     PinchEvent, RenderImage, ScrollDelta, ScrollEvent, SharedString, StyledImage, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::t;
-use os_ui::icons::{icon, tip_keys, Icon};
+use os_ui::icons::{icon, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-const HEADER_H: f32 = 48.0;
-const STATUS_H: f32 = 30.0;
-const PAD: f32 = 12.0;
+const HEADER_H: f32 = kit::m::HEADER_H;
+const STATUS_H: f32 = kit::m::STATUS_H;
+const PAD: f32 = kit::m::BODY_PAD;
+/// The picture's window inside the sunken field: the body's padding and the field's 1 px seam.
+const INSET: f32 = PAD + 1.0;
+
+/// The stage (the sunken field's inside) in a `vw`×`vh` window.
+fn stage_size(vw: f32, vh: f32) -> Size {
+    ((vw - INSET * 2.0).max(1.0), (vh - HEADER_H - STATUS_H - INSET * 2.0).max(1.0))
+}
+
+/// A window point in the stage's coordinates.
+fn on_stage(p: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+    (f32::from(p.x) - INSET, f32::from(p.y) - HEADER_H - INSET)
+}
 
 fn label(text: impl Into<SharedString>, color: gpui::Rgba) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text.into())
+    kit::label(text, color)
 }
 
 /// The picture on screen.
@@ -227,7 +240,7 @@ impl Viewer {
 
     fn stage(window: &Window) -> Size {
         let vp = window.viewport_size();
-        (f32::from(vp.width), (f32::from(vp.height) - HEADER_H - STATUS_H).max(1.0))
+        stage_size(f32::from(vp.width), f32::from(vp.height))
     }
 
     fn zoom(&mut self, factor: f32, at: Option<(f32, f32)>, window: &Window, cx: &mut Context<Self>) {
@@ -429,122 +442,82 @@ impl Viewer {
         cx.stop_propagation();
     }
 
-    fn key(&self, id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, enabled: bool, danger: bool) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(30.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(9.0))
-            .group(id)
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-            .tooltip(tip_keys(t(tip_key), keys))
-            .child(
-                icon(ic, 16.0, if enabled { style::muted() } else { style::faint() })
-                    // red: DESTRUCTIVE, only while hovered
-                    .when(enabled && danger, |i| i.group_hover(id, |s| s.text_color(style::red()))),
-            )
+    fn key(&self, id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, enabled: bool) -> Key {
+        Key::new(id, ic, t(tip_key)).keys(keys).enabled(enabled)
     }
 
-    fn render_header(&self, vw: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// os-files' header: the focus dot, stepping, the picture and its place in the folder, the turns,
+    /// what to do with the picture, open, the window keys. Zoom sits in the status bar.
+    fn render_header(&self, focused: bool, vw: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let has = self.shown.is_some();
         let many = self.list.len() > 1;
         let wide = vw >= 760.0;
-        let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // The place in the folder: an icon and a number.
-        let place = (!self.list.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(22.0))
-                .px(px(8.0))
-                .rounded(px(style::RADIUS))
-                .bg(style::key())
-                .child(icon(Icon::Image, 12.0, style::muted()))
-                .child(label(format!("{}/{}", self.at + 1, self.list.len()), style::muted()).font_features(style::tabular()))
-        });
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .border_b_1()
-            .border_color(style::edge())
-            .child(self.key("v-prev", Icon::ChevronLeft, "prev", "←", many, false).on_click(cx.listener(|this, _e, _w, cx| this.step(-1, cx))))
-            .child(self.key("v-next", Icon::ChevronRight, "next", "→", many, false).on_click(cx.listener(|this, _e, _w, cx| this.step(1, cx))))
-            .child(div().ml(px(6.0)).min_w_0().flex_1().flex().items_center().gap(px(10.0)).child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(name)).children(place))
-            .when(wide, |d| {
-                d.child(self.key("v-zoom-out", Icon::ZoomOut, "zoom_out", "−", has, false).on_click(cx.listener(|this, _e, w, cx| this.zoom(1.0 / camera::STEP, None, w, cx))))
-                    .child(self.key("v-zoom-in", Icon::ZoomIn, "zoom_in", "+", has, false).on_click(cx.listener(|this, _e, w, cx| this.zoom(camera::STEP, None, w, cx))))
-                    .child(self.key("v-fit", Icon::Fit, "fit", "0", has, false).on_click(cx.listener(|this, _e, _w, cx| this.fit(cx))))
-                    .child(self.key("v-actual", Icon::Square, "actual", "1", has, false).on_click(cx.listener(|this, _e, w, cx| this.actual(w, cx))))
-                    .child(div().w(px(6.0)))
-                    .child(self.key("v-rot-l", Icon::Restore, "rotate_left", "SHIFT R", has, false).on_click(cx.listener(|this, _e, _w, cx| this.turn(-1, cx))))
-                    .child(self.key("v-rot-r", Icon::RotateCw, "rotate_right", "R", has, false).on_click(cx.listener(|this, _e, _w, cx| this.turn(1, cx))))
-                    .child(div().w(px(6.0)))
+        let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let can_edit = self.current().is_some_and(|p| editable(p));
+        kit::title_strip(focused)
+            .child(
+                kit::cluster()
+                    .child(self.key("v-prev", Icon::ChevronLeft, "prev", "←", many).el().when(many, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.step(-1, cx)))))
+                    .child(self.key("v-next", Icon::ChevronRight, "next", "→", many).el().when(many, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.step(1, cx))))),
+            )
+            .child(match name {
+                Some(n) => kit::doc_name(Icon::Image, n),
+                None => kit::app_name(t("pictures")),
             })
-            .child(self.key("v-info", Icon::Info, "info", "I", true, false).when(self.info, |d| d.bg(style::key())).on_click(cx.listener(|this, _e, _w, cx| {
-                this.info = !this.info;
-                cx.notify();
-            })))
-            .when(wide, |d| d.child(self.key("v-wall", Icon::Wallpaper, "wallpaper", "W", has, false).on_click(cx.listener(|this, _e, _w, cx| this.set_wallpaper(cx)))))
-            .child(self.key("v-edit", Icon::Pen, "edit", "E", self.current().is_some_and(|p| editable(p)), false).on_click(cx.listener(|this, _e, _w, cx| this.edit_current(cx))))
-            .child(self.key("v-ask", Icon::Sparkles, "ask", "A", has, false).on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))))
-            .child(self.key("v-trash", Icon::Trash, "trash", "DEL", has, true).on_click(cx.listener(|this, _e, _w, cx| this.trash_current(cx))))
-            .child(self.key("v-open", Icon::FolderOpen, "open", "O", true, false).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
-            .child(div().flex_none().w(px(6.0)))
-            .child(chrome::window_controls())
+            // The place in the folder.
+            .when(!self.list.is_empty(), |d| d.child(kit::quiet(format!("{}/{}", self.at + 1, self.list.len()))))
+            .child(kit::spacer())
+            .when(wide, |d| {
+                d.child(
+                    kit::cluster()
+                        .child(self.key("v-rot-l", Icon::Restore, "rotate_left", "SHIFT R", has).el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.turn(-1, cx)))))
+                        .child(self.key("v-rot-r", Icon::RotateCw, "rotate_right", "R", has).el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.turn(1, cx))))),
+                )
+                .child(kit::divider())
+            })
+            .child(
+                kit::cluster()
+                    .child(self.key("v-info", Icon::Info, "info", "I", true).on(self.info).el().on_click(cx.listener(|this, _e, _w, cx| {
+                        this.info = !this.info;
+                        cx.notify();
+                    })))
+                    .when(wide, |d| d.child(self.key("v-wall", Icon::Wallpaper, "wallpaper", "W", has).el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.set_wallpaper(cx))))))
+                    .child(self.key("v-edit", Icon::Pen, "edit", "E", can_edit).el().when(can_edit, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.edit_current(cx)))))
+                    .child(self.key("v-ask", Icon::Sparkles, "ask", "A", has).agent().el().when(has, |d| d.on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx)))))
+                    .child(self.key("v-trash", Icon::Trash, "trash", "DEL", has).danger().el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.trash_current(cx))))),
+            )
+            .child(kit::divider())
+            .child(self.key("v-open", Icon::FolderOpen, "open", "O", true).el().on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
+            .child(kit::window_keys())
     }
 
-    fn render_stage(&self, stage: Size, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_stage(&self, stage: Size, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body: gpui::AnyElement = match (&self.shown, &self.error, self.list.is_empty()) {
-            (_, _, true) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(14.0))
-                .child(dotmatrix::dot_icon(dotmatrix::VIEWER, 5.0, style::muted(), style::dot_off()))
-                .child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(t("empty")))
-                .child(label(t("empty_hint"), style::faint()))
-                .into_any_element(),
-            (_, Some(e), _) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.0))
-                .child(icon(Icon::Alert, 20.0, style::red()))
-                .child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(t("cant_open")))
-                .child(label(e.clone(), style::faint()))
-                .into_any_element(),
+            (_, _, true) => kit::empty(
+                dotmatrix::VIEWER,
+                t("empty"),
+                t("empty_hint"),
+                Some(kit::text_key("v-empty-open", Some(Icon::FolderOpen), t("open"), true).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))).into_any_element()),
+            )
+            .into_any_element(),
+            (_, Some(e), _) => kit::failed(t("cant_open"), e.clone(), None).into_any_element(),
             (Some(s), None, false) => {
                 let img_size = camera::turned((s.dims.0 as f32, s.dims.1 as f32), self.quarters);
                 let (x, y, w, h) = self.cam.rect(img_size, stage);
                 img(s.image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill).into_any_element()
             }
-            (None, None, false) => div().size_full().flex().items_center().justify_center().child(icon(Icon::Loader, 20.0, style::faint())).into_any_element(),
+            (None, None, false) => kit::loading(t("opening"), window).into_any_element(),
         };
-        div()
+        // The picture sits sunken on the desk in the padded body (os-files' tone ladder).
+        let field = kit::sunken()
             .id("stage")
-            .relative()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_hidden()
-            .bg(style::bg())
             .when(self.drag.is_some(), |d| d.cursor_grabbing())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 if ev.click_count == 2 {
                     if this.cam.fit {
-                        let at = (f32::from(ev.position.x), f32::from(ev.position.y) - HEADER_H);
+                        let at = on_stage(ev.position);
                         if let Some(img) = this.img_size() {
                             let stage = Self::stage(window);
                             let k = 1.0 / this.cam.scale(img, stage);
@@ -582,12 +555,12 @@ impl Viewer {
                     ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
                 };
                 if notches != 0.0 {
-                    let at = (f32::from(ev.position.x), f32::from(ev.position.y) - HEADER_H);
+                    let at = on_stage(ev.position);
                     this.zoom(camera::STEP.powf(notches.clamp(-4.0, 4.0)), Some(at), window, cx);
                 }
             }))
             .on_pinch(cx.listener(|this, ev: &PinchEvent, window, cx| {
-                let at = (f32::from(ev.position.x), f32::from(ev.position.y) - HEADER_H);
+                let at = on_stage(ev.position);
                 this.zoom((1.0 + ev.delta).clamp(0.5, 2.0), Some(at), window, cx);
             }))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _w, cx| {
@@ -595,57 +568,61 @@ impl Viewer {
                     this.open(&p, cx);
                 }
             }))
-            .child(body)
+            .child(body);
+        div().flex_1().min_h_0().p(px(PAD)).child(field)
     }
 
-    fn render_status(&self, stage: Size) -> impl IntoElement {
+    /// The kit's status bar: the info line, a message, the zoom control and actual size.
+    fn render_status(&self, stage: Size, cx: &mut Context<Self>) -> impl IntoElement {
         let line = self.shown.as_ref().filter(|_| self.info).map(|s| info::line(s.dims, &s.format, &fsops::human_size(s.bytes), &s.shot));
-        let zoom = self.img_size().map(|img| format!("{}%", self.cam.percent(img, stage)));
         let status = self.status.as_ref().map(|s| {
             let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
-            div().flex_none().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink))
+            div().flex_none().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Info } else { Icon::Check }, kit::m::ICON_SMALL, ink)).child(label(s.text.clone(), ink))
         });
-        div()
-            .h(px(STATUS_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(14.0))
-            .overflow_hidden()
-            .border_t_1()
-            .border_color(style::edge())
-            .when(self.loading, |d| d.child(icon(Icon::Loader, 14.0, style::faint())))
+        let zoom = self.img_size().map(|img| {
+            let view = cx.entity().downgrade();
+            let level = format!("{}%", self.cam.percent(img, stage));
+            kit::cluster()
+                .child(kit::zoom("v-zoom", level, true, true, [t("zoom_out"), t("fit"), t("zoom_in")], move |step, window, cx| {
+                    let _ = view.update(cx, |v, cx| match *step {
+                        0 => v.fit(cx),
+                        s => v.zoom(if s > 0 { camera::STEP } else { 1.0 / camera::STEP }, None, window, cx),
+                    });
+                }))
+                .child(Key::new("v-actual", Icon::Square, t("actual")).keys("1").small().el().on_click(cx.listener(|this, _e, w, cx| this.actual(w, cx))))
+        });
+        kit::status_bar()
+            .when(self.loading, |d| d.child(icon(Icon::Loader, kit::m::ICON_SMALL, style::faint())))
             .child(div().flex_1().min_w_0().truncate().children(line.map(|l| label(l, style::faint()))))
             .children(status)
-            .children(zoom.map(|z| label(z, style::muted()).flex_none().font_features(style::tabular())))
+            .children(zoom)
     }
 
+    /// The question for the agent: a popover over the picture, the field sunken in it.
     fn render_ask(&self) -> Option<impl IntoElement> {
         if !self.asking {
             return None;
         }
         let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let g = style::g2(os_ui::look::look().tier, true);
+        let g = style::surface(style::Level::Popover, os_ui::look::look().tier);
         Some(
-            div().absolute().bottom(px(STATUS_H + PAD)).left(px(PAD + 40.0)).right(px(PAD + 40.0)).flex().justify_center().child(
+            div().absolute().bottom(px(STATUS_H + INSET + PAD)).left(px(INSET + 40.0)).right(px(INSET + 40.0)).flex().justify_center().child(
                 div()
                     .w_full()
                     .max_w(px(640.0))
-                    .min_h(px(48.0))
-                    .px(px(14.0))
-                    .py(px(8.0))
+                    .p(px(kit::m::WELL_PAD + 2.0))
+                    .pl(px(kit::m::STRIP_PX))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .rounded(px(style::RADIUS))
+                    .gap(px(kit::m::STRIP_GAP + 4.0))
+                    .rounded(px(style::RADIUS_PANEL))
                     .bg(g.fill)
                     .border_1()
-                    .border_color(g.edge_lit)
-                    .child(icon(Icon::Sparkles, 16.0, style::agent()))
+                    .border_color(style::edge())
+                    .child(icon(Icon::Sparkles, kit::m::ICON, style::agent()))
                     .child(label(format!("{} {}", t("ask_about"), name), style::muted()).flex_none().max_w(px(200.0)).truncate())
-                    .child(div().flex_1().min_w_0().child(self.ask.clone()))
-                    .child(label("ENTER", style::faint())),
+                    .child(kit::sunken().flex_1().min_w_0().h(px(kit::m::FIELD_H)).px(px(10.0)).flex().items_center().child(div().flex_1().min_w_0().child(self.ask.clone())))
+                    .child(kit::keycap("ENTER")),
             ),
         )
     }
@@ -678,9 +655,9 @@ impl Render for Viewer {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
-            .child(self.render_header(vw, cx))
-            .child(self.render_stage(stage, cx))
-            .child(self.render_status(stage))
+            .child(self.render_header(window.is_window_active(), vw, cx))
+            .child(self.render_stage(stage, window, cx))
+            .child(self.render_status(stage, cx))
             .children(self.render_ask())
     }
 }
@@ -733,6 +710,14 @@ mod edit_tests {
         let (prog, args) = edit_argv(std::path::Path::new("/h/Pictures/cat.jpg"));
         assert_eq!(prog, "os-snap");
         assert_eq!(args, vec![std::ffi::OsString::from("/h/Pictures/cat.jpg")]);
+    }
+
+    #[test]
+    fn the_stage_is_the_sunken_field_inside_the_padded_body() {
+        // 1100×760: the body's 12 px padding and the field's seam on each side, the header and status bar.
+        assert_eq!(stage_size(1100.0, 760.0), (1100.0 - 26.0, 760.0 - 48.0 - 30.0 - 26.0));
+        assert_eq!(on_stage(gpui::point(px(13.0), px(61.0))), (0.0, 0.0));
+        assert_eq!(stage_size(10.0, 10.0), (1.0, 1.0));
     }
 
     #[test]
