@@ -249,6 +249,8 @@ pub struct Field {
     still: bool,
     /// The light theme (os-ui Paper): the field is printed on paper instead of lit in a dark room.
     pub paper: bool,
+    /// The edge light is not drawn (the agent pulse mode shows the agent's state itself).
+    pub quiet_edge: bool,
 }
 
 impl Field {
@@ -281,6 +283,7 @@ impl Field {
             last_pointer: f32::NEG_INFINITY,
             still: tier == Tier::Still,
             paper: false,
+            quiet_edge: false,
         };
         f.retarget(0.0);
         f.snap();
@@ -623,7 +626,13 @@ impl Field {
         let g = self.grid;
         u.grid = [g.x, g.y, g.dx, g.dy];
         u.marks = [g.cols as f32, g.top, if g.edit { 1.0 } else { 0.0 }, self.glow.x.clamp(0.0, 1.0)];
-        let [r, gr, b] = if self.still { self.edge.held() } else { self.edge.light(now) };
+        let [r, gr, b] = if self.quiet_edge {
+            [0.0; 3]
+        } else if self.still {
+            self.edge.held()
+        } else {
+            self.edge.light(now)
+        };
         u.edge = [r, gr, b, if self.paper { 1.0 } else { 0.0 }];
         let (sx, sy) = (self.shift[0].x, self.shift[1].x);
         u.shift = [sx, sy, sx * SHIFT_MARKS, sy * SHIFT_MARKS];
@@ -755,6 +764,16 @@ mod tests {
         f.apply(&ClientMsg::Edge { flash: "done".into() }, 20.0);
         assert!(f.uniforms(20.1, 1.0).edge[2] > 0.1);
         assert!(f.tick(22.0) && f.lean_fps(22.0) == 0.0);
+    }
+
+    #[test]
+    fn the_agent_pulse_mode_keeps_the_edge_dark() {
+        let mut f = idle();
+        f.quiet_edge = true;
+        f.apply(&ClientMsg::State { mode: Mode::Thinking }, 0.0);
+        assert_eq!(&f.uniforms(1.0, 1.0).edge[..3], &[0.0; 3]);
+        f.quiet_edge = false;
+        assert!(f.uniforms(1.0, 1.0).edge[0] > 0.0, "the other modes keep it");
     }
 
     #[test]

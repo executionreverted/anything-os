@@ -42,7 +42,7 @@ pub struct Look {
 /// The palette, the one place to tune the edge light (design review). NEEDS-YOU uses the ledger red
 /// (os_ui `style::red`, #ff2a1a).
 pub const PALETTE: [(Tone, Look); 6] = [
-    (Tone::Working, Look { rgb: [255.0, 140.0, 48.0], peak: 0.30, breathe_s: 4.0 }),
+    (Tone::Working, Look { rgb: [255.0, 140.0, 48.0], peak: 0.16, breathe_s: 4.0 }),
     (Tone::NeedsYou, Look { rgb: [255.0, 42.0, 26.0], peak: 0.34, breathe_s: 2.2 }),
     (Tone::Listening, Look { rgb: [64.0, 200.0, 240.0], peak: 0.28, breathe_s: 3.2 }),
     (Tone::Offline, Look { rgb: [150.0, 16.0, 16.0], peak: 0.36, breathe_s: 0.0 }),

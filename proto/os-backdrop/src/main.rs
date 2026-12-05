@@ -258,6 +258,8 @@ impl App {
     /// Tells the pacer what the dot mode wants, and that its cells are owed.
     fn scene_changed(&mut self, now: Instant) {
         self.scene_dirty = true;
+        // The agent pulse already shows what the agent does; the edge light would say it twice.
+        self.field.quiet_edge = self.scene.on() && self.theme.scene().mode == scene::Mode::Agent;
         self.pacer.scene_fps = (self.tier == Tier::Gpu && self.scene.on()).then(|| if self.scene_moves() { self.scene.fps() } else { 0.0 });
         // The oscilloscope hears the output only while it moves on screen.
         let listen = self.scene_moves() && self.role == Role::Backdrop;
