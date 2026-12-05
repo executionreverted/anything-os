@@ -1,7 +1,7 @@
 //! Esc closes the innermost open thing first. Everything the shell can have open above the desktop is a
 //! layer of one stack, bottom to top (`stack`): the focus view, the conversation panel, the open input,
 //! a workspace notice with its review open (wsui.rs: an agent's proposal and its diff), the Island's top segments (Settings, the launcher, the conversations, the artifacts, the Tape, the
-//! catalog, the shortcuts, the Queue, the away card, the model error), the input's @ picker, a context
+//! catalog and its "Add to which workspace?" step, the shortcuts, the Queue, the away card, the model error), the input's @ picker, a context
 //! menu and its row being edited, and a top bar dropdown. Esc pops the top one, and only that one.
 //!
 //! How Esc reaches the shell. The dock and the bar are layer-shell surfaces with on-demand keyboard: they
@@ -39,6 +39,8 @@ pub(crate) enum Layer {
     Artifacts,
     Tape,
     Catalog,
+    /// The catalog's "Add to which workspace?" step (catalog.rs): Esc steps back to the widgets.
+    CatalogChoice,
     Keysheet,
     /// The input's @ / $ picker.
     Picker,
@@ -66,6 +68,7 @@ pub(crate) struct Open {
     pub artifacts: bool,
     pub tape: bool,
     pub catalog: bool,
+    pub catalog_choice: bool,
     pub keysheet: bool,
     pub picker: bool,
     pub menu: bool,
@@ -89,6 +92,7 @@ pub(crate) fn stack(o: &Open) -> Vec<Layer> {
         (o.artifacts, Layer::Artifacts),
         (o.tape, Layer::Tape),
         (o.catalog, Layer::Catalog),
+        (o.catalog_choice && o.catalog, Layer::CatalogChoice),
         (o.keysheet, Layer::Keysheet),
         (o.picker, Layer::Picker),
         (o.menu, Layer::Menu),
@@ -162,6 +166,7 @@ impl Shell {
             artifacts: self.artifacts.open,
             tape: self.island.tape.open,
             catalog: self.island.catalog.open,
+            catalog_choice: self.island.catalog.choice.is_some(),
             keysheet: self.island.keysheet.open,
             picker: self.desk.typing && !self.picks().is_empty(),
             menu: self.desk.menu.is_some(),
@@ -192,7 +197,7 @@ impl Shell {
             Layer::Menu => self.desk.menu = None,
             Layer::Picker => self.picker.dismissed = true,
             Layer::Keysheet => self.keysheet_key("escape", None),
-            Layer::Catalog => self.catalog_key("escape", None, false, cx),
+            Layer::Catalog | Layer::CatalogChoice => self.catalog_key("escape", None, false, cx),
             Layer::Tape => self.tape_key("escape", None, false, false),
             Layer::Artifacts => self.artifacts_key("escape", None),
             Layer::Sessions => self.sessions_key("escape", None),
@@ -281,6 +286,10 @@ mod tests {
         let o = Open { menu: true, menu_edit: true, settings: true, ..Open::default() };
         assert_eq!(stack(&o), vec![Layer::Settings, Layer::Menu, Layer::MenuEdit]);
         assert!(stack(&Open { menu_edit: true, ..Open::default() }).is_empty());
+        // The catalog's choice step closes before the catalog; a step without the catalog is nothing.
+        let o = Open { catalog: true, catalog_choice: true, ..Open::default() };
+        assert_eq!(stack(&o), vec![Layer::Catalog, Layer::CatalogChoice]);
+        assert!(stack(&Open { catalog_choice: true, ..Open::default() }).is_empty());
         // A proposal's review popped up while typing: Esc closes the card first, then the input.
         let o = Open { voice: true, input: true, notice: true, ..Open::default() };
         assert_eq!(stack(&o), vec![Layer::Voice, Layer::Input, Layer::Notice]);

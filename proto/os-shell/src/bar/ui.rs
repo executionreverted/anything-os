@@ -442,6 +442,11 @@ pub fn key(id: impl Into<SharedString>, text: impl Into<SharedString>, active: b
 /// A dropdown's icon key (the history's undo and redo, the card's and the shelf's keys): a square
 /// key with a line icon, its words as a tooltip; dimmed and inert unless `on`.
 pub fn icon_key(id: impl Into<SharedString>, ic: os_ui::icons::Icon, words: &'static str, on: bool) -> Stateful<Div> {
+    icon_key_tip(id, ic, t(words), on)
+}
+
+/// `icon_key` with its tooltip already in words (a string of the shell's i18n.rs, not the bar's).
+pub fn icon_key_tip(id: impl Into<SharedString>, ic: os_ui::icons::Icon, tip: &'static str, on: bool) -> Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(id.into()))
         .flex_none()
@@ -453,7 +458,7 @@ pub fn icon_key(id: impl Into<SharedString>, ic: os_ui::icons::Icon, words: &'st
         .border_1()
         .border_color(style::edge())
         .bg(style::key())
-        .tooltip(os_ui::icons::tip(t(words)))
+        .tooltip(os_ui::icons::tip(tip))
         .child(os_ui::icons::icon(ic, 13.0, if on { style::text() } else { style::faint() }))
         .when(on, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
 }

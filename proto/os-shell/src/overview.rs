@@ -669,18 +669,7 @@ impl Shell {
     /// Empty: a plain definition on the lowest free number, synced by os-ws, then the list goes there.
     /// False (with a caption) when the name is not usable or no number is free.
     fn create_empty_workspace(&mut self, label: &str) -> bool {
-        let names: Vec<String> = self.ws.defs.iter().map(|d| d.name.clone()).chain(self.ws.saved.iter().map(|d| d.name.clone())).collect();
-        let used: Vec<i64> = self.ws.defs.iter().map(|d| d.index).chain(self.ws.saved.iter().map(|d| d.index)).collect();
-        let busy: Vec<i64> = self.overview.snap.wins.iter().map(|w| w.ws).collect();
-        let Some(name) = crate::newws::slug(label, |n| names.iter().any(|x| x == n)) else {
-            self.show_caption(i18n::t("nw_name_bad"), "", true, 2.5);
-            return false;
-        };
-        let Some(slot) = crate::bar::cartridge::free_slot(&used, &busy) else {
-            self.show_caption(i18n::t("card_no_slot"), "", true, 3.0);
-            return false;
-        };
-        let text = crate::newws::empty_definition(&name, slot, label.trim());
+        let Some((name, slot, text)) = self.plan_empty_workspace(label) else { return false };
         let tx = self.ws.done_tx.clone();
         std::thread::spawn(move || match os_wsfiles::write_definition(&name, &text, "a new empty workspace") {
             Ok(()) => {
@@ -696,6 +685,24 @@ impl Shell {
         crate::hyprws::mark_click(slot);
         self.close_overview();
         true
+    }
+
+    /// An empty workspace's name, number and definition (newws.rs), not written yet; None (with a
+    /// caption) when the name is not usable or no number is free. The catalog's "New workspace" uses it too.
+    pub(crate) fn plan_empty_workspace(&mut self, label: &str) -> Option<(String, i64, String)> {
+        let names: Vec<String> = self.ws.defs.iter().map(|d| d.name.clone()).chain(self.ws.saved.iter().map(|d| d.name.clone())).collect();
+        let used: Vec<i64> = self.ws.defs.iter().map(|d| d.index).chain(self.ws.saved.iter().map(|d| d.index)).collect();
+        let busy: Vec<i64> = self.overview.snap.wins.iter().map(|w| w.ws).collect();
+        let Some(name) = crate::newws::slug(label, |n| names.iter().any(|x| x == n)) else {
+            self.show_caption(i18n::t("nw_name_bad"), "", true, 2.5);
+            return None;
+        };
+        let Some(slot) = crate::bar::cartridge::free_slot(&used, &busy) else {
+            self.show_caption(i18n::t("card_no_slot"), "", true, 3.0);
+            return None;
+        };
+        let text = crate::newws::empty_definition(&name, slot, label.trim());
+        Some((name, slot, text))
     }
 
     /// From a template: a saved cartridge goes back in the bar, an agent's proposal is accepted.
