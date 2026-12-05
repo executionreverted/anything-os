@@ -24,7 +24,11 @@ impl Shell {
         let key = ks.key.as_str();
         let typed = ks.key_char.clone().filter(|c| !(m.control || m.platform || m.alt) && !c.chars().all(char::is_control));
 
-        // The overview inside the single dev window has the keyboard while it is open (overview.rs).
+        // The overview inside the single dev window has the keyboard while it is open (overview.rs); its
+        // new-workspace text field takes its own keys.
+        if self.overview_inline_typing() {
+            return;
+        }
         if self.grab_inline_key(ev, cx) || self.overview_inline_key(ev) || self.ambient_inline_key() {
             cx.stop_propagation();
             cx.notify();

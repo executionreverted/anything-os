@@ -62,6 +62,27 @@ const FOOT: f32 = 30.0;
 const NEW_KEY_H: f32 = 64.0;
 const NEW_KEY_GAP: f32 = 8.0;
 const NEW_FIELD_H: f32 = 36.0;
+/// The text field's row (os-ui TextInput's line height) and its padding above and below the text.
+const NEW_LINE_H: f32 = 22.0;
+const NEW_FIELD_PAD_Y: f32 = (NEW_FIELD_H - NEW_LINE_H) / 2.0;
+/// The most lines the sentence for the agent grows to before it scrolls.
+const NEW_FIELD_ROWS: usize = 4;
+/// The Write step's caption and key hint lines, and the gaps between them and the field.
+const NEW_CAPTION_H: f32 = 16.0;
+const NEW_HINT_H: f32 = 14.0;
+const NEW_STEP_GAP: f32 = 10.0;
+
+/// How many lines the new workspace's text field grows to on a card `card_h` tall (inside its 16 px
+/// padding, under the caption and over the hint): up to `NEW_FIELD_ROWS`, never fewer than one.
+fn new_field_rows(card_h: f32) -> usize {
+    let room = card_h - 2.0 * 16.0 - NEW_CAPTION_H - NEW_HINT_H - 2.0 * NEW_STEP_GAP - 2.0 * NEW_FIELD_PAD_Y;
+    ((room / NEW_LINE_H).floor().max(1.0) as usize).min(NEW_FIELD_ROWS)
+}
+
+/// The field's height showing `rows` lines.
+fn new_field_h(rows: usize) -> f32 {
+    rows.max(1) as f32 * NEW_LINE_H + 2.0 * NEW_FIELD_PAD_Y
+}
 const NEW_ROW_H: f32 = 28.0;
 const NEW_TEMPLATES: usize = 4;
 /// A card's head (glyph, name, number), the inset of its blueprint and its widest size. The glyph's key
@@ -316,6 +337,10 @@ pub(crate) struct Overview {
     new_kinds: Vec<crate::newws::Kind>,
     templates: Vec<crate::bar::cartridge::ShelfCart>,
     cue_since: Instant,
+    /// The text field of the Write step: os-ui's TextInput (wraps, grows to `rows`, then scrolls), made
+    /// when the step arrives and dropped when it goes, with the type it was made for.
+    new_input: Option<(crate::newws::Kind, Entity<os_ui::input::TextInput>)>,
+    new_rows: usize,
     /// A window's menu: its address and where it opened. It opens and closes on the shared reveal
     /// (os_ui::reveal); `menu_phase` is this frame's.
     menu: os_ui::reveal::Revealed<(String, f32, f32)>,
@@ -380,6 +405,8 @@ impl Overview {
             new_kinds: Vec::new(),
             templates: Vec::new(),
             cue_since: Instant::now(),
+            new_input: None,
+            new_rows: 1,
             menu: os_ui::reveal::Revealed::with(Preset::Pop),
             menu_phase: os_ui::reveal::Phase::GONE,
             new_step: os_ui::reveal::Reveal::shown(),
@@ -532,7 +559,8 @@ pub(crate) struct OverviewView {
 
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.is_focused(window) {
+        // The surface keeps the keyboard; the new workspace's text field inside it may hold it.
+        if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
         let vp = window.viewport_size();
@@ -567,6 +595,10 @@ impl Render for OverviewView {
             .font_family(style::sans())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| {
+                // The new workspace's text field takes its own keys (its bindings and typed text).
+                if this.shell.read(cx).overview_typing() {
+                    return;
+                }
                 this.shell.update(cx, |shell, cx| {
                     if shell.overview_key(ev) {
                         cx.notify();
@@ -640,6 +672,81 @@ impl Shell {
         let o = &mut self.overview;
         if std::mem::take(&mut o.submap) {
             list_submap(false);
+        }
+    }
+
+    /// The new workspace's text field is up: it takes the keys itself.
+    fn overview_typing(&self) -> bool {
+        matches!(self.overview.new_ws, Some(crate::newws::Step::Write { .. })) && self.overview.new_input.is_some()
+    }
+
+    /// The same, for the overview inside the single dev window (keys.rs lets the keys through).
+    pub(crate) fn overview_inline_typing(&self) -> bool {
+        self.overview.surface == Surface::Inline && self.overview.open && self.overview_typing()
+    }
+
+    /// The Write step's text field follows the step: made (taking the keyboard) when the step arrives,
+    /// dropped when it goes. A sentence for the agent wraps and grows up to `rows` lines, then scrolls;
+    /// a name is one line. Enter submits, Shift+Enter breaks the line, Esc goes back to the types.
+    fn sync_new_input(&mut self, rows: usize, cx: &mut Context<Self>) {
+        use crate::newws::{Kind, Step};
+        use os_ui::input::{TextInput, TextInputEvent};
+        let kind = match &self.overview.new_ws {
+            Some(Step::Write { kind, .. }) => *kind,
+            _ => {
+                self.overview.new_input = None;
+                return;
+            }
+        };
+        let rows = if kind == Kind::Agent { rows.clamp(1, NEW_FIELD_ROWS) } else { 1 };
+        if self.overview.new_input.as_ref().map(|(k, _)| *k) != Some(kind) {
+            let placeholder = if kind == Kind::Agent { i18n::t("overview_new_example") } else { "" };
+            let input = cx.new(|cx| {
+                let mut i = TextInput::new(cx, placeholder);
+                if kind == Kind::Agent {
+                    i.set_max_rows(rows, cx);
+                } else {
+                    i.set_single_line(cx);
+                }
+                i.request_focus(true, cx);
+                i
+            });
+            cx.subscribe(&input, move |this: &mut Shell, input, ev: &TextInputEvent, cx| {
+                // Only the field of the step that is up (a dropped one says nothing more).
+                if this.overview.new_input.as_ref().map_or(true, |(_, i)| i != &input) {
+                    return;
+                }
+                let step = |text: String| Step::Write { kind, text };
+                match ev {
+                    TextInputEvent::Changed => {
+                        let text = input.read(cx).text().to_string();
+                        this.overview.new_ws = Some(step(text));
+                    }
+                    TextInputEvent::Submit(text) => {
+                        // A name keeps to the definitions' label rule.
+                        let text = if kind == Kind::Agent { text.clone() } else { text.chars().take(crate::newws::NAME_MAX).collect() };
+                        this.new_ws_key(step(text), "enter", None);
+                    }
+                    TextInputEvent::Cancel => {
+                        let text = input.read(cx).text().to_string();
+                        this.new_ws_key(step(text), "escape", None);
+                    }
+                    TextInputEvent::Mention(_) => return,
+                }
+                // The step moved on: its field goes with it.
+                if !matches!(this.overview.new_ws, Some(Step::Write { .. })) {
+                    this.overview.new_input = None;
+                }
+                cx.notify();
+            })
+            .detach();
+            self.overview.new_input = Some((kind, input));
+            self.overview.new_rows = rows;
+        } else if self.overview.new_rows != rows {
+            self.overview.new_rows = rows;
+            if let Some((_, input)) = &self.overview.new_input {
+                input.update(cx, |i, cx| i.set_max_rows(rows, cx));
+            }
         }
     }
 
@@ -986,6 +1093,10 @@ impl Shell {
         if self.overview.surface != Surface::Inline || !self.overview.open {
             return false;
         }
+        // The new workspace's text field has the keys; the caller lets them through to it.
+        if self.overview_typing() {
+            return false;
+        }
         self.overview_key(ev);
         true
     }
@@ -1021,6 +1132,10 @@ impl Shell {
             return true;
         }
         if let Some(step) = self.overview.new_ws.clone() {
+            // The text field takes its own keys (os-ui TextInput: Enter, Esc, editing, paste).
+            if self.overview_typing() {
+                return false;
+            }
             return self.new_ws_key(step, key, typed.as_deref());
         }
         match key {
@@ -1152,6 +1267,7 @@ impl Shell {
             }
         }
         if let Some(&card) = lay.cards.last() {
+            self.sync_new_input(new_field_rows(card.3), cx);
             content = content.child(self.overview_new_card(rel(card, lay.panel), cx));
         }
         content = content.child(
@@ -1427,7 +1543,6 @@ impl Shell {
         let selected = o.sel == Sel::New || o.new_ws.is_some();
         let ink = if selected { style::text() } else { style::muted() };
         let plus: Rows = [0b0001000, 0b0001000, 0b0001000, 0b1111111, 0b0001000, 0b0001000, 0b0001000];
-        let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
         let inner_w = (w - 32.0).max(0.0);
         let hint = |key: &'static str| mono(10.0, style::faint(), i18n::t(key).sentence());
         let body = match &o.new_ws {
@@ -1464,30 +1579,32 @@ impl Shell {
                 }
                 div().flex().flex_col().gap(px(10.0)).w_full().child(keys).child(hint("nw_pick_keys"))
             }
-            Some(Step::Write { kind, text }) => {
+            Some(Step::Write { kind, .. }) => {
                 let cue = crate::newws::cue(look().tier, look().reduce_motion);
                 let tint = if *kind == Kind::Agent { style::agent() } else { style::text() };
+                // os-ui's TextInput (sync_new_input): it wraps, grows a line at a time up to its rows and
+                // then scrolls with the caret in view; the field grows with it.
+                let input = o.new_input.as_ref().map(|(_, i)| i.clone());
+                let field_h = new_field_h(input.as_ref().map_or(1, |i| i.read(cx).rows()));
                 let field = div()
                     .relative()
                     .w(px(inner_w))
-                    .h(px(NEW_FIELD_H))
+                    // As tall as the input's lines (it measures itself) and its padding.
+                    .min_h(px(NEW_FIELD_H))
                     .px(px(12.0))
-                    .flex()
-                    .items_center()
+                    .py(px(NEW_FIELD_PAD_Y))
                     .overflow_hidden()
                     .rounded(px(style::RADIUS_KEY))
                     .bg(style::key())
-                    .text_size(px(14.0))
                     .text_color(style::text())
-                    .children(crate::newws::cue_layer(cue, o.cue_since, inner_w, NEW_FIELD_H, tint, style::RADIUS_KEY))
-                    .when(text.is_empty(), |d| {
-                        d.child(caret()).when(*kind == Kind::Agent, |d| d.child(div().pl(px(6.0)).truncate().text_color(style::faint()).child(i18n::t("overview_new_example"))))
-                    })
-                    .when(!text.is_empty(), |d| d.child(div().truncate().child(text.clone())).child(caret()));
+                    .children(crate::newws::cue_layer(cue, o.cue_since, inner_w, field_h, tint, style::RADIUS_KEY))
+                    .children(input)
+                    // A click in the field stays in it (the card's own click would restart the flow).
+                    .on_mouse_down(MouseButton::Left, |_e: &MouseDownEvent, _w, cx| cx.stop_propagation());
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(NEW_STEP_GAP))
                     .w_full()
                     .child(div().text_size(px(12.0)).text_color(style::muted()).child(i18n::t(kind.caption_key())))
                     .child(field)
@@ -1628,6 +1745,27 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_new_workspace_field_grows_a_few_lines_inside_its_card() {
+        // One line is the field's old height: the step does not jump when it arrives.
+        assert_eq!(new_field_h(1), NEW_FIELD_H);
+        assert_eq!(new_field_h(0), NEW_FIELD_H);
+        assert_eq!(new_field_h(3) - new_field_h(2), NEW_LINE_H);
+        // The cards of a 1920x1080 overview hold the most lines; a small card one, never none.
+        let lay = layout(1920.0, 1080.0, 4, 9.0 / 16.0);
+        let card_h = lay.cards.last().unwrap().3;
+        assert_eq!(new_field_rows(card_h), NEW_FIELD_ROWS);
+        assert_eq!(new_field_rows(40.0), 1);
+        // The caption, the grown field and the hint fit in every card that offers more than one line.
+        for h in (60..400).step_by(7).map(|h| h as f32) {
+            let rows = new_field_rows(h);
+            if rows > 1 {
+                let used = NEW_CAPTION_H + new_field_h(rows) + NEW_HINT_H + 2.0 * NEW_STEP_GAP + 32.0;
+                assert!(used <= h, "{h}: {rows} rows need {used}");
+            }
+        }
+    }
 
     fn win(address: &str, ws: i64, title: &str) -> Win {
         Win { address: address.into(), class: "os-terminal".into(), title: title.into(), ws, rect: (0.0, 0.0, 100.0, 100.0), floating: false, pinned: false, focus: 1 }
