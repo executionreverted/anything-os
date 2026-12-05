@@ -1085,10 +1085,18 @@ impl Shell {
                 self.companion.turn_end(&os_ui::turns::plain(&reply.replace("**", "")), self.current_kind == PromptKind::User, Instant::now());
                 // The away card shows its summary itself; a job may deliver its result elsewhere.
                 let delivered = self.job_finished(&reply);
+                // A turn that did not end by itself says so in one line: as the caption when it left no
+                // words, else as a quiet notice under its reply.
+                let stopped = stop_note(reason);
                 if !reply.is_empty() && self.current_kind != PromptKind::Away && !delivered {
                     let secs = voice::reading_secs(&reply);
                     self.show_caption(label, &reply.replace("**", ""), false, secs);
                     self.fx(Fx::Reply, None);
+                    if let Some((head, text)) = stopped {
+                        self.agent_notice(&json!({ "text": format!("{}: {}", i18n::t(head), i18n::t(text)), "level": "quiet" }).to_string());
+                    }
+                } else if let Some((head, text)) = stopped.filter(|_| self.current_kind != PromptKind::Away) {
+                    self.show_caption(i18n::t(head), i18n::t(text), false, 4.0);
                 } else if let Some(c) = self.caption.as_mut() {
                     c.until = Some(Instant::now() + Duration::from_secs(2));
                 }
@@ -1096,7 +1104,8 @@ impl Shell {
                 self.streaming = None;
                 self.end_building();
                 self.save_digest();
-                if reply.is_empty() {
+                // A turn stopped on request left no words for that reason.
+                if reply.is_empty() && reason != "cancelled" {
                     self.check_empty_turn();
                 }
             }
@@ -1665,6 +1674,17 @@ fn stale_update(session: Option<&str>, current: Option<&str>, draining: bool, in
     draining && !in_turn
 }
 
+/// How a turn that did not end by itself is told (ACP stop reasons): its short label and its line.
+fn stop_note(reason: &str) -> Option<(&'static str, &'static str)> {
+    Some(match reason {
+        "cancelled" => ("stop_cancelled", "stop_cancelled_text"),
+        "max_tokens" => ("stop_max_tokens", "stop_max_tokens_text"),
+        "max_turn_requests" => ("stop_max_turns", "stop_max_turns_text"),
+        "refusal" => ("stop_refusal", "stop_refusal_text"),
+        _ => return None,
+    })
+}
+
 /// What the agent's `initialize` answer offers: loading a session, and image blocks in a prompt. Both
 /// are known before the first session opens, whichever way it opens.
 fn capabilities(result: &Value) -> (bool, bool) {
@@ -1735,6 +1755,18 @@ mod late_output_tests {
         // The harness going on by itself after a turn (nothing cancelled) still shows.
         assert!(!stale_update(Some("ses_a"), Some("ses_a"), false, false));
         assert!(!stale_update(None, Some("ses_a"), false, false));
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    #[test]
+    fn a_turn_that_did_not_end_by_itself_says_why() {
+        assert_eq!(super::stop_note("end_turn"), None);
+        for reason in ["cancelled", "max_tokens", "max_turn_requests", "refusal"] {
+            let (head, text) = super::stop_note(reason).unwrap_or_else(|| panic!("{reason}"));
+            assert!(!crate::i18n::t(head).is_empty() && crate::i18n::t(text).ends_with('.'), "{reason}");
+        }
     }
 }
 
