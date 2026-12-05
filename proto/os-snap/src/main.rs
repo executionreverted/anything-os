@@ -55,7 +55,8 @@ fn load(path: &std::path::Path) -> Result<(Vec<u8>, u32, u32), String> {
 /// The editor's window size for a `w`×`h` shot.
 fn editor_size(w: u32, h: u32) -> (f32, f32) {
     let (w, h) = (w as f32, h as f32);
-    ((w + 40.0).clamp(960.0, 1440.0), (h + editor::HEADER_H + editor::STATUS_H + 40.0).clamp(560.0, 920.0))
+    // The shot, its stage margin, the padded body with the rail, the strip and the status bar.
+    ((w + 40.0 + 30.0 + 12.0 * 3.0 + 2.0).clamp(960.0, 1440.0), (h + 40.0 + editor::HEADER_H + editor::STATUS_H + 12.0 * 2.0 + 2.0).clamp(560.0, 920.0))
 }
 
 /// Opens the editor on a picture in a new window.
@@ -192,7 +193,7 @@ mod tests {
     #[test]
     fn editor_windows_fit_the_shot() {
         assert_eq!(editor_size(300, 200), (960.0, 560.0));
-        assert_eq!(editor_size(1100, 600), (1140.0, 718.0));
+        assert_eq!(editor_size(1100, 600), (1208.0, 744.0));
         assert_eq!(editor_size(3840, 2160), (1440.0, 920.0));
     }
 

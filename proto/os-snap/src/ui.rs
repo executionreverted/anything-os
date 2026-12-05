@@ -1,36 +1,18 @@
 //! The small parts every os-snap window shares: the toolbar key, labels, the status line's message,
 //! side effects run off the UI thread (the clipboard, a program started and reaped).
 use gpui::{div, prelude::*, px, SharedString};
-use os_ui::icons::{icon, tip_keys, Icon};
+use os_ui::icons::Icon;
 use os_ui::style;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-pub const KEY: f32 = 30.0;
-
 pub fn label(text: impl Into<SharedString>, color: gpui::Rgba) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text.into())
+    os_ui::kit::label(text, color)
 }
 
-/// An icon key of a toolbar (os-view's): its words and keys in the tooltip. `on`: the selected tool.
+/// An icon key (the kit's, os-files' look): its words and keys in the tooltip. `on`: the selected tool.
 pub fn key(id: impl Into<gpui::ElementId>, ic: Icon, tip: &'static str, keys: &'static str, enabled: bool, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(KEY))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .when(on, |d| d.bg(style::key()))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-        .tooltip(tip_keys(tip, keys))
-        .child(icon(ic, 16.0, if on { style::text() } else if enabled { style::muted() } else { style::faint() }))
-}
-
-/// A thin gap between groups of keys.
-pub fn gap() -> gpui::Div {
-    div().flex_none().w(px(8.0))
+    os_ui::kit::Key::new(id, ic, tip).keys(keys).enabled(enabled).on(on).el()
 }
 
 /// A text key (the confirm row's): sans, the key's well; `strong` takes the action fill.

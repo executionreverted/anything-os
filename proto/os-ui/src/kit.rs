@@ -600,6 +600,25 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
 
 /// Colour swatches (the functional palette an app offers: ink, action, agent, alert). The picked one
 /// sits on a key cap; `on_pick` gets its index.
+/// A loose colour key (a rail's ink): the colour as its glyph, latched like a `Key`.
+pub fn swatch_key(id: impl Into<ElementId>, color: Rgba, words: impl Into<SharedString>, keys: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let look = key_look(true, on, Tone::Plain, false);
+    div()
+        .id(id.into())
+        .flex_none()
+        .size(px(m::KEY))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m::KEY_R))
+        .cursor_pointer()
+        .when_some(look.fill, |d, f| d.bg(f))
+        .when_some(look.edge, |d, e| d.border_1().border_color(e))
+        .hover(|s| s.bg(style::key_hover()))
+        .tooltip(tip_keys(words.into(), keys.into()))
+        .child(div().size(px(if on { 14.0 } else { 12.0 })).rounded(px(if on { 4.0 } else { 3.0 })).bg(color))
+}
+
 pub fn swatches(id: &str, colors: Vec<(Rgba, SharedString, SharedString)>, picked: usize, on_pick: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Div {
     let on_pick = Rc::new(on_pick);
     well().children(colors.into_iter().enumerate().map(|(i, (c, words, keys))| {

@@ -8,13 +8,14 @@
 use crate::i18n::t;
 use crate::model::{stroke_for, text_size, Doc, History, Ink, Item, Pt, Px, Shape};
 use crate::render::{self, Palette};
-use crate::ui::{self, gap, key, label, text_key};
+use crate::ui::{self, key, label, text_key};
 use crate::{ocr, paths, qr};
 use gpui::{
     div, img, prelude::*, px, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, RenderImage, SharedString, StyledImage, Window,
 };
 use os_ui::icons::{icon, tip_keys, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::kit::{self, m, Key};
 use os_ui::{chrome, style};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +23,9 @@ use std::time::Duration;
 
 pub const HEADER_H: f32 = 48.0;
 pub const STATUS_H: f32 = 30.0;
-const PAD: f32 = 12.0;
+/// os-files' body padding: around the rail, the stage and the panel, and between them.
+const PAD: f32 = m::BODY_PAD;
+const RAIL_W: f32 = m::KEY;
 /// The room kept around the shot on the stage.
 const MARGIN: f32 = 20.0;
 pub const PANEL_W: f32 = 320.0;
@@ -694,14 +697,23 @@ impl Editor {
 
     fn stage_rect(&self, window: &Window) -> (f32, f32, f32, f32) {
         let vp = window.viewport_size();
-        let panel = if self.panel_open() { PANEL_W } else { 0.0 };
-        (0.0, HEADER_H, (f32::from(vp.width) - panel).max(1.0), (f32::from(vp.height) - HEADER_H - STATUS_H).max(1.0))
+        stage_in(f32::from(vp.width), f32::from(vp.height), self.panel_open())
     }
 
     pub fn panel_open(&self) -> bool {
         self.ocr.is_some() || self.codes.is_some()
     }
+}
 
+/// The stage's inside (x, y, w, h) in a `vw`×`vh` window: the padded body, the rail and its gap on
+/// the left, the panel and its gap on the right when open, the sunken stage's 1 px seam all round.
+pub fn stage_in(vw: f32, vh: f32, panel_open: bool) -> (f32, f32, f32, f32) {
+    let panel = if panel_open { PANEL_W + PAD } else { 0.0 };
+    let (x, y) = (PAD + RAIL_W + PAD + 1.0, HEADER_H + PAD + 1.0);
+    (x, y, (vw - x - 1.0 - PAD - panel).max(1.0), (vh - y - 1.0 - PAD - STATUS_H).max(1.0))
+}
+
+impl Editor {
     /// Brings the shot and the overlay up to date with the doc and the view.
     fn refresh(&mut self, window: &mut Window) {
         let redactions = self.doc().pixelated(self.w, self.h);
@@ -732,7 +744,39 @@ impl Editor {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (can_undo, can_redo) = (self.hist.can_undo(), self.hist.can_redo());
+        let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t("title").to_string());
+        let v = self.visible();
+        let dims = if self.doc().crop.is_some() { format!("{} × {} · {} × {}", v.w, v.h, self.w, self.h) } else { format!("{} × {}", v.w, v.h) };
+        kit::title_strip(focused)
+            .child(kit::doc_name(Icon::Image, name))
+            .child(kit::quiet(dims))
+            .child(kit::spacer())
+            .child(
+                kit::cluster()
+                    .child(key("undo", Icon::Undo, t("undo"), "CTRL Z", can_undo, false).on_click(cx.listener(|this, _e, _w, cx| this.undo(cx))))
+                    .child(key("redo", Icon::Redo, t("redo"), "CTRL SHIFT Z", can_redo, false).on_click(cx.listener(|this, _e, _w, cx| this.redo(cx)))),
+            )
+            .child(kit::divider())
+            .child(
+                kit::cluster()
+                    .child(key("codes", Icon::QrCode, t("codes"), "Q", true, self.codes.is_some()).on_click(cx.listener(|this, _e, _w, cx| this.find_codes(cx))))
+                    .child(Key::new("ask", Icon::Sparkles, t("ask")).keys("SHIFT A").agent().on(self.asking).el().on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx)))),
+            )
+            .child(kit::divider())
+            .child(
+                kit::cluster()
+                    .child(key("copy", Icon::Copy, t("copy"), "CTRL C", true, false).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Copy, cx))))
+                    .child(key("pin", Icon::Pin, t("pin"), "CTRL P", true, false).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Pin, cx)))),
+            )
+            .child(kit::text_key("save", Some(Icon::Save), t("save"), true).tooltip(tip_keys(t("save"), "CTRL S")).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Save, cx))))
+            .child(kit::window_keys())
+    }
+
+    /// The tool rail: the tools, then the inks (1-4); loose keys flat on the window like os-files'
+    /// sidebar.
+    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tools: Vec<_> = Tool::ALL
             .into_iter()
             .map(|tool| key(SharedString::from(format!("tool-{:?}", tool)), tool.icon(), tool.tip(), tool.keys(), true, self.tool == tool).on_click(cx.listener(move |this, _e, _w, cx| this.set_tool(tool, cx))))
@@ -741,48 +785,22 @@ impl Editor {
             .into_iter()
             .enumerate()
             .map(|(n, ink)| {
-                let c = rgb(self.pal.of(ink));
-                div()
-                    .id(SharedString::from(format!("ink-{n}")))
-                    .flex_none()
-                    .size(px(ui::KEY))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.0))
-                    .cursor_pointer()
-                    .when(self.ink == ink, |d| d.bg(style::key()))
-                    .hover(|s| s.bg(style::key_hover()))
-                    .tooltip(tip_keys(ink_tip(ink), ["1", "2", "3", "4"][n]))
-                    .child(div().size(px(if self.ink == ink { 14.0 } else { 12.0 })).rounded(px(4.0)).bg(c))
+                kit::swatch_key(SharedString::from(format!("ink-{n}")), rgb(self.pal.of(ink)), ink_tip(ink), ["1", "2", "3", "4"][n], self.ink == ink)
                     .on_click(cx.listener(move |this, _e, _w, cx| this.set_ink(ink, cx)))
             })
             .collect();
-        let (can_undo, can_redo) = (self.hist.can_undo(), self.hist.can_redo());
         div()
-            .h(px(HEADER_H))
+            .id("rail")
+            .w(px(RAIL_W))
             .flex_none()
-            .px(px(PAD))
+            .h_full()
+            .overflow_y_scroll()
             .flex()
-            .items_center()
-            .gap(px(2.0))
-            .border_b_1()
-            .border_color(style::edge())
+            .flex_col()
+            .gap(px(m::KEY_GAP))
             .children(tools)
-            .child(gap())
+            .child(div().flex_none().h(px(1.0)).mx(px(6.0)).my(px(6.0)).bg(style::edge()))
             .children(inks)
-            .child(gap())
-            .child(key("undo", Icon::Undo, t("undo"), "CTRL Z", can_undo, false).on_click(cx.listener(|this, _e, _w, cx| this.undo(cx))))
-            .child(key("redo", Icon::Redo, t("redo"), "CTRL SHIFT Z", can_redo, false).on_click(cx.listener(|this, _e, _w, cx| this.redo(cx))))
-            .child(div().flex_1())
-            .child(key("codes", Icon::QrCode, t("codes"), "Q", true, self.codes.is_some()).on_click(cx.listener(|this, _e, _w, cx| this.find_codes(cx))))
-            .child(gap())
-            .child(key("copy", Icon::Copy, t("copy"), "CTRL C", true, false).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Copy, cx))))
-            .child(key("save", Icon::Save, t("save"), "CTRL S", true, false).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Save, cx))))
-            .child(key("pin", Icon::Pin, t("pin"), "CTRL P", true, false).on_click(cx.listener(|this, _e, _w, cx| this.export(Then::Pin, cx))))
-            .child(key("ask", Icon::Sparkles, t("ask"), "SHIFT A", true, self.asking).on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))))
-            .child(gap())
-            .child(chrome::window_controls())
     }
 
     fn render_stage(&self, stage: (f32, f32, f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
@@ -820,14 +838,12 @@ impl Editor {
                 .child(self.text.clone())
         });
         let drawing = !matches!(self.tool, Tool::Text);
-        div()
+        kit::sunken()
             .id("stage")
-            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .bg(style::bg())
             .when(drawing, |d| d.cursor_crosshair())
             .when(!drawing, |d| d.cursor_text())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -937,18 +953,7 @@ impl Editor {
                 .child(body)
         });
         Some(
-            div()
-                .id("panel")
-                .flex_none()
-                .w(px(PANEL_W))
-                .h_full()
-                .overflow_y_scroll()
-                .border_l_1()
-                .border_color(style::edge())
-                .p(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(20.0))
+            kit::side_panel("panel", PANEL_W).p(px(m::SECTION_PAD)).gap(px(20.0))
                 .children(ocr)
                 .children(codes),
         )
@@ -1021,23 +1026,11 @@ impl Editor {
     }
 
     fn render_status(&self) -> impl IntoElement {
-        let v = self.visible();
-        let size = if self.doc().crop.is_some() { format!("{} × {}  ({} × {})", v.w, v.h, self.w, self.h) } else { format!("{} × {}", v.w, v.h) };
         let status = self.status.as_ref().map(|s| {
             let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
             div().flex_none().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink))
         });
-        div()
-            .h(px(STATUS_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(14.0))
-            .overflow_hidden()
-            .border_t_1()
-            .border_color(style::edge())
-            .child(label(size, style::muted()).flex_none().font_features(style::tabular()))
+        kit::status_bar()
             .child(div().flex_1().min_w_0().truncate().child(label(self.tool.hint(), style::faint())))
             .children(status)
     }
@@ -1123,8 +1116,9 @@ impl Render for Editor {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
-            .child(self.render_header(cx))
-            .child(div().flex_1().min_h_0().flex().child(self.render_stage(stage, cx)).children(self.render_panel(cx)))
+            .child(self.render_header(window.is_window_active(), cx))
+            // os-files' body: padded, the rail flat on the window, the stage sunken, the panel raised.
+            .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_rail(cx)).child(self.render_stage(stage, cx)).children(self.render_panel(cx)))
             .child(self.render_status())
             .children(self.render_ask())
     }
