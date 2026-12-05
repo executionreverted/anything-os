@@ -34,10 +34,16 @@ pub enum Toss {
 }
 
 impl Toss {
-    /// The grid's (cols, rows).
+    /// The grid's (cols, rows), the dice side by side.
     pub fn size(&self) -> (usize, usize) {
+        self.size_in(false)
+    }
+
+    /// The grid's (cols, rows); `stacked`: dice one above the other (a tall box).
+    pub fn size_in(&self, stacked: bool) -> (usize, usize) {
         match self {
             Toss::Coin(_) => (COIN, COIN),
+            Toss::Dice(d) if stacked => (DIE, d.len() * DIE + d.len().saturating_sub(1) * DICE_GAP),
             Toss::Dice(d) => (d.len() * DIE + d.len().saturating_sub(1) * DICE_GAP, DIE),
         }
     }
@@ -142,14 +148,16 @@ fn die_turn(rng: &mut Rng) -> Vec<Cell> {
     out
 }
 
-/// Dice side by side on one grid.
-fn beside(dice: &[Vec<Cell>]) -> Vec<Cell> {
-    let w = dice.len() * DIE + dice.len().saturating_sub(1) * DICE_GAP;
-    let mut out = vec![OFF; w * DIE];
+/// Dice on one grid: side by side, or one above the other (`stacked`).
+fn lay(dice: &[Vec<Cell>], stacked: bool) -> Vec<Cell> {
+    let long = dice.len() * DIE + dice.len().saturating_sub(1) * DICE_GAP;
+    let w = if stacked { DIE } else { long };
+    let mut out = vec![OFF; long * DIE];
     for (k, d) in dice.iter().enumerate() {
-        let x0 = k * (DIE + DICE_GAP);
+        let (x0, y0) = if stacked { (0, k * (DIE + DICE_GAP)) } else { (k * (DIE + DICE_GAP), 0) };
         for y in 0..DIE {
-            out[y * w + x0..y * w + x0 + DIE].copy_from_slice(&d[y * DIE..(y + 1) * DIE]);
+            let at = (y0 + y) * w + x0;
+            out[at..at + DIE].copy_from_slice(&d[y * DIE..(y + 1) * DIE]);
         }
     }
     out
@@ -172,6 +180,11 @@ fn frame(cells: Vec<Cell>, ms: u32) -> Frame {
 
 /// The toss as a mascot animation (played once; its last frame, held, is the result).
 pub fn anim(toss: &Toss, seed: u64) -> Anim {
+    anim_in(toss, seed, false)
+}
+
+/// The toss as an animation, dice stacked one above the other when `stacked` (the same rolls).
+pub fn anim_in(toss: &Toss, seed: u64, stacked: bool) -> Anim {
     let mut rng = Rng(seed ^ 0x5DEE_CE66);
     let mut frames = Vec::new();
     match toss {
@@ -191,9 +204,9 @@ pub fn anim(toss: &Toss, seed: u64) -> Anim {
             let ms = slowing(steps, 50.0, 140.0);
             for (i, ms) in ms.into_iter().enumerate() {
                 let dice: Vec<Vec<Cell>> = faces.iter().map(|_| if i % 2 == 1 { die_turn(&mut rng) } else { die_face(1 + rng.next(6) as u8) }).collect();
-                frames.push(frame(beside(&dice), ms));
+                frames.push(frame(lay(&dice, stacked), ms));
             }
-            frames.push(frame(beside(&faces.iter().map(|f| die_face(*f)).collect::<Vec<_>>()), 400));
+            frames.push(frame(lay(&faces.iter().map(|f| die_face(*f)).collect::<Vec<_>>(), stacked), 400));
         }
     }
     let still = frames.len() - 1;

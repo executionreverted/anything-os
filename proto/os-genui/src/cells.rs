@@ -260,7 +260,12 @@ impl<H: GenuiHost> Ren<'_, H> {
     fn toss(&self, el: &Value, path: &str, t: toss::Toss, cx: &mut Context<H>) -> AnyElement {
         let at = props::num(el, "at").unwrap_or(0.0);
         let seed = (at * 1000.0) as u64;
-        let a = toss::anim(&t, seed);
+        let h = self.visual_h(el, 200.0);
+        let (bw, _) = self.host.body();
+        // Dice in a tall box (a 1x2 tile) stand one above the other, so they take its height.
+        let pitch = |(c, r): (usize, usize)| (bw / c as f32).min(h / r as f32);
+        let stacked = matches!(&t, toss::Toss::Dice(d) if d.len() > 1) && pitch(t.size_in(true)) > pitch(t.size_in(false));
+        let a = toss::anim_in(&t, seed, stacked);
         let clock = self.host.clock(&self.sc.artifact, &self.memory_key(el, path));
         let age_ms = ((crate::apps::unix_now() - at) * 1000.0).max(0.0) as u64;
         let land = toss::landed_ms(&a);
@@ -275,13 +280,11 @@ impl<H: GenuiHost> Ren<'_, H> {
         if live && !still && age_ms < land + toss::REVEAL_MS {
             self.host.frame_in(mascot::frame_period(self.host.tier()).as_secs_f32());
         }
-        let (cols, rows) = t.size();
+        let (cols, rows) = t.size_in(stacked);
         let word = self.sentence(&props::text(el, "word"));
         let word = (matches!(t, toss::Toss::Coin(_)) && os_ui::dotmatrix::supports(&word)).then_some(word);
-        let h = self.visual_h(el, 200.0);
         const WORD_DOT: f32 = 2.0;
         // A wide, low box (a one-row tile) puts the word beside the coin, so the coin keeps the height.
-        let (bw, _) = self.host.body();
         let beside = word.is_some() && bw > h * 2.2;
         let word_h = if beside { 0.0 } else { word.as_ref().map_or(0.0, |w| os_ui::dotmatrix::height_for(w, WORD_DOT) + 8.0) };
         let board = canvas(
