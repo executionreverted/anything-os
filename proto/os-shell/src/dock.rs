@@ -46,6 +46,9 @@ const SESSIONS_KEY: f32 = 20.0;
 const ALERT_STEPS: Duration = Duration::from_millis(1800);
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
+/// The tallest the settings panel stands: with the dock under it, it stays inside the dock surface
+/// (surfaces.rs DOCK_H 760); a longer panel scrolls inside this.
+const SETTINGS_MAX_H: f32 = 600.0;
 
 /// Key places on the closed dock: the keys split evenly around the orb, so an odd count gets one
 /// invisible spacer key on the right and the orb always sits in the middle.
@@ -223,7 +226,7 @@ impl Shell {
             return Some((Top::Launcher, self.launcher_target(vw)));
         }
         if self.settings_open {
-            let h = Some(self.island.settings_h.get()).filter(|h| *h > 0.0).unwrap_or(SETTINGS_GUESS);
+            let h = Some(self.island.settings_h.get()).filter(|h| *h > 0.0).unwrap_or(SETTINGS_GUESS).min(SETTINGS_MAX_H);
             return Some((Top::Settings, Target::new((vw - 120.0).min(560.0), h, style::RADIUS_BODY).detached()));
         }
         let picks = self.picks().len();
@@ -433,7 +436,9 @@ impl Shell {
             Top::Settings => {
                 let measured = self.island.settings_h.clone();
                 let panel = self.render_settings(w + 120.0, cx);
-                div()
+                // The panel's own height is measured (the inner column); past SETTINGS_MAX_H it scrolls.
+                let inner = div()
+                    .relative()
                     .w(px(w))
                     .child(panel)
                     // A new height needs one more frame for the Island to follow it: the loop wakes on
@@ -456,7 +461,13 @@ impl Shell {
                             .left_0()
                             .size_full(),
                         )
-                    })
+                    });
+                div()
+                    .id("settings-scroll")
+                    .w(px(w))
+                    .max_h(px(SETTINGS_MAX_H))
+                    .overflow_y_scroll()
+                    .child(inner)
                     .into_any_element()
             }
             Top::Picker => self.render_picker(cx),
