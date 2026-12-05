@@ -254,13 +254,24 @@ pub(crate) enum Start {
 }
 
 /// Whether this home was in use before (setup existed or not): the agent's session file or its list of
-/// sessions, Settings' file, the user's provider list, a saved memory or an artifact. None of these
-/// exists on a fresh system before setup opens (`/new` removes only the session file, never the list).
+/// sessions, Settings' file, the user's provider list, a saved memory or an artifact the user or the agent
+/// made. None of these exists on a fresh system before setup opens (`/new` removes only the session file,
+/// never the list). The system's own files in ~/artifacts don't count: the workspaces daemon writes the
+/// workspaces' fixed tiles (`ws-…`) and the layout files (`.…`) on the first boot, a moment before the
+/// shell looks, and counting them skipped setup on every fresh install.
 pub(crate) fn used_before(home: &Path) -> bool {
     let file = |rel: &str| std::fs::metadata(home.join(rel)).is_ok_and(|m| m.is_file() && m.len() > 0);
     let filled = |rel: &str| std::fs::read_dir(home.join(rel)).is_ok_and(|mut d| d.next().is_some());
+    let made = std::fs::read_dir(home.join("artifacts")).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && !name.starts_with("ws-")
+        })
+    });
     [".local/state/os-shell/session", ".local/state/os-shell/sessions", ".config/os/settings.json", ".config/os/providers.json"].into_iter().any(file)
-        || [".local/share/os/memory", "artifacts"].into_iter().any(filled)
+        || filled(".local/share/os/memory")
+        || made
 }
 
 /// Decides at start: a marker means done; a progress file resumes; a system the shell already ran on
@@ -547,6 +558,11 @@ mod tests {
         std::fs::create_dir_all(fresh.join(".local/state/os-shell")).unwrap();
         std::fs::write(fresh.join(".local/state/os-shell/session"), "").unwrap();
         assert!(!used_before(&fresh), "empty folders and an empty session file are no use");
+        // The first boot's own tiles: a workspace's fixed tile and the layout files.
+        std::fs::create_dir_all(fresh.join("artifacts/ws-work-todo")).unwrap();
+        std::fs::write(fresh.join("artifacts/ws-work-todo/tile.json"), "{}").unwrap();
+        std::fs::write(fresh.join("artifacts/.layout.json"), "{}").unwrap();
+        assert!(!used_before(&fresh), "the system's own workspace tiles are not use");
         for trace in [".local/state/os-shell/session", ".local/state/os-shell/sessions", ".config/os/settings.json", ".config/os/providers.json", ".local/share/os/memory/a.md", "artifacts/x/index.html"] {
             let home = scratch("used-home");
             let path = home.join(trace);
