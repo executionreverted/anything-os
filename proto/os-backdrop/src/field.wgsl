@@ -48,6 +48,8 @@ const PAPER_TOP: vec3f = vec3f(230.0, 228.0, 222.0) / 255.0;    // #e6e4de
 const PAPER_BOTTOM: vec3f = vec3f(222.0, 219.0, 212.0) / 255.0; // #dedbd4
 const PAPER_LIGHT: vec3f = vec3f(244.0, 242.0, 237.0) / 255.0;  // #f4f2ed
 const PAPER_INK: vec3f = vec3f(21.0, 21.0, 19.0) / 255.0;       // #151513
+// A printed grille dot is this much stronger than the light it stands for (still.rs PAPER_DOT_INK).
+const PAPER_DOT_INK: f32 = 3.2;
 const PAPER_AGENT: vec3f = vec3f(47.0, 91.0, 255.0) / 255.0;    // #2f5bff
 const RIPPLE_WAVE: f32 = 180.0;
 const RIPPLE_HZ: f32 = 0.8;
@@ -303,7 +305,7 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let a = clamp((0.035 + 0.10 * ld + fd.z) * dim * show, 0.0, 1.0) * cover;
     if (paper) {
         // Printed: the dots and marks are ink, a little stronger than the light they stand for.
-        col = mix(col, PAPER_INK, clamp(a * 2.4, 0.0, 1.0));
+        col = mix(col, PAPER_INK, clamp(a * PAPER_DOT_INK, 0.0, 1.0));
         col = mix(col, PAPER_INK, clamp(marks(pg, span) * dim * 0.9, 0.0, 1.0));
         // The edge light tints like ink: multiply toward its hue.
         let e = u.edge.xyz;

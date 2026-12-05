@@ -9,9 +9,11 @@
 //! dots round it.
 //!
 //! Inks: the water is the named Abyss palette; each jelly is one of the named card palettes (Rose,
-//! Ocean, Sunset), its paper the rim, its middle stops the fill and tentacles. Units are cells and
-//! seconds; everything is fixed in grid space or in the jelly's own space, so a still frame never
-//! shimmers.
+//! Ocean, Sunset), its paper the rim, its middle stops the fill and tentacles. In the light tone the
+//! sea is pale: the Abyss read the other way (its spark the water, its blues the light drifting
+//! through it), and each bell is outlined in its palette's deepest ink, its fill and tentacles a step
+//! deeper so they print on the pale water. Units are cells and seconds; everything is fixed in grid
+//! space or in the jelly's own space, so a still frame never shimmers.
 
 use super::{noise, smooth, Glyph, Grid, Rng};
 use os_fx::color::{hex, named, Palette};
@@ -31,9 +33,28 @@ pub const SWAY_RATE: f32 = 0.08;
 /// Size unit: a bell this many cells across its half-width moves at THRUST and MAX_V.
 const UNIT: f32 = 14.0;
 
-/// The water.
-pub fn water() -> [f32; 3] {
-    hex(named::ABYSS[0])
+/// The water and the dots in it, per tone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    pub ground: [f32; 3],
+    /// The faint dot everywhere, the light drifting through the water, its brighter haze.
+    faint: [f32; 3],
+    lit: [f32; 3],
+    haze: [f32; 3],
+    /// Marine snow: small specks, large ones.
+    snow: [[f32; 3]; 2],
+}
+
+impl Water {
+    pub fn of(light: bool) -> Self {
+        let a = named::ABYSS.map(hex);
+        if light {
+            // The pale sea: the abyss's spark is the water, its blues print the light through it.
+            Self { ground: a[4], faint: mix(a[4], a[3], 0.55), lit: a[3], haze: a[2], snow: [a[2], a[1]] }
+        } else {
+            Self { ground: a[0], faint: a[1], lit: a[2], haze: a[3], snow: [a[3], a[4]] }
+        }
+    }
 }
 
 /// Where the jellies are at rest, as in the example: (x of the width, the bell's base of the height,
@@ -77,6 +98,7 @@ struct Jelly {
 }
 
 pub struct Jellies {
+    water: Water,
     list: Vec<Jelly>,
     /// Marine snow: x, y, speed.
     snow: Vec<(f32, f32, f32)>,
@@ -95,9 +117,14 @@ fn hash(x: i32, y: i32, s: u32) -> f32 {
 }
 
 impl Jellies {
-    pub fn new(cols: f32, rows: f32) -> Self {
+    pub fn new(cols: f32, rows: f32, light: bool) -> Self {
         let mut rng = Rng::new(0x1e11_7f15);
-        let wet = water();
+        let water = Water::of(light);
+        let wet = water.ground;
+        // Where along its palette each part takes its ink: the rim, the velum, the fill (crown to
+        // edge), the tentacles' root and tip. Night water lights the bells from their paper; the
+        // pale sea draws them from their deep end.
+        let (rim, velum, fill_at, root, tip) = if light { (1.0, 0.86, (0.3, 0.48), 0.62, 0.85) } else { (0.0, 0.12, (0.22, 0.5), 0.5, 0.7) };
         let list = LAYOUT
             .iter()
             .map(|&(fx, fy, fr, pal, depth)| {
@@ -105,7 +132,7 @@ impl Jellies {
                 let r = (fr * rows).max(4.0);
                 let h = r * DOME[pal];
                 let far = |c: [f32; 3]| mix(c, wet, depth * 0.55);
-                let fill = (0..32).map(|k| far(p.at(0.22 + 0.5 * k as f32 / 31.0))).collect();
+                let fill = (0..32).map(|k| far(p.at(fill_at.0 + fill_at.1 * k as f32 / 31.0))).collect();
                 let n = ((0.9 * r).round() as usize).clamp(6, 20);
                 let tentacles = (0..n)
                     .map(|k| {
@@ -129,18 +156,18 @@ impl Jellies {
                     sway: 0.0,
                     home,
                     depth,
-                    rim: far(p.at(0.0)),
-                    velum: far(p.at(0.12)),
+                    rim: far(p.at(rim)),
+                    velum: far(p.at(velum)),
                     fill,
-                    root: far(p.at(0.5)),
-                    tip: mix(p.at(0.7), wet, 0.2 + depth * 0.4),
+                    root: far(p.at(root)),
+                    tip: mix(p.at(tip), wet, 0.2 + depth * 0.4),
                     tentacles,
                     arms,
                 }
             })
             .collect();
         let snow = (0..((cols * rows / 260.0) as usize).clamp(12, 90)).map(|_| (rng.range(0.0, cols), rng.range(0.0, rows), rng.range(0.08, 0.3))).collect();
-        Self { list, snow }
+        Self { water, list, snow }
     }
 
     /// How contracted a bell is (0 relaxed, 1 fully in) at its pulse phase.
@@ -194,7 +221,7 @@ impl Jellies {
     }
 
     pub fn draw(&self, grid: &mut Grid, t: f32) {
-        let abyss = named::ABYSS.map(hex);
+        let w = self.water;
         let (cols, rows) = (grid.cols as f32, grid.rows as f32);
         // The water: faint dots everywhere, light drifting through them, more of it toward the top.
         for y in 0..grid.rows {
@@ -203,7 +230,7 @@ impl Jellies {
                 let (fx, fy) = (x as f32, y as f32);
                 let n = noise(fx * 0.035 + t * 0.012, fy * 0.05 - t * 0.008) * 0.7 + noise(fx * 0.09 - t * 0.02, fy * 0.07 + 3.0) * 0.3;
                 let k = smooth(0.48, 0.85, n) * (0.35 + 0.75 * above);
-                let c = if k < 0.6 { mix(abyss[1], abyss[2], k / 0.6) } else { mix(abyss[2], abyss[3], (k - 0.6) / 0.4 * 0.5) };
+                let c = if k < 0.6 { mix(w.faint, w.lit, k / 0.6) } else { mix(w.lit, w.haze, (k - 0.6) / 0.4 * 0.5) };
                 grid.set(x, y, super::pack(c, 0.16 + 0.12 * k, Glyph::Dot));
             }
         }
@@ -211,7 +238,7 @@ impl Jellies {
         for j in &self.list {
             let reach = j.r * 2.2;
             let cy = j.y - j.h * 0.5;
-            let glow = mix(j.root, abyss[1], 0.35);
+            let glow = mix(j.root, w.faint, 0.35);
             for y in (cy - reach).max(0.0) as u32..((cy + reach).min(rows - 1.0).max(0.0) as u32 + 1) {
                 for x in (j.x - reach).max(0.0) as u32..((j.x + reach).min(cols - 1.0).max(0.0) as u32 + 1) {
                     let d = (((x as f32 - j.x) / reach).powi(2) + ((y as f32 - cy) / (reach * 0.8)).powi(2)).sqrt();
@@ -227,8 +254,8 @@ impl Jellies {
             }
         }
         for &(x, y, s) in &self.snow {
-            let c = if s > 0.24 { abyss[4] } else { abyss[3] };
-            grid.put(x.round() as i32, y.round() as i32, mix(c, abyss[0], 0.35), 0.3, Glyph::Dot);
+            let c = w.snow[usize::from(s > 0.24)];
+            grid.put(x.round() as i32, y.round() as i32, mix(c, w.ground, 0.35), 0.3, Glyph::Dot);
         }
         // Far jellies first, so the near ones cover them.
         let mut order: Vec<&Jelly> = self.list.iter().collect();
@@ -332,7 +359,7 @@ mod tests {
     #[test]
     fn bells_move_smoothly_and_stay_in_their_lane() {
         let (cols, rows) = (160.0, 90.0);
-        let mut j = Jellies::new(cols, rows);
+        let mut j = Jellies::new(cols, rows, false);
         let dt = 1.0 / 15.0;
         let mut last = j.positions();
         for _ in 0..(15 * 600) {
@@ -355,7 +382,7 @@ mod tests {
     fn the_jellies_are_large() {
         // The example's bells span about a third of the frame's width: the near ones here are at
         // least a sixth of the screen's height across their half-width.
-        let j = Jellies::new(160.0, 90.0);
+        let j = Jellies::new(160.0, 90.0, false);
         assert!(j.list.iter().filter(|j| j.depth < 0.5).all(|j| j.r >= 90.0 * 0.15));
         assert!(j.list.iter().all(|j| j.tentacles.len() >= 6 && j.tentacles.iter().all(|t| t.len > j.h * 1.5)));
     }
@@ -364,7 +391,7 @@ mod tests {
     fn tentacles_are_unbroken_lines() {
         // A tentacle moves at most one column per row (its glyph turns / or \ there), so it never
         // breaks into gaps, at any phase of its wave.
-        let mut j = Jellies::new(160.0, 90.0);
+        let mut j = Jellies::new(160.0, 90.0, false);
         for step in 0..120 {
             j.step(1.0 / 15.0, 160.0, 90.0);
             let t = step as f32 / 15.0;
@@ -385,7 +412,7 @@ mod tests {
     #[test]
     fn a_held_frame_does_not_shimmer_and_stays_in_the_water() {
         let (cols, rows) = (160u32, 90u32);
-        let mut j = Jellies::new(cols as f32, rows as f32);
+        let mut j = Jellies::new(cols as f32, rows as f32, false);
         let mut a = Grid::new(cols * 12, rows * 12, 12);
         let mut b = a.clone();
         j.step(1.0 / 15.0, cols as f32, rows as f32);

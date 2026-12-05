@@ -13,6 +13,8 @@
 //! is written as a binary PPM. `--bench N` then renders N more frames and prints the time per frame
 //! (both passes, without the copy to a Wayland buffer).
 //!
+//! `--tone auto|light|dark` prints the shot in that backdrop tone (as `OS_BACKDROP_TONE`).
+//!
 //! `--scene MODE [--motion 0..100] [--inks NAME] [--still]` renders a dot mode (scene/mod.rs) instead
 //! of the light field, at scene time `--at` (`--still`: the one frame Lean shows). With `--bench N`
 //! it also prints the scene's CPU cost per frame (stepping and writing the cells) apart from the
@@ -81,6 +83,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.scene = Some(crate::scene::Setting { inks, ..a.scene.unwrap_or_default() });
             }
             "--still" => a.still = true,
+            "--tone" => {
+                let v = value()?;
+                crate::scene::Tone::parse(&v).ok_or(format!("bad --tone {v}"))?;
+                // Read by theme.rs wherever the shot asks for the palette; set before any thread runs.
+                std::env::set_var("OS_BACKDROP_TONE", v.trim());
+            }
             "--cpu" => a.cpu = true,
             line => {
                 let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad message {line}: {e}"))?;

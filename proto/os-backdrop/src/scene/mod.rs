@@ -8,7 +8,9 @@
 //! grid's `Shape`) or line glyphs over the desk, or over the mode's own ground (a named palette's
 //! paper, the jellyfish's night water), under the crop marks and the edge light, which keep working.
 //! Settings (settings.json, re-read on change): `backdrop_mode`, `backdrop_motion` (0..100; 0 holds
-//! still) and `backdrop_palette` (theme | ocean | rose | sunset, the gradient's inks and print).
+//! still), `backdrop_palette` (theme | ocean | rose | sunset, the gradient's inks and print) and
+//! `backdrop_tone` (auto | light | dark: every mode prints on a white or a black ground; auto
+//! follows the theme, theme.rs resolves it).
 //!
 //! Only Full animates (at `Mode::fps`, at most 30); Lean, the still tier, turbo and reduce motion
 //! draw one frame of the scene (`Engine::still`), as the field does today.
@@ -126,10 +128,56 @@ impl Inks {
     }
 }
 
+/// The backdrop's tone: every mode on a white ground or a black one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tone {
+    /// The theme's: light on paper, dark on graphite and signal.
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Tone {
+    pub const ALL: [Tone; 3] = [Tone::Auto, Tone::Light, Tone::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tone::Auto => "auto",
+            Tone::Light => "light",
+            Tone::Dark => "dark",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == s.trim().to_ascii_lowercase())
+    }
+
+    /// The palette the backdrop draws with under colour theme `theme`: the theme's own on auto,
+    /// paper for light, and for dark the theme's own dark palette (graphite under paper).
+    pub fn apply(self, theme: crate::heartbeat::Palette) -> crate::heartbeat::Palette {
+        use crate::heartbeat::Palette as P;
+        match (self, theme) {
+            (Tone::Auto, t) => t,
+            (Tone::Light, _) => P::Paper,
+            (Tone::Dark, P::Paper) => P::Graphite,
+            (Tone::Dark, t) => t,
+        }
+    }
+}
+
+/// The light tone's ground: the paper theme's raised sheet (os-ui style.rs `raised`), a step whiter
+/// than its desk, which becomes the unlit dot.
+pub const LIGHT_GROUND: u32 = 0xF7F6F2;
+/// The dark tone's ground: the paper theme's ink halfway to the shadow's black (style.rs `ink`
+/// #151513, `shadow` #000000), a step blacker than the dark desks, which become the unlit dot.
+pub const DARK_GROUND: u32 = 0x0B0B0A;
+
 /// The settings.json keys this module reads, and their defaults.
 pub const MODE_KEY: &str = "backdrop_mode";
 pub const MOTION_KEY: &str = "backdrop_motion";
 pub const INKS_KEY: &str = "backdrop_palette";
+pub const TONE_KEY: &str = "backdrop_tone";
 pub const MOTION_DEFAULT: f32 = 50.0;
 
 /// What settings.json asks of the backdrop's mode.
@@ -139,11 +187,12 @@ pub struct Setting {
     /// 0..1 (the setting's 0..100): speed and amplitude; 0 holds still.
     pub motion: f32,
     pub inks: Inks,
+    pub tone: Tone,
 }
 
 impl Default for Setting {
     fn default() -> Self {
-        Self { mode: Mode::Heartbeat, motion: MOTION_DEFAULT / 100.0, inks: Inks::Theme }
+        Self { mode: Mode::Heartbeat, motion: MOTION_DEFAULT / 100.0, inks: Inks::Theme, tone: Tone::Auto }
     }
 }
 
@@ -152,25 +201,33 @@ impl Setting {
         let mode = v.get(MODE_KEY).and_then(|m| m.as_str()).and_then(Mode::parse).unwrap_or_default();
         let motion = v.get(MOTION_KEY).and_then(|m| m.as_f64()).map_or(MOTION_DEFAULT, |m| m as f32).clamp(0.0, 100.0) / 100.0;
         let inks = v.get(INKS_KEY).and_then(|m| m.as_str()).and_then(Inks::parse).unwrap_or_default();
-        Self { mode, motion, inks }
+        let tone = v.get(TONE_KEY).and_then(|m| m.as_str()).and_then(Tone::parse).unwrap_or_default();
+        Self { mode, motion, inks, tone }
     }
 }
 
-/// The colour theme as the scenes need it: desk, the unlit grid dot, ink (os-ui style tokens, as
-/// heartbeat.rs `Palette::hex`).
+/// The backdrop's palette (the theme's, through the tone: `Tone::apply`) as the scenes need it: the
+/// ground they print on, the unlit grid dot, ink, agent (os-ui style tokens, as heartbeat.rs
+/// `Palette::hex`). The ground is a step outside the theme's desk, toward white on paper
+/// (`LIGHT_GROUND`) and toward black in the dark (`DARK_GROUND`); the desk itself becomes the unlit
+/// dot, so the faint grid keeps the theme's own step of contrast.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tones {
+    /// The ground (every fade goes toward it).
     pub desk: [f32; 3],
     pub dot: [f32; 3],
     pub ink: [f32; 3],
     pub agent: [f32; 3],
+    /// The light tone.
     pub paper: bool,
 }
 
 impl Tones {
     pub fn of(p: crate::heartbeat::Palette) -> Self {
-        let [desk, dot, ink, agent] = p.hex().map(hex);
-        Self { desk, dot, ink, agent, paper: p == crate::heartbeat::Palette::Paper }
+        let [desk, _, ink, agent] = p.hex().map(hex);
+        let paper = p == crate::heartbeat::Palette::Paper;
+        let ground = hex(if paper { LIGHT_GROUND } else { DARK_GROUND });
+        Self { desk: ground, dot: desk, ink, agent, paper }
     }
 
     /// A scene colour made calm for this theme: in the dark themes its lightness is held to a soft
@@ -209,9 +266,9 @@ impl Tones {
         }
     }
 
-    /// What the gradient prints on: a named palette's own paper on the light theme, else the desk.
-    pub fn ground(&self, inks: Inks) -> Option<[f32; 3]> {
-        inks.stops().filter(|_| self.paper).map(|s| hex(s[0]))
+    /// What the gradient prints on: a named palette's own paper in the light tone, else the ground.
+    pub fn ground(&self, inks: Inks) -> [f32; 3] {
+        inks.stops().filter(|_| self.paper).map_or(self.desk, |s| hex(s[0]))
     }
 }
 
@@ -468,23 +525,27 @@ impl Engine {
             Mode::Gradient => {
                 let mut g = Grid::turned(w, h, Self::pitch_of(print.pitch, self.scale), print.angle);
                 g.shape = print.shape;
-                g.ground = self.tones.ground(self.setting.inks);
+                g.ground = Some(self.tones.ground(self.setting.inks));
                 g
             }
             Mode::Jellyfish => {
                 let mut g = Grid::new(w, h, Self::pitch_of(jelly::PITCH, self.scale));
                 g.shape = Shape::Square;
-                g.ground = Some(jelly::water());
+                g.ground = Some(jelly::Water::of(self.tones.paper).ground);
                 g
             }
-            _ => Grid::new(w, h, Self::pitch(self.scale)),
+            _ => {
+                let mut g = Grid::new(w, h, Self::pitch(self.scale));
+                g.ground = Some(self.tones.desk);
+                g
+            }
         };
         let (c, r) = (self.grid.cols as f32, self.grid.rows as f32);
         self.state = match self.setting.mode {
             Mode::Heartbeat => State::None,
             Mode::Gradient => State::Gradient(gradient::Gradient::new(print, &self.tones, self.setting.inks)),
             Mode::Aquarium => State::Aquarium(aquarium::Aquarium::new(c, r)),
-            Mode::Jellyfish => State::Jelly(jelly::Jellies::new(c, r)),
+            Mode::Jellyfish => State::Jelly(jelly::Jellies::new(c, r, self.tones.paper)),
             Mode::Blob => State::Blob(blob::Blob::new(c, r)),
             Mode::Logo => State::Mark(mark::Mark::new(mark::Kind::Logo)),
             Mode::Penguin => State::Mark(mark::Mark::new(mark::Kind::Penguin)),
@@ -613,7 +674,7 @@ mod tests {
     use crate::heartbeat::Palette as Theme;
 
     fn engine(mode: Mode) -> Engine {
-        let mut e = Engine::new(Setting { mode, motion: 0.5, inks: Inks::Theme }, Tones::of(Theme::Graphite));
+        let mut e = Engine::new(Setting { mode, motion: 0.5, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(Theme::Graphite));
         e.resize(960, 540, 1.0);
         e
     }
@@ -628,8 +689,12 @@ mod tests {
                 assert!((s.motion - 0.3).abs() < 1e-6);
             }
         }
-        let d = Setting::from_settings(&serde_json::json!({ MODE_KEY: "lava", MOTION_KEY: 400 }));
-        assert_eq!((d.mode, d.motion, d.inks), (Mode::Heartbeat, 1.0, Inks::Theme));
+        for tone in Tone::ALL {
+            assert_eq!(Setting::from_settings(&serde_json::json!({ TONE_KEY: tone.key() })).tone, tone);
+            assert_eq!(Tone::parse(&format!(" {} ", tone.key().to_uppercase())), Some(tone));
+        }
+        let d = Setting::from_settings(&serde_json::json!({ MODE_KEY: "lava", MOTION_KEY: 400, TONE_KEY: "sepia" }));
+        assert_eq!((d.mode, d.motion, d.inks, d.tone), (Mode::Heartbeat, 1.0, Inks::Theme, Tone::Auto));
         assert_eq!(Setting::from_settings(&serde_json::Value::Null), Setting::default());
     }
 
@@ -639,7 +704,7 @@ mod tests {
             assert!(m.fps() <= 30.0, "{m:?}");
         }
         assert!(Mode::Gradient.fps() <= 15.0 && Mode::Logo.fps() <= 15.0);
-        let held = Engine::new(Setting { mode: Mode::Spin, motion: 0.0, inks: Inks::Theme }, Tones::of(Theme::Paper));
+        let held = Engine::new(Setting { mode: Mode::Spin, motion: 0.0, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(Theme::Paper));
         assert_eq!(held.fps(), 0.0, "motion 0 holds still");
     }
 
@@ -664,7 +729,7 @@ mod tests {
     fn every_palette_and_theme_draws_deterministically() {
         for theme in [Theme::Paper, Theme::Graphite, Theme::Signal] {
             for inks in Inks::ALL {
-                let s = Setting { mode: Mode::Gradient, motion: 0.5, inks };
+                let s = Setting { mode: Mode::Gradient, motion: 0.5, inks, tone: Tone::Auto };
                 let (mut a, mut b) = (Engine::new(s, Tones::of(theme)), Engine::new(s, Tones::of(theme)));
                 a.resize(960, 540, 1.0);
                 b.resize(960, 540, 1.0);
@@ -679,7 +744,8 @@ mod tests {
                 let (scene, ground) = a.uniforms();
                 assert_eq!(scene[0], Engine::pitch_of(gradient::Print::of(inks).pitch, 1.0) as f32);
                 assert_eq!(scene[2], gradient::Print::of(inks).shape.index());
-                assert_eq!(ground[3] > 0.5, theme == Theme::Paper && inks != Inks::Theme);
+                let want = Tones::of(theme).ground(inks);
+                assert_eq!(ground, [want[0], want[1], want[2], 1.0], "{theme:?} {inks:?}: the gradient brings its ground");
             }
         }
     }
@@ -693,7 +759,7 @@ mod tests {
         let mut over = Vec::new();
         for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
             for inks in if m == Mode::Gradient { Inks::ALL.to_vec() } else { vec![Inks::Theme] } {
-                let mut e = Engine::new(Setting { mode: m, motion: 1.0, inks }, Tones::of(Theme::Paper));
+                let mut e = Engine::new(Setting { mode: m, motion: 1.0, inks, tone: Tone::Auto }, Tones::of(Theme::Paper));
                 e.resize(1920, 1080, 1.0);
                 let fps = m.fps();
                 e.frame(0.0);
@@ -717,10 +783,113 @@ mod tests {
     fn uniforms_follow_the_mode() {
         let mut e = engine(Mode::Heartbeat);
         assert_eq!(e.uniforms(), ([0.0; 4], [0.0; 4]), "the light field draws no cells");
-        e.set(Setting { mode: Mode::Jellyfish, motion: 0.5, inks: Inks::Theme }, Tones::of(Theme::Paper));
+        e.set(Setting { mode: Mode::Jellyfish, motion: 0.5, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(Theme::Paper));
         let (scene, ground) = e.uniforms();
         assert_eq!((scene[1], scene[2], scene[3]), (1.0, Shape::Square.index(), 0.0));
-        assert_eq!(ground, [jelly::water()[0], jelly::water()[1], jelly::water()[2], 1.0], "the night water on any theme");
+        let pale = jelly::Water::of(true).ground;
+        assert_eq!(ground, [pale[0], pale[1], pale[2], 1.0], "the pale sea in the light tone");
+        e.set(Setting { mode: Mode::Jellyfish, motion: 0.5, inks: Inks::Theme, tone: Tone::Dark }, Tones::of(Theme::Graphite));
+        let night = jelly::Water::of(false).ground;
+        assert_eq!(e.uniforms().1, [night[0], night[1], night[2], 1.0], "the night water in the dark tone");
+        // Every other scene prints on the tone's ground.
+        for (theme, want) in [(Theme::Paper, LIGHT_GROUND), (Theme::Graphite, DARK_GROUND), (Theme::Signal, DARK_GROUND)] {
+            e.set(Setting { mode: Mode::Aquarium, motion: 0.5, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(theme));
+            let c = hex(want);
+            assert_eq!(e.uniforms().1, [c[0], c[1], c[2], 1.0], "{theme:?}");
+        }
+    }
+
+    /// The least ink-to-ground contrast a mode may print with: the OKLab lightness step between its
+    /// ground and its strongest ink (the 99.5th percentile pixel, so a stray speck does not count).
+    /// The light field is a quiet grille by design and is held to its own, lower bar.
+    const MIN_CONTRAST: f32 = 0.30;
+    const MIN_CONTRAST_FIELD: f32 = 0.05;
+
+    /// A CPU still of `mode` in a tone (the palette the tone gives over `theme`), as `shot --cpu`.
+    fn still_rgb(mode: Mode, inks: Inks, palette: Theme) -> (Vec<[f32; 3]>, [f32; 3]) {
+        use crate::params::Field;
+        let (w, h) = (480u32, 270u32);
+        let mut field = Field::new(crate::tier::Tier::Still).with_paper(palette == Theme::Paper);
+        field.resize(w as f32, h as f32);
+        let mut u = field.uniforms(1.0, 1.0);
+        let mut e = Engine::new(Setting { mode, motion: 0.5, inks, tone: Tone::Auto }, Tones::of(palette));
+        e.resize(w, h, 1.0);
+        e.still();
+        (u.scene, u.ground) = e.uniforms();
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        crate::still::paint(&u, None, Some(e.grid()), &mut canvas, w as usize, h as usize);
+        let px: Vec<[f32; 3]> = canvas.chunks_exact(4).map(|p| [p[2], p[1], p[0]].map(|v| v as f32 / 255.0)).collect();
+        // The ground: the mode's own, or (the light field) the most common pixel.
+        let ground = e.grid().ground.filter(|_| e.on()).unwrap_or_else(|| {
+            let mut seen = std::collections::HashMap::new();
+            for c in canvas.chunks_exact(4) {
+                *seen.entry([c[0], c[1], c[2]]).or_insert(0u32) += 1;
+            }
+            let top = seen.into_iter().max_by_key(|(_, n)| *n).unwrap().0;
+            [top[2], top[1], top[0]].map(|v| v as f32 / 255.0)
+        });
+        (px, ground)
+    }
+
+    fn contrast(px: &[[f32; 3]], ground: [f32; 3]) -> f32 {
+        let g = oklab(ground)[0];
+        let mut d: Vec<f32> = px.iter().map(|c| (oklab(*c)[0] - g).abs()).collect();
+        d.sort_by(f32::total_cmp);
+        d[d.len() * 995 / 1000]
+    }
+
+    #[test]
+    fn every_mode_reads_in_both_tones() {
+        let mut low = Vec::new();
+        for mode in Mode::ALL {
+            let inks: &[Inks] = if mode == Mode::Gradient { &Inks::ALL } else { &[Inks::Theme] };
+            for &inks in inks {
+                for palette in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+                    let (px, ground) = still_rgb(mode, inks, palette);
+                    let c = contrast(&px, ground);
+                    let min = if mode == Mode::Heartbeat { MIN_CONTRAST_FIELD } else { MIN_CONTRAST };
+                    println!("{:9} {:6} {palette:?}: contrast {c:.3}", mode.key(), inks.key());
+                    if c < min {
+                        low.push(format!("{mode:?} {inks:?} {palette:?}: {c:.3} under {min}"));
+                    }
+                    // The ground is white territory in the light tone and black in the dark one.
+                    let l = oklab(ground)[0];
+                    assert!(if palette == Theme::Paper { l > 0.88 } else { l < 0.25 }, "{mode:?} {inks:?} {palette:?}: ground lightness {l}");
+                }
+            }
+        }
+        assert!(low.is_empty(), "too little ink on the ground: {low:?}");
+    }
+
+    #[test]
+    fn every_mode_draws_deterministically_in_both_tones() {
+        for mode in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            for palette in [Theme::Paper, Theme::Graphite] {
+                let s = Setting { mode, motion: 0.5, inks: Inks::Rose, tone: Tone::Auto };
+                let (mut a, mut b) = (Engine::new(s, Tones::of(palette)), Engine::new(s, Tones::of(palette)));
+                a.resize(640, 360, 1.0);
+                b.resize(640, 360, 1.0);
+                for i in 0..20 {
+                    assert_eq!(a.frame(i as f32 / 10.0), b.frame(i as f32 / 10.0), "{mode:?} {palette:?} frame {i}");
+                }
+                assert_eq!(a.still(), b.still(), "{mode:?} {palette:?} still");
+                assert_eq!(still_rgb(mode, Inks::Rose, palette).0, still_rgb(mode, Inks::Rose, palette).0, "{mode:?} {palette:?} painted");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tone_picks_the_palette() {
+        for theme in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+            assert_eq!(Tone::Auto.apply(theme), theme);
+            assert_eq!(Tone::Light.apply(theme), Theme::Paper);
+            assert_ne!(Tone::Dark.apply(theme), Theme::Paper);
+        }
+        assert_eq!(Tone::Dark.apply(Theme::Signal), Theme::Signal, "a dark theme keeps its own accent");
+        // The grounds sit outside the theme's desks: whiter than paper's, blacker than the dark ones.
+        let l = |c: u32| oklab(hex(c))[0];
+        assert!(l(LIGHT_GROUND) > l(Theme::Paper.hex()[0]));
+        assert!(l(DARK_GROUND) < l(Theme::Graphite.hex()[0]) && l(DARK_GROUND) < l(Theme::Signal.hex()[0]));
     }
 
     #[test]

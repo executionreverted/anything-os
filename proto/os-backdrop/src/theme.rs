@@ -1,5 +1,7 @@
 //! The colour theme, as os-ui reads it (look.rs): env `OS_THEME`, then ~/.config/os/settings.json
-//! `"theme"`, default paper. Paper prints the field (light sheet, ink dots); graphite and signal keep
+//! `"theme"`, default paper, and the backdrop's tone over it (`"backdrop_tone"`: auto follows the
+//! theme, light and dark pick a white or a black ground whatever the theme; env `OS_BACKDROP_TONE`
+//! wins, for previews). The light tone prints the field (light sheet, ink dots); the dark one keeps
 //! the dark room. An inotify watcher (os-ui's fswatch.rs) says when settings.json changed, so a switch in
 //! Settings shows without a restart and nothing wakes at rest; without inotify the file is checked every
 //! few seconds (one stat). The same check notices the backdrop photo setting (photo.rs) and the
@@ -25,24 +27,45 @@ fn settings() -> serde_json::Value {
     text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// The light theme is on.
-pub fn paper() -> bool {
+/// The light theme is on (the colour theme alone, before the backdrop's tone).
+fn theme_paper(v: &serde_json::Value) -> bool {
     if let Ok(t) = std::env::var("OS_THEME") {
         if matches!(t.trim().to_ascii_lowercase().as_str(), "paper" | "graphite" | "signal") {
             return is_paper(Some(&t));
         }
     }
-    is_paper(settings().get("theme").and_then(|v| v.as_str()))
+    is_paper(v.get("theme").and_then(|v| v.as_str()))
 }
 
-/// The theme's palette for the heartbeat (`OS_THEME`, then settings.json; paper by default).
-pub fn palette() -> crate::heartbeat::Palette {
+/// The colour theme's palette (`OS_THEME`, then settings.json; paper by default), before the tone.
+fn theme_palette(v: &serde_json::Value) -> crate::heartbeat::Palette {
     use crate::heartbeat::Palette;
-    std::env::var("OS_THEME")
-        .ok()
-        .and_then(|t| Palette::parse(&t))
-        .or_else(|| settings().get("theme").and_then(|v| v.as_str()).and_then(Palette::parse))
-        .unwrap_or(Palette::Paper)
+    let named = std::env::var("OS_THEME").ok().and_then(|t| Palette::parse(&t));
+    let theme = named.or_else(|| v.get("theme").and_then(|v| v.as_str()).and_then(Palette::parse));
+    // A theme name os-ui does not know reads as paper, as `theme_paper` says.
+    theme.unwrap_or(if theme_paper(v) { Palette::Paper } else { Palette::Graphite })
+}
+
+/// The backdrop's tone (`OS_BACKDROP_TONE`, then settings.json; auto by default).
+fn tone(v: &serde_json::Value) -> crate::scene::Tone {
+    use crate::scene::Tone;
+    let env = std::env::var("OS_BACKDROP_TONE").ok().and_then(|t| Tone::parse(&t));
+    env.or_else(|| v.get(crate::scene::TONE_KEY).and_then(|t| t.as_str()).and_then(Tone::parse)).unwrap_or_default()
+}
+
+/// The palette the backdrop draws with: the theme's through the tone (heartbeat, scenes, print).
+fn backdrop_palette(v: &serde_json::Value) -> crate::heartbeat::Palette {
+    tone(v).apply(theme_palette(v))
+}
+
+/// The backdrop prints on paper: the light tone (the light theme under auto).
+pub fn paper() -> bool {
+    backdrop_palette(&settings()) == crate::heartbeat::Palette::Paper
+}
+
+/// The backdrop's palette for the heartbeat and the scenes (the theme through the tone).
+pub fn palette() -> crate::heartbeat::Palette {
+    backdrop_palette(&settings())
 }
 
 /// Reduce motion is on (settings.json `"reduce_motion": true`, env `OS_MOTION=off`, or turbo), as
@@ -242,6 +265,29 @@ mod tests {
         assert!(is_paper(Some("neon")));
         assert!(!is_paper(Some("Graphite")));
         assert!(!is_paper(Some("signal")));
+    }
+
+    #[test]
+    fn auto_follows_the_theme_and_light_and_dark_hold() {
+        use crate::heartbeat::Palette as P;
+        use serde_json::json;
+        // The env overrides would win over the file: these cases need them unset.
+        if std::env::var_os("OS_THEME").is_some() || std::env::var_os("OS_BACKDROP_TONE").is_some() {
+            return;
+        }
+        for (theme, want) in [("paper", P::Paper), ("graphite", P::Graphite), ("signal", P::Signal), ("neon", P::Paper)] {
+            assert_eq!(backdrop_palette(&json!({ "theme": theme })), want, "{theme}: no tone is auto");
+            assert_eq!(backdrop_palette(&json!({ "theme": theme, "backdrop_tone": "auto" })), want, "{theme} auto");
+            assert_eq!(backdrop_palette(&json!({ "theme": theme, "backdrop_tone": "light" })), P::Paper, "{theme} light");
+            let dark = backdrop_palette(&json!({ "theme": theme, "backdrop_tone": "dark" }));
+            assert_ne!(dark, P::Paper, "{theme} dark");
+            // The dark tone keeps a dark theme's own accent.
+            if want != P::Paper {
+                assert_eq!(dark, want);
+            }
+        }
+        assert_eq!(backdrop_palette(&json!({ "theme": "graphite", "backdrop_tone": "sepia" })), P::Graphite, "an odd tone is auto");
+        assert_eq!(backdrop_palette(&serde_json::Value::Null), P::Paper);
     }
 
     #[test]

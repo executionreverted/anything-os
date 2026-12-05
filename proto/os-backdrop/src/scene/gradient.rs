@@ -112,8 +112,10 @@ impl Gradient {
     pub fn new(print: Print, tones: &Tones, inks: Inks) -> Self {
         let p: Palette = tones.inks(inks);
         let top = match (inks, tones.paper) {
-            (Inks::Theme, _) => 0.55,
+            (Inks::Theme, _) => 0.7,
             (_, true) => 1.0,
+            // Thin rings cover little of the cell: on the dark ground they print a step further along.
+            (Inks::Rose, false) => 0.55,
             (_, false) => 0.42,
         };
         let ramp: Vec<[f32; 3]> = (0..RAMP).map(|k| p.at(k as f32 / (RAMP - 1) as f32)).collect();
@@ -352,10 +354,10 @@ mod tests {
         assert!(halftone(Comp::Sunset, 1.0) < 0.8, "holes stay open");
         assert!(halftone(Comp::Sunset, 0.3) < 0.5 && halftone(Comp::Sunset, 0.5) > 0.5);
         assert!((0..=40).all(|k| crate::scene::RING_R[0] + crate::scene::RING_R[1] * halftone(Comp::Rose, k as f32 / 40.0) <= 0.5));
-        // On paper a named palette brings its own paper; the dark themes keep their desk.
-        assert_eq!(Tones::of(Theme::Paper).ground(Inks::Rose), Some(os_fx::color::hex(0xFDF1F2)));
-        assert_eq!(Tones::of(Theme::Graphite).ground(Inks::Rose), None);
-        assert_eq!(Tones::of(Theme::Paper).ground(Inks::Theme), None);
+        // In the light tone a named palette brings its own paper; otherwise the tone's ground shows.
+        assert_eq!(Tones::of(Theme::Paper).ground(Inks::Rose), os_fx::color::hex(0xFDF1F2));
+        assert_eq!(Tones::of(Theme::Graphite).ground(Inks::Rose), os_fx::color::hex(crate::scene::DARK_GROUND));
+        assert_eq!(Tones::of(Theme::Paper).ground(Inks::Theme), os_fx::color::hex(crate::scene::LIGHT_GROUND));
     }
 
     #[test]

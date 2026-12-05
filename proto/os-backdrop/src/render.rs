@@ -563,6 +563,7 @@ mod tests {
         let [paper, dark] = crate::photo::INK;
         assert!(src.contains(&format!("const PHOTO_DOT: f32 = {:.1};", crate::photo::DOT)));
         assert!(src.contains(&format!("const PHOTO_INK: vec2f = vec2f({paper:.2}, {dark:.2});")));
+        assert!(src.contains(&format!("const PAPER_DOT_INK: f32 = {:.1};", crate::still::PAPER_DOT_INK)), "the grille prints as still.rs does");
     }
 
     #[test]
