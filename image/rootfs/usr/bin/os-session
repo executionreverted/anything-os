@@ -182,7 +182,26 @@ fi
 
 mkdir -p "$STATE_DIR"
 
-export XKB_DEFAULT_LAYOUT=tr
+# The keyboard layout (xkb, comma separated): settings.json "keyboard" (first-run setup, Settings), else
+# the system's (localectl's X11 layout in 00-keyboard.conf, else the console keymap), else us. Hyprland
+# takes the same value (hyprland.lua); cage and the session's other programs read XKB_DEFAULT_LAYOUT.
+kb_layout() {
+  local l=""
+  # The same match as hyprland.lua's (a string of layout words; anything else is ignored).
+  [ -f "$HOME/.config/os/settings.json" ] && l=$(sed -n 's/.*"keyboard"[[:space:]]*:[[:space:]]*"\([a-z0-9,_-]*\)".*/\1/p' "$HOME/.config/os/settings.json" | head -n 1)
+  [ -z "$l" ] && l=$(sed -n 's/^[[:space:]]*Option[[:space:]]*"XkbLayout"[[:space:]]*"\([^"]*\)".*/\1/p' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null | head -n 1)
+  if [ -z "$l" ]; then
+    # A console keymap name to its xkb layout: trq -> tr, de-latin1 -> de, uk -> gb, pl2 -> pl.
+    l=$(sed -n 's/^KEYMAP=//p' /etc/vconsole.conf 2>/dev/null | tr -d '"' | head -n 1)
+    l=${l%%-*}
+    case $l in trq|trf) l=tr ;; uk) l=gb ;; sv) l=se ;; la) l=latam ;; *) l=$(printf '%s' "$l" | sed 's/[0-9]*$//') ;; esac
+  fi
+  case $l in ''|*[!a-z0-9,_-]*) l=us ;; esac
+  [ -f "/usr/share/X11/xkb/symbols/${l%%,*}" ] || l=us
+  echo "$l"
+}
+XKB_DEFAULT_LAYOUT=$(kb_layout)
+export XKB_DEFAULT_LAYOUT
 # CLI login flows (claude, codex, opencode) open a browser via xdg-open; inside cage Firefox comes to the front.
 export BROWSER=firefox
 export MOZ_ENABLE_WAYLAND=1

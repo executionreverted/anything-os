@@ -282,9 +282,27 @@ hl.config({
     },
 })
 
+-- The keyboard layout: settings.json "keyboard" (first-run setup, Settings > Keyboard), else the system's
+-- layout as os-session found it (XKB_DEFAULT_LAYOUT: localectl's X11 layout or the console keymap), else us.
+local function kb_layout()
+    local f = io.open(home .. "/.config/os/settings.json", "r")
+    if f then
+        local kb = f:read("a"):match('"keyboard"%s*:%s*"([%l%d,_%-]+)"')
+        f:close()
+        if kb then
+            return kb
+        end
+    end
+    local env = os.getenv("XKB_DEFAULT_LAYOUT") or ""
+    if env:match("^[%l%d,_%-]+$") then
+        return env
+    end
+    return "us"
+end
+
 hl.config({
     input = {
-        kb_layout = "tr",
+        kb_layout = kb_layout(),
         follow_mouse = 1,
         touchpad = {
             natural_scroll = true,

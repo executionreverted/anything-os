@@ -96,10 +96,16 @@ pub fn load() -> Result<Input, CmdErr> {
     })
 }
 
-/// Saves input.lua, then applies the same call live.
+/// Saves input.lua (and the layouts as settings.json "keyboard", which os-session hands the rest of the
+/// session), then applies the same call live.
 pub fn apply(i: &Input) -> Result<(), String> {
     let text = format!("-- Keyboard and pointer, written by Settings. hyprland.lua loads this file at start.\n{}\n", i.lua());
     write_atomic(&config_dir().join("input.lua"), &text)?;
+    if !i.layouts.is_empty() {
+        let mut m = serde_json::Map::new();
+        m.insert("keyboard".into(), serde_json::json!(i.layouts.join(",")));
+        crate::sys::merge_json(&crate::sys::settings_path(), m)?;
+    }
     hypr_eval(&i.lua())
 }
 

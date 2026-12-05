@@ -42,6 +42,12 @@ const LOGO_CELL: f32 = 28.0;
 /// The morning brief's time unless the user moves it (08:30), and the step of the arrows.
 const BRIEF_AT: u32 = 8 * 60 + 30;
 const BRIEF_STEP: u32 = 15;
+/// Rows the keyboard and time zone lists show, one of them, and the gap between rows.
+const LIST_ROWS: usize = 5;
+const LIST_ROW: f32 = 28.0;
+const LIST_GAP: f32 = 4.0;
+/// A search or test field of the region steps.
+const FIELD_H: f32 = 40.0;
 
 /// Providers a key can be pasted for: (OpenCode's provider id, its name).
 pub(crate) const PAID: [(&str, &str); 5] = [("anthropic", "Anthropic"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"), ("google", "Gemini"), ("opencode-go", "OpenCode Go")];
@@ -61,6 +67,10 @@ enum Msg {
     /// The one-request check: its round trip in ms.
     KeyTested(Result<u64, String>),
     Applied(Result<starter::Made, String>),
+    /// os-settings applied a region choice (what, the result).
+    Region(&'static str, Result<String, String>),
+    /// The time zone the network reported.
+    Detected(Result<String, String>),
 }
 
 pub(crate) struct Onboard {
@@ -102,6 +112,17 @@ pub(crate) struct Onboard {
     pw: (bool, bool),
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    /// The region steps: xkb layouts (code, name) and tz zones, loaded when their step opens.
+    layouts: Vec<(String, String)>,
+    zones: Vec<String>,
+    /// The search typed into the keyboard or time zone list.
+    query: String,
+    /// The keyboard step's test field, and whether typing goes there (Tab) instead of the search.
+    kb_test: String,
+    kb_testing: bool,
+    /// The layout in use before the step previewed another one (restored if the step is skipped).
+    kb_before: Option<String>,
+    detecting: bool,
     /// The session's first OS prompt, held while setup is open.
     held: Option<Held>,
     /// The greeting goes with the next session prompt (setup restarted the agent for a new key);
@@ -145,6 +166,13 @@ impl Onboard {
             note: None,
             hit: None,
             pw: (false, false),
+            layouts: Vec::new(),
+            zones: Vec::new(),
+            query: String::new(),
+            kb_test: String::new(),
+            kb_testing: false,
+            kb_before: None,
+            detecting: false,
             tx,
             rx,
             held: None,
@@ -166,9 +194,60 @@ impl Onboard {
                 usize::from(p == Performance::Turbo)
             }
             Step::Agent => usize::from(self.paid),
+            Step::Keyboard => {
+                let cur = onboard::current_layout();
+                self.layouts.iter().position(|(c, _)| *c == cur).unwrap_or(0)
+            }
+            Step::Zone => {
+                let cur = onboard::current_zone();
+                self.zones.iter().position(|z| *z == cur).unwrap_or(0)
+            }
             _ => 0,
         }
     }
+
+    /// Loads what a region step lists (once) and clears its search and test fields.
+    fn prepare(&mut self, step: Step) {
+        self.query.clear();
+        self.kb_test.clear();
+        self.kb_testing = false;
+        self.detecting = false;
+        match step {
+            Step::Keyboard if self.layouts.is_empty() => self.layouts = onboard::layouts(),
+            Step::Zone if self.zones.is_empty() => self.zones = onboard::zones(),
+            _ => {}
+        }
+    }
+
+    /// The labels the search runs over: "code name" for layouts, the zone for zones.
+    fn region_labels(&self) -> Vec<String> {
+        match self.step {
+            Step::Keyboard => self.layouts.iter().map(|(c, n)| format!("{c} {n}")).collect(),
+            Step::Zone => self.zones.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The entries the search keeps (indices into the layouts or zones).
+    fn region_hits(&self) -> Vec<usize> {
+        onboard::search(&self.region_labels(), &self.query)
+    }
+
+    /// The highlighted entry's index into the layouts or zones.
+    fn region_pick(&self) -> Option<usize> {
+        self.region_hits().get(self.sel).copied()
+    }
+}
+
+/// Sets the compositor's keyboard layout now (the preview of the keyboard step; nothing is saved).
+fn preview_layout(layout: &str) {
+    if !layout.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-' || b == b',') {
+        return;
+    }
+    let lua = format!("hl.config({{ input = {{ kb_layout = \"{layout}\" }} }})");
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("hyprctl").args(["eval", &lua]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    });
 }
 
 /// os-settings: OS_SETTINGS_PATH, else next to the shell, else the installed one.
@@ -227,6 +306,11 @@ fn caret() -> gpui::Div {
     div().flex_none().w(px(2.0)).h(px(22.0)).bg(style::text())
 }
 
+/// The height of a region list.
+fn list_h() -> f32 {
+    LIST_ROWS as f32 * LIST_ROW + (LIST_ROWS - 1) as f32 * LIST_GAP
+}
+
 impl Shell {
     /// At start: setup opens on a fresh system and resumes an interrupted one.
     pub(crate) fn start_onboarding(&mut self) {
@@ -262,6 +346,7 @@ impl Shell {
         o.ws_applied = false;
         o.note = None;
         o.hit = None;
+        o.prepare(o.step);
         o.sel = o.default_sel(o.step);
         onboard::save(&onboard::state_dir(), &o.progress());
         log::info!("[onboard] open at {}", o.step.id());
@@ -331,6 +416,9 @@ impl Shell {
 
     /// Ends setup (`skipped`: SKIP SETUP): the marker, the panel tucks away, the orb greets once.
     fn finish_onboarding(&mut self, skipped: bool) {
+        if let Some(before) = self.onboard.kb_before.take() {
+            preview_layout(&before);
+        }
         onboard::mark_done(&onboard::state_dir());
         self.onboard.open = false;
         self.onboard.key.clear();
@@ -352,9 +440,14 @@ impl Shell {
     }
 
     fn onboard_go(&mut self, to: Option<Step>) {
+        // Leaving the keyboard step without choosing: the layout it previewed goes back.
+        if let Some(before) = self.onboard.kb_before.take() {
+            preview_layout(&before);
+        }
         let Some(step) = to else { return self.finish_onboarding(false) };
         let o = &mut self.onboard;
         o.step = step;
+        o.prepare(step);
         o.sel = o.default_sel(step);
         o.note = None;
         o.hit = None;
@@ -497,6 +590,19 @@ impl Shell {
     fn onboard_next(&mut self) {
         let step = self.onboard.step;
         match step {
+            Step::Lang => self.apply_region("locale", if self.onboard.sel == 1 { "tr" } else { "en" }.to_string()),
+            Step::Keyboard => match self.onboard.region_pick().and_then(|i| self.onboard.layouts.get(i)).map(|(c, _)| c.clone()) {
+                Some(code) => {
+                    // Chosen: the preview stays (os-settings saves and applies the same layout).
+                    self.onboard.kb_before = None;
+                    self.apply_region("keyboard", code);
+                }
+                None => return,
+            },
+            Step::Zone => match self.onboard.region_pick().and_then(|i| self.onboard.zones.get(i)).cloned() {
+                Some(zone) => self.apply_region("zone", zone),
+                None => return,
+            },
             Step::Name => self.save_name(),
             Step::Speed => self.apply_speed(),
             Step::Password if !self.onboard.pw.0 && !self.onboard.pw.1 => return self.open_password(),
@@ -542,6 +648,94 @@ impl Shell {
         let (step, paid) = (self.onboard.step, self.onboard.paid);
         if let Some(prev) = onboard::before(step, paid) {
             self.onboard_go(Some(prev));
+        }
+    }
+
+    /// Hands a region choice to os-settings (`os-settings region <what> <value>`: settings.json, then
+    /// localectl or timedatectl through polkit); setup goes on meanwhile, a failure is logged.
+    fn apply_region(&mut self, what: &'static str, value: String) {
+        log::info!("[onboard] {what} {value}");
+        let tx = self.onboard.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Region(what, run_settings(&["region", what, &value], None)));
+        });
+    }
+
+    /// Asks the network for the time zone (only when the user presses Tab or DETECT).
+    fn detect_zone(&mut self) {
+        let o = &mut self.onboard;
+        if o.detecting {
+            return;
+        }
+        o.detecting = true;
+        o.note = Some((i18n::t("ob_zone_detecting").to_string(), Tone::Muted));
+        let tx = o.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Detected(run_settings(&["region", "detect"], None)));
+        });
+    }
+
+    /// Tab on the keyboard step: typing moves between the search and the test field; the test field
+    /// previews the highlighted layout, the search goes back to the one in use.
+    fn toggle_kb_test(&mut self) {
+        let o = &mut self.onboard;
+        let Some(code) = o.region_pick().and_then(|i| o.layouts.get(i)).map(|(c, _)| c.clone()) else { return };
+        o.kb_testing = !o.kb_testing;
+        if o.kb_testing {
+            if o.kb_before.is_none() {
+                o.kb_before = Some(onboard::current_layout());
+            }
+            preview_layout(&code);
+        } else if let Some(before) = o.kb_before.take() {
+            preview_layout(&before);
+        }
+    }
+
+    /// Up and down in a region list (the keyboard step previews the new layout while testing).
+    fn region_move(&mut self, down: bool) {
+        let o = &mut self.onboard;
+        let n = o.region_hits().len();
+        if n == 0 {
+            return;
+        }
+        o.sel = if down { (o.sel + 1).min(n - 1) } else { o.sel.saturating_sub(1) };
+        if o.step == Step::Keyboard && o.kb_testing {
+            if let Some((code, _)) = o.region_pick().and_then(|i| o.layouts.get(i)) {
+                preview_layout(code);
+            }
+        }
+    }
+
+    /// Picks a row of a region list with the pointer.
+    fn region_click(&mut self, i: usize) {
+        let o = &mut self.onboard;
+        o.sel = i;
+        if o.step == Step::Keyboard && o.kb_testing {
+            if let Some((code, _)) = o.region_pick().and_then(|i| o.layouts.get(i)) {
+                preview_layout(code);
+            }
+        }
+    }
+
+    /// Typing on a region step: the test field while testing, else the search (back to its first hit).
+    fn region_key(&mut self, key: &str, typed: Option<&str>, ctrl: bool) {
+        let o = &mut self.onboard;
+        let field = if o.step == Step::Keyboard && o.kb_testing { &mut o.kb_test } else { &mut o.query };
+        if key == "backspace" {
+            if ctrl {
+                field.clear();
+            } else {
+                field.pop();
+            }
+        } else if let Some(ch) = typed.filter(|_| !ctrl) {
+            if field.chars().count() < 60 {
+                field.push_str(ch);
+            }
+        } else {
+            return;
+        }
+        if !(o.step == Step::Keyboard && o.kb_testing) {
+            o.sel = 0;
         }
     }
 
@@ -761,6 +955,25 @@ impl Shell {
                     log::warn!("[onboard] starter workspaces: {e}");
                     o.note = Some((i18n::tf("ob_make_failed", e), Tone::Bad));
                 }
+                Msg::Region(what, Ok(v)) => log::info!("[onboard] {what} applied: {v}"),
+                Msg::Region(what, Err(e)) => log::warn!("[onboard] {what}: {e}"),
+                Msg::Detected(r) => {
+                    o.detecting = false;
+                    match r {
+                        Ok(zone) if o.step == Step::Zone => {
+                            o.query.clear();
+                            o.sel = o.zones.iter().position(|z| *z == zone).unwrap_or(o.sel);
+                            o.note = Some((i18n::tf("ob_zone_detected", zone.replace('_', " ")), Tone::Ok));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            log::info!("[onboard] zone detect: {e}");
+                            if o.step == Step::Zone {
+                                o.note = Some((i18n::tf("ob_zone_failed", e), Tone::Bad));
+                            }
+                        }
+                    }
+                }
             }
         }
         let o = &mut self.onboard;
@@ -801,6 +1014,14 @@ impl Shell {
         }
         if step == Step::Workspaces {
             return self.onboard_ws_key(key, typed, ctrl);
+        }
+        if matches!(step, Step::Keyboard | Step::Zone) {
+            return match key {
+                "up" | "down" => self.region_move(key == "down"),
+                "tab" if step == Step::Keyboard => self.toggle_kb_test(),
+                "tab" => self.detect_zone(),
+                _ => self.region_key(key, typed, ctrl),
+            };
         }
         let o = &mut self.onboard;
         let n = match step {
@@ -861,6 +1082,8 @@ impl Shell {
     fn body_h(&self) -> f32 {
         match self.onboard.step {
             Step::Lang => 52.0,
+            Step::Keyboard => FIELD_H + 8.0 + list_h() + 8.0 + FIELD_H,
+            Step::Zone => FIELD_H + 8.0 + list_h() + 8.0 + 36.0,
             Step::Theme => 100.0,
             Step::Speed => 146.0,
             Step::Name => 96.0,
@@ -876,6 +1099,66 @@ impl Shell {
             Step::Tour(_) => 74.0,
             Step::Finish => 72.0,
         }
+    }
+
+    /// A region step's field: its text with the caret when typing goes there, else its hint.
+    fn region_field(&self, text: &str, hint: &str, focused: bool, ic: Icon) -> gpui::Div {
+        let inner = if text.is_empty() {
+            div().flex().items_center().gap(px(6.0)).children(focused.then(caret)).child(sans(14.0, style::faint(), hint.to_string()))
+        } else {
+            div().flex().items_center().gap(px(1.0)).child(sans(14.0, style::text(), text.to_string())).children(focused.then(caret))
+        };
+        div()
+            .h(px(FIELD_H))
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .rounded(px(style::RADIUS))
+            .bg(style::key())
+            .border_1()
+            .border_color(if focused { style::edge_lit() } else { style::edge() })
+            .child(icon(ic, 13.0, style::faint()))
+            .child(inner)
+    }
+
+    /// The keyboard or time zone list: LIST_ROWS rows around the highlighted one.
+    fn region_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let o = &self.onboard;
+        let hits = o.region_hits();
+        let start = o.sel.saturating_sub(LIST_ROWS / 2).min(hits.len().saturating_sub(LIST_ROWS));
+        let list = div().h(px(list_h())).flex().flex_col().gap(px(LIST_GAP));
+        if hits.is_empty() {
+            return list.child(div().h(px(LIST_ROW)).px(px(12.0)).flex().items_center().child(sans(13.0, style::faint(), i18n::t("ob_none_found"))));
+        }
+        list.children(hits.iter().enumerate().skip(start).take(LIST_ROWS).map(|(row, &i)| {
+            let (code, name) = match o.step {
+                Step::Keyboard => o.layouts.get(i).map(|(c, n)| (c.upper(), n.clone())).unwrap_or_default(),
+                _ => {
+                    let z = o.zones.get(i).cloned().unwrap_or_default();
+                    match z.rsplit_once('/') {
+                        Some((area, city)) => (area.replace('_', " ").upper(), city.replace('_', " ")),
+                        None => (String::new(), z),
+                    }
+                }
+            };
+            option(row == o.sel)
+                .id(("ob-region", row))
+                .h(px(LIST_ROW))
+                .px(px(12.0))
+                .items_center()
+                .gap(px(12.0))
+                .child(div().w(px(110.0)).flex_none().overflow_hidden().child(mono(10.0, style::muted(), code)))
+                .child(sans(13.0, style::text(), name))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        this.region_click(row);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        }))
     }
 
     pub(crate) fn onboard_target(&self, vw: f32) -> Option<Target> {
@@ -960,6 +1243,8 @@ impl Shell {
         let t = |k: &'static str| i18n::t(k).to_string();
         match o.step {
             Step::Lang => (t("ob_lang_title"), t("ob_lang_text")),
+            Step::Keyboard => (t("ob_kb_title"), t("ob_kb_text")),
+            Step::Zone => (t("ob_zone_title"), t("ob_zone_text")),
             Step::Theme => (t("ob_theme_title"), t("ob_theme_text")),
             Step::Speed => (t("ob_speed_title"), t("ob_speed_text")),
             Step::Name => (t("ob_name_title"), t("ob_name_text")),
@@ -1004,6 +1289,47 @@ impl Shell {
                         )
                 }))
                 .into_any_element(),
+            Step::Keyboard => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(self.region_field(&o.query, i18n::t("ob_kb_search"), !o.kb_testing, Icon::Search))
+                .child(self.region_list(cx))
+                .child(self.region_field(&o.kb_test, i18n::t("ob_kb_test"), o.kb_testing, Icon::Keyboard))
+                .into_any_element(),
+            Step::Zone => {
+                let detect = div()
+                    .id("ob-detect")
+                    .flex_none()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded(px(style::RADIUS))
+                    .bg(style::key())
+                    .border_1()
+                    .border_color(style::edge())
+                    .cursor_pointer()
+                    .child(mono(10.0, style::text(), i18n::t("ob_zone_detect").upper()))
+                    .child(mono(10.0, style::faint(), "TAB"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            this.detect_zone();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(self.region_field(&o.query, i18n::t("ob_zone_search"), true, Icon::Search))
+                    .child(self.region_list(cx))
+                    .child(div().h(px(36.0)).flex().items_start().gap(px(12.0)).child(detect).child(self.note_line("").flex_1().min_w(px(0.0))))
+                    .into_any_element()
+            }
             Step::Theme => div()
                 .flex()
                 .gap(px(10.0))

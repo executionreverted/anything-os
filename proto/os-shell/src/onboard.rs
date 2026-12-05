@@ -1,4 +1,5 @@
-//! First-run setup, shown once in the Island: language, theme, the performance mode (balanced or
+//! First-run setup, shown once in the Island: language, keyboard layout (with a field to test it), time
+//! zone (a searchable list, or detected from the network on request), theme, the performance mode (balanced or
 //! turbo, preselected from how slow the machine looks, os_ui perf.rs), the name to call the user, the agent's
 //! provider, what the user does (intent workspaces with a starter desktop, starter.rs), the workspaces
 //! themselves (Home and the picked ones: names, logos, hues; added or removed), whether a
@@ -17,6 +18,10 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
     Lang,
+    /// The keyboard layout: a searchable list of xkb layouts and a field to type in with it.
+    Keyboard,
+    /// The time zone: a searchable list (DETECT asks the network).
+    Zone,
     Theme,
     /// Balanced or Turbo (os_ui perf.rs).
     Speed,
@@ -44,6 +49,8 @@ impl Step {
     pub fn id(self) -> String {
         match self {
             Step::Lang => "lang".into(),
+            Step::Keyboard => "keyboard".into(),
+            Step::Zone => "zone".into(),
             Step::Theme => "theme".into(),
             Step::Speed => "speed".into(),
             Step::Name => "name".into(),
@@ -61,6 +68,8 @@ impl Step {
     pub fn parse(s: &str) -> Option<Step> {
         Some(match s {
             "lang" => Step::Lang,
+            "keyboard" => Step::Keyboard,
+            "zone" => Step::Zone,
             "theme" => Step::Theme,
             "speed" => Step::Speed,
             "name" => Step::Name,
@@ -77,7 +86,7 @@ impl Step {
 
     pub fn phase(self) -> usize {
         match self {
-            Step::Lang | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
+            Step::Lang | Step::Keyboard | Step::Zone | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
             Step::Agent | Step::Key => 1,
             Step::Intents | Step::Workspaces | Step::Brief => 2,
             Step::Tour(_) => 3,
@@ -89,7 +98,9 @@ impl Step {
 /// The step after `s`; None once setup is over. `paid`: the user chose their own key.
 pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
-        Step::Lang => Step::Theme,
+        Step::Lang => Step::Keyboard,
+        Step::Keyboard => Step::Zone,
+        Step::Zone => Step::Theme,
         Step::Theme => Step::Speed,
         Step::Speed => Step::Name,
         Step::Name => Step::Password,
@@ -109,7 +120,9 @@ pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
 pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
         Step::Lang => return None,
-        Step::Theme => Step::Lang,
+        Step::Keyboard => Step::Lang,
+        Step::Zone => Step::Keyboard,
+        Step::Theme => Step::Zone,
         Step::Speed => Step::Theme,
         Step::Name => Step::Speed,
         Step::Password => Step::Name,
@@ -309,6 +322,87 @@ pub(crate) fn set_setting(key: &str, value: Value) -> Result<(), String> {
     std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())
 }
 
+/// The xkb layouts (code, name) in base.lst order.
+pub(crate) fn layouts() -> Vec<(String, String)> {
+    std::fs::read_to_string("/usr/share/X11/xkb/rules/base.lst").map(|t| parse_layouts(&t)).unwrap_or_else(|_| vec![("us".into(), "English (US)".into())])
+}
+
+/// The `! layout` section of xkb's base.lst: "  code   Name".
+pub(crate) fn parse_layouts(text: &str) -> Vec<(String, String)> {
+    let mut on = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('!') {
+            on = line.trim() == "! layout";
+            continue;
+        }
+        if let Some((code, name)) = line.trim().split_once(char::is_whitespace).filter(|_| on) {
+            out.push((code.to_string(), name.trim().to_string()));
+        }
+    }
+    out
+}
+
+/// The layout in use: settings.json "keyboard", else the one os-session found for the system
+/// (XKB_DEFAULT_LAYOUT), else us. Only the first of a list.
+pub(crate) fn current_layout() -> String {
+    let path = crate::home_dir().join(".config/os/settings.json");
+    let saved = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["keyboard"].as_str().map(str::to_string));
+    let l = saved.or_else(|| std::env::var("XKB_DEFAULT_LAYOUT").ok()).unwrap_or_default();
+    let first = l.split(',').next().unwrap_or("").trim().to_string();
+    if first.is_empty() { "us".into() } else { first }
+}
+
+/// The tz database's zones (timedatectl, else the zone1970.tab list), UTC first.
+pub(crate) fn zones() -> Vec<String> {
+    let listed = std::process::Command::new("timedatectl")
+        .arg("list-timezones")
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    let mut zones = listed.unwrap_or_else(|| {
+        let tab = std::fs::read_to_string("/usr/share/zoneinfo/zone1970.tab").unwrap_or_default();
+        let mut v: Vec<String> = tab.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(2).map(str::to_string)).collect();
+        v.sort();
+        v
+    });
+    zones.retain(|z| z != "UTC");
+    zones.insert(0, "UTC".into());
+    zones
+}
+
+/// The zone the system clock uses now (timedatectl, else /etc/localtime's link), UTC when unknown.
+pub(crate) fn current_zone() -> String {
+    let shown = std::process::Command::new("timedatectl")
+        .args(["show", "-p", "Timezone", "--value"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|z| !z.is_empty());
+    shown
+        .or_else(|| std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_str()?.split("zoneinfo/").nth(1).map(str::to_string)))
+        .unwrap_or_else(|| "UTC".into())
+}
+
+/// The entries a search keeps, in their order: every word of the query appears in the label (case and
+/// underscores ignored, so "new york" finds America/New_York and "turk" finds tr Turkish).
+pub(crate) fn search(labels: &[String], query: &str) -> Vec<usize> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            let l = l.to_lowercase().replace('_', " ");
+            words.iter().all(|w| l.contains(w.as_str()))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,18 +418,19 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 15);
+        assert_eq!(free.len(), 17);
         assert!(!free.contains(&Step::Key), "free models need no key step");
-        assert_eq!(free[2], Step::Speed);
-        assert_eq!(free[4], Step::Password);
-        assert_eq!(free[6], Step::Intents);
-        assert_eq!(free[7], Step::Workspaces, "the workspaces step follows the picks");
-        assert_eq!(free[8], Step::Brief);
+        assert_eq!(free[1..3], [Step::Keyboard, Step::Zone], "the keyboard and the zone follow the language");
+        assert_eq!(free[4], Step::Speed);
+        assert_eq!(free[6], Step::Password);
+        assert_eq!(free[8], Step::Intents);
+        assert_eq!(free[9], Step::Workspaces, "the workspaces step follows the picks");
+        assert_eq!(free[10], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
-        assert_eq!(paid[6], Step::Key);
-        assert_eq!(paid[8], Step::Workspaces);
-        assert_eq!(paid.len(), 16);
+        assert_eq!(paid[8], Step::Key);
+        assert_eq!(paid[10], Step::Workspaces);
+        assert_eq!(paid.len(), 18);
         assert_eq!(Step::Workspaces.phase(), Step::Intents.phase(), "one phase with the picks");
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
@@ -358,6 +453,21 @@ mod tests {
         // A choice the user made stands, whatever the machine looks like.
         assert_eq!(speed_default(Some(Performance::Balanced), &old), Performance::Balanced);
         assert_eq!(speed_default(Some(Performance::Turbo), &new), Performance::Turbo);
+    }
+
+    #[test]
+    fn layouts_zones_and_search() {
+        let lst = "! model\n  pc105  Generic 105-key PC\n\n! layout\n  us              English (US)\n  tr              Turkish\n  de              German\n\n! variant\n  intl  us: English (US, intl.)\n";
+        let l = parse_layouts(lst);
+        assert_eq!(l, vec![("us".into(), "English (US)".into()), ("tr".into(), "Turkish".into()), ("de".into(), "German".into())]);
+        let labels: Vec<String> = l.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        assert_eq!(search(&labels, "turk"), vec![1]);
+        assert_eq!(search(&labels, "DE"), vec![2]);
+        assert_eq!(search(&labels, ""), vec![0, 1, 2], "an empty query keeps everything");
+        let zones: Vec<String> = ["UTC", "America/New_York", "Europe/Istanbul", "Europe/Berlin"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(search(&zones, "new york"), vec![1]);
+        assert_eq!(search(&zones, "europe ist"), vec![2]);
+        assert_eq!(search(&zones, "mars"), Vec::<usize>::new());
     }
 
     #[test]

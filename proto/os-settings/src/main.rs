@@ -31,6 +31,7 @@ mod osupdate;
 mod power;
 mod prefs;
 mod providers;
+mod region;
 mod sections;
 mod snapshots;
 mod sttmodel;

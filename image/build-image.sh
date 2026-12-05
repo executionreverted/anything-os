@@ -7,12 +7,16 @@
 #
 # Two modes:
 #   build-image.sh            development image (default): the dev SSH key in authorized_keys, sshd on and
-#                             SSH open in the firewall, the pacman cache kept, user cnr.
+#                             SSH open in the firewall, the pacman cache kept, user cnr, and the owner's
+#                             region (Europe/Istanbul, Turkish keyboard and console keymap).
 #   build-image.sh --dist     (or DIST=1) the image people download: no key, no authorized_keys, sshd off,
 #                             firewall closed, no package cache, empty logs and journal, a reset machine-id
 #                             and pacman keyring (both made on the first boot), user $OS_USER (default
 #                             "user"), written to $OUT/os-dist.img. First-boot setup (onboarding in the
-#                             shell, root growing) is the same as in the dev image.
+#                             shell, root growing) is the same as in the dev image. Region: UTC, the us
+#                             keyboard and console keymap, en_US.UTF-8; first-run setup asks for the
+#                             language, keyboard layout and time zone and applies them (os-settings region).
+#   OS_TIMEZONE, OS_KEYMAP (console) and OS_XKB_LAYOUT override the region of either mode.
 #   For CI: OS_WORK (build folder) and OS_BIN_DIR (the release binaries) replace the developer paths.
 set -euo pipefail
 
@@ -41,6 +45,15 @@ if [ "$DIST" = 1 ]; then
   DEV_KEY=""
 fi
 case $USERNAME in ''|*[!a-z0-9_-]*|[!a-z_]*) echo "bad user name: $USERNAME"; exit 1 ;; esac
+# Region. The image people download starts global and English; the development image keeps the owner's.
+if [ "$DIST" = 1 ]; then
+  TIMEZONE=${OS_TIMEZONE:-UTC} KEYMAP=${OS_KEYMAP:-us} XKB_LAYOUT=${OS_XKB_LAYOUT:-us}
+else
+  TIMEZONE=${OS_TIMEZONE:-Europe/Istanbul} KEYMAP=${OS_KEYMAP:-trq} XKB_LAYOUT=${OS_XKB_LAYOUT:-tr}
+fi
+case $TIMEZONE in ''|*[!A-Za-z0-9/_+-]*|/*|*..*) echo "bad time zone: $TIMEZONE"; exit 1 ;; esac
+case $KEYMAP in ''|*[!A-Za-z0-9._-]*) echo "bad console keymap: $KEYMAP"; exit 1 ;; esac
+case $XKB_LAYOUT in ''|*[!a-z0-9,_-]*) echo "bad keyboard layout: $XKB_LAYOUT"; exit 1 ;; esac
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 [ -x "$SHELL_BIN" ] || { echo "shell binary missing: $SHELL_BIN"; exit 1; }
@@ -186,11 +199,18 @@ fi
 
 echo "== setup inside chroot"
 arch-chroot "$MNT" /bin/bash -e <<EOF
-ln -sf /usr/share/zoneinfo/Europe/Istanbul /etc/localtime
+test -f /usr/share/zoneinfo/$TIMEZONE
+ln -sf /usr/share/zoneinfo/$TIMEZONE /etc/localtime
+# English by default; Turkish generated too, so choosing it in setup also switches the system locale.
 sed -i 's/^#en_US.UTF-8/en_US.UTF-8/; s/^#tr_TR.UTF-8/tr_TR.UTF-8/' /etc/locale.gen
 locale-gen >/dev/null
 echo LANG=en_US.UTF-8 > /etc/locale.conf
-echo KEYMAP=trq > /etc/vconsole.conf
+echo KEYMAP=$KEYMAP > /etc/vconsole.conf
+# The X11/Wayland layout as localectl keeps it (os-session and hyprland.lua start from it until setup or
+# Settings picks one).
+mkdir -p /etc/X11/xorg.conf.d
+printf '%s\n' 'Section "InputClass"' '        Identifier "system-keyboard"' '        MatchIsKeyboard "on"' \
+  '        Option "XkbLayout" "$XKB_LAYOUT"' 'EndSection' > /etc/X11/xorg.conf.d/00-keyboard.conf
 echo $HOSTNAME > /etc/hostname
 
 useradd -m -G wheel,video,input,audio -s /bin/bash $USERNAME

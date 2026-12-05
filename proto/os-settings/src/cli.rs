@@ -5,10 +5,25 @@
 //!   (its saved one, else the first paid model OpenCode's cache lists, else the first). Prints the model.
 //! - `os-settings key-test <provider>`: the one-request check of Settings' TEST; prints the round trip
 //!   in ms, or the provider's error on stderr.
+//! - `os-settings region keyboard|zone|locale <value>` and `os-settings region detect`: the region steps
+//!   of setup (region.rs).
 use crate::{agent, providers};
 
 /// Runs a CLI command; None when the arguments are not one (the window opens).
 pub fn run(args: &[String]) -> Option<i32> {
+    if args.first().map(String::as_str) == Some("region") {
+        let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+        return Some(match crate::region::run(&rest) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
     let (cmd, provider) = match args {
         [cmd, p] if cmd == "key-set" || cmd == "key-test" => (cmd.as_str(), p.as_str()),
         _ => return None,
