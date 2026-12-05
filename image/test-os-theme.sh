@@ -1,0 +1,153 @@
+#!/bin/bash
+# Tests for os-theme render btop / firefox (and the policies stylesheet pref). Run: bash image/test-os-theme.sh
+set -u
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BIN=$HERE/rootfs/usr/local/bin/os-theme
+export OS_THEME_DEFAULTS=$HERE/rootfs/etc/os/theme/theme.toml
+# Act as if Firefox were installed (the first-run profile is only pre-created where it is).
+export OS_THEME_FIREFOX=1
+FAILS=0
+TMPS=()
+trap 'rm -rf "${TMPS[@]}"' EXIT
+
+ok()   { echo "PASS: $1"; }
+bad()  { echo "FAIL: $1"; FAILS=$((FAILS + 1)); }
+check() { # name command...
+  local n=$1; shift
+  if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi
+}
+fresh() { # new temp HOME with its own XDG_CONFIG_HOME
+  T=$(mktemp -d); TMPS+=("$T")
+  export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config XDG_STATE_HOME=$T/home/.local/state
+  mkdir -p "$HOME"
+}
+run() { bash "$BIN" render "$@"; }
+val() { sed -n "s/^$1 *= *\"\(.*\)\"$/\1/p" "$OS_THEME_DEFAULTS" | head -1; }
+
+BEGIN_CSS='/* >>> os-theme:generated (do not edit inside this block; regenerated on theme change) */'
+END_CSS='/* <<< os-theme:generated */'
+
+bash -n "$BIN" && ok "bash -n" || bad "bash -n"
+
+# ---- btop: fresh
+fresh
+out=$(run btop)
+TH=$XDG_CONFIG_HOME/btop/themes/os.theme
+check "btop: render prints changed=2" test "$out" = "changed=2"
+check "btop: main_bg is the bg value" grep -qx "theme\[main_bg\]=\"$(val bg)\"" "$TH"
+check "btop: main_fg is the text value" grep -qx "theme\[main_fg\]=\"$(val text)\"" "$TH"
+check "btop: marker comment" grep -q 'os-theme:generated' "$TH"
+missing=""
+for k in main_bg main_fg title hi_fg selected_bg selected_fg inactive_fg graph_text meter_bg proc_misc \
+         cpu_box mem_box net_box proc_box div_line; do
+  grep -qE "^theme\[$k\]=\"#[0-9a-f]{6}\"$" "$TH" || missing+=" $k"
+done
+for g in temp cpu free cached available used download upload process; do
+  for s in start mid end; do
+    grep -qE "^theme\[${g}_$s\]=\"#[0-9a-f]{6}\"$" "$TH" || missing+=" ${g}_$s"
+  done
+done
+[ -z "$missing" ] && ok "btop: every key present, quoted #rrggbb" || bad "btop: missing:$missing"
+check "btop: hot end is accent" grep -qx "theme\[temp_end\]=\"$(val accent)\"" "$TH"
+check "btop: btop.conf created" grep -qx 'color_theme = "os"' "$XDG_CONFIG_HOME/btop/btop.conf"
+check "btop: theme_background False" grep -qx 'theme_background = False' "$XDG_CONFIG_HOME/btop/btop.conf"
+check "btop: conf carries marker" grep -q 'os-theme:generated' "$XDG_CONFIG_HOME/btop/btop.conf"
+check "btop: second run changed=0" test "$(run btop)" = "changed=0"
+
+# ---- btop: existing conf with Default
+fresh
+mkdir -p "$XDG_CONFIG_HOME/btop"
+printf '#? Config\nshown_boxes = "cpu mem"\ncolor_theme = "Default"\nupdate_ms = 2000\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
+run btop >/dev/null
+check "btop: Default switched to os, other lines intact" \
+  test "$(cat "$XDG_CONFIG_HOME/btop/btop.conf")" = "$(printf '#? Config\nshown_boxes = "cpu mem"\ncolor_theme = "os"\nupdate_ms = 2000')"
+check "btop: existing conf rerun changed=0" test "$(run btop)" = "changed=0"
+
+# ---- btop: user theme left alone
+fresh
+mkdir -p "$XDG_CONFIG_HOME/btop"
+printf 'color_theme = "nord"\nupdate_ms = 2000\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
+cp "$XDG_CONFIG_HOME/btop/btop.conf" "$T/before"
+run btop >/dev/null
+check "btop: nord left alone" cmp -s "$T/before" "$XDG_CONFIG_HOME/btop/btop.conf"
+
+# ---- firefox: fresh HOME
+fresh
+out=$(run firefox)
+P=$HOME/.mozilla/firefox/os.default
+check "firefox: profiles.ini created" grep -qx 'Path=os.default' "$HOME/.mozilla/firefox/profiles.ini"
+check "firefox: profiles.ini default" grep -qx 'Default=1' "$HOME/.mozilla/firefox/profiles.ini"
+check "firefox: userChrome.css" test -s "$P/chrome/userChrome.css"
+check "firefox: userContent.css" test -s "$P/chrome/userContent.css"
+check "firefox: user.js has stylesheets pref" grep -q 'toolkit.legacyUserProfileCustomizations.stylesheets", true' "$P/user.js"
+check "firefox: chrome has tile as toolbar bg" grep -q -- "--toolbar-bgcolor: $(val tile) !important" "$P/chrome/userChrome.css"
+check "firefox: chrome focus outline is text, no accent" bash -c "grep -q -- '--focus-outline-color: $(val text) ' '$P/chrome/userChrome.css' && ! grep -qi '$(val accent)' '$P/chrome/userChrome.css'"
+check "firefox: chrome selectors are :where" bash -c "! grep -E '^[#.a-z]' '$P/chrome/userChrome.css' | grep -v '^:where'"
+check "firefox: userContent about:newtab" grep -q 'url("about:newtab")' "$P/chrome/userContent.css"
+check "firefox: second run changed=0" test "$(run firefox)" = "changed=0"
+sum1=$(cat "$P/chrome/userChrome.css" "$P/chrome/userContent.css" "$P/user.js" | sha256sum)
+run firefox >/dev/null
+check "firefox: files identical after second run" test "$sum1" = "$(cat "$P/chrome/userChrome.css" "$P/chrome/userContent.css" "$P/user.js" | sha256sum)"
+
+# ---- firefox: existing profiles.ini is never modified; user CSS kept byte-for-byte
+fresh
+FF=$HOME/.mozilla/firefox
+mkdir -p "$FF/abc.work/chrome"
+printf '[General]\nVersion=2\n\n[Profile0]\nName=work\nIsRelative=1\nPath=abc.work\nDefault=1\n' > "$FF/profiles.ini"
+cp "$FF/profiles.ini" "$T/ini.before"
+USER_CSS='@import url("extra.css");
+@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+#urlbar { border-radius: 0 !important; }'
+printf '%s\n' "$USER_CSS" > "$FF/abc.work/chrome/userChrome.css"
+printf '%s' "$USER_CSS" > "$FF/abc.work/chrome/userContent.css"   # no trailing newline
+printf 'user_pref("browser.startup.page", 3);\n' > "$FF/abc.work/user.js"
+run firefox >/dev/null
+check "firefox: existing profiles.ini untouched" cmp -s "$T/ini.before" "$FF/profiles.ini"
+check "firefox: no os.default created next to a real profile" test ! -e "$FF/os.default"
+for f in chrome/userChrome.css chrome/userContent.css; do
+  n=$(printf '%s' "$USER_CSS" | wc -c)
+  check "firefox: $f user text kept byte-for-byte" test "$(head -c "$n" "$FF/abc.work/$f")" = "$USER_CSS"
+  check "firefox: $f first line is the user's @import" test "$(head -1 "$FF/abc.work/$f")" = '@import url("extra.css");'
+  check "firefox: $f exactly one begin and one end" \
+    bash -c "[ \$(grep -cxF '$BEGIN_CSS' '$FF/abc.work/$f') = 1 ] && [ \$(grep -cxF '$END_CSS' '$FF/abc.work/$f') = 1 ]"
+  check "firefox: $f block is last" test "$(tail -1 "$FF/abc.work/$f")" = "$END_CSS"
+done
+check "firefox: user.js keeps user pref first" test "$(head -1 "$FF/abc.work/user.js")" = 'user_pref("browser.startup.page", 3);'
+check "firefox: user.js has block" grep -q '^// >>> os-theme:generated' "$FF/abc.work/user.js"
+check "firefox: rerun changed=0" test "$(run firefox)" = "changed=0"
+
+# ---- firefox: a palette change updates the block in place; user edits around it survive
+printf '\n/* user rule added after the block */\n#nav-bar { color: red; }\n' >> "$FF/abc.work/chrome/userChrome.css"
+before_chrome=$(cat "$FF/abc.work/chrome/userChrome.css")
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'bg = "#191918"\ntile = "#222221"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+out=$(run firefox)
+CSS=$FF/abc.work/chrome/userChrome.css
+check "firefox: palette change reports changes" test "$out" != "changed=0"
+check "firefox: new bg in block" grep -q -- '--lwt-accent-color: #191918 !important' "$CSS"
+check "firefox: new tile in block" grep -q -- '--toolbar-bgcolor: #222221 !important' "$CSS"
+check "firefox: old bg gone" bash -c "! grep -q -- '$(val bg)' '$CSS'"
+check "firefox: still one begin / one end" \
+  bash -c "[ \$(grep -cxF '$BEGIN_CSS' '$CSS') = 1 ] && [ \$(grep -cxF '$END_CSS' '$CSS') = 1 ]"
+check "firefox: user text after the block survives" grep -qx '#nav-bar { color: red; }' "$CSS"
+check "firefox: user text before the block survives" test "$(head -c "$(printf '%s' "$USER_CSS" | wc -c)" "$CSS")" = "$USER_CSS"
+check "firefox: unrelated content unchanged" test "$(wc -l < "$CSS")" = "$(printf '%s\n' "$before_chrome" | wc -l)"
+check "firefox: palette rerun changed=0" test "$(run firefox)" = "changed=0"
+
+# ---- XDG profile dir is read too
+fresh
+mkdir -p "$XDG_CONFIG_HOME/mozilla/firefox/x.def"
+printf '[Profile0]\nName=x\nIsRelative=1\nPath=x.def\nDefault=1\n' > "$XDG_CONFIG_HOME/mozilla/firefox/profiles.ini"
+run firefox >/dev/null
+check "firefox: XDG profile themed" test -s "$XDG_CONFIG_HOME/mozilla/firefox/x.def/chrome/userChrome.css"
+check "firefox: no ~/.mozilla profiles.ini invented when XDG one exists" test ! -e "$HOME/.mozilla/firefox/profiles.ini"
+
+# ---- system policies
+fresh
+mkdir -p "$T/root"
+bash "$BIN" system --root "$T/root" >/dev/null 2>&1
+check "policies: stylesheets pref present" grep -q '"toolkit.legacyUserProfileCustomizations.stylesheets": { "Value": true, "Status": "default" }' "$T/root/etc/firefox/policies/policies.json"
+check "policies: telemetry policy kept" grep -q '"DisableTelemetry": true' "$T/root/etc/firefox/policies/policies.json"
+
+echo
+if [ "$FAILS" -eq 0 ]; then echo "ALL PASS"; else echo "$FAILS FAILED"; exit 1; fi

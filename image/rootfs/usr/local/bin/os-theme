@@ -15,10 +15,18 @@
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
+#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox), print changed=N
+#                                  OS_THEME_DEFAULTS=FILE overrides the shipped palette file
+#
 # Where things go:
 #   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hyprlock-open.conf,
 #                    hypr/hypridle.conf,hypr/hyprsunset.conf (night light)}
 #                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
+#                    ~/.config/btop/themes/os.theme (btop.conf: only its color_theme line, and only when still default)
+#                    Firefox profiles (~/.mozilla/firefox, ~/.config/mozilla/firefox; os.default is pre-created when
+#                    there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
+#                    block between ">>> os-theme:generated" and "<<< os-theme:generated" lines, appended at the end;
+#                    everything outside the block is the user's and is never touched
 #                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
 #                    ~/.local/share/gtksourceview-4/styles/os-mono.xml (the text editor's colours)
 #                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
@@ -30,7 +38,7 @@
 
 set -u
 shopt -s lastpipe   # emit runs at the end of pipelines and must update CHANGED
-DEFAULTS=/etc/os/theme/theme.toml
+DEFAULTS=${OS_THEME_DEFAULTS:-/etc/os/theme/theme.toml}
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 USER_FILE=$CFG/os/theme.toml
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/os
@@ -921,11 +929,195 @@ render_gsettings() {
     && gsettings set org.xfce.mousepad.preferences.view color-scheme os-mono
 } 2>/dev/null
 
+# btop: greys from the palette; gradients run faint -> text, and only the "hot" ends are the accent.
+render_btop() {
+  local m1 m2 a1 a2
+  m1=$(mixc "$faint" "$text" 50)
+  a1=$(mixc "$faint" "$acc" 50)
+  a2=$(mixc "$muted" "$acc" 50)
+  {
+    printf '# %s from %s\n' "$MARK" "$DEFAULTS"
+    local kv
+    for kv in \
+      "main_bg=$bg" "main_fg=$text" "title=$text" "hi_fg=$text" "selected_bg=$lit" "selected_fg=$text" \
+      "inactive_fg=$faint" "graph_text=$muted" "meter_bg=$edge" "proc_misc=$muted" \
+      "cpu_box=$lit" "mem_box=$lit" "net_box=$lit" "proc_box=$lit" "div_line=$edge" \
+      "temp_start=$faint" "temp_mid=$a1" "temp_end=$acc" \
+      "cpu_start=$faint" "cpu_mid=$m1" "cpu_end=$acc" \
+      "free_start=$faint" "free_mid=$m1" "free_end=$text" \
+      "cached_start=$faint" "cached_mid=$m1" "cached_end=$text" \
+      "available_start=$faint" "available_mid=$m1" "available_end=$text" \
+      "used_start=$muted" "used_mid=$a2" "used_end=$acc" \
+      "download_start=$faint" "download_mid=$m1" "download_end=$text" \
+      "upload_start=$faint" "upload_mid=$m1" "upload_end=$text" \
+      "process_start=$faint" "process_mid=$a1" "process_end=$acc"; do
+      printf 'theme[%s]="%s"\n' "${kv%%=*}" "${kv#*=}"
+    done
+  } | emit "$CFG/btop/themes/os.theme"
+
+  # btop owns and rewrites btop.conf: create a minimal one, or only switch a still-default theme.
+  local conf=$CFG/btop/btop.conf
+  if [ ! -e "$conf" ]; then
+    printf '# %s: btop rewrites this file; only the color_theme line is ever changed by os-theme\ncolor_theme = "os"\ntheme_background = False\n' "$MARK" \
+      | emit "$conf"
+    return 0
+  fi
+  local line cur tmp
+  line=$(grep -m1 -E '^[[:space:]]*color_theme[[:space:]]*=' "$conf") || return 0
+  cur=${line#*=}; cur=${cur//\"/}; cur=${cur//$'\r'/}
+  cur=${cur#"${cur%%[![:space:]]*}"}; cur=${cur%"${cur##*[![:space:]]}"}
+  case $cur in
+    ""|Default|default|os|os.theme|*/os.theme) ;;
+    *) return 0 ;;
+  esac
+  [ "$line" = 'color_theme = "os"' ] && return 0
+  tmp=$(mktemp "$(dirname "$conf")/.os-theme.XXXXXX") || return 0
+  sed -E '0,/^[[:space:]]*color_theme[[:space:]]*=.*$/s//color_theme = "os"/' "$conf" > "$tmp"
+  if cmp -s "$tmp" "$conf"; then rm -f "$tmp"; return 0; fi
+  chmod --reference="$conf" "$tmp" 2>/dev/null
+  mv -f "$tmp" "$conf"; CHANGED+=("$conf")
+}
+
+# put_block FILE css|js: stdin is the body of the one generated block in FILE. Appended at the end of
+# the file; an existing block is replaced in place; every byte outside it is kept. Writes only on change.
+put_block() {
+  local f=$1 style=$2 b e tmp new
+  if [ "$style" = js ]; then
+    b="// >>> $MARK (do not edit inside this block; regenerated on theme change)"; e="// <<< $MARK"
+  else
+    b="/* >>> $MARK (do not edit inside this block; regenerated on theme change) */"; e="/* <<< $MARK */"
+  fi
+  mkdir -p "$(dirname "$f")" || return 0
+  new=$(mktemp "$(dirname "$f")/.os-theme.XXXXXX") || return 0
+  if [ -s "$f" ] && grep -qxF "$b" "$f"; then
+    if ! grep -qxF "$e" "$f"; then
+      rm -f "$new"; echo "skipped=$f (unterminated os-theme block)" >&2; return 0
+    fi
+    BODY=$(cat) B=$b E=$e awk '
+      BEGIN { b = ENVIRON["B"]; e = ENVIRON["E"]; body = ENVIRON["BODY"] }
+      skip { if ($0 == e) skip = 0; next }
+      $0 == b && !done { print b; print body; print e; skip = 1; done = 1; next }
+      { print }' "$f" > "$new"
+    # awk adds a final newline; keep the original when the file had none after the block
+    if [ -n "$(tail -c1 "$f")" ]; then truncate -s -1 "$new"; fi
+  else
+    {
+      if [ -s "$f" ]; then
+        cat "$f"
+        [ -n "$(tail -c1 "$f")" ] && echo
+        echo
+      fi
+      echo "$b"; cat; echo "$e"
+    } > "$new"
+  fi
+  if [ -f "$f" ] && cmp -s "$new" "$f"; then rm -f "$new"; return 0; fi
+  chmod 644 "$new"; mv -f "$new" "$f"; CHANGED+=("$f")
+}
+
+# Firefox profile directories (absolute paths) from every profiles.ini that exists.
+firefox_profiles() {
+  local base ini line sect path rel
+  for base in "$HOME/.mozilla/firefox" "$CFG/mozilla/firefox"; do
+    ini=$base/profiles.ini
+    [ -r "$ini" ] || continue
+    sect="" path="" rel=1
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%$'\r'}
+      if [[ $line =~ ^\[(.*)\]$ ]]; then
+        [[ $sect == Profile* && -n $path ]] && { [ "$rel" = 1 ] && echo "$base/$path" || echo "$path"; }
+        sect=${BASH_REMATCH[1]} path="" rel=1
+      elif [[ $line =~ ^Path=(.*)$ ]]; then path=${BASH_REMATCH[1]}
+      elif [[ $line =~ ^IsRelative=(.*)$ ]]; then rel=${BASH_REMATCH[1]}
+      fi
+    done < "$ini"
+    [[ $sect == Profile* && -n $path ]] && { [ "$rel" = 1 ] && echo "$base/$path" || echo "$path"; }
+  done | awk '!seen[$0]++'
+}
+
+# Firefox chrome theme: one generated block in each profile's userChrome.css, userContent.css, user.js.
+# The block comes last and every selector is :where() (zero specificity) with !important values, so any
+# rule of the user's wins over ours. A static theme add-on is not possible: release Firefox refuses unsigned ones.
+render_firefox_user() {
+  if [ ! -e "$HOME/.mozilla/firefox/profiles.ini" ] && [ ! -e "$CFG/mozilla/firefox/profiles.ini" ] \
+     && { command -v firefox >/dev/null || [ -n "${OS_THEME_FIREFOX:-}" ]; }; then
+    # The first Firefox start adopts an existing default profile nobody else claimed.
+    mkdir -p "$HOME/.mozilla/firefox/os.default" && printf '[General]\nStartWithLastProfile=1\nVersion=2\n\n[Profile0]\nName=default\nIsRelative=1\nPath=os.default\nDefault=1\n' \
+      > "$HOME/.mozilla/firefox/profiles.ini"
+  fi
+  local p
+  firefox_profiles | while IFS= read -r p; do
+    [ -d "$p" ] || continue
+    put_block "$p/chrome/userChrome.css" css <<EOF
+:where(:root) {
+  --lwt-accent-color: $bg !important;
+  --lwt-text-color: $text !important;
+  --toolbar-bgcolor: $tile !important;
+  --toolbar-color: $text !important;
+  --tab-selected-bgcolor: $keyc !important;
+  --tab-selected-textcolor: $text !important;
+  --toolbarfield-background-color: $keyc !important;
+  --toolbarfield-focus-background-color: $keyc !important;
+  --toolbarfield-color: $text !important;
+  --toolbarfield-focus-color: $text !important;
+  --toolbarfield-border-color: $edge !important;
+  --toolbarfield-focus-border-color: $lit !important;
+  --focus-outline-color: $text !important;
+  --arrowpanel-background: $tile !important;
+  --arrowpanel-color: $text !important;
+  --arrowpanel-border-color: $edge !important;
+  --sidebar-background-color: $tile !important;
+  --sidebar-text-color: $text !important;
+  --sidebar-border-color: $edge !important;
+  --chrome-content-separator-color: $edge !important;
+  --tab-border-radius: ${radius}px !important;
+  --toolbarbutton-border-radius: ${radius}px !important;
+  --urlbar-box-bgcolor: $keyc !important;
+  --urlbar-box-text-color: $text !important;
+  font-family: "$sans", sans-serif !important;
+  font-size: ${fs}pt !important;
+}
+:where(#urlbar, .tab-label) {
+  font-family: "$sans", sans-serif !important;
+  font-size: ${fs}pt !important;
+}
+:where(#urlbar-background, #searchbar, .searchbar-textbox) {
+  border-radius: ${radius}px !important;
+  box-shadow: none !important;
+  border-color: $edge !important;
+}
+:where(.tab-background, .tab-background[selected]) {
+  box-shadow: none !important;
+  border-radius: ${radius}px !important;
+}
+:where(.tabbrowser-tab:not([selected]) .tab-label) {
+  color: $muted !important;
+}
+EOF
+    put_block "$p/chrome/userContent.css" css <<EOF
+@-moz-document url("about:blank"), url("about:newtab"), url("about:home") {
+  :where(:root) {
+    --newtab-background-color: $bg !important;
+    --newtab-text-primary-color: $text !important;
+  }
+  :where(html, body) {
+    background-color: $bg !important;
+    color: $text !important;
+  }
+}
+EOF
+    put_block "$p/user.js" js <<'EOF'
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("svg.context-properties.content.enabled", true);
+EOF
+  done
+}
+
 render_user() {
   vars
   render_gtk; render_qt; render_cursor; render_fuzzel; render_viewers; render_sourceview
   render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
+  render_btop; render_firefox_user
 }
 
 # ================================================================ system targets
@@ -988,6 +1180,7 @@ render_firefox() {
       "Locked": false
     },
     "Preferences": {
+      "toolkit.legacyUserProfileCustomizations.stylesheets": { "Value": true, "Status": "default" },
       "extensions.activeThemeID": { "Value": "default-theme@mozilla.org", "Status": "default" },
       "browser.theme.content-theme": { "Value": 0, "Status": "default" },
       "browser.theme.toolbar-theme": { "Value": 0, "Status": "default" },
@@ -1252,6 +1445,17 @@ case $cmd in
     [ -z "$ROOT" ] && mkdir -p /var/lib/os && input_hash $ufile > "$SYS_STAMP"
     echo "changed=${#CHANGED[@]}"
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
+  render)
+    load; vars
+    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox ..." 2
+    for t in "$@"; do
+      case $t in
+        btop) render_btop ;;
+        firefox) render_firefox_user ;;
+        *) die "unknown render target '$t' (btop|firefox)" 2 ;;
+      esac
+    done
+    echo "changed=${#CHANGED[@]}" ;;
   auto)
     # Login hook: cheap no-op when nothing changed since the last render.
     load
@@ -1269,6 +1473,8 @@ case $cmd in
         (sudo -n os-icons --system >> "$STATE/theme.log" 2>&1 &)
       fi
     fi
+    # A Firefox profile created since the last theme change gets themed now (writes only on change).
+    vars; render_firefox_user
     # User app entries (web apps, user flatpaks), same cache.
     command -v os-icons >/dev/null && (os-icons --user >> "$STATE/theme.log" 2>&1 &)
     # Today's sun times for the night light (cheap; rewrites the file only when they moved).
