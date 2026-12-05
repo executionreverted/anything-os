@@ -184,6 +184,10 @@ pub struct Canvas {
     pub(crate) frozen: bool,
     /// Tiles whose state the user saved, and when (the heartbeat's NOTES item takes them, notes.rs).
     pub(crate) saved: RefCell<HashMap<String, Instant>>,
+    /// Notes whose editor is open (os-genui note.rs), by "artifact#key": they show their source.
+    notes_open: RefCell<HashSet<String>>,
+    /// Where each scrolling note stands, by "artifact#key" (kept across frames).
+    scrolls: RefCell<HashMap<String, gpui::ScrollHandle>>,
 }
 
 pub fn parse_size(s: &str) -> (u32, u32) {
@@ -194,7 +198,7 @@ pub fn parse_size(s: &str) -> (u32, u32) {
     }
 }
 
-pub const SIZE_CYCLE: &[(u32, u32)] = &[(1, 1), (2, 1), (2, 2), (3, 1), (3, 2), (1, 2), (4, 2), (6, 1)];
+pub const SIZE_CYCLE: &[(u32, u32)] = &[(1, 1), (2, 1), (2, 2), (3, 1), (3, 2), (1, 2), (4, 2), (6, 1), (2, 3), (3, 3), (4, 3)];
 
 impl Canvas {
     pub fn new(dir: PathBuf) -> Self {
@@ -219,6 +223,8 @@ impl Canvas {
             inputs: RefCell::new(HashMap::new()),
             drafts: HashSet::new(),
             saved: RefCell::new(HashMap::new()),
+            notes_open: RefCell::new(HashSet::new()),
+            scrolls: RefCell::new(HashMap::new()),
             frozen: false,
         };
         c.load_layout();
@@ -655,13 +661,17 @@ impl GenuiHost for Shell {
             let input = cx.new(|cx| TextInput::new(cx, placeholder));
             let shell = cx.entity().downgrade();
             let artifact = field.artifact.clone();
-            let multiline = field.multiline;
+            let (multiline, autosave, rows) = (field.multiline, field.autosave, field.rows);
             let blur_shell = shell.clone();
             let blur_id = id.clone();
             input.update(cx, |i, cx| {
                 if multiline {
-                    i.set_max_rows(3, cx);
+                    i.set_max_rows(if rows > 0 { rows } else { 3 }, cx);
                     i.set_enter_newline(true, cx);
+                    // A note's editor sets its text as the rendered note does: it does not move when it opens.
+                    if autosave {
+                        i.set_text_style(os_ui::style::sans(), os_genui::note::SIZE, os_genui::note::LH, cx);
+                    }
                     // A click elsewhere keeps the note (Escape is the way out without saving).
                     i.on_blur(move |text, _window, cx| {
                         let _ = blur_shell.update(cx, |shell, cx| shell.field_blur(&blur_id, text, cx));
@@ -681,6 +691,9 @@ impl GenuiHost for Shell {
             cx.subscribe(&input, move |this: &mut Shell, input, ev: &TextInputEvent, cx| {
                 let Some(f) = this.canvas.inputs.borrow().get(&key).map(|t| t.field.clone()) else { return };
                 match ev {
+                    // A note: Ctrl+Enter and Escape leave it; what is typed is kept, never put back.
+                    TextInputEvent::Submit(_) | TextInputEvent::Cancel if f.autosave => this.note_leave(&key, cx),
+                    TextInputEvent::Changed if f.autosave => this.note_typed(&key, cx),
                     TextInputEvent::Submit(text) => this.field_submit(&key, &f, text, cx),
                     TextInputEvent::Cancel => {
                         if let Some(t) = this.canvas.inputs.borrow_mut().get_mut(&key) {
@@ -707,11 +720,26 @@ impl GenuiHost for Shell {
                 }
             })
             .detach();
-            inputs.insert(id.clone(), TileField { input, field: field.clone(), shown: None, quiet_blur: false });
+            // A note opened before its editor was ever drawn takes the keyboard as it appears.
+            if self.canvas.notes_open.borrow().contains(&id) {
+                input.update(cx, |i, cx| i.request_focus(true, cx));
+            }
+            let save = Autosave::new(&field.value);
+            inputs.insert(id.clone(), TileField { input, field: field.clone(), shown: None, quiet_blur: false, save });
         }
         let t = inputs.get_mut(&id)?;
+        // A resized note shows as many rows as its new box holds, with the same editor.
+        if field.rows > 0 && field.rows != t.field.rows {
+            let rows = field.rows;
+            t.input.update(cx, |i, cx| i.set_max_rows(rows, cx));
+        }
         let text = t.input.read(cx).text().to_string();
         let (replace, focus) = field_sync(t.shown.as_deref(), &field.value, &text, field.autofocus);
+        // An open note is the user's: a value from elsewhere waits until they leave it.
+        let replace = replace.filter(|_| !(field.autosave && self.canvas.notes_open.borrow().contains(&id)));
+        if let Some(text) = &replace {
+            t.save.kept(text);
+        }
         if replace.is_some() || focus {
             t.input.update(cx, |i, cx| {
                 if let Some(text) = replace {
@@ -728,6 +756,24 @@ impl GenuiHost for Shell {
         t.shown = Some(field.value.clone());
         t.field = field;
         Some(t.input.clone().into_any_element())
+    }
+
+    fn field_editing(&self, artifact: &str, key: &str) -> bool {
+        self.canvas.notes_open.borrow().contains(&format!("{artifact}#{key}"))
+    }
+
+    /// The rendered note was clicked: its editor opens (drawn next frame) and takes the keyboard.
+    fn edit_field(&mut self, artifact: String, key: String, cx: &mut Context<Self>) {
+        let id = format!("{artifact}#{key}");
+        self.canvas.notes_open.borrow_mut().insert(id.clone());
+        if let Some(input) = self.canvas.inputs.borrow().get(&id).map(|t| t.input.clone()) {
+            input.update(cx, |i, cx| i.request_focus(true, cx));
+        }
+        cx.notify();
+    }
+
+    fn scroll_handle(&self, key: &str) -> Option<gpui::ScrollHandle> {
+        Some(self.canvas.scrolls.borrow_mut().entry(key.to_string()).or_default().clone())
     }
 
     fn on_menu(&mut self, menu: MenuExtra) {
@@ -766,6 +812,46 @@ pub(crate) struct TileField {
     field: Field,
     shown: Option<String>,
     quiet_blur: bool,
+    /// A note's autosave (unused by other fields).
+    save: Autosave,
+}
+
+/// How long a note waits after the last keystroke before it keeps what was typed.
+pub(crate) const AUTOSAVE_IDLE: Duration = Duration::from_millis(800);
+
+/// A note's autosave: the text last kept in the state, and how many keys were typed (a save that comes
+/// due carries the count it was scheduled at: a key typed since makes it wait for the next one).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Autosave {
+    kept: String,
+    typed: u64,
+}
+
+impl Autosave {
+    pub(crate) fn new(kept: &str) -> Self {
+        Autosave { kept: kept.to_string(), typed: 0 }
+    }
+
+    /// A key was typed: the save it schedules (AUTOSAVE_IDLE later) carries this number.
+    pub(crate) fn typed(&mut self) -> u64 {
+        self.typed += 1;
+        self.typed
+    }
+
+    /// Save `n` came due: the text to keep, when no key was typed since and the text changed.
+    pub(crate) fn idle(&self, n: u64, text: &str) -> Option<String> {
+        (n == self.typed && text != self.kept).then(|| text.to_string())
+    }
+
+    /// The editor let go of the keyboard: the text to keep, when it changed.
+    pub(crate) fn leave(&self, text: &str) -> Option<String> {
+        (text != self.kept).then(|| text.to_string())
+    }
+
+    /// The state holds `text` now (kept by a save, or changed elsewhere).
+    pub(crate) fn kept(&mut self, text: &str) {
+        self.kept = text.to_string();
+    }
 }
 
 /// What a tile's editor does when drawn with the state's `value`, having last shown `shown` and holding
@@ -795,9 +881,58 @@ impl Shell {
     }
 
     /// A text area lost the keyboard: a click elsewhere saves it, unless Enter or Escape just closed it.
+    /// A note keeps what was typed and closes.
     fn field_blur(&mut self, key: &str, text: String, cx: &mut Context<Self>) {
+        if self.canvas.inputs.borrow().get(key).is_some_and(|t| t.field.autosave) {
+            return self.note_close(key, text, cx);
+        }
         let Some(f) = self.canvas.inputs.borrow().get(key).filter(|t| t.shown.is_some() && !t.quiet_blur).map(|t| t.field.clone()) else { return };
         self.field_submit(key, &f, &text, cx);
+    }
+
+    /// A key typed in a note: a save AUTOSAVE_IDLE later, if nothing is typed before it.
+    fn note_typed(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(n) = self.canvas.inputs.borrow_mut().get_mut(key).map(|t| t.save.typed()) else { return };
+        let key = key.to_string();
+        cx.spawn(async move |shell, cx| {
+            cx.background_executor().timer(AUTOSAVE_IDLE).await;
+            let _ = shell.update(cx, |shell, cx| {
+                let due = shell.canvas.inputs.borrow().get(&key).and_then(|t| t.save.idle(n, t.input.read(cx).text()));
+                if let Some(text) = due {
+                    shell.note_keep(&key, text, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Escape or Ctrl+Enter in a note: it lets go of the keyboard; what was typed is kept.
+    fn note_leave(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some((input, text)) = self.canvas.inputs.borrow().get(key).map(|t| (t.input.clone(), t.input.read(cx).text().to_string())) else { return };
+        input.update(cx, |i, cx| i.request_focus(false, cx));
+        self.note_close(key, text, cx);
+    }
+
+    /// A note's editor closed: it keeps the text if it changed and shows the rendered note again.
+    fn note_close(&mut self, key: &str, text: String, cx: &mut Context<Self>) {
+        self.canvas.notes_open.borrow_mut().remove(key);
+        let due = self.canvas.inputs.borrow().get(key).and_then(|t| t.save.leave(&text));
+        if let Some(text) = due {
+            self.note_keep(key, text, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keeps a note's text in its tile's state (state.json; the heartbeat sees it, notes.rs).
+    fn note_keep(&mut self, key: &str, text: String, cx: &mut Context<Self>) {
+        let Some(f) = self.canvas.inputs.borrow_mut().get_mut(key).map(|t| {
+            t.save.kept(&text);
+            t.shown = Some(text.clone());
+            t.field.clone()
+        }) else {
+            return;
+        };
+        self.on_change(f.keep(text), cx);
     }
 }
 
@@ -900,7 +1035,26 @@ impl Shell {
 
 #[cfg(test)]
 mod field_tests {
-    use super::field_sync;
+    use super::{field_sync, Autosave};
+
+    #[test]
+    fn a_note_keeps_what_is_typed_once_the_typing_stops_and_when_it_closes() {
+        let mut s = Autosave::new("Süt al");
+        // Two keys: the first key's save comes due while the second waits; only the last one keeps.
+        let first = s.typed();
+        let second = s.typed();
+        assert_eq!(s.idle(first, "Süt al\nçay"), None, "a key was typed since");
+        assert_eq!(s.idle(second, "Süt al\nçay"), Some("Süt al\nçay".into()));
+        s.kept("Süt al\nçay");
+        // Nothing changed since the last save: nothing to keep, at idle or on leaving.
+        let third = s.typed();
+        assert_eq!(s.idle(third, "Süt al\nçay"), None);
+        assert_eq!(s.leave("Süt al\nçay"), None);
+        // Leaving keeps what was typed before the save came due (a click elsewhere, Escape).
+        assert_eq!(s.leave("Süt al\nçay\n- [ ] şeker"), Some("Süt al\nçay\n- [ ] şeker".into()));
+        // Spacing and line ends are the user's: kept as typed.
+        assert_eq!(s.leave("  girinti\n"), Some("  girinti\n".into()));
+    }
 
     #[test]
     fn an_editor_opens_on_the_kept_text_and_leaves_typing_alone() {

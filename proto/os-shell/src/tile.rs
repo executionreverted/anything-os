@@ -262,6 +262,11 @@ impl Shell {
                     ),
             );
         }
+        // A written note counts its words and its open tasks at the right (bar/ui.rs count chips; none at 0).
+        let keys = crate::notes::text_keys(view.kit["id"].as_str().unwrap_or(""), &view.user_text, &view.state);
+        if let Some((words, open)) = crate::notes::counts(&view.state, &keys) {
+            footer = footer.child(div().flex_1()).child(crate::bar::ui::count_chips(&[(Icon::FileText, words), (Icon::CheckSquare, open)], pal.faint));
+        }
         // A broken source with no earlier data: the body is the designed error state, which carries the
         // retry key; with older data the body dims and the footer offers it.
         // A command waiting for the user's yes shows its ALLOW key even over older data.

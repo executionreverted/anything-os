@@ -299,7 +299,14 @@ impl Shell {
             return;
         }
 
-        // The input doesn't have the keyboard: typing goes into it from here.
+        // The input doesn't have the keyboard: typing goes into it from here, and so do its editing keys
+        // (Ctrl+A, the arrows and Shift+arrows, Home/End, copy, cut, paste, undo; os-ui input.rs).
+        if let Some(k) = os_ui::input::edit_key(key, m.control, m.alt, m.shift, m.platform).filter(|_| self.desk.typing) {
+            self.with_input(cx, move |input, window, cx| input.apply_key(k, window, cx));
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let picking = !self.picks().is_empty();
         match key {
             "tab" | "enter" if picking => self.pick(self.picker.sel, key == "tab", cx),

@@ -1,7 +1,8 @@
 //! Note tiles: what the user writes on the desktop, for the heartbeat's NOTES item (agenda.rs).
 //!
-//! A note tile is a sticky (kit sticky, state.note), any tile with a `notes` entry in its state (the
-//! notes kit's list), or an agent's tile that names its user text (view.json `user_text`: state keys).
+//! A note tile is one that names its user text (view.json `user_text`: state keys; the notes kit's page
+//! names `note`), a sticky or notes page made before it did (state.note), or any tile with a `notes`
+//! entry in its state (the old notes kit's list).
 //! Saving one only marks it (`Canvas::saved`); a beat takes a marked tile once it has been still for
 //! DEBOUNCE, at most once per PER_TILE, and only when the user is here and no focus session runs.
 //!
@@ -31,7 +32,7 @@ pub(crate) fn text_keys(kit: &str, user_text: &[String], state: &Value) -> Vec<S
     if !user_text.is_empty() {
         return user_text.to_vec();
     }
-    if kit == "sticky" {
+    if kit == "sticky" || (kit == "notes" && state.get("note").is_some_and(Value::is_string)) {
         return vec!["note".into()];
     }
     if state.get("notes").is_some_and(|n| n.is_array() || n.is_string()) {
@@ -61,6 +62,18 @@ pub(crate) fn lines(state: &Value, keys: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// What a note tile's footer counts: the words of its text and its open `- [ ]` tasks. Only a written
+/// note counts (some key holds text); a list of records shows its own rows.
+pub(crate) fn counts(state: &Value, keys: &[String]) -> Option<(usize, usize)> {
+    if !keys.iter().any(|k| state[k.as_str()].is_string()) {
+        return None;
+    }
+    let lines = lines(state, keys);
+    let words = lines.iter().map(|l| l.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric) && !matches!(*w, "[x]" | "[X]")).count()).sum();
+    let open = lines.iter().filter(|l| ["- [ ]", "* [ ]", "+ [ ]"].iter().any(|b| l.starts_with(b))).count();
+    Some((words, open))
 }
 
 /// A line's hash: case and spacing aside (FNV-1a, hex).
@@ -234,11 +247,42 @@ mod tests {
     #[test]
     fn which_tiles_hold_notes_and_their_lines() {
         assert_eq!(text_keys("sticky", &[], &json!({})), l(&["note"]));
+        // The notes kit's page names its key; one made before it did is found by its text.
+        assert_eq!(text_keys("notes", &l(&["note"]), &json!({ "note": "" })), l(&["note"]));
+        assert_eq!(text_keys("notes", &[], &json!({ "note": "a" })), l(&["note"]));
         assert_eq!(text_keys("notes", &[], &json!({ "notes": [] })), l(&["notes"]));
         assert_eq!(text_keys("", &l(&["memo"]), &json!({})), l(&["memo"]));
         assert!(text_keys("counter", &[], &json!({ "n": 3 })).is_empty());
         let s = json!({ "note": "Call Ahmet 18:00\n\n  buy milk ", "notes": [{ "text": "Postgres 16 for X", "ts": 1 }, "idea: dark mode", 4] });
         assert_eq!(lines(&s, &l(&["note", "notes"])), l(&["Call Ahmet 18:00", "buy milk", "Postgres 16 for X", "idea: dark mode"]));
+    }
+
+    #[test]
+    fn a_page_of_markdown_hands_over_its_new_lines() {
+        // The notepad keeps Markdown in state.note: its lines are the note's lines, markers and all.
+        let keys = text_keys("notes", &l(&["note"]), &json!({}));
+        let before = json!({ "note": "# Alışveriş\n\n- [ ] süt\n- [x] çay" });
+        let after = json!({ "note": "# Alışveriş\n\n- [ ] süt\n- [x] çay\n- [ ] Ahmet'i ara yarın 18:00" });
+        let mut notes = Notes::default();
+        let first = lines(&before, &keys);
+        assert_eq!(first, l(&["# Alışveriş", "- [ ] süt", "- [x] çay"]));
+        notes.seen.insert("notepad".into(), Seen { hashes: first.iter().map(|x| hash(x)).collect(), last: first.clone() });
+        let d = diff(&lines(&after, &keys), &notes.seen("notepad"));
+        assert_eq!(d.new, l(&["- [ ] Ahmet'i ara yarın 18:00"]));
+        assert!(worth(&d));
+        // Ticking a box is a changed line, but a small one without a time: it waits.
+        let ticked = json!({ "note": "# Alışveriş\n\n- [x] süt\n- [x] çay" });
+        let d = diff(&lines(&ticked, &keys), &notes.seen("notepad"));
+        assert_eq!((d.new.len(), worth(&d)), (1, false));
+    }
+
+    #[test]
+    fn a_written_note_counts_words_and_open_tasks() {
+        let keys = l(&["note"]);
+        assert_eq!(counts(&json!({ "note": "# Plan\n- [ ] süt al\n- [x] çay\n  - [ ] şeker -\nbitti." }), &keys), Some((6, 2)));
+        assert_eq!(counts(&json!({ "note": "" }), &keys), Some((0, 0)));
+        // A list of records is not a written note.
+        assert_eq!(counts(&json!({ "notes": [{ "text": "a b" }] }), &l(&["notes"])), None);
     }
 
     #[test]
