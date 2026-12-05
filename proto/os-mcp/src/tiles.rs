@@ -160,7 +160,7 @@ pub(crate) fn schema_render_ui() -> Value {
             },
             "source": {
                 "type": "object",
-                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player}, {collection, where, sort, limit}, {watch: \"~/file-or-folder\" | [read-only argv], every} or {notes: \"recent\" | \"daily\" | \"graph\"} (the user's notes vault: the newest notes, today's daily note, the link graph)",
+                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player}, {collection, where, sort, limit}, {watch: \"~/file-or-folder\" | [read-only argv], every}, {notes: \"recent\" | \"daily\" | \"graph\"} (the user's notes vault: the newest notes, today's daily note, the link graph) or {calendar: \"upcoming\", days} (the user's calendar events and reminders ahead)",
                 "properties": {
                     "watch": { "description": "a file or folder under ~ (read again the moment it changes) or a read-only argv such as [\"df\", \"-h\", \"/\"]" },
                     "url": { "type": "string" },
@@ -172,6 +172,8 @@ pub(crate) fn schema_render_ui() -> Value {
                     "bloom": { "type": "boolean", "description": "true for an event feed (new issues, messages, reminders): the tile glows softly once each time new data replaces old; leave it out for meters that change all the time" },
                     "notes": { "type": "string", "enum": ["recent", "daily", "graph"], "description": "the notes vault: recent {count, notes: [{title, rel, modified, hay}]}, daily {rel, text, open, done}, graph {nodes, lines, at: {\"x,y\": rel}} on cols x rows" },
                     "collection": { "type": "string", "description": "a collection (see COLLECTIONS): its records, count, total and sums; with where, sort, limit" },
+                    "calendar": { "type": "string", "enum": ["upcoming"], "description": "the user's calendars and reminders: {items: [{at, end, text, all_day, kind: event|reminder}]} for the next days (default 14), soonest first; bind an Agenda to {{items}}" },
+                    "days": { "type": "integer", "description": "with calendar: how many days ahead, 1-60" },
                     "where": { "type": "string" },
                     "sort": { "type": "string" },
                     "limit": { "type": "integer" }
@@ -272,6 +274,9 @@ pub fn source_every(src: &Value) -> u64 {
         (2, 5)
     } else if src.get("notes").is_some() {
         (5, if src["notes"] == "daily" { 5 } else { 60 })
+    } else if src.get("calendar").is_some() {
+        // Files on this machine; a sync changes them at most every few minutes.
+        (30, 300)
     } else if src.get("watch").is_some_and(Value::is_string) {
         (60, 600)
     } else if src.get("watch").is_some_and(|w| w.get(0).is_some_and(|p| p == "gh")) {
@@ -285,7 +290,7 @@ pub fn source_every(src: &Value) -> u64 {
 }
 
 /// The kinds of source, exactly one per source.
-const SOURCE_KINDS: [&str; 8] = ["url", "command", "media", "file", "windows", "collection", "watch", "notes"];
+const SOURCE_KINDS: [&str; 9] = ["url", "command", "media", "file", "windows", "collection", "watch", "notes", "calendar"];
 
 /// Why the clipboard is not a source, and what to do instead.
 const NO_CLIPBOARD_SOURCE: &str = "source: the OS never polls the clipboard (a copied password would show on the desktop). \
@@ -320,6 +325,8 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         }
         "windows" if src[*kind] != Value::Bool(true) => return Err("source.windows: true".into()),
         "notes" if !["recent", "daily", "graph"].contains(&src["notes"].as_str().unwrap_or("")) => return Err("source.notes: recent, daily or graph".into()),
+        "calendar" if src["calendar"] != "upcoming" => return Err("source.calendar: \"upcoming\"".into()),
+        "calendar" if src.get("days").is_some_and(|d| d.as_u64().is_none_or(|d| !(1..=60).contains(&d))) => return Err("source.days: 1 to 60".into()),
         "watch" => match &src["watch"] {
             Value::String(p) => {
                 spec::ops::home_file(p.trim_end_matches('/')).map_err(|e| format!("source.watch: {e}"))?;
@@ -333,7 +340,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         _ => {}
     }
     match (url, cmd, media) {
-        _ if ["file", "windows", "watch", "notes"].contains(kind) => {}
+        _ if ["file", "windows", "watch", "notes", "calendar"].contains(kind) => {}
         (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
         (None, Some(c), None) if !c.trim().is_empty() => {}
         (None, None, Some(Value::Bool(true))) => {
@@ -361,7 +368,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         Some(e) => {
             let (asked, used) = (e.as_u64().unwrap_or(0), source_every(src));
             if asked != used {
-                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"));
+                lints.push(format!("SOURCE EVERY {asked} s becomes {used} s (urls and the calendar 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"));
             }
         }
     }
@@ -1150,6 +1157,34 @@ mod tests {
     }
 
     #[test]
+    fn calendar_sources_and_the_kits_that_use_them() {
+        assert!(check_source(&json!({ "calendar": "upcoming" })).is_ok());
+        assert!(check_source(&json!({ "calendar": "upcoming", "days": 30 })).is_ok());
+        assert!(check_source(&json!({ "calendar": "past" })).is_err());
+        assert!(check_source(&json!({ "calendar": "upcoming", "days": 0 })).is_err());
+        assert!(check_source(&json!({ "calendar": "upcoming", "days": 61 })).is_err());
+        assert!(check_source(&json!({ "calendar": "upcoming", "command": "date" })).is_err(), "one kind only");
+        assert_eq!(source_every(&json!({ "calendar": "upcoming" })), 300);
+        assert_eq!(source_every(&json!({ "calendar": "upcoming", "every": 5 })), 30);
+        for id in ["today", "month"] {
+            let kit = crate::kits::gallery::KITS.iter().find(|k| k.id == id).unwrap();
+            let e = crate::kits::expand_in(kit, Some(&json!({})), "", false).unwrap();
+            assert_eq!(e.args["source"]["calendar"], "upcoming", "{id}");
+            assert!(check_source(&e.args["source"]).is_ok(), "{id}");
+        }
+        // The probe reads a home's calendars and reminders as the shell will.
+        let home = std::env::temp_dir().join(format!("os-mcp-cal-probe-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".local/share/os")).unwrap();
+        std::fs::write(home.join(".local/share/os/calendar.ics"), "BEGIN:VEVENT\nUID:a\nDTSTART;VALUE=DATE:20261210\nSUMMARY:Holiday\nEND:VEVENT\n").unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 6).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        let v = crate::probe::calendar(&json!({ "calendar": "upcoming", "days": 7 }), &home, now);
+        assert_eq!(v["items"][0]["text"], "Holiday");
+        assert_eq!(v["items"][0]["all_day"], true);
+        assert!(crate::probe::calendar(&json!({ "calendar": "upcoming", "days": 3 }), &home, now)["items"].as_array().unwrap().is_empty());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn the_clipboard_is_never_a_source() {
         for src in [json!({ "clipboard": true }), json!({ "command": "wl-paste -n", "every": 2 }), json!({ "command": "cat ~/.local/state/os/clipboard/*.txt" })] {
             let err = check_source(&src).unwrap_err();
@@ -1157,6 +1192,6 @@ mod tests {
         }
         assert!(check_source(&json!({ "windows": true })).is_ok());
         assert!(check_source(&json!({ "command": "date +%s" })).is_ok());
-        assert_eq!(check_source(&json!({ "windows": true, "every": 1 })).unwrap(), vec!["SOURCE EVERY 1 s becomes 2 s (urls 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"]);
+        assert_eq!(check_source(&json!({ "windows": true, "every": 1 })).unwrap(), vec!["SOURCE EVERY 1 s becomes 2 s (urls and the calendar 30-86400, a file 5-, windows and a watched command 2-, command and media 1-86400)"]);
     }
 }

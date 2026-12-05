@@ -64,7 +64,7 @@ pub const ENTRIES: &[Entry] = &[
         id: "today",
         kit: "today",
         name: ("Today", "Bugün"),
-        about: ("The date, large, and the reminders ahead", "Büyük tarih ve sıradaki hatırlatmalar"),
+        about: ("The date, large, and the events and reminders ahead", "Büyük tarih, sıradaki etkinlikler ve hatırlatmalar"),
         category: "time",
         sizes: &["2x2", "4x2", "2x1"],
         params: no_params,
@@ -549,7 +549,7 @@ pub const ENTRIES: &[Entry] = &[
         id: "calendar",
         kit: "month",
         name: ("Month", "Ay takvimi"),
-        about: ("This month and the reminders ahead", "Bu ay ve sıradaki hatırlatmalar"),
+        about: ("This month and the events and reminders ahead", "Bu ay, sıradaki etkinlikler ve hatırlatmalar"),
         category: "time",
         sizes: &["2x2", "2x1", "3x2"],
         params: no_params,
@@ -992,7 +992,8 @@ fn today_preview(tr: bool) -> Value {
     json!({ "items": items.iter().map(|(at, en, t)| json!({ "at": at, "text": if tr { t } else { en } })).collect::<Vec<_>>() })
 }
 
-/// Reminders as `remind` keeps them ({id, at (unix s), text}): one later today, the rest on coming days.
+/// The calendar source's items ({at (unix s), text, all_day, kind}): one later today, the rest on coming
+/// days, one of them all day.
 fn calendar_preview(tr: bool) -> Value {
     let now = crate::paths::now_secs();
     let items: [(u64, &str, &str); 5] = [
@@ -1002,7 +1003,7 @@ fn calendar_preview(tr: bool) -> Value {
         (98, "Pay the rent", "Kirayı öde"),
         (148, "Pick up the bike", "Bisikleti al"),
     ];
-    json!({ "items": items.iter().enumerate().map(|(i, (h, en, t))| json!({ "id": format!("r{i}"), "at": now + h * 3600, "text": if tr { t } else { en } })).collect::<Vec<_>>() })
+    json!({ "items": items.iter().enumerate().map(|(i, (h, en, t))| json!({ "at": now + h * 3600, "text": if tr { t } else { en }, "all_day": i == 3, "kind": if i == 2 { "reminder" } else { "event" } })).collect::<Vec<_>>() })
 }
 
 fn clocks_params(tr: bool) -> Value {
@@ -1648,7 +1649,7 @@ mod tests {
     /// their preview data has (so a preview shows what the tile will).
     #[test]
     fn local_commands_answer_like_their_previews() {
-        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder", "load"].contains(&e.kit)) {
+        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "uptime", "dateinfo", "brightness", "processes", "folder", "load"].contains(&e.kit)) {
             let v = preview(e, e.sizes[0], false).unwrap();
             let cmd = v["source"]["command"].as_str().unwrap_or_else(|| panic!("{}: no command", e.id));
             let out = crate::probe::run_kit_command(cmd).unwrap_or_else(|why| panic!("{}: {why}", e.id));

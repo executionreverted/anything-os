@@ -119,6 +119,7 @@ pub(crate) enum Word {
     Lap,
     NoLaps,
     Choose,
+    AllDay,
 }
 
 pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
@@ -151,6 +152,8 @@ pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
         (Word::Nothing, Lang::Tr) => "Henüz bir şey yok",
         (Word::Choose, Lang::En) => "Choose",
         (Word::Choose, Lang::Tr) => "Seç",
+        (Word::AllDay, Lang::En) => "All day",
+        (Word::AllDay, Lang::Tr) => "Tüm gün",
         (Word::CantOpen, Lang::En) => "Can't open",
         (Word::CantOpen, Lang::Tr) => "Açılamadı",
         (Word::Lap, Lang::En) => "Lap",

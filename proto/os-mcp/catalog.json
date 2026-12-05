@@ -312,7 +312,7 @@
     "Agenda": {
       "desc": "a schedule: a time column and items, what is on now marked and a hairline at the current time; items on several days get day headings",
       "props": {
-        "items": { "type": "rows", "required": true, "desc": "{at: \"09:30\" (today), ISO date-time or unix seconds, end?, text}" },
+        "items": { "type": "rows", "required": true, "desc": "{at: \"09:30\" (today), ISO date-time or unix seconds, end?, text, all_day?: true for an item that takes its whole day}" },
         "empty": { "type": "text", "desc": "inside a tile: the line shown when there are no items" }
       }
     },

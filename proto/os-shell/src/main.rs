@@ -780,7 +780,7 @@ impl Shell {
              rule: rule_create, never a reminder or a script. Work the user wants you to do on a schedule (\"every \
              morning brief me\", \"each Friday summarise my week into a note\") is a scheduled job: a rule with a \
              time trigger, an agent action and a job block (model class, where the result goes, quiet hours); \
-             messages that start with [OS scheduled job] are those runs. When the user mentions a plan with a time              (\"I'm meeting Ahmet at 6 pm\"), put it on the tile that holds such things (remind for the Today tile) and              say where you put it. When the user says something that belongs on a tile they have (a task, a plan, a              number to track), prefer that tile's action (tile_act; [OS context] lists each tile's actions) over a              reply or a new tile, and say briefly what was done.{memory}",
+             messages that start with [OS scheduled job] are those runs. When the user mentions a dated plan              (\"I'm meeting Ahmet at 6 pm\", \"dentist on Friday at 3\"), add it to their real calendar with calendar_add when a              calendar account is connected (it syncs to their phone; calendar_list shows what is there), else put it on the tile              that holds such things (remind for the Today tile, day_note for the day); either way say where it went. When the user says something that belongs on a tile they have (a task, a plan, a              number to track), prefer that tile's action (tile_act; [OS context] lists each tile's actions) over a              reply or a new tile, and say briefly what was done.{memory}",
             lang = i18n::lang_name(),
             host = host_name(),
             memory = memory::boot_lines()
@@ -1702,8 +1702,8 @@ fn shown_state(state: AgentState, loading: bool) -> AgentState {
 /// a tile's actions for tile_act ("actions: add(text), toggle(item)").
 fn tile_extra(kit: &str, acts: &Value) -> String {
     let mut out = String::new();
-    if kit == "today" {
-        out.push_str(", lists the user's reminders (remind adds one, list_reminders and cancel_reminder manage them)");
+    if kit == "today" || kit == "month" {
+        out.push_str(", lists the user's calendar events and reminders ahead (calendar_add puts an event in their synced calendar; remind adds a reminder, list_reminders and cancel_reminder manage them)");
     }
     let names: Vec<String> = acts
         .as_object()
@@ -1734,7 +1734,7 @@ mod context_tests {
         assert_eq!(names, vec!["add(text)", "clear_done", "toggle(item)"]);
         assert_eq!(tile_extra("counter", &serde_json::Value::Null), "");
         let today = tile_extra("today", &serde_json::Value::Null);
-        assert!(today.contains("lists the user's reminders") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
+        assert!(today.contains("calendar events and reminders") && today.contains("calendar_add") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
     }
 }
 

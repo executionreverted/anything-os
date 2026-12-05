@@ -19,7 +19,7 @@ const FITS: &[&str] = &["cover", "contain"];
 const TONES: &[&str] = &["color", "mono"];
 
 pub const KITS: &[Kit] = &[
-    Kit { id: "today", about: "big date and the reminders ahead; count of reminders shown", params: &[p("count", P::Num)], sizes: &["2x2", "4x2", "2x1"], build: today },
+    Kit { id: "today", about: "big date and the calendar events and reminders ahead; count of them shown", params: &[p("count", P::Num)], sizes: &["2x2", "4x2", "2x1"], build: today },
     Kit { id: "progress", about: "share of the day|week|month|year gone, as a dot grid", params: &[p("span", P::Choice(SPANS))], sizes: &["2x1", "2x2"], build: progress },
     Kit { id: "moon", about: "the moon's phase in dots", params: &[], sizes: &["2x2", "2x1"], build: moon },
     Kit { id: "ring", about: "cpu|memory|disk|battery as a ring of dots", params: &[p("metric", P::Choice(METRICS))], sizes: &["2x1", "1x1", "2x2"], build: ring },
@@ -36,7 +36,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["1x1", "2x1", "1x2", "2x2"], build: chance },
     Kit { id: "since", about: "days since something, one key resets", params: &[p("label", P::Text)], sizes: &["2x1", "2x2"], build: since },
     Kit { id: "dateinfo", about: "week number and day of the year", params: &[], sizes: &["2x1", "1x1"], build: dateinfo },
-    Kit { id: "month", about: "this month on a calendar with the reminders ahead", params: &[], sizes: &["2x2", "2x1", "3x2"], build: month },
+    Kit { id: "month", about: "this month on a calendar with the events and reminders ahead", params: &[], sizes: &["2x2", "2x1", "3x2"], build: month },
     Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2", "2x1"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "diskuse", about: "the root disk's use as dots and its biggest recent growth", params: &[], sizes: &["2x1", "1x1", "2x2"], build: diskuse },
@@ -55,7 +55,7 @@ pub const KITS: &[Kit] = &[
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "month", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
+pub const COMMAND_KITS: &[&str] = &["progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -77,10 +77,14 @@ pub fn line() -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Today: the date as the hero, the reminders ahead under it (os-mcp `remind` writes them).
+// Today: the date as the hero, what is ahead under it: the user's calendar events (os-calendar, the synced
+// accounts and the read-only calendars) and the reminders `remind` sets.
 // ---------------------------------------------------------------------------------------------
 
-const TODAY_CMD: &str = "f=\"$HOME/.local/state/os-shell/reminders.json\"; if [ -s \"$f\" ]; then printf '{\"items\":%s}' \"$(cat \"$f\")\"; else printf '{\"items\":[]}'; fi";
+/// The events and reminders of the next two weeks (os-shell datasrc.rs reads it with os-calendar).
+fn upcoming() -> serde_json::Value {
+    json!({ "calendar": "upcoming", "days": crate::probe::CALENDAR_DAYS, "every": 30, "bloom": true })
+}
 
 fn today(cx: &Cx) -> Result<Value, String> {
     let date = if cx.rows() == 1 {
@@ -91,17 +95,17 @@ fn today(cx: &Cx) -> Result<Value, String> {
     let most = if cx.rows() == 1 { 1 } else if cx.wide() { 6 } else { 3 };
     let rows = cx.num("count").map_or(most, |n| n.round().clamp(1.0, most as f64) as usize);
     let agenda = el("Agenda", json!({ "key": "next", "items": format!("{{{{items|take:{rows}}}}}"), "when": "len(data.items) > 0" }));
-    let none = el("Text", json!({ "key": "none", "text": cx.t("Nothing reminded today", "Bugün hatırlatma yok"), "tone": "muted", "when": "len(data.items) == 0" }));
+    let none = el("Text", json!({ "key": "none", "text": cx.t("Nothing coming up", "Yaklaşan bir şey yok"), "tone": "muted", "when": "len(data.items) == 0" }));
     let spec = if cx.rows() == 1 {
         // The strip: the date and the next reminder (a List keeps its own empty line).
-        let next = el("List", json!({ "key": "next", "icon": "bell", "items": "{{items|take:1|pluck:text}}", "empty": cx.t("Nothing reminded today", "Bugün hatırlatma yok") }));
+        let next = el("List", json!({ "key": "next", "icon": "bell", "items": "{{items|take:1|pluck:text}}", "empty": cx.t("Nothing coming up", "Yaklaşan bir şey yok") }));
         row(vec![(5, date), (7, next)])
     } else if cx.wide() {
         row(vec![(5, date), (7, col(vec![agenda, none]))])
     } else {
         col(vec![date, agenda, none])
     };
-    Ok(json!({ "title": cx.t("Today", "Bugün"), "spec": spec, "source": { "command": TODAY_CMD, "every": 10, "bloom": true } }))
+    Ok(json!({ "title": cx.t("Today", "Bugün"), "spec": spec, "source": upcoming() }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -628,8 +632,9 @@ fn dateinfo(cx: &Cx) -> Result<Value, String> {
 // Month: this month on a calendar, today ringed.
 // ---------------------------------------------------------------------------------------------
 
-/// The month with the days that have reminders filled, and what comes next: the reminders `remind`
-/// sets (the Today tile's source). A day pressed opens the tile's edit sheet on that day's reminders.
+/// The month with the days that have events or reminders filled, and what comes next (the Today
+/// tile's source: the calendar events and the reminders `remind` sets). A day pressed opens the tile's
+/// edit sheet on that day's reminders.
 fn month(cx: &Cx) -> Result<Value, String> {
     let none = cx.t("Nothing coming up", "Yaklaşan bir şey yok");
     let next = |n: usize| el("Agenda", json!({ "key": "next", "items": format!("{{{{items|take:{n}}}}}"), "empty": none }));
@@ -644,7 +649,7 @@ fn month(cx: &Cx) -> Result<Value, String> {
         // The month over the next two.
         col(vec![month, next(2)])
     };
-    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": spec, "source": { "command": TODAY_CMD, "every": 10, "bloom": true } }))
+    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": spec, "source": upcoming() }))
 }
 
 // ---------------------------------------------------------------------------------------------

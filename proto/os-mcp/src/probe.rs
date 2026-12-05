@@ -33,6 +33,9 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     if src.get("collection").is_some_and(|c| !c.is_null()) {
         return Some(crate::collections::fetch(src));
     }
+    if src.get("calendar").is_some_and(|c| !c.is_null()) {
+        return Some(Ok(calendar(src, &crate::paths::home_dir(), chrono::Local::now().naive_local())));
+    }
     let out = if let Some(url) = src["url"].as_str() {
         let mut c = Command::new("curl");
         c.args(["-sSLf", "--max-time", LIMIT, "-A", "llm-first-os"]);
@@ -49,6 +52,17 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
         }
     };
     Some(answer(out))
+}
+
+/// Days a calendar source looks ahead by default, and the items it lists at most (the shell's
+/// datasrc.rs reads the same).
+pub const CALENDAR_DAYS: u64 = 14;
+pub const CALENDAR_ITEMS: usize = 20;
+
+/// A `{calendar: "upcoming", days}` source: the events and reminders ahead, as the shell reads them.
+pub fn calendar(src: &Value, home: &std::path::Path, now: chrono::NaiveDateTime) -> Value {
+    let days = src["days"].as_u64().unwrap_or(CALENDAR_DAYS).clamp(1, 60);
+    os_calendar::sources::upcoming(home, now, days, CALENDAR_ITEMS)
 }
 
 /// Runs an allowed command string in sh, as the shell will.

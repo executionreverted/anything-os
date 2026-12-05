@@ -3,6 +3,7 @@
 //! need no timer of their own.
 //!   {"type":"Countdown","props":{"to":"2026-12-24T18:00","label":"launch","done":"live"}}
 //!   {"type":"Agenda","props":{"items":[{"at":"09:30","end":"10:00","text":"Standup"}]}}
+//!     (an item with "all_day": true takes its whole day: "All day" in the time column, on all day)
 //!   {"type":"Calendar","props":{"month":"2026-12","marked":["2026-12-05",12]}}
 use crate::bind::instant;
 use crate::props;
@@ -70,6 +71,8 @@ pub(crate) struct Row {
     pub day: Option<NaiveDate>,
     /// The current-time line runs above this row.
     pub now_line: bool,
+    /// It takes its whole day (`all_day`): its time column says so.
+    pub all_day: bool,
 }
 
 /// `at` / `end`: "HH:MM" (today), an ISO date-time, or unix seconds.
@@ -90,18 +93,26 @@ pub(crate) fn agenda_rows(el: &Value, now: NaiveDateTime) -> Vec<Row> {
                 Value::Object(_) => (moment(&it["at"], today), moment(&it["end"], today), props::display(&it["text"])),
                 other => (None, None, props::display(other)),
             };
+            let all_day = it["all_day"] == Value::Bool(true) && start.is_some();
             let phase = match (start, end) {
+                // A whole day is on for all of it.
+                (Some(s), _) if all_day => match s.date().cmp(&today) {
+                    std::cmp::Ordering::Less => Phase::Past,
+                    std::cmp::Ordering::Equal => Phase::Current,
+                    std::cmp::Ordering::Greater => Phase::Later,
+                },
                 (Some(s), _) if s > now => Phase::Later,
                 (Some(_), Some(e)) if e <= now => Phase::Past,
                 (Some(_), _) => Phase::Current,
                 (None, _) => Phase::Later,
             };
-            Row { start, time: start.map(|s| s.format("%H:%M").to_string()).unwrap_or_default(), text, phase, day: None, now_line: false }
+            let time = if all_day { String::new() } else { start.map(|s| s.format("%H:%M").to_string()).unwrap_or_default() };
+            Row { start, time, text, phase, day: None, now_line: false, all_day }
         })
         .collect();
     // A started item without an end lasts until the next one starts.
     for i in 0..rows.len() {
-        if rows[i].phase == Phase::Current && rows[i + 1..].iter().any(|r| r.start.is_some_and(|s| s <= now)) {
+        if rows[i].phase == Phase::Current && !rows[i].all_day && rows[i + 1..].iter().any(|r| !r.all_day && r.start.is_some_and(|s| s <= now)) {
             rows[i].phase = Phase::Past;
         }
     }
@@ -241,7 +252,11 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().w(px(44.0)).flex_none().font_family(style::mono()).text_size(px(11.0)).text_color(time_ink).child(r.time))
+                .child(div().w(px(44.0)).flex_none().font_family(style::mono()).text_size(px(11.0)).text_color(time_ink).child(if r.all_day && r.time.is_empty() {
+                    word(Word::AllDay, lang).to_string()
+                } else {
+                    r.time
+                }))
                 .child(div().size(px(7.0)).flex_none().rounded_full().bg(marker))
                 .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(ink).child(r.text));
             if r.now_line {
@@ -386,6 +401,22 @@ mod tests {
         let late = agenda_rows(&el, at("2026-12-03T18:00"));
         assert_eq!(late[2].phase, Phase::Past);
         assert!(late.iter().all(|r| !r.now_line));
+    }
+
+    #[test]
+    fn all_day_items_are_on_for_their_day() {
+        let el = json!({ "type": "Agenda", "props": { "items": [
+            { "at": "2026-12-03T00:00", "text": "Holiday", "all_day": true },
+            { "at": "2026-12-03T09:00", "end": "2026-12-03T10:00", "text": "Standup" },
+            { "at": "2026-12-04T00:00", "text": "Trip", "all_day": true }
+        ] } });
+        let rows = agenda_rows(&el, at("2026-12-03T14:00"));
+        assert_eq!(rows.iter().map(|r| r.phase).collect::<Vec<_>>(), vec![Phase::Current, Phase::Past, Phase::Later]);
+        assert_eq!(rows.iter().map(|r| (r.all_day, r.time.as_str())).collect::<Vec<_>>(), vec![(true, ""), (false, "09:00"), (true, "")]);
+        assert_eq!(word(Word::AllDay, Lang::Tr), "Tüm gün");
+        // A strip of what comes next names the other day's weekday instead.
+        let fit = fit_rows(rows, AGENDA_ROW * 3.0, at("2026-12-03T14:00"), Lang::En);
+        assert_eq!(fit[2].time, "Fri");
     }
 
     #[test]
