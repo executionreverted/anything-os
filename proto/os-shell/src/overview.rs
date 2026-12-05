@@ -14,8 +14,9 @@
 //! - A click on a window focuses it; a click on a card goes to that workspace; dragging a window onto
 //!   another card moves it there (it stays where you are); a right click opens its menu (pin to every
 //!   workspace, close).
-//! - The last card, "Describe a new workspace…", takes a sentence and hands it to the agent, which
-//!   proposes the workspace with `workspace_create` (the user accepts it in the shell as usual).
+//! - The last card, "New workspace", asks its type first (newws.rs): the agent builds it from a sentence
+//!   (proposed with `workspace_create`, accepted in the shell as usual), an empty one from a name, or one
+//!   from a template (a saved cartridge or a pending proposal) when there is one.
 //!
 //! It is its own layer surface (`os-overview`, Overlay layer, exclusive keyboard), opened only while the
 //! overview is shown and removed when it has folded away, so it costs nothing at rest. Motion follows the
@@ -55,6 +56,13 @@ const PAD: f32 = 20.0;
 const GAP: f32 = 16.0;
 /// The key hints under the cards.
 const FOOT: f32 = 30.0;
+/// The new-workspace card: its type keys (the gap between them), its text field, its template rows and
+/// how many of those it lists.
+const NEW_KEY_H: f32 = 64.0;
+const NEW_KEY_GAP: f32 = 8.0;
+const NEW_FIELD_H: f32 = 36.0;
+const NEW_ROW_H: f32 = 28.0;
+const NEW_TEMPLATES: usize = 4;
 /// A card's head (glyph, name, number), the inset of its blueprint and its widest size. The glyph's key
 /// (a 20 px glyph in 3 px padding) keeps the menus' 6 px above and below it (menu.rs `PAD`).
 const MARK: f32 = crate::bar::ui::GLYPH + 6.0;
@@ -301,8 +309,12 @@ pub(crate) struct Overview {
     sel: Sel,
     /// Hyprland is in the `os-wslist` submap for the list.
     submap: bool,
-    /// The new-workspace card takes a sentence.
-    describing: Option<String>,
+    /// A new workspace: its type, then its text or template (newws.rs); the types offered, the templates,
+    /// and when the text field took the keyboard (its focus cue's clock).
+    new_ws: Option<crate::newws::Step>,
+    new_kinds: Vec<crate::newws::Kind>,
+    templates: Vec<crate::bar::cartridge::ShelfCart>,
+    cue_since: Instant,
     /// A window's menu: its address and where it opened.
     menu: Option<(String, f32, f32)>,
     drag: Option<Drag>,
@@ -357,7 +369,10 @@ impl Overview {
             last_read: Instant::now(),
             sel: Sel::None,
             submap: false,
-            describing: None,
+            new_ws: None,
+            new_kinds: Vec::new(),
+            templates: Vec::new(),
+            cue_since: Instant::now(),
             menu: None,
             drag: None,
             panel: RectSpring::at(Preset::Morph, (0.0, 0.0, 0.0, 0.0), style::RADIUS_PANEL),
@@ -600,15 +615,108 @@ impl Shell {
         self.overview_describe();
     }
 
-    /// The new-workspace card takes a sentence: the keys type into it (out of the list's submap).
+    /// The new-workspace card asks the type first (newws.rs): the keys go to it (out of the list's
+    /// submap). The templates are the shelf's, read now.
     fn overview_describe(&mut self) {
-        let o = &mut self.overview;
-        if o.describing.is_none() {
-            o.describing = Some(String::new());
+        if self.overview.new_ws.is_none() {
+            let shelf = crate::bar::cartridge::shelf(&self.ws.defs, &self.ws.saved, &os_wsfiles::proposals());
+            let o = &mut self.overview;
+            o.templates = crate::newws::templates(shelf);
+            o.templates.truncate(NEW_TEMPLATES);
+            o.new_kinds = crate::newws::kinds(!o.templates.is_empty());
+            o.new_ws = Some(crate::newws::Step::Pick { at: 0 });
         }
+        let o = &mut self.overview;
         if std::mem::take(&mut o.submap) {
             list_submap(false);
         }
+    }
+
+    /// A key in the new-workspace flow.
+    fn new_ws_key(&mut self, step: crate::newws::Step, key: &str, typed: Option<&str>) -> bool {
+        use crate::newws::{Out, Step};
+        let o = &mut self.overview;
+        match crate::newws::key(&step, key, typed, &o.new_kinds, o.templates.len()) {
+            Out::Ignored => return false,
+            Out::Leave => o.new_ws = None,
+            Out::Stay(next) => {
+                // The text field takes the keyboard: its cue starts over.
+                if matches!(next, Step::Write { .. }) && !matches!(step, Step::Write { .. }) {
+                    o.cue_since = Instant::now();
+                }
+                o.new_ws = Some(next);
+            }
+            Out::Describe(text) => {
+                o.new_ws = None;
+                self.describe_workspace(&text);
+                self.close_overview();
+            }
+            Out::Empty(label) => {
+                if self.create_empty_workspace(&label) {
+                    self.overview.new_ws = None;
+                }
+            }
+            Out::Template(i) => {
+                let Some(c) = o.templates.get(i).cloned() else { return false };
+                o.new_ws = None;
+                self.start_from_template(c);
+                self.close_overview();
+            }
+        }
+        true
+    }
+
+    /// Empty: a plain definition on the lowest free number, synced by os-ws, then the list goes there.
+    /// False (with a caption) when the name is not usable or no number is free.
+    fn create_empty_workspace(&mut self, label: &str) -> bool {
+        let names: Vec<String> = self.ws.defs.iter().map(|d| d.name.clone()).chain(self.ws.saved.iter().map(|d| d.name.clone())).collect();
+        let used: Vec<i64> = self.ws.defs.iter().map(|d| d.index).chain(self.ws.saved.iter().map(|d| d.index)).collect();
+        let busy: Vec<i64> = self.overview.snap.wins.iter().map(|w| w.ws).collect();
+        let Some(name) = crate::newws::slug(label, |n| names.iter().any(|x| x == n)) else {
+            self.show_caption(i18n::t("nw_name_bad"), "", true, 2.5);
+            return false;
+        };
+        let Some(slot) = crate::bar::cartridge::free_slot(&used, &busy) else {
+            self.show_caption(i18n::t("card_no_slot"), "", true, 3.0);
+            return false;
+        };
+        let text = crate::newws::empty_definition(&name, slot, label.trim());
+        let tx = self.ws.done_tx.clone();
+        std::thread::spawn(move || match os_wsfiles::write_definition(&name, &text, "a new empty workspace") {
+            Ok(()) => {
+                crate::workspaces::os_ws(&["sync"]);
+                hyprctl(&["dispatch", &focus_workspace(slot)]);
+            }
+            Err(e) => {
+                log::warn!("[overview] new workspace {name}: {e}");
+                let _ = tx.send(crate::workspaces::Done::Failed);
+            }
+        });
+        self.show_caption(i18n::t("nw_created"), label.trim(), false, 2.5);
+        crate::hyprws::mark_click(slot);
+        self.close_overview();
+        true
+    }
+
+    /// From a template: a saved cartridge goes back in the bar, an agent's proposal is accepted.
+    fn start_from_template(&mut self, c: crate::bar::cartridge::ShelfCart) {
+        use crate::bar::cartridge::Origin;
+        match c.origin {
+            Origin::Saved => self.ws_run(crate::wsmenu::WsAct::Set { ws: c.name.clone(), key: "enabled", value: "true".into() }),
+            Origin::Proposed => {
+                let (name, tx) = (c.name.clone(), self.ws.done_tx.clone());
+                std::thread::spawn(move || match os_wsfiles::accept_proposal(&name) {
+                    Ok(()) => {
+                        crate::workspaces::os_ws(&["sync"]);
+                    }
+                    Err(e) => {
+                        log::warn!("[overview] template {name}: {e}");
+                        let _ = tx.send(crate::workspaces::Done::Failed);
+                    }
+                });
+            }
+        }
+        self.show_caption(i18n::t("nw_created"), &c.label, false, 2.5);
     }
 
     /// `/overview list | go N | key K | close` (Alt+W and the os-wslist submap, binds.lua). Plain
@@ -653,7 +761,7 @@ impl Shell {
     fn open_overview(&mut self, cx: &mut Context<Self>) {
         let o = &mut self.overview;
         o.open = true;
-        o.describing = None;
+        o.new_ws = None;
         // The digits, arrows, Enter and Esc reach the list through Hyprland's submap (Alt+W entered it
         // already; opened another way, the shell enters it). Only with layer-shell surfaces.
         if self.dock_window.is_some() && !o.submap {
@@ -808,6 +916,14 @@ impl Shell {
             o.zoom = None;
             Frame::Idle
         };
+        // The new workspace's text field shimmers while it has the keyboard (Full only, newws.rs).
+        let shimmer = o.open
+            && matches!(o.new_ws, Some(crate::newws::Step::Write { .. }))
+            && crate::newws::cue(look().tier, look().reduce_motion) == crate::newws::Cue::Shimmer;
+        let frame = match frame {
+            Frame::Idle if shimmer => Frame::In(crate::newws::SHIMMER_TICK),
+            f => f,
+        };
         if matches!(frame, Frame::Idle) {
             o.clock.rest();
             if !o.open {
@@ -874,25 +990,8 @@ impl Shell {
         if self.overview.menu.take().is_some() && key == "escape" {
             return true;
         }
-        if let Some(draft) = self.overview.describing.as_mut() {
-            match key {
-                "escape" => self.overview.describing = None,
-                "backspace" => {
-                    draft.pop();
-                }
-                "enter" => {
-                    let text = draft.trim().to_string();
-                    if !text.is_empty() {
-                        self.describe_workspace(&text);
-                        self.close_overview();
-                    }
-                }
-                _ => match typed {
-                    Some(ch) => draft.push_str(&ch),
-                    None => return false,
-                },
-            }
-            return true;
+        if let Some(step) = self.overview.new_ws.clone() {
+            return self.new_ws_key(step, key, typed.as_deref());
         }
         match key {
             "escape" => self.close_overview(),
@@ -1292,30 +1391,109 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The last card: a sentence for the agent, which builds a new workspace from it.
+    /// The last card: a new workspace. Its type first (icon keys), then a sentence for the agent, a name
+    /// for an empty one, or a template (newws.rs).
     fn overview_new_card(&self, (x, y, w, h): Rect, cx: &mut Context<Self>) -> AnyElement {
+        use crate::newws::{Kind, Step};
         let o = &self.overview;
-        let selected = o.sel == Sel::New || o.describing.is_some();
+        let selected = o.sel == Sel::New || o.new_ws.is_some();
         let ink = if selected { style::text() } else { style::muted() };
         let plus: Rows = [0b0001000, 0b0001000, 0b0001000, 0b1111111, 0b0001000, 0b0001000, 0b0001000];
         let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
-        let body = match &o.describing {
-            Some(draft) => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .text_size(px(14.0))
-                        .text_color(style::text())
-                        .when(draft.is_empty(), |d| d.child(caret()).child(div().pl(px(6.0)).text_color(style::faint()).child(i18n::t("overview_new_example"))))
-                        .when(!draft.is_empty(), |d| d.child(draft.clone()).child(caret())),
-                )
-                .child(mono(10.0, style::faint(), i18n::t("overview_new_keys").upper())),
+        let inner_w = (w - 32.0).max(0.0);
+        let hint = |key: &'static str| mono(10.0, style::faint(), i18n::t(key).upper());
+        let body = match &o.new_ws {
+            Some(Step::Pick { at }) => {
+                let n = o.new_kinds.len().max(1) as f32;
+                let key_w = ((inner_w - NEW_KEY_GAP * (n - 1.0)) / n).floor();
+                let mut keys = div().flex().gap(px(NEW_KEY_GAP));
+                for (i, k) in o.new_kinds.iter().copied().enumerate() {
+                    let on = i == *at;
+                    let rows = k.glyph();
+                    keys = keys.child(
+                        div()
+                            .id(("nw-kind", i))
+                            .w(px(key_w))
+                            .h(px(NEW_KEY_H))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.0))
+                            .rounded(px(style::RADIUS_KEY))
+                            .bg(if on { style::key_hover() } else { style::key() })
+                            .hover(|s| s.bg(style::key_hover()))
+                            .child(glyph(rows, rows, if on { style::text() } else { style::muted() }, dim()))
+                            .child(div().max_w(px(key_w - 8.0)).truncate().text_size(px(12.0)).text_color(if on { style::text() } else { style::muted() }).child(i18n::t(k.label_key())))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
+                                cx.stop_propagation();
+                                this.overview.new_ws = Some(Step::Pick { at: i });
+                                this.new_ws_key(Step::Pick { at: i }, "enter", None);
+                                cx.notify();
+                            })),
+                    );
+                }
+                div().flex().flex_col().gap(px(10.0)).w_full().child(keys).child(hint("nw_pick_keys"))
+            }
+            Some(Step::Write { kind, text }) => {
+                let cue = crate::newws::cue(look().tier, look().reduce_motion);
+                let tint = if *kind == Kind::Agent { style::agent() } else { style::text() };
+                let field = div()
+                    .relative()
+                    .w(px(inner_w))
+                    .h(px(NEW_FIELD_H))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(px(style::RADIUS_KEY))
+                    .bg(style::key())
+                    .text_size(px(14.0))
+                    .text_color(style::text())
+                    .children(crate::newws::cue_layer(cue, o.cue_since, inner_w, NEW_FIELD_H, tint, style::RADIUS_KEY))
+                    .when(text.is_empty(), |d| {
+                        d.child(caret()).when(*kind == Kind::Agent, |d| d.child(div().pl(px(6.0)).truncate().text_color(style::faint()).child(i18n::t("overview_new_example"))))
+                    })
+                    .when(!text.is_empty(), |d| d.child(div().truncate().child(text.clone())).child(caret()));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .w_full()
+                    .child(div().text_size(px(12.0)).text_color(style::muted()).child(i18n::t(kind.caption_key())))
+                    .child(field)
+                    .child(hint(if *kind == Kind::Agent { "overview_new_keys" } else { "nw_write_keys" }))
+            }
+            Some(Step::Templates { at }) => {
+                let mut list = div().flex().flex_col().w_full();
+                for (i, c) in o.templates.iter().enumerate().take(NEW_TEMPLATES) {
+                    let on = i == *at;
+                    let rows = crate::apps::glyph_rows(&c.icon).unwrap_or([0, 0, 0, 0b0001000, 0, 0, 0]);
+                    let from = if c.origin == crate::bar::cartridge::Origin::Saved { "nw_saved" } else { "nw_suggested" };
+                    list = list.child(
+                        div()
+                            .id(("nw-tpl", i))
+                            .h(px(NEW_ROW_H))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .rounded(px(style::RADIUS_KEY))
+                            .when(on, |d| d.bg(style::key_hover()))
+                            .hover(|s| s.bg(style::key_hover()))
+                            .child(glyph(rows, rows, if on { style::text() } else { style::muted() }, dim()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(px(13.0)).text_color(style::text()).child(c.label.clone()))
+                            .child(div().flex_none().text_size(px(11.0)).text_color(style::faint()).child(i18n::t(from)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
+                                cx.stop_propagation();
+                                this.new_ws_key(Step::Templates { at: i }, "enter", None);
+                                cx.notify();
+                            })),
+                    );
+                }
+                div().flex().flex_col().gap(px(10.0)).w_full().child(div().text_size(px(12.0)).text_color(style::muted()).child(i18n::t("nw_template"))).child(list).child(hint("nw_tpl_keys"))
+            }
             None => div()
                 .flex()
                 .flex_col()

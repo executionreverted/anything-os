@@ -61,6 +61,7 @@ mod keys;
 mod keysheet;
 mod launcher;
 mod navigate;
+mod newws;
 // The Verb Launcher: the launcher's apps mode (verbui.rs) and its pure parts.
 mod answers;
 mod findex;
