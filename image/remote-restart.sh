@@ -82,3 +82,15 @@ pkill -x os-shell
 sleep 4
 if pgrep -x os-shell >/dev/null; then echo "os-shell restarted ($(readlink -f /proc/"$(pgrep -xo os-shell)"/exe))"; else echo "WARNING: os-shell is not running"; fi
 grep -aE 'os-session|\[system\]|\[agent\]' ~/.local/state/os-shell.log | tail -n 4
+# 5. Open apps still run their old program (a replaced binary shows as "(deleted)"). They are the
+#    user's windows, so nothing is closed: one notification names them, to reopen when convenient.
+stale=
+for p in $(pgrep -u "$(id -u)" -x 'os-(term|files|settings|agents|scroll|note|proof|view|monitor|disk|snap|models|cut)' 2>/dev/null); do
+  exe=$(readlink "/proc/$p/exe" 2>/dev/null) || continue
+  case "$exe" in *" (deleted)") n=$(basename "${exe% (deleted)}"); case " $stale " in *" $n "*) ;; *) stale="$stale $n" ;; esac ;; esac
+done
+if [ -n "$stale" ]; then
+  echo "open with the old version:$stale"
+  XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    notify-send -a os-update "Updated" "Reopen to use the new version:$stale" 2>/dev/null || true
+fi
