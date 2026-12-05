@@ -5,6 +5,7 @@
 //! Listing, thumbnails, search and copies run off the UI thread; the current folder is watched
 //! with inotify, so an idle window draws no frames and wakes no timers.
 mod apps;
+mod archive;
 mod config;
 mod fsops;
 mod highlight;
@@ -797,6 +798,26 @@ impl Files {
         }
     }
 
+    /// Extracts an archive into a new folder beside it (named after it, never over anything).
+    pub fn extract_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return self.set_status(t("busy"), true, cx);
+        }
+        let Some(dest) = path.parent().map(Path::to_path_buf) else { return };
+        self.start_job(jobs::Kind::Extract, vec![path], dest, jobs::Conflict::KeepBoth, cx);
+    }
+
+    /// Zips the selection into a new archive in the shown folder (or beside the first item).
+    pub fn compress_targets(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return self.set_status(t("busy"), true, cx);
+        }
+        let paths: Vec<PathBuf> = self.targets().into_iter().filter(|e| e.trash_id.is_none()).map(|e| e.path).collect();
+        let Some(first) = paths.first() else { return };
+        let dest = self.cwd().map(Path::to_path_buf).or_else(|| first.parent().map(Path::to_path_buf)).unwrap_or_else(fsops::home);
+        self.start_job(jobs::Kind::Compress, paths, dest, jobs::Conflict::KeepBoth, cx);
+    }
+
     pub fn open_targets(&mut self, cx: &mut Context<Self>) {
         let targets = self.targets();
         match targets.as_slice() {
@@ -869,7 +890,16 @@ impl Files {
 
     pub fn start_job(&mut self, kind: jobs::Kind, paths: Vec<PathBuf>, dest: PathBuf, policy: jobs::Conflict, cx: &mut Context<Self>) {
         let count = paths.len();
-        let progress = jobs::start(kind, paths, dest, policy);
+        let progress = match kind {
+            jobs::Kind::Copy | jobs::Kind::Move => jobs::start(kind, paths, dest, policy),
+            jobs::Kind::Extract => archive::start_extract(paths.into_iter().next().unwrap_or_default(), dest),
+            jobs::Kind::Compress => archive::start_compress(paths, dest),
+        };
+        self.watch_job(kind, count, progress, cx);
+    }
+
+    /// Shows a running job's progress in the status line and finishes it when it ends.
+    fn watch_job(&mut self, kind: jobs::Kind, count: usize, progress: Arc<jobs::Progress>, cx: &mut Context<Self>) {
         self.job = Some(Job { kind, progress: progress.clone(), count, bar: Spring::ratio(Preset::Data, 0.0) });
         // Polls the job ten times a second while it runs; nothing runs once it ends.
         cx.spawn(async move |this, cx| loop {
@@ -902,8 +932,10 @@ impl Files {
         } else if outcome.canceled {
             self.set_status(t("canceled"), false, cx);
         } else {
-            let key = if job.kind == jobs::Kind::Copy { "copied_done" } else { "moved_done" };
-            self.set_status(tf(key, outcome.done.len()), false, cx);
+            let done = tf(job.kind.done_key(), outcome.done.len());
+            // Links that pointed outside an extracted folder were left out: said, not hidden.
+            let text = if outcome.dropped_links > 0 { format!("{done}, {}", tf("links_dropped", outcome.dropped_links)) } else { done };
+            self.set_status(text, false, cx);
         }
         if let Some((_, first)) = outcome.done.first() {
             if Some(first.parent().unwrap_or(Path::new("/"))) == self.cwd() {

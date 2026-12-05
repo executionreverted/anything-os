@@ -905,12 +905,12 @@ impl Files {
         let bar = if narrow { 56.0 } else { 160.0 };
         let job = self.job.as_ref().map(|j| {
             let f = j.bar.get().clamp(0.0, 1.0);
-            let key = if j.kind == jobs::Kind::Copy { "copying_n" } else { "moving_n" };
+            let key = j.kind.running_key();
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon(if j.kind == jobs::Kind::Copy { Icon::Copy } else { Icon::FolderInput }, 14.0, style::text()))
+                .child(icon(j.kind.icon(), 14.0, style::text()))
                 .when(!narrow, |d| d.child(label(tf(key, j.count), style::text())))
                 .child(div().relative().w(px(bar)).h(px(3.0)).rounded_full().bg(style::key()).child(div().absolute().left_0().top_0().h_full().w(px(bar * f)).rounded_full().bg(style::glyph())))
                 .child(label(format!("{:>3}%", (j.progress.fraction() * 100.0).round() as u32), style::muted()))

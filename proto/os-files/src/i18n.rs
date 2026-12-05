@@ -138,6 +138,8 @@ pub fn t(key: &'static str) -> &'static str {
         "m_organize" => ("Organize this folder", "Bu klasörü düzenle"),
         "m_ai_rename" => ("Rename with AI", "Yz ile adlandır"),
         "no_apps" => ("No other app, open", "Başka uygulama yok, aç"),
+        "m_extract_here" => ("Extract here", "Buraya çıkar"),
+        "m_compress" => ("Compress", "Sıkıştır"),
         // Dialogs
         "confirm_delete" => ("Delete forever? This can't be undone", "Kalıcı olarak silinsin mi? Geri alınamaz"),
         "confirm_empty" => ("Empty the trash?", "Çöp kutusu boşaltılsın mı?"),
@@ -175,7 +177,16 @@ pub fn t(key: &'static str) -> &'static str {
         "undone" => ("Undone", "Geri alındı"),
         "nothing_to_undo" => ("Nothing to undo", "Geri alınacak bir şey yok"),
         "canceled" => ("Canceled", "İptal edildi"),
-        "busy" => ("Wait for the current copy", "Süren kopyalamayı bekleyin"),
+        "busy" => ("Wait for the running job", "Süren işi bekleyin"),
+        "extracting_n" => ("Extracting", "Çıkarılıyor"),
+        "compressing_n" => ("Compressing {}", "{} sıkıştırılıyor"),
+        "extracted_done" => ("Extracted", "Çıkarıldı"),
+        "compressed_done" => ("Zip created", "Zip oluşturuldu"),
+        "links_dropped" => ("{} links pointing outside left out", "dışarıyı gösteren {} bağlantı alınmadı"),
+        "unsafe_entry" => ("refused, a path leaves the folder:", "reddedildi, bir yol klasörün dışına çıkıyor:"),
+        "no_bsdtar" => ("Archives need bsdtar (libarchive)", "Arşivler için bsdtar (libarchive) gerekli"),
+        "archive_failed" => ("The archive could not be read", "Arşiv okunamadı"),
+        "archive_name" => ("Archive", "Arşiv"),
         "into_itself" => ("can't go inside itself", "kendi içine taşınamaz"),
         "restore_first" => ("Restore it first", "Önce geri yükleyin"),
         "sent_agent" => ("Sent to the agent", "Ajana gönderildi"),
@@ -248,7 +259,7 @@ mod tests {
     #[test]
     fn every_used_key_has_both_languages() {
         // Keys that reach `t` from the code; an unknown key falls through as itself.
-        let src: String = ["main.rs", "menu.rs", "panel.rs", "ui.rs", "fsops.rs", "places.rs", "jobs.rs"]
+        let src: String = ["main.rs", "menu.rs", "panel.rs", "ui.rs", "fsops.rs", "places.rs", "jobs.rs", "archive.rs"]
             .iter()
             .map(|f| std::fs::read_to_string(format!("{}/src/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap())
             .collect();

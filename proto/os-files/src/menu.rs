@@ -5,7 +5,7 @@ use crate::fsops::{self, Entry, SortKey};
 use crate::i18n::{t, tf, Sentence};
 use crate::places::Location;
 use crate::ui::label;
-use crate::{apps, jobs, Edit, Files};
+use crate::{apps, archive, jobs, Edit, Files};
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, SharedString, Window};
 use os_ui::icons::{icon, Icon};
 use os_ui::motion::{Animated, Preset, Spring};
@@ -20,6 +20,8 @@ const SEP_H: f32 = 9.0;
 #[derive(Clone)]
 pub enum Act {
     Open,
+    ExtractHere(PathBuf),
+    Compress,
     OpenWith,
     Launch(apps::App, Vec<PathBuf>),
     Edit(Tool, PathBuf),
@@ -284,6 +286,10 @@ impl Files {
                 let n = self.targets().len();
                 title = if n > 1 { tf("n_items", n) } else { e.name.clone() };
                 items.push(item(Icon::ExternalLink, "m_open", Some("ENTER"), Act::Open));
+                // An archive extracts beside itself.
+                if !e.is_dir && n == 1 && archive::detect(&e.path).is_some() {
+                    items.push(item(Icon::FolderOpen, "m_extract_here", None, Act::ExtractHere(e.path.clone())));
+                }
                 if !e.is_dir && n == 1 {
                     items.push(item(Icon::AppWindow, "m_open_with", None, Act::OpenWith));
                     for tool in editors(&e.name, e.kind, fsops::have("gimp")) {
@@ -303,6 +309,7 @@ impl Files {
                 if n == 1 {
                     items.push(item(Icon::Rename, "m_rename", Some("F2"), Act::Rename));
                 }
+                items.push(item(Icon::FileArchive, "m_compress", None, Act::Compress));
                 items.push(sep());
                 items.push(item(Icon::Paperclip, "m_attach", None, Act::Attach));
                 items.push(item(Icon::Ask, "m_ask", None, Act::Ask));
@@ -559,6 +566,8 @@ impl Files {
         self.menu = None;
         match act {
             Act::Open => self.open_targets(cx),
+            Act::ExtractHere(path) => self.extract_here(path, cx),
+            Act::Compress => self.compress_targets(cx),
             Act::OpenWith => {
                 let (x, y) = menu_at.unwrap_or_else(|| self.cursor_point());
                 self.open_with_menu(x, y);

@@ -1,5 +1,6 @@
 //! Copy and move jobs on a worker thread: byte progress, cancel between chunks, a conflict policy,
-//! and the undo record of every operation the user can take back with Ctrl+Z.
+//! and the undo record of every operation the user can take back with Ctrl+Z. Extracting and
+//! compressing (archive.rs) report through the same `Progress`, counted in entries.
 use crate::fsops;
 use crate::trash::{self, Trashed};
 use std::io::{Read, Write};
@@ -11,6 +12,42 @@ use std::sync::{Arc, Mutex};
 pub enum Kind {
     Copy,
     Move,
+    /// An archive into a new folder beside it (archive.rs).
+    Extract,
+    /// The selection into a new zip.
+    Compress,
+}
+
+impl Kind {
+    /// The status line while it runs ("Copying 3").
+    pub fn running_key(self) -> &'static str {
+        match self {
+            Kind::Copy => "copying_n",
+            Kind::Move => "moving_n",
+            Kind::Extract => "extracting_n",
+            Kind::Compress => "compressing_n",
+        }
+    }
+
+    /// The status line when it is done ("3 copied").
+    pub fn done_key(self) -> &'static str {
+        match self {
+            Kind::Copy => "copied_done",
+            Kind::Move => "moved_done",
+            Kind::Extract => "extracted_done",
+            Kind::Compress => "compressed_done",
+        }
+    }
+
+    pub fn icon(self) -> os_ui::icons::Icon {
+        use os_ui::icons::Icon;
+        match self {
+            Kind::Copy => Icon::Copy,
+            Kind::Move => Icon::FolderInput,
+            Kind::Extract => Icon::FolderOpen,
+            Kind::Compress => Icon::FileArchive,
+        }
+    }
 }
 
 /// What to do when the destination already has an item with the same name.
@@ -29,6 +66,8 @@ pub struct Outcome {
     pub replaced: Vec<Trashed>,
     pub error: Option<String>,
     pub canceled: bool,
+    /// Links an extraction removed because they pointed outside its folder.
+    pub dropped_links: usize,
 }
 
 /// Shared between the worker and the UI, which polls it while the job runs.
@@ -66,6 +105,8 @@ impl Undo {
         Some(match kind {
             Kind::Move => Undo::Moved { pairs: o.done.clone(), replaced: o.replaced.clone() },
             Kind::Copy => Undo::Copied { created: o.done.iter().map(|(_, d)| d.clone()).collect(), replaced: o.replaced.clone() },
+            // The new folder or zip goes to the trash.
+            Kind::Extract | Kind::Compress => Undo::Copied { created: o.done.iter().map(|(_, d)| d.clone()).collect(), replaced: Vec::new() },
         })
     }
 
@@ -157,7 +198,8 @@ fn run(kind: Kind, sources: &[PathBuf], dest: &Path, policy: Conflict, p: &Progr
             }
         }
         let result = match kind {
-            Kind::Copy => copy_tree(src, &target, p),
+            // Archives run in archive.rs, never through here.
+            Kind::Copy | Kind::Extract | Kind::Compress => copy_tree(src, &target, p),
             Kind::Move => match std::fs::rename(src, &target) {
                 Ok(()) => {
                     p.done.fetch_add(tree_size(&target), Ordering::Relaxed);
