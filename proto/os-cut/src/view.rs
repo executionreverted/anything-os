@@ -1045,6 +1045,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_weight_draws_with_its_own_face() {
+        // The OS's sans as the image ships it (static faces): each weight picks the face of that
+        // weight, so bold is drawn with the bold face, not a lighter one.
+        use gpui::PlatformTextSystem;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image/rootfs/usr/share/fonts/geist");
+        let fonts: Vec<std::borrow::Cow<'static, [u8]>> = ["Regular", "Medium", "SemiBold", "Bold"]
+            .iter()
+            .map(|w| std::borrow::Cow::Owned(std::fs::read(dir.join(format!("Geist-{w}.ttf"))).unwrap()))
+            .collect();
+        let ts = gpui_wgpu::CosmicTextSystem::new("Geist");
+        ts.add_fonts(fonts).unwrap();
+        for (w, face) in [(Weight::Regular, 400.0), (Weight::Medium, 500.0), (Weight::Bold, 700.0)] {
+            let id = ts.font_id(&gpui::Font { weight: font_weight(w), ..gpui::font("Geist") }).unwrap();
+            assert_eq!(ts.font_weight_and_style(id).unwrap().0, gpui::FontWeight(face), "{w:?}");
+        }
+    }
+
+    #[test]
     fn readouts() {
         assert_eq!(timecode(61.5, 30.0), "01:01.15");
         assert_eq!(timecode(0.0, 25.0), "00:00.00");

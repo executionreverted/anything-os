@@ -161,10 +161,14 @@ fn rotate_filter(rotate: u32) -> Option<&'static str> {
     }
 }
 
-/// The font drawtext asks fontconfig for: the UI's family at the text's weight
-/// (`Inter:weight=bold`), escaped like the text.
+/// The font drawtext asks fontconfig for: the UI's family at the text's weight. drawtext takes
+/// `font` as a family name only (a pattern there is a family nobody has, and fontconfig falls back
+/// to its default sans at its regular weight); the pattern goes in `fontfile`, which drawtext first
+/// tries as a path, then hands to fontconfig with `font` as its family. So
+/// `font=Inter:fontfile=:weight=bold`, each escaped like the text. A static bold face or a variable
+/// font's Bold instance both match.
 fn font_pattern(family: &str, weight: Weight) -> String {
-    drawtext_text(&format!("{family}:weight={}", weight.key()))
+    format!("font={}:fontfile={}", drawtext_text(family), drawtext_text(&format!(":weight={}", weight.key())))
 }
 
 /// A text's opacity over time as drawtext's `alpha` expression, the arithmetic of
@@ -209,7 +213,7 @@ pub fn text_filter(o: &Overlay, (w, h): (u32, u32), family: &str, total: f64) ->
         Align::Right => format!("{}-text_w", f3(p.x)),
     };
     let mut f = format!(
-        "drawtext=font={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=0x{:06x}:x={x}:{}",
+        "drawtext={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=0x{:06x}:x={x}:{}",
         font_pattern(family, o.weight),
         o.ink.rgb(),
         text_y(p.y)
@@ -640,11 +644,11 @@ mod tests {
         let tail = &g[g.find("[vc]drawtext").unwrap() + 4..g.find("[vout]").unwrap() + 6];
         assert_eq!(
             tail,
-            "drawtext=font=Inter\\\\:weight=medium:text=Day one\\\\: it\\\\\\'s 5\\\\:00:expansion=none:fontsize=54:fontcolor=0xffffff:x=640.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
+            "drawtext=font=Inter:fontfile=\\\\:weight=medium:text=Day one\\\\: it\\\\\\'s 5\\\\:00:expansion=none:fontsize=54:fontcolor=0xffffff:x=640.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,0.500\\,3.500):alpha=min(min(1\\,(t-0.500)/0.300)\\,(3.500-t)/0.300),\
-             drawtext=font=Inter\\\\:weight=bold:text=\\[ok\\]\\, 100%\\; done:expansion=none:fontsize=36:fontcolor=0xffd23f:x=64.000:y_align=font:y=72.000-(font_a+abs(font_d))/2\
+             drawtext=font=Inter:fontfile=\\\\:weight=bold:text=\\[ok\\]\\, 100%\\; done:expansion=none:fontsize=36:fontcolor=0xffd23f:x=64.000:y_align=font:y=72.000-(font_a+abs(font_d))/2\
              :box=1:boxcolor=0x000000@0.55:boxborderw=11:enable=between(t\\,1.000\\,3.000):alpha=min(1\\,(3.000-t)/0.300),\
-             drawtext=font=Inter\\\\:weight=regular:text=C\\\\:\\\\\\\\path:expansion=none:fontsize=54:fontcolor=0x111111:x=1216.000-text_w:y_align=font:y=360.000-(font_a+abs(font_d))/2\
+             drawtext=font=Inter:fontfile=\\\\:weight=regular:text=C\\\\:\\\\\\\\path:expansion=none:fontsize=54:fontcolor=0x111111:x=1216.000-text_w:y_align=font:y=360.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,2.000\\,6.000):alpha=min(1\\,(t-2.000)/0.500)[vout]"
         );
         // A text with no words, or after the cut, draws nothing.
@@ -705,6 +709,20 @@ mod tests {
             assert!((export - viewer).abs() < 1e-9, "{export} vs {viewer}");
         }
         (viewer, at - (a * font + d * font) / 2.0 + a * font)
+    }
+
+    #[test]
+    fn the_weight_reaches_fontconfig() {
+        // The family alone in `font`; the weight as a fontconfig pattern in `fontfile` (its colon
+        // escaped for both levels, like a text's).
+        assert_eq!(font_pattern("Geist", Weight::Bold), r"font=Geist:fontfile=\\:weight=bold");
+        assert_eq!(font_pattern("Geist Mono", Weight::Regular), r"font=Geist Mono:fontfile=\\:weight=regular");
+        assert_eq!(font_pattern("Inter", Weight::Medium), r"font=Inter:fontfile=\\:weight=medium");
+        // A family with a colon cannot add a pattern of its own.
+        assert_eq!(font_pattern("A:weight=thin", Weight::Bold), r"font=A\\:weight=thin:fontfile=\\:weight=bold");
+        // What fontconfig reads after both levels of unescaping: a pattern with only the weight.
+        let f = text_filter(&Overlay::new("x", 0.0, 1.0, 0.5, 0.5), (1280, 720), "Geist", 2.0).unwrap();
+        assert!(f.starts_with(r"drawtext=font=Geist:fontfile=\\:weight=medium:text=x:"), "{f}");
     }
 
     #[test]
@@ -776,7 +794,7 @@ mod tests {
             "[0:v:0]setpts=PTS-STARTPTS,hflip,vflip,crop=406:720:437:0,scale=406:720:force_original_aspect_ratio=decrease,pad=406:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30/1,format=yuv420p[v0];\
              [0:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=6.000[a0];\
              [v0][a0]concat=n=1:v=1:a=1[vc][ac];\
-             [vc]drawtext=font=Inter\\\\:weight=medium:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=0xffffff:x=203.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
+             [vc]drawtext=font=Inter:fontfile=\\\\:weight=medium:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=0xffffff:x=203.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,1.000\\,4.000):alpha=min(min(1\\,(t-1.000)/0.300)\\,(4.000-t)/0.300),\
              fade=t=in:st=0.000:d=0.500,fade=t=out:st=5.000:d=1.000[vout];\
              [ac]afade=t=in:st=0.000:d=0.500,afade=t=out:st=5.000:d=1.000[aout]"
