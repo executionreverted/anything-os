@@ -237,7 +237,7 @@ struct Models {
     ram: (u64, u64),
     installed: Vec<ollama::Installed>,
     loaded: Vec<ollama::Loaded>,
-    in_agent: Vec<String>,
+    agent: agentcfg::AgentUse,
     // Library.
     source: Source,
     search: Entity<TextInput>,
@@ -328,7 +328,7 @@ impl Models {
             ram: (0, 0),
             installed: Vec::new(),
             loaded: Vec::new(),
-            in_agent: Vec::new(),
+            agent: agentcfg::AgentUse::default(),
             source: Source::Ollama,
             search,
             found: library::builtin(""),
@@ -414,7 +414,7 @@ impl Models {
             if let Some(e) = s.engine {
                 v.base = ollama::base_from_host(e.var("OLLAMA_HOST"));
                 v.engine = e;
-                v.in_agent = v.installed.iter().map(|m| m.name.clone()).filter(|m| agentcfg::in_use(m)).collect();
+                v.agent = agentcfg::agent_use();
             }
             v.version = s.version;
             v.installed = s.installed.unwrap_or_default();
@@ -625,13 +625,29 @@ impl Models {
         self.work(cx, move || ollama::delete(&base, &model).map(|_| format!("{} {model}", t("deleted"))), |v, r, cx| v.report(r, cx));
     }
 
-    fn use_with_agent(&mut self, model: String, cx: &mut Context<Self>) {
-        self.work(cx, move || agentcfg::use_with_agent(&model).map(|_| model), |v, r, cx| match r {
-            Ok(m) => {
-                if !v.in_agent.contains(&m) {
-                    v.in_agent = vec![m];
+    /// The model joins the agent: as its local fallback, or (`main`) as the conversation's model.
+    fn use_with_agent(&mut self, model: String, main: bool, cx: &mut Context<Self>) {
+        let url = format!("{}/v1", self.base);
+        self.work(
+            cx,
+            move || agentcfg::use_with_agent(&model, main, &url).map(|changed| (changed && agentcfg::reconnect(), agentcfg::agent_use())),
+            move |v, r, cx| match r {
+                Ok((reconnected, used)) => {
+                    v.agent = used;
+                    let done = t(if main { "agent_main_set" } else { "agent_added" });
+                    v.set_status(if reconnected { format!("{done}. {}", t("agent_reconnecting")) } else { done.to_string() }, false, cx);
                 }
-                v.set_status(t("agent_added"), false, cx);
+                Err(e) => v.set_status(e, true, cx),
+            },
+        );
+    }
+
+    /// The conversation goes back to the provider list.
+    fn clear_agent_main(&mut self, cx: &mut Context<Self>) {
+        self.work(cx, || agentcfg::clear_main().map(|changed| (changed && agentcfg::reconnect(), agentcfg::agent_use())), |v, r, cx| match r {
+            Ok((_, used)) => {
+                v.agent = used;
+                v.set_status(t("agent_main_cleared"), false, cx);
             }
             Err(e) => v.set_status(e, true, cx),
         });
@@ -1374,7 +1390,7 @@ impl Models {
                 let sel = self.selected.as_ref() == Some(&name);
                 let loaded = self.loaded.iter().find(|l| l.name == name);
                 let pinned = loaded.is_some_and(|l| l.pinned());
-                let agent = self.in_agent.contains(&name);
+                let agent = self.agent.fallback.as_ref() == Some(&name) || self.agent.main.as_ref() == Some(&name);
                 let gid = SharedString::from(format!("row-{i}"));
                 let (n1, n2, n3, n4, n5, n6) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
                 div()
@@ -1427,7 +1443,7 @@ impl Models {
                                 key(("pin", i), Icon::Pin, "pin", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n2.clone(), json!(-1), "pinned", cx)))
                             })
                             .child(key(("edit", i), Icon::Sliders, "settings", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.open_edit(n3.clone(), cx))))
-                            .child(key(("agent", i), Icon::Bot, if agent { "agent_on" } else { "use_agent" }, style::agent()).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n4.clone(), cx))))
+                            .child(key(("agent", i), Icon::Bot, if agent { "agent_on" } else { "use_agent" }, style::agent()).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n4.clone(), false, cx))))
                             .child(key(("delete", i), Icon::Trash, "delete", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.ask(Confirm::Delete(n5.clone()), cx)))),
                     )
                     .into_any_element()

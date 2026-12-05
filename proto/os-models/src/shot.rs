@@ -74,7 +74,7 @@ fn stage(m: &mut Models) {
         ollama::Loaded { name: "llama3.2:3b".into(), size: 3_528_068_096, vram: 3_528_068_096, expires: "2318-01-01T00:00:00Z".into(), context: Some(8192) },
         ollama::Loaded { name: "qwen2.5-coder:14b".into(), size: 11_200_000_000, vram: 7_400_000_000, expires: in_seconds(252), context: Some(16384) },
     ];
-    m.in_agent = vec!["llama3.2:3b".into()];
+    m.agent = agentcfg::AgentUse { fallback: Some("llama3.2:3b".into()), main: None };
     m.found = library::builtin("");
     m.from_web = true;
     m.picked = Some("qwen3".into());
