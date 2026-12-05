@@ -457,7 +457,11 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 /// Every dot's colour of `a` at `t` ms (`still`: its reduce-motion frame).
 pub fn colors(a: &Anim, t: u64, still: bool) -> Vec<Rgba> {
-    let pal = Palette::of(a);
+    colors_in(a, t, still, &Palette::of(a))
+}
+
+/// [`colors`] in a palette of the caller's (a tile's own dots: os-genui's tossed coin and dice).
+pub fn colors_in(a: &Anim, t: u64, still: bool, pal: &Palette) -> Vec<Rgba> {
     if still {
         return a.frames[a.still].cells.iter().map(|c| pal.color(*c)).collect();
     }

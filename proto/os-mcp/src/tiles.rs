@@ -107,7 +107,8 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          toggle, clear, append (value), remove (at), submit and load (Form records); and bridges: copy, paste \
          ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
          never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
-         under ~, asked once), run (an allowed argv) and ask (a prompt to you).\n{}\n{}\n\
+         under ~, asked once), run (an allowed argv) and ask (a prompt to you); with logic, {{\"key\": \"space\"}} \
+         hands a key to its key(state, k), as the keyboard does.\n{}\n{}\n\
          The result lists FIXED (applied for you, AutoFix included) and LINT, and ends with LANG. A refusal says \
          what to change; fix it with tile_patch.",
         brief::DESIGN_BRIEF,

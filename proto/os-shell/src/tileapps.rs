@@ -276,6 +276,11 @@ impl Shell {
                 self.actions.start(artifact.to_string(), key.to_string(), run)
             }
             Effect::Ask(text) => self.tile_prompt(artifact, text, None),
+            Effect::Key(k) => {
+                if !self.play_logic_key(artifact, &k) {
+                    self.actions.fail(key.to_string(), format!("key {k}: the tile has no logic"));
+                }
+            }
             // Written before the state was saved (write_collections).
             Effect::Collection { .. } => {}
         }

@@ -438,7 +438,8 @@ impl Report {
             if label.trim().is_empty() || label.chars().count() > max {
                 self.errors.push(format!("{at}.label: 1 to {max} characters (a key, not a sentence)"));
             }
-            if let Some(i) = icon.filter(|i| !icon_names().contains(i)) {
+            // A bound icon (a play key that turns into pause) is checked when it is drawn, as a chip's is.
+            if let Some(i) = icon.filter(|i| !i.contains("{{") && !icon_names().contains(i)) {
                 self.errors.push(format!("{at}.icon: \"{i}\" is not an OS icon"));
             }
             let given: Vec<&str> = ["do", "run", "prompt", "url", "copy"].into_iter().filter(|x| k.get(*x).is_some_and(|v| !v.is_null())).collect();

@@ -5,7 +5,9 @@
 //! or while it autoplays: a menu toggle per tile (kept in keep.rs; on by default for ambient kits such as
 //! life, off for games that wait for keys). An autoplaying tile ticks only while it is on screen (its
 //! workspace up, not scrolled away, not under a window), at half its rate on Lean and not at all on Turbo;
-//! keys still go only to the tile the user is with. A tile at rest costs nothing: no ticks, no frames. Ticks are deadlines of the state loop (wake.rs), at
+//! keys still go only to the tile the user is with. Nothing ticks while the screen is away: locked, under
+//! the screensaver or the ambient face. A tile's own keys (`{"key": "step"}`, ops.rs) hand a key to its
+//! logic like the keyboard does, and make it the tile the user is with. A tile at rest costs nothing: no ticks, no frames. Ticks are deadlines of the state loop (wake.rs), at
 //! most 15 a second; each applies `every.do` and logic's `tick` to the state in memory, which is written
 //! to state.json at most every few seconds and when the tile stops running.
 //!
@@ -25,12 +27,19 @@ use std::time::{Duration, Instant};
 /// Kits that play by themselves unless the user turns it off (an ambient simulation; a game that waits
 /// for keys does not).
 pub(crate) const AMBIENT_KITS: &[&str] = &["life"];
+/// The key a tile's logic gets when the user leaves it (a game pauses).
+pub(crate) const BLUR: &str = "blur";
 /// On Lean, an autoplaying tile the user is not with ticks at most this often.
 const LEAN_MIN_MS: u64 = 250;
 
 /// Does a tile tick by itself now: autoplay on, on screen, not on Turbo.
 pub(crate) fn autoplays(on: bool, visible: bool, turbo: bool) -> bool {
     on && visible && !turbo
+}
+
+/// Nothing ticks while the screen is away: locked, under the screensaver or under the ambient face.
+pub(crate) fn screen_away(locked: bool, saver: bool, face: bool) -> bool {
+    locked || saver || face
 }
 
 /// A tile's tick interval: its own while the user is with it; an autoplaying tile at half its rate on
@@ -108,6 +117,9 @@ impl Shell {
     /// Tiles that tick now, and whether the user is with each: the running ones, then those that
     /// autoplay (on screen, not on Turbo).
     fn ticking_tiles(&self) -> Vec<(String, bool)> {
+        if screen_away(self.away.presence.locked(), self.away.saver_up(), self.ambient.covers()) {
+            return Vec::new();
+        }
         let running = self.running_tiles();
         let turbo = os_ui::look::look().turbo;
         let visible = self.visible_tiles();
@@ -148,7 +160,14 @@ impl Shell {
 
     /// The focused tile lets go (its state is written). True when one was focused.
     pub(crate) fn unfocus_tile(&mut self) -> bool {
-        let had = self.play.focused.take().is_some();
+        let left = self.play.focused.take();
+        // A game the user leaves pauses: its logic gets `blur` (a tile that plays by itself ignores it).
+        if let Some(id) = &left {
+            if self.program(id).is_some_and(|p| p.logic.is_some()) && self.stopped(id).is_none() {
+                self.run_logic(id, |l, s, seed| l.key(s, BLUR, seed));
+            }
+        }
+        let had = left.is_some();
         self.save_played(true);
         had
     }
@@ -288,6 +307,20 @@ impl Shell {
         true
     }
 
+    /// A tile's own key (`{"key": k}`, ops.rs) for its logic: the tile becomes the one the user is
+    /// with, and ticks from now. False when it has no logic.
+    pub(crate) fn play_logic_key(&mut self, id: &str, name: &str) -> bool {
+        if !self.program(id).is_some_and(|p| p.logic.is_some()) {
+            return false;
+        }
+        self.focus_tile(id);
+        if self.stopped(id).is_none() {
+            self.run_logic(id, |l, s, seed| l.key(s, name, seed));
+        }
+        self.play.next.remove(id);
+        true
+    }
+
     /// A tile opened a window (launch, open): the next new window is followed (`follow_open`).
     pub(crate) fn expect_window(&mut self) {
         let before = self.ws.active.view().windows.into_iter().map(|w| w.address).collect();
@@ -360,6 +393,9 @@ mod tests {
         assert_eq!(pace(400, false, true), 800);
         assert_eq!(pace(120, true, true), 120);
         assert!(AMBIENT_KITS.contains(&"life") && !AMBIENT_KITS.contains(&"snake"));
+        // Locked, under the screensaver or the ambient face: nothing ticks, not even the tile in use.
+        assert!(screen_away(true, false, false) && screen_away(false, true, false) && screen_away(false, false, true));
+        assert!(!screen_away(false, false, false));
     }
 
     #[test]

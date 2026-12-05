@@ -519,16 +519,16 @@ fn folder(cx: &Cx) -> Result<Value, String> {
 fn chance(cx: &Cx) -> Result<Value, String> {
     let kind = cx.text("kind").unwrap_or_else(|| "dice".into());
     let roll = |set: Value| one_key(cx, "refresh-cw", cx.t("Roll", "At"), json!({ "do": { "set": set } }));
+    // The coin and the dice are drawn tossed (os-genui toss.rs): `at` is when, and they spin or tumble
+    // from then; the key, beside them on a one-row tile, under them on a taller one.
+    let toss = |thing: Value, key: Value| if cx.rows() == 1 { row(vec![(9, thing), (3, key)]) } else { col(vec![thing, key]) };
     if kind == "coin" {
-        let side = format!("{{{{= state.c == 'H' ? '{}' : state.c == 'T' ? '{}' : '-'}}}}", cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"));
-        let flip = roll(json!({ "c": "=random(2) == 0 ? 'H' : 'T'", "n": "=(state.n || 0) + 1" }));
-        let last = cx.t("Last flip", "Son atış");
-        let spec = if cx.rows() == 1 {
-            row(vec![(9, el("Metric", json!({ "key": "side", "label": last, "value": side }))), (3, flip)])
-        } else {
-            col(vec![el("Display", json!({ "key": "side", "label": last, "value": side })), flip])
-        };
-        return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": spec, "state": { "c": "H", "n": 0 } }));
+        let (heads, tails, mark) = (cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"), cx.t("H", "Y"));
+        let coin = el("Cells", json!({ "key": "coin", "toss": "coin", "at": "{{state.at}}",
+            "face": format!("{{{{= state.c == 'T' ? 'T' : '{mark}'}}}}"),
+            "word": format!("{{{{= state.c == 'T' ? '{tails}' : '{heads}'}}}}") }));
+        let flip = roll(json!({ "c": "=random(2) == 0 ? 'H' : 'T'", "at": "=now" }));
+        return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": toss(coin, flip), "state": { "c": "H", "at": 0 } }));
     }
     if kind == "decide" {
         const ANSWERS_EN: [&str; 6] = ["YES", "NO", "MAYBE", "LATER", "SURE", "UNSURE"];
@@ -544,11 +544,9 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         let spec = if cx.rows() == 1 { row(vec![(9, face), (3, ask)]) } else { col(vec![face, ask]) };
         return Ok(json!({ "title": cx.t("Decide", "Karar ver"), "spec": spec, "state": { "n": 0 } }));
     }
-    let both = roll(json!({ "a": "=random(1, 7)", "b": "=random(1, 7)" }));
-    let faces = "{{= (state.a || '-') + ' ' + (state.b || '-')}}";
-    let face = el("Display", json!({ "key": "dice", "label": cx.t("Two dice", "İki zar"), "value": faces }));
-    let spec = if cx.rows() == 1 { row(vec![(9, face), (3, both)]) } else { col(vec![face, both]) };
-    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": spec, "state": { "a": 1, "b": 1 } }))
+    let dice = el("Cells", json!({ "key": "dice", "toss": "dice", "face": "{{= [state.a || 1, state.b || 1]}}", "at": "{{state.at}}" }));
+    let both = roll(json!({ "a": "=random(1, 7)", "b": "=random(1, 7)", "at": "=now" }));
+    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": toss(dice, both), "state": { "a": 1, "b": 1, "at": 0 } }))
 }
 
 // ---------------------------------------------------------------------------------------------

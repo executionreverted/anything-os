@@ -24,6 +24,8 @@
 //!   {"write": "~/notes/inbox.md", "line": V} appends a line (the user allows it once per tile and file;
 //!   the activity ledger can undo it) · {"run": [argv]} an allowed command (action.rs) · {"ask": V} a
 //!   prompt to the agent
+//! Logic (a tile with `logic`, os-logic): {"key": "step"} hands a key to its `key(state, k)` after the
+//! state is saved (an on-tile key that does what a keyboard key does; 1 to 16 of a-z and 0-9)
 //!
 //! This module has no GPUI dependency: os-mcp includes it (`#[path]`) to check a tile's operations
 //! when the agent renders it.
@@ -72,6 +74,8 @@ pub enum Op {
     /// An allowed command; `open` and `focus` become one.
     Run(Run),
     Ask(Arg),
+    /// A key for the tile's logic (`key(state, k)`).
+    Key(String),
 }
 
 /// What the host carries out after the state is saved.
@@ -85,14 +89,16 @@ pub enum Effect {
     Write { file: String, line: String },
     Run(Run),
     Ask(String),
+    /// Hand this key to the tile's logic.
+    Key(String),
     /// A collection write: a new record (`id` None), a change to one (only the given fields), or a
     /// delete (`fields` None).
     Collection { name: String, id: Option<String>, fields: Option<Map<String, Value>> },
 }
 
-const VERBS: [&str; 19] = [
+const VERBS: [&str; 20] = [
     "set", "toggle", "append", "remove", "clear", "submit", "load", "copy", "paste", "notify", "open", "launch", "focus", "write", "run", "ask", "insert",
-    "update", "delete",
+    "update", "delete", "key",
 ];
 
 /// Reads a `do`: one operation or a list of them.
@@ -174,8 +180,17 @@ fn parse_op(v: &Value) -> Result<Op, String> {
         }
         "run" => Op::Run(action::parse(main)?),
         "ask" => Op::Ask(arg(main)?),
+        "key" => match main.as_str() {
+            Some(k) if logic_key_ok(k) => Op::Key(k.to_string()),
+            _ => return Err("key: a key for the tile's logic, 1 to 16 of a-z and 0-9 (\"step\", \"space\")".into()),
+        },
         _ => unreachable!("VERBS covers every verb"),
     })
+}
+
+/// A name `{"key": k}` may hand to logic: 1 to 16 of a-z and 0-9.
+pub fn logic_key_ok(k: &str) -> bool {
+    (1..=16).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// A value: an expression when it is text starting with `=`.
@@ -466,6 +481,7 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
             }
             Op::Run(run) => effects.push(Effect::Run(run.clone())),
             Op::Ask(a) => effects.push(Effect::Ask(words(a)?)),
+            Op::Key(k) => effects.push(Effect::Key(k.clone())),
         }
     }
     *state = next;

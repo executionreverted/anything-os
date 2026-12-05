@@ -166,7 +166,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Chart" => self.chart(el),
             "Image" => self.image(el),
             "Pattern" => self.pattern(el),
-            "Cells" => self.cells(el),
+            "Cells" => self.cells(el, path, cx),
             "Glyph" => self.glyph(el),
             "Shape" => self.shape(el),
             "Sparkline" => self.sparkline(el),

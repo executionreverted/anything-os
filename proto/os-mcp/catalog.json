@@ -485,7 +485,13 @@
         "layers": { "type": "array", "desc": "[{points|cells, tone}] drawn over in order" },
         "grid": { "type": "boolean", "desc": "unlit cells as off dots (default true)" },
         "shape": { "type": "string", "enum": ["round", "square"] },
-        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile it fills the body)" }
+        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile it fills the body)" },
+        "tap": { "type": "string", "desc": "a state key: a click on a dot writes its [x, y] there, then runs do" },
+        "do": { "type": "ops", "desc": "operations after a tap, e.g. {\"key\": \"tap\"} for the tile's logic" },
+        "toss": { "type": "string", "enum": ["coin", "dice"], "desc": "draws a tossed coin or rolled dice instead of a grid: face, at, word" },
+        "face": { "type": "any", "desc": "toss: the coin's letter, or a die's 1-6 (a list for several dice)" },
+        "at": { "type": "number", "desc": "toss: unix seconds of the toss (=now); it spins or rolls from then" },
+        "word": { "type": "text", "desc": "toss coin: the word under it, shown once it lands" }
       }
     }
   }

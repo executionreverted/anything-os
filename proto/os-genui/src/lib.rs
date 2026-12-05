@@ -24,6 +24,7 @@ pub mod render;
 pub mod shape;
 pub mod text;
 pub mod time;
+pub mod toss;
 pub mod weather;
 
 pub mod apps;

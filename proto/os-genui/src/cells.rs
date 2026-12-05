@@ -8,12 +8,21 @@
 //! `cells` is a grid (rows of strings or arrays), `points` a list of [x, y] or {x, y, tone?}; both may be
 //! given, and each layer adds one more set drawn over the earlier ones. Grid values: `.`/space/0/false
 //! off; `#` `x` 1 true the set's tone; `o` 2 faint; `*` 3 action; `+` 4 muted; or a tone name.
+//!
+//! Drawing on it: `"tap": "cell", "do": {"key": "toggle"}` makes a click on a dot write its [x, y] to
+//! the state path `tap`, then run the `do` operations (ops.rs), as a key would.
+//!
+//! `toss` draws a tossed coin or rolled dice instead of a grid (toss.rs): `face`, `at`, `word`.
+use crate::ops::{self, Arg, Op};
 use crate::paint;
 use crate::props;
 use crate::render::Ren;
+use crate::toss;
 use crate::GenuiHost;
-use gpui::{canvas, prelude::*, px, AnyElement, Rgba};
-use serde_json::Value;
+use gpui::{canvas, div, point, prelude::*, px, AnyElement, Context, MouseButton, Rgba, SharedString};
+use os_ui::mascot;
+use serde_json::{json, Value};
+use std::rc::Rc;
 
 /// The largest grid side and the most cells a grid may have.
 pub const SIDE_MAX: usize = 64;
@@ -158,7 +167,10 @@ pub fn fit(cols: usize, rows: usize, w: f32, h: f32) -> (f32, f32, f32, f32) {
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
-    pub(crate) fn cells(&self, el: &Value) -> AnyElement {
+    pub(crate) fn cells(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        if let Some(t) = toss::of(props::s(el, "toss"), props::get(el, "face").unwrap_or(&Value::Null)) {
+            return self.toss(el, path, t);
+        }
         let g = grid(el);
         let pal = *self.pal();
         let color = move |t: Tone| -> Rgba {
@@ -172,7 +184,11 @@ impl<H: GenuiHost> Ren<'_, H> {
         };
         let blank = !props::flag_or(el, "grid", true);
         let square = props::s(el, "shape") == "square";
-        canvas(
+        // Where the dots were last painted (left, top, pitch), for a tap to find its cell.
+        let placed: Rc<std::cell::Cell<(f32, f32, f32)>> = Rc::new(std::cell::Cell::new((0.0, 0.0, 0.0)));
+        let paint_at = placed.clone();
+        let (cols, rows) = (g.cols, g.rows);
+        let board = canvas(
             |_, _, _| (),
             move |b, (), window, _| {
                 let (w, h) = (paint::width(&b), paint::height(&b));
@@ -181,6 +197,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 let (fx, fy) = (sx.ceil() - sx, sy.ceil() - sy);
                 let (pitch, dot, ox, oy) = fit(g.cols, g.rows, w - fx, h - fy);
                 let inset = ((pitch - dot) / 2.0).floor();
+                paint_at.set((f32::from(b.origin.x) + fx + ox, f32::from(b.origin.y) + fy + oy, pitch));
                 let radius = if square { (dot / 5.0).floor() } else { dot / 2.0 };
                 for y in 0..g.rows {
                     for x in 0..g.cols {
@@ -195,9 +212,119 @@ impl<H: GenuiHost> Ren<'_, H> {
             },
         )
         .w_full()
-        .h(px(self.visual_h(el, 200.0)))
-        .into_any_element()
+        .h(px(self.visual_h(el, 200.0)));
+        let tap = props::s(el, "tap");
+        let todo = props::get(el, "do").map(ops::parse);
+        let (tap, todo) = match (tap, todo) {
+            ("", None) => return board.into_any_element(),
+            (tap, Some(Ok(todo))) if !tap.is_empty() => match ops::key_path(tap) {
+                Ok(p) => (p, todo),
+                Err(why) => {
+                    self.host.lint(crate::check::Lint::Action(format!("Cells tap: {why}")));
+                    return board.into_any_element();
+                }
+            },
+            (_, Some(Err(why))) => {
+                self.host.lint(crate::check::Lint::Action(format!("Cells do: {why}")));
+                return board.into_any_element();
+            }
+            _ => {
+                self.host.lint(crate::check::Lint::Action("Cells: tap (a state key) and do go together".into()));
+                return board.into_any_element();
+            }
+        };
+        let (artifact, key) = (self.sc.artifact.to_string(), format!("cells-{path}"));
+        div()
+            .id(SharedString::from(key.clone()))
+            .w_full()
+            .cursor_pointer()
+            .child(board)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, e: &gpui::MouseDownEvent, _w, cx| {
+                    let (left, top, pitch) = placed.get();
+                    let Some((x, y)) = hit(f32::from(e.position.x) - left, f32::from(e.position.y) - top, pitch, cols, rows) else { return };
+                    // The tile under the board does not open: the press drew on it.
+                    cx.stop_propagation();
+                    let mut ops = vec![Op::Set(vec![(tap.clone(), Arg::Lit(json!([x, y])))])];
+                    ops.extend(todo.iter().cloned());
+                    this.on_ops(artifact.clone(), key.clone(), ops, cx);
+                }),
+            )
+            .into_any_element()
     }
+
+    /// A tossed coin or rolled dice (toss.rs): frames at 30 fps (15 on Lean) only while it moves.
+    fn toss(&self, el: &Value, path: &str, t: toss::Toss) -> AnyElement {
+        let at = props::num(el, "at").unwrap_or(0.0);
+        let seed = (at * 1000.0) as u64;
+        let a = toss::anim(&t, seed);
+        let clock = self.host.clock(&self.sc.artifact, &self.memory_key(el, path));
+        let age_ms = ((crate::apps::unix_now() - at) * 1000.0).max(0.0) as u64;
+        let land = toss::landed_ms(&a);
+        // Reduce motion, a still render (no clock) or long ago: the result at once. Off screen or held,
+        // it asks for no frames; it is drawn where it stands when it shows again.
+        let still = at <= 0.0 || clock.is_none_or(|c| c.reduce) || age_ms > land + toss::REVEAL_MS + 1000;
+        let live = clock.is_some_and(|c| c.live);
+        let pal = *self.pal();
+        let mp = mascot::Palette { off: pal.off, base: pal.dot, accent: pal.hot() };
+        let colors = mascot::colors_in(&a, age_ms, still, &mp);
+        let reveal = if still { 1.0 } else { ((age_ms.saturating_sub(land)) as f32 / toss::REVEAL_MS as f32).clamp(0.0, 1.0) };
+        if live && !still && age_ms < land + toss::REVEAL_MS {
+            self.host.frame_in(mascot::frame_period(self.host.tier()).as_secs_f32());
+        }
+        let (cols, rows) = t.size();
+        let word = self.upper(&props::text(el, "word"));
+        let word = (matches!(t, toss::Toss::Coin(_)) && os_ui::dotmatrix::supports(&word)).then_some(word);
+        let h = self.visual_h(el, 200.0);
+        const WORD_DOT: f32 = 2.0;
+        // A wide, low box (a one-row tile) puts the word beside the coin, so the coin keeps the height.
+        let (bw, _) = self.host.body();
+        let beside = word.is_some() && bw > h * 2.2;
+        let word_h = if beside { 0.0 } else { word.as_ref().map_or(0.0, |w| os_ui::dotmatrix::height_for(w, WORD_DOT) + 8.0) };
+        let board = canvas(
+            |_, _, _| (),
+            move |b, (), window, _| {
+                // The grid on device pixels: the pitch, the dot and the origin are whole device pixels.
+                let s = window.scale_factor();
+                let (w, h) = (paint::width(&b) * s, paint::height(&b) * s);
+                let (pitch, dot, ox, oy) = fit(cols, rows, w, h);
+                let (x0, y0) = ((f32::from(b.origin.x) * s).ceil() + ox, (f32::from(b.origin.y) * s).ceil() + oy);
+                let inset = ((pitch - dot) / 2.0).floor();
+                for (i, c) in colors.iter().enumerate() {
+                    if c.a <= 0.0 {
+                        continue;
+                    }
+                    let (x, y) = ((i % cols) as f32, (i / cols) as f32);
+                    let o = point(px((x0 + x * pitch + inset) / s), px((y0 + y * pitch + inset) / s));
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(o, gpui::size(px(dot / s), px(dot / s))), *c).corner_radii(px(dot / s / 2.0)));
+                }
+            },
+        )
+        .h(px((h - word_h).max(24.0)));
+        let board = if beside { board.w(px(h)).flex_none() } else { board.w_full() };
+        let Some(word) = word else { return board.into_any_element() };
+        // The word resolves out of the off dots once the coin lands.
+        let on = mascot::mix(pal.off, pal.fg, reveal);
+        div()
+            .w_full()
+            .flex()
+            .when(!beside, |d| d.flex_col())
+            .items_center()
+            .gap(px(if beside { 16.0 } else { 8.0 }))
+            .child(board)
+            .child(os_ui::dotmatrix::dot_text(&word, WORD_DOT, on, pal.off))
+            .into_any_element()
+    }
+}
+
+/// The cell under a point (px from the grid's top-left dot), if it is on the grid.
+pub fn hit(x: f32, y: f32, pitch: f32, cols: usize, rows: usize) -> Option<(usize, usize)> {
+    if pitch <= 0.0 || x < 0.0 || y < 0.0 {
+        return None;
+    }
+    let (cx, cy) = ((x / pitch) as usize, (y / pitch) as usize);
+    (cx < cols && cy < rows).then_some((cx, cy))
 }
 
 #[cfg(test)]
@@ -231,6 +358,15 @@ mod tests {
         // An unbound binding ("…") is an empty 1 x 1 grid, not an error.
         let g = grid(&el(json!({ "cells": "…" })));
         assert_eq!((g.cols, g.rows, g.at(0, 0)), (1, 1, Tone::Off));
+    }
+
+    #[test]
+    fn a_tap_finds_its_cell() {
+        assert_eq!(hit(0.0, 0.0, 8.0, 4, 3), Some((0, 0)));
+        assert_eq!(hit(31.9, 23.9, 8.0, 4, 3), Some((3, 2)));
+        assert_eq!(hit(32.0, 0.0, 8.0, 4, 3), None, "past the last column");
+        assert_eq!(hit(-1.0, 0.0, 8.0, 4, 3), None);
+        assert_eq!(hit(5.0, 5.0, 0.0, 4, 3), None, "not painted yet");
     }
 
     #[test]

@@ -52,6 +52,9 @@ open or focused (a click on it; Escape or a click elsewhere lets go), never in t
   It is run once (tick, then each bound key) when rendered; at run time an error stops the tile and shows why.
 - Cells: a dot grid {cols, rows, points: [[x, y]] or {x, y, tone}, cells: [\"#.o\"], tone ink|muted|faint|action,
   layers: [{points, tone}]}, max 64 a side and 2048 cells: boards, life grids, year dots.
+  tap: \"cell\" with do: {\"key\": \"tap\"}: a click on a dot writes [x, y] to state.cell, then runs do.
+  toss: coin|dice with face (a letter; 1-6 or a list), at (=now when tossed), word: a coin that spins or dice
+  that roll, in dots.
 - expressions also: [a, b] lists, if(c, a, b), mod(a, b), includes(x, v), keys(o), values(o), random(),
   random(n), random(a, b), map(list, x => expr), filter(list, x => expr).
 - source {\"watch\": \"~/notes/todo.md\"} or a folder (read again the moment it changes; a folder is {entries:
