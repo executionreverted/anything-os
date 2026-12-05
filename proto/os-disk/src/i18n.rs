@@ -51,6 +51,7 @@ pub fn t(key: &'static str) -> &'static str {
         "from_cache" => ("Last scan", "Son tarama"),
         "no_scan" => ("Not scanned yet", "Henüz taranmadı"),
         "scan_this" => ("Scan this filesystem", "Bu dosya sistemini tara"),
+        "scan" => ("Scan", "Tara"),
         "empty" => ("Nothing here", "Burada bir şey yok"),
         "largest_files" => ("Largest files", "En büyük dosyalar"),
         "largest_dirs" => ("Largest folders", "En büyük klasörler"),

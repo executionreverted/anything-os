@@ -1,7 +1,9 @@
 //! Offscreen shots of the storage manager for review, no display needed (GPUI's headless app on wgpu):
 //!   OS_DISK_SHOT=/tmp/shots cargo test shot -- --ignored
-//! Writes disk-map.png, disk-ring.png, disk-top.png, disk-clean.png, disk-scan.png and
-//! disk-confirm.png. The tree and the filesystems are made up, so the shots are the same everywhere.
+//! Writes disk-map.png, disk-ring.png, disk-top.png, disk-clean.png, disk-scan.png,
+//! disk-confirm.png and disk-idle.png (never scanned); OS_DISK_SHOT_FRAMES=N adds N frames of the
+//! idle screen's platter a third of a second apart (disk-idle-f00.png ...). The tree and the
+//! filesystems are made up, so the shots are the same everywhere.
 use super::*;
 use gpui::{size, AnyWindowHandle, AppContext, HeadlessAppContext, PlatformTextSystem};
 use std::borrow::Cow;
@@ -248,6 +250,20 @@ fn shot() {
         d.scan = Some(s);
     })
     .unwrap();
+    // Never scanned: the idle screen, still (as under reduce motion), then its frames.
+    let idle_at = |at: f32| {
+        move |d: &mut Disk| {
+            d.tree = Arc::new(RwLock::new(Tree::new(Path::new("/"))));
+            d.cached = false;
+            d.scan = None;
+            d.idle_pin = Some(at);
+        }
+    };
+    shoot(&mut cx, &out, "disk-idle", idle_at(idle::STILL)).unwrap();
+    let frames: usize = std::env::var("OS_DISK_SHOT_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    for k in 0..frames {
+        shoot(&mut cx, &out, &format!("disk-idle-f{k:02}"), idle_at(idle::STILL + k as f32 / 3.0)).unwrap();
+    }
     // The GPU driver's threads outlive the headless app; leave without their destructors (WSL).
     unsafe { libc::_exit(0) }
 }

@@ -6,14 +6,16 @@
 //! Deletes go to the freedesktop trash; a permanent delete takes a second confirm. The ask key hands
 //! the agent a summary of where the space goes.
 //!
-//! The last scan of each filesystem is cached (~/.cache/os-disk), so the view opens on it at once;
+//! The last scan of each filesystem is cached (~/.cache/os-disk), so the view opens on it at once.
+//! Nothing is scanned unasked: a filesystem without a cached scan opens on the idle screen (a slowly
+//! turning platter of dots, its used and free space, and a Scan key);
 //! each finished scan also writes the biggest growth since the previous one
 //! (~/.local/state/os-disk/growth.json) for the disk tile.
 //!
 //! Keys: click a block or arc to zoom in, right click or Backspace to zoom out, the breadcrumb to
 //! jump; 1 2 3 4 treemap, ring, largest, reclaimable; Delete trash the selected item, Shift+Delete
 //! delete it for good (two confirms); Enter confirm; Esc cancel, stop the scan, zoom out, close;
-//! F5 or R scan again.
+//! F5 or R scan (Enter too on the idle screen).
 #[path = "../../os-files/src/fsops.rs"]
 #[allow(dead_code)]
 mod fsops;
@@ -31,6 +33,7 @@ mod jobs {
 
 mod cleanup;
 mod draw;
+mod idle;
 mod i18n;
 mod kinds;
 mod layout;
@@ -174,6 +177,21 @@ struct Disk {
     busy: bool,
     status: Option<Status>,
     status_token: u64,
+    /// When the idle screen's scene started, and whether its frame loop is running.
+    idle_clock: Instant,
+    idle_loop: bool,
+    /// A fixed scene time for the idle screen (the shots).
+    idle_pin: Option<f32>,
+}
+
+/// Where the view stands: reading the cache, never scanned (the idle screen), scanning, or showing
+/// a tree (cached, finished or stopped).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Loading,
+    Idle,
+    Scanning,
+    Ready,
 }
 
 impl Disk {
@@ -209,6 +227,21 @@ impl Disk {
             busy: false,
             status: None,
             status_token: 0,
+            idle_clock: Instant::now(),
+            idle_loop: false,
+            idle_pin: None,
+        }
+    }
+
+    fn phase(&self) -> Phase {
+        if self.scanning() {
+            Phase::Scanning
+        } else if self.loading {
+            Phase::Loading
+        } else if self.scan.is_none() && !self.cached {
+            Phase::Idle
+        } else {
+            Phase::Ready
         }
     }
 
@@ -253,7 +286,8 @@ impl Disk {
         scan::Options { one_fs: true, btrfs, mounts: walls, threads: 0 }
     }
 
-    /// Opens a filesystem: its cached scan if there is one, a new scan otherwise.
+    /// Opens a filesystem: its cached scan if there is one, the idle screen otherwise (no scan
+    /// starts by itself).
     fn open(&mut self, target: PathBuf, cx: &mut Context<Self>) {
         if let Some(s) = self.scan.take() {
             s.cancel();
@@ -271,20 +305,25 @@ impl Disk {
                 if v.target != target {
                     return;
                 }
-                v.loading = false;
-                match tree {
-                    Some(t) if t.root == target => {
-                        v.tree = Arc::new(RwLock::new(t));
-                        v.cached = true;
-                        v.gen += 1;
-                        cx.notify();
-                    }
-                    _ => v.start_scan(cx),
-                }
+                v.loaded(tree);
+                cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// The cache read for the target: its tree is shown, or the view goes idle.
+    fn loaded(&mut self, tree: Option<Tree>) {
+        self.loading = false;
+        match tree {
+            Some(t) if t.root == self.target => {
+                self.tree = Arc::new(RwLock::new(t));
+                self.cached = true;
+                self.gen += 1;
+            }
+            _ => self.idle_clock = Instant::now(),
+        }
     }
 
     fn reset_view(&mut self) {
@@ -745,6 +784,7 @@ impl Disk {
             "backspace" => self.zoom_out(cx),
             "delete" => self.ask_delete(ks.modifiers.shift, cx),
             "f5" | "r" if !self.scanning() => self.start_scan(cx),
+            "enter" if self.phase() == Phase::Idle => self.start_scan(cx),
             "1" => self.set_view(View::Map, cx),
             "2" => self.set_view(View::Ring, cx),
             "3" => self.set_view(View::Top, cx),
@@ -804,7 +844,8 @@ impl Disk {
             .child(if scanning {
                 self.key("d-stop", Icon::Stop, "stop", "ESC", false).on_click(cx.listener(|this, _e, _w, cx| this.stop_scan(cx)))
             } else {
-                self.key("d-scan", Icon::Refresh, "rescan", "F5", false).on_click(cx.listener(|this, _e, _w, cx| this.start_scan(cx)))
+                let idle = self.phase() == Phase::Idle;
+                self.key("d-scan", if idle { Icon::Search } else { Icon::Refresh }, if idle { "scan_this" } else { "rescan" }, "F5", false).on_click(cx.listener(|this, _e, _w, cx| this.start_scan(cx)))
             })
             .child(self.key("d-ask", Icon::Sparkles, "ask", "", false).on_click(cx.listener(|this, _e, _w, cx| this.ask_agent(cx))))
             .child(div().flex_none().w(px(6.0)))
@@ -950,7 +991,7 @@ impl Disk {
                 .justify_center()
                 .gap(px(10.0))
                 .child(icon(if scanning { Icon::Loader } else { Icon::HardDrive }, 20.0, style::faint()))
-                .child(label(t(if scanning { "scanning" } else { "empty" }), style::faint()))
+                .when(!self.loading, |d| d.child(label(t(if scanning { "scanning" } else { "empty" }), style::faint())))
                 .into_any_element();
         }
         let at_rest = self.cam.p.at_rest();
@@ -1282,7 +1323,101 @@ impl Disk {
             .child(div().id("clean-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0)).children(rows))
     }
 
+    /// The idle screen is on (a filesystem never scanned, not the reclaimable view).
+    fn idle_shown(&self) -> bool {
+        self.phase() == Phase::Idle && self.view != View::Clean
+    }
+
+    /// The idle scene's time: a still frame under reduce motion and the lean tier.
+    fn idle_time(&self) -> f32 {
+        let m = motion::mode();
+        match self.idle_pin {
+            Some(t) => t,
+            None if m.reduce || m.lean => idle::STILL,
+            None => idle::STILL + self.idle_clock.elapsed().as_secs_f32(),
+        }
+    }
+
+    /// Redraws the idle screen at `idle::FPS` while it is shown and allowed to move.
+    fn idle_frames(&mut self, cx: &mut Context<Self>) {
+        let still = |v: &Self| {
+            let m = motion::mode();
+            m.reduce || m.lean || v.idle_pin.is_some()
+        };
+        if self.idle_loop || still(self) {
+            return;
+        }
+        self.idle_loop = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(1000 / idle::FPS)).await;
+            let go_on = this.update(cx, |v, cx| {
+                let on = v.idle_shown() && !still(v);
+                if on {
+                    cx.notify();
+                } else {
+                    v.idle_loop = false;
+                }
+                on
+            });
+            if !matches!(go_on, Ok(true)) {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Never scanned: the turning platter, the filesystem's numbers and the Scan key.
+    fn render_idle(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.idle_frames(cx);
+        let mount = mounts::holding(&self.mounts, &self.target);
+        let used = mount.map(|m| m.frac()).unwrap_or(0.5);
+        let dots = idle::frame(self.idle_time(), used);
+        let (w, h) = idle::extent();
+        let picture = canvas(|_, _, _| {}, move |b, (), window, _| idle::paint(window, b, &dots, style::dot_off_tile(), style::muted())).w(px(w)).h(px(h)).flex_none();
+        let numbers = mount.map(|m| format!("{} {} · {} {} · {}", size_text(m.used()), t("used"), size_text(m.avail), t("free"), size_text(m.total)));
+        let scan_key = div()
+            .id("idle-scan")
+            .flex_none()
+            .h(px(30.0))
+            .pl(px(10.0))
+            .pr(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .rounded(px(9.0))
+            .bg(style::key())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::key_hover()))
+            .tooltip(tip_keys(t("scan_this"), "F5"))
+            .child(icon(Icon::Search, 16.0, style::text()))
+            .child(body(t("scan"), style::text()))
+            .on_click(cx.listener(|this, _e, _w, cx| this.start_scan(cx)));
+        div()
+            .flex_1()
+            .min_h_0()
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .rounded(px(style::RADIUS_PANEL))
+            .bg(style::tile())
+            .child(picture)
+            .child(div().h(px(28.0)).flex_none())
+            .child(div().font_family(style::sans()).text_size(px(style::size::LEAD)).text_color(style::text()).child(self.target.display().to_string()))
+            .child(div().h(px(6.0)).flex_none())
+            .children(numbers.map(|n| label(n, style::muted()).font_features(style::tabular())))
+            .child(div().h(px(4.0)).flex_none())
+            .child(body(t("no_scan"), style::faint()))
+            .child(div().h(px(20.0)).flex_none())
+            .child(scan_key)
+            .into_any_element()
+    }
+
     fn render_main(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.idle_shown() {
+            return self.render_idle(cx);
+        }
         match self.view {
             View::Clean => self.render_clean(cx).into_any_element(),
             View::Top => div().flex_1().min_h_0().flex().flex_col().gap(px(PAD)).child(self.render_crumbs(cx)).child(self.render_top(cx)).into_any_element(),
@@ -1489,4 +1624,38 @@ fn main() {
         .expect("could not open the disk window");
         cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, HeadlessAppContext};
+
+    /// A home of its own under the temp folder (for the cache), and the view opened on `target`.
+    fn opened(home: &Path, target: &Path) -> Phase {
+        let mut cx = HeadlessAppContext::new(Arc::new(gpui_wgpu::CosmicTextSystem::new(style::sans())));
+        let (home, target) = (home.to_path_buf(), target.to_path_buf());
+        let view = cx.update(|cx| cx.new(|cx| Disk::new(home, Vec::new(), Default::default(), cx)));
+        cx.update(|cx| view.update(cx, |d, cx| d.open(target, cx)));
+        assert_eq!(cx.update(|cx| view.read(cx).phase()), Phase::Loading);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let d = view.read(cx);
+            assert!(d.scan.is_none(), "no scan starts by itself");
+            d.phase()
+        })
+    }
+
+    #[test]
+    fn without_a_cache_the_view_goes_idle_and_scans_nothing() {
+        let home = std::env::temp_dir().join(format!("os-disk-idle-test-{}", std::process::id()));
+        let target = PathBuf::from("/nowhere/never-scanned");
+        assert_eq!(opened(&home, &target), Phase::Idle);
+        // With a cached scan the view shows it.
+        let mut t = Tree::new(&target);
+        t.at = 1_764_950_000;
+        scan::save(&t, &scan::cache_path(&home, &target)).unwrap();
+        assert_eq!(opened(&home, &target), Phase::Ready);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
