@@ -16,6 +16,7 @@ pub mod mascot;
 pub mod motion;
 pub mod perf;
 pub mod plates;
+pub mod powermode;
 pub mod style;
 pub mod textmenu;
 pub mod turns;

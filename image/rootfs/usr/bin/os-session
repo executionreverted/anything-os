@@ -235,8 +235,18 @@ link_skills 2>>"$LOG"
 detect_gpus
 apply_gpus
 
-# AC/battery state for the shell; lives as long as the session, across compositor restarts.
-/usr/bin/os-power watch >/dev/null 2>>"$LOG" &
+# AC/battery state for the session ($XDG_RUNTIME_DIR/os/power); lives as long as the session, across
+# compositor and shell restarts. The UPower watcher (evented, with hysteresis: os-shell powerwatch.rs);
+# where UPower does not answer (a dev VM) the sysfs fallback, os-power watch.
+power_watch() {
+  /usr/bin/os-shell --power-watch &
+  local w=$!
+  trap 'kill "$w" 2>/dev/null; exit 0' TERM
+  wait "$w" && return 0
+  trap - TERM
+  exec /usr/bin/os-power watch
+}
+power_watch >/dev/null 2>>"$LOG" &
 POWER_PID=$!
 trap 'kill "$POWER_PID" 2>/dev/null' EXIT
 

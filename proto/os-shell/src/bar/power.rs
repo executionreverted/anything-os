@@ -1,11 +1,12 @@
-//! Battery status for the bar. `os-power watch` (started by os-session) keeps
-//! `$XDG_RUNTIME_DIR/os/power` current ("ac=1 battery=87 charging=0", battery=none without a system
-//! battery); this thread checks the file's mtime every 5 s and reads it when it changed. The time left
-//! comes from sysfs (energy or charge over the present rate) and is refreshed every minute while a
-//! battery exists. Power profiles come from powerprofilesctl when it is installed.
+//! Battery status for the bar. The power watcher (`os-shell --power-watch`, else `os-power watch`) keeps
+//! `$XDG_RUNTIME_DIR/os/power` current; crate::power reads it on inotify and this module turns each
+//! change into the bar's `Power`. The time left comes with the line (UPower's estimate) or, from the
+//! fallback writer, from sysfs at that moment. The power profile is read once and again on
+//! power-profiles-daemon's PropertiesChanged signal: no timer, no process per minute.
 use super::{has, run, Hub};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use os_ui::powermode::Reading;
+use std::path::Path;
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Power {
@@ -25,24 +26,11 @@ impl Power {
     }
 }
 
-fn state_file() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("os/power"))
-}
+/// The profile as last read: (active, all).
+static PROFILES: Mutex<(Option<String>, Vec<String>)> = Mutex::new((None, Vec::new()));
 
-/// Parses the power file; None without a battery.
-pub fn parse(line: &str) -> Option<(bool, u32, bool)> {
-    let mut ac = true;
-    let mut battery = None;
-    let mut charging = false;
-    for (k, v) in line.split_whitespace().filter_map(|kv| kv.split_once('=')) {
-        match k {
-            "ac" => ac = v == "1",
-            "battery" => battery = v.parse::<u32>().ok(),
-            "charging" => charging = v == "1",
-            _ => {}
-        }
-    }
-    Some((ac, battery?.min(100), charging))
+fn profiles_now() -> (Option<String>, Vec<String>) {
+    PROFILES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn num(path: &Path) -> Option<f64> {
@@ -105,34 +93,64 @@ fn profiles() -> (Option<String>, Vec<String>) {
     run("powerprofilesctl", &["list"]).map(|l| parse_profiles(&l)).unwrap_or_default()
 }
 
-fn read() -> Option<Power> {
-    let (ac, percent, charging) = parse(&std::fs::read_to_string(state_file()?).ok()?)?;
-    let (profile, profiles) = profiles();
-    Some(Power { ac, percent, charging, minutes: minutes(charging), profile, profiles })
+/// The bar's battery from a reading; None without a battery.
+pub fn of(r: &Reading, profile: (Option<String>, Vec<String>)) -> Option<Power> {
+    let percent = r.percent?;
+    let minutes = r.minutes.or_else(|| minutes(r.charging));
+    Some(Power { ac: r.ac, percent, charging: r.charging, minutes, profile: profile.0, profiles: profile.1 })
+}
+
+fn apply(hub: &Hub, r: &Option<Reading>) {
+    let next = r.as_ref().and_then(|r| of(r, profiles_now()));
+    hub.update(|s| {
+        let changed = s.power != next;
+        s.power = next;
+        changed
+    });
+}
+
+/// Reads the profiles again and shows them.
+fn refresh_profiles(hub: &Hub) {
+    let (profile, all) = profiles();
+    *PROFILES.lock().unwrap_or_else(|e| e.into_inner()) = (profile.clone(), all.clone());
+    hub.update(|s| {
+        s.power.as_mut().map_or(false, |p| {
+            let changed = p.profile != profile || p.profiles != all;
+            p.profile = profile;
+            p.profiles = all;
+            changed
+        })
+    });
+}
+
+/// Calls `on` for every PropertiesChanged of power-profiles-daemon; returns when there is no system bus.
+fn listen_profiles(on: impl Fn()) {
+    let Ok(conn) = zbus::blocking::Connection::system() else { return };
+    let rule = || -> zbus::Result<zbus::MatchRule<'static>> {
+        Ok(zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.DBus.Properties")?
+            .member("PropertiesChanged")?
+            .path("/org/freedesktop/UPower/PowerProfiles")?
+            .build())
+    };
+    let Ok(rule) = rule() else { return };
+    let Ok(it) = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(8)) else { return };
+    for _ in it {
+        on();
+    }
 }
 
 pub fn start(hub: Hub) {
+    let h = hub.clone();
     std::thread::spawn(move || {
-        let mut stamp: Option<SystemTime> = None;
-        let mut last_read = Instant::now();
-        let mut first = true;
-        loop {
-            let now = state_file().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
-            let battery = hub.read().power.is_some();
-            if first || now != stamp || (battery && last_read.elapsed() >= Duration::from_secs(60)) {
-                first = false;
-                stamp = now;
-                last_read = Instant::now();
-                let next = read();
-                hub.update(|s| {
-                    let changed = s.power != next;
-                    s.power = next;
-                    changed
-                });
-            }
-            std::thread::sleep(Duration::from_secs(5));
+        refresh_profiles(&h);
+        if has("powerprofilesctl") {
+            listen_profiles(|| refresh_profiles(&h));
         }
     });
+    crate::power::start();
+    crate::power::subscribe(move |r| apply(&hub, r));
 }
 
 /// Switches the power profile.
@@ -144,13 +162,7 @@ pub fn set_profile(hub: &Hub, name: String) {
     let hub = hub.clone();
     std::thread::spawn(move || {
         let _ = run("powerprofilesctl", &["set", &name]);
-        let (profile, profiles) = profiles();
-        hub.update(|s| s.power.as_mut().map_or(false, |p| {
-            let changed = p.profile != profile;
-            p.profile = profile;
-            p.profiles = profiles;
-            changed
-        }));
+        refresh_profiles(&hub);
     });
 }
 
@@ -159,10 +171,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn power_line() {
-        assert_eq!(parse("ac=0 battery=87 charging=0\n"), Some((false, 87, false)));
-        assert_eq!(parse("ac=1 battery=none charging=0"), None);
-        assert_eq!(parse("ac=1 battery=100 charging=1"), Some((true, 100, true)));
+    fn a_reading_becomes_the_battery_key() {
+        let r = Reading::parse("ac=0 battery=87 charging=0 mode=battery since=1 rate_mw=6000 minutes=200");
+        let p = of(&r, (Some("balanced".into()), vec!["balanced".into()])).unwrap();
+        assert_eq!((p.ac, p.percent, p.charging, p.minutes, p.profile.as_deref()), (false, 87, false, Some(200), Some("balanced")));
+        assert_eq!(of(&Reading::parse("ac=1 battery=none charging=0 mode=ac"), (None, Vec::new())), None);
     }
 
     #[test]

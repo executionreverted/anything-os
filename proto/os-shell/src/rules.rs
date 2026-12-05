@@ -3,13 +3,13 @@
 //! - the timer wheel (the engine says when the next timed rule is due);
 //! - inotify on ~/.config/os/rules (rules are re-read when a file changes), on the folders file_created
 //!   rules watch, and on the collections folder (os-collections' journal says which collection changed);
-//! - the battery from os-power's file (read at most once a minute), the network from the top bar's
-//!   status (bar/net.rs), idle and resume from hypridle through `os-ctl rules idle|resume`.
+//! - the battery from the power file (crate::power: inotify, a change wakes the engine), the network
+//!   from the top bar's status (bar/net.rs), idle and resume from hypridle through `os-ctl rules idle|resume`.
 //!
 //! At rest the thread sleeps until something is due: the next timed rule, local midnight when a rule
 //! waits for a new day, or a wake (window change, inotify, an inbox command). It polls only for what has
-//! no event: the network while a rule triggers on it (NET_EVERY), the battery while one triggers on it
-//! and a watched folder that does not exist yet (POWER_EVERY).
+//! no event: the network while a rule triggers on it (NET_EVERY) and a watched folder that does not exist
+//! yet (DIR_EVERY).
 //!
 //! An agent prompt never carries outside values (file names, window classes) as words: os-rules
 //! `fill_agent` hands them over as quoted data the prompt says has no authority. A rule the engine stops
@@ -40,9 +40,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// The network status is looked at this often while a rule triggers on it.
 const NET_EVERY: Duration = Duration::from_secs(15);
-/// The battery file is read at most this often (and polled this often while a rule triggers on it);
-/// a watched folder that does not exist is looked for this often.
-const POWER_EVERY: Duration = Duration::from_secs(60);
+/// A watched folder that does not exist is looked for this often.
+const DIR_EVERY: Duration = Duration::from_secs(60);
 
 /// What the rules need polled: the shortest interval, or None when events cover everything.
 fn poll_every(rules: &[Rule], missing_dirs: bool) -> Option<Duration> {
@@ -50,8 +49,7 @@ fn poll_every(rules: &[Rule], missing_dirs: bool) -> Option<Duration> {
     if on().any(|r| matches!(r.trigger, Trigger::Network(_))) {
         return Some(NET_EVERY);
     }
-    let power = on().any(|r| matches!(r.trigger, Trigger::BatteryBelow(_) | Trigger::BatteryAbove(_) | Trigger::Charging(_)));
-    (power || missing_dirs).then_some(POWER_EVERY)
+    missing_dirs.then_some(DIR_EVERY)
 }
 
 /// Milliseconds until the next local midnight after `now`.
@@ -92,6 +90,10 @@ impl Rules {
         let (tx, in_rx) = channel();
         let (ui_tx, rx) = crate::wake::channel();
         let wake = Wake::new();
+        // A change of the battery wakes the engine (battery and charging triggers, deferred jobs).
+        let w = wake.clone();
+        crate::power::start();
+        crate::power::subscribe(move |_| w.ring());
         // Every change of the window view wakes the engine (a window opened, the workspace changed).
         let watch = view.watch();
         let w = wake.clone();
@@ -265,13 +267,11 @@ struct Worker {
     fresh: HashSet<PathBuf>,
     defs: Vec<crate::workspaces::WsDef>,
     defs_mtime: Option<SystemTime>,
-    power: Option<(bool, u8)>,
-    power_read: Option<Instant>,
     journal_seq: u64,
     reload: bool,
     /// The folders file_created rules want watched.
     dirs: HashSet<PathBuf>,
-    /// When the rules were last read (a missing folder is looked for again after POWER_EVERY).
+    /// When the rules were last read (a missing folder is looked for again after DIR_EVERY).
     loaded: Instant,
     /// The budget as last saved, and the cap file's time (Settings writes it).
     saved_budget: Budget,
@@ -301,8 +301,6 @@ impl Worker {
             fresh: HashSet::new(),
             defs: Vec::new(),
             defs_mtime: None,
-            power: None,
-            power_read: None,
             journal_seq: os_collections::Store::open().journal().last_seq(),
             reload: true,
             dirs: HashSet::new(),
@@ -474,7 +472,7 @@ impl Worker {
             unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
             self.wake.drain();
             // Folders that did not exist (or were removed) are looked for again now and then.
-            if missing && self.loaded.elapsed() >= POWER_EVERY {
+            if missing && self.loaded.elapsed() >= DIR_EVERY {
                 self.reload = true;
             }
         }
@@ -483,10 +481,7 @@ impl Worker {
     }
 
     fn snapshot(&mut self) -> Snapshot {
-        if self.power_read.map_or(true, |t| t.elapsed() >= POWER_EVERY) {
-            self.power_read = Some(Instant::now());
-            self.power = read_power();
-        }
+        let power = read_power();
         self.reload_defs();
         let view = self.view.view();
         let ws = view.monitors.iter().find(|m| m.focused).map(|m| m.active_ws);
@@ -506,8 +501,8 @@ impl Worker {
             workspace,
             focused: view.windows.iter().find(|w| w.focus == 0).map(|w| w.class.to_lowercase()),
             running: view.windows.iter().map(|w| w.class.to_lowercase()).filter(|c| !c.is_empty()).collect(),
-            battery: self.power.map(|(_, b)| b),
-            charging: self.power.map(|(ac, _)| ac),
+            battery: power.map(|(_, b)| b),
+            charging: power.map(|(ac, _)| ac),
             online,
         }
     }
@@ -698,12 +693,10 @@ fn tilde(p: &Path, home: &Path) -> String {
     }
 }
 
-/// The power file os-power keeps: (on AC, battery percent); None without a battery.
+/// The power file as crate::power last read it: (on AC, battery percent); None without a battery.
 fn read_power() -> Option<(bool, u8)> {
-    let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("os/power");
-    let line = std::fs::read_to_string(path).ok()?;
-    let (ac, battery, _) = crate::bar::power::parse(&line)?;
-    Some((ac, battery.min(100) as u8))
+    let r = crate::power::reading()?;
+    Some((r.ac, r.percent?.min(100) as u8))
 }
 
 /// Runs a program and waits (at most 10 s) for it to succeed.
@@ -837,8 +830,8 @@ mod tests {
         let r = |t: serde_json::Value| Rule::parse(&json!({ "name": "x", "trigger": t, "actions": [ { "type": "notify", "text": "x" } ] }), Path::new("/home/u")).unwrap();
         let timed = r(json!({ "type": "time", "at": "09:00" }));
         assert_eq!(poll_every(&[timed.clone(), r(json!({ "type": "login" }))], false), None, "at rest: no poll at all");
-        assert_eq!(poll_every(&[timed.clone()], true), Some(POWER_EVERY), "a missing folder is looked for");
-        assert_eq!(poll_every(&[r(json!({ "type": "battery", "below": 20 }))], false), Some(POWER_EVERY));
+        assert_eq!(poll_every(&[timed.clone()], true), Some(DIR_EVERY), "a missing folder is looked for");
+        assert_eq!(poll_every(&[r(json!({ "type": "battery", "below": 20 }))], false), None, "the battery is evented");
         assert_eq!(poll_every(&[r(json!({ "type": "network", "up": false }))], false), Some(NET_EVERY));
         let mut off = r(json!({ "type": "network", "up": false }));
         off.enabled = false;

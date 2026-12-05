@@ -102,6 +102,8 @@ mod queue;
 mod doorbell;
 mod overview;
 mod portable;
+mod power;
+mod powerwatch;
 mod present;
 mod presence;
 mod rail;
@@ -1511,6 +1513,10 @@ impl Shell {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // The session's power watcher (os-session starts it beside the shell): no window, no GPUI.
+    if std::env::args().nth(1).as_deref() == Some("--power-watch") {
+        std::process::exit(powerwatch::run());
+    }
     timeline::start();
     cachecap::spawn();
     gpui_platform::application().run(|cx: &mut App| {
