@@ -117,6 +117,7 @@ pub(crate) enum Word {
     Nothing,
     CantOpen,
     Lap,
+    NoLaps,
 }
 
 pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
@@ -151,6 +152,8 @@ pub(crate) fn word(w: Word, lang: Lang) -> &'static str {
         (Word::CantOpen, Lang::Tr) => "Açılamadı",
         (Word::Lap, Lang::En) => "Lap",
         (Word::Lap, Lang::Tr) => "Tur",
+        (Word::NoLaps, Lang::En) => "Laps show here while it runs",
+        (Word::NoLaps, Lang::Tr) => "Turlar çalışırken burada görünür",
     }
 }
 

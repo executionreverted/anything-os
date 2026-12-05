@@ -175,7 +175,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let number = match stacked {
             _ if readout && dotmatrix::width_for(chars, METRIC_MIN_DOT) <= room => {
                 // No label and no icon: the head line takes no height, the numerals take it.
-                let head_h = if props::s(el, "label").is_empty() && props::s(el, "icon").is_empty() { 8.0 } else { 40.0 };
+                let head_h = if props::s(el, "label").is_empty() && props::s(el, "icon").is_empty() { 4.0 } else { 40.0 };
                 let hi = ((bh - head_h - line) / (7.0 * ROW)).clamp(3.0, 9.0);
                 self.numeral(el, path, &value, self.fit_dot(chars, room, METRIC_MIN_DOT, hi), color)
             }
@@ -185,7 +185,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         // On a sans figure the unit sits on its baseline, not its line's foot.
         let foot = stacked.filter(|_| !readout).map_or(0.0, |s| s * 0.12);
         let hero = div().flex().items_end().gap(px(8.0)).child(number).children(self.unit(el).map(|u| u.pb(px(foot))));
-        div().flex().flex_col().gap(px(8.0)).child(head).child(hero).children(delta_line).into_any_element()
+        // No label and no icon: no empty head line over the figure.
+        let bare = props::s(el, "label").is_empty() && props::s(el, "icon").is_empty();
+        div().flex().flex_col().gap(px(8.0)).when(!bare, |d| d.child(head)).child(hero).children(delta_line).into_any_element()
     }
 
     pub(crate) fn delta(&self, el: &Value, path: &str) -> AnyElement {

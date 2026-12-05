@@ -580,6 +580,10 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let fit = ((room + RECORD_GAP) / (RECORD_ROW + RECORD_GAP)).floor().max(0.0) as usize;
         let lang = self.sc.lang;
+        if laps.is_empty() {
+            // No laps yet: one quiet line says what the room is for.
+            return div().h(px(RECORD_ROW)).flex().items_center().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.faint).child(word(Word::NoLaps, lang)).into_any_element();
+        }
         let rows = lap_splits(laps).into_iter().rev().take(fit).map(|(n, split, total)| {
             div()
                 .h(px(RECORD_ROW))
