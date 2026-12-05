@@ -1,6 +1,6 @@
 //! Esc closes the innermost open thing first. Everything the shell can have open above the desktop is a
 //! layer of one stack, bottom to top (`stack`): the focus view, the conversation panel, the open input,
-//! the Island's top segments (Settings, the launcher, the conversations, the artifacts, the Tape, the
+//! a workspace notice with its review open (wsui.rs: an agent's proposal and its diff), the Island's top segments (Settings, the launcher, the conversations, the artifacts, the Tape, the
 //! catalog, the shortcuts, the Queue, the away card, the model error), the input's @ picker, a context
 //! menu and its row being edited, and a top bar dropdown. Esc pops the top one, and only that one.
 //!
@@ -28,6 +28,8 @@ pub(crate) enum Layer {
     Voice,
     /// The open input.
     Input,
+    /// A workspace notice with its review (the diff) open (wsui.rs).
+    Notice,
     Away,
     ModelError,
     Queue,
@@ -54,6 +56,7 @@ pub(crate) struct Open {
     pub expanded: bool,
     pub voice: bool,
     pub input: bool,
+    pub notice: bool,
     pub away: bool,
     pub model_error: bool,
     pub queue: bool,
@@ -76,6 +79,7 @@ pub(crate) fn stack(o: &Open) -> Vec<Layer> {
         (o.expanded, Layer::Expanded),
         (o.voice, Layer::Voice),
         (o.input, Layer::Input),
+        (o.notice, Layer::Notice),
         (o.away, Layer::Away),
         (o.model_error, Layer::ModelError),
         (o.queue, Layer::Queue),
@@ -148,6 +152,7 @@ impl Shell {
             expanded: self.desk.expanded.as_ref().is_some_and(|e| !e.closing),
             voice: self.island.voice.up(),
             input: self.desk.typing,
+            notice: self.notice_review_open(),
             away: top == Some(Top::Away) && self.away.card.is_some(),
             model_error: top == Some(Top::ModelError) && self.model_err.open.is_some(),
             queue: self.island.queue.open,
@@ -205,6 +210,7 @@ impl Shell {
             Layer::Away => {
                 self.away_key("escape");
             }
+            Layer::Notice => self.close_notice_review(),
             Layer::Input => self.close_input(),
             Layer::Voice => {
                 self.dismiss_voice();
@@ -275,6 +281,9 @@ mod tests {
         let o = Open { menu: true, menu_edit: true, settings: true, ..Open::default() };
         assert_eq!(stack(&o), vec![Layer::Settings, Layer::Menu, Layer::MenuEdit]);
         assert!(stack(&Open { menu_edit: true, ..Open::default() }).is_empty());
+        // A proposal's review popped up while typing: Esc closes the card first, then the input.
+        let o = Open { voice: true, input: true, notice: true, ..Open::default() };
+        assert_eq!(stack(&o), vec![Layer::Voice, Layer::Input, Layer::Notice]);
         // The focus view is the bottom of everything.
         let o = Open { expanded: true, queue: true, ..Open::default() };
         assert_eq!(stack(&o), vec![Layer::Expanded, Layer::Queue]);

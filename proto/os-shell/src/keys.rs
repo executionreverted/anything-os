@@ -137,6 +137,17 @@ impl Shell {
                 return;
             }
         }
+        // A workspace notice's open review on top (escape.rs): the arrows, Page Up/Down, Space, Home and
+        // End scroll its diff (wsui.rs). The open input keeps its own arrows.
+        if !self.desk.typing
+            && !(m.control || m.alt || m.platform)
+            && crate::escape::stack(&self.open_layers(cx)).last() == Some(&crate::escape::Layer::Notice)
+            && self.notice_scroll_key(key)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // While a permission ask is pending the keyboard belongs to it: nothing is typed into the input
         // (the input waits, locked, and continues after the decision).
         if self.permission.is_some() {

@@ -6,12 +6,36 @@
 use crate::i18n::Upper;
 use crate::workspaces::{os_ws, Notice, NoticeKind};
 use crate::{apps, i18n, style, Shell};
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use gpui::{div, point, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
+use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::look;
 use os_ui::motion::{ramp, Preset, Presence};
+use std::collections::HashMap;
 
 const NOTICE_W: f32 = 380.0;
-const DIFF_LINES: usize = 16;
+/// The card's padding and the space between its parts.
+const PAD: f32 = 14.0;
+/// The card's 1 px edge, inside its height.
+const BORDER: f32 = 1.0;
+const PART_GAP: f32 = 8.0;
+/// The notice's sentence: 13 px sans on 18 px lines, about this many characters to a line.
+const TEXT_LINE: f32 = 18.0;
+const TEXT_CHARS: usize = 44;
+/// A diff row: 10 px mono on 14 px lines, hard-wrapped at the card's width; at most this many rows
+/// show, the rest scroll.
+const DIFF_ROW: f32 = 14.0;
+const DIFF_ROWS: usize = 16;
+/// The fewest diff rows a card keeps when the screen is short.
+const DIFF_MIN_ROWS: usize = 3;
+/// Advance of a mono 10 px character.
+const MONO_10: f32 = 6.2;
+/// Lines of an error a card shows.
+const ERROR_LINES: usize = 3;
+/// The keys (queue.rs's size).
+const KEY_W: f32 = 30.0;
+const KEY_H: f32 = 24.0;
+/// Room kept free above the stack, under the dock surface's top edge.
+const TOP_ROOM: f32 = 16.0;
 
 /// Space above each notice card in the stack.
 const CARD_GAP: f32 = 8.0;
@@ -28,11 +52,18 @@ struct Card {
 /// (CLOSE), the others moving up or down with it. Stepped in the dock frame that draws them.
 pub(crate) struct WsMotion {
     cards: Vec<Card>,
+    /// Each card's diff scroll, by notice id.
+    scrolls: HashMap<u64, ScrollHandle>,
 }
 
 impl WsMotion {
     pub fn new() -> Self {
-        Self { cards: Vec::new() }
+        Self { cards: Vec::new(), scrolls: HashMap::new() }
+    }
+
+    /// The newest card on screen with its review open (a diff): the one Esc closes and the keys scroll.
+    fn review(&self) -> Option<u64> {
+        self.cards.iter().rev().find(|c| c.live && c.notice.diff.is_some()).map(|c| c.notice.id)
     }
 
     /// Something moved in the last dock frame.
@@ -60,7 +91,103 @@ impl WsMotion {
             c.presence.step(c.live, reduce);
         }
         self.cards.retain(|c| c.presence.visible());
+        let ids: Vec<u64> = self.cards.iter().map(|c| c.notice.id).collect();
+        self.scrolls.retain(|id, _| ids.contains(id));
     }
+}
+
+/// A diff line as rows `cols` characters wide: the sign, a space and the text, hard-wrapped (a file
+/// line has no spaces to break at), continuation rows indented under the text.
+pub(crate) fn diff_rows(sign: char, line: &str, cols: usize) -> Vec<String> {
+    let room = cols.saturating_sub(2).max(1);
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return vec![sign.to_string()];
+    }
+    chars
+        .chunks(room)
+        .enumerate()
+        .map(|(i, c)| format!("{} {}", if i == 0 { sign } else { ' ' }, c.iter().collect::<String>()))
+        .collect()
+}
+
+/// Text hard-wrapped at `cols` characters, at most `max` rows (the last one cut with an ellipsis).
+fn wrap_rows(text: &str, cols: usize, max: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().filter(|c| *c != '\n').collect();
+    let mut rows: Vec<String> = chars.chunks(cols.max(1)).map(|c| c.iter().collect()).collect();
+    if rows.len() > max {
+        rows.truncate(max);
+        if let Some(last) = rows.last_mut() {
+            last.pop();
+            last.push('…');
+        }
+    }
+    rows
+}
+
+/// How a notice card is laid out: its sentence's lines, its diff rows (sign, text) and how many of
+/// them show (the rest scroll), its error rows, and its height, which fits in `max_h`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CardLayout {
+    pub text_lines: usize,
+    pub rows: Vec<(char, String)>,
+    pub shown: usize,
+    pub empty_diff: bool,
+    pub error: Vec<String>,
+    pub keys: bool,
+    pub h: f32,
+}
+
+/// The diff's width in mono 10 px characters.
+fn diff_cols() -> usize {
+    ((NOTICE_W - 2.0 * PAD) / MONO_10).floor() as usize
+}
+
+pub(crate) fn card_layout(text: &str, diff: Option<&[(char, String)]>, keys: bool, error: Option<&str>, max_h: f32) -> CardLayout {
+    let cols = diff_cols();
+    let text_lines = text.chars().count().div_ceil(TEXT_CHARS).max(1);
+    let rows: Vec<(char, String)> = diff
+        .into_iter()
+        .flatten()
+        .flat_map(|(sign, line)| diff_rows(*sign, line, cols).into_iter().map(move |r| (*sign, r)))
+        .collect();
+    let empty_diff = diff.is_some_and(|d| d.is_empty());
+    let error = error.map(|e| wrap_rows(e, cols, ERROR_LINES)).unwrap_or_default();
+    // Every part but the diff, with the gaps between the parts.
+    let mut parts = vec![text_lines as f32 * TEXT_LINE];
+    if empty_diff {
+        parts.push(DIFF_ROW);
+    }
+    if !error.is_empty() {
+        parts.push(error.len() as f32 * DIFF_ROW);
+    }
+    if keys {
+        parts.push(KEY_H);
+    }
+    let fixed = |n: usize| 2.0 * (PAD + BORDER) + parts.iter().sum::<f32>() + PART_GAP * (n - 1) as f32;
+    let shown = if rows.is_empty() {
+        0
+    } else {
+        let room = ((max_h - fixed(parts.len() + 1)) / DIFF_ROW).floor().max(0.0) as usize;
+        rows.len().min(DIFF_ROWS).min(room.max(DIFF_MIN_ROWS))
+    };
+    let h = if shown > 0 { fixed(parts.len() + 1) + shown as f32 * DIFF_ROW } else { fixed(parts.len()) };
+    CardLayout { text_lines, rows, shown, empty_diff, error, keys, h }
+}
+
+/// Where a key moves a scroll area that stands at `y` of `max` with a page of `page` px; None: not a
+/// scrolling key.
+pub(crate) fn scroll_to(key: &str, y: f32, max: f32, page: f32) -> Option<f32> {
+    let to = match key {
+        "up" => y - DIFF_ROW,
+        "down" => y + DIFF_ROW,
+        "pageup" => y - page.max(DIFF_ROW),
+        "pagedown" | "space" => y + page.max(DIFF_ROW),
+        "home" => 0.0,
+        "end" => max,
+        _ => return None,
+    };
+    Some(to.clamp(0.0, max.max(0.0)))
 }
 
 /// One intent workspace in the top bar.
@@ -86,24 +213,23 @@ pub fn host_of(url: &str) -> String {
     host.split(':').next().unwrap_or("").to_lowercase()
 }
 
-fn key(id: impl Into<SharedString>, label: &str) -> gpui::Stateful<gpui::Div> {
+/// A notice's key, as the Queue's (queue.rs): an icon, its words in the tooltip. `primary`: the key
+/// that says yes for the user, its icon in the action colour.
+fn key(id: impl Into<SharedString>, glyph: Icon, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
         .flex_none()
-        .h(px(24.0))
-        .px(px(9.0))
+        .w(px(KEY_W))
+        .h(px(KEY_H))
         .flex()
         .items_center()
-        .rounded(px(7.0))
+        .justify_center()
+        .rounded(px(style::RADIUS_KEY))
         .bg(style::key())
-        .border_1()
-        .border_color(style::cap())
-        .font_family(style::mono())
-        .text_size(px(10.0))
-        .text_color(style::text())
         .cursor_pointer()
-        .hover(|s| s.border_color(style::edge_lit()))
-        .child(label.upper())
+        .hover(|s| s.bg(style::key_hover()))
+        .tooltip(tip(label.to_string()))
+        .child(icon(glyph, 12.0, if primary { style::accent() } else { style::text() }))
 }
 
 /// Consent rows in the shell's settings panel: (key, i18n label) and each value's i18n key.
@@ -238,6 +364,7 @@ impl Shell {
     fn render_notices(&mut self, vw: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut total = 0.0;
+        let mut built = Vec::new();
         let notices: Vec<(Notice, f32, bool)> = self.ws.ui.cards.iter().map(|c| (c.notice.clone(), c.presence.get(), c.live)).collect();
         for (Notice { id, kind, ws, diff, error, until }, p, live) in notices {
             let sticky = until.is_none();
@@ -248,7 +375,7 @@ impl Shell {
                 NoticeKind::Prepared { entry, .. } => {
                     let (w1, w2, entry) = (ws_name.clone(), ws_name.clone(), entry.to_string());
                     keys.push(
-                        key(format!("n-undo-{id}"), i18n::t("ws_undo"))
+                        key(format!("n-undo-{id}"), Icon::Undo, i18n::t("ws_undo"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -263,7 +390,7 @@ impl Shell {
                             .into_any_element(),
                     );
                     keys.push(
-                        key(format!("n-dont-{id}"), i18n::t("ws_dont"))
+                        key(format!("n-dont-{id}"), Icon::Stop, i18n::t("ws_dont"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -277,7 +404,7 @@ impl Shell {
                 }
                 NoticeKind::ChangedOutside | NoticeKind::Proposal if diff.is_none() => {
                     keys.push(
-                        key(format!("n-review-{id}"), i18n::t("ws_review"))
+                        key(format!("n-review-{id}"), Icon::Eye, i18n::t("ws_review"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -293,7 +420,7 @@ impl Shell {
                     let (yes, no) = if proposal { (i18n::t("ws_accept"), i18n::t("ws_reject")) } else { (i18n::t("ws_keep"), i18n::t("ws_undo")) };
                     let (w1, w2) = (ws_name.clone(), ws_name.clone());
                     keys.push(
-                        key(format!("n-yes-{id}"), yes)
+                        key(format!("n-yes-{id}"), Icon::Check, yes, true)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -305,7 +432,7 @@ impl Shell {
                             .into_any_element(),
                     );
                     keys.push(
-                        key(format!("n-no-{id}"), no)
+                        key(format!("n-no-{id}"), if proposal { Icon::Close } else { Icon::Undo }, no, false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -319,7 +446,7 @@ impl Shell {
                 }
                 NoticeKind::ConsentMismatch => {
                     keys.push(
-                        key(format!("n-settings-{id}"), i18n::t("app_settings"))
+                        key(format!("n-settings-{id}"), Icon::Settings, i18n::t("app_settings"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -335,7 +462,7 @@ impl Shell {
                 NoticeKind::OpenUrl(url) => {
                     let url = url.clone();
                     keys.push(
-                        key(format!("n-open-{id}"), i18n::t("m_open"))
+                        key(format!("n-open-{id}"), Icon::ExternalLink, i18n::t("m_open"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -351,7 +478,7 @@ impl Shell {
                 NoticeKind::Cleaned { entries, .. } => {
                     let entries = entries.clone();
                     keys.push(
-                        key(format!("n-undo-{id}"), i18n::t("ws_undo"))
+                        key(format!("n-undo-{id}"), Icon::Undo, i18n::t("ws_undo"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -366,7 +493,7 @@ impl Shell {
                 NoticeKind::ComposeFailed(_) => {
                     let ws = ws_name.clone();
                     keys.push(
-                        key(format!("n-retry-{id}"), i18n::t("retry"))
+                        key(format!("n-retry-{id}"), Icon::Refresh, i18n::t("retry"), false)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -382,7 +509,7 @@ impl Shell {
             }
             if sticky {
                 keys.push(
-                    key(format!("n-close-{id}"), i18n::t("close"))
+                    key(format!("n-close-{id}"), Icon::ChevronDown, i18n::t("close"), false)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _e, _w, cx| {
@@ -394,31 +521,56 @@ impl Shell {
                         .into_any_element(),
                 );
             }
-            let diff_rows: Vec<AnyElement> = diff
+            built.push((id, p, live, text, diff, error, keys));
+        }
+        // The newest card (the bottom one) is fitted first; the ones above take what room is left.
+        let mut room = bottom - TOP_ROOM;
+        let mut layouts: Vec<CardLayout> = built
+            .iter()
+            .rev()
+            .map(|(_, p, _, text, diff, error, keys)| {
+                let l = card_layout(text, diff.as_deref(), !keys.is_empty(), error.as_deref(), room - CARD_GAP);
+                room -= (l.h + CARD_GAP) * p.max(0.0);
+                l
+            })
+            .collect();
+        layouts.reverse();
+        for ((id, p, live, text, _, _, keys), l) in built.into_iter().zip(layouts) {
+            let scroll = self.ws.ui.scrolls.entry(id).or_default().clone();
+            let rows: Vec<AnyElement> = l
+                .rows
                 .iter()
-                .flatten()
-                .take(DIFF_LINES)
-                .map(|(sign, line)| {
+                .map(|(sign, row)| {
                     div()
+                        .flex_none()
+                        .h(px(DIFF_ROW))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .font_family(style::mono())
                         .text_size(px(10.0))
-                        .text_color(if *sign == '+' { style::text() } else { style::faint() })
-                        .child(format!("{sign} {line}"))
+                        .line_height(px(DIFF_ROW))
+                        .text_color(if *sign == '-' { style::faint() } else { style::text() })
+                        .child(row.clone())
                         .into_any_element()
                 })
                 .collect();
-            let empty_diff = diff.as_ref().map_or(false, |d| d.is_empty());
-            let h = 34.0
-                + (text.chars().count() as f32 / 48.0).ceil() * 18.0
-                + if keys.is_empty() { 0.0 } else { 32.0 }
-                + diff_rows.len() as f32 * 14.0
-                + if empty_diff { 14.0 } else { 0.0 }
-                + if error.is_some() { 16.0 } else { 0.0 };
+            let diff = (l.shown > 0).then(|| {
+                div()
+                    .id(SharedString::from(format!("notice-diff-{id}")))
+                    .flex_none()
+                    .h(px(l.shown as f32 * DIFF_ROW))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .children(rows)
+            });
+            let error_rows = l.error.iter().map(|e| {
+                div().flex_none().h(px(DIFF_ROW)).whitespace_nowrap().font_family(style::mono()).text_size(px(10.0)).line_height(px(DIFF_ROW)).text_color(style::muted()).child(e.clone())
+            });
             // Its share of the stack grows and shrinks with its presence; the card, pinned to the
             // share's top, rises into it from below and sinks out of it.
-            let slot = (h + CARD_GAP) * p.max(0.0);
+            let slot = (l.h + CARD_GAP) * p.max(0.0);
             total += slot;
             let card = div()
                     .id(SharedString::from(format!("notice-{id}")))
@@ -427,19 +579,30 @@ impl Shell {
                     .left_0()
                     .opacity(ramp(p, 0.2, 0.9))
                     .w(px(NOTICE_W))
-                    .p(px(14.0))
+                    .h(px(l.h))
+                    .p(px(PAD))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(PART_GAP))
                     .rounded(px(14.0))
                     .bg(style::tile())
                     .border_1()
                     .border_color(style::edge())
-                    .child(div().font_family(style::sans()).text_size(px(13.0)).line_height(px(18.0)).text_color(style::text()).child(text))
-                    .children(diff_rows)
-                    .when(empty_diff, |d| d.child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_no_change").upper())))
-                    .when_some(error, |d, e| d.child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(e)))
-                    .when(!keys.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.0)).children(keys)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(l.text_lines as f32 * TEXT_LINE))
+                            .overflow_hidden()
+                            .font_family(style::sans())
+                            .text_size(px(13.0))
+                            .line_height(px(TEXT_LINE))
+                            .text_color(style::text())
+                            .child(text),
+                    )
+                    .children(diff)
+                    .when(l.empty_diff, |d| d.child(div().flex_none().h(px(DIFF_ROW)).font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_no_change").upper())))
+                    .children(error_rows)
+                    .when(l.keys, |d| d.child(div().flex_none().h(px(KEY_H)).flex().gap(px(6.0)).children(keys)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()));
             cards.push(
                 div()
@@ -455,6 +618,7 @@ impl Shell {
             );
         }
         let x = vw - 24.0 - NOTICE_W;
+        // The input region: the whole stack, so every key and the diff take the pointer.
         self.desk.hit.push((x, bottom - total, NOTICE_W, total));
         div()
             .absolute()
@@ -468,11 +632,92 @@ impl Shell {
             .children(cards)
             .into_any_element()
     }
+
+    /// A card with its review open is up (escape.rs: Esc closes it).
+    pub(crate) fn notice_review_open(&self) -> bool {
+        self.ws.ui.review().is_some()
+    }
+
+    /// Esc: the newest card with its review open goes (the proposal stays, as with its close key).
+    pub(crate) fn close_notice_review(&mut self) {
+        if let Some(id) = self.ws.ui.review() {
+            self.ws.dismiss(id);
+        }
+    }
+
+    /// The arrows, Page Up/Down, Space, Home and End scroll the open review's diff. True when taken.
+    pub(crate) fn notice_scroll_key(&mut self, key: &str) -> bool {
+        let Some(h) = self.ws.ui.review().and_then(|id| self.ws.ui.scrolls.get(&id)) else { return false };
+        let (y, max) = (-f32::from(h.offset().y), f32::from(h.max_offset().y));
+        let page = f32::from(h.bounds().size.height) - DIFF_ROW;
+        let Some(to) = scroll_to(key, y, max, page) else { return false };
+        h.set_offset(point(px(0.0), px(-to)));
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::host_of;
+    use super::*;
+
+    fn diff(n: usize, len: usize) -> Vec<(char, String)> {
+        (0..n).map(|i| ('+', format!("{i}{}", "x".repeat(len)))).collect()
+    }
+
+    #[test]
+    fn a_long_diff_line_wraps_inside_the_card() {
+        let cols = diff_cols();
+        let line = "brief = \"A workspace for development: code, terminals, repos and the docs that go with them\"";
+        let rows = diff_rows('+', line, cols);
+        assert!(rows.len() > 1);
+        assert!(rows.iter().all(|r| r.chars().count() <= cols), "{rows:?}");
+        assert!(rows[0].starts_with("+ brief"));
+        assert!(rows[1].starts_with("  "));
+        assert_eq!(rows.iter().map(|r| r[2..].to_string()).collect::<String>(), line);
+        assert_eq!(diff_rows('+', "", cols), vec!["+".to_string()]);
+        // Every row fits the card's inner width.
+        assert!(cols as f32 * MONO_10 <= NOTICE_W - 2.0 * PAD);
+    }
+
+    #[test]
+    fn a_proposal_card_fits_the_screen_and_scrolls_the_rest() {
+        let text = "The agent suggests a change to dev";
+        // A short diff shows whole, keys included.
+        let l = card_layout(text, Some(&diff(5, 10)), true, None, 600.0);
+        assert_eq!((l.shown, l.rows.len()), (5, 5));
+        assert_eq!(l.h, 2.0 * (PAD + BORDER) + TEXT_LINE + PART_GAP + 5.0 * DIFF_ROW + PART_GAP + KEY_H);
+        // A long one shows DIFF_ROWS and scrolls the rest.
+        let l = card_layout(text, Some(&diff(40, 10)), true, None, 600.0);
+        assert_eq!((l.shown, l.rows.len()), (DIFF_ROWS, 40));
+        assert!(l.h <= 600.0);
+        // A short screen: fewer rows, the card still fits, its keys still there.
+        let l = card_layout(text, Some(&diff(40, 10)), true, None, 200.0);
+        assert!(l.h <= 200.0, "{}", l.h);
+        assert!(l.shown >= DIFF_MIN_ROWS && l.shown < DIFF_ROWS);
+        assert!(l.keys);
+        // Wrapped lines count as rows.
+        let l = card_layout(text, Some(&diff(2, 200)), true, None, 600.0);
+        assert!(l.rows.len() > 2);
+        // Without a diff: the sentence and the keys.
+        let l = card_layout(text, None, true, None, 600.0);
+        assert_eq!(l.h, 2.0 * (PAD + BORDER) + TEXT_LINE + PART_GAP + KEY_H);
+        let l = card_layout(text, Some(&[]), true, Some(&"e".repeat(500)), 600.0);
+        assert!(l.empty_diff);
+        assert_eq!(l.error.len(), ERROR_LINES);
+        assert!(l.error.last().unwrap().ends_with('…'));
+    }
+
+    #[test]
+    fn keys_scroll_the_diff_within_its_range() {
+        assert_eq!(scroll_to("down", 0.0, 100.0, 50.0), Some(DIFF_ROW));
+        assert_eq!(scroll_to("up", 0.0, 100.0, 50.0), Some(0.0));
+        assert_eq!(scroll_to("pagedown", 80.0, 100.0, 50.0), Some(100.0));
+        assert_eq!(scroll_to("pageup", 80.0, 100.0, 50.0), Some(30.0));
+        assert_eq!(scroll_to("end", 0.0, 100.0, 50.0), Some(100.0));
+        assert_eq!(scroll_to("home", 70.0, 100.0, 50.0), Some(0.0));
+        assert_eq!(scroll_to("down", 0.0, 0.0, 50.0), Some(0.0));
+        assert_eq!(scroll_to("a", 0.0, 100.0, 50.0), None);
+    }
 
     #[test]
     fn hosts() {
