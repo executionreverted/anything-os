@@ -33,7 +33,7 @@ depends=(
   wayland libxkbcommon libxkbcommon-x11 vulkan-icd-loader mesa fontconfig freetype2 alsa-lib dbus polkit
   pipewire pipewire-pulse pipewire-alsa wireplumber rtkit gnome-keyring libnotify
   # what the shell and the scripts call
-  bash jq grim slurp satty wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
+  bash jq grim slurp wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
   ffmpeg librsvg udisks2 unzip 7zip pacman-contrib
   # terminal tools (os-theme renders their colours: starship, bat, lazygit, fzf, eza), the colour picker, and
   # OCR/QR/recording for screenshots
@@ -113,9 +113,9 @@ sha256sums=('SKIP'
 
 # The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
 _crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-workspaces os-sound
-         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk)
+         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap)
 _bins=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop
-       os-proof os-update os-stt os-bell os-view os-monitor os-disk)
+       os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap)
 
 prepare() {
   cd "$_srcname"

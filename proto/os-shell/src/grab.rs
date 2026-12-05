@@ -13,7 +13,8 @@
 //! (off, microphone, system). Shift+Print (full) and Super+Print (window) take at once, no picker.
 //!
 //! A screenshot lands in ~/Pictures/Screenshots as `Screenshot_YYYY-MM-DD_HH-MM-SS[_app].png` (a free
-//! name, never over a file), goes to the clipboard and shows its card in the Island (capture.rs); an
+//! name, never over a file) and goes to the clipboard; one taken in the picker then opens in os-snap
+//! to annotate, one taken at once (Shift+Print, Super+Print) shows its card in the Island (capture.rs); an
 //! ask goes to ~/.cache/os/ask and into the composer as an image. Nothing here asks for frames: the
 //! picker redraws on input only. Nothing is captured while the screen is locked, and a recording pauses
 //! when it locks.
@@ -670,12 +671,12 @@ impl Shell {
         let geo = mon.is_some().then_some(whole);
         match (purpose, mode) {
             // Shift+Print: the focused monitor, now.
-            (Purpose::Shot, Mode::Screen) => self.run_take(Source::Live(geo), Use::Shot, None, None, false, cx),
+            (Purpose::Shot, Mode::Screen) => self.run_take(Source::Live(geo), Use::Shot, None, None, false, false, cx),
             // Super+Print: the focused window, now.
             (Purpose::Shot, Mode::Window) => match self.grab.wins.first().cloned() {
                 Some(w) => {
                     let geo = w.rect.geometry((monitor.x, monitor.y));
-                    self.run_take(Source::Live(Some(geo)), Use::Shot, Some(w.class), None, false, cx);
+                    self.run_take(Source::Live(Some(geo)), Use::Shot, Some(w.class), None, false, false, cx);
                 }
                 None => self.capture_error("no_window"),
             },
@@ -772,15 +773,19 @@ impl Shell {
                 };
                 // The still is read by the save; it goes after it.
                 let settle = matches!(src, Source::Live(_));
-                self.run_take(src, use_, app, frozen.map(|f| f.path), settle, cx);
+                // A shot picked here opens in the editor (os-snap) once saved.
+                let edit = use_ == Use::Shot && crate::bar::has("os-snap");
+                self.run_take(src, use_, app, frozen.map(|f| f.path), settle, edit, cx);
             }
         }
     }
 
     /// Saves a take off the UI thread (a live one once the picker is gone), then shows its card (a
     /// screenshot, also copied) or attaches it (an ask). `trash`: the still, removed after the save.
-    /// `settle`: a live take from the picker waits for its surface to go.
-    fn run_take(&mut self, src: Source, use_: Use, app: Option<String>, trash: Option<PathBuf>, settle: bool, cx: &mut Context<Self>) {
+    /// `settle`: a live take from the picker waits for its surface to go. `edit`: a screenshot opens in
+    /// os-snap instead of showing its card.
+    #[allow(clippy::too_many_arguments)]
+    fn run_take(&mut self, src: Source, use_: Use, app: Option<String>, trash: Option<PathBuf>, settle: bool, edit: bool, cx: &mut Context<Self>) {
         self.grab.busy = true;
         cx.spawn(async move |this, cx| {
             if settle {
@@ -806,7 +811,11 @@ impl Shell {
                 match saved {
                     Ok(path) if use_ == Use::Shot => {
                         crate::apps::spawn(&format!("wl-copy --type image/png < {}", crate::capture::quote(&path)));
-                        shell.captured(&path.to_string_lossy());
+                        if edit {
+                            crate::apps::spawn(&format!("os-snap {}", crate::capture::quote(&path)));
+                        } else {
+                            shell.captured(&path.to_string_lossy());
+                        }
                     }
                     Ok(path) => {
                         // The composer takes the bottom of the screen: a capture card leaves.

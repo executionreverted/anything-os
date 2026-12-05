@@ -8,7 +8,7 @@
 //! `/capture-error <reason>` (a capture failed: why, in the caption).
 //!
 //! The card: a thumbnail, what was saved (size, length), where, and keys: COPY, SAVE AS (the portal's
-//! file chooser; the file moves there), FOLDER (os-files with the file selected), EDIT (satty, images),
+//! file chooser; the file moves there), FOLDER (os-files with the file selected), EDIT (os-snap, images),
 //! ASK (an image goes to the composer as an image) and DELETE (to the trash). It hides by itself after
 //! 8 s, stays while the pointer is on it and lingers 3 s after.
 use crate::fx::Fx;
@@ -246,11 +246,11 @@ impl Shell {
         Some(Target::new(self.toast_actions().len() as f32 * (ACTION + 4.0) + THUMB_W + 300.0, TOAST_H, style::RADIUS))
     }
 
-    /// The card's keys: EDIT only for images when satty is installed; ASK only for images.
+    /// The card's keys: EDIT only for images when os-snap is installed; ASK only for images.
     fn toast_actions(&self) -> Vec<Action> {
         let image = self.capture.toast.as_ref().map_or(false, |t| t.kind == Kind::Image);
         let mut out = vec![Action::Copy, Action::SaveAs, Action::Folder];
-        if image && crate::bar::has("satty") {
+        if image && crate::bar::has("os-snap") {
             out.push(Action::Edit);
         }
         if image {
@@ -279,8 +279,8 @@ impl Shell {
             Action::SaveAs => self.save_capture_as(p, cx),
             Action::Folder if crate::bar::has("os-files") => apps::spawn(&format!("os-files {}", quote(&p))),
             Action::Folder => apps::spawn(&format!("xdg-open {}", quote(p.parent().unwrap_or(Path::new("/"))))),
-            // satty saves over the screenshot and copies the result on save.
-            Action::Edit => apps::spawn(&format!("satty --filename {f} --output-filename {f} --early-exit --copy-command wl-copy", f = quote(&p))),
+            // os-snap saves the edit beside the screenshot (`..._edited.png`); the original stays.
+            Action::Edit => apps::spawn(&format!("os-snap {}", quote(&p))),
             Action::Ask => self.attach(p),
             Action::Delete => {
                 // To the trash (undoable in Files); removed only where there is no trash.

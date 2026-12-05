@@ -67,7 +67,11 @@ switch ($Action) {
     $target = if ($env:OS_TARGET) { $env:OS_TARGET } else { '/home/cnr/os-proto/target-linux' }
     wsl -d archlinux -u cnr --cd /home/cnr -- env OS_ROOT=$wslRoot OS_TARGET=$target bash "$wslRoot/image/build-shell-linux.sh"
     $rel = '\\wsl.localhost\archlinux' + $target.Replace('/', '\') + '\release'
+<<<<<<< HEAD
     foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor", "os-disk") {
+=======
+    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor", "os-snap") {
+>>>>>>> 665469f (Capture runs through os-snap; satty is gone: a shot taken in the shell's picker (Print) is saved and copied as before, then opens in os-snap instead of its card; the card's Edit key opens os-snap (the instant Shift+Print and Super+Print shots keep their card). os-ctl rec asks os-snap for the recorder (gpu-screen-recorder when installed, else wf-recorder; a gpu-screen-recorder that cannot start falls back to wf-recorder once), runs each segment through os-snap --rec-exec (the pid is still the recorder's, so the state file, pause, stop, the recording dot and the toast work as before), floats os-snap's recording control and sends a notification with the thumbnail when the shell is not running; without the shell a picked region opens in os-snap too. Hyprland rules float the editor, pin a pinned shot on every workspace and put the recording control at the top right. os-snap joins every build and deploy list (dev.ps1, remote-restart.sh, build-image.sh, build-shell-linux.sh, PKGBUILD); satty leaves the image and the package's dependencies)
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
     # The OS's scripts, root helpers, app entries and polkit actions (remote-restart.sh installs them

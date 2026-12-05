@@ -399,6 +399,28 @@ hl.window_rule({
     center = true,
     size = { 1100, 760 },
 })
+-- os-snap: the editor and its launcher float centred over the tiled windows; a pinned shot floats on
+-- every workspace; the recording control (only without the shell) floats pinned at the top right.
+hl.window_rule({
+    name = "os-snap",
+    match = { class = "^(os-snap)$" },
+    float = true,
+    center = true,
+})
+hl.window_rule({
+    name = "os-snap-pin",
+    match = { class = "^(os-snap-pin)$" },
+    float = true,
+    pin = true,
+})
+hl.window_rule({
+    name = "os-snap-rec",
+    match = { class = "^(os-snap-rec)$" },
+    float = true,
+    pin = true,
+    no_initial_focus = true,
+    move = { "(monitor_w-window_w-16)", "64" },
+})
 hl.window_rule({
     name = "os-pip",
     match = { title = "^(Picture.?in.?[Pp]icture)$" },

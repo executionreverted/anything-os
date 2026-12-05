@@ -151,7 +151,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   hyprlock hypridle libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
   pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
-  satty wf-recorder wtype xdg-user-dirs \
+  wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
   snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
   obsidian \
@@ -180,7 +180,7 @@ echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/bin/os-mcp"
 # os-stt: on-device dictation. Its speech models are not part of the image (Settings > Sound downloads one).
-for app in os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk; do
+for app in os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/bin/$app"
 done
 

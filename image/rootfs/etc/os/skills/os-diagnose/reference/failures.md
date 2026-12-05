@@ -69,5 +69,7 @@
   terminal `os-ws --json status` (definition errors, confirmation, budget). Apps and URLs need the
   user's confirmation in Settings > Workspaces.
 - **Screenshot or recording fails.** Nothing is captured while the screen is locked; a recording
-  needs 1 GiB free and wf-recorder; the reason shows in the Island, details in
-  `$XDG_RUNTIME_DIR/os/recorder.log`.
+  needs 1 GiB free and a recorder (`os-snap --rec-engine` names it: gpu-screen-recorder, else
+  wf-recorder; a gpu-screen-recorder that cannot start falls back to wf-recorder); the reason shows in
+  the Island, details in `$XDG_RUNTIME_DIR/os/recorder.log`. Reading text in a shot needs tesseract,
+  finding codes needs zbar (os-snap says so in its panel).

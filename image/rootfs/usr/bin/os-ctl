@@ -47,7 +47,8 @@ REC_MIN_FREE=1048576
 # State ($RUN_DIR/recording, one line the shell reads, capture.rs): "<recorder pid> <unix start> <file>"
 # while a segment records (the start is shifted by the paused time), "paused <seconds so far> <file>"
 # between segments, "stopping <seconds> <file>" while it is finished. The settings of the recording
-# ($RUN_DIR/recording.meta: geo, audio, parts) let a resume record the same region. Each segment is a
+# ($RUN_DIR/recording.meta: geo, audio, parts, engine) let a resume record the same region. os-snap picks
+# the recorder (gpu-screen-recorder, else wf-recorder) and builds its command line (`os-snap --rec-exec`). Each segment is a
 # Matroska file (playable even when the recorder dies) in a hidden folder next to the final file; stop
 # joins them into one MP4 without re-encoding. Every change runs under $RUN_DIR/recording.lock.
 REC=$RUN_DIR/recording
@@ -61,6 +62,17 @@ rec_state() {
   esac
 }
 rec_meta() { sed -n "s/^$1=//p" "$REC.meta" 2>/dev/null | head -1; }
+# The recorder: os-snap's choice (gpu-screen-recorder when installed), else wf-recorder; nothing if neither.
+rec_engine() {
+  if command -v os-snap > /dev/null; then os-snap --rec-engine 2>/dev/null && return 0; fi
+  command -v wf-recorder > /dev/null && echo wf-recorder
+}
+# Without the shell (whose recording dot is the control) os-snap floats a small control: time, pause, stop.
+rec_control() {
+  shell_up && return 0
+  command -v os-snap > /dev/null || return 0
+  setsid os-snap --rec-control > /dev/null 2>&1 < /dev/null 8>&- &
+}
 # Starts the next segment under its supervisor (`rec _run`, which keeps the state file and notices a
 # recorder that ends by itself). Args: SINCE FILE.
 rec_segment() {
@@ -78,22 +90,33 @@ rec_segment() {
 }
 # A new recording of GEO ("X,Y WxH" in layout px) with AUDIO (off, mic or system).
 rec_start() {
-  local geo=$1 audio=$2 dir file stem parts
+  local geo=$1 audio=$2 dir file stem parts engine
   locked && cap_fail locked "the screen is locked"
-  command -v wf-recorder > /dev/null || cap_fail no_recorder "wf-recorder is not installed"
+  engine=$(rec_engine)
+  [ -n "$engine" ] || cap_fail no_recorder "no screen recorder is installed (gpu-screen-recorder or wf-recorder)"
   dir=$(user_dir VIDEOS Videos Recordings) && [ -w "$dir" ] || cap_fail no_folder "cannot write to the Recordings folder"
   [ "$(free_kib "$dir")" -ge $REC_MIN_FREE ] 2>/dev/null || cap_fail disk_full "less than 1 GiB free for a recording"
   file=$(free_name "$dir" "Recording_$(date +%Y-%m-%d_%H-%M-%S)" mp4)
   stem=${file##*/}
   parts="$dir/.${stem%.mp4}.parts"
   mkdir -p "$parts" || cap_fail no_folder "cannot write to the Recordings folder"
-  printf 'geo=%s\naudio=%s\nparts=%s\n' "$geo" "$audio" "$parts" > "$REC.meta"
-  if ! rec_segment "$(date +%s)" "$file"; then
+  printf 'geo=%s\naudio=%s\nparts=%s\nengine=%s\n' "$geo" "$audio" "$parts" "$engine" > "$REC.meta"
+  local started=0
+  if rec_segment "$(date +%s)" "$file"; then
+    started=1
+  elif [ "$engine" = gpu-screen-recorder ] && command -v wf-recorder > /dev/null; then
+    # gpu-screen-recorder needs a hardware encoder (not in every VM): wf-recorder takes over once.
+    rm -f "$parts"/part-*.mkv
+    sed -i 's/^engine=.*/engine=wf-recorder/' "$REC.meta"
+    rec_segment "$(date +%s)" "$file" && started=1
+  fi
+  if [ "$started" = 0 ]; then
     rm -f "$REC" "$REC.meta" "$parts"/part-*.mkv
     rmdir "$parts" 2>/dev/null
     send /rec
     cap_fail rec_failed "the recorder did not start (see $RUN_DIR/recorder.log)"
   fi
+  rec_control
 }
 # Stops a recorder: SIGINT lets it close the segment; a recorder that hangs is killed after 10 s.
 rec_halt() {
@@ -131,6 +154,10 @@ rec_finish() {
   base=${out##*/}
   ffmpeg -loglevel error -y -i "$out" -frames:v 1 -vf scale=320:-2 "$CACHE/capture/${base%.*}.png" < /dev/null
   send "/captured $out"
+  # Without the shell (which shows the card) a notification with the thumbnail says where it went.
+  if ! shell_up && command -v notify-send > /dev/null; then
+    notify-send -a os-snap -i "$CACHE/capture/${base%.*}.png" "Recording saved" "$out"
+  fi
 }
 
 case "${1:-}" in
@@ -173,7 +200,9 @@ case "${1:-}" in
     dir=$(user_dir PICTURES Pictures Screenshots) || { echo "os-ctl: cannot create the Screenshots folder" >&2; exit 1; }
     file=$(free_name "$dir" "Screenshot_$(date +%Y-%m-%d_%H-%M-%S)" png)
     grim "${args[@]}" "$file" || { rm -f "$file"; echo "os-ctl: grim failed" >&2; exit 1; }
-    wl-copy --type image/png < "$file" ;;
+    wl-copy --type image/png < "$file"
+    # A picked region opens in the editor, as the shell's picker does.
+    if [ "$mode" = region ] && command -v os-snap > /dev/null; then setsid os-snap "$file" > /dev/null 2>&1 < /dev/null & fi ;;
   ask)
     # "Ask about this": selected text (the primary selection, if it changed since the last ask) or a
     # screen region goes to the composer as an attachment (the region as an image the agent sees). The
@@ -197,7 +226,8 @@ case "${1:-}" in
     grim -g "$geo" "$file" && send "/attach $file" ;;
   rec)
     # toggle (default: stop a recording, else pick what to record), start --geo "X,Y WxH" [--audio
-    # off|mic|system] (the shell's picker runs this), pause, resume, stop. wf-recorder records; saved to
+    # off|mic|system] (the shell's picker runs this), pause, resume, stop. gpu-screen-recorder or
+    # wf-recorder records (os-snap picks, rec_engine); saved to
     # ~/Videos/Recordings. The Island and the top bar show the time while it runs, the toast the file after.
     mkdir -p "$RUN_DIR"
     op=${2:-toggle}
@@ -251,12 +281,18 @@ case "${1:-}" in
       _run)
         # Internal (rec_segment): one segment, supervised. Args: SEGMENT SINCE FILE.
         seg=$3 since=$4 file=$5
-        args=(-g "$(rec_meta geo)" -f "$seg")
-        case $(rec_meta audio) in
-          mic) args+=(--audio) ;;
-          system) sink=$(pactl get-default-sink 2>/dev/null) && [ -n "$sink" ] && args+=("--audio=$sink.monitor") ;;
-        esac
-        wf-recorder "${args[@]}" > /dev/null 2> "$RUN_DIR/recorder.log" < /dev/null &
+        engine=$(rec_meta engine)
+        if command -v os-snap > /dev/null && [ -n "$engine" ]; then
+          # os-snap builds the command line and becomes the recorder (its pid is the recorder's).
+          os-snap --rec-exec --engine "$engine" --geo "$(rec_meta geo)" --audio "$(rec_meta audio)" --out "$seg" > /dev/null 2> "$RUN_DIR/recorder.log" < /dev/null &
+        else
+          args=(-g "$(rec_meta geo)" -f "$seg")
+          case $(rec_meta audio) in
+            mic) args+=(--audio) ;;
+            system) sink=$(pactl get-default-sink 2>/dev/null) && [ -n "$sink" ] && args+=("--audio=$sink.monitor") ;;
+          esac
+          wf-recorder "${args[@]}" > /dev/null 2> "$RUN_DIR/recorder.log" < /dev/null &
+        fi
         rpid=$!
         echo "$rpid $since $file" > "$REC"
         touch "$RUN_DIR/recording.started"
