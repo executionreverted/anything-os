@@ -95,7 +95,7 @@ impl Shell {
             // "/osd <what> [value] [muted]": a hardware key changed something (os-ctl volume, mic,
             // brightness, media): the OSD shows it on the Island.
             _ if text.starts_with("/osd ") => self.osd(&text["/osd ".len()..]),
-            // "/switch next|prev|commit|cancel": the window switcher (Alt+Tab).
+            // "/switch next|prev|commit|cancel|release": the window switcher (Alt+Tab).
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
             // "/drag start|end": a window drag (Super+drag); dropped on a workspace tab it moves there.
             "/drag start" => self.bar_drag = Some(true),

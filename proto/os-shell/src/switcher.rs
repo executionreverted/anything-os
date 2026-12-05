@@ -3,7 +3,9 @@
 //! slides between them. Hyprland holds the keys: the first Tab enters the `os-switch` submap and sends
 //! `/switch next`; Tab / Shift+Tab inside it send next / prev, releasing the modifier sends
 //! `/switch commit` (the highlighted window is focused, or restored from the shelf) and Esc
-//! `/switch cancel`. A click on a window commits it and leaves the submap.
+//! `/switch cancel`. A click on a window commits it and leaves the submap. `/switch release` is the
+//! modifier's release when binds.lua could not tell whether os-switch is on: the shell commits and
+//! leaves the submap only while its strip is up.
 use crate::i18n::Sentence;
 use crate::apps::{self, OpenWindow};
 use crate::island::Target;
@@ -86,6 +88,19 @@ pub(crate) enum SwitchKey {
     Cancel,
 }
 
+/// What the switch modifier's release does (`/switch release`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Release {
+    /// The strip is up: go to the highlighted window and leave the submap.
+    Commit,
+    /// Nothing is up (an Alt release anywhere else): the submap is not touched.
+    Ignore,
+}
+
+pub(crate) fn on_release(open: bool) -> Release {
+    if open { Release::Commit } else { Release::Ignore }
+}
+
 pub(crate) fn switch_key(key: &str, shift: bool) -> Option<SwitchKey> {
     Some(match key {
         "enter" | "return" | "kp_enter" => SwitchKey::Commit,
@@ -115,6 +130,13 @@ impl Shell {
             "next" => 1,
             "prev" => -1,
             "commit" => return self.commit_switch(None),
+            "release" => {
+                if on_release(self.island.switcher.open) == Release::Commit {
+                    self.commit_switch(None);
+                    leave_submap();
+                }
+                return;
+            }
             "cancel" => {
                 self.island.switcher.open = false;
                 return;
@@ -297,6 +319,26 @@ mod tests {
         assert_eq!(switch_key("tab", true), Some(SwitchKey::Shift(-1)));
         assert_eq!((switch_key("right", false), switch_key("left", false)), (Some(SwitchKey::Shift(1)), Some(SwitchKey::Shift(-1))));
         assert_eq!(switch_key("a", false), None, "other keys are not the switcher's");
+    }
+
+    #[test]
+    fn releasing_the_modifier_commits_only_while_the_strip_is_up() {
+        assert_eq!(on_release(true), Release::Commit);
+        assert_eq!(on_release(false), Release::Ignore, "an Alt release elsewhere leaves every submap alone");
+    }
+
+    #[test]
+    fn the_release_binds_cannot_be_shadowed() {
+        // Alt+Tab firing shadows every bind whose key is still held (Alt): only a transparent release
+        // bind still runs when Alt comes up.
+        let binds = include_str!("../../../image/rootfs/etc/os/hypr/binds.lua");
+        let line = binds.lines().find(|l| l.contains("bind(key, on_switch_release")).expect("the release bind");
+        for flag in ["release = true", "ignore_mods = true", "submap_universal = true", "non_consuming = true", "transparent = true"] {
+            assert!(line.contains(flag), "{flag}: {line}");
+        }
+        assert!(binds.contains("OSCTL .. \" switch release\""), "an unreadable submap asks the shell");
+        let ctl = include_str!("../../../image/rootfs/usr/bin/os-ctl");
+        assert!(ctl.contains("next|prev|commit|cancel|release)"));
     }
 
     #[test]

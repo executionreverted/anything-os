@@ -402,6 +402,18 @@ bind_actions(true)
 -- Releasing the switch modifier commits. Hyprland matches a release against the submap its key was
 -- pressed in, and the modifier went down before the first Tab entered os-switch, so a release bind inside
 -- the submap never fires: these are submap-universal, do nothing outside os-switch, and never consume.
+-- They are transparent too: when a bind fires (Alt+Tab), Hyprland shadows every other bind whose key is
+-- still held, and Alt is held, so a plain release bind on ALT_L was shadowed and never ran (the strip
+-- stayed up until Enter). When the submap cannot be read, the shell is told and decides: it commits only
+-- while the strip is up and leaves the submap itself (os-shell switcher.rs).
+local function on_switch_release()
+    local ok, current = pcall(hl.get_current_submap)
+    if ok and current == "os-switch" then
+        switch_end("commit")()
+    elseif not ok then
+        hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " switch release"))
+    end
+end
 local released = {}
 for _, combo in ipairs(switch_keys) do
     local mods = split(combo):upper()
@@ -409,11 +421,7 @@ for _, combo in ipairs(switch_keys) do
         if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not released[mod] then
             released[mod] = true
             for _, key in ipairs(keys) do
-                bind(key, function()
-                    if hl.get_current_submap() == "os-switch" then
-                        switch_end("commit")()
-                    end
-                end, { release = true, ignore_mods = true, submap_universal = true, non_consuming = true })
+                bind(key, on_switch_release, { release = true, ignore_mods = true, submap_universal = true, non_consuming = true, transparent = true })
             end
         end
     end
