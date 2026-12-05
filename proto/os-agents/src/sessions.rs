@@ -77,12 +77,12 @@ impl Hub {
     }
 
     fn filtered_count(&self) -> usize {
-        let needle = self.filter.to_lowercase();
+        let needle = self.filter.text().to_lowercase();
         self.snap.sessions.iter().filter(|s| self.matches(s, &needle)).count()
     }
 
     pub fn rebuild_rows(&mut self) {
-        let needle = self.filter.to_lowercase();
+        let needle = self.filter.text().to_lowercase();
         let today = local(now_ms()).5;
         // Sessions are newest first, so each day is one contiguous run.
         let mut days: Vec<(i64, Vec<usize>)> = Vec::new();
@@ -204,7 +204,7 @@ impl Hub {
         }
     }
 
-    fn set_filter(&mut self, f: impl FnOnce(&mut String)) {
+    fn set_filter(&mut self, f: impl FnOnce(&mut os_ui::keyfield::KeyField)) {
         f(&mut self.filter);
         self.rebuild_rows();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -242,7 +242,21 @@ impl Hub {
     }
 
     /// Keys of the Sessions view. Returns whether the key was used.
-    pub fn sessions_key(&mut self, key: &str, alt: bool, shift: bool, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// A key for the search line (Ctrl+F): it edits like any field. True when the field took it.
+    pub fn search_field_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) -> bool {
+        use os_ui::keyfield::{AppClipboard, Keyed};
+        match self.filter.key(key, typed, m.control, m.alt, m.shift, m.platform, &mut AppClipboard(cx)) {
+            Keyed::Ignored => false,
+            Keyed::Moved => true,
+            Keyed::Changed => {
+                self.set_filter(|_| {});
+                true
+            }
+        }
+    }
+
+    pub fn sessions_key(&mut self, key: &str, m: &gpui::Modifiers, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (alt, shift) = (m.alt, m.shift);
         if alt {
             if let Some(d) = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d)) {
                 self.reader_key(d - 1, window, cx);
@@ -255,16 +269,10 @@ impl Hub {
                 "enter" | "down" => self.searching = false,
                 "escape" => {
                     self.searching = false;
-                    self.set_filter(String::clear);
+                    self.set_filter(|f| f.clear());
                 }
-                "backspace" => self.set_filter(|f| {
-                    f.pop();
-                }),
                 "tab" => self.cycle_side(shift, window, cx),
-                _ => match typed {
-                    Some(c) => self.set_filter(|f| f.push_str(&c)),
-                    None => return false,
-                },
+                _ => return self.search_field_key(key, typed.as_deref(), m, cx),
             }
             return true;
         }
@@ -290,7 +298,7 @@ impl Hub {
                 } else if self.reader.open {
                     self.hide_reader(window, cx);
                 } else if !self.filter.is_empty() {
-                    self.set_filter(String::clear);
+                    self.set_filter(|f| f.clear());
                 } else if self.project.is_some() {
                     self.set_project(None);
                 } else if self.harness.is_some() {
@@ -299,16 +307,17 @@ impl Hub {
                     self.go(View::Overview, None, window, cx);
                 }
             }
-            "backspace" => self.set_filter(|f| {
-                f.pop();
-            }),
+            // Typing in the list starts the search with what was typed; Backspace edits it.
+            "backspace" => {
+                self.search_field_key(key, None, m, cx);
+            }
             _ => {
                 let Some(c) = typed else { return false };
                 if c == " " && self.filter.is_empty() {
                     self.group_key(true);
                 } else {
                     self.searching = true;
-                    self.set_filter(|f| f.push_str(&c));
+                    self.search_field_key(key, Some(&c), m, cx);
                 }
             }
         }
@@ -462,10 +471,16 @@ impl Hub {
             .child(if self.filter.is_empty() {
                 label(t("search_ph"), style::faint()).into_any_element()
             } else {
-                div().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(self.filter.clone()).into_any_element()
+                // The text with its caret (solid, no blink) while searching, and the selection washed.
+                self.filter
+                    .view(
+                        |text| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(text).into_any_element(),
+                        self.searching.then(|| div().flex_none().w(px(1.5)).h(px(13.0)).bg(style::text()).into_any_element()),
+                    )
+                    .into_any_element()
             })
-            // The caret of the search field: solid, no blink.
-            .when(self.searching, |d| d.child(div().w(px(1.5)).h(px(13.0)).bg(style::text())))
+            // An empty search shows its caret before the placeholder.
+            .when(self.searching && self.filter.is_empty(), |d| d.child(div().w(px(1.5)).h(px(13.0)).bg(style::text())))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _e, _w, cx| {

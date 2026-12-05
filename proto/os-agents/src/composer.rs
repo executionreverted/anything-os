@@ -86,7 +86,12 @@ pub enum Mode {
 
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Hub>) -> Self {
-        let input = cx.new(|cx| TextInput::new(cx, t("composer_ph")));
+        let input = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("composer_ph"));
+            // The conversation composer grows with the message, then scrolls.
+            i.set_max_rows(8, cx);
+            i
+        });
         let focus = input.read(cx).focus_handle(cx);
         cx.subscribe_in(&input, window, |this: &mut Hub, _input, ev: &TextInputEvent, window, cx| this.on_input(ev, window, cx)).detach();
         Self { input, focus, picker: None, picker_gen: 0, pending: None, follow_tok: 0, files: Vec::new(), pick_menu: None }

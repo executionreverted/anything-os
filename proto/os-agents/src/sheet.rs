@@ -128,7 +128,7 @@ impl Hub {
     fn sheet_input(&mut self, placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
         let input = cx.new(|cx| TextInput::new(cx, placeholder.to_string()));
         input.update(cx, |i, cx| {
-            i.set_max_rows(1, cx);
+            i.set_single_line(cx);
             if !text.is_empty() {
                 i.set_text(text.to_string(), window, cx);
             }

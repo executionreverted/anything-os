@@ -85,7 +85,7 @@ pub struct Hub {
     pub loaded: bool,
     pub view: View,
     pub rows: Vec<sessions::Row>,
-    pub filter: String,
+    pub filter: os_ui::keyfield::KeyField,
     /// The search field has the keyboard (Ctrl+F): typed text filters, Enter/Down return to the list.
     pub searching: bool,
     /// None = all harnesses.
@@ -274,7 +274,7 @@ impl Hub {
             loaded: false,
             view: View::Overview,
             rows: Vec::new(),
-            filter: String::new(),
+            filter: os_ui::keyfield::KeyField::new(),
             searching: false,
             harness: None,
             project: None,
@@ -459,6 +459,12 @@ impl Hub {
                 "2" => self.go(View::Sessions, None, window, cx),
                 "3" => self.go(View::Live, None, window, cx),
                 "e" if self.view == View::Sessions => self.export_selected(cx),
+                // The search line's own Ctrl keys (word delete, select all, clipboard, undo).
+                _ if self.searching && self.view == View::Sessions => {
+                    if !self.search_field_key(key, None, m, cx) {
+                        return;
+                    }
+                }
                 _ => return,
             }
             cx.stop_propagation();
@@ -466,7 +472,7 @@ impl Hub {
             return;
         }
         let handled = match self.view {
-            View::Sessions => self.sessions_key(key, m.alt, m.shift, typed, window, cx),
+            View::Sessions => self.sessions_key(key, m, typed, window, cx),
             View::Live => self.live_key(key, window, cx),
             View::Overview => self.overview_key(key, window, cx),
         };
