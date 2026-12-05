@@ -720,8 +720,11 @@ fn purpose(view: &Value) -> Option<String> {
     if let Some(r) = view["recipe"].as_str() {
         return Some(r.to_string());
     }
+    let clock = view["spec"].to_string().contains(r#""value":"{{clock|time}}""#);
     match view.get("source").filter(|s| s.is_object()) {
-        None if view["spec"].to_string().contains(r#""value":"{{clock|time}}""#) => Some("clock".into()),
+        // The clock kit reads the calendar for what comes next beside the time.
+        None if clock => Some("clock".into()),
+        Some(s) if clock && s["calendar"].is_string() => Some("clock".into()),
         Some(s) if s["command"].as_str() == Some(recipes::SYSTEM_COMMAND) => Some("system".into()),
         Some(s) if s["media"].as_bool() == Some(true) => Some("media".into()),
         _ => None,

@@ -82,7 +82,7 @@ pub fn line() -> String {
 // ---------------------------------------------------------------------------------------------
 
 /// The events and reminders of the next two weeks (os-shell datasrc.rs reads it with os-calendar).
-fn upcoming() -> serde_json::Value {
+pub(crate) fn upcoming() -> serde_json::Value {
     json!({ "calendar": "upcoming", "days": crate::probe::CALENDAR_DAYS, "every": 30, "bloom": true })
 }
 

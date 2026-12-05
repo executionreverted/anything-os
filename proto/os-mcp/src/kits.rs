@@ -134,7 +134,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "nowplaying", about: "track and controls", params: &[p("player", P::Text)], sizes: &[], build: nowplaying },
     Kit { id: "sysmon", about: "cpu, memory, disk", params: &[], sizes: &[], build: sysmon },
     Kit { id: "feed", about: "items (list path) and key (text field) of a JSON url", params: &[req("url", P::Text), p("items", P::Text), p("key", P::Text), p("every", P::Num)], sizes: &[], build: feed },
-    Kit { id: "clock", about: "time and date", params: &[], sizes: &[], build: clock },
+    Kit { id: "clock", about: "the time, the next events beside it", params: &[], sizes: &["2x1", "1x1", "3x1", "2x2", "3x2"], build: clock },
     Kit { id: "snake", about: "the game on a dot grid; arrows play", params: &[], sizes: &["2x2", "3x2", "2x1"], build: games::snake },
     Kit { id: "life", about: "Game of Life on a dot grid; Space runs, a click draws", params: &[], sizes: &["2x2", "3x2", "2x1"], build: games::life },
 ];
@@ -949,8 +949,21 @@ fn feed(cx: &Cx) -> Result<Value, String> {
         "source": { "url": url, "every": cx.num("every").map_or(900, |e| e as u64) } }))
 }
 
+/// The time as the hero. Beside it what comes next: the next two events or reminders in a strip, the
+/// month with their days filled in a taller tile (the Today tile's source).
 fn clock(cx: &Cx) -> Result<Value, String> {
-    Ok(json!({ "title": cx.t("Clock", "Saat"), "recipe": "clock" }))
+    let (cols, rows) = dims(&cx.size);
+    let time = |label: &str| el("Display", json!({ "key": "time", "label": label, "value": "{{clock|time}}" }));
+    let next = el("Agenda", json!({ "key": "next", "items": "{{items|take:2}}", "empty": cx.t("Nothing coming up", "Yaklaşan bir şey yok") }));
+    let month = el("Calendar", json!({ "key": "month", "marked": "{{items|pluck:at}}" }));
+    let spec = match (rows, cols) {
+        (1, 1) => time("{{clock|day}}"),
+        (1, _) => row(vec![(6, time("{{clock|day}} {{clock|date}}")), (6, next)]),
+        // The time beside the month: a month under the time only gets room for dots, not day numbers.
+        (_, 2) => row(vec![(5, time("{{clock|day}} {{clock|date}}")), (7, month)]),
+        _ => row(vec![(7, time("{{clock|day}} {{clock|date}}")), (5, month)]),
+    };
+    Ok(json!({ "title": cx.t("Clock", "Saat"), "spec": spec, "source": gallery::upcoming() }))
 }
 
 // ---------------------------------------------------------------------------------------------

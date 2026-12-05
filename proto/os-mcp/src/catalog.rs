@@ -406,11 +406,11 @@ pub const ENTRIES: &[Entry] = &[
         id: "clock",
         kit: "clock",
         name: ("Clock", "Saat"),
-        about: ("The time, large, and the date", "Büyük saat ve tarih"),
+        about: ("The time, large, and what comes next", "Büyük saat ve sıradakiler"),
         category: "time",
         sizes: &["2x1", "1x1", "2x2"],
         params: no_params,
-        preview: none,
+        preview: calendar_preview,
         plate: None,
     },
     Entry {

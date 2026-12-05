@@ -611,7 +611,9 @@ impl Report {
             self.types.insert(ty.to_string());
         }
         let p = |k: &str| props.get(k).unwrap_or(&Value::Null);
-        let count = |k: &str| p(k).as_array().map_or(3, Vec::len);
+        // Bound rows count as three, or as many as a `|take:n` filter lets through.
+        let taken = |v: &Value| v.as_str().and_then(|s| s.split("|take:").nth(1)).and_then(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok());
+        let count = |k: &str| p(k).as_array().map_or_else(|| taken(p(k)).map_or(3, |n| n.min(3)), Vec::len);
         // Red (R2) sources.
         if p("tone").as_str().map_or(false, is_red_tone) {
             self.accents += 1;
@@ -1211,6 +1213,8 @@ mod tests {
         assert!(heat.errors.is_empty() && heat.unsourced.is_empty() && heat.accents == 1);
         let agenda = Report::check(&json!({"type": "Agenda", "props": {"items": [{"at": "09:30", "text": "Standup"}, "Lunch"]}}), "spec");
         assert!(agenda.errors.is_empty() && agenda.units == 2, "{:?}", agenda.errors);
+        let next = |items: &str| Report::check(&json!({"type": "Agenda", "props": {"items": items}}), "spec").units;
+        assert_eq!((next("{{items|take:2}}"), next("{{items|take:9}}"), next("{{items}}")), (2, 3, 3), "bound rows: the take, at most three");
         let long: Vec<String> = (0..14).map(|i| format!("t{i}")).collect();
         let list = Report::check(&json!({"type": "Checklist", "props": {"key": "k", "items": long}}), "spec");
         assert!(list.lints.iter().any(|l| l.starts_with("CHECKLIST")));
