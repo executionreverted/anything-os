@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for os-theme render btop / firefox (and the policies stylesheet pref). Run: bash image/test-os-theme.sh
+# Tests for os-theme render btop / firefox / nvim (contrast of the scheme included) and the policies stylesheet pref. Run: bash image/test-os-theme.sh
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BIN=$HERE/rootfs/usr/bin/os-theme
@@ -76,11 +76,12 @@ run btop >/dev/null
 check "btop: nord left alone" cmp -s "$T/before" "$XDG_CONFIG_HOME/btop/btop.conf"
 
 # ---- nvim: fresh
-lua_ok() { # file: syntax check with whatever Lua is here; 0 ok, 1 bad, 3 no checker
+lua_ok() { # file: syntax check with whatever Lua is here (or nvim); 0 ok, 1 bad, 3 no checker
   if command -v luac >/dev/null; then luac -p "$1"
   elif command -v luac5.4 >/dev/null; then luac5.4 -p "$1"
   elif command -v luajit >/dev/null; then luajit -bl "$1" >/dev/null
   elif command -v lua >/dev/null; then lua -e 'assert(loadfile(arg[1]))' "$1"
+  elif command -v nvim >/dev/null; then nvim --clean --headless -l <(echo 'assert(loadfile(arg[1]))') "$1"
   else return 3; fi
 }
 lua_check() { # name file
@@ -90,7 +91,7 @@ lua_check() { # name file
 fresh
 out=$(run nvim)
 NV=$XDG_CONFIG_HOME/nvim/colors/os.lua
-check "nvim: render prints changed=1" test "$out" = "changed=1"
+check "nvim: render prints changed=2 (scheme and status line)" test "$out" = "changed=2"
 check "nvim: marker on the first line" test "$(head -1 "$NV" | grep -c 'os-theme:generated')" = 1
 check "nvim: dark/light flag set" grep -qx 'local light = true' "$NV"
 for k in bg tile edge lit key text muted faint alert; do
@@ -98,10 +99,10 @@ for k in bg tile edge lit key text muted faint alert; do
 done
 check "nvim: bg is the bg value" grep -qx "  bg = \"$(val bg)\"," "$NV"
 check "nvim: alert is the accent value" grep -qx "  alert = \"$(val accent)\"," "$NV"
-for g in Normal Comment String Visual StatusLine @function TelescopeNormal LazyNormal; do
+for g in Normal Comment String Visual StatusLine @function TelescopeNormal LazyNormal SnacksPickerDir WhichKeyNormal BufferLineFill BlinkCmpMenu NeoTreeNormal DiagnosticError GitSignsAdd; do
   check "nvim: group $g" grep -qF "\"$g\"" "$NV"
 done
-check "nvim: diagnostics groups" grep -qF '"Diagnostic" .. kind' "$NV"
+check "nvim: lualine theme next to it" grep -q 'normal = mode("#' "$XDG_CONFIG_HOME/nvim/lua/lualine/themes/os.lua"
 check "nvim: colors_name is os" grep -qF 'vim.g.colors_name = "os"' "$NV"
 lua_check "nvim: valid Lua (light)" "$NV"
 check "nvim: second run changed=0" test "$(run nvim)" = "changed=0"
@@ -109,7 +110,7 @@ check "nvim: second run changed=0" test "$(run nvim)" = "changed=0"
 mkdir -p "$XDG_CONFIG_HOME/os"
 printf 'bg = "#191918"\ntile = "#222221"\ntext = "#ecebe6"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
 out=$(run nvim)
-check "nvim: palette change rewrites it" test "$out" = "changed=1"
+check "nvim: palette change rewrites both" test "$out" = "changed=2"
 check "nvim: dark flag set" grep -qx 'local light = false' "$NV"
 check "nvim: dark bg in file" grep -qx '  bg = "#191918",' "$NV"
 lua_check "nvim: valid Lua (dark)" "$NV"
@@ -128,13 +129,95 @@ rm "$XDG_CONFIG_HOME/nvim/colors/os.lua"; cp "$T/nvim.before/init.lua" "$T/init.
 run nvim >/dev/null
 check "nvim: init.lua byte for byte after a render" cmp -s "$T/init.lua.keep" "$XDG_CONFIG_HOME/nvim/init.lua"
 check "nvim: init.vim byte for byte after a render" cmp -s "$T/nvim.before/init.vim" "$XDG_CONFIG_HOME/nvim/init.vim"
-check "nvim: only colors/os.lua was added" test "$(cd "$XDG_CONFIG_HOME/nvim" && find . -type f | sort | tr '\n' ' ')" = "./colors/os.lua ./init.lua ./init.vim "
+check "nvim: only colors/os.lua and its lualine theme were added" test "$(cd "$XDG_CONFIG_HOME/nvim" && find . -type f | sort | tr '\n' ' ')" = "./colors/os.lua ./init.lua ./init.vim ./lua/lualine/themes/os.lua "
 # the shipped defaults
 DEF=$HERE/rootfs/etc/xdg/nvim
 lua_check "nvim: os-defaults.lua is valid Lua" "$DEF/os-defaults.lua"
 check "nvim: defaults set clipboard, mouse, undofile" bash -c "grep -q 'clipboard = \"unnamedplus\"' '$DEF/os-defaults.lua' && grep -q 'mouse = \"a\"' '$DEF/os-defaults.lua' && grep -q 'undofile = true' '$DEF/os-defaults.lua'"
 check "nvim: defaults pick our scheme only without a user config" bash -c "grep -q 'has_own' '$DEF/os-defaults.lua' && grep -q 'colorscheme, \"os\"' '$DEF/os-defaults.lua'"
 check "nvim: sysinit.vim loads the defaults" grep -q 'luafile /etc/xdg/nvim/os-defaults.lua' "$DEF/sysinit.vim"
+
+# ---- nvim: contrast (WCAG 2) of every pair the scheme defines, for each shipped theme
+# hl(): text, 4.5:1. ui(): line numbers, borders, signs, 3:1. deco(): guides and whitespace marks, 1.5:1.
+# A foreground alone is measured on the background, the current line and floats; a background alone carries
+# Normal text. lualine: every mode block and section, 4.5:1.
+CONTRAST_AWK='
+function hexv(h, i) { return index("0123456789abcdef", substr(h, i, 1)) - 1 }
+function chan(h, i,  v) { v = (hexv(h, i) * 16 + hexv(h, i + 1)) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ^ 2.4 }
+function lum(h) { h = tolower(h); sub(/^#/, "", h); return 0.2126 * chan(h, 1) + 0.7152 * chan(h, 3) + 0.0722 * chan(h, 5) }
+function ratio(a, b,  x, y) { x = lum(a); y = lum(b); return x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05) }
+function check(cls, what, fg, bg,  r) {
+  r = ratio(fg, bg); n[cls]++
+  if (!(cls in lo) || r < lo[cls]) { lo[cls] = r; at[cls] = what }
+  if (r < need[cls]) { printf "  low %s %s: %s on %s = %.2f (needs %.1f)\n", cls, what, fg, bg, r, need[cls]; bad++ }
+}
+BEGIN { need["hl"] = 4.5; need["ui"] = 3; need["deco"] = 1.5; need["lualine"] = 4.5 }
+FNR == 1 { file++ }
+file == 1 && /^  [a-z_0-9]+ = "#[0-9a-f]+",$/ { k = $1; v = $3; gsub(/[",]/, "", v); c[k] = v; next }
+file == 1 && /^(hl|ui|deco)\("/ {
+  cls = substr($0, 1, index($0, "(") - 1); g = $0; sub(/^[a-z]+\("/, "", g); sub(/".*/, "", g)
+  fg = ""; bg = ""
+  if (match($0, /fg = c\.[a-z_0-9]+/)) fg = c[substr($0, RSTART + 7, RLENGTH - 7)]
+  if (match($0, /bg = c\.[a-z_0-9]+/)) bg = c[substr($0, RSTART + 7, RLENGTH - 7)]
+  if ($0 ~ /bg = base/) bg = c["bg"]
+  if (fg != "" && bg != "") check(cls, g, fg, bg)
+  else if (fg != "") { check(cls, g, fg, c["bg"]); check(cls, g " (current line)", fg, c["cur"]); check(cls, g " (float)", fg, c["pop"]) }
+  else if (bg != "" && cls != "deco") check(cls, g " (Normal text)", c["text"], bg)
+  next
+}
+file == 2 {
+  line = $0
+  while (match(line, /fg = "#[0-9a-f]+", bg = "#[0-9a-f]+"/)) {
+    p = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
+    check("lualine", "section", substr(p, 7, 7), substr(p, 23, 7))
+  }
+  if (match($0, /mode\("#[0-9a-f]+", "#[0-9a-f]+"\)/)) { p = substr($0, RSTART, RLENGTH); m = $1; check("lualine", m " mode", substr(p, 18, 7), substr(p, 7, 7)) }
+}
+END {
+  for (k in n) printf "  %-7s %3d pairs, lowest %.2f (%s)\n", k, n[k], lo[k], at[k]
+  exit bad > 0
+}'
+theme_palette() { # theme [hues] -> the resolver's KEY=VALUE lines for a shipped theme file (os_theme_values)
+  local f=$HERE/rootfs/usr/share/os/themes/$1/theme.toml
+  g() { sed -n "s/^$1 *= *\"\(#[0-9a-fA-F]*\)\".*/\1/p" "$f" | head -1; }
+  printf 'bg=%s\ntile=%s\nedge=%s\nedge_lit=%s\nkey=%s\nkey_hover=%s\ntext=%s\nmuted=%s\nfaint=%s\naccent=%s\n' \
+    "$(g desk)" "$(g panel)" "$(g seam)" "$(g seam_lit)" "$(g well)" "$(g well_hover)" "$(g ink)" "$(g ink2)" "$(g ink3)" "$(g needs)"
+  [ "${2:-}" = hues ] && printf 'action=%s\nagent=%s\n' "$(g action_text)" "$(g agent_text)"
+  return 0
+}
+for th in paper graphite signal; do
+  for hues in "" hues; do
+    fresh
+    theme_palette $th $hues > "$T/palette"
+    OS_THEME_PALETTE=$T/palette run nvim >/dev/null
+    label="nvim contrast: $th${hues:+ (its own action/agent hues)}"
+    echo "$label"
+    if awk "$CONTRAST_AWK" "$XDG_CONFIG_HOME/nvim/colors/os.lua" "$XDG_CONFIG_HOME/nvim/lua/lualine/themes/os.lua"; then
+      ok "$label: every pair reaches its ratio"
+    else
+      bad "$label"
+    fi
+  done
+done
+check "nvim: the theme's hues are used when the resolver gives them" grep -qx '  action = "#c8ff2e",' "$XDG_CONFIG_HOME/nvim/colors/os.lua"
+check "nvim: signal is a dark scheme" grep -qx 'local light = false' "$XDG_CONFIG_HOME/nvim/colors/os.lua"
+
+# ---- nvim: running instances on "os" reload it (a stand-in nvim records the call; real sockets)
+if command -v python3 >/dev/null; then
+  fresh
+  mkdir -p "$T/bin" "$T/run"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/calls"\n' "$T" > "$T/bin/nvim"; chmod +x "$T/bin/nvim"
+  python3 -c 'import socket,sys
+for p in sys.argv[1:]: socket.socket(socket.AF_UNIX).bind(p)' "$T/run/nvim.123.0" "$T/run/nvim.456.0"
+  : > "$T/run/nvim.789.0"   # not a socket: skipped
+  out=$(PATH=$T/bin:$PATH XDG_RUNTIME_DIR=$T/run TMPDIR=$T/none bash "$BIN" reload-nvim)
+  check "nvim reload: both sockets reached, the plain file skipped" test "$out" = 2
+  check "nvim reload: one call per socket" bash -c "grep -q -- '--server $T/run/nvim.123.0 --remote-expr' '$T/calls' && grep -q -- '--server $T/run/nvim.456.0 --remote-expr' '$T/calls'"
+  check "nvim reload: only an instance on \"os\" switches" \
+    test "$(grep -cF 'execute("if get(g:, \"colors_name\", \"\") ==# \"os\" | colorscheme os | endif")' "$T/calls")" = 2
+else
+  echo "SKIP: nvim reload (no python3 to make sockets)"
+fi
 
 # ---- firefox: fresh HOME
 fresh

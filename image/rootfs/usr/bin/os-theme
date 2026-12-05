@@ -18,6 +18,7 @@
 #
 #   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian, starship, bat, tools), print changed=N
 #                                  OS_THEME_DEFAULTS=FILE overrides the shipped defaults file
+#   os-theme reload-nvim           (hidden) running Neovims on the "os" colorscheme reload it; prints how many
 #
 # The colours come from the colour theme (settings.json "theme": a theme file in /usr/share/os/themes or
 # ~/.config/os/themes, see /etc/os/theme/AGENT.md): `os-settings theme-resolve --os-theme` prints its palette
@@ -31,7 +32,8 @@
 #                    hypr/hypridle.conf,hypr/hyprsunset.conf (night light)}
 #                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
 #                    ~/.config/btop/themes/os.theme (btop.conf: only its color_theme line, and only when still default)
-#                    ~/.config/nvim/colors/os.lua (a colorscheme of its own; init.lua / init.vim are never touched)
+#                    ~/.config/nvim/{colors/os.lua,lua/lualine/themes/os.lua} (a colorscheme and its status line; init.lua /
+#                    init.vim are never touched; os-nvim-setup installs the default config, /usr/share/os/nvim)
 #                    Firefox profiles (~/.mozilla/firefox, ~/.config/mozilla/firefox; os.default is pre-created when
 #                    there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
 #                    block between ">>> os-theme:generated" and "<<< os-theme:generated" lines, appended at the end;
@@ -113,7 +115,7 @@ schema_line() { grep -m1 "^$1|" <<<"$SCHEMA"; }
 schema_keys() { grep -v '^$' <<<"$SCHEMA" | cut -d'|' -f1; }
 
 # ---------------------------------------------------------------- theme files
-declare -A D U T P  # defaults, user overrides, effective, the colour theme's palette
+declare -A D U T P H  # defaults, user overrides, effective, the colour theme's palette, its action/agent hues
 PALETTE_TEXT=""     # the resolver's output (part of the input hash)
 
 # Flat TOML subset: key = "string" | key = integer. Never executed.
@@ -133,7 +135,7 @@ parse_toml() { # file arrayname
 # The colour theme's palette into P: OS_THEME_PALETTE, else the resolver. Each value is checked by its
 # type's shape only (an installed-font check per login would be slow); a bad line is skipped.
 load_palette() {
-  P=(); PALETTE_TEXT=""
+  P=(); H=(); PALETTE_TEXT=""
   local raw="" line k v type
   if [ -n "${OS_THEME_PALETTE:-}" ]; then
     raw=$(cat "$OS_THEME_PALETTE" 2>/dev/null)
@@ -151,9 +153,12 @@ load_palette() {
       font) [[ $v =~ ^[A-Za-z0-9\ ._-]+$ ]] && P[$k]=$v ;;
       gtk|icon|cursor) [[ $v =~ ^[A-Za-z0-9._-]+$ ]] && P[$k]=$v ;;
     esac
+    # The theme's own hues for the terminal tools (not schema keys: never set or overridden here).
+    case $k in action|agent) [[ $v =~ ^#[0-9a-fA-F]{6}$ ]] && H[$k]=${v,,} ;; esac
   done <<<"$raw"
   # One form whichever way it came, so the user's and the root run's input hashes agree.
   for k in $(schema_keys); do [ -n "${P[$k]+x}" ] && PALETTE_TEXT+="$k=${P[$k]}"$'\n'; done
+  # (H stays out of the hash: the root run reads palette.toml, which has no hues, and must agree.)
   return 0
 }
 
@@ -290,6 +295,33 @@ mixc() { # A B PERCENT -> #rrggbb, PERCENT of the way from A to B
     out+=$(printf '%02x' $(( x + (y - x) * p / 100 )))
   done
   echo "$out"
+}
+# WCAG 2 contrast in awk (bash has no floating point). mix() is mixc() above.
+CONTRAST_AWK='
+function hexv(h, i) { return index("0123456789abcdef", substr(h, i, 1)) - 1 }
+function byte(h, i) { return hexv(h, i) * 16 + hexv(h, i + 1) }
+function chan(h, i,  v) { v = byte(h, i) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ^ 2.4 }
+function lum(h) { h = tolower(h); sub(/^#/, "", h); return 0.2126 * chan(h, 1) + 0.7152 * chan(h, 3) + 0.0722 * chan(h, 5) }
+function ratio(a, b,  x, y) { x = lum(a); y = lum(b); return x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05) }
+function mix(a, b, p,  out, k, x, y) {
+  a = tolower(a); b = tolower(b); sub(/^#/, "", a); sub(/^#/, "", b); out = "#"
+  for (k = 1; k <= 5; k += 2) { x = byte(a, k); y = byte(b, k); out = out sprintf("%02x", x + int((y - x) * p / 100)) }
+  return out
+}'
+fitc() { # FG MIN TOWARD BG... -> FG, or FG moved toward TOWARD in 2% steps until it reaches MIN:1 on every BG
+  awk -v fg="$1" -v min="$2" -v to="$3" -v bgs="${*:4}" "$CONTRAST_AWK"'
+  BEGIN {
+    n = split(bgs, b, " ")
+    for (p = 0; p <= 100; p += 2) {
+      c = mix(fg, to, p); ok = 1
+      for (i = 1; i <= n; i++) if (ratio(c, b[i]) < min) { ok = 0; break }
+      if (ok) { print c; exit }
+    }
+    print to
+  }'
+}
+onc() { # FILL A B -> whichever of A and B reads better on FILL
+  awk -v f="$1" -v a="$2" -v b="$3" "$CONTRAST_AWK"' BEGIN { print (ratio(a, f) >= ratio(b, f) ? a : b) }'
 }
 
 vars() { # shorthand variables for templates
@@ -1219,23 +1251,55 @@ EOF
   render_starship; render_bat; render_lazygit
 }
 
-# Neovim: ~/.config/nvim/colors/os.lua, a colorscheme of its own (the user's init.lua / init.vim are never touched;
-# a colors/os.lua without the marker is the user's and is skipped). Greys carry the syntax; colour only where it
-# has a job: agent blue, action orange, alert red (the palette's accent). Backgrounds are transparent unless
-# vim.g.os_transparent = false, so the terminal's own opacity shows through.
+# Neovim: ~/.config/nvim/colors/os.lua, a colorscheme of its own, and lua/lualine/themes/os.lua, the status
+# line in the same colours (the user's init.lua / init.vim are never touched; a file without the marker is the
+# user's and is skipped). The default config (/usr/share/os/nvim, installed by os-nvim-setup) picks both.
+# Greys carry the syntax; colour only where it has a job: agent blue, action orange, alert red (the palette's
+# accent). Every ink is measured against the surfaces it lands on and pulled toward the text colour until it
+# reads: 4.5:1 for text, 3:1 for line numbers, borders and signs, 1.5:1 for decoration (indent guides,
+# whitespace marks). The editor background is transparent unless vim.g.os_transparent = false, so the
+# terminal's own shows through; floats, menus and the status line stay solid.
+fillc() { # FILL -> "FILL' ON": ON the better of bg / text on FILL, FILL' pushed away from ON until 4.5:1
+  local on far
+  on=$(onc "$1" "$bg" "$text")
+  if [ "$on" = "$bg" ]; then far=$text; else far=$bg; fi
+  echo "$(fitc "$1" 4.5 "$far" "$on") $on"
+}
 render_nvim() {
   local sum=$(( 0x${bg:1:2} + 0x${bg:3:2} + 0x${bg:5:2} )) light=false action agent
   if [ "$sum" -gt 384 ]; then light=true; action=#b23e00; agent=#2a4fe0; else action=#ff6a2b; agent=#6f92ff; fi
-  local sel cur pop add chg del
-  sel=$(mixc "$bg" "$text" 16); cur=$(mixc "$bg" "$text" 6); pop=$tile
-  add=$(mixc "$bg" "$text" 12); chg=$(mixc "$bg" "$action" 18); del=$(mixc "$bg" "$acc" 20)
+  action=${H[action]:-$action}; agent=${H[agent]:-$agent}
+  # Surfaces: the current line a hair off the background, the selection a step; floats, menus and the
+  # status line on the tile.
+  local cur sel pop=$tile bar=$tile psel seg add chg del dtx
+  cur=$(mixc "$bg" "$text" 5); sel=$(mixc "$bg" "$text" 18)
+  psel=$(mixc "$pop" "$text" 14); seg=$(mixc "$bar" "$text" 10)
+  add=$(mixc "$bg" "$text" 10); chg=$(mixc "$bg" "$action" 16); del=$(mixc "$bg" "$acc" 16); dtx=$(mixc "$bg" "$action" 32)
+  # Inks: mut reads on every surface; dim and the hues on the background, the current line, floats and the bar (where
+  # they sit on a selection or a diff fill, the template uses mut or text instead).
+  local all="$bg $cur $pop $bar $psel $seg $sel $add $chg $del" surf="$bg $cur $pop $bar" mut dim nr line deco err warn info act3
+  mut=$(fitc "$muted" 4.5 "$text" $all); dim=$(fitc "$faint" 4.5 "$text" $surf)
+  err=$(fitc "$acc" 4.5 "$text" $surf); warn=$(fitc "$action" 4.5 "$text" $surf); info=$(fitc "$agent" 4.5 "$text" $surf)
+  nr=$(fitc "$faint" 3 "$text" "$bg" "$cur" "$pop"); act3=$(fitc "$action" 3 "$text" "$bg" "$cur" "$pop")
+  line=$(fitc "$lit" 3 "$text" "$bg" "$cur" "$pop" "$bar"); deco=$(fitc "$edge" 1.5 "$text" "$bg" "$cur" "$pop" "$bar")
+  # Fills with text on them: search, labels, the status line's mode.
+  local f_act on_act f_err on_err f_info on_info f_mut on_mut f_text on_text
+  read -r f_act on_act <<<"$(fillc "$action")"
+  read -r f_err on_err <<<"$(fillc "$acc")"
+  read -r f_info on_info <<<"$(fillc "$agent")"
+  read -r f_mut on_mut <<<"$(fillc "$muted")"
+  read -r f_text on_text <<<"$(fillc "$text")"
+  local kv
   {
     printf -- '-- %s from %s (do not edit; regenerated on theme change, make your own scheme under another name)\n' "$MARK" "$DEFAULTS"
     printf 'local light = %s\n' "$light"
     printf 'local c = {\n'
-    local kv
     for kv in "bg=$bg" "tile=$tile" "edge=$edge" "lit=$lit" "key=$keyc" "text=$text" "muted=$muted" "faint=$faint" \
-              "alert=$acc" "action=$action" "agent=$agent" "sel=$sel" "cur=$cur" "pop=$pop" "add=$add" "chg=$chg" "del=$del"; do
+              "alert=$acc" "action=$action" "agent=$agent" \
+              "cur=$cur" "sel=$sel" "pop=$pop" "bar=$bar" "psel=$psel" "seg=$seg" "add=$add" "chg=$chg" "del=$del" "dtx=$dtx" \
+              "mut=$mut" "dim=$dim" "err=$err" "warn=$warn" "info=$info" "nr=$nr" "act3=$act3" "line=$line" "deco=$deco" \
+              "f_act=$f_act" "on_act=$on_act" "f_err=$f_err" "on_err=$on_err" "f_info=$f_info" "on_info=$on_info" \
+              "f_mut=$f_mut" "on_mut=$on_mut"; do
       printf '  %s = "%s",\n' "${kv%%=*}" "${kv#*=}"
     done
     printf '}\n'
@@ -1248,20 +1312,24 @@ vim.g.colors_name = "os"
 
 local clear = vim.g.os_transparent ~= false
 local base = clear and "NONE" or c.bg
-local function hl(group, o) vim.api.nvim_set_hl(0, group, o) end
-local function link(group, to) vim.api.nvim_set_hl(0, group, { link = to }) end
+local function set(group, o) vim.api.nvim_set_hl(0, group, o) end
+-- hl: text (4.5:1), ui: line numbers, borders, signs (3:1), deco: guides and marks (1.5:1). A group with a
+-- background and no foreground carries Normal text. test-os-theme.sh measures every line of these.
+local hl, ui, deco = set, set, set
+local function link(group, to) set(group, { link = to }) end
 
 -- editor
 hl("Normal", { fg = c.text, bg = base })
 hl("NormalNC", { fg = c.text, bg = base })
 hl("NormalFloat", { fg = c.text, bg = c.pop })
-hl("FloatBorder", { fg = c.lit, bg = c.pop })
+ui("FloatBorder", { fg = c.line, bg = c.pop })
 hl("FloatTitle", { fg = c.text, bg = c.pop, bold = true })
-hl("EndOfBuffer", { fg = base == "NONE" and c.edge or c.bg })
-hl("NonText", { fg = c.edge })
-hl("Whitespace", { fg = c.edge })
-hl("SpecialKey", { fg = c.edge })
-hl("Conceal", { fg = c.faint })
+hl("FloatFooter", { fg = c.dim, bg = c.pop })
+deco("EndOfBuffer", { fg = c.deco })
+deco("NonText", { fg = c.deco })
+deco("Whitespace", { fg = c.deco })
+deco("SpecialKey", { fg = c.deco })
+hl("Conceal", { fg = c.dim })
 hl("Cursor", { fg = c.bg, bg = c.text })
 link("lCursor", "Cursor")
 link("CursorIM", "Cursor")
@@ -1269,208 +1337,452 @@ link("TermCursor", "Cursor")
 hl("CursorLine", { bg = c.cur })
 hl("CursorColumn", { bg = c.cur })
 hl("ColorColumn", { bg = c.cur })
-hl("LineNr", { fg = c.faint })
-hl("LineNrAbove", { fg = c.faint })
-hl("LineNrBelow", { fg = c.faint })
-hl("CursorLineNr", { fg = c.action, bold = true })
-hl("SignColumn", { fg = c.faint, bg = base })
-hl("FoldColumn", { fg = c.faint, bg = base })
-hl("Folded", { fg = c.muted, bg = c.cur })
-hl("VertSplit", { fg = c.edge })
-hl("WinSeparator", { fg = c.edge })
+ui("LineNr", { fg = c.nr })
+ui("LineNrAbove", { fg = c.nr })
+ui("LineNrBelow", { fg = c.nr })
+ui("CursorLineNr", { fg = c.act3, bold = true })
+ui("SignColumn", { fg = c.nr, bg = base })
+ui("FoldColumn", { fg = c.nr, bg = base })
+hl("Folded", { fg = c.dim, bg = c.cur })
+ui("VertSplit", { fg = c.line })
+ui("WinSeparator", { fg = c.line })
 hl("Visual", { bg = c.sel })
 hl("VisualNOS", { bg = c.sel })
-hl("Search", { fg = c.bg, bg = c.action })
-hl("CurSearch", { fg = c.bg, bg = c.action, bold = true })
-hl("IncSearch", { fg = c.bg, bg = c.action, bold = true })
-hl("Substitute", { fg = c.bg, bg = c.alert })
+hl("Search", { fg = c.on_act, bg = c.f_act })
+hl("CurSearch", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("IncSearch", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("Substitute", { fg = c.on_err, bg = c.f_err })
 hl("MatchParen", { fg = c.text, bg = c.sel, bold = true })
 hl("Directory", { fg = c.text, bold = true })
 hl("Title", { fg = c.text, bold = true })
-hl("Question", { fg = c.agent })
-hl("MoreMsg", { fg = c.agent })
+hl("Question", { fg = c.info })
+hl("MoreMsg", { fg = c.info })
 hl("ModeMsg", { fg = c.text, bold = true })
-hl("ErrorMsg", { fg = c.alert, bold = true })
-hl("WarningMsg", { fg = c.action })
+hl("MsgArea", { fg = c.text })
+hl("ErrorMsg", { fg = c.err, bold = true })
+hl("WarningMsg", { fg = c.warn })
 hl("WildMenu", { fg = c.bg, bg = c.text })
 hl("QuickFixLine", { bg = c.sel })
-hl("SpellBad", { undercurl = true, sp = c.alert })
-hl("SpellCap", { undercurl = true, sp = c.action })
-hl("SpellLocal", { undercurl = true, sp = c.agent })
-hl("SpellRare", { undercurl = true, sp = c.faint })
+set("SpellBad", { undercurl = true, sp = c.err })
+set("SpellCap", { undercurl = true, sp = c.warn })
+set("SpellLocal", { undercurl = true, sp = c.info })
+set("SpellRare", { undercurl = true, sp = c.dim })
 
--- menus, tabs, command line
+-- menus, tabs, status line (solid, also on a transparent editor)
 hl("Pmenu", { fg = c.text, bg = c.pop })
-hl("PmenuSel", { fg = c.text, bg = c.sel, bold = true })
-hl("PmenuSbar", { bg = c.edge })
-hl("PmenuThumb", { bg = c.lit })
-hl("PmenuKind", { fg = c.muted, bg = c.pop })
-hl("PmenuExtra", { fg = c.faint, bg = c.pop })
-hl("TabLine", { fg = c.faint, bg = c.tile })
-hl("TabLineFill", { bg = c.tile })
+hl("PmenuSel", { fg = c.text, bg = c.psel, bold = true })
+deco("PmenuSbar", { bg = c.pop })
+deco("PmenuThumb", { bg = c.line })
+hl("PmenuKind", { fg = c.mut, bg = c.pop })
+hl("PmenuKindSel", { fg = c.mut, bg = c.psel })
+hl("PmenuExtra", { fg = c.dim, bg = c.pop })
+hl("PmenuExtraSel", { fg = c.mut, bg = c.psel })
+hl("PmenuMatch", { fg = c.warn, bg = c.pop, bold = true })
+hl("PmenuMatchSel", { fg = c.text, bg = c.psel, bold = true })
+hl("TabLine", { fg = c.dim, bg = c.bar })
+hl("TabLineFill", { bg = c.bar })
 hl("TabLineSel", { fg = c.text, bg = c.bg, bold = true })
 hl("WinBar", { fg = c.text, bold = true })
-hl("WinBarNC", { fg = c.faint })
-
--- statusline
-hl("StatusLine", { fg = c.text, bg = c.tile })
-hl("StatusLineNC", { fg = c.faint, bg = c.tile })
-hl("StatusLineTerm", { fg = c.text, bg = c.tile })
-hl("StatusLineTermNC", { fg = c.faint, bg = c.tile })
+hl("WinBarNC", { fg = c.dim })
+hl("StatusLine", { fg = c.text, bg = c.bar })
+hl("StatusLineNC", { fg = c.dim, bg = c.bar })
+hl("StatusLineTerm", { fg = c.text, bg = c.bar })
+hl("StatusLineTermNC", { fg = c.dim, bg = c.bar })
 
 -- syntax: greys and weights, hue only where it means something
-hl("Comment", { fg = c.faint, italic = true })
-hl("Constant", { fg = c.muted })
-hl("String", { fg = c.muted })
-hl("Character", { fg = c.muted })
-hl("Number", { fg = c.muted })
+hl("Comment", { fg = c.dim, italic = true })
+hl("Constant", { fg = c.mut })
+hl("String", { fg = c.mut })
+hl("Character", { fg = c.mut })
+hl("Number", { fg = c.mut })
 hl("Boolean", { fg = c.text, bold = true })
-hl("Float", { fg = c.muted })
+hl("Float", { fg = c.mut })
 hl("Identifier", { fg = c.text })
 hl("Function", { fg = c.text, bold = true })
 hl("Statement", { fg = c.text, bold = true })
 hl("Conditional", { fg = c.text, bold = true })
 hl("Repeat", { fg = c.text, bold = true })
 hl("Label", { fg = c.text, bold = true })
-hl("Operator", { fg = c.muted })
+hl("Operator", { fg = c.mut })
 hl("Keyword", { fg = c.text, bold = true })
 hl("Exception", { fg = c.text, bold = true })
-hl("PreProc", { fg = c.muted, bold = true })
-hl("Include", { fg = c.muted, bold = true })
-hl("Define", { fg = c.muted, bold = true })
-hl("Macro", { fg = c.muted, bold = true })
-hl("PreCondit", { fg = c.muted, bold = true })
+hl("PreProc", { fg = c.mut, bold = true })
+hl("Include", { fg = c.mut, bold = true })
+hl("Define", { fg = c.mut, bold = true })
+hl("Macro", { fg = c.mut, bold = true })
+hl("PreCondit", { fg = c.mut, bold = true })
 hl("Type", { fg = c.text })
 hl("StorageClass", { fg = c.text, bold = true })
 hl("Structure", { fg = c.text })
 hl("Typedef", { fg = c.text })
-hl("Special", { fg = c.muted })
-hl("SpecialChar", { fg = c.muted })
+hl("Special", { fg = c.mut })
+hl("SpecialChar", { fg = c.mut })
 hl("Tag", { fg = c.text })
-hl("Delimiter", { fg = c.faint })
-hl("SpecialComment", { fg = c.faint, italic = true, bold = true })
-hl("Debug", { fg = c.action })
-hl("Underlined", { fg = c.agent, underline = true })
-hl("Ignore", { fg = c.faint })
-hl("Error", { fg = c.alert, bold = true })
-hl("Todo", { fg = c.bg, bg = c.action, bold = true })
+hl("Delimiter", { fg = c.dim })
+hl("SpecialComment", { fg = c.dim, italic = true, bold = true })
+hl("Debug", { fg = c.warn })
+hl("Underlined", { fg = c.info, underline = true })
+hl("Ignore", { fg = c.dim })
+hl("Error", { fg = c.err, bold = true })
+hl("Todo", { fg = c.on_act, bg = c.f_act, bold = true })
+set("Bold", { bold = true })
+set("Italic", { italic = true })
 
 -- treesitter
 for from, to in pairs({
   ["@variable"] = "Identifier", ["@variable.builtin"] = "Keyword", ["@variable.parameter"] = "Identifier",
-  ["@variable.member"] = "Identifier", ["@constant"] = "Constant", ["@constant.builtin"] = "Boolean",
-  ["@module"] = "Identifier", ["@label"] = "Label", ["@string"] = "String", ["@string.escape"] = "Special",
-  ["@string.regexp"] = "Special", ["@character"] = "Character", ["@boolean"] = "Boolean", ["@number"] = "Number",
-  ["@number.float"] = "Float", ["@type"] = "Type", ["@type.builtin"] = "Type", ["@attribute"] = "PreProc",
-  ["@property"] = "Identifier", ["@function"] = "Function", ["@function.builtin"] = "Function",
-  ["@function.call"] = "Identifier", ["@function.macro"] = "Macro", ["@constructor"] = "Type",
-  ["@operator"] = "Operator", ["@keyword"] = "Keyword", ["@keyword.function"] = "Keyword",
-  ["@keyword.return"] = "Keyword", ["@keyword.import"] = "Include", ["@keyword.conditional"] = "Conditional",
-  ["@keyword.repeat"] = "Repeat", ["@keyword.exception"] = "Exception", ["@punctuation"] = "Delimiter",
-  ["@punctuation.delimiter"] = "Delimiter", ["@punctuation.bracket"] = "Delimiter",
-  ["@punctuation.special"] = "Special", ["@comment"] = "Comment", ["@comment.documentation"] = "Comment",
-  ["@tag"] = "Tag", ["@tag.attribute"] = "Identifier", ["@tag.delimiter"] = "Delimiter",
+  ["@variable.parameter.builtin"] = "Keyword", ["@variable.member"] = "Identifier", ["@constant"] = "Constant",
+  ["@constant.builtin"] = "Boolean", ["@constant.macro"] = "Macro", ["@module"] = "Identifier",
+  ["@module.builtin"] = "Keyword", ["@label"] = "Label", ["@string"] = "String",
+  ["@string.documentation"] = "Comment", ["@string.escape"] = "Special", ["@string.regexp"] = "Special",
+  ["@string.special"] = "Special", ["@string.special.url"] = "Underlined", ["@character"] = "Character",
+  ["@character.special"] = "SpecialChar", ["@boolean"] = "Boolean", ["@number"] = "Number",
+  ["@number.float"] = "Float", ["@type"] = "Type", ["@type.builtin"] = "Type", ["@type.definition"] = "Typedef",
+  ["@attribute"] = "PreProc", ["@attribute.builtin"] = "PreProc", ["@property"] = "Identifier",
+  ["@function"] = "Function", ["@function.builtin"] = "Function", ["@function.call"] = "Identifier",
+  ["@function.macro"] = "Macro", ["@function.method"] = "Function", ["@function.method.call"] = "Identifier",
+  ["@constructor"] = "Type", ["@operator"] = "Operator", ["@keyword"] = "Keyword",
+  ["@keyword.coroutine"] = "Keyword", ["@keyword.function"] = "Keyword", ["@keyword.operator"] = "Keyword",
+  ["@keyword.return"] = "Keyword", ["@keyword.import"] = "Include", ["@keyword.type"] = "Keyword",
+  ["@keyword.modifier"] = "StorageClass", ["@keyword.conditional"] = "Conditional",
+  ["@keyword.repeat"] = "Repeat", ["@keyword.exception"] = "Exception", ["@keyword.directive"] = "PreProc",
+  ["@punctuation"] = "Delimiter", ["@punctuation.delimiter"] = "Delimiter",
+  ["@punctuation.bracket"] = "Delimiter", ["@punctuation.special"] = "Special", ["@comment"] = "Comment",
+  ["@comment.documentation"] = "Comment", ["@tag"] = "Tag", ["@tag.builtin"] = "Tag",
+  ["@tag.attribute"] = "Identifier", ["@tag.delimiter"] = "Delimiter", ["@diff.plus"] = "Added",
+  ["@diff.minus"] = "Removed", ["@diff.delta"] = "Changed",
 }) do link(from, to) end
-hl("@comment.error", { fg = c.alert, bold = true })
-hl("@comment.warning", { fg = c.action, bold = true })
-hl("@comment.todo", { fg = c.bg, bg = c.action, bold = true })
-hl("@comment.note", { fg = c.agent, bold = true })
+hl("@comment.error", { fg = c.err, bold = true })
+hl("@comment.warning", { fg = c.warn, bold = true })
+hl("@comment.todo", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("@comment.note", { fg = c.info, bold = true })
 hl("@markup.heading", { fg = c.text, bold = true })
-hl("@markup.strong", { bold = true })
-hl("@markup.italic", { italic = true })
-hl("@markup.strikethrough", { strikethrough = true })
-hl("@markup.underline", { underline = true })
-hl("@markup.link", { fg = c.agent })
-hl("@markup.link.url", { fg = c.agent, underline = true })
-hl("@markup.raw", { fg = c.muted })
-hl("@markup.list", { fg = c.faint })
+set("@markup.strong", { bold = true })
+set("@markup.italic", { italic = true })
+set("@markup.strikethrough", { strikethrough = true })
+set("@markup.underline", { underline = true })
+hl("@markup.quote", { fg = c.mut, italic = true })
+hl("@markup.math", { fg = c.mut })
+hl("@markup.link", { fg = c.info })
+hl("@markup.link.label", { fg = c.info })
+hl("@markup.link.url", { fg = c.info, underline = true })
+hl("@markup.raw", { fg = c.mut })
+hl("@markup.list", { fg = c.dim })
+hl("@markup.list.checked", { fg = c.mut })
+hl("@markup.list.unchecked", { fg = c.dim })
 
--- LSP
-link("@lsp.type.comment", "Comment")
-link("@lsp.type.function", "@function")
-link("@lsp.type.method", "@function")
-link("@lsp.type.variable", "@variable")
-link("@lsp.type.parameter", "@variable.parameter")
-link("@lsp.type.property", "@property")
+-- LSP: semantic tokens follow the treesitter groups
+for from, to in pairs({
+  ["@lsp.type.class"] = "@type", ["@lsp.type.comment"] = "@comment", ["@lsp.type.decorator"] = "@attribute",
+  ["@lsp.type.enum"] = "@type", ["@lsp.type.enumMember"] = "@constant", ["@lsp.type.function"] = "@function",
+  ["@lsp.type.interface"] = "@type", ["@lsp.type.keyword"] = "@keyword", ["@lsp.type.macro"] = "@function.macro",
+  ["@lsp.type.method"] = "@function.method", ["@lsp.type.namespace"] = "@module", ["@lsp.type.number"] = "@number",
+  ["@lsp.type.operator"] = "@operator", ["@lsp.type.parameter"] = "@variable.parameter",
+  ["@lsp.type.property"] = "@property", ["@lsp.type.string"] = "@string", ["@lsp.type.struct"] = "@type",
+  ["@lsp.type.type"] = "@type", ["@lsp.type.typeParameter"] = "@type", ["@lsp.type.variable"] = "@variable",
+  ["@lsp.typemod.function.defaultLibrary"] = "@function.builtin",
+  ["@lsp.typemod.variable.defaultLibrary"] = "@variable.builtin",
+  ["@lsp.typemod.variable.readonly"] = "@constant",
+}) do link(from, to) end
+set("@lsp.mod.deprecated", { strikethrough = true })
 hl("LspReferenceText", { bg = c.sel })
 hl("LspReferenceRead", { bg = c.sel })
 hl("LspReferenceWrite", { bg = c.sel, underline = true })
-hl("LspSignatureActiveParameter", { fg = c.action, bold = true })
-hl("LspInlayHint", { fg = c.faint, italic = true })
-hl("LspCodeLens", { fg = c.faint })
+hl("LspSignatureActiveParameter", { fg = c.warn, bold = true })
+hl("LspInlayHint", { fg = c.dim, italic = true })
+hl("LspCodeLens", { fg = c.dim })
+ui("LspInfoBorder", { fg = c.line, bg = c.pop })
 
--- diagnostics
-local diag = { Error = c.alert, Warn = c.action, Info = c.agent, Hint = c.faint, Ok = c.text }
-for kind, col in pairs(diag) do
-  hl("Diagnostic" .. kind, { fg = col })
-  hl("DiagnosticVirtualText" .. kind, { fg = col })
-  hl("DiagnosticFloating" .. kind, { fg = col, bg = c.pop })
-  hl("DiagnosticSign" .. kind, { fg = col })
-  hl("DiagnosticUnderline" .. kind, { undercurl = true, sp = col })
-end
-hl("DiagnosticDeprecated", { strikethrough = true, sp = c.faint })
-hl("DiagnosticUnnecessary", { fg = c.faint })
+-- diagnostics: alert red, action orange, agent blue
+hl("DiagnosticError", { fg = c.err })
+hl("DiagnosticWarn", { fg = c.warn })
+hl("DiagnosticInfo", { fg = c.info })
+hl("DiagnosticHint", { fg = c.dim })
+hl("DiagnosticOk", { fg = c.mut })
+hl("DiagnosticVirtualTextError", { fg = c.err })
+hl("DiagnosticVirtualTextWarn", { fg = c.warn })
+hl("DiagnosticVirtualTextInfo", { fg = c.info })
+hl("DiagnosticVirtualTextHint", { fg = c.dim })
+hl("DiagnosticVirtualTextOk", { fg = c.mut })
+hl("DiagnosticFloatingError", { fg = c.err, bg = c.pop })
+hl("DiagnosticFloatingWarn", { fg = c.warn, bg = c.pop })
+hl("DiagnosticFloatingInfo", { fg = c.info, bg = c.pop })
+hl("DiagnosticFloatingHint", { fg = c.dim, bg = c.pop })
+hl("DiagnosticFloatingOk", { fg = c.mut, bg = c.pop })
+ui("DiagnosticSignError", { fg = c.err })
+ui("DiagnosticSignWarn", { fg = c.warn })
+ui("DiagnosticSignInfo", { fg = c.info })
+ui("DiagnosticSignHint", { fg = c.dim })
+ui("DiagnosticSignOk", { fg = c.mut })
+set("DiagnosticUnderlineError", { undercurl = true, sp = c.err })
+set("DiagnosticUnderlineWarn", { undercurl = true, sp = c.warn })
+set("DiagnosticUnderlineInfo", { undercurl = true, sp = c.info })
+set("DiagnosticUnderlineHint", { undercurl = true, sp = c.dim })
+set("DiagnosticUnderlineOk", { undercurl = true, sp = c.mut })
+set("DiagnosticDeprecated", { strikethrough = true, sp = c.dim })
+hl("DiagnosticUnnecessary", { fg = c.dim })
 
 -- diff and git
 hl("DiffAdd", { bg = c.add })
 hl("DiffChange", { bg = c.chg })
-hl("DiffDelete", { fg = c.alert, bg = c.del })
-hl("DiffText", { bg = c.chg, bold = true })
-hl("Added", { fg = c.text })
-hl("Changed", { fg = c.action })
-hl("Removed", { fg = c.alert })
-hl("GitSignsAdd", { fg = c.text })
-hl("GitSignsChange", { fg = c.action })
-hl("GitSignsDelete", { fg = c.alert })
+hl("DiffDelete", { fg = c.mut, bg = c.del })
+hl("DiffText", { bg = c.dtx, bold = true })
+hl("Added", { fg = c.mut })
+hl("Changed", { fg = c.warn })
+hl("Removed", { fg = c.err })
+ui("GitSignsAdd", { fg = c.mut })
+ui("GitSignsChange", { fg = c.warn })
+ui("GitSignsDelete", { fg = c.err })
+ui("GitSignsUntracked", { fg = c.nr })
+hl("GitSignsCurrentLineBlame", { fg = c.dim })
+hl("GitSignsAddInline", { bg = c.add })
+hl("GitSignsChangeInline", { bg = c.chg })
+hl("GitSignsDeleteInline", { bg = c.del })
 
--- telescope
+-- telescope, fzf-lua
 hl("TelescopeNormal", { fg = c.text, bg = c.pop })
-hl("TelescopeBorder", { fg = c.lit, bg = c.pop })
-hl("TelescopeTitle", { fg = c.text, bold = true })
+ui("TelescopeBorder", { fg = c.line, bg = c.pop })
+hl("TelescopeTitle", { fg = c.text, bg = c.pop, bold = true })
 hl("TelescopePromptNormal", { fg = c.text, bg = c.pop })
-hl("TelescopePromptBorder", { fg = c.lit, bg = c.pop })
-hl("TelescopePromptPrefix", { fg = c.action })
-hl("TelescopePromptCounter", { fg = c.faint })
-hl("TelescopeSelection", { fg = c.text, bg = c.sel, bold = true })
-hl("TelescopeSelectionCaret", { fg = c.action, bg = c.sel })
-hl("TelescopeMatching", { fg = c.action, bold = true })
-hl("TelescopeMultiSelection", { fg = c.agent })
-hl("TelescopeResultsComment", { fg = c.faint })
+ui("TelescopePromptBorder", { fg = c.line, bg = c.pop })
+hl("TelescopePromptPrefix", { fg = c.warn, bg = c.pop })
+hl("TelescopePromptCounter", { fg = c.dim, bg = c.pop })
+hl("TelescopeSelection", { fg = c.text, bg = c.psel, bold = true })
+hl("TelescopeSelectionCaret", { fg = c.text, bg = c.psel })
+hl("TelescopeMatching", { fg = c.warn, bold = true })
+hl("TelescopeMultiSelection", { fg = c.info })
+hl("TelescopeResultsComment", { fg = c.dim })
+hl("FzfLuaNormal", { fg = c.text, bg = c.pop })
+ui("FzfLuaBorder", { fg = c.line, bg = c.pop })
+hl("FzfLuaTitle", { fg = c.text, bg = c.pop, bold = true })
+hl("FzfLuaCursorLine", { fg = c.text, bg = c.psel })
+hl("FzfLuaHeaderText", { fg = c.dim, bg = c.pop })
+hl("FzfLuaHeaderBind", { fg = c.warn, bg = c.pop })
+hl("FzfLuaPathColNr", { fg = c.dim, bg = c.pop })
+hl("FzfLuaPathLineNr", { fg = c.dim, bg = c.pop })
+hl("FzfLuaBufName", { fg = c.text, bg = c.pop })
 
--- lazy and which-key, when installed
-hl("LazyNormal", { fg = c.text, bg = c.pop })
-hl("LazyButton", { fg = c.text, bg = c.sel })
-hl("LazyButtonActive", { fg = c.bg, bg = c.action, bold = true })
-hl("LazyH1", { fg = c.bg, bg = c.action, bold = true })
-hl("LazyH2", { fg = c.text, bold = true })
-hl("LazyComment", { fg = c.faint })
-hl("LazyReasonPlugin", { fg = c.muted })
-hl("LazySpecial", { fg = c.action })
+-- snacks: picker, explorer, dashboard, indent guides (its defaults link paths to NonText, unreadable)
+hl("SnacksPickerDir", { fg = c.dim })
+hl("SnacksPickerPathHidden", { fg = c.dim })
+hl("SnacksPickerPathIgnored", { fg = c.dim })
+hl("SnacksPickerTotals", { fg = c.dim })
+hl("SnacksPickerUnselected", { fg = c.dim })
+hl("SnacksPickerMatch", { fg = c.warn, bold = true })
+hl("SnacksPickerPrompt", { fg = c.warn })
+hl("SnacksPickerSpecial", { fg = c.warn })
+hl("SnacksPickerSelected", { fg = c.info })
+hl("SnacksPickerListCursorLine", { bg = c.psel })
+hl("SnacksPickerPreviewCursorLine", { bg = c.cur })
+ui("SnacksPickerTree", { fg = c.nr })
+ui("SnacksPickerBorder", { fg = c.line, bg = c.pop })
+ui("SnacksPickerInputBorder", { fg = c.line, bg = c.pop })
+hl("SnacksPickerTitle", { fg = c.text, bg = c.pop, bold = true })
+hl("SnacksDashboardHeader", { fg = c.text, bold = true })
+hl("SnacksDashboardDesc", { fg = c.text })
+hl("SnacksDashboardKey", { fg = c.warn, bold = true })
+hl("SnacksDashboardIcon", { fg = c.mut })
+hl("SnacksDashboardFooter", { fg = c.dim })
+hl("SnacksDashboardSpecial", { fg = c.warn })
+hl("SnacksDashboardTitle", { fg = c.text, bold = true })
+hl("SnacksDashboardFile", { fg = c.text })
+hl("SnacksDashboardDir", { fg = c.dim })
+deco("SnacksIndent", { fg = c.deco })
+ui("SnacksIndentScope", { fg = c.nr })
+hl("SnacksInputNormal", { fg = c.text, bg = c.pop })
+ui("SnacksInputBorder", { fg = c.line, bg = c.pop })
+hl("SnacksInputTitle", { fg = c.text, bg = c.pop, bold = true })
+hl("SnacksNotifierInfo", { fg = c.text, bg = c.pop })
+hl("SnacksNotifierWarn", { fg = c.text, bg = c.pop })
+hl("SnacksNotifierError", { fg = c.text, bg = c.pop })
+hl("SnacksNotifierTitleInfo", { fg = c.info, bg = c.pop, bold = true })
+hl("SnacksNotifierTitleWarn", { fg = c.warn, bg = c.pop, bold = true })
+hl("SnacksNotifierTitleError", { fg = c.err, bg = c.pop, bold = true })
+ui("SnacksNotifierBorderInfo", { fg = c.line, bg = c.pop })
+ui("SnacksNotifierBorderWarn", { fg = c.warn, bg = c.pop })
+ui("SnacksNotifierBorderError", { fg = c.err, bg = c.pop })
+hl("SnacksNotifierIconInfo", { fg = c.info, bg = c.pop })
+hl("SnacksNotifierIconWarn", { fg = c.warn, bg = c.pop })
+hl("SnacksNotifierIconError", { fg = c.err, bg = c.pop })
+
+-- which-key, noice, flash, completion
 hl("WhichKey", { fg = c.text, bold = true })
-hl("WhichKeyGroup", { fg = c.muted })
+hl("WhichKeyGroup", { fg = c.mut })
 hl("WhichKeyDesc", { fg = c.text })
-hl("WhichKeySeparator", { fg = c.faint })
-hl("WhichKeyFloat", { bg = c.pop })
+ui("WhichKeySeparator", { fg = c.nr })
+hl("WhichKeyValue", { fg = c.dim })
+hl("WhichKeyNormal", { fg = c.text, bg = c.pop })
+hl("WhichKeyFloat", { fg = c.text, bg = c.pop })
+ui("WhichKeyBorder", { fg = c.line, bg = c.pop })
+hl("WhichKeyTitle", { fg = c.text, bg = c.pop, bold = true })
+hl("NoiceCmdlinePopup", { fg = c.text, bg = c.pop })
+ui("NoiceCmdlinePopupBorder", { fg = c.line, bg = c.pop })
+hl("NoiceCmdlinePopupTitle", { fg = c.text, bg = c.pop, bold = true })
+ui("NoiceCmdlinePopupBorderSearch", { fg = c.act3, bg = c.pop })
+hl("NoiceCmdlineIcon", { fg = c.warn, bg = c.pop })
+hl("NoiceCmdlineIconSearch", { fg = c.warn, bg = c.pop })
+hl("NoiceMini", { fg = c.text, bg = c.pop })
+hl("NoicePopup", { fg = c.text, bg = c.pop })
+ui("NoicePopupBorder", { fg = c.line, bg = c.pop })
+hl("FlashLabel", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("FlashMatch", { fg = c.text, bg = c.sel })
+hl("FlashCurrent", { fg = c.text, bg = c.sel, bold = true })
+hl("FlashBackdrop", { fg = c.dim })
+hl("BlinkCmpMenu", { fg = c.text, bg = c.pop })
+ui("BlinkCmpMenuBorder", { fg = c.line, bg = c.pop })
+hl("BlinkCmpMenuSelection", { fg = c.text, bg = c.psel, bold = true })
+hl("BlinkCmpLabel", { fg = c.text })
+hl("BlinkCmpLabelMatch", { fg = c.warn, bold = true })
+hl("BlinkCmpLabelDetail", { fg = c.dim })
+hl("BlinkCmpLabelDescription", { fg = c.dim })
+hl("BlinkCmpLabelDeprecated", { fg = c.dim, strikethrough = true })
+hl("BlinkCmpKind", { fg = c.mut })
+hl("BlinkCmpSource", { fg = c.dim })
+hl("BlinkCmpGhostText", { fg = c.dim, italic = true })
+hl("BlinkCmpDoc", { fg = c.text, bg = c.pop })
+ui("BlinkCmpDocBorder", { fg = c.line, bg = c.pop })
+ui("BlinkCmpDocSeparator", { fg = c.line, bg = c.pop })
+hl("BlinkCmpSignatureHelp", { fg = c.text, bg = c.pop })
+ui("BlinkCmpSignatureHelpBorder", { fg = c.line, bg = c.pop })
+hl("BlinkCmpSignatureHelpActiveParameter", { fg = c.warn, bold = true })
+
+-- icons (mini.icons; which-key and the file pickers use these too)
+ui("MiniIconsAzure", { fg = c.info })
+ui("MiniIconsBlue", { fg = c.info })
+ui("MiniIconsCyan", { fg = c.info })
+ui("MiniIconsGreen", { fg = c.mut })
+ui("MiniIconsGrey", { fg = c.dim })
+ui("MiniIconsOrange", { fg = c.warn })
+ui("MiniIconsPurple", { fg = c.mut })
+ui("MiniIconsRed", { fg = c.err })
+ui("MiniIconsYellow", { fg = c.warn })
+
+-- file trees: neo-tree (the snacks explorer uses the picker groups above)
+hl("NeoTreeNormal", { fg = c.text, bg = base })
+hl("NeoTreeNormalNC", { fg = c.text, bg = base })
+hl("NeoTreeRootName", { fg = c.text, bold = true })
+hl("NeoTreeDirectoryName", { fg = c.text })
+hl("NeoTreeDirectoryIcon", { fg = c.mut })
+hl("NeoTreeFileName", { fg = c.text })
+hl("NeoTreeDimText", { fg = c.dim })
+hl("NeoTreeDotfile", { fg = c.dim })
+hl("NeoTreeGitAdded", { fg = c.mut })
+hl("NeoTreeGitModified", { fg = c.warn })
+hl("NeoTreeGitDeleted", { fg = c.err })
+hl("NeoTreeGitConflict", { fg = c.err, bold = true })
+hl("NeoTreeGitUntracked", { fg = c.info })
+deco("NeoTreeIndentMarker", { fg = c.deco })
+hl("NeoTreeCursorLine", { bg = c.psel })
+ui("NeoTreeWinSeparator", { fg = c.line, bg = base })
+
+-- buffer tabs (bufferline keeps these: it is themable)
+hl("BufferLineFill", { bg = c.bar })
+hl("BufferLineBackground", { fg = c.dim, bg = c.bar })
+hl("BufferLineBufferVisible", { fg = c.dim, bg = c.bar })
+hl("BufferLineBufferSelected", { fg = c.text, bg = base, bold = true })
+deco("BufferLineSeparator", { fg = c.deco, bg = c.bar })
+deco("BufferLineSeparatorVisible", { fg = c.deco, bg = c.bar })
+deco("BufferLineSeparatorSelected", { fg = c.deco, bg = base })
+deco("BufferLineOffsetSeparator", { fg = c.deco, bg = c.bar })
+ui("BufferLineIndicatorSelected", { fg = c.act3, bg = base })
+hl("BufferLineIndicatorVisible", { fg = c.dim, bg = c.bar })
+hl("BufferLineModified", { fg = c.warn, bg = c.bar })
+hl("BufferLineModifiedVisible", { fg = c.warn, bg = c.bar })
+hl("BufferLineModifiedSelected", { fg = c.warn, bg = base })
+hl("BufferLineCloseButton", { fg = c.dim, bg = c.bar })
+hl("BufferLineCloseButtonVisible", { fg = c.dim, bg = c.bar })
+hl("BufferLineCloseButtonSelected", { fg = c.text, bg = base })
+hl("BufferLineTab", { fg = c.dim, bg = c.bar })
+hl("BufferLineTabSelected", { fg = c.text, bg = base, bold = true })
+hl("BufferLineTabClose", { fg = c.dim, bg = c.bar })
+hl("BufferLineDuplicate", { fg = c.dim, bg = c.bar, italic = true })
+hl("BufferLineDuplicateVisible", { fg = c.dim, bg = c.bar, italic = true })
+hl("BufferLineDuplicateSelected", { fg = c.mut, bg = base, italic = true })
+hl("BufferLineTruncMarker", { fg = c.dim, bg = c.bar })
+hl("BufferLinePick", { fg = c.err, bg = c.bar, bold = true })
+hl("BufferLinePickVisible", { fg = c.err, bg = c.bar, bold = true })
+hl("BufferLinePickSelected", { fg = c.err, bg = base, bold = true })
+
+-- lazy, mason, trouble
+hl("LazyNormal", { fg = c.text, bg = c.pop })
+hl("LazyButton", { fg = c.text, bg = c.psel })
+hl("LazyButtonActive", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("LazyH1", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("LazyH2", { fg = c.text, bold = true })
+hl("LazyComment", { fg = c.dim })
+hl("LazyDimmed", { fg = c.dim })
+hl("LazyProp", { fg = c.dim })
+hl("LazyReasonPlugin", { fg = c.mut })
+hl("LazySpecial", { fg = c.warn })
+hl("LazyProgressDone", { fg = c.warn, bold = true })
+deco("LazyProgressTodo", { fg = c.deco })
+hl("MasonNormal", { fg = c.text, bg = c.pop })
+hl("MasonHeader", { fg = c.on_act, bg = c.f_act, bold = true })
+hl("MasonHighlight", { fg = c.info })
+hl("MasonHighlightBlock", { fg = c.on_info, bg = c.f_info })
+hl("MasonHighlightBlockBold", { fg = c.on_info, bg = c.f_info, bold = true })
+hl("MasonMuted", { fg = c.dim })
+hl("MasonMutedBlock", { fg = c.text, bg = c.psel })
+hl("TroubleNormal", { fg = c.text, bg = base })
+hl("TroubleNormalNC", { fg = c.text, bg = base })
+hl("TroubleText", { fg = c.text })
+hl("TroubleCount", { fg = c.warn, bold = true })
 
 -- terminal colours: greys, then the three accents
 vim.g.terminal_color_0 = c.bg
-vim.g.terminal_color_1 = c.alert
-vim.g.terminal_color_2 = c.muted
-vim.g.terminal_color_3 = c.action
-vim.g.terminal_color_4 = c.agent
-vim.g.terminal_color_5 = c.muted
-vim.g.terminal_color_6 = c.muted
+vim.g.terminal_color_1 = c.err
+vim.g.terminal_color_2 = c.mut
+vim.g.terminal_color_3 = c.warn
+vim.g.terminal_color_4 = c.info
+vim.g.terminal_color_5 = c.mut
+vim.g.terminal_color_6 = c.mut
 vim.g.terminal_color_7 = c.text
-vim.g.terminal_color_8 = c.lit
-vim.g.terminal_color_9 = c.alert
+vim.g.terminal_color_8 = c.nr
+vim.g.terminal_color_9 = c.err
 vim.g.terminal_color_10 = c.text
-vim.g.terminal_color_11 = c.action
-vim.g.terminal_color_12 = c.agent
+vim.g.terminal_color_11 = c.warn
+vim.g.terminal_color_12 = c.info
 vim.g.terminal_color_13 = c.text
 vim.g.terminal_color_14 = c.text
-vim.g.terminal_color_15 = c.key
+vim.g.terminal_color_15 = c.text
 EOF
   } | emit "$CFG/nvim/colors/os.lua"
+  # lualine: the mode block in a fill, the rest on the status line's tile; read again on every ColorScheme.
+  # Only next to our colorscheme (a user's own colors/os.lua gets no status line from us).
+  grep -qs "$MARK" "$CFG/nvim/colors/os.lua" || return 0
+  {
+    printf -- '-- %s from %s (do not edit; regenerated on theme change)\n' "$MARK" "$DEFAULTS"
+    printf -- '-- The status line for the "os" colorscheme: lualine theme = "os".\n'
+    printf 'local function mode(fill, on)\n'
+    printf '  return { a = { fg = on, bg = fill, gui = "bold" }, b = { fg = "%s", bg = "%s" }, c = { fg = "%s", bg = "%s" } }\n' \
+      "$text" "$seg" "$mut" "$bar"
+    printf 'end\n'
+    printf 'return {\n'
+    printf '  normal = mode("%s", "%s"),\n' "$f_text" "$on_text"
+    printf '  insert = mode("%s", "%s"),\n' "$f_info" "$on_info"
+    printf '  visual = mode("%s", "%s"),\n' "$f_act" "$on_act"
+    printf '  replace = mode("%s", "%s"),\n' "$f_err" "$on_err"
+    printf '  command = mode("%s", "%s"),\n' "$f_mut" "$on_mut"
+    printf '  terminal = mode("%s", "%s"),\n' "$f_info" "$on_info"
+    printf '  inactive = { a = { fg = "%s", bg = "%s" }, b = { fg = "%s", bg = "%s" }, c = { fg = "%s", bg = "%s" } },\n' \
+      "$dim" "$bar" "$dim" "$bar" "$dim" "$bar"
+    printf '}\n'
+  } | emit "$CFG/nvim/lua/lualine/themes/os.lua"
+}
+
+# Running Neovim instances on the "os" colorscheme load the new one (lualine and bufferline follow on its
+# ColorScheme event). Their server sockets: $XDG_RUNTIME_DIR/nvim.PID.0, or $TMPDIR/nvim.USER/*/nvim.PID.0 when
+# there was no runtime directory. One that is not on "os" is left alone. Prints the number reloaded.
+reload_nvim() {
+  local n=0 s rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} tmp=${TMPDIR:-/tmp}/nvim.${USER:-$(id -un)}
+  local expr='execute("if get(g:, \"colors_name\", \"\") ==# \"os\" | colorscheme os | endif")'
+  if command -v nvim >/dev/null; then
+    for s in "$rt"/nvim.*.0 "$tmp"/*/nvim.*.0; do
+      [ -S "$s" ] || continue
+      timeout 3 nvim --server "$s" --remote-expr "$expr" >/dev/null 2>&1 && n=$((n + 1))
+    done
+  fi
+  echo "$n"
 }
 
 # put_block FILE css|js: stdin is the body of the one generated block in FILE. Appended at the end of
@@ -1966,6 +2278,9 @@ reload_live() {
     if [ -f "$CFG/hypr/hyprsunset.conf" ]; then (setsid hyprsunset >/dev/null 2>&1 &); fi
     done+=(hyprsunset)
   fi
+  if printf '%s\n' "${CHANGED[@]}" | grep -q 'nvim/colors/os.lua$' && [ "$(reload_nvim)" -gt 0 ]; then
+    done+=(nvim)
+  fi
   local IFS=,
   echo "reloaded=${done[*]}"
 }
@@ -2067,6 +2382,8 @@ case $cmd in
     [ -z "$ROOT" ] && mkdir -p /var/lib/os && input_hash $ufile > "$SYS_STAMP"
     echo "changed=${#CHANGED[@]}"
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
+  reload-nvim)
+    reload_nvim ;;
   render)
     load; vars
     [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian|starship|bat|tools|hypridle ..." 2
