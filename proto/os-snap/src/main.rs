@@ -102,6 +102,12 @@ fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// The picture to edit: the first plain argument (`os-snap FILE`, a path or a file:// URI; os-files'
+/// "Edit picture" and "Open with" start it this way).
+fn file_arg(args: &[String]) -> Option<PathBuf> {
+    args.iter().skip(1).find(|a| !a.starts_with("--")).map(|a| a.strip_prefix("file://").map(fsops::uri_decode).unwrap_or_else(|| PathBuf::from(a)))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -140,8 +146,8 @@ fn main() {
     } else if args.iter().any(|a| a == "--rec-control") {
         Start::Control
     } else {
-        match args.iter().skip(1).find(|a| !a.starts_with("--")) {
-            Some(a) => Start::Edit(a.strip_prefix("file://").map(fsops::uri_decode).unwrap_or_else(|| PathBuf::from(a))),
+        match file_arg(&args) {
+            Some(p) => Start::Edit(p),
             None => Start::Launcher,
         }
     };
@@ -188,5 +194,13 @@ mod tests {
         assert_eq!(editor_size(300, 200), (960.0, 560.0));
         assert_eq!(editor_size(1100, 600), (1140.0, 718.0));
         assert_eq!(editor_size(3840, 2160), (1440.0, 920.0));
+    }
+
+    #[test]
+    fn a_plain_argument_opens_that_picture() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(file_arg(&a(&["os-snap", "/h/Pictures/cat.jpg"])), Some(PathBuf::from("/h/Pictures/cat.jpg")));
+        assert_eq!(file_arg(&a(&["os-snap", "file:///h/My%20Pics/cat.png"])), Some(PathBuf::from("/h/My Pics/cat.png")));
+        assert_eq!(file_arg(&a(&["os-snap"])), None);
     }
 }

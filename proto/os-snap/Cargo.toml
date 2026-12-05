@@ -18,7 +18,7 @@ env_logger = "0.11"
 log = "0.4"
 mime_guess = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # The annotations are drawn as SVG (text through the system fonts), on screen and into the saved file.
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 

@@ -6,6 +6,7 @@ GenericName=Screenshot and Screen Recorder
 GenericName[tr]=Ekran Görüntüsü ve Kaydedici
 Exec=os-snap %f
 Icon=os-snap
+MimeType=image/png;image/jpeg;image/webp;
 Categories=Graphics;Utility;
 Keywords=screenshot;capture;annotate;ocr;qr;record;screencast;ekran;görüntü;kayıt;yakala;
 StartupWMClass=os-snap

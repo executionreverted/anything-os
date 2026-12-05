@@ -40,6 +40,7 @@ pub fn t(key: &'static str) -> &'static str {
         "trash" => ("Move to trash", "Çöpe taşı"),
         "ask" => ("Ask the agent", "Ajana sor"),
         "open" => ("Open", "Aç"),
+        "edit" => ("Edit picture", "Resmi düzenle"),
         "ph_ask" => ("What is in this image?", "Bu resimde ne var?"),
         "ask_about" => ("Ask about", "Sor:"),
         "empty" => ("No pictures here", "Burada resim yok"),

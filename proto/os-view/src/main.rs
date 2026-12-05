@@ -26,6 +26,16 @@ mod nav;
 #[cfg(test)]
 mod shot;
 
+/// Does os-snap decode this picture (so "Edit" can open it there)?
+fn editable(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| ["png", "jpg", "jpeg", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// `os-snap FILE`: the annotation editor on this picture; it saves `<name>_edited.png` beside it.
+fn edit_argv(path: &std::path::Path) -> (&'static str, Vec<std::ffi::OsString>) {
+    ("os-snap", vec![path.as_os_str().to_owned()])
+}
+
 /// trash.rs moves with os-files' `jobs::move_path`; a trash is always on the picture's own
 /// filesystem (trash.rs picks it), so a rename is all os-view needs.
 mod jobs {
@@ -323,6 +333,14 @@ impl Viewer {
         }
     }
 
+    fn edit_current(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current().cloned().filter(|p| editable(p)) else { return };
+        let (program, args) = edit_argv(&path);
+        if let Err(e) = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            self.set_status(e.to_string(), true, cx);
+        }
+    }
+
     fn set_wallpaper(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.current().cloned() else { return };
         match set_setting("backdrop_photo", serde_json::Value::String(path.to_string_lossy().into_owned())) {
@@ -401,6 +419,7 @@ impl Viewer {
             "z" if ctrl => self.undo_trash(cx),
             "w" if !ctrl => self.set_wallpaper(cx),
             "a" => self.begin_ask(window, cx),
+            "e" if !ctrl => self.edit_current(cx),
             "o" => self.prompt_open(cx),
             "f" | "f11" => window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
@@ -475,6 +494,7 @@ impl Viewer {
                 cx.notify();
             })))
             .when(wide, |d| d.child(self.key("v-wall", Icon::Wallpaper, "wallpaper", "W", has, false).on_click(cx.listener(|this, _e, _w, cx| this.set_wallpaper(cx)))))
+            .child(self.key("v-edit", Icon::Pen, "edit", "E", self.current().is_some_and(|p| editable(p)), false).on_click(cx.listener(|this, _e, _w, cx| this.edit_current(cx))))
             .child(self.key("v-ask", Icon::Sparkles, "ask", "A", has, false).on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))))
             .child(self.key("v-trash", Icon::Trash, "trash", "DEL", has, true).on_click(cx.listener(|this, _e, _w, cx| this.trash_current(cx))))
             .child(self.key("v-open", Icon::FolderOpen, "open", "O", true, false).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
@@ -702,4 +722,26 @@ fn main() {
         .expect("could not open the viewer window");
         cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn edit_opens_os_snap_on_the_picture() {
+        let (prog, args) = edit_argv(std::path::Path::new("/h/Pictures/cat.jpg"));
+        assert_eq!(prog, "os-snap");
+        assert_eq!(args, vec![std::ffi::OsString::from("/h/Pictures/cat.jpg")]);
+    }
+
+    #[test]
+    fn only_formats_os_snap_decodes_are_editable() {
+        for f in ["a.png", "a.JPG", "a.jpeg", "a.webp"] {
+            assert!(editable(std::path::Path::new(f)), "{f}");
+        }
+        for f in ["a.gif", "a.svg", "a.avif", "a"] {
+            assert!(!editable(std::path::Path::new(f)), "{f}");
+        }
+    }
 }

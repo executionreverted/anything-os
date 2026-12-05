@@ -154,7 +154,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
   snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
-  obsidian \
+  obsidian gimp \
   fzf zoxide eza fd bat tealdeer starship lazygit mise uv \
   cups cups-pdf \
   fcitx5 fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-mozc fcitx5-chinese-addons fcitx5-hangul \

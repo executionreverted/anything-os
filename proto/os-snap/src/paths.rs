@@ -8,19 +8,26 @@ pub fn shot_stem(now: chrono::NaiveDateTime) -> String {
     format!("Screenshot_{}", now.format("%Y-%m-%d_%H-%M-%S"))
 }
 
-/// The stem an edited shot is saved under: a screenshot's own name with `_edited` (once), else a new
-/// screenshot name. A free name is found after this (`_edited_2` ...).
-pub fn edited_stem(src: Option<&Path>, now: chrono::NaiveDateTime) -> String {
-    let stem = src.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    if !stem.starts_with("Screenshot_") {
-        return shot_stem(now);
-    }
+/// The stem an edited picture is saved under: its own name with `_edited` (once). A free name is
+/// found after this (`_edited_2` ...).
+pub fn edited_stem(src: &Path) -> String {
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // `_edited`, `_edited_2` ...: the same base again.
     let base = match stem.rfind("_edited") {
         Some(i) if stem[i + 7..].is_empty() || (stem[i + 7..].starts_with('_') && stem[i + 8..].chars().all(|c| c.is_ascii_digit()) && stem.len() > i + 8) => &stem[..i],
         _ => stem.as_str(),
     };
     format!("{base}_edited")
+}
+
+/// Where an edited picture is saved: beside the opened file (`<name>_edited.png`); a capture that
+/// only lives in the runtime or cache folder, or no file at all, goes to the screenshots folder
+/// under a new screenshot name.
+pub fn edited_target(src: Option<&Path>, now: chrono::NaiveDateTime, shots: &Path, runtime: &Path, cache: &Path) -> (PathBuf, String) {
+    match src.and_then(|p| p.parent().map(|d| (p, d))) {
+        Some((p, d)) if !d.as_os_str().is_empty() && !d.starts_with(runtime) && !d.starts_with(cache) => (d.to_path_buf(), edited_stem(p)),
+        _ => (shots.to_path_buf(), shot_stem(now)),
+    }
 }
 
 /// `dir/stem.ext`, else `dir/stem_2.ext`, `_3`... (never a name that is taken).
@@ -71,16 +78,24 @@ mod tests {
 
     #[test]
     fn edited_names() {
-        let p = |s: &str| Some(PathBuf::from(s));
-        assert_eq!(edited_stem(p("/h/Pictures/Screenshots/Screenshot_2026-12-04_14-03-22.png").as_deref(), at()), "Screenshot_2026-12-04_14-03-22_edited");
-        assert_eq!(edited_stem(p("/h/Screenshot_2026-12-04_14-03-22_firefox.png").as_deref(), at()), "Screenshot_2026-12-04_14-03-22_firefox_edited");
+        assert_eq!(edited_stem(Path::new("/h/Pictures/Screenshots/Screenshot_2026-12-04_14-03-22.png")), "Screenshot_2026-12-04_14-03-22_edited");
+        assert_eq!(edited_stem(Path::new("/h/Pictures/cat.jpg")), "cat_edited");
         // Editing an edit does not stack the suffix.
-        assert_eq!(edited_stem(p("/h/Screenshot_2026-12-04_14-03-22_edited.png").as_deref(), at()), "Screenshot_2026-12-04_14-03-22_edited");
-        assert_eq!(edited_stem(p("/h/Screenshot_2026-12-04_14-03-22_edited_3.png").as_deref(), at()), "Screenshot_2026-12-04_14-03-22_edited");
-        // Another picture, or a capture in the runtime folder: a new screenshot name.
-        assert_eq!(edited_stem(p("/h/Pictures/cat.jpg").as_deref(), at()), "Screenshot_2026-12-05_09-04-07");
-        assert_eq!(edited_stem(p("/run/user/1000/os/snap-capture.png").as_deref(), at()), "Screenshot_2026-12-05_09-04-07");
-        assert_eq!(edited_stem(None, at()), "Screenshot_2026-12-05_09-04-07");
+        assert_eq!(edited_stem(Path::new("/h/cat_edited.png")), "cat_edited");
+        assert_eq!(edited_stem(Path::new("/h/cat_edited_3.png")), "cat_edited");
+    }
+
+    #[test]
+    fn edited_goes_beside_the_opened_file() {
+        let (shots, run, cache) = (Path::new("/h/Pictures/Screenshots"), Path::new("/run/user/1000/os"), Path::new("/h/.cache/os/snap"));
+        let t = |s: &str| edited_target(Some(Path::new(s)), at(), shots, run, cache);
+        assert_eq!(t("/h/Documents/cat.jpg"), (PathBuf::from("/h/Documents"), "cat_edited".to_string()));
+        assert_eq!(t("/h/Pictures/Screenshots/Screenshot_2026-12-04_14-03-22.png"), (shots.to_path_buf(), "Screenshot_2026-12-04_14-03-22_edited".to_string()));
+        // A capture in the runtime folder, a pinned one in the cache, or no file: a new screenshot name.
+        let new = (shots.to_path_buf(), "Screenshot_2026-12-05_09-04-07".to_string());
+        assert_eq!(t("/run/user/1000/os/snap-capture.png"), new);
+        assert_eq!(t("/h/.cache/os/snap/pin-1.png"), new);
+        assert_eq!(edited_target(None, at(), shots, run, cache), new);
     }
 
     #[test]

@@ -561,7 +561,7 @@ impl Render for Cut {
         for old in self.stale.drain(..) {
             let _ = window.drop_image(old);
         }
-        let title = self.tl().clips.first().and_then(|c| self.sources.get(c.source)).map(|s| s.probe.name()).unwrap_or_else(|| "Cut".into());
+        let title = self.tl().clips.first().and_then(|c| self.sources.get(c.source)).map(|s| s.probe.name()).unwrap_or_else(|| t("title").into());
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;

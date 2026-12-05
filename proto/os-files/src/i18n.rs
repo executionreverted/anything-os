@@ -114,6 +114,9 @@ pub fn t(key: &'static str) -> &'static str {
         // Menus
         "m_open" => ("Open", "Aç"),
         "m_open_with" => ("Open with", "Birlikte aç"),
+        "m_edit_video" => ("Edit video", "Videoyu düzenle"),
+        "m_edit_picture" => ("Edit picture", "Resmi düzenle"),
+        "m_open_gimp" => ("Open in GIMP", "GIMP'te aç"),
         "m_reveal" => ("Show in folder", "Klasörde göster"),
         "m_terminal" => ("Open terminal here", "Burada terminal aç"),
         "m_copy" => ("Copy", "Kopyala"),

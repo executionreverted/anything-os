@@ -1276,7 +1276,7 @@ fn main() {
         let bounds = Bounds::centered(None, gpui::size(px(1320.0), px(900.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Cut".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(i18n::t("title").into()), ..Default::default() }),
             app_id: Some(app_id.clone()),
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()

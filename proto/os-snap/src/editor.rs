@@ -545,9 +545,9 @@ impl Editor {
                     match job_then {
                         Then::Copy => ui::copy(bytes, "image/png").map(|()| None).map_err(|k| k.to_string()),
                         Then::Save => {
-                            let dir = paths::screenshots();
+                            let (dir, stem) = paths::edited_target(src.as_deref(), now, &paths::screenshots(), &paths::runtime(), &paths::cache());
                             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                            let out = paths::free_name(&dir, &paths::edited_stem(src.as_deref(), now), "png", |p| p.exists());
+                            let out = paths::free_name(&dir, &stem, "png", |p| p.exists());
                             write_new(&out, &bytes)?;
                             Ok(Some(out))
                         }

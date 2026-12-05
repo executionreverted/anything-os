@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Cut
-Name[tr]=Kurgu
+Name=Cutter
+Name[tr]=Cutter
 GenericName=Video Editor
 GenericName[tr]=Video Düzenleyici
 Exec=os-cut %F

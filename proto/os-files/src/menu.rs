@@ -22,6 +22,7 @@ pub enum Act {
     Open,
     OpenWith,
     Launch(apps::App, Vec<PathBuf>),
+    Edit(Tool, PathBuf),
     Reveal(PathBuf),
     Terminal(PathBuf),
     CopyPath,
@@ -55,6 +56,53 @@ pub enum Act {
     TogglePanel,
     SortMenu,
     AgentMenu,
+}
+
+/// An editor the menu opens a picture or a video in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// os-cut, the video editor (Cutter).
+    Cutter,
+    /// os-snap, the annotation editor (saves `<name>_edited.png` beside the original).
+    Snap,
+    Gimp,
+}
+
+impl Tool {
+    pub fn program(self) -> &'static str {
+        match self {
+            Tool::Cutter => "os-cut",
+            Tool::Snap => "os-snap",
+            Tool::Gimp => "gimp",
+        }
+    }
+
+    fn row(self) -> (Icon, &'static str) {
+        match self {
+            Tool::Cutter => (Icon::Cut, "m_edit_video"),
+            Tool::Snap => (Icon::Pen, "m_edit_picture"),
+            Tool::Gimp => (Icon::Palette, "m_open_gimp"),
+        }
+    }
+}
+
+/// The editors offered for a single file: videos open in Cutter; pictures in os-snap (the formats
+/// it decodes) and, when it is installed, in GIMP.
+pub fn editors(name: &str, kind: fsops::Kind, gimp: bool) -> Vec<Tool> {
+    match kind {
+        fsops::Kind::Video => vec![Tool::Cutter],
+        fsops::Kind::Image => {
+            let mut v = Vec::new();
+            if matches!(fsops::ext_of(name).as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                v.push(Tool::Snap);
+            }
+            if gimp {
+                v.push(Tool::Gimp);
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
 }
 
 pub enum Text {
@@ -238,6 +286,10 @@ impl Files {
                 items.push(item(Icon::ExternalLink, "m_open", Some("ENTER"), Act::Open));
                 if !e.is_dir && n == 1 {
                     items.push(item(Icon::AppWindow, "m_open_with", None, Act::OpenWith));
+                    for tool in editors(&e.name, e.kind, fsops::have("gimp")) {
+                        let (ic, key) = tool.row();
+                        items.push(item(ic, key, None, Act::Edit(tool, e.path.clone())));
+                    }
                 }
                 if e.note.is_some() {
                     items.push(item(Icon::FolderOpen, "m_reveal", None, Act::Reveal(e.path.clone())));
@@ -518,6 +570,10 @@ impl Files {
                     self.set_status(format!("{} {}", t("opening"), app.name), false, cx);
                 }
             }
+            Act::Edit(tool, path) => match fsops::spawn_detached(tool.program(), &[path.as_os_str()]) {
+                Ok(()) => self.set_status(format!("{} {}", t("opening"), tool.program()), false, cx),
+                Err(e) => self.set_status(format!("{}: {e}", t("error")), true, cx),
+            },
             Act::Reveal(p) => {
                 let parent = p.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
                 self.search = None;
@@ -855,5 +911,39 @@ impl Files {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fsops::Kind;
+
+    #[test]
+    fn a_video_opens_in_cutter() {
+        assert_eq!(editors("a.mp4", Kind::Video, false), vec![Tool::Cutter]);
+        assert_eq!(editors("a.mkv", Kind::Video, true), vec![Tool::Cutter]);
+    }
+
+    #[test]
+    fn a_picture_opens_in_snap_and_gimp_only_when_installed() {
+        assert_eq!(editors("a.png", Kind::Image, false), vec![Tool::Snap]);
+        assert_eq!(editors("a.JPG", Kind::Image, true), vec![Tool::Snap, Tool::Gimp]);
+        // os-snap does not decode these; GIMP does.
+        assert_eq!(editors("a.svg", Kind::Image, true), vec![Tool::Gimp]);
+        assert!(editors("a.heic", Kind::Image, false).is_empty());
+    }
+
+    #[test]
+    fn other_kinds_have_no_editor() {
+        for k in [Kind::Folder, Kind::Text, Kind::Pdf, Kind::Audio, Kind::Code, Kind::Archive, Kind::Executable, Kind::Other] {
+            assert!(editors("a.png", k, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn programs_and_rows() {
+        assert_eq!((Tool::Cutter.program(), Tool::Snap.program(), Tool::Gimp.program()), ("os-cut", "os-snap", "gimp"));
+        assert_eq!(Tool::Gimp.row().1, "m_open_gimp");
     }
 }

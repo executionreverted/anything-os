@@ -27,7 +27,7 @@ pub fn lang() -> Lang {
 
 pub fn t(key: &'static str) -> &'static str {
     let (en, tr) = match key {
-        "title" => ("Cut", "Kurgu"),
+        "title" => ("Cutter", "Cutter"),
         "open" => ("Open", "Aç"),
         "add" => ("Add clips", "Klip ekle"),
         "undo" => ("Undo", "Geri al"),

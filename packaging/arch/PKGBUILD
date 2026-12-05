@@ -72,6 +72,7 @@ optdepends=(
   'github-cli: GitHub from the agents'
   'ripgrep: fast search for the agents'
   'imv: image viewer'
+  'gimp: full picture editor (Open in GIMP)'
   'mpv: video and audio player'
   'yt-dlp: media_info, media_download and the download tiles (YouTube, SoundCloud and others)'
   'zathura: PDF viewer'

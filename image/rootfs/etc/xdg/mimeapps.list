@@ -50,3 +50,8 @@ application/toml=org.xfce.mousepad.desktop
 application/yaml=org.xfce.mousepad.desktop
 application/x-zerosize=org.xfce.mousepad.desktop
 application/x-os-tile=os-tile-import.desktop
+
+[Added Associations]
+image/png=os-snap.desktop;
+image/jpeg=os-snap.desktop;
+image/webp=os-snap.desktop;
