@@ -39,6 +39,8 @@ pub fn t(key: &'static str) -> &'static str {
         "import" => ("Import", "İçe aktar"),
         "import_gguf" => ("Import a GGUF file", "GGUF dosyası içe aktar"),
         "imp_file" => ("File", "Dosya"),
+        "browse_file" => ("Choose a file", "Dosya seç"),
+        "browse_dir" => ("Choose a folder", "Klasör seç"),
         "imp_name" => ("Name", "Ad"),
         "imp_system" => ("System prompt", "Sistem istemi"),
         "ph_gguf" => ("/path/to/model.gguf", "/yol/model.gguf"),

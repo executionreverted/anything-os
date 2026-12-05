@@ -355,6 +355,8 @@ struct Models {
     draft: servercfg::ServerCfg,
     port_input: Entity<TextInput>,
     models_input: Entity<TextInput>,
+    /// The shared file picker, while one is open over the window (a GGUF file or a folder for a field).
+    picker: Option<Entity<os_picker::Picker>>,
     packages: Vec<String>,
     compute: Vec<servercfg::Compute>,
     /// A settings or service change is under way (polkit may be asking).
@@ -477,6 +479,7 @@ impl Models {
             draft: servercfg::ServerCfg::from_pairs(&[]),
             port_input,
             models_input,
+            picker: None,
             packages: Vec::new(),
             compute: Vec::new(),
             applying: false,
@@ -951,6 +954,32 @@ impl Models {
     }
 
     /// Opens the name field for a copy or a rename of the selected model.
+    /// Opens the shared picker for a path field: a GGUF file, or a folder (`folder`); the choice is
+    /// written into the field. It starts where the field points, else where the last pick was.
+    fn browse(&mut self, field: Entity<TextInput>, folder: bool, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let memory = downloads::state_path().with_file_name("models-picker.json");
+        let opts = if folder {
+            os_picker::Options::folder().remember(memory, "folder")
+        } else {
+            os_picker::Options::open().filter(os_picker::Filter::gguf()).remember(memory, "gguf")
+        };
+        let typed = std::path::PathBuf::from(field.read(cx).text().trim());
+        let here = if typed.is_dir() { Some(typed) } else { typed.parent().filter(|d| d.is_absolute() && d.is_dir()).map(|d| d.to_path_buf()) };
+        let opts = match here {
+            Some(dir) => opts.start(dir),
+            None => opts,
+        };
+        self.picker = Some(os_picker::open(opts.title(t(title)), window, cx, move |this: &mut Self, picked, window, cx| {
+            this.picker = None;
+            if let Some(p) = picked.and_then(|p| p.into_iter().next()) {
+                field.update(cx, |i, cx| i.replace_text(p.to_string_lossy().into_owned(), cx));
+            }
+            window.focus(&this.focus, cx);
+            cx.notify();
+        }));
+        cx.notify();
+    }
+
     // -------------------------------------------------------------- import
 
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1463,6 +1492,10 @@ impl Models {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            // The picker has the keyboard (its fields pass typed keys on).
+            return;
+        }
         let ks = &ev.keystroke;
         let ctrl = ks.modifiers.control;
         let asking = self.confirm.is_some();
@@ -1583,6 +1616,11 @@ fn panel() -> gpui::Div {
 
 fn head(ic: Icon, text: &'static str) -> gpui::Div {
     div().flex().items_center().gap(px(6.0)).child(icon(ic, 14.0, style::muted())).child(label(t(text), style::muted()))
+}
+
+/// The key beside a path field that opens the shared picker.
+fn browse_key(id: &'static str, words: &'static str) -> gpui::Stateful<gpui::Div> {
+    Key::new(id, Icon::FolderOpen, t(words)).el()
 }
 
 fn input_box(input: &Entity<TextInput>) -> gpui::Div {
@@ -2157,7 +2195,10 @@ impl Models {
             .border_b_1()
             .border_color(style::edge())
             .child(head(Icon::FilePlus, "import_gguf"))
-            .child(field("imp_file", &f.path))
+            .child(kit::row(t("imp_file"), div().flex_1().flex().items_center().gap(px(kit::m::KEY_GAP)).child(div().flex_1().child(input_box(&f.path))).child(browse_key("imp-browse", "browse_file").on_click({
+                let path = f.path.clone();
+                cx.listener(move |this, _e, window, cx| this.browse(path.clone(), false, "import_gguf", window, cx))
+            }))))
             .children(picks.map(|p| kit::row("", p)))
             .child(field("imp_name", &f.name))
             .child(field("imp_system", &f.system))
@@ -2725,7 +2766,10 @@ impl Models {
         let storage = panel()
             .child(head(Icon::HardDrive, "storage"))
             .child(kit::row(t("models_dir"), label(format!("{dir}{}", if free.is_empty() { String::new() } else { format!(" · {free}") }), style::text())))
-            .child(kit::row(t("move_to"), div().flex_1().child(input_box(&self.models_input))))
+            .child(kit::row(t("move_to"), div().flex_1().flex().items_center().gap(px(kit::m::KEY_GAP)).child(div().flex_1().child(input_box(&self.models_input))).child(browse_key("dir-browse", "browse_dir").on_click({
+                let field = self.models_input.clone();
+                cx.listener(move |this, _e, window, cx| this.browse(field.clone(), true, "move_to", window, cx))
+            }))))
             .child(kit::row(t("keep_partial"), kit::switch("noprune", d.noprune).when(!busy, |s| {
                 s.on_click(cx.listener(|this, _e, _w, cx| {
                     this.draft.noprune = !this.draft.noprune;
@@ -2893,7 +2937,10 @@ impl Models {
                         .flex()
                         .items_end()
                         .gap(px(PAD))
-                        .child(div().flex_1().flex().flex_col().gap(px(4.0)).child(label(t("llama_file"), style::faint())).child(input_box(&l.file)))
+                        .child(div().flex_1().flex().flex_col().gap(px(4.0)).child(label(t("llama_file"), style::faint())).child(div().flex().items_center().gap(px(kit::m::KEY_GAP)).child(div().flex_1().child(input_box(&l.file))).child(browse_key("llama-browse", "browse_file").on_click({
+                            let field = l.file.clone();
+                            cx.listener(move |this, _e, window, cx| this.browse(field.clone(), false, "llama_file", window, cx))
+                        }))))
                         .child(small("ctx", &l.ctx))
                         .child(small("ngl", &l.ngl))
                         .child(small("port", &l.port))
@@ -3088,6 +3135,7 @@ impl Render for Models {
             .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_main(cx))))
             .child(self.render_status(cx))
+            .children(self.picker.clone())
     }
 }
 
