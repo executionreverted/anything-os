@@ -175,7 +175,6 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(div().flex_none().size(px(5.0)).rounded_full().bg(style::text()))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(w.text.clone()))
             .child(keycap("TAB"))
             .child(

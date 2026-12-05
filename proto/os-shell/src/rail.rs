@@ -435,7 +435,7 @@ impl Shell {
             .cursor_pointer()
             .tooltip(tip(i18n::t("gravity_open_here")))
             .child(crate::tile::hue_chip(self.tile_hue(id), &pal))
-            .child(crate::tile::header_name(None, &title, room.max(40.0), &pal))
+            .child(crate::tile::header_name(&title, room.max(40.0), &pal))
             .child(
                 div()
                     .flex_none()

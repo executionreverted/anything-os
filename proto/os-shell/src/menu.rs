@@ -644,7 +644,6 @@ impl Shell {
         let slab_y = m.slab.y();
         let title = m.title.upper();
         let items = m.items.clone();
-        let danger_hovered = hover.and_then(|h| items.get(h)).map_or(false, |it| it.danger);
         let icons = items.iter().any(|it| it.icon.is_some());
         let rows: Vec<AnyElement> = items
             .iter()
@@ -739,7 +738,7 @@ impl Shell {
             .p(px(PAD))
             .flex()
             .flex_col()
-            .when(hover.is_some(), |d| d.child(slab_el(PAD, PAD, slab_y, ITEM_H, danger_hovered)))
+            .when(hover.is_some(), |d| d.child(slab_el(PAD, PAD, slab_y, ITEM_H)))
             .child(
                 div()
                     .h(px(HEAD_H))
@@ -747,7 +746,6 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_none().size(px(5.0)).rounded_full().bg(style::text()))
                     .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(title)),
             )
             .children(rows)

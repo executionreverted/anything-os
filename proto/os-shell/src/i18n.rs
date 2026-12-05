@@ -924,7 +924,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "cat_loading" => ("Reading the catalog…", "Katalog okunuyor…"),
         "cat_empty" => ("Nothing here yet", "Burada henüz bir şey yok"),
         "cat_none" => ("Nothing for \"{}\": Enter asks the agent to make it", "\"{}\" için bir şey yok: Enter ile ajan yapsın"),
-        "cat_live" => ("LIVE", "CANLI"),
         "cat_k_cat" => ("CATEGORY", "KATEGORİ"),
         "cat_k_pick" => ("TILE", "KARO"),
         "cat_k_size" => ("SIZE", "BOYUT"),

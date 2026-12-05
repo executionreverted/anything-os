@@ -754,7 +754,7 @@ impl Shell {
             .relative()
             .p(px(PAD))
             // Edged like the window switcher's slab: the fill alone fades into the glass while the agent thinks.
-            .child(slab_el(PAD, PAD, slab_y, ROW_H, false).border_1().border_color(style::edge_lit()))
+            .child(slab_el(PAD, PAD, slab_y, ROW_H).border_1().border_color(style::edge_lit()))
             .child(head)
             .child(list)
             .child(foot)

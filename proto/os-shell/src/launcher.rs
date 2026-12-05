@@ -797,7 +797,7 @@ impl Shell {
             .size_full()
             .relative()
             .p(px(PAD))
-            .when(slab, |d| d.child(slab_el(PAD, PAD, slab_y, ROW_H, false)))
+            .when(slab, |d| d.child(slab_el(PAD, PAD, slab_y, ROW_H)))
             .child(head)
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(body)

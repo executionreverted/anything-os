@@ -230,8 +230,8 @@ impl Slab {
     }
 }
 
-/// The slab as an element: `danger` rows get a red left edge (only ever drawn while hovered).
-pub(crate) fn slab_el(left: f32, right: f32, y: f32, h: f32, danger: bool) -> gpui::Div {
+/// The slab as an element: the hovered row's backing.
+pub(crate) fn slab_el(left: f32, right: f32, y: f32, h: f32) -> gpui::Div {
     div()
         .absolute()
         .left(px(left))
@@ -241,7 +241,6 @@ pub(crate) fn slab_el(left: f32, right: f32, y: f32, h: f32, danger: bool) -> gp
         .rounded(px(10.0))
         .overflow_hidden()
         .bg(style::key_hover())
-        .when(danger, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(style::red()))) // red: DESTRUCTIVE
 }
 
 /// The Glyph strip on the Island's top bevel (design §5.5).

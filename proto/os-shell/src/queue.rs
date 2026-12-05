@@ -869,7 +869,7 @@ fn ticket_text(item: &Item, home: &str) -> gpui::Div {
     div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(line(13.0, style::text(), title, false)).child(line(10.0, style::muted(), detail, true))
 }
 
-/// A lane's rail: its count in large numerals (rolling to a new count) and its name; NEEDS has the red rail.
+/// A lane's rail: its count in large numerals (rolling to a new count) and its name;.
 fn rail(lane: Lane, roll: Roll, now: Instant) -> gpui::Div {
     let numeral = |n: usize, y: f32| {
         div().absolute().left_0().top(px(y)).h(px(NUMERAL + 4.0)).font_family(style::mono()).text_size(px(NUMERAL)).line_height(px(NUMERAL + 4.0)).text_color(style::text()).child(n.to_string())
@@ -884,14 +884,9 @@ fn rail(lane: Lane, roll: Roll, now: Instant) -> gpui::Div {
         }
         None => digits = digits.child(numeral(roll.shown, 0.0)),
     }
-    let mut r = div().relative().flex_none().w(px(RAIL_W)).pl(px(12.0)).py(px(6.0)).flex().flex_col().gap(px(2.0)).child(digits).child(
+    div().relative().flex_none().w(px(RAIL_W)).pl(px(12.0)).py(px(6.0)).flex().flex_col().gap(px(2.0)).child(digits).child(
         div().font_family(style::mono()).text_size(px(9.0)).text_color(if lane == Lane::Needs { style::red() } else { style::muted() }).child(i18n::t(lane.label())),
-    );
-    if lane == Lane::Needs {
-        // Red: these need the user.
-        r = r.child(div().absolute().left_0().top(px(4.0)).bottom(px(4.0)).w(px(3.0)).rounded(px(1.5)).bg(style::red()));
-    }
-    r
+    )
 }
 
 /// The lanes' height for the visible items (`per_lane`: rows each lane has in all).

@@ -499,7 +499,7 @@ impl Shell {
             .size_full()
             .relative()
             .p(px(PAD))
-            .when(!shown.is_empty(), |d| d.child(slab_el(PAD, PAD, PAD + HEAD_H + a.sel as f32 * ROW_H, ROW_H, false)))
+            .when(!shown.is_empty(), |d| d.child(slab_el(PAD, PAD, PAD + HEAD_H + a.sel as f32 * ROW_H, ROW_H)))
             .child(head)
             .child(list)
             .child(foot)

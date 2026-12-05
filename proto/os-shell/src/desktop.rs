@@ -137,7 +137,7 @@ pub struct Desktop {
     resize_to: Option<os_bento::Size>,
     /// The tile pressed last: Super+Alt+arrows move it (or the tile selected in edit mode).
     pub(crate) last_tile: Option<String>,
-    /// Each tile's index on the workspace at the last frame (its header's `T-04`, `tile_order`).
+    /// Each tile's index on the workspace at the last frame (`tile_order`).
     pub(crate) index: HashMap<String, usize>,
     /// The agent is building a tile (a render_ui call is running): a ghost module holds the place the
     /// layout pass will give it.
@@ -715,7 +715,7 @@ impl Shell {
                     .px(px(20.0 + grow))
                     .flex()
                     .items_center()
-                    .children(title.map(|t| crate::tile::header_name(None, &t, d.w - 58.0, &pal))),
+                    .children(title.map(|t| crate::tile::header_name(&t, d.w - 58.0, &pal))),
             )
             .child(div().flex_none().h(px(1.0)).bg(pal.rule))
             .child(

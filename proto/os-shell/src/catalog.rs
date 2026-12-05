@@ -611,11 +611,6 @@ impl Shell {
         self.desk.body.set(crate::tile::body_box(w, h));
         let spec = crate::datasrc::bind(&p.spec, p.data.as_ref(), Some(&p.state));
         let body = self.render_el(&spec, &path, true, &pal, cx);
-        let label = |t: &str| div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(t.upper());
-        let mut footer = div().h(px(14.0)).flex().items_center().gap(px(8.0));
-        if p.data.is_some() {
-            footer = footer.child(div().size(px(5.0)).rounded_full().bg(pal.muted)).child(label(i18n::t("cat_live")).text_color(pal.faint));
-        }
         Some(
             div()
                 .w(px(w))
@@ -636,11 +631,11 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(crate::tile::header_name(None, &p.title.upper(), w - 58.0, &pal))
+                        .child(crate::tile::header_name(&p.title.upper(), w - 58.0, &pal))
                         .child(crate::tile::hue_chip(p.plate, &pal)),
                 )
                 .child(div().flex_none().h(px(1.0)).bg(pal.rule))
-                .child(div().flex_1().min_h_0().flex().flex_col().gap(px(12.0)).pt(px(14.0)).px(px(20.0)).pb(px(17.0)).child(div().flex_1().min_h_0().overflow_hidden().child(body)).child(footer)),
+                .child(div().flex_1().min_h_0().flex().flex_col().pt(px(14.0)).px(px(20.0)).pb(px(17.0)).child(div().flex_1().min_h_0().overflow_hidden().child(body))),
         )
     }
 

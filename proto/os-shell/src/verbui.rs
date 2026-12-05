@@ -516,7 +516,7 @@ impl Shell {
             .relative()
             .flex()
             .flex_col()
-            .when(slab_row.is_some(), |d| d.child(slab_el(0.0, 0.0, slab_y, rh, false)))
+            .when(slab_row.is_some(), |d| d.child(slab_el(0.0, 0.0, slab_y, rh)))
             .child(self.render_verb_input(&view))
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(div().h(px(LIST_GAP)))

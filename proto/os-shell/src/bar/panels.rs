@@ -467,7 +467,7 @@ impl Bar {
     fn power_panel(&mut self, cx: &mut Context<Self>) -> Rows {
         let mut r = Rows::new();
         r.add(HEAD, line(label(t("power"), style::muted()), self.caffeine_key(cx)));
-        for (i, (action, glyph, destructive)) in POWER_ROWS.into_iter().enumerate() {
+        for (i, (action, glyph, _)) in POWER_ROWS.into_iter().enumerate() {
             if i == 2 {
                 r.add(SEP, rule());
             }
@@ -484,8 +484,6 @@ impl Bar {
             let row = button_row(format!("power-{action}"))
                 .relative()
                 .when(picked, |d| d.bg(style::key_hover()))
-                // red: DESTRUCTIVE (the row ends the session)
-                .when(destructive && (picked || armed), |d| d.child(div().absolute().left_0().top(px(8.0)).bottom(px(8.0)).w(px(2.0)).bg(style::red())))
                 .child(line(
                     div().flex().items_center().gap(px(10.0)).child(icon(glyph, 14.0, ink)).child(value(t(&format!("power_{action}")), ink)),
                     hint,

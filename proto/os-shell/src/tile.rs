@@ -39,14 +39,6 @@ const NAME_SIZE: f32 = 11.0;
 const NAME_TRACK: f32 = 1.5;
 /// One mono character's advance at the name's size (Geist Mono: 0.6 em).
 const NAME_CHAR: f32 = NAME_SIZE * 0.6;
-/// The index (`T-04`) and the gap after it.
-const INDEX_W: f32 = 4.0 * 10.0 * 0.6 + 10.0;
-
-/// A tile's index on its workspace as printed in its header: `T-01` for the first.
-pub(crate) fn index_label(i: usize) -> String {
-    format!("T-{:02}", i + 1)
-}
-
 /// The name as it fits `room` px at the header's tracking: cut with an ellipsis when it does not.
 pub(crate) fn fit_name(name: &str, room: f32) -> String {
     let max = ((room + NAME_TRACK) / (NAME_CHAR + NAME_TRACK)).floor().max(1.0) as usize;
@@ -56,10 +48,9 @@ pub(crate) fn fit_name(name: &str, room: f32) -> String {
     name.chars().take(max - 1).chain(std::iter::once('…')).collect()
 }
 
-/// The header's left part: the index (none in a preview or while leaving) and the name, one character
-/// a box so the caps can be tracked. `room`: the strip's width left for them.
-pub(crate) fn header_name(index: Option<usize>, name: &str, room: f32, pal: &Palette) -> gpui::Div {
-    let room = room - if index.is_some() { INDEX_W } else { 0.0 };
+/// The header's left part: the name, one character a box so the caps can be tracked. `room`: the
+/// strip's width left for it.
+pub(crate) fn header_name(name: &str, room: f32, pal: &Palette) -> gpui::Div {
     let fg = pal.fg;
     let name = div().min_w_0().overflow_hidden().flex().items_center().gap(px(NAME_TRACK)).children(fit_name(name, room).chars().map(move |c| {
         let glyph = div().flex_none().font_family(style::mono()).font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(NAME_SIZE)).text_color(fg);
@@ -75,7 +66,6 @@ pub(crate) fn header_name(index: Option<usize>, name: &str, room: f32, pal: &Pal
         .flex()
         .items_center()
         .gap(px(10.0))
-        .children(index.map(|i| div().flex_none().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(index_label(i))))
         .child(name)
 }
 
@@ -159,7 +149,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(header_name(self.desk.index.get(id).copied(), &view.title.upper(), room, &pal))
+            .child(header_name(&view.title.upper(), room, &pal))
             .when(pinned, |d| {
                 d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
             })
@@ -646,7 +636,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(header_name(None, &title.as_ref().upper(), d.w - 2.0 * PAD_X - 18.0, &pal))
+                    .child(header_name(&title.as_ref().upper(), d.w - 2.0 * PAD_X - 18.0, &pal))
                     .child(hue_chip(hue, &pal)),
             )
             .child(div().flex_none().h(px(SEAM)).bg(pal.rule))
@@ -669,14 +659,6 @@ mod tests {
         // The header strip, seam, paddings, footer and border: the box the content was sized for before
         // the strip (the catalog's previews and the layout estimates assume it).
         assert_eq!(body_box(430.0, 350.0), (430.0 - 42.0, 350.0 - 94.0));
-    }
-
-    #[test]
-    fn index_labels_count_from_one() {
-        assert_eq!(index_label(0), "T-01");
-        assert_eq!(index_label(3), "T-04");
-        assert_eq!(index_label(11), "T-12");
-        assert_eq!(index_label(99), "T-100");
     }
 
     #[test]
