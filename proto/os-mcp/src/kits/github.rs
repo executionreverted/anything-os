@@ -409,12 +409,19 @@ pub fn repo_preview(_: bool) -> Value {
 
 pub fn prs_preview(tr: bool, review: bool) -> Value {
     let (items, short): (&[&str], &[&str]) = if review {
-        (&["api #412 Rate limit headers on search", "web #88 Dark mode contrast fixes", "cli #1204 Add --json to pr status"], &["#412 Rate limit headers on s", "#88 Dark mode contrast fixes"])
+        (
+            &["api #412 Rate limit headers on search", "web #88 Dark mode contrast fixes", "cli #1204 Add --json to pr status", "os #320 Dock: key legends", "api #415 Cache the search index", "docs #60 Tile review notes"],
+            &["#412 Rate limit headers on s", "#88 Dark mode contrast fixes"],
+        )
     } else {
-        (&["os #318 Catalog: GitHub widgets", "os #311 Bar: agent key states", "docs #57 Paper Instrument notes", "os #305 Fix tile refresh timers"], &["#318 Catalog: GitHub widgets", "#311 Bar: agent key states"])
+        (
+            &["os #318 Catalog: GitHub widgets", "os #311 Bar: agent key states", "docs #57 Paper Instrument notes", "os #305 Fix tile refresh timers", "os #302 Island: caption tab", "web #91 Settings search"],
+            &["#318 Catalog: GitHub widgets", "#311 Bar: agent key states"],
+        )
     };
     let _ = tr;
-    json!({ "n": if review { 3 } else { 4 }, "items": items, "short": short })
+    // As many as the widest view lists (take:6), so every size's preview is a full one.
+    json!({ "n": items.len(), "items": items, "short": short })
 }
 
 pub fn runs_preview(tr: bool) -> Value {

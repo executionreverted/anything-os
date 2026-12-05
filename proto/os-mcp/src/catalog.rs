@@ -454,7 +454,7 @@ pub const ENTRIES: &[Entry] = &[
         category: "system",
         sizes: &["2x1", "1x1", "2x2"],
         params: no_params,
-        preview: |_| json!({ "d": 2, "hm": "52:14", "rest": "04:14", "since": "Wed 11:20" }),
+        preview: |_| json!({ "d": 2, "hm": "52:14", "rest": "04:14", "since": (chrono::Local::now() - chrono::Duration::minutes(52 * 60 + 14)).format("%a %H:%M").to_string() }),
         plate: None,
     },
     Entry {
@@ -1011,9 +1011,13 @@ fn clocks_params(tr: bool) -> Value {
             "labels": if tr { ["İstanbul", "Londra", "New York", "Tokyo"] } else { ["Istanbul", "London", "New York", "Tokyo"] } })
 }
 
+/// The four cities at one afternoon of today (the weekday is the real one, so the preview agrees with
+/// the Today tile's).
 fn clocks_preview(tr: bool) -> Value {
-    let (a, b) = if tr { ("Per", "Cum") } else { ("Thu", "Fri") };
-    json!({ "t0": "17:32", "d0": a, "t1": "14:32", "d1": a, "t2": "09:32", "d2": a, "t3": "23:32", "d3": b })
+    use chrono::Datelike;
+    let days = if tr { ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"] } else { ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] };
+    let d = days[chrono::Local::now().weekday().num_days_from_monday() as usize];
+    json!({ "t0": "17:32", "d0": d, "t1": "14:32", "d1": d, "t2": "09:32", "d2": d, "t3": "23:32", "d3": d })
 }
 
 
@@ -1055,12 +1059,17 @@ pub fn moon_disc(phase: f64) -> Value {
     json!(rows)
 }
 
+/// Today, as the sample data's dates start (so a preview's weekdays are the real ones).
+fn sample_day(ahead: i64) -> String {
+    (chrono::Local::now().date_naive() + chrono::Duration::days(ahead)).format("%Y-%m-%d").to_string()
+}
+
 fn weather_preview() -> Value {
     json!({
         "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "weather_code": 2, "is_day": 1 },
-        "hourly": { "time": (0..12).map(|h| format!("2026-12-04T{:02}:00", 12 + h % 12)).collect::<Vec<_>>(),
+        "hourly": { "time": (0..12).map(|h| format!("{}T{:02}:00", sample_day(0), 12 + h % 12)).collect::<Vec<_>>(),
                     "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
-        "daily": { "time": ["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"], "weather_code": [2, 61, 3, 0, 80],
+        "daily": { "time": (0..5).map(sample_day).collect::<Vec<_>>(), "weather_code": [2, 61, 3, 0, 80],
                    "temperature_2m_max": [15.4, 12.1, 13.0, 16.2, 11.8], "temperature_2m_min": [9.8, 8.4, 7.9, 9.1, 6.5], "precipitation_probability_max": [20, 85, 30, 5, 60] }
     })
 }
@@ -1087,7 +1096,7 @@ fn sky_preview() -> Value {
     json!({
         "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "wind_gusts_10m": 27.0, "weather_code": 2, "is_day": 1 },
         "hourly": { "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
-        "daily": { "sunrise": ["2026-12-04T07:12"], "sunset": ["2026-12-04T16:51"], "uv_index_max": [1.4], "precipitation_probability_max": [20] }
+        "daily": { "sunrise": [format!("{}T07:12", sample_day(0))], "sunset": [format!("{}T16:51", sample_day(0))], "uv_index_max": [1.4], "precipitation_probability_max": [20] }
     })
 }
 
