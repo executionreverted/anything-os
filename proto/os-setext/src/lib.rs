@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 pub use policy::Env;
 
 /// Section ids Settings already uses (an extension may not take one).
-pub const RESERVED: [&str; 24] = [
-    "network", "bluetooth", "display", "sound", "uisounds", "appearance", "input", "shortcuts", "power", "notifications", "datetime", "language", "apps", "workspaces",
+pub const RESERVED: [&str; 25] = [
+    "network", "bluetooth", "display", "sound", "uisounds", "appearance", "input", "shortcuts", "power", "notifications", "datetime", "calendar", "language", "apps", "workspaces",
     "agent", "memory", "automations", "collections", "permissions", "user", "data", "updates", "about", "installed",
 ];
 

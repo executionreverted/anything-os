@@ -1047,6 +1047,75 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "update" => ("Update", "Güncelle"),
         "up_to_date" => ("Up to date", "Güncel"),
         "n_pending" => ("{} pending", "{} bekleyen"),
+        // Calendar (sections/calendar.rs)
+        "sec_calendar" => ("Calendar", "Takvim"),
+        "l_calendar_accounts" => ("Calendar accounts", "Takvim hesapları"),
+        "l_calendar_list" => ("Calendars", "Takvimler"),
+        "cal_note" => (
+            "Events sync both ways every 10 minutes: the calendar in the top bar and the agent read and change them. Your password stays on this computer, in the keyring.",
+            "Etkinlikler her 10 dakikada iki yönlü eşitlenir: üst çubuktaki takvim ve ajan onları okur ve değiştirir. Şifreniz bu bilgisayarda, anahtarlıkta kalır."
+        ),
+        "cal_none" => ("No calendar account is connected", "Bağlı takvim hesabı yok"),
+        "cal_none_short" => ("Not connected", "Bağlı değil"),
+        "cal_connect" => ("Connect account", "Hesap bağla"),
+        "cal_connecting" => ("Connecting…", "Bağlanıyor…"),
+        "cal_connected" => ("Connected. The first sync is running.", "Bağlandı. İlk eşitleme sürüyor."),
+        "cal_connected_file" => (
+            "Connected. No keyring answered, so the password is in a file only you can read (~/.local/share/os/calendar/secrets).",
+            "Bağlandı. Anahtarlık yanıt vermedi; şifre yalnızca sizin okuyabileceğiniz bir dosyada (~/.local/share/os/calendar/secrets)."
+        ),
+        "cal_timer_failed" => ("Connected, but the sync timer could not start", "Bağlandı ama eşitleme zamanlayıcısı başlatılamadı"),
+        "cal_removed" => ("Account removed with its local copies", "Hesap yerel kopyalarıyla birlikte kaldırıldı"),
+        "cal_sync_now" => ("Sync now", "Şimdi eşitle"),
+        "cal_sync_asked" => ("Syncing…", "Eşitleniyor…"),
+        "cal_syncing" => ("Syncing…", "Eşitleniyor…"),
+        "cal_synced" => ("Synced {}", "Eşitlendi: {}"),
+        "cal_not_synced" => ("Not synced yet", "Henüz eşitlenmedi"),
+        "cal_just_now" => ("just now", "az önce"),
+        "cal_min_ago" => ("{} min ago", "{} dk önce"),
+        "cal_h_ago" => ("{} h ago", "{} sa önce"),
+        "cal_d_ago" => ("{} d ago", "{} gün önce"),
+        "cal_other" => ("Other CalDAV", "Başka CalDAV"),
+        "cal_hint_icloud" => (
+            "Use an app-specific password: make one at appleid.apple.com under Sign-in and security. Your Apple Account password does not work here.",
+            "Uygulamaya özel bir şifre kullanın: appleid.apple.com adresinde Giriş ve güvenlik altında oluşturun. Apple Hesabı şifreniz burada çalışmaz."
+        ),
+        "cal_hint_fastmail" => (
+            "Use an app password with calendar access: Fastmail settings, Privacy and security, App passwords.",
+            "Takvim erişimli bir uygulama şifresi kullanın: Fastmail ayarları, Gizlilik ve güvenlik, Uygulama şifreleri."
+        ),
+        "cal_hint_nextcloud" => (
+            "Nextcloud or ownCloud: the server's address is enough. With two-factor sign-in, make an app password under Security.",
+            "Nextcloud veya ownCloud: sunucunun adresi yeterli. İki adımlı girişte Güvenlik altında bir uygulama şifresi oluşturun."
+        ),
+        "cal_hint_caldav" => ("Any CalDAV server: its address, your user name and password.", "Herhangi bir CalDAV sunucusu: adresi, kullanıcı adınız ve şifreniz."),
+        "cal_hint_google" => (
+            "Google is read-only here: paste the secret address in iCal format (Google Calendar settings, the calendar, Integrate calendar). Events show in the calendar; they cannot be added or changed from this computer.",
+            "Google burada salt okunur: iCal biçimindeki gizli adresi yapıştırın (Google Takvim ayarları, takvim, Takvimi entegre et). Etkinlikler takvimde görünür; bu bilgisayardan eklenemez veya değiştirilemez."
+        ),
+        "cal_server" => ("Server address", "Sunucu adresi"),
+        "cal_url" => ("CalDAV address", "CalDAV adresi"),
+        "cal_user" => ("User name or email", "Kullanıcı adı veya e-posta"),
+        "cal_app_password" => ("App password", "Uygulama şifresi"),
+        "cal_google_url" => ("Secret address in iCal format", "iCal biçiminde gizli adres"),
+        "cal_google_added" => ("Added. The calendar shows it read-only.", "Eklendi. Takvim onu salt okunur gösterir."),
+        "cal_bad_url" => ("The server address must be an https:// address", "Sunucu adresi https:// ile başlamalı"),
+        "cal_need_user" => ("The user name is missing", "Kullanıcı adı eksik"),
+        "cal_need_password" => ("The password is missing", "Şifre eksik"),
+        "cal_bad_ics" => ("That is not a calendar address (https:// or webcal://)", "Bu bir takvim adresi değil (https:// veya webcal://)"),
+        "cal_list_note" => ("Hidden calendars still sync; they are just not shown. New events from the calendar and the agent go to the default one.", "Gizli takvimler eşitlenmeye devam eder, yalnızca gösterilmez. Takvimden ve ajandan gelen yeni etkinlikler varsayılana gider."),
+        "cal_is_default" => ("New events go here", "Yeni etkinlikler buraya gider"),
+        "cal_make_default" => ("Send new events here", "Yeni etkinlikleri buraya gönder"),
+        "cal_default_tag" => ("Default", "Varsayılan"),
+        "cal_url_head" => ("Calendar address", "Takvim adresi"),
+        "cal_url_note" => ("Read every 15 minutes and shown read-only.", "15 dakikada bir okunur ve salt okunur gösterilir."),
+        "cal_url_removed" => ("Calendar address removed", "Takvim adresi kaldırıldı"),
+        "cal_read_only" => ("Read-only", "Salt okunur"),
+        "cal_conflicts" => ("Replaced by the server", "Sunucunun sürümüyle değişenler"),
+        "cal_conflicts_note" => (
+            "These events changed here and on the server at once. The server's version is in the calendar; your version is kept in this file.",
+            "Bu etkinlikler hem burada hem sunucuda aynı anda değişti. Takvimde sunucunun sürümü var; sizin sürümünüz bu dosyada saklanıyor."
+        ),
         _ => return None,
     })
 }

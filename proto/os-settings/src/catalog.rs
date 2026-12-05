@@ -15,7 +15,7 @@ pub struct Section {
 }
 
 /// Home grid order: connectivity and output first, then look and input, then system and agent.
-pub const SECTIONS: [Section; 24] = [
+pub const SECTIONS: [Section; 25] = [
     Section { id: "network", title: "sec_network", icon: Icon::Wifi, words: "internet wifi wi-fi wlan ethernet ip dns ssh firewall kablosuz internet güvenlik duvarı" },
     Section { id: "bluetooth", title: "sec_bluetooth", icon: Icon::Bluetooth, words: "bt wireless headphones kulaklık eşle" },
     Section { id: "display", title: "sec_display", icon: Icon::Desktop, words: "monitor screen resolution night light ekran monitör çözünürlük gece ışığı" },
@@ -27,6 +27,7 @@ pub const SECTIONS: [Section; 24] = [
     Section { id: "power", title: "sec_power", icon: Icon::Power, words: "battery brightness sleep lock idle güç pil parlaklık uyku kilit" },
     Section { id: "notifications", title: "sec_notifications", icon: Icon::Bell, words: "alerts bell dnd bildirim uyarı zil" },
     Section { id: "datetime", title: "sec_datetime", icon: Icon::Clock, words: "clock time zone date saat tarih saat dilimi" },
+    Section { id: "calendar", title: "sec_calendar", icon: Icon::Calendar, words: "calendar caldav icloud fastmail nextcloud owncloud google events sync accounts agenda takvim etkinlik eşitle hesap ajanda" },
     Section { id: "language", title: "sec_language", icon: Icon::Languages, words: "locale language dil türkçe english" },
     Section { id: "apps", title: "sec_apps", icon: Icon::AppWindow, words: "default applications open with mime varsayılan uygulamalar birlikte aç" },
     Section { id: "workspaces", title: "sec_workspaces", icon: Icon::Grid, words: "intent work focus fun çalışma alanları" },
@@ -150,6 +151,8 @@ pub const ITEMS: &[Item] = items![
     "focus_workspace", "notifications", "l_focus_workspace", "h_focus_workspace", "focus workspace switch odak çalışma alanı geç";
     "timezone", "datetime", "l_timezone", "", "zone region city bölge şehir";
     "ntp", "datetime", "l_ntp", "h_ntp", "automatic sync network time otomatik eşitle";
+    "calendar_accounts", "calendar", "l_calendar_accounts", "", "caldav icloud fastmail nextcloud owncloud google connect account sync password app password bağla hesap eşitle şifre uygulama şifresi";
+    "calendar_list", "calendar", "l_calendar_list", "", "calendars show hide default new events takvimler göster gizle varsayılan yeni etkinlik";
     "lang", "language", "l_lang", "h_lang", "english turkish türkçe ingilizce";
     "restart_shell", "language", "l_restart_shell", "h_restart_shell", "reload desktop yeniden başlat masaüstü";
     "app_browser", "apps", "l_app_browser", "", "web firefox internet tarayıcı";

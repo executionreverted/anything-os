@@ -123,6 +123,8 @@ pub enum Field {
     Ext,
     /// The path of a custom speech model (sections/dictation.rs).
     SttPath,
+    /// The Connect account sheet (sections/calendar.rs).
+    Cal(sections::calendar::CalText),
 }
 
 /// Fields that take several lines.
@@ -130,7 +132,8 @@ fn multi_line(f: Field) -> bool {
     matches!(f, Field::Job(sections::jobs::JobText::Prompt) | Field::Ws(sections::workspaces::WsText::Brief) | Field::MemEdit | Field::KeyText)
 }
 
-const FIELDS: [Field; 23] = {
+const FIELDS: [Field; 27] = {
+    use sections::calendar::CalText;
     use sections::jobs::JobText;
     use sections::workspaces::WsText;
     [
@@ -157,6 +160,10 @@ const FIELDS: [Field; 23] = {
         Field::Job(JobText::Quiet),
         Field::Ext,
         Field::SttPath,
+        Field::Cal(CalText::Url),
+        Field::Cal(CalText::User),
+        Field::Cal(CalText::Password),
+        Field::Cal(CalText::Google),
     ]
 };
 
@@ -286,6 +293,8 @@ pub struct Settings {
     pub auto: sections::automations::AutoPage,
     // collections (os-collections)
     pub coll: sections::collections::CollPage,
+    /// Settings > Calendar (sections/calendar.rs).
+    pub cal: sections::calendar::CalPage,
     // user, updates
     pub user: Load<account::User>,
     /// None until checked.
@@ -330,7 +339,7 @@ impl Settings {
                     Field::Picker => i.set_text_style(style::sans(), 14.0, 16.0, cx),
                     _ => i.set_text_style(style::mono(), 13.0, 16.0, cx),
                 }
-                i.set_masked(matches!(f, Field::Password | Field::Secret), cx);
+                i.set_masked(matches!(f, Field::Password | Field::Secret | Field::Cal(sections::calendar::CalText::Password)), cx);
                 i
             });
             cx.subscribe(&input, move |this, input, ev: &TextInputEvent, cx| this.field_event(f, input, ev, cx)).detach();
@@ -423,6 +432,7 @@ impl Settings {
             mem: Default::default(),
             auto: Default::default(),
             coll: Default::default(),
+            cal: Default::default(),
             user: Load::Loading,
             updates: None,
             osup: None,
@@ -453,6 +463,7 @@ impl Settings {
         s.load_shortcuts(cx);
         s.load_memory(cx);
         s.load_collections(cx);
+        s.load_calendar(cx);
         s.load_user(cx);
         s.load_data(cx);
         s.load_about(cx);
@@ -554,6 +565,8 @@ impl Settings {
             "memory" => 4,
             // Tiles and the agent write collections while the section is open.
             "collections" => 4,
+            // A sync finishes (or fails) while the section is open.
+            "calendar" => 4,
             // The engine runs rules while the section is open.
             "automations" => 4,
             // Status lines of installed apps' sections (each at most as often as it asks).
@@ -578,6 +591,7 @@ impl Settings {
             "user" => self.load_user(cx),
             "memory" => self.load_memory(cx),
             "collections" => self.load_collections(cx),
+            "calendar" => self.load_calendar(cx),
             "automations" => self.load_automations(cx),
             "installed" => self.refresh_status(cx),
             _ => {}
@@ -669,6 +683,7 @@ impl Settings {
         self.close_picker();
         self.mem.editing = None;
         self.ext.edit = None;
+        self.cal.form = None;
     }
 
     /// Arms a destructive key; returns true on the second press (then disarms).
@@ -701,6 +716,10 @@ impl Settings {
         if let Some(field) = self.field {
             if key == "tab" && self.hidden_open {
                 self.field = Some(if field == Field::HiddenSsid { Field::Password } else { Field::HiddenSsid });
+                cx.stop_propagation();
+                cx.notify();
+            } else if key == "tab" && matches!(field, Field::Cal(_)) {
+                self.cal_tab();
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -739,6 +758,7 @@ impl Settings {
             Field::Job(t) => self.auto.form.as_mut().map(|f| f.text_mut(t)),
             Field::Ext => self.ext.edit.as_mut().map(|(_, t)| t),
             Field::SttPath => Some(&mut self.stt.typed),
+            Field::Cal(t) => self.cal.form.as_mut().map(|f| f.text_mut(t)),
         }
     }
 
@@ -772,6 +792,7 @@ impl Settings {
                 Field::Job(_) => self.save_job(cx),
                 Field::Ext => self.save_ext_text(cx),
                 Field::SttPath => self.add_custom_model(cx),
+                Field::Cal(t) => self.cal_submit(t, cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -799,6 +820,7 @@ impl Settings {
                 Field::Job(_) => self.close_job(),
                 Field::Ext => self.close_ext_edit(),
                 Field::SttPath => self.field = None,
+                Field::Cal(_) => self.close_cal_form(),
             },
             TextInputEvent::Mention(_) => return,
         }
@@ -1260,6 +1282,7 @@ impl Settings {
                 _ => i18n::t("not_available").to_string(),
             },
             "datetime" => ctl_text("timezone"),
+            "calendar" => self.calendar_summary(),
             "language" => ctl_text("lang"),
             "apps" => ctl_text("app_browser"),
             "workspaces" => i18n::tf("count_workspaces", self.ws.list.len()),

@@ -3663,6 +3663,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-calendar"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "os-collections"
 version = "0.1.0"
 dependencies = [
@@ -3718,6 +3726,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "log",
+ "os-calendar",
  "os-collections",
  "os-keybinds",
  "os-memory",

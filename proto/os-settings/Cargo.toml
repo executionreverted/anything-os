@@ -24,6 +24,8 @@ os-setext = { path = "../os-setext" }
 # and sha2 to verify a downloaded model.
 os-stt = { path = "../os-stt", default-features = false }
 sha2 = "0.10"
+# Settings > Calendar: the CalDAV accounts, their sync and the calendars shown (sections/calendar.rs).
+os-calendar = { path = "../os-calendar" }
 chrono = "0.4"
 serde_json = "1"
 # Provider tests and the local model endpoint (providers.rs).

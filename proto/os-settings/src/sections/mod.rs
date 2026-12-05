@@ -8,6 +8,7 @@ mod agent;
 mod appearance;
 mod apps;
 mod bluetooth;
+pub mod calendar;
 pub mod collections;
 mod data;
 mod datetime;
@@ -129,6 +130,7 @@ impl Settings {
             "power" => self.power_section(&mut b, cx),
             "notifications" => self.notifications(&mut b, cx),
             "datetime" => self.datetime(&mut b, cx),
+            "calendar" => self.calendar_section(&mut b, cx),
             "language" => self.language(&mut b, cx),
             "apps" => self.apps_section(&mut b, cx),
             "workspaces" => b.out.extend(self.workspaces_section(cx)),
@@ -153,6 +155,7 @@ impl Settings {
             "memory" => self.load_memory(cx),
             "automations" => self.load_automations(cx),
             "collections" => self.load_collections(cx),
+            "calendar" => self.load_calendar(cx),
             "shortcuts" => self.load_shortcuts(cx),
             "data" => self.load_data(cx),
             "display" => self.load_display(cx),
@@ -181,6 +184,7 @@ impl Settings {
             "power" => self.power_ctl(id),
             "notifications" => self.notifications_ctl(id),
             "datetime" => self.datetime_ctl(id),
+            "calendar" => self.calendar_ctl(id),
             "language" => self.language_ctl(id),
             "apps" => self.apps_ctl(id),
             "workspaces" => Ctl::Open(String::new()),
@@ -214,6 +218,7 @@ impl Settings {
             "power" => self.power_set(id, v, cx),
             "notifications" => self.notifications_set(id, v, cx),
             "datetime" => self.datetime_set(id, v, cx),
+            "calendar" => self.calendar_set(id, v, cx),
             "language" => self.language_set(id, v, cx),
             "apps" => self.apps_set(id, v, cx),
             "agent" => self.agent_set(id, v, cx),
