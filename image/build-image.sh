@@ -142,6 +142,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   grub efibootmgr \
   networkmanager wireless-regdb openssh rsync sudo nano less man-db pciutils usbutils jq \
   mesa vulkan-intel vulkan-radeon vulkan-swrast vulkan-icd-loader vulkan-tools \
+  intel-media-driver libva-intel-driver \
   nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
   firefox xdg-utils nodejs npm git github-cli ripgrep \
@@ -150,7 +151,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   zram-generator \
   hyprlock hypridle libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \
-  pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
+  pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon upower \
   wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
   snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \

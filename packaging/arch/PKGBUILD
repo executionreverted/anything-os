@@ -31,6 +31,8 @@ depends=(
   # compositor and session
   hyprland hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
   wayland libxkbcommon libxkbcommon-x11 vulkan-icd-loader mesa fontconfig freetype2 alsa-lib dbus polkit
+  # the session's power mode (os-shell --power-watch) and the charge limit (Settings › Power)
+  upower
   pipewire pipewire-pulse pipewire-alsa wireplumber rtkit gnome-keyring libnotify
   # what the shell and the scripts call
   bash jq grim slurp wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
@@ -88,6 +90,8 @@ optdepends=(
   'noto-fonts-cjk: Chinese, Japanese and Korean text'
   'noto-fonts-emoji: emoji'
   'vulkan-intel: GPU rendering on Intel graphics'
+  'intel-media-driver: hardware video decode on Intel Broadwell and newer (Firefox, mpv, screen recording)'
+  'libva-intel-driver: hardware video decode on older Intel graphics (Haswell and before)'
   'vulkan-radeon: GPU rendering on AMD graphics'
   'nvidia-utils: GPU rendering on NVIDIA graphics'
   'nvidia-prime: prime-run on hybrid laptops'
