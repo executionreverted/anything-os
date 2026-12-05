@@ -131,7 +131,11 @@ fn push<T>(q: &mut VecDeque<T>, v: T) {
 
 impl Monitor {
     fn new(root: Root, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextInput::new(cx, t("ph_filter")));
+        let filter = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("ph_filter"));
+            i.set_single_line(cx);
+            i
+        });
         cx.subscribe_in(&filter, window, |this, input, ev: &TextInputEvent, window, cx| match ev {
             TextInputEvent::Changed => {
                 this.query = input.read(cx).text().to_string();

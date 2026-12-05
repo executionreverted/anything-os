@@ -139,6 +139,10 @@ impl Files {
         let preview_w = prefs.preview_w;
         let input = |cx: &mut Context<Self>, key: &'static str| cx.new(|cx| TextInput::new(cx, t(key)));
         let inputs = Inputs { path: input(cx, "ph_path"), rename: input(cx, "ph_rename"), search: input(cx, "ph_search"), ask: input(cx, "ph_ask") };
+        // A path, a name and a search are one line (they slide sideways); the ask to the agent wraps.
+        for e in [&inputs.path, &inputs.rename, &inputs.search] {
+            e.update(cx, |i, cx| i.set_single_line(cx));
+        }
         for e in [&inputs.path, &inputs.rename, &inputs.search, &inputs.ask] {
             cx.subscribe_in(e, window, |this, entity, ev, window, cx| this.on_input(entity.clone(), ev, window, cx)).detach();
         }

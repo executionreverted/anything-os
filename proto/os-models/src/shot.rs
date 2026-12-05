@@ -183,6 +183,8 @@ fn shot() {
         };
         let system = cx.new(|cx| {
             let mut i = TextInput::new(cx, t("default"));
+            i.set_max_rows(4, cx);
+            i.set_enter_newline(true, cx);
             i.replace_text("You answer in short sentences.".to_string(), cx);
             i
         });
