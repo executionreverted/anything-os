@@ -340,6 +340,8 @@ fn scenes() -> Vec<(&'static str, u64, Setup)> {
         ("bar-shelf", 0, Box::new(|s, _, _| s.open_bar_module(Module::Shelf))),
         ("bar-wsmenu", 0, Box::new(|s, _, _| s.open_bar_module(Module::WsMenu(2)))),
         ("bar-peek", 0, Box::new(|s, _, _| s.open_bar_module(Module::Peek(2)))),
+        // A workspace with no brief, apps or tiles, never opened: the one-line peek.
+        ("bar-peek-bare", 0, Box::new(|s, _, _| s.open_bar_module(Module::Peek(3)))),
     ]
 }
 

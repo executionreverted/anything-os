@@ -61,9 +61,8 @@ pub(crate) const PLAN_W: f32 = 300.0;
 const FACTS_W: f32 = PEEK_W - 2.0 * PAD - 20.0 - PLAN_W - BODY_GAP;
 /// The gap between the picture and the rules (a `line` row's).
 const BODY_GAP: f32 = 12.0;
-/// The intent's row, and the picture's height when there is none.
+/// The intent's row.
 const BRIEF_H: f32 = 44.0;
-const NO_PLAN_H: f32 = 140.0;
 /// Rules read for a card are read again after this long.
 const RULES_FRESH: Duration = Duration::from_secs(20);
 /// Tiles drawn at most.
@@ -782,7 +781,7 @@ impl Bar {
     pub(super) fn peek_panel(&mut self, ws: i64, shell: &Snap, cx: &mut Context<Self>) -> Option<PanelRows> {
         let tab = shell.workspaces.iter().find(|t| t.index == ws)?;
         let rules = self.ws_tabs.rules.clone();
-        let (view, tiles, card) = {
+        let (view, tiles, card, setup) = {
             let s = self.shell.read(cx);
             let tiles: Vec<MiniTile> = s
                 .shown_on(&s.canvas.order, Some(ws))
@@ -796,7 +795,9 @@ impl Bar {
             let used: Vec<i64> = s.ws.defs.iter().map(|d| d.index).chain(s.ws.saved.iter().map(|d| d.index)).collect();
             let busy: Vec<i64> = view.windows.iter().map(|w| w.ws).collect();
             let card = cart::card(&def, &tab.label, &wr, tab.active, cart::free_slot(&used, &busy));
-            (view, tiles, card)
+            // What it is set up to hold, for a workspace never opened (no picture of it yet).
+            let composed = (def.policy == "agent" && def.compose_hint > 0).then_some(def.compose_hint);
+            (view, tiles, card, Setup { apps: def.apps.clone(), composed })
         };
         let windows = view.on(ws);
         let mut r = PanelRows::new();
@@ -851,8 +852,20 @@ impl Bar {
                 .children(v.lines().map(|l| div().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(l.to_string())))
         }));
         let Some(plan) = Plan::new(&view, ws) else {
-            let board = div().flex_none().w(px(PLAN_W)).h(px(NO_PLAN_H)).flex().items_center().justify_center().border_1().border_color(style::edge()).child(value(i18n::t("ws_empty"), style::faint()));
-            r.add(NO_PLAN_H + 8.0, div().size_full().px(px(10.0)).pt(px(4.0)).flex().gap(px(BODY_GAP)).child(board).child(facts));
+            // Never opened, so there is no picture: a row for each thing it is set up to hold, at the
+            // height they take; holding nothing, one line that says how to fill it.
+            let rows = setup_rows(&setup, &tiles, &card.facts);
+            let held = !rows.is_empty() || card.brief.is_some();
+            for (k, v) in rows {
+                let right = match v {
+                    SetupValue::Apps => app_marks(&setup.apps).into_any_element(),
+                    SetupValue::Text(t) => value(t, style::text()).into_any_element(),
+                };
+                r.add(ROW, line(label(i18n::t(k), style::muted()), right));
+            }
+            if !held {
+                r.add(ROW, line(value(i18n::t("ws_peek_empty"), style::muted()), div()));
+            }
             return Some(r);
         };
         let hovered = self.ws_tabs.peek_window.clone();
@@ -1047,6 +1060,49 @@ fn mini_tile((x, y, w, h): (f32, f32, f32, f32), t: &MiniTile) -> AnyElement {
         .into_any_element()
 }
 
+/// What a workspace's definition says it holds: its apps, and whether the agent sets up its tiles.
+struct Setup {
+    apps: Vec<String>,
+    composed: Option<i64>,
+}
+
+/// The right side of a never-opened workspace's row.
+#[derive(Debug, PartialEq)]
+enum SetupValue {
+    /// The apps' glyphs and names.
+    Apps,
+    Text(String),
+}
+
+/// A never-opened workspace's rows: its apps, its tiles (or the agent's, made on entry) and its real
+/// rules ("Rules: none" says nothing here).
+fn setup_rows(s: &Setup, tiles: &[MiniTile], facts: &[(&'static str, String)]) -> Vec<(&'static str, SetupValue)> {
+    let mut rows = Vec::new();
+    if !s.apps.is_empty() {
+        rows.push(("card_apps", SetupValue::Apps));
+    }
+    if !tiles.is_empty() {
+        let names: Vec<String> = tiles.iter().map(|t| t.title.sentence()).collect();
+        rows.push(("wst_tiles", SetupValue::Text(short(&names.join(", "), 48))));
+    } else if let Some(n) = s.composed {
+        rows.push(("wst_tiles", SetupValue::Text(i18n::t("ws_peek_composed").replace("{}", &n.to_string()))));
+    }
+    for (k, v) in facts.iter().filter(|(k, _)| !matches!(*k, "card_rules" | "card_apps")) {
+        rows.push((*k, SetupValue::Text(short(&v.lines().collect::<Vec<_>>().join(", "), 48))));
+    }
+    rows
+}
+
+/// A workspace's apps as the dock draws them: each one's dot glyph and name (at most four).
+fn app_marks(apps: &[String]) -> gpui::Div {
+    div().flex().items_center().gap(px(12.0)).children(apps.iter().take(4).map(|name| {
+        let app = crate::apps::APPS.iter().find(|a| a.id == name.as_str() || a.cmd == name.as_str() || (!a.class.is_empty() && a.class == name.as_str()));
+        let rows = app.map(|a| a.rows()).or_else(|| crate::apps::glyph_rows(name));
+        let text = app.map_or_else(|| name.sentence(), |a| i18n::t(a.label_key).to_string());
+        div().flex().items_center().gap(px(6.0)).children(rows.map(|r| glyph(r, r, style::text(), dim()))).child(value(text, style::text()))
+    }))
+}
+
 /// The peek's picture: a workspace's monitor scaled to `PLAN_W` wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plan {
@@ -1239,5 +1295,17 @@ mod tests {
         assert!((tiles[0].0 - full.0 * plan.k).abs() <= 0.5 && (tiles[0].2 - full.2 * plan.k).abs() <= 0.5, "{:?} {full:?}", tiles[0]);
         assert!(tiles[1].0 > tiles[0].0, "the second tile follows the first on its row");
         assert!(plan.tiles(&[(1, 1); 40]).len() <= MAX_TILES);
+    }
+
+    #[test]
+    fn a_workspace_never_opened_shows_what_it_is_set_up_to_hold() {
+        let tiles = [MiniTile { title: "clock".into(), size: (2, 1), plate: None }];
+        let facts = [("card_rules", "None".to_string()), ("card_apps", "firefox".to_string())];
+        let rows = setup_rows(&Setup { apps: vec!["firefox".into()], composed: None }, &tiles, &facts);
+        assert_eq!(rows, vec![("card_apps", SetupValue::Apps), ("wst_tiles", SetupValue::Text("Clock".into()))]);
+        assert!(setup_rows(&Setup { apps: Vec::new(), composed: None }, &[], &facts[..1]).is_empty(), "no rules is no row");
+        let agent = setup_rows(&Setup { apps: Vec::new(), composed: Some(3) }, &[], &[("card_dnd", "On when you switch here".to_string())]);
+        assert!(matches!(&agent[0], ("wst_tiles", SetupValue::Text(t)) if t.contains('3')), "{agent:?}");
+        assert_eq!(agent[1].0, "card_dnd");
     }
 }

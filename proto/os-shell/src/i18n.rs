@@ -921,6 +921,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "osd_mic_off" => ("Microphone off", "Mikrofon kapalı"),
         // Workspace window counts (bar/wstabs.rs peek, osd.rs switch hint)
         "ws_empty" => ("Empty", "Boş"),
+        // A never-opened workspace's peek (bar/wstabs.rs)
+        "ws_peek_empty" => ("Opens empty. Super+drag a window onto its tab", "Boş açılır. Bir pencereyi Super ile sekmesine sürükle"),
+        "ws_peek_composed" => ("The agent sets up {} on entry", "Ajan girişte {} karo kurar"),
         // Cartridges: the workspace card and the shelf (bar/cartridge.rs, bar/wstabs.rs)
         "card_switch" => ("Switch to it", "Buna geç"),
         "card_edit" => ("Edit", "Düzenle"),
