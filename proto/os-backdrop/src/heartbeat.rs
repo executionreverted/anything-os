@@ -689,14 +689,12 @@ mod tests {
 
     #[test]
     fn colours_follow_the_theme_tokens() {
-        let style = include_str!("../../os-ui/src/style.rs");
-        for (p, name) in [(Palette::Paper, "PAPER"), (Palette::Graphite, "GRAPHITE"), (Palette::Signal, "SIGNAL")] {
-            let block = style.split(&format!("pub const {name}: Tokens")).nth(1).expect(name);
-            let block = block.split("};").next().unwrap();
-            let [desk, off, ink, agent] = p.hex();
-            for (key, v) in [("desk", desk), ("dot_off", off), ("ink", ink), ("agent", agent)] {
-                assert!(block.contains(&format!("    {key}: 0x{v:06X},")), "{name}.{key} = {v:06X}");
-            }
+        // The built-in themes' compiled tables (os-ui theme_file.rs, which the shipped theme files equal).
+        use crate::theme_file::Theme;
+        for (p, t) in [(Palette::Paper, Theme::Paper), (Palette::Graphite, Theme::Graphite), (Palette::Signal, Theme::Signal)] {
+            let k = t.builtin();
+            assert_eq!(p.hex(), [k.desk, k.dot_off, k.ink, k.agent], "{t:?}");
+            assert_eq!(Palette::parse(t.key()), Some(p));
         }
     }
 

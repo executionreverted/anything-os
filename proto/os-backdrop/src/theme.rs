@@ -5,7 +5,8 @@
 //! the dark room. An inotify watcher (os-ui's fswatch.rs) says when settings.json changed, so a switch in
 //! Settings shows without a restart and nothing wakes at rest; without inotify the file is checked every
 //! few seconds (one stat). The same check notices the backdrop photo setting (photo.rs) and the
-//! performance mode (`"performance": "turbo"`, os-ui perf.rs; env `OS_PERFORMANCE` wins).
+//! performance mode (`"performance": "turbo"`, os-ui perf.rs; env `OS_PERFORMANCE` wins). A theme of the
+//! user's own (os-ui theme_file.rs) draws as the built-in theme it extends, with its `[backdrop]` defaults.
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,10 +22,36 @@ fn is_paper(name: Option<&str>) -> bool {
     !matches!(name.map(|n| n.trim().to_ascii_lowercase()).as_deref(), Some("graphite") | Some("signal"))
 }
 
-/// settings.json, or null.
+/// settings.json, or null, with the colour theme's files applied (`with_theme`).
 fn settings() -> serde_json::Value {
     let text = settings_path().and_then(|p| std::fs::read_to_string(p).ok());
-    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    with_theme(text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(), &crate::theme_file::Dirs::system())
+}
+
+/// settings.json with the colour theme resolved from its files (os-ui theme_file.rs): `"theme"` becomes
+/// its family (the built-in theme it extends; the backdrop's palettes are the built-in ones), and the
+/// theme's `[backdrop]` defaults fill the backdrop keys settings.json does not set. `OS_THEME` names the
+/// theme first, as in os-ui.
+fn with_theme(mut v: serde_json::Value, dirs: &crate::theme_file::Dirs) -> serde_json::Value {
+    use crate::theme_file as tf;
+    let env = std::env::var("OS_THEME").ok().and_then(|t| tf::normalize_name(&t));
+    let name = env.or_else(|| v.get("theme").and_then(|t| t.as_str()).and_then(tf::normalize_name));
+    let Some(name) = name else { return v };
+    let r = tf::resolve(&name, dirs);
+    let Some(o) = v.as_object_mut() else { return v };
+    o.insert("theme".into(), serde_json::json!(r.family.key()));
+    for (key, setting, _) in tf::BACKDROP_KEYS {
+        let Some(value) = r.backdrop.get(key) else { continue };
+        if o.contains_key(setting) {
+            continue;
+        }
+        let value = match value.parse::<i64>() {
+            Ok(n) if key == "motion" => serde_json::json!(n),
+            _ => serde_json::json!(value),
+        };
+        o.insert(setting.into(), value);
+    }
+    v
 }
 
 /// The light theme is on (the colour theme alone, before the backdrop's tone).
@@ -288,6 +315,27 @@ mod tests {
         }
         assert_eq!(backdrop_palette(&json!({ "theme": "graphite", "backdrop_tone": "sepia" })), P::Graphite, "an odd tone is auto");
         assert_eq!(backdrop_palette(&serde_json::Value::Null), P::Paper);
+    }
+
+    #[test]
+    fn a_theme_of_the_users_own_draws_as_its_family_with_its_backdrop_defaults() {
+        use serde_json::json;
+        if std::env::var_os("OS_THEME").is_some() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("os-backdrop-theme-{}", std::process::id()));
+        let dirs = crate::theme_file::Dirs { shipped: root.join("none"), user: Some(root.clone()) };
+        std::fs::create_dir_all(root.join("night")).unwrap();
+        std::fs::write(root.join("night/theme.toml"), "extends = \"signal\"\n[backdrop]\nmode = \"stars\"\nmotion = 30\ntone = \"dark\"\n").unwrap();
+        let v = with_theme(json!({ "theme": "night", "backdrop_tone": "light" }), &dirs);
+        assert_eq!(v["theme"], "signal");
+        assert_eq!((v["backdrop_mode"].as_str(), v["backdrop_motion"].as_i64()), (Some("stars"), Some(30)));
+        assert_eq!(v["backdrop_tone"], "light", "what settings.json says wins");
+        assert_eq!(backdrop_palette(&with_theme(json!({ "theme": "night" }), &dirs)), crate::heartbeat::Palette::Signal);
+        // The built-in themes and no theme at all are as they were.
+        assert_eq!(with_theme(json!({ "theme": "graphite" }), &dirs), json!({ "theme": "graphite" }));
+        assert_eq!(with_theme(serde_json::Value::Null, &dirs), serde_json::Value::Null);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

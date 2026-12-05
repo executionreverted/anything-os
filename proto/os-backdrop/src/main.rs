@@ -21,6 +21,10 @@ mod pacing;
 #[path = "../../os-ui/src/powermode.rs"]
 #[allow(dead_code)]
 mod powermode;
+// The colour theme's files (a theme of the user's own draws as the built-in it extends).
+#[path = "../../os-ui/src/theme_file.rs"]
+#[allow(dead_code)]
+mod theme_file;
 mod params;
 mod photo;
 mod render;
