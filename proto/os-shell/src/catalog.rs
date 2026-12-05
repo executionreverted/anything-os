@@ -671,7 +671,9 @@ impl Shell {
             return None;
         }
         let w = (vw - 96.0).min(SIDE_W + PAD * 3.0 + self.tile_px("4x2").0 + 40.0);
-        Some(Target::new(w, self.catalog_h(), style::RADIUS_PANEL).detached())
+        // Its own width: snapped to the panel scale it stood narrower than its categories and a 4x2 card,
+        // and the cards wrapped one per row with the right half empty.
+        Some(Target::new(w, self.catalog_h(), style::RADIUS_PANEL).own_width().detached())
     }
 
     /// The panel's height: the screen less the top bar, the dock and some air, and never taller than

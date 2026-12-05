@@ -76,8 +76,9 @@ pub(crate) enum Top {
     ModelError,
 }
 
-/// A segment's wanted size, corner radius and gap below it. `column`: it is as wide as the column the
-/// dock opens into (dock.rs `column`) and keeps that width instead of snapping to the panel size scale.
+/// A segment's wanted size, corner radius and gap below it. `column`: it keeps its width instead of
+/// snapping to the panel size scale (it is as wide as the column the dock opens into, dock.rs `column`,
+/// or needs its own width, `own_width`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Target {
     pub w: f32,
@@ -94,6 +95,12 @@ impl Target {
 
     /// Stands on the column: as wide as the open input under it, one silhouette with no ledge.
     pub fn column(self) -> Self {
+        Self { column: true, ..self }
+    }
+
+    /// Keeps the width it asks for instead of snapping to the scale (whose widest step is twice the
+    /// dock): the catalog must hold its widest card beside its categories.
+    pub fn own_width(self) -> Self {
         Self { column: true, ..self }
     }
 
