@@ -29,6 +29,8 @@ const PAD: f32 = 6.0;
 const MAX_W: f32 = 560.0;
 /// A row's action key.
 const ACT: f32 = 24.0;
+/// The source of the catalog's artifacts tile: the same list, in the same order (os-mcp scrolls.rs).
+const ARTIFACTS_SOURCE: &str = "os-mcp artifacts-list";
 
 /// A row's own state: its action keys (DELETE armed by a first press), or its title being edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +152,18 @@ impl Shell {
     /// `/artifacts-reload`: os-mcp changed the list (the key's dot and an open panel follow).
     pub(crate) fn reload_artifacts(&mut self) {
         self.artifacts.refresh();
+        // Artifacts tiles (os-mcp kits/library.rs) read the list now rather than at their next poll:
+        // a document that arrived blooms its tile at once.
+        let tiles: Vec<String> = self
+            .canvas
+            .views
+            .iter()
+            .filter(|(_, v)| v.source.as_ref().and_then(|s| s["command"].as_str()) == Some(ARTIFACTS_SOURCE))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in tiles {
+            self.sources.refresh_now(&id);
+        }
     }
 
     /// `/artifacts`, the key: opens the panel (reading the list again) or closes it.

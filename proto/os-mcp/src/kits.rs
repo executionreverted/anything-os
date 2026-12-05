@@ -18,6 +18,8 @@ pub(crate) mod gallery;
 /// The catalog's GitHub widgets (gh as a read-only source) and its AI agent widgets (os-mcp agent-state).
 pub(crate) mod agents;
 pub(crate) mod github;
+/// The catalog's download widgets (yt-dlp, media.rs) and its artifacts widget (scrolls.rs).
+pub(crate) mod library;
 /// Games that run on a Cells grid (every, keys, logic).
 mod games;
 
@@ -137,7 +139,7 @@ pub const KITS: &[Kit] = &[
 
 /// Every kit: the agent's own and the catalog's widgets.
 pub(crate) fn all() -> impl Iterator<Item = &'static Kit> {
-    KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS)
+    KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS).chain(library::KITS)
 }
 
 pub fn find(id: &str) -> Result<&'static Kit, String> {
@@ -164,7 +166,7 @@ pub const COMMAND_KITS: &[&str] = &["worldclock", "sysmon"];
 
 /// A kit whose source is a shell command (its own or a catalog widget's).
 pub fn is_command(id: &str) -> bool {
-    COMMAND_KITS.contains(&id) || gallery::COMMAND_KITS.contains(&id) || agents::IDS.contains(&id)
+    COMMAND_KITS.contains(&id) || gallery::COMMAND_KITS.contains(&id) || agents::IDS.contains(&id) || library::IDS.contains(&id)
 }
 
 /// The kits this server offers: all of them, or without the command kits while composing a workspace.

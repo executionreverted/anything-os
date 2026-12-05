@@ -62,6 +62,7 @@ pub fn line() -> String {
         .iter()
         .chain(super::github::KITS)
         .chain(super::agents::KITS)
+        .chain(super::library::KITS)
         .map(|k| {
             let ps: Vec<&str> = k.params.iter().map(|p| p.name).collect();
             if ps.is_empty() {
