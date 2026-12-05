@@ -2,7 +2,7 @@
 //! (Hyprland's rule for the `os-snap-pin` class). Drag it anywhere to move it; Esc, a double click, a
 //! right click or its close key take it away.
 use crate::i18n::t;
-use crate::ui::key;
+use os_ui::kit::{self, Key};
 use gpui::{div, img, prelude::*, px, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, RenderImage, StyledImage, Window};
 use os_ui::icons::Icon;
 use os_ui::style;
@@ -52,19 +52,14 @@ impl Render for Pin {
             })
             .on_mouse_down(MouseButton::Right, |_ev, window, _cx| window.remove_window())
             .child(img(self.image.clone()).size_full().object_fit(ObjectFit::Contain))
+            // The close key in a well, shown while the pointer is over the pin.
             .child(
-                div()
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(6.0))
-                    .opacity(0.0)
-                    .group_hover("pin", |s| s.opacity(1.0))
-                    .rounded(px(9.0))
-                    .bg(style::key())
-                    .child(key("unpin", Icon::Close, t("unpin"), "ESC", true, false).on_mouse_down(MouseButton::Left, |_ev, window, cx| {
+                div().absolute().top(px(6.0)).right(px(6.0)).opacity(0.0).group_hover("pin", |s| s.opacity(1.0)).child(kit::well().child(
+                    Key::new("unpin", Icon::Close, t("unpin")).keys("ESC").in_well().el().on_mouse_down(MouseButton::Left, |_ev, window, cx| {
                         cx.stop_propagation();
                         window.remove_window();
-                    })),
+                    }),
+                )),
             )
     }
 }

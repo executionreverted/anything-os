@@ -3,12 +3,13 @@
 //! in a new os-snap (`--capture`), after this window is gone.
 use crate::i18n::t;
 use crate::ui::{self, label};
-use gpui::{div, prelude::*, px, Context, FocusHandle, KeyDownEvent, PathPromptOptions, SharedString, Window};
+use gpui::{div, prelude::*, px, Context, FocusHandle, KeyDownEvent, PathPromptOptions, Window};
 use os_ui::icons::{icon, tip_keys, Icon};
-use os_ui::{chrome, style};
+use os_ui::{chrome, kit, style};
 
 pub const W: f32 = 404.0;
-pub const H: f32 = 196.0;
+/// os-files' header, then the padded body: the choices (64) and the delay well.
+pub const H: f32 = kit::m::HEADER_H + kit::m::BODY_PAD * 3.0 + 64.0 + kit::m::WELL_H;
 const DELAYS: [u64; 4] = [0, 3, 5, 10];
 
 pub struct Launcher {
@@ -95,29 +96,16 @@ fn choice(id: &'static str, ic: Icon, name: &'static str, keys: &'static str) ->
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let delays: Vec<_> = DELAYS
-            .iter()
-            .map(|&d| {
-                let on = self.delay == d;
-                let text = if d == 0 { t("now").to_string() } else { format!("{d} s") };
-                div()
-                    .id(SharedString::from(format!("delay-{d}")))
-                    .h(px(24.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(on, |s| s.bg(style::key()))
-                    .hover(|s| s.bg(style::key_hover()))
-                    .child(label(text, if on { style::text() } else { style::muted() }).font_features(style::tabular()))
-                    .on_click(cx.listener(move |this, _e, _w, cx| {
-                        this.delay = d;
-                        cx.notify();
-                    }))
-            })
-            .collect();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let segs = DELAYS.iter().map(|&d| kit::Seg::Text(if d == 0 { t("now").into() } else { format!("{d} s").into() })).collect();
+        let picked = DELAYS.iter().position(|d| *d == self.delay);
+        let view = cx.entity().downgrade();
+        let delays = kit::choice("delay", segs, picked, true, move |i, _w, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.delay = DELAYS[*i];
+                cx.notify();
+            });
+        });
         div()
             .id("launcher")
             .track_focus(&self.focus)
@@ -127,41 +115,41 @@ impl Render for Launcher {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
+            // os-files' header: the focus dot, the app, open a picture, the window keys.
             .child(
-                div()
-                    .h(px(44.0))
-                    .flex_none()
-                    .px(px(14.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(icon(Icon::Camera, 16.0, style::muted()))
-                    .child(div().flex_1().font_family(style::sans()).text_size(px(13.0)).child(t("title")))
-                    .child(chrome::window_controls()),
+                kit::title_strip(window.is_window_active())
+                    .child(kit::doc_name(Icon::Camera, t("title")))
+                    .child(kit::spacer())
+                    .child(ui::key("c-open", Icon::FolderOpen, t("open_file"), "O", true, false).on_click(cx.listener(|this, _e, w, cx| this.open(w, cx))))
+                    .child(kit::window_keys()),
             )
             .child(
                 div()
+                    .flex_1()
+                    .p(px(kit::m::BODY_PAD))
                     .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(14.0))
-                    .child(choice("c-region", Icon::Region, t("region"), "1").on_click(cx.listener(|this, _e, w, _cx| this.capture("region", w))))
-                    .child(choice("c-window", Icon::AppWindow, t("window"), "2").on_click(cx.listener(|this, _e, w, _cx| this.capture("window", w))))
-                    .child(choice("c-screen", Icon::Desktop, t("screen"), "3").on_click(cx.listener(|this, _e, w, _cx| this.capture("screen", w))))
-                    .child(div().flex_1())
-                    .child(choice("c-record", Icon::Video, t("record"), "R").on_click(cx.listener(|this, _e, w, _cx| this.record(w))))
-                    .child(ui::key("c-open", Icon::FolderOpen, t("open_file"), "O", true, false).on_click(cx.listener(|this, _e, w, cx| this.open(w, cx)))),
-            )
-            .child(
-                div()
-                    .mt(px(14.0))
-                    .px(px(14.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(div().id("delay-icon").tooltip(tip_keys(t("delay"), "D")).child(icon(Icon::Timer, 14.0, style::muted())))
-                    .child(div().w(px(6.0)))
-                    .children(delays),
+                    .flex_col()
+                    .gap(px(kit::m::BODY_PAD))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(kit::m::STRIP_GAP))
+                            .child(choice("c-region", Icon::Region, t("region"), "1").on_click(cx.listener(|this, _e, w, _cx| this.capture("region", w))))
+                            .child(choice("c-window", Icon::AppWindow, t("window"), "2").on_click(cx.listener(|this, _e, w, _cx| this.capture("window", w))))
+                            .child(choice("c-screen", Icon::Desktop, t("screen"), "3").on_click(cx.listener(|this, _e, w, _cx| this.capture("screen", w))))
+                            .child(div().flex_1())
+                            .child(choice("c-record", Icon::Video, t("record"), "R").on_click(cx.listener(|this, _e, w, _cx| this.record(w)))),
+                    )
+                    // After how long: the timer and a segmented choice (D steps it).
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().id("delay-icon").tooltip(tip_keys(t("delay"), "D")).child(icon(Icon::Timer, kit::m::ICON_SMALL, style::muted())))
+                            .child(div().w(px(236.0)).child(delays)),
+                    ),
             )
     }
 }

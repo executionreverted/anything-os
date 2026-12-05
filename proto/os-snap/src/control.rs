@@ -7,10 +7,10 @@ use crate::rec::{mmss, read_state, State};
 use crate::ui::{key, label};
 use gpui::{div, prelude::*, px, Context, FocusHandle, Window};
 use os_ui::icons::{icon, Icon};
-use os_ui::{chrome, style};
+use os_ui::{chrome, kit, style};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const W: f32 = 236.0;
+pub const W: f32 = 268.0;
 pub const H: f32 = 44.0;
 /// How long it waits for a recording to show up before it goes.
 const GRACE: Duration = Duration::from_secs(6);
@@ -69,25 +69,28 @@ impl Render for Control {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let paused = matches!(self.state, State::Paused { .. });
         let secs = self.state.seconds(now());
+        // The kit's transport: the state's glyph, the time as a live readout on a sunken window, the
+        // keys in a cluster; the window body around them (a strip of os-files' header measures).
         div()
             .id("rec-control")
             .track_focus(&self.focus)
             .size_full()
-            .px(px(10.0))
+            .px(px(kit::m::STRIP_PX))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(kit::m::STRIP_GAP + 2.0))
             .bg(chrome::window_fill())
             .on_mouse_down(gpui::MouseButton::Left, |_ev, window, _cx| window.start_window_move())
             // red: the screen is being recorded (a live state, not decoration)
-            .child(icon(if paused { Icon::Pause } else { Icon::Video }, 14.0, if paused { style::muted() } else { style::red() }))
-            .child(label(mmss(secs), style::text()).text_size(px(style::size::SMALL)).font_features(style::tabular()))
+            .child(icon(if paused { Icon::Pause } else { Icon::Video }, kit::m::ICON_SMALL, if paused { style::muted() } else { style::red() }))
+            .child(kit::lcd(&mmss(secs), kit::m::LCD_DOT_SMALL, !paused).h(px(H - 12.0)).px(px(8.0)))
             .child(div().flex_1().min_w_0().truncate().child(label(t(if paused { "rec_paused" } else { "recording" }), style::faint())))
             .child(
-                key("rec-pause", if paused { Icon::Play } else { Icon::Pause }, t(if paused { "resume" } else { "pause" }), "", true, false).on_click(cx.listener(move |_this, _e, _w, _cx| {
-                    rec(if paused { "resume" } else { "pause" });
-                })),
+                kit::cluster()
+                    .child(key("rec-pause", if paused { Icon::Play } else { Icon::Pause }, t(if paused { "resume" } else { "pause" }), "", true, paused).on_click(cx.listener(move |_this, _e, _w, _cx| {
+                        rec(if paused { "resume" } else { "pause" });
+                    })))
+                    .child(key("rec-stop", Icon::Stop, t("stop"), "", true, false).on_click(cx.listener(|_this, _e, _w, _cx| rec("stop")))),
             )
-            .child(key("rec-stop", Icon::Stop, t("stop"), "", true, false).on_click(cx.listener(|_this, _e, _w, _cx| rec("stop"))))
     }
 }
