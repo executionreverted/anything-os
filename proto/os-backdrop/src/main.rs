@@ -831,12 +831,12 @@ fn run(role: Role) -> i32 {
     }
     // The theme follows settings.json when it changes, with no timer (polled only without inotify).
     let woke = tx.clone();
-    let evented = theme::settings_path().is_some_and(|p| {
-        fswatch::spawn(vec![p], move || {
+    // It also watches the current theme's files (theme::watch_list), so editing a theme redraws live.
+    let evented = theme::settings_path().is_some()
+        && fswatch::spawn_with(theme::watch_list, move || {
             let _ = woke.send(Event::Settings);
         })
-        .is_ok()
-    });
+        .is_ok();
     if !evented {
         log::warn!("no settings watcher: the theme is checked every few seconds");
     }

@@ -236,6 +236,22 @@ pub const BACKDROP_KEYS: [(&str, &str, &str); 5] = [
     ("photo", "backdrop_photo", "a picture printed in dots (a path; ~/ is the home folder)"),
 ];
 
+/// Fills the backdrop settings of `o` (a settings.json object) that it does not set with the theme's
+/// `[backdrop]` defaults: what os-backdrop draws and what Settings shows.
+pub fn fill_backdrop_defaults(o: &mut serde_json::Map<String, serde_json::Value>, r: &Resolved) {
+    for (key, setting, _) in BACKDROP_KEYS {
+        let Some(value) = r.backdrop.get(key) else { continue };
+        if o.contains_key(setting) {
+            continue;
+        }
+        let value = match value.parse::<i64>() {
+            Ok(n) if key == "motion" => serde_json::json!(n),
+            _ => serde_json::json!(value),
+        };
+        o.insert(setting.into(), value);
+    }
+}
+
 /// os-theme's palette keys (`[apps]` may set them; otherwise they are derived from `[colors]`).
 pub const APP_PALETTE_KEYS: [&str; 12] = ["bg", "tile", "edge", "edge_lit", "key", "key_hover", "raised", "text", "muted", "faint", "accent", "gtk_theme"];
 /// Other `[apps]` keys os-theme takes from a theme.
@@ -765,6 +781,29 @@ fn folders(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// What a theme list depends on, for a watcher (fswatch.rs): any entry of each theme folder (a theme made,
+/// removed or renamed) and the file of every theme either folder holds or a built-in one could be overridden
+/// by (its name, description and colours).
+pub fn list_watch_files(dirs: &Dirs) -> Vec<PathBuf> {
+    let mut names: Vec<String> = Theme::ALL.iter().map(|t| t.key().to_string()).collect();
+    let roots: Vec<&PathBuf> = std::iter::once(&dirs.shipped).chain(dirs.user.iter()).collect();
+    for root in &roots {
+        // Every folder with a valid name, file or not: a theme file written into a new folder is seen.
+        let subdirs = std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(str::to_string));
+        for n in subdirs.filter(|n| valid_name(n)) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for root in roots {
+        files.push(root.join("*"));
+        files.extend(names.iter().map(|n| root.join(n).join(FILE)));
+    }
+    files
 }
 
 /// Every theme: the built-in ones first (in `Theme::ALL` order), the other shipped ones, then the user's

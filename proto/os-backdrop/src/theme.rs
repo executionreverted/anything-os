@@ -28,6 +28,29 @@ fn settings() -> serde_json::Value {
     with_theme(text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(), &crate::theme_file::Dirs::system())
 }
 
+/// Every file a change to which changes what is drawn: settings.json and the files of the current theme's
+/// chain (the `sources` the resolver reports, absent ones too, so a file made later is seen). Asked again
+/// after each wake, so a switch of theme moves the watch with it.
+pub fn watch_list() -> Vec<PathBuf> {
+    watch_files(settings_path(), &crate::theme_file::Dirs::system())
+}
+
+fn watch_files(settings: Option<PathBuf>, dirs: &crate::theme_file::Dirs) -> Vec<PathBuf> {
+    use crate::theme_file as tf;
+    let v: serde_json::Value = settings.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let env = std::env::var("OS_THEME").ok().and_then(|t| tf::normalize_name(&t));
+    let name = env.or_else(|| v.get("theme").and_then(|t| t.as_str()).and_then(tf::normalize_name));
+    let mut files: Vec<PathBuf> = settings.into_iter().collect();
+    if let Some(name) = name {
+        for f in tf::resolve(&name, dirs).sources {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+    }
+    files
+}
+
 /// settings.json with the colour theme resolved from its files (os-ui theme_file.rs): `"theme"` becomes
 /// its family (the built-in theme it extends; the backdrop's palettes are the built-in ones), and the
 /// theme's `[backdrop]` defaults fill the backdrop keys settings.json does not set. `OS_THEME` names the
@@ -40,17 +63,7 @@ fn with_theme(mut v: serde_json::Value, dirs: &crate::theme_file::Dirs) -> serde
     let r = tf::resolve(&name, dirs);
     let Some(o) = v.as_object_mut() else { return v };
     o.insert("theme".into(), serde_json::json!(r.family.key()));
-    for (key, setting, _) in tf::BACKDROP_KEYS {
-        let Some(value) = r.backdrop.get(key) else { continue };
-        if o.contains_key(setting) {
-            continue;
-        }
-        let value = match value.parse::<i64>() {
-            Ok(n) if key == "motion" => serde_json::json!(n),
-            _ => serde_json::json!(value),
-        };
-        o.insert(setting.into(), value);
-    }
+    tf::fill_backdrop_defaults(o, &r);
     v
 }
 
@@ -283,6 +296,31 @@ mod tests {
         assert!(!w.dirty, "a mark is used once");
         let polled = Watch::new(false);
         assert!(polled.due(polled.checked).is_some_and(|d| d == POLL));
+    }
+
+    #[test]
+    fn the_themes_chain_is_watched_and_an_edit_wakes_the_watcher() {
+        use std::sync::mpsc::channel;
+        let root = std::env::temp_dir().join(format!("os-backdrop-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (shipped, user) = (root.join("shipped"), root.join("user"));
+        std::fs::create_dir_all(user.join("mine")).unwrap();
+        std::fs::write(user.join("mine/theme.toml"), "extends = \"graphite\"\n[backdrop]\nmotion = 10\n").unwrap();
+        let settings = root.join("settings.json");
+        std::fs::write(&settings, "{\"theme\":\"mine\"}").unwrap();
+        let dirs = crate::theme_file::Dirs { shipped, user: Some(user.clone()) };
+        let list = watch_files(Some(settings.clone()), &dirs);
+        assert!(list.contains(&settings) && list.contains(&user.join("mine/theme.toml")) && list.contains(&user.join("graphite/theme.toml")), "{list:?}");
+        // Armed before the change (spawn_with returns with the watches in place).
+        let (tx, rx) = channel();
+        let (d2, s2) = (dirs.clone(), settings.clone());
+        crate::fswatch::spawn_with(move || watch_files(Some(s2.clone()), &d2), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        std::fs::write(user.join("mine/theme.toml"), "extends = \"graphite\"\n[backdrop]\nmotion = 90\n").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "editing the theme file wakes");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
