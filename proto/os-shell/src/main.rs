@@ -57,6 +57,7 @@ mod expanded;
 mod fallback;
 mod favicon;
 mod fence;
+mod field;
 mod focus;
 mod follow;
 mod fx;
@@ -433,7 +434,7 @@ pub struct Shell {
     /// Settings the harness exposes (model, thinking level, mode...).
     config: Vec<settings::ConfigOption>,
     settings_open: bool,
-    settings_filter: String,
+    settings_filter: os_ui::keyfield::KeyField,
     /// Whether Hyprland is in the `os-esc` submap as the shell last set it (None: not known, escape.rs).
     esc_submap: Option<bool>,
     /// `/escape` came through the inbox: the state loop closes the top layer (it has the context).
@@ -574,7 +575,7 @@ impl Shell {
             tool_until: None,
             config: Vec::new(),
             settings_open: false,
-            settings_filter: String::new(),
+            settings_filter: os_ui::keyfield::KeyField::new(),
             // A shell that restarts may have left the submap on: the first look resets it.
             esc_submap: Some(true),
             escape_pending: false,

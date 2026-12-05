@@ -197,7 +197,7 @@ impl Shell {
     pub(crate) fn verb_view(&self) -> Rc<View> {
         let l = &self.island.launcher;
         let budget = self.list_budget();
-        let key = format!("{}\u{1}{}\u{1}{}\u{1}{}", l.query, budget, l.files.generation(), l.entries_len());
+        let key = format!("{}\u{1}{}\u{1}{}\u{1}{}", l.query.text(), budget, l.files.generation(), l.entries_len());
         if let Some((k, v)) = l.view_cache.borrow().as_ref() {
             if *k == key {
                 return v.clone();
@@ -210,9 +210,9 @@ impl Shell {
 
     fn build_view(&self, budget: f32) -> View {
         let l = &self.island.launcher;
-        let query = l.query.trim().to_string();
+        let query = l.query.text().trim().to_string();
         // The untrimmed end keeps "open " a verb with nothing after it yet.
-        let (verb, rest) = verbs::parse(l.query.trim_start());
+        let (verb, rest) = verbs::parse(l.query.text().trim_start());
         let q = i18n::lower(rest.trim());
         let answer = if verb.is_none() { answers::answer(&query, chrono::Local::now().fixed_offset()) } else { None };
         let groups = verbs::groups(verb, false);
@@ -417,20 +417,18 @@ impl Shell {
 
     /// Keys in the all-apps list: the arrows and the page keys move (the list scrolls with them), Enter
     /// starts the app, typing narrows the list; Esc, Left, Tab or Backspace on an empty query go back.
-    fn all_apps_key(&mut self, key: &str, typed: Option<&str>) {
+    fn all_apps_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) {
+        let plain = crate::field::plain(m);
         let n = self.island.launcher.all_apps_list().len();
         let vis = self.apps_visible();
         let l = &mut self.island.launcher;
         let sel = l.sel.min(n.saturating_sub(1));
         let last = n.saturating_sub(1);
         let to = match key {
-            "escape" | "left" | "tab" => return self.toggle_all_apps(),
+            "escape" | "tab" => return self.toggle_all_apps(),
+            "left" if plain && l.query.caret() == 0 => return self.toggle_all_apps(),
             "enter" => return self.launch_listed(sel),
             "backspace" if l.query.is_empty() => return self.toggle_all_apps(),
-            "backspace" => {
-                l.query.pop();
-                0
-            }
             "up" => {
                 if sel == 0 {
                     last
@@ -447,12 +445,13 @@ impl Shell {
             }
             "pageup" => sel.saturating_sub(vis),
             "pagedown" => (sel + vis).min(last),
-            "home" => 0,
-            "end" => last,
+            "home" if plain => 0,
+            "end" if plain => last,
             _ => {
-                let Some(ch) = typed else { return };
-                l.query.push_str(ch);
-                self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                if crate::field::key(&mut l.query, key, typed, m, cx) != os_ui::keyfield::Keyed::Changed {
+                    return;
+                }
+                self.fx(crate::launcher::key_fx(key), None);
                 0
             }
         };
@@ -464,10 +463,11 @@ impl Shell {
     }
 
     /// Keys in the apps mode.
-    pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) {
         if self.island.launcher.all_apps {
-            return self.all_apps_key(key, typed);
+            return self.all_apps_key(key, typed, m, cx);
         }
+        let plain = crate::field::plain(m);
         let fit = self.recents_fit();
         // On the recents: up and down move there, Enter opens, Delete clears them all, Right goes back to
         // the results; a typed letter goes back too and types.
@@ -496,24 +496,18 @@ impl Shell {
         let sel = l.sel.min(rows - 1);
         match key {
             "escape" => self.close_launcher(),
-            "left" if fit > 0 => l.recent_sel = Some(0),
-            "left" | "right" => {}
+            "left" if fit > 0 && plain && l.query.caret() == 0 => l.recent_sel = Some(0),
             "enter" => self.verb_activate(sel, cx),
             // Tab: all the apps on an empty query, the agent refining the text otherwise.
-            "tab" if l.query.trim().is_empty() => self.toggle_all_apps(),
+            "tab" if l.query.text().trim().is_empty() => self.toggle_all_apps(),
             "tab" => self.verb_refine(cx),
             "up" => l.sel = (sel + rows - 1) % rows,
             "down" => l.sel = (sel + 1) % rows,
-            "backspace" => {
-                l.query.pop();
-                l.sel = 0;
-            }
             _ => {
-                let Some(ch) = typed else { return };
-                let l = &mut self.island.launcher;
-                l.query.push_str(ch);
-                l.sel = 0;
-                self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                if crate::field::key(&mut l.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
+                    l.sel = 0;
+                    self.fx(crate::launcher::key_fx(key), None);
+                }
             }
         }
     }
@@ -529,7 +523,7 @@ impl Shell {
 
     /// Tab: the text goes to the agent's input to refine.
     fn verb_refine(&mut self, cx: &mut Context<Self>) {
-        let text = self.island.launcher.query.trim().to_string();
+        let text = self.island.launcher.query.text().trim().to_string();
         self.close_launcher();
         self.open_input();
         if !text.is_empty() {
@@ -544,7 +538,7 @@ impl Shell {
         if let Row::AllApps(_) = row {
             return self.toggle_all_apps();
         }
-        let query = self.island.launcher.query.trim().to_string();
+        let query = self.island.launcher.query.text().trim().to_string();
         let verb = view.verb;
         self.close_launcher();
         self.fx(Fx::MenuSelect, None);
@@ -634,7 +628,7 @@ impl Shell {
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(div().h(px(LIST_GAP)))
             .child(list);
-        let empty = self.island.launcher.query.trim().is_empty();
+        let empty = self.island.launcher.query.text().trim().is_empty();
         div()
             .size_full()
             .flex()
@@ -648,7 +642,7 @@ impl Shell {
     fn render_all_apps(&self, sel: usize, top: usize, vis: usize, cx: &mut Context<Self>) -> AnyElement {
         let l = &self.island.launcher;
         let list = l.all_apps_list();
-        let title = if l.query.trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
+        let title = if l.query.text().trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
         let head = div()
             .h(px(HEAD_H))
             .flex_none()
@@ -743,7 +737,7 @@ impl Shell {
 
     /// The "all apps" row under the APPS results.
     fn all_apps_row(&self, i: usize, total: usize, on: bool, cx: &mut Context<Self>) -> AnyElement {
-        let label = if self.island.launcher.query.trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
+        let label = if self.island.launcher.query.text().trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
         self.verb_row(i, ROW_H, cx)
             .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(icon(Icon::Grid, 16.0, style::muted())))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::muted()).child(i18n::t(label)))
@@ -753,7 +747,8 @@ impl Shell {
     }
 
     fn render_verb_input(&self, view: &View, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.island.launcher.query.clone();
+        let field = &self.island.launcher.query;
+        let query = field.text().to_string();
         let caret = || div().flex_none().w(px(2.0)).h(px(18.0)).bg(style::text());
         let mut line = div().h(px(INPUT_H)).px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).bg(style::key()).border_1().border_color(style::edge());
         line = line.child(mono(13.0, style::faint(), "›".into()));
@@ -775,8 +770,9 @@ impl Shell {
                     div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(style::accent_text()).child(mono(11.0, style::accent_text(), w.sentence())),
                 );
             }
-            let shown = rest.trim_start().to_string();
-            text = text.child(div().flex().items_center().min_w_0().child(div().truncate().font_family(style::mono()).text_size(px(15.0)).text_color(style::text()).child(shown)).child(caret()));
+            // The field from where the tag ends (all of it without a verb), caret and selection drawn.
+            let from = query.len() - rest.trim_start().len();
+            text = text.child(crate::field::view_from(field, from, style::mono(), 15.0, style::text(), Some(caret().into_any_element())));
             line = line.child(text);
         }
         if let Some(v) = view.verb {

@@ -69,7 +69,7 @@ pub(crate) struct Tape {
     tracks: Tracks,
     /// DESK thumbnails by snapshot folder.
     thumbs: HashMap<String, Vec<(u32, u32, u32, u32)>>,
-    query: String,
+    query: os_ui::keyfield::KeyField,
     hits: Vec<Hit>,
     hit: usize,
     paused: bool,
@@ -94,7 +94,7 @@ impl Tape {
             span: Span { from: 0, to: 1 },
             tracks: Tracks::default(),
             thumbs: HashMap::new(),
-            query: String::new(),
+            query: os_ui::keyfield::KeyField::new(),
             hits: Vec::new(),
             hit: 0,
             paused: false,
@@ -176,7 +176,7 @@ impl Shell {
         if !self.island.tape.open {
             self.open_tape();
         }
-        self.island.tape.query = query.chars().filter(|c| !c.is_control()).take(120).collect();
+        self.island.tape.query.set_text(query.chars().filter(|c| !c.is_control()).take(120).collect::<String>());
         self.tape_search();
     }
 
@@ -290,11 +290,11 @@ impl Shell {
         let now = os_timeline::now();
         let tp = &mut self.island.tape;
         tp.hit = 0;
-        if tp.query.trim().is_empty() {
+        if tp.query.text().trim().is_empty() {
             tp.hits.clear();
             return;
         }
-        let q = Query::parse(&tp.query, now, os_timeline::Prefs::load(&os_timeline::prefs_path()).days);
+        let q = Query::parse(tp.query.text(), now, os_timeline::Prefs::load(&os_timeline::prefs_path()).days);
         tp.hits = search(&tp.index.between(q.from, q.to), &q, HITS);
         if let Some(t) = tp.hits.first().map(|h| h.entry.t) {
             self.tape_head(t);
@@ -427,7 +427,8 @@ impl Shell {
     }
 
     /// Keys while the Tape is open (it takes every key).
-    pub(crate) fn tape_key(&mut self, key: &str, typed: Option<&str>, shift: bool, ctrl: bool) {
+    pub(crate) fn tape_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
+        let (shift, ctrl) = (m.shift, m.control);
         let tp = &self.island.tape;
         let (head, step) = (tp.head, tp.span.step());
         let has_query = !tp.query.is_empty();
@@ -446,7 +447,8 @@ impl Shell {
             "enter" => self.tape_act(Act::Restore),
             "o" if ctrl => self.tape_act(Act::Reopen),
             "c" if ctrl => self.tape_act(Act::Note),
-            "left" | "right" => {
+            // Ctrl+Left / Ctrl+Right move the search's caret by words.
+            "left" | "right" if !ctrl => {
                 let tp = &mut self.island.tape;
                 if shift {
                     tp.anchor.get_or_insert(head);
@@ -466,16 +468,10 @@ impl Shell {
             "up" => self.tape_zoom(self.island.tape.zoom.zoom_in()),
             "down" => self.tape_zoom(self.island.tape.zoom.zoom_out()),
             "tab" => self.tape_next_hit(shift),
-            "backspace" => {
-                if self.island.tape.query.pop().is_some() {
-                    self.tape_search();
-                }
-            }
             _ => {
-                if let Some(ch) = typed.filter(|_| !ctrl) {
-                    self.island.tape.query.push_str(ch);
+                if crate::field::key(&mut self.island.tape.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
                     self.tape_search();
-                    self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                    self.fx(crate::launcher::key_fx(key), None);
                 }
             }
         }
@@ -561,8 +557,7 @@ impl Shell {
                 .items_center()
                 .gap(px(10.0))
                 .child(icon(Icon::Search, 12.0, style::faint()))
-                .child(div().flex_none().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(tp.query.clone()))
-                .child(div().flex_none().w(px(2.0)).h(px(15.0)).bg(style::text()))
+                .child(div().flex_none().child(crate::field::view(&tp.query, style::sans(), 14.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(15.0)).bg(style::text()).into_any_element()))))
                 .child(mono(10.0, style::faint(), found))
                 .child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::muted()).child(what))
         };

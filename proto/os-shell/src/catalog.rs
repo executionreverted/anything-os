@@ -246,7 +246,7 @@ pub(crate) fn step_key(step: &Step, key: &str, typed: Option<&str>, n: usize) ->
 
 pub(crate) struct Catalog {
     pub open: bool,
-    pub query: String,
+    pub query: os_ui::keyfield::KeyField,
     /// The category shown (None: all of them).
     pub cat: Option<usize>,
     /// The selected widget, an index into `shown()`.
@@ -276,7 +276,7 @@ impl Catalog {
     pub fn new() -> Self {
         Self {
             open: false,
-            query: String::new(),
+            query: os_ui::keyfield::KeyField::new(),
             cat: None,
             sel: 0,
             categories: Vec::new(),
@@ -297,7 +297,7 @@ impl Catalog {
 
     /// The entries the category and the query let through, in catalog order.
     pub(crate) fn shown(&self) -> Vec<&Entry> {
-        let q = i18n::lower(self.query.trim());
+        let q = i18n::lower(self.query.text().trim());
         let cat = self.cat.and_then(|i| self.categories.get(i)).map(|c| c.0.as_str());
         self.entries
             .iter()
@@ -621,25 +621,23 @@ impl Shell {
     }
 
     /// Keys while the catalog is open (it takes every key).
-    pub(crate) fn catalog_key(&mut self, key: &str, typed: Option<&str>, shift: bool, cx: &mut Context<Self>) {
+    pub(crate) fn catalog_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) {
         if self.island.catalog.choice.is_some() {
             self.catalog_choice_key(key, typed);
             return;
         }
+        let shift = m.shift;
         let c = &mut self.island.catalog;
         match key {
             "escape" => {
                 c.open = false;
                 c.press = None;
             }
-            "backspace" => {
-                c.query.pop();
-                c.sel = 0;
-            }
             "up" => c.step_cat(-1),
             "down" => c.step_cat(1),
-            "left" => c.step_sel(-1),
-            "right" => c.step_sel(1),
+            // Plain Left / Right walk the widgets; with Ctrl or Shift they edit the search.
+            "left" if crate::field::plain(m) => c.step_sel(-1),
+            "right" if crate::field::plain(m) => c.step_sel(1),
             "tab" if shift => c.step_cat(-1),
             "tab" => c.cycle_size(),
             "enter" => {
@@ -648,8 +646,8 @@ impl Shell {
                     // New tiles go on the workspace the user is on (or one picked, on an app workspace).
                     Some((e, size)) => self.catalog_pick(e, size),
                     // Nothing in the catalog: the agent makes what was typed.
-                    None if !c.query.trim().is_empty() => {
-                        let ask = format!("{}{}", i18n::t("m_new_tile_prefill"), c.query.trim());
+                    None if !c.query.text().trim().is_empty() => {
+                        let ask = format!("{}{}", i18n::t("m_new_tile_prefill"), c.query.text().trim());
                         c.open = false;
                         self.open_input();
                         self.with_input(cx, move |input, window, cx| input.set_text(&ask, window, cx));
@@ -658,8 +656,7 @@ impl Shell {
                 }
             }
             _ => {
-                if let Some(ch) = typed {
-                    c.query.push_str(ch);
+                if crate::field::key(&mut c.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
                     c.sel = 0;
                     c.scroll.scroll_to_item(0);
                 }
@@ -707,8 +704,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(1.0))
-                .child(div().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(c.query.clone()))
-                .child(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()))
+                .child(crate::field::view(&c.query, style::sans(), 14.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()).into_any_element())))
         };
         let search = div().h(px(HEAD_H)).flex().items_center().gap(px(10.0)).child(icon(Icon::Search, 14.0, style::muted())).child(query);
 
@@ -756,10 +752,10 @@ impl Shell {
         if shown.is_empty() {
             let line = if loading {
                 i18n::t("cat_loading").to_string()
-            } else if self.island.catalog.query.trim().is_empty() {
+            } else if self.island.catalog.query.text().trim().is_empty() {
                 i18n::t("cat_empty").to_string()
             } else {
-                i18n::tf("cat_none", self.island.catalog.query.trim())
+                i18n::tf("cat_none", self.island.catalog.query.text().trim())
             };
             grid = grid.child(div().pt(px(12.0)).child(mono(10.0, style::faint(), line.sentence())));
         }
@@ -1091,7 +1087,7 @@ mod tests {
     fn search_categories_and_sizes() {
         let mut c = loaded();
         assert_eq!(c.shown().len(), 2);
-        c.query = "TODAY".into();
+        c.query.set_text("TODAY");
         assert_eq!(c.shown().len(), 1, "the search ignores case and reads the line too");
         c.query.clear();
         c.step_cat(1);

@@ -491,8 +491,10 @@ impl Bar {
         // The workspace menu: a row being renamed takes every key (Esc leaves the field first), the
         // arrows and Enter pick a row.
         if matches!(self.open_module(), Some(Module::WsMenu(_))) {
-            let typed = ev.keystroke.key_char.clone();
-            if self.shell.update(cx, |s, cx| s.bar_menu_key(key, typed.as_deref(), cx)) {
+            let m = ev.keystroke.modifiers;
+            // Text only without Ctrl, Alt or Super (those are shortcuts), never a control character.
+            let typed = ev.keystroke.key_char.clone().filter(|c| !(m.control || m.alt || m.platform) && !c.chars().any(char::is_control));
+            if self.shell.update(cx, |s, cx| s.bar_menu_key(key, typed.as_deref(), &m, cx)) {
                 cx.stop_propagation();
                 return;
             }

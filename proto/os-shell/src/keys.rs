@@ -82,13 +82,8 @@ impl Shell {
                     self.settings_open = false;
                     self.settings_filter.clear();
                 }
-                "backspace" => {
-                    self.settings_filter.pop();
-                }
                 _ => {
-                    if let Some(ch) = &typed {
-                        self.settings_filter.push_str(ch);
-                    }
+                    crate::field::key(&mut self.settings_filter, key, typed.as_deref(), m, cx);
                 }
             }
             // The filter has the keys; nothing reaches the input.
@@ -180,7 +175,7 @@ impl Shell {
             return;
         }
         if self.onboard_has_keys() {
-            self.onboard_key(key, typed.as_deref(), m.control, m.alt, cx);
+            self.onboard_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -196,14 +191,14 @@ impl Shell {
         }
         // The shortcuts sheet takes every key while it is open: typing filters it, Esc closes it.
         if self.island.keysheet.open {
-            self.keysheet_key(key, typed.as_deref());
+            self.keysheet_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
         }
         // The tile catalog takes every key while it is open: typing searches, the arrows pick, Enter adds.
         if self.island.catalog.open {
-            self.catalog_key(key, typed.as_deref(), m.shift, cx);
+            self.catalog_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -218,21 +213,21 @@ impl Shell {
         }
         // The Tape takes every key while it is open: Left/Right move the playhead, typing searches.
         if self.island.tape.open {
-            self.tape_key(key, typed.as_deref(), m.shift, m.control);
+            self.tape_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
         }
         // The artifacts panel takes every key while it is open: typing filters, Enter opens a scroll.
         if self.artifacts_live() {
-            self.artifacts_key(key, typed.as_deref());
+            self.artifacts_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
         }
         // The recent conversations take every key while they are open: typing filters, Enter opens one.
         if self.island.sessions.open {
-            self.sessions_key(key, typed.as_deref());
+            self.sessions_key(key, typed.as_deref(), m, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -244,14 +239,14 @@ impl Shell {
                 Ok(n @ 1..=crate::sense::MAX_CHIPS) if m.alt => self.launcher_chip(n - 1, cx),
                 // Alt+a pad letter starts that pin; plain letters always type.
                 _ if m.alt && self.island.launcher.mode == crate::launcher::Mode::Apps => self.verb_pad_key(key),
-                _ => self.launcher_key(key, typed.as_deref(), cx),
+                _ => self.launcher_key(key, typed.as_deref(), m, cx),
             }
             cx.stop_propagation();
             cx.notify();
             return;
         }
         // A menu row edited in place (the workspace menu's Rename) takes every key.
-        if self.menu_edit_key(key, typed.as_deref()) {
+        if self.menu_edit_key(key, typed.as_deref(), m, cx) {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -361,10 +356,9 @@ impl Shell {
             "escape" if picking => self.picker.dismissed = true,
             "backspace" if self.desk.typing => {
                 if !(self.input.read(cx).text().is_empty() && self.backspace_chip()) {
+                    // The input's own Backspace (a selection, a whole cluster), as if it had the keyboard.
                     self.with_input(cx, |input, window, cx| {
-                        let mut text = input.text().to_string();
-                        text.pop();
-                        input.set_text(text, window, cx);
+                        input.forward_key("backspace", None, false, false, false, false, window, cx);
                     });
                     self.fx(Fx::KeyBack, None);
                 }

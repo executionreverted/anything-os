@@ -24,6 +24,15 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub(crate) const ICON_THEME: &str = "/usr/share/icons/OS-Mono";
+/// The key sound for an edit: Backspace and Delete sound like taking away, Space like a space.
+pub(crate) fn key_fx(key: &str) -> Fx {
+    match key {
+        "backspace" | "delete" => Fx::KeyBack,
+        "space" => Fx::KeySpace,
+        _ => Fx::Key,
+    }
+}
+
 /// Apps a query lists at most (the all-apps list scrolls through them).
 pub(crate) const MAX_MATCHES: usize = 60;
 const ROW_H: f32 = 40.0;
@@ -91,7 +100,7 @@ struct Shared {
 pub(crate) struct Launcher {
     pub open: bool,
     pub mode: Mode,
-    pub query: String,
+    pub query: os_ui::keyfield::KeyField,
     pub sel: usize,
     pub slab: Slab,
     shared: Arc<Mutex<Shared>>,
@@ -176,7 +185,7 @@ impl Launcher {
         let l = Self {
             open: false,
             mode: Mode::Apps,
-            query: String::new(),
+            query: os_ui::keyfield::KeyField::new(),
             sel: 0,
             slab: Slab::new(),
             shared: Arc::default(),
@@ -239,7 +248,7 @@ impl Launcher {
     /// most `MAX_MATCHES`; a leading verb is not part of the name). Cached until the query or the apps
     /// change.
     pub fn all_apps_list(&self) -> Rc<Vec<Arc<Entry>>> {
-        let q = i18n::lower(crate::verbs::parse(self.query.trim_start()).1.trim());
+        let q = i18n::lower(crate::verbs::parse(self.query.text().trim_start()).1.trim());
         let len = self.entries_len();
         if let Some((k, n, v)) = self.apps_cache.borrow().as_ref() {
             if *k == q && *n == len {
@@ -338,21 +347,21 @@ impl Launcher {
 
     /// The clipboard rows for the current query (indices into `clips`).
     fn clip_results(&self) -> Vec<usize> {
-        let mut out = clipboard::search(&self.clips, &i18n::lower(self.query.trim()));
+        let mut out = clipboard::search(&self.clips, &i18n::lower(self.query.text().trim()));
         out.truncate(CLIP_ROWS);
         out
     }
 
     /// The emoji for the current query (indices into the table).
     fn emoji_results(&self) -> Vec<usize> {
-        emoji::search(&i18n::lower(self.query.trim()), &self.emoji_recent)
+        emoji::search(&i18n::lower(self.query.text().trim()), &self.emoji_recent)
     }
 
     /// The action chips for what the user typed (apps), or for the clipboard entry selected in the list.
     /// Only that text is analysed: the history is never scanned, and images have no chips.
     fn chips(&self) -> Vec<sense::Chip> {
         let text = match self.mode {
-            Mode::Apps => self.query.trim().to_string(),
+            Mode::Apps => self.query.text().trim().to_string(),
             Mode::Clipboard => self.clip_results().get(self.sel).map(|i| &self.clips[*i]).filter(|c| !c.image).map(|c| c.line.clone()).unwrap_or_default(),
             Mode::Emoji => String::new(),
         };
@@ -745,10 +754,11 @@ impl Shell {
     }
 
     /// Keys while the launcher is open (it takes every key).
-    pub(crate) fn launcher_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn launcher_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) {
         if self.island.launcher.mode == Mode::Apps {
-            return self.verb_key(key, typed, cx);
+            return self.verb_key(key, typed, m, cx);
         }
+        let plain = crate::field::plain(m);
         let l = &mut self.island.launcher;
         let rows = l.count();
         let sel = l.sel.min(rows - 1);
@@ -756,32 +766,26 @@ impl Shell {
         match key {
             "escape" => self.close_launcher(),
             "enter" => self.activate_launcher(sel),
-            "left" if grid => l.sel = sel.saturating_sub(1),
-            "right" if grid => l.sel = (sel + 1).min(rows - 1),
+            "left" if grid && plain => l.sel = sel.saturating_sub(1),
+            "right" if grid && plain => l.sel = (sel + 1).min(rows - 1),
             "up" if grid => l.sel = sel.saturating_sub(GRID_COLS),
             "down" if grid => l.sel = (sel + GRID_COLS).min(rows - 1),
             "tab" if grid => l.sel = (sel + 1) % rows,
             "up" => l.sel = (sel + rows - 1) % rows,
             "down" | "tab" => l.sel = (sel + 1) % rows,
             // Forgets a clipboard entry.
-            "delete" if l.mode == Mode::Clipboard => {
+            "delete" if l.mode == Mode::Clipboard && plain => {
                 if let Some(i) = l.clip_results().get(sel).copied() {
                     let clip = l.clips.remove(i);
                     let _ = std::fs::remove_file(clip.path);
                     self.fx(Fx::KeyBack, None);
                 }
             }
-            "backspace" => {
-                l.query.pop();
-                l.sel = 0;
-                l.scroll = 0;
-            }
             _ => {
-                if let Some(ch) = typed {
-                    l.query.push_str(ch);
+                if crate::field::key(&mut l.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
                     l.sel = 0;
                     l.scroll = 0;
-                    self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                    self.fx(key_fx(key), None);
                 }
             }
         }
@@ -853,7 +857,7 @@ impl Shell {
         }
         let l = &self.island.launcher;
         let slab_y = l.slab.y();
-        let query = l.query.clone();
+        let query = l.query.text().to_string();
         let placeholder = match mode {
             Mode::Apps => "launcher_placeholder",
             Mode::Clipboard => "launcher_clip_placeholder",
@@ -882,8 +886,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(1.0))
-                    .child(div().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(query.clone()))
-                    .child(div().flex_none().w(px(2.0)).h(px(16.0)).bg(style::text()))
+                    .child(crate::field::view(&l.query, style::sans(), 15.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(16.0)).bg(style::text()).into_any_element())))
             })
             .child(mono(10.0, style::faint(), i18n::t("esc_close").to_string()));
         let body = match mode {

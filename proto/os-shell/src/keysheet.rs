@@ -42,7 +42,7 @@ impl Row {
 
 pub(crate) struct KeySheet {
     pub open: bool,
-    pub query: String,
+    pub query: os_ui::keyfield::KeyField,
     rows: Vec<Row>,
     /// A finished read of Hyprland's binds.
     read: Arc<Mutex<Option<Vec<Row>>>>,
@@ -50,7 +50,7 @@ pub(crate) struct KeySheet {
 
 impl KeySheet {
     pub fn new() -> Self {
-        Self { open: false, query: String::new(), rows: Vec::new(), read: Arc::default() }
+        Self { open: false, query: os_ui::keyfield::KeyField::new(), rows: Vec::new(), read: Arc::default() }
     }
 
     /// Reads the binds on a worker thread (the last list shows until it answers).
@@ -73,7 +73,7 @@ impl KeySheet {
     }
 
     fn shown(&self) -> Vec<&Row> {
-        let q = i18n::lower(self.query.trim());
+        let q = i18n::lower(self.query.text().trim());
         self.rows.iter().filter(|r| q.is_empty() || r.hay().contains(&q)).collect()
     }
 
@@ -196,17 +196,12 @@ impl Shell {
     }
 
     /// Keys while the sheet is open (it takes every key): typing filters, Esc closes.
-    pub(crate) fn keysheet_key(&mut self, key: &str, typed: Option<&str>) {
+    pub(crate) fn keysheet_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
         let k = &mut self.island.keysheet;
         match key {
             "escape" => k.open = false,
-            "backspace" => {
-                k.query.pop();
-            }
             _ => {
-                if let Some(ch) = typed {
-                    k.query.push_str(ch);
-                }
+                crate::field::key(&mut k.query, key, typed, m, cx);
             }
         }
     }
@@ -239,8 +234,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(1.0))
-                .child(div().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(k.query.clone()))
-                .child(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()))
+                .child(crate::field::view(&k.query, style::sans(), 14.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()).into_any_element())))
         };
         let head = div()
             .h(px(HEAD_H))
@@ -330,9 +324,9 @@ mod tests {
         k.rows = rows;
         assert_eq!(k.columns(2).len(), 2);
         assert_eq!(k.columns(1).len(), 1);
-        k.query = "zzz".into();
+        k.query.set_text("zzz");
         assert!(k.columns(2).iter().all(|c| c.is_empty()));
-        k.query = "enter".into();
+        k.query.set_text("enter");
         assert_eq!(k.shown().len(), 1);
         assert_eq!(merge_keys(&["1".into(), "3".into()]), ["1", "3"]);
         assert_eq!(merge_keys(&["/".into(), "K".into()]), ["/", "K"]);

@@ -36,7 +36,7 @@ const ARTIFACTS_SOURCE: &str = "os-mcp artifacts-list";
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
     Actions { id: String, armed: bool },
-    Rename { id: String, text: String },
+    Rename { id: String, text: os_ui::keyfield::KeyField },
 }
 
 impl Edit {
@@ -49,7 +49,7 @@ impl Edit {
 
 pub(crate) struct Artifacts {
     pub open: bool,
-    query: String,
+    query: os_ui::keyfield::KeyField,
     sel: usize,
     entries: Vec<Meta>,
     edit: Option<Edit>,
@@ -87,11 +87,11 @@ fn read_seen() -> HashMap<String, u64> {
 
 impl Artifacts {
     pub fn new() -> Self {
-        Self { open: false, query: String::new(), sel: 0, entries: Vec::new(), edit: None, note: None, seen: HashMap::new(), loaded: false }
+        Self { open: false, query: os_ui::keyfield::KeyField::new(), sel: 0, entries: Vec::new(), edit: None, note: None, seen: HashMap::new(), loaded: false }
     }
 
     fn shown(&self) -> Vec<&Meta> {
-        filtered(&self.entries, &self.query)
+        filtered(&self.entries, self.query.text())
     }
 
     fn selected_id(&self) -> Option<String> {
@@ -285,29 +285,25 @@ impl Shell {
     fn art_edit_row(&mut self, i: usize, rename: bool) {
         let a = &mut self.artifacts;
         let Some(m) = a.shown().get(i).map(|m| (m.id.clone(), m.title.clone())) else { return };
-        a.edit = Some(if rename { Edit::Rename { id: m.0, text: m.1 } } else { Edit::Actions { id: m.0, armed: false } });
+        a.edit = Some(if rename { Edit::Rename { id: m.0, text: os_ui::keyfield::KeyField::with_text(m.1) } } else { Edit::Actions { id: m.0, armed: false } });
         a.sel = i;
         a.note = None;
     }
 
     /// Keys while the panel is open (it takes every key).
-    pub(crate) fn artifacts_key(&mut self, key: &str, typed: Option<&str>) {
+    pub(crate) fn artifacts_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
         let a = &mut self.artifacts;
         if let Some(Edit::Rename { id, text }) = a.edit.as_mut() {
             match key {
                 "escape" => a.edit = None,
                 "enter" => {
-                    let (id, text) = (id.clone(), text.clone());
+                    let (id, text) = (id.clone(), text.text().to_string());
                     a.edit = None;
                     self.art_rename_row(&id, &text);
                 }
-                "backspace" => {
-                    text.pop();
-                }
                 _ => {
-                    if let Some(ch) = typed.filter(|_| text.chars().count() < os_docs::TITLE_MAX) {
-                        text.push_str(ch);
-                    }
+                    text.set_max_chars(Some(os_docs::TITLE_MAX));
+                    crate::field::key(text, key, typed, m, cx);
                 }
             }
             return;
@@ -321,7 +317,7 @@ impl Shell {
             "up" => a.select((sel + rows - 1) % rows),
             "down" | "tab" => a.select((sel + 1) % rows),
             "f2" => self.art_edit_row(sel, true),
-            "delete" => match a.edit.clone() {
+            "delete" if crate::field::plain(m) => match a.edit.clone() {
                 Some(Edit::Actions { id, armed: true }) => self.art_delete_row(&id),
                 _ => {
                     if let Some(id) = a.selected_id() {
@@ -330,19 +326,12 @@ impl Shell {
                     }
                 }
             },
-            "backspace" => {
-                if a.query.pop().is_some() {
-                    a.sel = 0;
-                    a.edit = None;
-                }
-            }
             _ => {
-                if let Some(ch) = typed {
-                    a.query.push_str(ch);
+                if crate::field::key(&mut a.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
                     a.sel = 0;
                     a.edit = None;
                     a.note = None;
-                    self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                    self.fx(crate::launcher::key_fx(key), None);
                 }
             }
         }
@@ -413,15 +402,14 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(1.0))
-                    .child(div().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(a.query.clone()))
-                    .child(caret())
+                    .child(crate::field::view(&a.query, style::sans(), 15.0, style::text(), Some(caret().into_any_element())))
             })
             .child(mono(10.0, style::faint(), i18n::t("esc_close").to_string()));
 
         let shown = a.shown();
         let mut list = div().relative().flex().flex_col();
         if shown.is_empty() {
-            let why = if a.query.trim().is_empty() { "art_none" } else { "launcher_no_match" };
+            let why = if a.query.text().trim().is_empty() { "art_none" } else { "launcher_no_match" };
             list = list.child(div().h(px(ROW_H)).px(px(12.0)).flex().items_center().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(i18n::t(why)));
         }
         for (i, m) in shown.iter().enumerate() {
@@ -434,8 +422,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(1.0))
-                    .child(div().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(text.clone()))
-                    .child(caret()),
+                    .child(crate::field::view(text, style::sans(), 14.0, style::text(), Some(caret().into_any_element()))),
                 _ => div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(if unread { style::text() } else { style::muted() }).child(m.title.clone()),
             };
             let meta = match edit {
@@ -561,7 +548,7 @@ impl Shell {
                 cx.listener(move |this, _e, _w, cx| {
                     let a = &mut this.artifacts;
                     let text = a.entries.iter().find(|m| m.id == rename).map(|m| m.title.clone()).unwrap_or_default();
-                    a.edit = Some(Edit::Rename { id: rename.clone(), text });
+                    a.edit = Some(Edit::Rename { id: rename.clone(), text: os_ui::keyfield::KeyField::with_text(text) });
                     stop(cx);
                 }),
             ))

@@ -282,7 +282,7 @@ pub fn temp_rows(index: i64, keepable: bool) -> Vec<Row> {
 pub struct MenuEdit {
     pub row: usize,
     pub ws: String,
-    pub text: String,
+    pub text: os_ui::keyfield::KeyField,
 }
 
 /// What a key did to the row being edited.
@@ -300,19 +300,13 @@ pub enum EditKey {
 const LABEL_MAX: usize = 32;
 
 impl MenuEdit {
-    pub fn key(&mut self, key: &str, typed: Option<&str>) -> EditKey {
+    pub fn key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, clipboard: &mut dyn os_ui::edit::Clipboard) -> EditKey {
         match key {
             "escape" => EditKey::Cancel,
-            "enter" => rename(&self.ws, &self.text).map_or(EditKey::Typing, EditKey::Save),
-            "backspace" => {
-                self.text.pop();
-                EditKey::Typing
-            }
+            "enter" => rename(&self.ws, self.text.text()).map_or(EditKey::Typing, EditKey::Save),
             _ => {
-                if let Some(t) = typed {
-                    let room = LABEL_MAX.saturating_sub(self.text.chars().count());
-                    self.text.extend(t.chars().filter(|c| !c.is_control()).take(room));
-                }
+                self.text.set_max_chars(Some(LABEL_MAX));
+                self.text.key(key, typed, m.control, m.alt, m.shift, m.platform, clipboard);
                 EditKey::Typing
             }
         }
@@ -429,7 +423,7 @@ impl Shell {
         let text = self.ws.label_of(&ws);
         if let Some(m) = self.desk.menu.as_mut() {
             m.hover = Some(row);
-            m.edit = Some(MenuEdit { row, ws, text });
+            m.edit = Some(MenuEdit { row, ws, text: os_ui::keyfield::KeyField::with_text(text) });
             // The keys go to the surface (the dock's own handle when the menu is the Island's segment); in
             // the bar's dropdown the bar has them already and passes them on (`bar_menu_key`).
             if !self.desk.typing && m.bar.is_none() {
@@ -440,9 +434,9 @@ impl Shell {
 
     /// A key for the row being edited: Enter saves through os-ws and closes the menu, Esc leaves the
     /// field (the menu stays). False when no row is being edited.
-    pub(crate) fn menu_edit_key(&mut self, key: &str, typed: Option<&str>) -> bool {
+    pub(crate) fn menu_edit_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) -> bool {
         let Some(edit) = self.desk.menu.as_mut().and_then(|m| m.edit.as_mut()) else { return false };
-        match edit.key(key, typed) {
+        match edit.key(key, typed, m, &mut os_ui::keyfield::AppClipboard(cx)) {
             EditKey::Save(act) => {
                 self.desk.menu = None;
                 self.ws_run(act);
@@ -715,26 +709,34 @@ mod tests {
 
     #[test]
     fn rename_edits_the_row_in_place_until_enter_or_escape() {
-        let mut e = MenuEdit { row: 0, ws: "work".into(), text: "Home".into() };
-        assert_eq!(e.key("backspace", None), EditKey::Typing);
-        assert_eq!(e.key("d", Some("d")), EditKey::Typing);
-        assert_eq!(e.text, "Homd");
-        assert_eq!(e.key("up", None), EditKey::Typing, "arrows do not leave the field");
-        assert_eq!(e.text, "Homd");
-        assert_eq!(e.key("enter", None), EditKey::Save(WsAct::Set { ws: "work".into(), key: label_key(), value: "Homd".into() }));
-        assert_eq!(e.key("escape", None), EditKey::Cancel);
+        let no = gpui::Modifiers::default();
+        let ctrl = gpui::Modifiers { control: true, ..Default::default() };
+        let clip = &mut crate::field::TestClipboard::default();
+        let mut e = MenuEdit { row: 0, ws: "work".into(), text: os_ui::keyfield::KeyField::with_text("Home") };
+        assert_eq!(e.key("backspace", None, &no, clip), EditKey::Typing);
+        assert_eq!(e.key("d", Some("d"), &no, clip), EditKey::Typing);
+        assert_eq!(e.text.text(), "Homd");
+        assert_eq!(e.key("up", None, &no, clip), EditKey::Typing, "arrows do not leave the field");
+        assert_eq!(e.text.text(), "Homd");
+        // The field edits like any other: a word goes with Ctrl+Backspace, Ctrl+Z brings it back.
+        assert_eq!(e.key("backspace", None, &ctrl, clip), EditKey::Typing);
+        assert_eq!(e.text.text(), "");
+        e.key("z", None, &ctrl, clip);
+        assert_eq!(e.text.text(), "Homd");
+        assert_eq!(e.key("enter", None, &no, clip), EditKey::Save(WsAct::Set { ws: "work".into(), key: label_key(), value: "Homd".into() }));
+        assert_eq!(e.key("escape", None, &no, clip), EditKey::Cancel);
         // Nothing usable: Enter keeps the field.
-        let mut empty = MenuEdit { row: 0, ws: "work".into(), text: "x".into() };
-        empty.key("backspace", None);
-        assert_eq!(empty.key("enter", None), EditKey::Typing);
+        let mut empty = MenuEdit { row: 0, ws: "work".into(), text: os_ui::keyfield::KeyField::with_text("x") };
+        empty.key("backspace", None, &no, clip);
+        assert_eq!(empty.key("enter", None, &no, clip), EditKey::Typing);
         // At most 32 characters.
-        empty.key("a", Some(&"a".repeat(40)));
-        assert_eq!(empty.text.chars().count(), 32);
+        empty.key("a", Some(&"a".repeat(40)), &no, clip);
+        assert_eq!(empty.text.text().chars().count(), 32);
         // Nothing typed in rename mode ever reaches the agent: the field is the menu row's own (the dock
         // input is never opened), and the only thing a key can produce is the label's `os-ws set`.
-        let mut e = MenuEdit { row: 0, ws: "work".into(), text: String::new() };
+        let mut e = MenuEdit { row: 0, ws: "work".into(), text: os_ui::keyfield::KeyField::new() };
         for (k, typed) in [("a", Some("ask the agent")), ("enter", None), ("tab", None), ("space", Some(" ")), ("ctrl-enter", None), ("enter", None)] {
-            match e.key(k, typed) {
+            match e.key(k, typed, &no, clip) {
                 EditKey::Typing | EditKey::Cancel => {}
                 EditKey::Save(WsAct::Set { ws, key, .. }) => assert!(ws == "work" && key.starts_with("label."), "{key}"),
                 EditKey::Save(other) => panic!("rename produced {other:?}"),

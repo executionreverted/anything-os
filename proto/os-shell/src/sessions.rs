@@ -69,7 +69,7 @@ struct Entry {
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
     Actions { id: String, armed: bool },
-    Rename { id: String, text: String },
+    Rename { id: String, text: os_ui::keyfield::KeyField },
 }
 
 impl Edit {
@@ -82,7 +82,7 @@ impl Edit {
 
 pub(crate) struct Sessions {
     pub open: bool,
-    query: String,
+    query: os_ui::keyfield::KeyField,
     /// 0 is "New conversation", then the shown sessions.
     sel: usize,
     entries: Vec<Entry>,
@@ -104,7 +104,7 @@ impl Sessions {
     pub fn new() -> Self {
         Self {
             open: false,
-            query: String::new(),
+            query: os_ui::keyfield::KeyField::new(),
             sel: 0,
             entries: Vec::new(),
             listed: false,
@@ -125,7 +125,7 @@ impl Sessions {
 
     /// The sessions shown for the query, newest first.
     fn shown(&self) -> Vec<&Entry> {
-        let q = i18n::lower(self.query.trim());
+        let q = i18n::lower(self.query.text().trim());
         self.entries
             .iter()
             .filter(|e| {
@@ -574,23 +574,19 @@ impl Shell {
     }
 
     /// Keys while the list is open (it takes every key).
-    pub(crate) fn sessions_key(&mut self, key: &str, typed: Option<&str>) {
+    pub(crate) fn sessions_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
         let s = &mut self.island.sessions;
         if let Some(Edit::Rename { id, text }) = s.edit.as_mut() {
             match key {
                 "escape" => s.edit = None,
                 "enter" => {
-                    let (id, text) = (id.clone(), text.clone());
+                    let (id, text) = (id.clone(), text.text().to_string());
                     s.edit = None;
                     self.rename_session(&id, &text);
                 }
-                "backspace" => {
-                    text.pop();
-                }
                 _ => {
-                    if let Some(ch) = typed.filter(|_| text.chars().count() < NAME_MAX) {
-                        text.push_str(ch);
-                    }
+                    text.set_max_chars(Some(NAME_MAX));
+                    crate::field::key(text, key, typed, m, cx);
                 }
             }
             return;
@@ -604,20 +600,14 @@ impl Shell {
             "up" => s.select((sel + rows - 1) % rows),
             "down" | "tab" => s.select((sel + 1) % rows),
             "f2" => self.edit_row(sel, true),
-            "delete" => match s.edit.clone() {
+            "delete" if crate::field::plain(m) => match s.edit.clone() {
                 Some(Edit::Actions { id, armed: true }) => self.delete_session(&id),
                 _ => self.arm_delete(sel),
             },
-            "backspace" => {
-                if s.query.pop().is_some() {
-                    s.refilter();
-                }
-            }
             _ => {
-                if let Some(ch) = typed {
-                    s.query.push_str(ch);
+                if crate::field::key(&mut s.query, key, typed, m, cx) == os_ui::keyfield::Keyed::Changed {
                     s.refilter();
-                    self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                    self.fx(crate::launcher::key_fx(key), None);
                 }
             }
         }
@@ -628,7 +618,7 @@ impl Shell {
         let s = &mut self.island.sessions;
         let Some(e) = s.selected_at(i).and_then(|id| s.entries.iter().find(|e| e.id == id)) else { return };
         let id = e.id.clone();
-        s.edit = Some(if rename { Edit::Rename { text: e.title.clone(), id } } else { Edit::Actions { id, armed: false } });
+        s.edit = Some(if rename { Edit::Rename { text: os_ui::keyfield::KeyField::with_text(e.title.clone()), id } } else { Edit::Actions { id, armed: false } });
         s.sel = i;
         s.fresh = false;
         s.note = None;
@@ -685,8 +675,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(1.0))
-                    .child(div().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(s.query.clone()))
-                    .child(caret())
+                    .child(crate::field::view(&s.query, style::sans(), 15.0, style::text(), Some(caret().into_any_element())))
             })
             .child(mono(10.0, style::faint(), i18n::t("esc_close").to_string()));
 
@@ -698,7 +687,7 @@ impl Shell {
         );
         let shown = s.shown();
         if shown.is_empty() {
-            let why = if s.query.trim().is_empty() { "sessions_none" } else { "launcher_no_match" };
+            let why = if s.query.text().trim().is_empty() { "sessions_none" } else { "launcher_no_match" };
             list = list.child(div().h(px(ROW_H)).px(px(12.0)).flex().items_center().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(i18n::t(why)));
         }
         for (k, e) in shown.iter().enumerate() {
@@ -713,8 +702,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(1.0))
-                    .child(div().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(text.clone()))
-                    .child(caret()),
+                    .child(crate::field::view(text, style::sans(), 14.0, style::text(), Some(caret().into_any_element()))),
                 _ => div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(if here { style::text() } else { style::muted() }).child(e.title.clone()),
             };
             let meta = match edit {
@@ -826,7 +814,7 @@ impl Shell {
                 cx.listener(move |this, _e, _w, cx| {
                     let s = &mut this.island.sessions;
                     let text = s.entries.iter().find(|e| e.id == rename).map(|e| e.title.clone()).unwrap_or_default();
-                    s.edit = Some(Edit::Rename { id: rename.clone(), text });
+                    s.edit = Some(Edit::Rename { id: rename.clone(), text: os_ui::keyfield::KeyField::with_text(text) });
                     stop(cx);
                 }),
             ))
@@ -916,7 +904,7 @@ impl Sessions {
         self.fresh = false;
         self.edit = None;
         self.note = None;
-        self.sel = usize::from(!self.query.trim().is_empty() && !self.shown().is_empty());
+        self.sel = usize::from(!self.query.text().trim().is_empty() && !self.shown().is_empty());
     }
 }
 
@@ -978,11 +966,11 @@ mod tests {
             .enumerate()
             .map(|(i, t)| Entry { id: format!("ses_{i}"), title: t.to_string(), at_ms: 0, digest: None })
             .collect();
-        s.query = "plan".into();
+        s.query.set_text("plan");
         s.refilter();
         assert_eq!((s.shown().len(), s.sel), (2, 1));
         assert_eq!(s.selected_at(2).as_deref(), Some("ses_2"));
-        s.query = "zzz".into();
+        s.query.set_text("zzz");
         s.refilter();
         assert_eq!(s.sel, 0);
         s.query.clear();

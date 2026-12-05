@@ -192,16 +192,16 @@ impl Shell {
         match top {
             Layer::BarPanel => self.close_bar_panel(cx),
             Layer::MenuEdit => {
-                self.menu_edit_key("escape", None);
+                self.menu_edit_key("escape", None, &gpui::Modifiers::default(), cx);
             }
             Layer::Menu => self.desk.menu = None,
             Layer::Picker => self.picker.dismissed = true,
-            Layer::Keysheet => self.keysheet_key("escape", None),
-            Layer::Catalog | Layer::CatalogChoice => self.catalog_key("escape", None, false, cx),
-            Layer::Tape => self.tape_key("escape", None, false, false),
-            Layer::Artifacts => self.artifacts_key("escape", None),
-            Layer::Sessions => self.sessions_key("escape", None),
-            Layer::Launcher => self.launcher_key("escape", None, cx),
+            Layer::Keysheet => self.keysheet_key("escape", None, &gpui::Modifiers::default(), cx),
+            Layer::Catalog | Layer::CatalogChoice => self.catalog_key("escape", None, &gpui::Modifiers::default(), cx),
+            Layer::Tape => self.tape_key("escape", None, &gpui::Modifiers::default(), cx),
+            Layer::Artifacts => self.artifacts_key("escape", None, &gpui::Modifiers::default(), cx),
+            Layer::Sessions => self.sessions_key("escape", None, &gpui::Modifiers::default(), cx),
+            Layer::Launcher => self.launcher_key("escape", None, &gpui::Modifiers::default(), cx),
             Layer::Settings => {
                 self.settings_open = false;
                 self.settings_filter.clear();

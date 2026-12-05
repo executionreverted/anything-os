@@ -695,8 +695,7 @@ impl Shell {
                         .gap(px(2.0))
                         .font_family(style::mono())
                         .text_size(px(11.0))
-                        .child(div().min_w_0().truncate().child(e.text.clone()))
-                        .child(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text())),
+                        .child(crate::field::view(&e.text, style::mono(), 11.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()).into_any_element()))),
                     None => div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.sentence()),
                 };
                 div()
@@ -796,11 +795,11 @@ impl Shell {
 
     /// A key for the workspace menu in the bar (the bar has the keyboard): a row being renamed takes
     /// every key; Up/Down move the slab, Enter runs the row under it. True when it was used.
-    pub(crate) fn bar_menu_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn bar_menu_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) -> bool {
         if self.desk.menu.as_ref().map_or(true, |m| m.bar.is_none()) {
             return false;
         }
-        if self.menu_edit_key(key, typed) {
+        if self.menu_edit_key(key, typed, m, cx) {
             cx.notify();
             return true;
         }

@@ -225,7 +225,7 @@ impl Shell {
                 // Many options (model): filter by typing.
                 let current_name =
                     o.options.iter().find(|(v, _)| *v == o.current).map(|(_, n)| n.clone()).unwrap_or_else(|| o.current.clone());
-                let filter = self.settings_filter.to_lowercase();
+                let filter = self.settings_filter.text().to_lowercase();
                 let matches: Vec<(String, String)> = o
                     .options
                     .iter()
@@ -233,7 +233,7 @@ impl Shell {
                     .take(8)
                     .cloned()
                     .collect();
-                let hint = if filter.is_empty() { i18n::t("type_to_filter").to_string() } else { i18n::tf("filter", self.settings_filter.sentence()) };
+                let hint = if filter.is_empty() { i18n::t("type_to_filter").to_string() } else { i18n::tf("filter", self.settings_filter.text().sentence()) };
                 let list = matches.into_iter().map(|(val, name)| {
                     let id = o.id.clone();
                     let v = val.clone();

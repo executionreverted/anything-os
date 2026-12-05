@@ -82,11 +82,11 @@ pub(crate) struct Onboard {
     paid: bool,
     /// The highlighted option of a choice step (language, theme, agent; the intent cursor).
     sel: usize,
-    name: String,
+    name: os_ui::keyfield::KeyField,
     /// The name saved as a pinned memory.
     name_saved: Option<String>,
     /// The pasted key: never drawn, cleared once it is handed to os-settings.
-    key: String,
+    key: os_ui::keyfield::KeyField,
     provider: usize,
     /// Saving or testing the key is under way.
     key_busy: bool,
@@ -116,9 +116,9 @@ pub(crate) struct Onboard {
     layouts: Vec<(String, String)>,
     zones: Vec<String>,
     /// The search typed into the keyboard or time zone list.
-    query: String,
+    query: os_ui::keyfield::KeyField,
     /// The keyboard step's test field, and whether typing goes there (Tab) instead of the search.
-    kb_test: String,
+    kb_test: os_ui::keyfield::KeyField,
     kb_testing: bool,
     /// The layout in use before the step previewed another one (restored if the step is skipped).
     kb_before: Option<String>,
@@ -152,9 +152,9 @@ impl Onboard {
             step: Step::Lang,
             paid: false,
             sel: 0,
-            name: String::new(),
+            name: os_ui::keyfield::KeyField::new(),
             name_saved: None,
-            key: String::new(),
+            key: os_ui::keyfield::KeyField::masked(),
             provider: 0,
             key_busy: false,
             key_ok: false,
@@ -171,8 +171,8 @@ impl Onboard {
             pw: (false, false),
             layouts: Vec::new(),
             zones: Vec::new(),
-            query: String::new(),
-            kb_test: String::new(),
+            query: os_ui::keyfield::KeyField::new(),
+            kb_test: os_ui::keyfield::KeyField::new(),
             kb_testing: false,
             kb_before: None,
             theme_picked: None,
@@ -234,7 +234,7 @@ impl Onboard {
 
     /// The entries the search keeps (indices into the layouts or zones).
     fn region_hits(&self) -> Vec<usize> {
-        onboard::search(&self.region_labels(), &self.query)
+        onboard::search(&self.region_labels(), self.query.text())
     }
 
     /// The highlighted entry's index into the layouts or zones.
@@ -724,20 +724,11 @@ impl Shell {
     }
 
     /// Typing on a region step: the test field while testing, else the search (back to its first hit).
-    fn region_key(&mut self, key: &str, typed: Option<&str>, ctrl: bool) {
+    fn region_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
         let o = &mut self.onboard;
         let field = if o.step == Step::Keyboard && o.kb_testing { &mut o.kb_test } else { &mut o.query };
-        if key == "backspace" {
-            if ctrl {
-                field.clear();
-            } else {
-                field.pop();
-            }
-        } else if let Some(ch) = typed.filter(|_| !ctrl) {
-            if field.chars().count() < 60 {
-                field.push_str(ch);
-            }
-        } else {
+        field.set_max_chars(Some(60));
+        if crate::field::key(field, key, typed, m, cx) != os_ui::keyfield::Keyed::Changed {
             return;
         }
         if !(o.step == Step::Keyboard && o.kb_testing) {
@@ -799,7 +790,7 @@ impl Shell {
 
     /// The name as a pinned memory (the consent is the SAVE key; Esc saves nothing).
     fn save_name(&mut self) {
-        let name: String = self.onboard.name.trim().chars().take(40).collect();
+        let name: String = self.onboard.name.text().trim().chars().take(40).collect();
         if name.is_empty() {
             return;
         }
@@ -833,7 +824,8 @@ impl Shell {
     /// provider first; then its one-request check.
     fn save_key(&mut self) {
         let o = &mut self.onboard;
-        let key = std::mem::take(&mut o.key).trim().to_string();
+        let key = o.key.text().trim().to_string();
+        o.key.clear();
         if key.is_empty() || o.key_busy {
             return;
         }
@@ -1024,7 +1016,8 @@ impl Shell {
 
     /// Keys while setup has them. Text steps type into their field; choice steps move with the arrows;
     /// Enter goes on, Esc skips the step, Alt+Left goes back.
-    pub(crate) fn onboard_key(&mut self, key: &str, typed: Option<&str>, ctrl: bool, alt: bool, cx: &mut Context<Self>) {
+    pub(crate) fn onboard_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut Context<Self>) {
+        let (ctrl, alt) = (m.control, m.alt);
         let step = self.onboard.step;
         match key {
             "enter" => return self.onboard_next(),
@@ -1040,7 +1033,7 @@ impl Shell {
                 "up" | "down" => self.region_move(key == "down"),
                 "tab" if step == Step::Keyboard => self.toggle_kb_test(),
                 "tab" => self.detect_zone(),
-                _ => self.region_key(key, typed, ctrl),
+                _ => self.region_key(key, typed, m, cx),
             };
         }
         let o = &mut self.onboard;
@@ -1075,21 +1068,8 @@ impl Shell {
             Step::Key if key == "tab" => o.provider = (o.provider + 1) % PAID.len(),
             Step::Name | Step::Key => {
                 let field = if step == Step::Name { &mut o.name } else { &mut o.key };
-                if ctrl && key == "v" {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        field.push_str(text.trim());
-                    }
-                } else if key == "backspace" {
-                    if ctrl {
-                        field.clear();
-                    } else {
-                        field.pop();
-                    }
-                } else if let Some(ch) = typed.filter(|_| !ctrl) {
-                    if field.chars().count() < if step == Step::Name { 40 } else { 400 } {
-                        field.push_str(ch);
-                    }
-                }
+                field.set_max_chars(Some(if step == Step::Name { 40 } else { 400 }));
+                crate::field::key(field, key, typed, m, cx);
                 if step == Step::Key {
                     o.key_ok = false;
                     o.note = None;
@@ -1123,11 +1103,11 @@ impl Shell {
     }
 
     /// A region step's field: its text with the caret when typing goes there, else its hint.
-    fn region_field(&self, text: &str, hint: &str, focused: bool, ic: Icon) -> gpui::Div {
+    fn region_field(&self, text: &os_ui::keyfield::KeyField, hint: &str, focused: bool, ic: Icon) -> gpui::Div {
         let inner = if text.is_empty() {
             div().flex().items_center().gap(px(6.0)).children(focused.then(caret)).child(sans(14.0, style::faint(), hint.to_string()))
         } else {
-            div().flex().items_center().gap(px(1.0)).child(sans(14.0, style::text(), text.to_string())).children(focused.then(caret))
+            crate::field::view(text, style::sans(), 14.0, style::text(), focused.then(|| caret().into_any_element()))
         };
         div()
             .h(px(FIELD_H))
@@ -1445,7 +1425,7 @@ impl Shell {
                 let field = if o.name.is_empty() {
                     div().flex().items_center().gap(px(6.0)).child(caret()).child(sans(20.0, style::faint(), i18n::t("ob_name_hint")))
                 } else {
-                    div().flex().items_center().gap(px(1.0)).child(sans(20.0, style::text(), o.name.clone())).child(caret())
+                    crate::field::view(&o.name, style::sans(), 20.0, style::text(), Some(caret().into_any_element()))
                 };
                 let consent = match &o.note {
                     Some((n, _)) => n.clone(),
@@ -1528,7 +1508,7 @@ impl Shell {
                         )
                 }));
                 // The key is never drawn: dots for what was pasted, and how long it is.
-                let n = o.key.chars().count();
+                let n = o.key.text().chars().count();
                 let field = if n == 0 {
                     div().flex().items_center().gap(px(6.0)).child(caret()).child(sans(14.0, style::faint(), i18n::t("ob_key_hint")))
                 } else {
@@ -1943,10 +1923,10 @@ impl Shell {
         let busy = o.key_busy || o.applying;
         let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").sentence(), Some("ALT ←"), false, cx, Shell::onboard_back));
         let primary = match o.step {
-            Step::Name if !o.name.trim().is_empty() => Some("ob_save"),
+            Step::Name if !o.name.text().trim().is_empty() => Some("ob_save"),
             Step::Password if !o.pw.0 && !o.pw.1 => Some("ob_pw_set"),
             Step::Key if o.key_ok => Some("ob_continue"),
-            Step::Key if !o.key.trim().is_empty() && !busy => Some("ob_test"),
+            Step::Key if !o.key.text().trim().is_empty() && !busy => Some("ob_test"),
             Step::Key => None,
             Step::Workspaces if busy => None,
             Step::Workspaces if !o.ws_applied && o.drafts.len() > 1 => Some("ob_make"),
