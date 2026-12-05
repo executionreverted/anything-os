@@ -140,6 +140,19 @@ fn when(ts: u64) -> String {
     chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+/// Rows the artifacts tile gets at most (its search filters these).
+const TILE_ROWS: usize = 40;
+
+/// The artifacts tile's data (`os-mcp artifacts-list`): the documents in the artifacts panel's order
+/// (pinned first, then newest), each its title, when it last changed (unix seconds: the tile draws the
+/// age, so the data only changes when a document does and the tile blooms then) and the step that opens
+/// it as the panel does (`scroll`, os-genui ops.rs).
+pub fn tile_data() -> Value {
+    let list = store().list();
+    let rows: Vec<Value> = list.iter().take(TILE_ROWS).map(|m| json!({ "id": m.id, "name": m.title, "ts": m.updated, "do": { "scroll": m.id } })).collect();
+    json!({ "count": list.len(), "newest": list.first().map(|m| m.title.clone()).unwrap_or_default(), "rows": rows })
+}
+
 fn line(m: &Meta) -> String {
     format!("- {}: {} (v{}, updated {}{})", m.id, m.title, m.versions, when(m.updated), if m.pinned { ", pinned" } else { "" })
 }
@@ -268,6 +281,33 @@ pub(crate) mod tests {
         assert!(err(read(&json!({ "id": "nope" }))).contains("no document"));
         // A tile may not take the docs folder's name.
         assert!(crate::artifact::writable_id("docs").is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The tile lists what the panel lists, in its order, and each row opens the panel's way.
+    #[test]
+    fn the_tile_lists_documents_as_the_panel_does() {
+        let d = with_root("tile");
+        assert_eq!(tile_data(), json!({ "count": 0, "newest": "", "rows": [] }));
+        let s = store();
+        s.create("Old notes", "a", "", 100).unwrap();
+        s.create("Trip plan", "b", "", 300).unwrap();
+        s.create("Battery findings", "c", "", 200).unwrap();
+        s.set_pinned("old-notes", true).unwrap();
+        let data = tile_data();
+        let ids: Vec<&str> = data["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        let mut panel = s.list();
+        os_docs::ordered(&mut panel);
+        assert_eq!(ids, panel.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), "the panel's order");
+        assert_eq!(ids, ["old-notes", "trip-plan", "battery-findings"], "pinned first, then newest");
+        let row = &data["rows"][1];
+        assert_eq!((row["name"].as_str(), row["ts"].as_u64()), (Some("Trip plan"), Some(300)));
+        // Pressing a row is the panel's Enter: /scroll <id> (show_scroll in the shell).
+        assert_eq!(row["do"], json!({ "scroll": "trip-plan" }));
+        let ops = crate::spec::ops::parse_row(&row["do"]).unwrap();
+        let fx = crate::spec::ops::apply(&mut json!({}), &ops, &Value::Null, crate::spec::ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert_eq!(fx, vec![crate::spec::ops::Effect::Scroll("trip-plan".into())]);
+        assert_eq!(data["count"], 3);
         let _ = std::fs::remove_dir_all(d);
     }
 

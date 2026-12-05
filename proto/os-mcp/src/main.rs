@@ -10,7 +10,9 @@
 //! prints what a .tile file will do (JSON) and `os-mcp tile-import <path>` brings it in (portable.rs);
 //! `os-mcp --caps` prints what this server supports (os-ws reads it); `os-mcp seed-fixed --defs <path>`
 //! writes the fixed tiles of the intent workspaces. `OS_MCP_PROFILE=composer` restricts the tools for
-//! workspace compose turns (workspaces.rs).
+//! workspace compose turns (workspaces.rs). Downloads (media.rs): `os-mcp media-start <audio|video> <url>`,
+//! `os-mcp media-cancel <id>` (the shell's download keys), `os-mcp media-jobs` (the download tiles' data)
+//! and `os-mcp media-run <id>` (a job's own runner). `os-mcp artifacts-list` is the artifacts tile's data.
 mod agentstate;
 mod artifact;
 mod attic;
@@ -31,6 +33,7 @@ mod inbox;
 mod kits;
 mod lang;
 mod layout;
+mod media;
 mod memory;
 mod ostools;
 mod patch;
@@ -151,6 +154,30 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        // The download tiles' data, and their keys (the shell runs these; media.rs checks everything).
+        ["media-jobs"] => println!("{}", media::tile_data(&media::list(), &media::media_dir())),
+        ["media-start", kind, url] => match media::Kind::parse(kind).and_then(|k| media::start(url, k, media::Quality::Best)) {
+            Ok(job) => println!("{}", job.id),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["media-cancel", id] => match media::cancel(id) {
+            Ok(job) => println!("{}", job.id),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["media-run", id] => {
+            if let Err(e) = media::run_job(id) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        // The artifacts tile's data: the documents in the artifacts panel's order (scrolls.rs).
+        ["artifacts-list"] => println!("{}", scrolls::tile_data()),
         ["seed-fixed", "--defs", path] => match workspaces::seed_fixed(path) {
             Ok(text) => println!("{text}"),
             Err(e) => {
