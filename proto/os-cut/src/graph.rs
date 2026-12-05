@@ -183,6 +183,16 @@ fn alpha_expr(o: &Overlay) -> Option<String> {
     Some(terms.into_iter().fold("1".to_string(), |acc, t| format!("min({acc}\\,{t})")))
 }
 
+/// drawtext's y for a text whose middle is at `y`, measured like the viewer's line box: the viewer
+/// centres the font's ascent + descent on the anchor (its line box is centred there and the glyphs
+/// sit in the middle of it), so the baseline is at `y + (ascent - descent) / 2`. With
+/// `y_align=font` drawtext's y is the top of the font's ascent (baseline at `y + font_a`); `font_d`
+/// is the font's descent (taken as its size, whatever its sign). Never the drawn glyphs' own height
+/// (`text_h`), which moves with the words ("ace" vs "Ag").
+fn text_y(y: f64) -> String {
+    format!("y_align=font:y={}-(font_a+abs(font_d))/2", f3(y))
+}
+
 /// One text's drawtext on a `w`×`h` frame: where `Overlay::place` puts it (the viewer draws it from
 /// the same numbers), shown between its start and end. None when it has no words or starts after
 /// the cut.
@@ -199,10 +209,10 @@ pub fn text_filter(o: &Overlay, (w, h): (u32, u32), family: &str, total: f64) ->
         Align::Right => format!("{}-text_w", f3(p.x)),
     };
     let mut f = format!(
-        "drawtext=font={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=0x{:06x}:x={x}:y={}-text_h/2",
+        "drawtext=font={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=0x{:06x}:x={x}:{}",
         font_pattern(family, o.weight),
         o.ink.rgb(),
-        f3(p.y)
+        text_y(p.y)
     );
     if o.plate {
         let (c, a) = o.ink.plate();
@@ -630,11 +640,11 @@ mod tests {
         let tail = &g[g.find("[vc]drawtext").unwrap() + 4..g.find("[vout]").unwrap() + 6];
         assert_eq!(
             tail,
-            "drawtext=font=Inter\\\\:weight=medium:text=Day one\\\\: it\\\\\\'s 5\\\\:00:expansion=none:fontsize=54:fontcolor=0xffffff:x=640.000-text_w/2:y=612.000-text_h/2\
+            "drawtext=font=Inter\\\\:weight=medium:text=Day one\\\\: it\\\\\\'s 5\\\\:00:expansion=none:fontsize=54:fontcolor=0xffffff:x=640.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,0.500\\,3.500):alpha=min(min(1\\,(t-0.500)/0.300)\\,(3.500-t)/0.300),\
-             drawtext=font=Inter\\\\:weight=bold:text=\\[ok\\]\\, 100%\\; done:expansion=none:fontsize=36:fontcolor=0xffd23f:x=64.000:y=72.000-text_h/2\
+             drawtext=font=Inter\\\\:weight=bold:text=\\[ok\\]\\, 100%\\; done:expansion=none:fontsize=36:fontcolor=0xffd23f:x=64.000:y_align=font:y=72.000-(font_a+abs(font_d))/2\
              :box=1:boxcolor=0x000000@0.55:boxborderw=11:enable=between(t\\,1.000\\,3.000):alpha=min(1\\,(3.000-t)/0.300),\
-             drawtext=font=Inter\\\\:weight=regular:text=C\\\\:\\\\\\\\path:expansion=none:fontsize=54:fontcolor=0x111111:x=1216.000-text_w:y=360.000-text_h/2\
+             drawtext=font=Inter\\\\:weight=regular:text=C\\\\:\\\\\\\\path:expansion=none:fontsize=54:fontcolor=0x111111:x=1216.000-text_w:y_align=font:y=360.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,2.000\\,6.000):alpha=min(1\\,(t-2.000)/0.500)[vout]"
         );
         // A text with no words, or after the cut, draws nothing.
@@ -671,10 +681,45 @@ mod tests {
                 assert_eq!(view.ax, file.ax);
                 // And the export says exactly those numbers.
                 let f = text_filter(o, (w, h), "Inter", t.duration()).unwrap();
-                assert!(f.contains(&format!(":x={}", f3(file.x))) && f.contains(&format!(":y={}-text_h/2", f3(file.y))), "{f}");
+                assert!(f.contains(&format!(":x={}", f3(file.x))) && f.contains(&format!(":y_align=font:y={}-(font_a+abs(font_d))/2", f3(file.y))), "{f}");
                 assert!(f.contains(&format!(":fontsize={}:", file.font.round() as u32)), "{f}");
             }
         }
+    }
+
+    /// Where each puts the baseline for a font with ascent `a` and descent `d` (shares of the em, the
+    /// descent as a size) at the anchor `y` with font size `font`.
+    fn baselines(y: f64, font: f64, a: f64, d: f64) -> (f64, f64) {
+        // The viewer: a line box TEXT_LINE × font tall centred on y; the glyphs' ascent + descent in
+        // the middle of it (how gpui lays out a line), so the baseline is the ascent below that.
+        let lh = font * crate::view::TEXT_LINE as f64;
+        let top = y - lh / 2.0;
+        let viewer = top + (lh - (a + d) * font) / 2.0 + a * font;
+        // The export: `y_align=font` puts the top of the font's ascent at drawtext's y; descent may
+        // come signed either way.
+        let expr = text_y(y);
+        let at = expr.trim_start_matches("y_align=font:y=").split('-').next().unwrap().parse::<f64>().unwrap();
+        assert!(expr.ends_with("-(font_a+abs(font_d))/2"), "{expr}");
+        for font_d in [-d * font, d * font] {
+            let export = at - (a * font + f64::abs(font_d)) / 2.0 + a * font;
+            assert!((export - viewer).abs() < 1e-9, "{export} vs {viewer}");
+        }
+        (viewer, at - (a * font + d * font) / 2.0 + a * font)
+    }
+
+    #[test]
+    fn preview_and_export_share_the_baseline() {
+        // The UI fonts' metrics (ascent, descent per em) and a tall and a squat one: the baseline is
+        // the same in both for every font, at every size, whatever the words.
+        for (a, d) in [(0.96875, 0.2421875), (1.005, 0.295), (0.8, 0.2), (1.1, 0.4)] {
+            for (y, font) in [(612.0, 54.0), (72.0, 36.0), (12.5, 9.0)] {
+                let (v, e) = baselines(y, font, a, d);
+                assert!((v - (y + (a - d) * font / 2.0)).abs() < 1e-9 && (v - e).abs() < 1e-9);
+            }
+        }
+        // The old centring on the drawn glyphs' height moved with the words: gone.
+        let f = text_filter(&Overlay::new("Ag", 0.0, 1.0, 0.5, 0.5), (1280, 720), "Inter", 2.0).unwrap();
+        assert!(!f.contains("text_h") && f.contains(":y_align=font:y=360.000-(font_a+abs(font_d))/2:"), "{f}");
     }
 
     #[test]
@@ -731,7 +776,7 @@ mod tests {
             "[0:v:0]setpts=PTS-STARTPTS,hflip,vflip,crop=406:720:437:0,scale=406:720:force_original_aspect_ratio=decrease,pad=406:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30/1,format=yuv420p[v0];\
              [0:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=6.000[a0];\
              [v0][a0]concat=n=1:v=1:a=1[vc][ac];\
-             [vc]drawtext=font=Inter\\\\:weight=medium:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=0xffffff:x=203.000-text_w/2:y=612.000-text_h/2\
+             [vc]drawtext=font=Inter\\\\:weight=medium:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=0xffffff:x=203.000-text_w/2:y_align=font:y=612.000-(font_a+abs(font_d))/2\
              :enable=between(t\\,1.000\\,4.000):alpha=min(min(1\\,(t-1.000)/0.300)\\,(4.000-t)/0.300),\
              fade=t=in:st=0.000:d=0.500,fade=t=out:st=5.000:d=1.000[vout];\
              [ac]afade=t=in:st=0.000:d=0.500,afade=t=out:st=5.000:d=1.000[aout]"
