@@ -236,6 +236,37 @@ fn shot() {
         d.confirm.confirm();
     })
     .unwrap();
+    // Right click on a list row: the item's menu, with the largest files behind it.
+    shoot(&mut cx, &out, "disk-menu-list", |d| {
+        d.view = View::Top;
+        let id = node(d, "/home/cnr/Videos/holiday.mp4");
+        d.selected = Some(id);
+        let s = d.item_subject(id);
+        d.open_menu(&s, "", 300.0, 250.0);
+        d.menu.as_mut().unwrap().settle();
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "disk-menu-folder", |d| {
+        d.view = View::Top;
+        let id = node(d, "/home/cnr/code");
+        d.selected = Some(id);
+        let s = d.item_subject(id);
+        d.open_menu(&s, "", 760.0, 250.0);
+        d.menu.as_mut().unwrap().settle();
+    })
+    .unwrap();
+    // The left column: "/" and two folders the user added.
+    shoot(&mut cx, &out, "disk-places", |d| {
+        d.places = Places { folders: vec![PathBuf::from("/home/cnr/Music"), PathBuf::from("/home/cnr/code/game")] };
+        d.target = PathBuf::from("/home/cnr/code/game");
+    })
+    .unwrap();
+    // The Add key's menu: the mounted filesystems not listed yet, and the path field.
+    shoot(&mut cx, &out, "disk-add-menu", |d| {
+        d.open_add_menu(150.0, 780.0);
+        d.menu.as_mut().unwrap().settle();
+    })
+    .unwrap();
     // A scan running, caught mid-way.
     shoot(&mut cx, &out, "disk-scan", |d| {
         let mut t = fake_tree();

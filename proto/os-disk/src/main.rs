@@ -12,10 +12,14 @@
 //! each finished scan also writes the biggest growth since the previous one
 //! (~/.local/state/os-disk/growth.json) for the disk tile.
 //!
-//! Keys: click a block or arc to zoom in, right click or Backspace to zoom out, the breadcrumb to
-//! jump; 1 2 3 4 treemap, ring, largest, reclaimable; Delete trash the selected item, Shift+Delete
-//! delete it for good (two confirms); Enter confirm; Esc cancel, stop the scan, zoom out, close;
-//! F5 or R scan (Enter too on the idle screen).
+//! The left column lists the scan places: "/" and the folders the user added (~/.config/os/disk.json;
+//! the Add key suggests the mounted filesystems). Right click (or the menu key, Shift+F10) opens a
+//! context menu on a block, a row, a suggestion or a place.
+//!
+//! Keys: click a block or arc to zoom in, Backspace to zoom out, the breadcrumb to jump, right click
+//! for the item's menu (on empty space it zooms out); 1 2 3 4 treemap, ring, largest, reclaimable;
+//! Delete trash the selected item, Shift+Delete delete it for good (two confirms); Enter confirm;
+//! Esc cancel, stop the scan, zoom out, close; F5 or R scan (Enter too on the idle screen).
 #[path = "../../os-files/src/fsops.rs"]
 #[allow(dead_code)]
 mod fsops;
@@ -37,7 +41,10 @@ mod idle;
 mod i18n;
 mod kinds;
 mod layout;
+mod menu;
 mod mounts;
+mod places;
+mod safety;
 mod scan;
 #[cfg(test)]
 mod shot;
@@ -45,17 +52,20 @@ mod shot;
 use cleanup::{Act, Candidate, Confirm, Order};
 use draw::{Cell, Seg};
 use gpui::{
-    canvas, div, prelude::*, px, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, SharedString, TitlebarOptions,
-    Window, WindowBounds, WindowOptions,
+    canvas, div, prelude::*, px, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, SharedString,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::t;
 use kinds::{Kind, KINDS};
 use layout::Rect;
+use menu::{Menu, Subject};
 use mounts::Mount;
 use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::motion::{self, Animated, Clock, Preset, Spring};
+use os_ui::input::{TextInput, TextInputEvent};
 use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
+use places::Places;
 use scan::{Scan, Tree};
 use std::cell::Cell as StdCell;
 use std::path::{Path, PathBuf};
@@ -181,6 +191,22 @@ struct Disk {
     idle_loop: bool,
     /// A fixed scene time for the idle screen (the shots).
     idle_pin: Option<f32>,
+    /// The scan places in the left column: "/" and the folders the user added.
+    places: Places,
+    /// The open context menu.
+    menu: Option<Menu>,
+    /// The path field of the Add key (open while a folder is being typed).
+    add: Option<Add>,
+    /// Where the pointer last was (window px): the keyboard's menu opens there.
+    pointer: (f32, f32),
+    /// The reclaimable row last under the pointer (the keyboard's menu is about it).
+    clean_hot: Option<usize>,
+}
+
+/// The path field and what keeps its events coming.
+struct Add {
+    input: Entity<TextInput>,
+    _sub: Subscription,
 }
 
 /// Where the view stands: reading the cache, never scanned (the idle screen), scanning, or showing
@@ -195,7 +221,7 @@ enum Phase {
 
 impl Disk {
     fn new(home: PathBuf, mounts: Vec<Mount>, walls: std::collections::HashSet<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let target = mounts.first().map(|m| m.point.clone()).unwrap_or_else(|| PathBuf::from("/"));
+        let target = PathBuf::from("/");
         Self {
             focus_handle: cx.focus_handle(),
             home,
@@ -229,6 +255,11 @@ impl Disk {
             idle_clock: Instant::now(),
             idle_loop: false,
             idle_pin: None,
+            places: Places::default(),
+            menu: None,
+            add: None,
+            pointer: (400.0, 300.0),
+            clean_hot: None,
         }
     }
 
@@ -301,7 +332,8 @@ impl Disk {
         cx.spawn(async move |this, cx| {
             let tree = cx.background_executor().spawn(async move { scan::load(&file) }).await;
             let _ = this.update(cx, |v, cx| {
-                if v.target != target {
+                // A scan started meanwhile has the view; its cache must not replace it.
+                if v.target != target || !v.loading {
                     return;
                 }
                 v.loaded(tree);
@@ -580,7 +612,11 @@ impl Disk {
 
     fn animate(&mut self) -> bool {
         let dt = self.clock.tick();
-        let moving = self.cam.p.step(dt, motion::mode().reduce);
+        let reduce = motion::mode().reduce;
+        let mut moving = self.cam.p.step(dt, reduce);
+        if let Some(m) = self.menu.as_mut() {
+            moving |= m.step(dt, reduce);
+        }
         if !moving {
             self.clock.rest();
         }
@@ -630,7 +666,10 @@ impl Disk {
 
     fn on_down(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Right {
-            self.zoom_out(cx);
+            match self.hit_at(ev.position) {
+                Some(id) => self.item_menu(id, ev.position, cx),
+                None => self.zoom_out(cx),
+            }
             return;
         }
         let Some(id) = self.hit_at(ev.position) else { return };
@@ -658,7 +697,20 @@ impl Disk {
         let t = self.tree.read().unwrap();
         let (path, name) = (t.path(id), t.get(id).name.to_string());
         drop(t);
-        self.confirm = if forever { Confirm::forever(vec![path], name) } else { Confirm::trash(vec![path], name) };
+        self.ask_paths(vec![path], name, forever, cx);
+    }
+
+    /// The confirm for these items, unless one of them is a place that is never touched (the root, a
+    /// filesystem's own folder, home, system files): then a message says why and nothing is asked.
+    fn ask_paths(&mut self, paths: Vec<PathBuf>, name: String, forever: bool, cx: &mut Context<Self>) {
+        let guard = safety::Guard::new(self.home.clone(), self.walls.clone());
+        for p in &paths {
+            if let Err(no) = guard.check(p) {
+                self.set_status(format!("{}: {}", fsops::display_path(p), t(no.key())), true, cx);
+                return;
+            }
+        }
+        self.confirm = if forever { Confirm::forever(paths, name) } else { Confirm::trash(paths, name) };
         cx.notify();
     }
 
@@ -725,6 +777,153 @@ impl Disk {
         cx.notify();
     }
 
+    // -------------------------------------------------------------------------------- places and menus
+
+    /// Scans a folder as the scan root, now (a menu's choice is asked for).
+    fn scan_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(s) = self.scan.take() {
+            s.cancel();
+        }
+        self.tree = Arc::new(RwLock::new(Tree::new(&path)));
+        self.target = path;
+        self.cached = false;
+        self.loading = false;
+        if self.view == View::Clean {
+            self.view = View::Map;
+        }
+        self.start_scan(cx);
+    }
+
+    /// Adds a folder to the places (typed, suggested or from a menu) and opens it.
+    fn add_place(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        match self.places.add(text) {
+            Ok(p) => {
+                if let Err(e) = self.places.save() {
+                    log::warn!("[places] {}: {e}", places::file().display());
+                    self.set_status(e.to_string(), true, cx);
+                }
+                self.open(p, cx);
+                true
+            }
+            Err(e) => {
+                self.set_status(t(e.key()), true, cx);
+                false
+            }
+        }
+    }
+
+    fn remove_place(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.places.remove(path) {
+            return;
+        }
+        if let Err(e) = self.places.save() {
+            log::warn!("[places] {}: {e}", places::file().display());
+            self.set_status(e.to_string(), true, cx);
+        }
+        if self.target == path {
+            self.open(PathBuf::from("/"), cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the path field in the left column.
+    fn begin_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut i = TextInput::new(cx, t("ph_folder"));
+            i.set_single_line(cx);
+            i
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _i, ev: &TextInputEvent, window, cx| this.on_add_input(ev, window, cx));
+        input.update(cx, |i, cx| i.set_text("~/", window, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.add = Some(Add { input, _sub: sub });
+        cx.notify();
+    }
+
+    fn end_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_add_input(&mut self, ev: &TextInputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            TextInputEvent::Submit(text) => {
+                if self.add_place(text, cx) {
+                    self.end_add(window, cx);
+                }
+            }
+            TextInputEvent::Cancel => self.end_add(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Tab in the path field: completes the folder name.
+    fn complete_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = &self.add else { return };
+        let input = a.input.clone();
+        if let Some(done) = places::complete(input.read(cx).text()) {
+            input.update(cx, |i, cx| i.set_text(done, window, cx));
+        }
+    }
+
+    /// The menu of an item of the tree. The scan root and a filesystem's own folder get a place's
+    /// menu: scanning, showing and copying them, never deleting.
+    fn item_subject(&self, id: u32) -> Subject {
+        let t = self.tree.read().unwrap();
+        let n = t.get(id);
+        let path = t.path(id);
+        if id == 0 || n.flags & scan::MOUNT != 0 {
+            return Subject::Place { path, custom: false };
+        }
+        let dir = n.is_dir();
+        let ask = menu::ask_prompt(&path, dir, n.size, n.items as u32);
+        Subject::Item { ask, listed: self.places.has(&path), dir, path }
+    }
+
+    fn clean_subject(&self, i: usize) -> Option<(Subject, String)> {
+        let Clean::Ready(list) = &self.clean else { return None };
+        let c = list.get(i)?;
+        let name = t(c.key).to_string();
+        let ask = menu::ask_clean_prompt(&name, c.size, &c.paths);
+        Some((Subject::Clean { index: i, act: c.act.clone(), first: c.paths.first().cloned(), ask }, name))
+    }
+
+    fn item_menu(&mut self, id: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.selected = Some(id).filter(|i| *i != 0);
+        let s = self.item_subject(id);
+        self.open_menu(&s, "", at.x / px(1.0), at.y / px(1.0));
+        cx.notify();
+    }
+
+    fn clean_menu(&mut self, i: usize, at: (f32, f32), cx: &mut Context<Self>) {
+        if let Some((s, name)) = self.clean_subject(i) {
+            self.open_menu(&s, &name, at.0, at.1);
+            cx.notify();
+        }
+    }
+
+    /// The menu key (Shift+F10): the menu of the selected item, else the one under the pointer, else
+    /// the folder shown; in the reclaimable view the row under the pointer.
+    fn key_menu(&mut self, cx: &mut Context<Self>) {
+        let mut at = self.pointer;
+        if self.view == View::Clean {
+            let i = self.clean_hot.unwrap_or(0);
+            self.clean_menu(i, at, cx);
+            return;
+        }
+        let id = self.selected.or(self.hover).unwrap_or(self.focus);
+        // A map block: the menu opens on the block itself.
+        if self.view == View::Map {
+            if let (Some(b), Some(c)) = (self.canvas.get(), self.map_cells().iter().find(|c| c.id == id)) {
+                at = (b.origin.x / px(1.0) + c.r.x + c.r.w / 2.0, b.origin.y / px(1.0) + c.r.y + c.r.h / 2.0);
+            }
+        }
+        let s = self.item_subject(id);
+        self.open_menu(&s, "", at.0, at.1);
+        cx.notify();
+    }
+
     // -------------------------------------------------------------------------------- the agent
 
     fn summary(&mut self) -> String {
@@ -760,7 +959,11 @@ impl Disk {
 
     fn ask_agent(&mut self, cx: &mut Context<Self>) {
         let s = self.summary();
-        match fsops::write_inbox(&s) {
+        self.send_agent(&s, cx);
+    }
+
+    fn send_agent(&mut self, s: &str, cx: &mut Context<Self>) {
+        match fsops::write_inbox(s) {
             Ok(()) => self.set_status(t("sent_agent"), false, cx),
             Err(e) => self.set_status(e.to_string(), true, cx),
         }
@@ -770,8 +973,23 @@ impl Disk {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        if self.menu.is_some() {
+            self.menu_key(&ks.key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.add.is_some() {
+            // The path field has the keyboard; Tab completes.
+            if ks.key == "tab" {
+                self.complete_add(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let asking = self.confirm.asking();
         match ks.key.as_str() {
+            "f10" if ks.modifiers.shift => self.key_menu(cx),
+            "menu" | "contextmenu" | "apps" => self.key_menu(cx),
             "enter" | "y" if asking => self.confirm(cx),
             "escape" | "n" if asking => {
                 self.confirm.cancel();
@@ -830,9 +1048,39 @@ impl Disk {
             .child(kit::window_keys())
     }
 
-    /// One filesystem as an instrument: the used share in dots, a meter, the numbers, what it is.
-    fn render_mount(&self, i: usize, m: &Mount, cx: &mut Context<Self>) -> impl IntoElement {
-        let on = m.point == self.target;
+    /// A place's card in the left column: bare until hovered, the open one latched (a key cap with
+    /// the lit seam); a click opens it, a right click is its menu.
+    fn place_card(&self, i: usize, path: &Path, custom: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let on = path == self.target;
+        let (open, menu_path) = (path.to_path_buf(), path.to_path_buf());
+        div()
+            .id(("place", i))
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .rounded(px(style::RADIUS))
+            .border_1()
+            .border_color(if on { style::edge_lit() } else { style::edge() })
+            .when(on, |d| d.bg(style::key()))
+            .cursor_pointer()
+            .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                if this.target != open || this.scan.is_none() && !this.cached {
+                    this.open(open.clone(), cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                    this.open_menu(&Subject::Place { path: menu_path.clone(), custom }, "", ev.position.x / px(1.0), ev.position.y / px(1.0));
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// A mounted filesystem as an instrument: the used share in dots, a meter, the numbers, what it is.
+    fn render_mount(&self, i: usize, m: &Mount, custom: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let frac = m.frac();
         let full = frac >= 0.9;
         let pct = format!("{:.0}%", frac * 100.0);
@@ -847,26 +1095,7 @@ impl Disk {
         if m.read_only {
             notes.push(t("read_only").to_lowercase());
         }
-        let point = m.point.clone();
-        div()
-            .id(("mount", i))
-            .p(px(12.0))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            // os-files' sidebar on the window body: bare until hovered, the open one latched (a key
-            // cap with the lit seam).
-            .rounded(px(style::RADIUS))
-            .border_1()
-            .border_color(if on { style::edge_lit() } else { style::edge() })
-            .when(on, |d| d.bg(style::key()))
-            .cursor_pointer()
-            .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
-            .on_click(cx.listener(move |this, _e, _w, cx| {
-                if this.target != point || this.scan.is_none() && !this.cached {
-                    this.open(point.clone(), cx);
-                }
-            }))
+        self.place_card(i, &m.point, custom, cx)
             .child(
                 div()
                     .flex()
@@ -882,18 +1111,80 @@ impl Disk {
             .child(label(m.device.clone(), style::faint()).truncate())
     }
 
+    /// A folder the user added (or "/" when the mounts are unknown): its name and where it lives.
+    fn render_folder(&self, i: usize, path: &Path, custom: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = mounts::holding(&self.mounts, path).map(|m| format!("{} · {} {}", m.fstype, size_text(m.avail), t("free")));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        self.place_card(i, path, custom, cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(if path == self.home { Icon::Home } else { Icon::Folder }, 14.0, style::muted()))
+                    .child(body(name, style::text()).min_w_0().truncate()),
+            )
+            .child(label(fsops::display_path(path), style::faint()).truncate())
+            .children(on.map(|n| label(n, style::muted()).truncate().font_features(style::tabular())))
+    }
+
+    /// The left column: "/" and the folders the user added, then the Add key (or its path field).
     fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mounts: Vec<_> = self.mounts.iter().enumerate().map(|(i, m)| self.render_mount(i, m, cx).into_any_element()).collect();
+        let cards: Vec<_> = self
+            .places
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let custom = i > 0;
+                match self.mounts.iter().find(|m| m.point == *p) {
+                    Some(m) => self.render_mount(i, m, custom, cx).into_any_element(),
+                    None => self.render_folder(i, p, custom, cx).into_any_element(),
+                }
+            })
+            .collect();
+        let bottom = match &self.add {
+            Some(a) => div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .rounded(px(10.0))
+                        .bg(style::bg())
+                        .border_1()
+                        .border_color(style::edge_lit())
+                        .child(icon(Icon::FolderPlus, 14.0, style::muted()))
+                        .child(div().flex_1().min_w_0().child(a.input.clone())),
+                )
+                .child(label(t("add_hint"), style::faint()).px(px(4.0)))
+                .into_any_element(),
+            None => kit::text_key("add-place", Some(Icon::FolderPlus), t("add_folder"), false)
+                .w_full()
+                .justify_center()
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _w, cx| {
+                    let at = ev.position();
+                    this.open_add_menu(at.x / px(1.0), at.y / px(1.0));
+                    cx.notify();
+                }))
+                .into_any_element(),
+        };
         div()
             .id("side")
             .w(px(SIDE_W))
             .flex_none()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(div().flex().items_center().gap(px(6.0)).px(px(4.0)).h(px(22.0)).child(icon(Icon::HardDrive, 12.0, style::muted())).child(label(t("places"), style::muted())))
-            .children(mounts)
+            .child(div().id("side-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(8.0)).children(cards))
+            .child(bottom)
     }
 
     fn render_crumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1144,6 +1435,7 @@ impl Disk {
                             }
                             cx.notify();
                         }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.item_menu(id, ev.position, cx)))
                         .child(icon(if dir { Icon::Folder } else { kind_icon(n.kind) }, 14.0, style::muted()))
                         .child(
                             div()
@@ -1227,6 +1519,12 @@ impl Disk {
                         .py(px(8.0))
                         .rounded(px(6.0))
                         .hover(|s| s.bg(style::key_hover()))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _w, _cx| {
+                            if *hovered {
+                                this.clean_hot = Some(k);
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _w, cx| this.clean_menu(k, (ev.position.x / px(1.0), ev.position.y / px(1.0)), cx)))
                         .child(icon(
                             match c.key {
                                 "c_pacman" => Icon::Package,
@@ -1555,8 +1853,11 @@ impl Render for Disk {
             window.request_animation_frame();
         }
         let main = self.render_main(cx);
+        let vp = window.viewport_size();
+        let menu = self.render_menu(vp.width / px(1.0), vp.height / px(1.0), cx);
         div()
             .id("os-disk")
+            .relative()
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
@@ -1564,15 +1865,17 @@ impl Render for Disk {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, _cx| this.pointer = (ev.position.x / px(1.0), ev.position.y / px(1.0))))
             .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().flex().flex_col().child(main)))
             .child(self.render_status(cx))
+            .children(menu)
     }
 }
 
 fn main() {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("usage: os-disk [PATH] [--class NAME]\n  The storage manager. PATH opens that folder's filesystem (default /). --class sets the Wayland app id (default os-disk).");
+        println!("usage: os-disk [PATH] [--class NAME]\n  The storage manager. PATH opens that folder (default /). The left column lists / and the folders added in ~/.config/os/disk.json. --class sets the Wayland app id (default os-disk).");
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -1582,6 +1885,7 @@ fn main() {
     let start = args.iter().enumerate().skip(1).find(|(i, a)| !a.starts_with("--") && Some(*i) != class_at).map(|(_, a)| PathBuf::from(a));
     gpui_platform::application().run(move |cx: &mut App| {
         os_ui::look::watch(cx);
+        os_ui::input::bind_keys(cx);
         let bounds = Bounds::centered(None, gpui::size(px(1240.0), px(820.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1594,8 +1898,12 @@ fn main() {
         cx.open_window(options, |window, cx| {
             let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
             let all = mounts::read();
-            let target = start.as_deref().and_then(|p| mounts::holding(&all, p)).map(|m| m.point.clone());
-            let view = cx.new(|cx| Disk::new(fsops::home(), all, mounts::points(&mountinfo), cx));
+            let target = start.as_deref().and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_dir());
+            let view = cx.new(|cx| {
+                let mut d = Disk::new(fsops::home(), all, mounts::points(&mountinfo), cx);
+                d.places = Places::load();
+                d
+            });
             view.update(cx, |d, cx| {
                 let t = target.unwrap_or_else(|| d.target.clone());
                 d.open(t, cx);
@@ -1626,6 +1934,59 @@ mod tests {
             assert!(d.scan.is_none(), "no scan starts by itself");
             d.phase()
         })
+    }
+
+    fn headless_disk(home: &str) -> (HeadlessAppContext, gpui::Entity<Disk>) {
+        let mut cx = HeadlessAppContext::new(Arc::new(gpui_wgpu::CosmicTextSystem::new(style::sans())));
+        let home = PathBuf::from(home);
+        let view = cx.update(|cx| cx.new(|cx| Disk::new(home, Vec::new(), Default::default(), cx)));
+        (cx, view)
+    }
+
+    #[test]
+    fn the_left_column_lists_only_the_root_by_default() {
+        let (mut cx, view) = headless_disk("/home/cnr");
+        cx.update(|cx| {
+            let d = view.read(cx);
+            assert_eq!(d.places.entries(), vec![PathBuf::from("/")]);
+            assert_eq!(d.target, PathBuf::from("/"), "the view starts on the root");
+        });
+    }
+
+    #[test]
+    fn protected_items_get_a_message_not_a_confirm() {
+        let (mut cx, view) = headless_disk("/home/cnr");
+        cx.update(|cx| {
+            view.update(cx, |d, cx| {
+                for (path, forever) in [("/", false), ("/usr/lib", true), ("/etc/fstab", false), ("/home/cnr", true), ("/var/lib/pacman", true)] {
+                    d.ask_paths(vec![PathBuf::from(path)], "x".into(), forever, cx);
+                    assert!(!d.confirm.asking(), "{path} must not reach a confirm");
+                    assert!(d.status.as_ref().is_some_and(|s| s.bad), "{path}: a message says why");
+                }
+                d.status = None;
+                // An ordinary file is asked about: one confirm for the trash, two for a permanent delete.
+                d.ask_paths(vec![PathBuf::from("/home/cnr/Videos/clip.mkv")], "clip.mkv".into(), false, cx);
+                assert!(matches!(d.confirm, Confirm::Trash { .. }));
+                d.ask_paths(vec![PathBuf::from("/home/cnr/Videos/clip.mkv")], "clip.mkv".into(), true, cx);
+                assert!(matches!(d.confirm, Confirm::Forever { second: false, .. }));
+                assert!(d.status.is_none());
+            });
+        });
+    }
+
+    #[test]
+    fn a_mount_root_from_the_scan_walls_is_refused_too() {
+        let mut cx = HeadlessAppContext::new(Arc::new(gpui_wgpu::CosmicTextSystem::new(style::sans())));
+        let walls: std::collections::HashSet<PathBuf> = ["/", "/run/media/cnr/Archive"].iter().map(PathBuf::from).collect();
+        let view = cx.update(|cx| cx.new(|cx| Disk::new(PathBuf::from("/home/cnr"), Vec::new(), walls, cx)));
+        cx.update(|cx| {
+            view.update(cx, |d, cx| {
+                d.ask_paths(vec![PathBuf::from("/run/media/cnr/Archive")], "Archive".into(), true, cx);
+                assert!(!d.confirm.asking());
+                d.ask_paths(vec![PathBuf::from("/run/media/cnr/Archive/old.iso")], "old.iso".into(), true, cx);
+                assert!(d.confirm.asking(), "what is inside a drive is the user's to delete");
+            });
+        });
     }
 
     #[test]
