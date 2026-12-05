@@ -1,0 +1,15 @@
+# Dist image, first boot: the image ships without a pacman keyring (one made at build time would give
+# every download the same private master key), so this machine makes its own before anyone installs.
+[Unit]
+Description=Create this machine's pacman keyring (first boot)
+ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
+After=local-fs.target systemd-random-seed.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate archlinux
+
+[Install]
+WantedBy=multi-user.target

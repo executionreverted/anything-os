@@ -9,7 +9,9 @@
 # health.json when its contents other than the clock change, and a bounded tail of the shell log
 # together with either of them or at most every 15 minutes.
 set -u
-USER_HOME=/home/cnr
+# The person's account (uid 1000: the image's user, whatever its name).
+USER_HOME=$(getent passwd 1000 | cut -d: -f6)
+USER_HOME=${USER_HOME:-/home/cnr}
 SHELL_LOG=$USER_HOME/.local/state/os-shell.log
 
 failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | jq -R . | jq -s .)

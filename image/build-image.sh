@@ -4,24 +4,49 @@
 #   p1 biosboot (1M)  p2 EFI (512M)  p3 OSDROP FAT32 (2G, visible from Windows)  p4 btrfs root
 # Write to USB with Rufus, or convert to VHDX and open in Hyper-V.
 # On first boot the root partition grows to fill the whole disk.
+#
+# Two modes:
+#   build-image.sh            development image (default): the dev SSH key in authorized_keys, sshd on and
+#                             SSH open in the firewall, the pacman cache kept, user cnr.
+#   build-image.sh --dist     (or DIST=1) the image people download: no key, no authorized_keys, sshd off,
+#                             firewall closed, no package cache, empty logs and journal, a reset machine-id
+#                             and pacman keyring (both made on the first boot), user $OS_USER (default
+#                             "user"), written to $OUT/os-dist.img. First-boot setup (onboarding in the
+#                             shell, root growing) is the same as in the dev image.
+#   For CI: OS_WORK (build folder) and OS_BIN_DIR (the release binaries) replace the developer paths.
 set -euo pipefail
 
-WORK=/home/cnr/os-build
+DIST=${DIST:-0}
+for a in "$@"; do
+  case $a in
+    --dist) DIST=1 ;;
+    *) echo "usage: build-image.sh [--dist]"; exit 2 ;;
+  esac
+done
+
+WORK=${OS_WORK:-/home/cnr/os-build}
 OUT=$WORK/out
 IMG=$OUT/os.img
 MNT=$WORK/mnt
 SIZE=8G
-SHELL_BIN=/home/cnr/os-proto/target-linux/release/os-shell   # produced by build-shell-linux.sh
+SHELL_BIN=${OS_BIN_DIR:-/home/cnr/os-proto/target-linux/release}/os-shell   # produced by build-shell-linux.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USERNAME=cnr
 HOSTNAME=os-proto
 DEV_KEY=/home/cnr/.ssh/os_dev
+if [ "$DIST" = 1 ]; then
+  IMG=$OUT/os-dist.img
+  USERNAME=${OS_USER:-user}
+  HOSTNAME=${OS_HOSTNAME:-os}
+  DEV_KEY=""
+fi
+case $USERNAME in ''|*[!a-z0-9_-]*|[!a-z_]*) echo "bad user name: $USERNAME"; exit 1 ;; esac
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 [ -x "$SHELL_BIN" ] || { echo "shell binary missing: $SHELL_BIN"; exit 1; }
 
 # Development SSH key (stays only in WSL; only the .pub goes into the image).
-if [ ! -f "$DEV_KEY" ]; then
+if [ "$DIST" != 1 ] && [ ! -f "$DEV_KEY" ]; then
   sudo -u cnr mkdir -p /home/cnr/.ssh
   sudo -u cnr ssh-keygen -q -t ed25519 -N "" -C "os-dev" -f "$DEV_KEY"
 fi
@@ -94,7 +119,11 @@ mount -o "$BUILD_OPTS,subvol=@snapshots" "$P4" "$MNT/.snapshots"
 mount "$P2" "$MNT/boot/efi"
 
 echo "== pacstrap (takes a few minutes)"
-pacstrap -K "$MNT" \
+# Dist: packages download into the build host's cache (-c), so ~1.5 GB of .pkg.tar.zst files never reach
+# the image (deleting them later would leave their blocks behind, and they do not compress).
+PACSTRAP_OPTS=(-K)
+[ "$DIST" = 1 ] && PACSTRAP_OPTS+=(-c)
+pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   base linux linux-firmware intel-ucode amd-ucode \
   btrfs-progs dosfstools gptfdisk cloud-guest-utils \
   grub efibootmgr \
@@ -142,6 +171,16 @@ cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
 ( cd "$SCRIPT_DIR/rootfs" && find . -type d ) | while read -r d; do chmod 755 "$MNT/$d"; done
 ( cd "$SCRIPT_DIR/rootfs" && find . -type f ) | while read -r f; do chmod 644 "$MNT/$f"; done
 chmod 755 "$MNT"/usr/local/sbin/* "$MNT"/usr/local/bin/*
+# tty1 logs this image's user in (the rootfs file names the dev user).
+sed -i "s/--autologin cnr /--autologin $USERNAME /" "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+grep -q -- "--autologin $USERNAME " "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+
+# Dev: sshd runs and the firewall lets SSH in. Dist: neither (Settings › Network can open it later).
+if [ "$DIST" = 1 ]; then
+  SSHD="" FIREWALL_SSH="" FIRST_BOOT_UNITS="os-pacman-keyring.service"
+else
+  SSHD=sshd FIREWALL_SSH=--ssh FIRST_BOOT_UNITS=""
+fi
 
 echo "== setup inside chroot"
 arch-chroot "$MNT" /bin/bash -e <<EOF
@@ -162,18 +201,18 @@ chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 # Device-independent hooks (no autodetect, no kms) come from /etc/mkinitcpio.conf.d/os.conf.
 mkinitcpio -P >/dev/null 2>&1 || mkinitcpio -P
 
-systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd sshd hv_kvp_daemon \
+systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesyncd $SSHD hv_kvp_daemon \
   os-grow-root.service os-health.timer os-health-final.service snapper-cleanup.timer os-update-boot.service \
-  os-preload.service os-preload-learn.timer >/dev/null 2>&1
+  os-preload.service os-preload-learn.timer $FIRST_BOOT_UNITS >/dev/null 2>&1
 # OS releases: the daily check (os-update, Settings › Updates; installing always waits for the user).
 systemctl --global enable os-update-check.timer >/dev/null 2>&1
 # SSH agent for every user (gnome-keyring-daemon.socket is enabled globally by its package).
 systemctl --global enable gcr-ssh-agent.socket >/dev/null 2>&1
 # Snapshots of / before and after every pacman transaction (snap-pac); config: /etc/snapper/configs/root.
 sed -i 's/^SNAPPER_CONFIGS=.*/SNAPPER_CONFIGS="root"/' /etc/conf.d/snapper
-# Firewall: deny incoming, allow outgoing. This is the development image (the dev key is installed and
-# sshd runs), so SSH stays reachable; Settings › Network can close it.
-/usr/local/sbin/os-firewall setup --ssh >/dev/null
+# Firewall: deny incoming, allow outgoing. In the development image (the dev key is installed and sshd
+# runs) SSH stays reachable; Settings › Network can close it. The dist image keeps it closed.
+/usr/local/sbin/os-firewall setup $FIREWALL_SSH >/dev/null
 # The rootfs copy made every directory 755; polkit's rules directory belongs to its daemon.
 chown root:polkitd /etc/polkit-1/rules.d && chmod 750 /etc/polkit-1/rules.d
 
@@ -192,9 +231,39 @@ grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
 grep -c menuentry /boot/grub/grub.cfg
 EOF
 
-echo "== SSH key"
-install -d -m 700 -o 1000 -g 1000 "$MNT/home/$USERNAME/.ssh"
-install -m 600 -o 1000 -g 1000 "$DEV_KEY.pub" "$MNT/home/$USERNAME/.ssh/authorized_keys"
+if [ "$DIST" != 1 ]; then
+  echo "== SSH key"
+  install -d -m 700 -o 1000 -g 1000 "$MNT/home/$USERNAME/.ssh"
+  install -m 600 -o 1000 -g 1000 "$DEV_KEY.pub" "$MNT/home/$USERNAME/.ssh/authorized_keys"
+else
+  echo "== dist: nothing of this build stays in the image"
+  # Every path below is inside the chroot, so nothing outside the image can be touched.
+  arch-chroot "$MNT" /bin/bash -e <<'EOF'
+# No key, no authorized_keys, sshd off (it was never enabled; make sure).
+rm -f /home/*/.ssh/authorized_keys /root/.ssh/authorized_keys
+systemctl disable sshd.service >/dev/null 2>&1 || true
+# Host keys are made by sshdgenkeys on the machine; none may be shared by every download.
+rm -f /etc/ssh/ssh_host_*
+# The pacman keyring pacstrap -K made holds a private master key: every copy of the image would share
+# it. os-pacman-keyring.service makes a fresh one on the first boot.
+rm -rf /etc/pacman.d/gnupg
+# Package cache (pacstrap -c kept it on the host; whatever got here goes) and the sync databases.
+pacman -Scc --noconfirm >/dev/null 2>&1 || true
+rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
+# Logs and journal empty; the machine gets its own id at the first boot (systemd: "uninitialized").
+find /var/log -type f -delete
+rm -rf /var/log/journal/*
+echo uninitialized > /etc/machine-id
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed /var/lib/systemd/credential.secret
+rm -f /root/.bash_history /home/*/.bash_history
+rm -rf /tmp/* /var/tmp/*
+EOF
+  test ! -e "$MNT/home/$USERNAME/.ssh/authorized_keys"
+  test ! -e "$MNT/etc/systemd/system/multi-user.target.wants/sshd.service"
+  # Freed blocks go back to the image file as holes (zeros), so the compressed image stays small.
+  fstrim -v "$MNT" || echo "fstrim failed: the compressed image will be larger"
+  fstrim -v "$MNT/boot/efi" 2>/dev/null || true
+fi
 
 echo "== OSDROP initial contents"
 mkdir -p /tmp/osdrop && mount "$P3" /tmp/osdrop
