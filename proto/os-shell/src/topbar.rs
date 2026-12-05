@@ -20,7 +20,8 @@
 //! only the strip does, so clicks never land on a panel that is going away and the transparent
 //! rest passes them to the windows below.
 //!
-//! Z-order of the surface, bottom to top: the click catcher, the dropdown, the strip. The dropdown grows
+//! Z-order of the surface, bottom to top: the scrim (only when the backdrop tone works against the
+//! theme, bar/scrim.rs), the click catcher, the dropdown, the strip. The dropdown grows
 //! out from under its module, whose key stays on top while the glass forms beneath it. A workspace
 //! cartridge's card and the shelf are drawn in the cartridge's notched 1 px outline (bar/cartridge.rs).
 use crate::bar::{self, net, Hub, Status};
@@ -186,6 +187,8 @@ pub(crate) struct Snap {
     pub(crate) focus: Option<crate::focus::View>,
     /// A ready OS release waiting in the Queue (the updates key).
     pub(crate) update: Option<crate::queue::UpdateOffer>,
+    /// A window reaches into the top of the screen (no scrim then, bar/scrim.rs).
+    pub(crate) top_reached: bool,
 }
 
 pub struct Bar {
@@ -225,6 +228,8 @@ pub struct Bar {
     /// The power menu's keyboard row, and a destructive row pressed once (it runs on the second press).
     pub(crate) power_sel: Option<usize>,
     pub(crate) power_armed: Option<usize>,
+    /// The scrim's strength, 0..1 (bar/scrim.rs).
+    scrim: f32,
     snap: Option<Snap>,
     _subs: Vec<Subscription>,
 }
@@ -232,7 +237,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone(), top_reached: shell.running.top_reached() }
 }
 
 /// The harness's current model, by its display name.
@@ -341,6 +346,7 @@ impl Bar {
             request: None,
             power_sel: None,
             power_armed: None,
+            scrim: 0.0,
             snap: None,
             _subs: subs,
         }
@@ -971,8 +977,11 @@ impl Render for Bar {
         let (agent_frame, agent_next) = bar::agentkey::tick(agent_state(&shell), look.tier, look.reduce_motion, self.agent_epoch, std::time::Instant::now());
         let right = self.render_right(&shell, &st, agent_frame, cx);
         let (panel, moving) = self.render_panel(&shell, &st, vw, dt, cx);
+        // The scrim behind the strip when the backdrop's tone is the ink's (bar/scrim.rs).
+        let fading = bar::scrim::step(&mut self.scrim, bar::scrim::wanted_now() && !shell.top_reached, dt, look.reduce_motion);
+        let scrim = bar::scrim::element(self.scrim);
         // The media dropdown's progress eases on its own spring.
-        if moving || std::mem::take(&mut self.media.moving) {
+        if moving || fading || std::mem::take(&mut self.media.moving) {
             window.request_animation_frame();
         } else {
             self.clock.rest();
@@ -1054,7 +1063,8 @@ impl Render for Bar {
             .size_full()
             .font_family(style::sans())
             .text_color(style::text())
-            // Z-order: catcher, dropdown, strip (module doc).
+            // Z-order: scrim, catcher, dropdown, strip (module doc).
+            .children(scrim)
             .children(catcher)
             .children(panel)
             .child(strip);

@@ -18,6 +18,7 @@ pub mod more;
 pub mod net;
 pub mod panels;
 pub mod power;
+pub mod scrim;
 pub mod sound;
 pub mod ui;
 pub mod weather;
