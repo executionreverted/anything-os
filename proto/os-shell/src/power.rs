@@ -115,6 +115,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), None, "no writer yet");
+        // The watcher arms on its own thread; under a loaded parallel test run the folder could appear
+        // before it does, and a change made before the arm is not an event.
+        std::thread::sleep(Duration::from_millis(300));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         // Written as the watcher does: a temp file renamed over it.
         let put = |line: &str| {
