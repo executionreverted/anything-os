@@ -244,6 +244,8 @@ pub struct TextInput {
     font_size: f32,
     line_height: f32,
     menu: Option<TextMenu>,
+    /// A closed text menu tucking away (it takes no input; dropped once folded).
+    menu_leaving: Option<TextMenu>,
     ask: Option<Ask>,
     /// The text last offered as the primary selection.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -277,6 +279,7 @@ impl TextInput {
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
             menu: None,
+            menu_leaving: None,
             ask: None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             primary: String::new(),
@@ -365,7 +368,7 @@ impl TextInput {
     /// Replaces the text from the host (no Changed event, the caret at the end): a field showing a value
     /// that changed elsewhere. Needs no window, so a host can call it while drawing.
     pub fn replace_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu();
         self.buffer.set_text(normalize_newlines(&text.into()));
         self.scroll_row = 0;
         cx.notify();
@@ -437,7 +440,7 @@ impl TextInput {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut EditBuffer),
     ) {
-        self.menu = None;
+        self.close_menu();
         self.follow = true;
         let before = self.buffer.text().to_string();
         edit(&mut self.buffer);
@@ -719,7 +722,7 @@ impl TextInput {
         });
         self.last_click = Some((now, event.position));
 
-        self.menu = None;
+        self.close_menu();
         if double_click && self.masked {
             self.buffer.select_all();
         } else if double_click {
@@ -800,7 +803,7 @@ impl TextInput {
     fn on_middle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
-        self.menu = None;
+        self.close_menu();
         if self.locked {
             return;
         }
@@ -816,7 +819,7 @@ impl TextInput {
     }
 
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu();
         match command {
             Command::Undo => self.undo(&Undo, window, cx),
             Command::Redo => self.redo(&Redo, window, cx),
@@ -858,14 +861,22 @@ impl TextInput {
         match self.menu.as_ref().and_then(TextMenu::hovered) {
             Some(command) => self.run_command(command, window, cx),
             None => {
-                self.menu = None;
+                self.close_menu();
                 cx.notify();
             }
         }
     }
 
+    /// Closes the text menu: it tucks back into where it grew from (textmenu.rs `leave`).
+    fn close_menu(&mut self) {
+        if let Some(mut menu) = self.menu.take() {
+            menu.leave();
+            self.menu_leaving = Some(menu);
+        }
+    }
+
     fn menu_close(&mut self, _: &MenuClose, _window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu();
         cx.notify();
     }
 
@@ -873,9 +884,16 @@ impl TextInput {
     /// loses the keyboard.
     fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.menu.is_some() && !self.focus_handle.is_focused(window) {
-            self.menu = None;
+            self.close_menu();
         }
-        let menu = self.menu.as_mut()?;
+        let leaving = self.menu_leaving.as_mut().map(|m| m.render(Rc::new(|_, _, _| {}), Rc::new(|_, _, _| {}), Rc::new(|_, _| {})));
+        if self.menu_leaving.as_ref().is_some_and(TextMenu::gone) {
+            self.menu_leaving = None;
+        }
+        if self.menu_leaving.is_some() {
+            window.request_animation_frame();
+        }
+        let Some(menu) = self.menu.as_mut() else { return leaving };
         let this = cx.entity().downgrade();
         let hover = this.clone();
         let pick = this.clone();
@@ -892,7 +910,7 @@ impl TextInput {
             }),
             Rc::new(move |_window, cx| {
                 let _ = this.update(cx, |input, cx| {
-                    input.menu = None;
+                    input.close_menu();
                     cx.notify();
                 });
             }),
@@ -900,7 +918,10 @@ impl TextInput {
         if menu.moving() {
             window.request_animation_frame();
         }
-        Some(element)
+        Some(match leaving {
+            Some(l) => div().child(l).child(element).into_any_element(),
+            None => element,
+        })
     }
 
     fn on_mouse_move(

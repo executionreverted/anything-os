@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::icons::{icon, Icon};
 use crate::look::{look, Tier};
-use crate::motion::{reveal, Animated, Clock, Preset, RectSpring, Spring, REVEAL_SHIFT};
+use crate::motion::{conceal, melt, reveal, Animated, Clock, Preset, RectSpring, Spring, REVEAL_SHIFT};
 use crate::style;
 
 const MENU_W: f32 = 236.0;
@@ -130,6 +130,11 @@ pub(crate) struct TextMenu {
     clock: Clock,
     opened: Instant,
     moving: bool,
+    /// Closing (os_ui::reveal's close): the rect it had and its content's opacity when it began. It
+    /// tucks into its bud, the rows gone by a third of the way, the glass melting at the end; it takes
+    /// no input meanwhile.
+    leaving: Option<(Bounds<Pixels>, f32)>,
+    alpha: f32,
 }
 
 impl TextMenu {
@@ -155,7 +160,28 @@ impl TextMenu {
             clock: Clock::new(),
             opened: Instant::now(),
             moving: true,
+            leaving: None,
+            alpha: 0.0,
         }
+    }
+
+    /// Starts closing: it tucks back into the bud it grew from (TUCK) and is gone once `gone`.
+    pub(crate) fn leave(&mut self) {
+        if self.leaving.is_some() {
+            return;
+        }
+        let (bud, target) = (self.bud, self.target);
+        let rect = self.rect.get_or_insert_with(|| RectSpring::new(Preset::Pop, target, style::RADIUS));
+        let from = rect.bounds();
+        rect.to_with(bud, style::RADIUS, Preset::Tuck);
+        self.leaving = Some((from, self.alpha));
+        self.hover = None;
+        self.moving = true;
+    }
+
+    /// Closed and folded away: the host drops it.
+    pub(crate) fn gone(&self) -> bool {
+        self.leaving.is_some() && !self.moving
     }
 
     /// The rows without their shortcut keycaps.
@@ -224,6 +250,18 @@ impl TextMenu {
         let reduce = look().reduce_motion;
         let full = look().tier == Tier::Full;
         let dt = self.clock.tick();
+        if let Some((from, _)) = self.leaving {
+            // Tucking away (paced on Lean, at once with reduce motion).
+            let rect = self.rect.get_or_insert_with(|| RectSpring::new(Preset::Tuck, from, style::RADIUS));
+            self.moving = rect.step(crate::reveal::paced(dt, crate::motion::mode()), reduce);
+            let cur = rect.bounds();
+            let total = spread(from, self.bud);
+            let done = if total < 1.0 { 1.0 } else { 1.0 - spread(cur, self.bud) / total };
+            if !self.moving {
+                self.clock.rest();
+            }
+            return (cur, rect.radius(), done);
+        }
         let slab_y = self.hover.and_then(|h| self.tops().get(h).copied()).unwrap_or(0.0);
         // A slab appearing jumps to its row; moving between rows it slides (Lean always jumps).
         if self.hover.is_some() && self.slab_row.is_some() && full {
@@ -269,7 +307,15 @@ impl TextMenu {
         on_dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
     ) -> AnyElement {
         let (cur, radius, travel) = self.step();
-        let alpha = reveal(travel);
+        let leaving = self.leaving;
+        // Opening: the rows come in from 40% of the growth. Closing: they are gone by a third of the
+        // tuck and the glass melts into the bud.
+        let (alpha, glass_alpha) = match leaving {
+            Some((_, from)) => (from * conceal(travel), melt(travel)),
+            None => (reveal(travel), 1.0),
+        };
+        self.alpha = alpha;
+        let leaving = leaving.is_some();
         let tier = look().tier;
         let glass = style::surface(style::Level::Popover, tier);
         let slab_y = self.slab.get();
@@ -301,7 +347,7 @@ impl TextMenu {
                     .when(legend && !command.keys().is_empty(), |d| d.child(keycap(command.keys(), live)))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        if live {
+                        if live && !leaving {
                             on_pick(command, window, cx);
                         }
                     })
@@ -329,6 +375,7 @@ impl TextMenu {
             .bg(glass.fill)
             .border_1()
             .border_color(glass.edge)
+            .when(glass_alpha < 1.0, |d| d.opacity(glass_alpha))
             .when_some(style::shadow_island(tier), |d, s| {
                 d.shadow(vec![gpui::BoxShadow {
                     color: style::shadow_color(s.alpha),
@@ -338,7 +385,7 @@ impl TextMenu {
                     inset: false,
                 }])
             })
-            .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+            .when(!leaving, |d| d.on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx)))
             .on_mouse_move(move |event, window, cx| on_move(event.position, window, cx))
             // Presses on the menu itself go nowhere else (not to the input, not to a surface below).
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -376,6 +423,8 @@ impl TextMenu {
 #[derive(Default)]
 pub struct CopyMenu {
     open: Option<(TextMenu, String)>,
+    /// A closed menu tucking away (`TextMenu::leave`).
+    leaving: Option<TextMenu>,
     ask: Option<Ask>,
 }
 
@@ -392,6 +441,7 @@ impl CopyMenu {
 
     /// Opens the menu at `pointer` (window coordinates) for `text`, replacing an open one.
     pub fn open(&mut self, text: impl Into<String>, pointer: Point<Pixels>, viewport: Size<Pixels>) {
+        self.close();
         let text = text.into();
         let mut rows: Vec<Row> = vec![Some((Command::Copy, !text.is_empty()))];
         if self.ask.is_some() {
@@ -402,9 +452,12 @@ impl CopyMenu {
         self.open = Some((TextMenu::new(rows, label, pointer, viewport).without_legend(), text));
     }
 
-    /// Closes the menu; true when it was open.
+    /// Closes the menu (it tucks away, taking no input); true when it was open.
     pub fn close(&mut self) -> bool {
-        self.open.take().is_some()
+        let Some((mut menu, _)) = self.open.take() else { return false };
+        menu.leave();
+        self.leaving = Some(menu);
+        true
     }
 
     pub fn is_open(&self) -> bool {
@@ -416,17 +469,21 @@ impl CopyMenu {
         self.open.as_ref().map(|(menu, _)| menu.bounds())
     }
 
-    /// The menu grows or its highlight slides: the host wants another frame.
+    /// The menu grows, tucks away or its highlight slides: the host wants another frame.
     pub fn moving(&self) -> bool {
-        self.open.as_ref().is_some_and(|(menu, _)| menu.moving())
+        self.open.as_ref().is_some_and(|(menu, _)| menu.moving()) || self.leaving.as_ref().is_some_and(|m| !m.gone())
     }
 
     /// The open menu as an element. `owner` is the view that keeps it and `menu` finds it there (None:
     /// it has gone with what it was opened on).
     pub fn render<T: 'static>(&mut self, owner: WeakEntity<T>, menu: fn(&mut T) -> Option<&mut CopyMenu>) -> Option<AnyElement> {
-        let (open, _) = self.open.as_mut()?;
+        let leaving = self.leaving.as_mut().map(|m| m.render(Rc::new(|_, _, _| {}), Rc::new(|_, _, _| {}), Rc::new(|_, _| {})));
+        if self.leaving.as_ref().is_some_and(TextMenu::gone) {
+            self.leaving = None;
+        }
+        let Some((open, _)) = self.open.as_mut() else { return leaving };
         let (hover, pick) = (owner.clone(), owner.clone());
-        Some(open.render(
+        let el = open.render(
             Rc::new(move |position, _window, cx| {
                 let _ = hover.update(cx, |view, cx| {
                     if menu(view).and_then(|m| m.open.as_mut()).is_some_and(|(m, _)| m.hover_at(position)) {
@@ -439,7 +496,11 @@ impl CopyMenu {
                     .update(cx, |view, cx| {
                         cx.notify();
                         let m = menu(view)?;
-                        m.open.take().map(|(_, text)| (text, m.ask.as_ref().map(|(_, ask)| ask.clone())))
+                        // The picked menu tucks away like a dismissed one.
+                        let (mut gone, text) = m.open.take()?;
+                        gone.leave();
+                        m.leaving = Some(gone);
+                        Some((text, m.ask.as_ref().map(|(_, ask)| ask.clone())))
                     })
                     .ok()
                     .flatten();
@@ -462,7 +523,11 @@ impl CopyMenu {
                     }
                 });
             }),
-        ))
+        );
+        Some(match leaving {
+            Some(l) => div().child(l).child(el).into_any_element(),
+            None => el,
+        })
     }
 }
 
@@ -556,6 +621,32 @@ mod tests {
         assert!(menu.close());
         assert!(!menu.is_open());
         assert!(!menu.close());
+    }
+
+    #[test]
+    fn a_closed_menu_tucks_into_its_bud_then_is_gone() {
+        let mut m = TextMenu::new(rows(), None, point(px(100.0), px(100.0)), size(px(800.0), px(600.0)));
+        m.move_hover(1);
+        m.leave();
+        assert_eq!(m.hovered(), None, "no input on its way out");
+        assert!(!m.gone() && m.moving());
+        let start = Instant::now();
+        let mut last = f32::MAX;
+        while !m.gone() {
+            assert!(start.elapsed() < Duration::from_secs(2), "never folded");
+            std::thread::sleep(Duration::from_millis(4));
+            let (cur, _, done) = m.step();
+            let area = f32::from(cur.size.width) * f32::from(cur.size.height);
+            assert!(area <= last + 1.0, "it only shrinks");
+            assert!((0.0..=1.0).contains(&done));
+            last = area;
+        }
+        assert!(last <= BUD * BUD / 2.0 + 1.0, "it ends as the bud");
+        // A copy menu closed while another opens keeps both until the old one has folded.
+        let mut c = CopyMenu::new();
+        c.open("a", point(px(10.0), px(10.0)), size(px(800.0), px(600.0)));
+        c.open("b", point(px(10.0), px(10.0)), size(px(800.0), px(600.0)));
+        assert!(c.leaving.is_some() && c.is_open() && c.moving());
     }
 
     #[test]
