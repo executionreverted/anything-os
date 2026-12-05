@@ -3062,9 +3062,9 @@ fn main() {
             let view = cx.new(|cx| Models::new(gpu::Root::system(), window, cx));
             view.update(cx, |m, cx| m.start(cx));
             window.focus(&view.read(cx).focus.clone(), cx);
-            // The compositor's close (the window key, the WM's close bind) asks too.
+            // The compositor's close (the WM's close bind) and the header's close key ask too.
             let v = view.downgrade();
-            window.on_window_should_close(cx, move |_w, cx| v.update(cx, |m, cx| m.may_close(cx)).unwrap_or(true));
+            chrome::on_close(window, cx, move |_w, cx| v.update(cx, |m, cx| m.may_close(cx)).unwrap_or(true));
             view
         })
         .expect("could not open the models window");
