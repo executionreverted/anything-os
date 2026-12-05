@@ -14,7 +14,7 @@ use crate::island::Target;
 use crate::{style, Shell};
 use gpui::{div, prelude::*, px, relative, AnyElement};
 use os_ui::icons::{icon, Icon};
-use os_ui::motion::{Animated, Preset, Spring};
+use os_ui::motion::{conceal, reveal, Animated, Preset, Spring, REVEAL_SHIFT};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,11 @@ pub(crate) struct Osd {
     muted: bool,
     track: Option<Track>,
     hint: Option<WsHint>,
+    /// The hint shown before a switch while the next one is up, and the width it was laid out at: it
+    /// slides out against the travel as the new one slides in from it (`swap`, MORPH 0 → 1, with the
+    /// segment's own width morph), so the name never jumps.
+    prev_hint: Option<(WsHint, f32)>,
+    swap: Spring,
     until: Option<Instant>,
     /// A media read finished on its thread.
     read: Arc<Mutex<Option<Track>>>,
@@ -104,9 +109,32 @@ impl Osd {
             muted: false,
             track: None,
             hint: None,
+            prev_hint: None,
+            swap: Spring::ratio(Preset::Morph, 1.0),
             until: None,
             read: Arc::default(),
         }
+    }
+
+    /// Shows the workspace hint `h`. A hint already up hands over: it slides out as `h` slides in.
+    fn show_hint(&mut self, h: WsHint) {
+        let shown = self.visible() && self.kind == Kind::Workspace;
+        match self.hint.take().filter(|old| shown && *old != h) {
+            Some(old) => {
+                let w = hint_w(&old, f32::MAX);
+                self.prev_hint = Some((old, w));
+                self.swap.snap(0.0);
+                self.swap.to(1.0);
+            }
+            None if shown => {}
+            None => {
+                self.prev_hint = None;
+                self.swap.snap(1.0);
+            }
+        }
+        self.hint = Some(h);
+        self.kind = Kind::Workspace;
+        self.until = Some(Instant::now() + HINT);
     }
 
     pub fn visible(&self) -> bool {
@@ -119,7 +147,11 @@ impl Osd {
     }
 
     pub fn step(&mut self, dt: f32, reduce: bool) -> bool {
-        self.level.step(dt, reduce)
+        let swapping = self.swap.step(dt, reduce);
+        if !swapping {
+            self.prev_hint = None;
+        }
+        self.level.step(dt, reduce) | swapping
     }
 
     fn apply(&mut self, e: Event) {
@@ -212,18 +244,7 @@ impl Shell {
                 let text = t.title.chars().count() as f32 * SANS_13 + t.artist.chars().count().min(32) as f32 * MONO_10;
                 (14.0 * 2.0 + 14.0 + 12.0 * 2.0 + text).clamp(LEVEL_W, (vw - 120.0).min(520.0))
             }
-            Kind::Workspace => {
-                let h = o.hint.as_ref()?;
-                // Each chip: its icon, the gap, its digits; the chips a gap apart (EMPTY without any).
-                let chips: f32 = if h.counts.is_empty() {
-                    i18n::t("ws_empty").chars().count() as f32 * MONO_10
-                } else {
-                    h.counts.iter().map(|(_, n)| crate::bar::ui::CHIP_ICON + crate::bar::ui::CHIP_GAP + n.to_string().len() as f32 * MONO_10 + 8.0).sum()
-                };
-                let text = (h.name.chars().count() as f32 * MONO_11 + chips).min(vw - 200.0);
-                // Padding, the glyph on its key, the chevron, three gaps and the text.
-                14.0 * 2.0 + crate::bar::ui::GLYPH + 8.0 + 14.0 + 12.0 * 3.0 + text
-            }
+            Kind::Workspace => hint_w(o.hint.as_ref()?, vw),
         };
         Some(Target::new(w, OSD_H, style::RADIUS_KEY))
     }
@@ -241,11 +262,8 @@ impl Shell {
         };
         let windows = self.ws.active.view().on(id).len();
         let tiles = self.shown_on(&self.canvas.order, Some(id)).len();
-        let o = &mut self.island.osd;
         let (hue, dir) = (tab.as_ref().and_then(|t| t.hue), if from.is_some_and(|f| f > id) { -1.0 } else { 1.0 });
-        o.hint = Some(WsHint { mark, hue, dir, index: id, name, counts: crate::bar::wstabs::counts(windows, tiles) });
-        o.kind = Kind::Workspace;
-        o.until = Some(Instant::now() + HINT);
+        self.island.osd.show_hint(WsHint { mark, hue, dir, index: id, name, counts: crate::bar::wstabs::counts(windows, tiles) });
     }
 
     fn mic_word(&self) -> String {
@@ -253,7 +271,7 @@ impl Shell {
     }
 
     /// The level bar (volume, brightness), the microphone state or the track.
-    pub(crate) fn render_osd(&self) -> AnyElement {
+    pub(crate) fn render_osd(&self, w: f32) -> AnyElement {
         let o = &self.island.osd;
         let row = div().size_full().px(px(14.0)).flex().items_center().gap(px(12.0));
         let mono = |color: gpui::Rgba, text: String| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(10.0)).text_color(color).child(text);
@@ -293,23 +311,63 @@ impl Shell {
             }
             Kind::Workspace => {
                 let Some(h) = o.hint.as_ref() else { return div().into_any_element() };
-                // The glyph on a key of the workspace's plate (plain ink on a neutral one).
-                let (fill, ink) = h.hue.map_or((None, style::text()), |p| (Some(p.fill()), p.ink()));
-                let glyph = match h.mark {
-                    Some(rows) => crate::bar::ui::glyph(rows, rows, ink, crate::bar::ui::dim()).into_any_element(),
-                    None => mono(ink, h.index.to_string()).into_any_element(),
-                };
-                let mark = div().flex_none().p(px(4.0)).rounded(px(style::RADIUS_KEY)).when_some(fill, |d, f| d.bg(f)).child(glyph);
-                let chevron = |d: f32| (h.dir == d).then(|| icon(if d < 0.0 { Icon::ChevronLeft } else { Icon::ChevronRight }, 14.0, style::muted()));
-                row.children(chevron(-1.0))
-                    .child(mark)
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(h.name.clone()))
-                    .child(crate::bar::wstabs::counts_el(&h.counts, style::muted()))
-                    .children(chevron(1.0))
+                let s = o.swap.get();
+                let Some((old, old_w)) = o.prev_hint.as_ref().filter(|_| s < 1.0) else { return hint_row(h) };
+                // A switch while the hint is up: the old name leaves against the travel, the new one
+                // comes in from it (the chevron's side), each at its own width, centred in the segment.
+                let (out, inn) = (hint_slide(s, h.dir), (1.0 - reveal(s)) * h.dir * REVEAL_SHIFT);
+                div()
+                    .relative()
+                    .w(px(w))
+                    .h(px(OSD_H))
+                    .child(div().absolute().top_0().h_full().w(px(*old_w)).left(px((w - old_w) / 2.0 + out)).opacity(conceal(s)).child(hint_row(old)))
+                    .child(div().absolute().top_0().h_full().w(px(w)).left(px(inn)).opacity(reveal(s)).child(hint_row(h)))
                     .into_any_element()
             }
         }
     }
+}
+
+/// How far the old hint has slid at swap progress `s` (against the travel `dir`).
+fn hint_slide(s: f32, dir: f32) -> f32 {
+    -dir * (1.0 - conceal(s)) * REVEAL_SHIFT
+}
+
+/// A workspace hint's width: padding, the glyph on its key, the chevron, three gaps and the text.
+fn hint_w(h: &WsHint, vw: f32) -> f32 {
+    // Each chip: its icon, the gap, its digits; the chips a gap apart (EMPTY without any).
+    let chips: f32 = if h.counts.is_empty() {
+        i18n::t("ws_empty").chars().count() as f32 * MONO_10
+    } else {
+        h.counts.iter().map(|(_, n)| crate::bar::ui::CHIP_ICON + crate::bar::ui::CHIP_GAP + n.to_string().len() as f32 * MONO_10 + 8.0).sum()
+    };
+    let text = (h.name.chars().count() as f32 * MONO_11 + chips).min(vw - 200.0);
+    14.0 * 2.0 + crate::bar::ui::GLYPH + 8.0 + 14.0 + 12.0 * 3.0 + text
+}
+
+/// One workspace hint: the chevron on the side it slid in from, the glyph, the name, the counts.
+fn hint_row(h: &WsHint) -> AnyElement {
+    let mono = |color: gpui::Rgba, text: String| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(10.0)).text_color(color).child(text);
+    // The glyph on a key of the workspace's plate (plain ink on a neutral one).
+    let (fill, ink) = h.hue.map_or((None, style::text()), |p| (Some(p.fill()), p.ink()));
+    let glyph = match h.mark {
+        Some(rows) => crate::bar::ui::glyph(rows, rows, ink, crate::bar::ui::dim()).into_any_element(),
+        None => mono(ink, h.index.to_string()).into_any_element(),
+    };
+    let mark = div().flex_none().p(px(4.0)).rounded(px(style::RADIUS_KEY)).when_some(fill, |d, f| d.bg(f)).child(glyph);
+    let chevron = |d: f32| (h.dir == d).then(|| icon(if d < 0.0 { Icon::ChevronLeft } else { Icon::ChevronRight }, 14.0, style::muted()));
+    div()
+        .size_full()
+        .px(px(14.0))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .children(chevron(-1.0))
+        .child(mark)
+        .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(h.name.clone()))
+        .child(crate::bar::wstabs::counts_el(&h.counts, style::muted()))
+        .children(chevron(1.0))
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -345,5 +403,36 @@ mod tests {
         assert_eq!(o.level.get(), 0.8);
         o.until = Some(Instant::now() - Duration::from_millis(1));
         assert!(!o.visible());
+    }
+
+    fn hint(index: i64, name: &str, dir: f32) -> WsHint {
+        WsHint { mark: None, hue: None, dir, index, name: name.into(), counts: vec![] }
+    }
+
+    #[test]
+    fn a_hint_shown_hands_over_to_the_next_with_a_slide() {
+        let mut o = Osd::new();
+        o.show_hint(hint(1, "Mail", 1.0));
+        assert!(o.prev_hint.is_none(), "the first hint just appears with its segment");
+        o.show_hint(hint(2, "Research notes", 1.0));
+        let (old, w) = o.prev_hint.clone().unwrap();
+        assert_eq!(old.name, "Mail");
+        assert_eq!(w, hint_w(&old, f32::MAX));
+        assert_eq!(o.swap.get(), 0.0);
+        // The old one leaves against the travel (left when going right), and is gone by a third.
+        let mut last = 0.0;
+        while o.step(1.0 / 60.0, false) {
+            let x = hint_slide(o.swap.get(), 1.0);
+            assert!(x <= last + 1e-4, "it keeps leaving: {x}");
+            last = x;
+        }
+        assert!(o.prev_hint.is_none() && o.swap.get() == 1.0);
+        assert!(last < 0.0 && last >= -REVEAL_SHIFT - 1e-4);
+        assert!(hint_slide(0.5, -1.0) > 0.0, "going left, it leaves to the right");
+        // Reduce motion: the swap lands at once.
+        o.show_hint(hint(3, "Mail", -1.0));
+        assert!(o.prev_hint.is_some());
+        assert!(!o.step(1.0 / 60.0, true));
+        assert!(o.prev_hint.is_none());
     }
 }

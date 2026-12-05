@@ -14,6 +14,25 @@ use std::time::Instant;
 const TAB_H: f32 = 30.0;
 pub(crate) const WHISPER_H: f32 = 36.0;
 pub(crate) const CHOICES_H: f32 = 42.0;
+/// A choice chip's height, and the line the question takes over the chips.
+const CHIP_H: f32 = 26.0;
+const CHOICE_HEAD: f32 = 16.0;
+
+/// How many rows chips `widths` wide take in `room` px with `gap` between them (at least one).
+pub(crate) fn chip_rows(widths: &[f32], room: f32, gap: f32) -> usize {
+    let mut rows = 1;
+    let mut x = 0.0;
+    for w in widths {
+        let need = if x > 0.0 { x + gap + w } else { *w };
+        if x > 0.0 && need > room {
+            rows += 1;
+            x = *w;
+        } else {
+            x = need;
+        }
+    }
+    rows
+}
 pub(crate) const TRAY_H: f32 = 40.0;
 pub(crate) const PERMISSION_H: f32 = 84.0;
 /// One line of the change a skill write shows under its ask (skillgate.rs).
@@ -225,17 +244,21 @@ impl Shell {
             return None;
         }
         let c = self.island.choices.as_ref()?;
-        let title = if c.title.is_empty() { 0.0 } else { c.title.chars().count().min(28) as f32 * MONO_10 + 12.0 };
-        let chips: f32 = c.items.iter().map(|it| Self::choice_text(&it.label).chars().count() as f32 * MONO_10 + 26.0 + 6.0).sum();
-        Some(Target::new((28.0 + title + chips).clamp(200.0, vw - 120.0), CHOICES_H, 14.0))
+        // The question has its own line over the chips; the chips wrap onto more rows inside the
+        // panel's standard width (os_ui::style::panel_size) instead of truncating anything.
+        let title = c.title.chars().count() as f32 * MONO_10;
+        let chips: Vec<f32> = c.items.iter().map(|it| Self::choice_text(&it.label).chars().count() as f32 * MONO_10 + 24.0).collect();
+        let need = 28.0 + title.max(chips.iter().map(|w| w + 6.0).sum::<f32>());
+        let (w, _) = style::panel_size(need, 0.0, self.desk.dock_closed_w.max(1.0), vw - 120.0);
+        let rows = chip_rows(&chips, w - 28.0, 6.0);
+        let head = if c.title.is_empty() { 0.0 } else { CHOICE_HEAD };
+        Some(Target::new(w, CHOICES_H + head + (rows - 1) as f32 * (CHIP_H + 6.0), style::RADIUS_STACK))
     }
 
     pub(crate) fn render_choices(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(c) = self.island.choices.as_ref() else { return div().into_any_element() };
-        let mut row = div().size_full().px(px(14.0)).flex().items_center().gap(px(6.0));
-        if !c.title.is_empty() {
-            row = row.child(mono(10.0, style::muted(), c.title.sentence()).max_w(px(28.0 * MONO_10)).truncate().mr(px(6.0)));
-        }
+        let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
+        let head = (!c.title.is_empty()).then(|| div().h(px(CHOICE_HEAD)).flex().items_end().child(mono(10.0, style::muted(), c.title.sentence()).min_w_0().truncate()));
         for (i, item) in c.items.iter().enumerate() {
             // The primary chip is the view's one ceramic key.
             let (fill, edge, ink) = if item.primary {
@@ -248,7 +271,7 @@ impl Shell {
                 div()
                     .id(("choice", i))
                     .flex_none()
-                    .h(px(26.0))
+                    .h(px(CHIP_H))
                     .px(px(12.0))
                     .flex()
                     .items_center()
@@ -272,7 +295,8 @@ impl Shell {
                     ),
             );
         }
-        row.into_any_element()
+        // Chips 26 px in a 42 px row: the grid's 8 px above and below.
+        div().size_full().px(px(14.0)).py(px(style::GRID)).flex().flex_col().justify_center().children(head).child(row).into_any_element()
     }
 
     pub(crate) fn tray_target(&self, vw: f32) -> Option<Target> {
@@ -485,4 +509,17 @@ enum PermissionAnswer {
     Command,
     All,
     Deny,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chips_wrap_onto_rows_instead_of_truncating() {
+        assert_eq!(chip_rows(&[], 300.0, 6.0), 1);
+        assert_eq!(chip_rows(&[100.0, 100.0], 300.0, 6.0), 1);
+        assert_eq!(chip_rows(&[100.0, 100.0, 100.0], 300.0, 6.0), 2);
+        assert_eq!(chip_rows(&[400.0, 50.0], 300.0, 6.0), 2, "a chip wider than the room has its own row");
+    }
 }

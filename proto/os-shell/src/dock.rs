@@ -8,7 +8,7 @@
 use crate::fx::Fx;
 use crate::i18n::Sentence;
 use crate::desktop::pixels;
-use crate::island::{self, Placed, Slot, Strip, Target, Top};
+use crate::island::{self, stage_wants, Panel, Placed, Slot, Strip, Target, Top};
 use crate::mention::{display_path, Pick};
 use crate::{apps, home_dir, i18n, orb, style, voice, AgentState, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
@@ -267,6 +267,7 @@ impl Shell {
         os_ui::look::refresh();
         let (center, base) = (vw / 2.0, vh - 24.0);
         let (closed_w, full_w) = self.dock_widths(vw);
+        self.island.set_scale(closed_w, vw - 120.0);
 
         // What every segment wants this frame.
         let swallowing = self.island.swallow.as_ref().map(|(_, at)| at.elapsed() < SWALLOW_FADE);
@@ -280,22 +281,33 @@ impl Shell {
         self.island.want(Slot::Dock, Some(dock));
         self.island.keys.to(if open || self.input_openness() > 0.15 { 0.0 } else { 1.0 });
         let activity = self.activity_target(vw);
-        self.island.want(Slot::Activity, activity);
         let osd = self.osd_target(vw);
-        self.island.want(Slot::Osd, osd);
         self.track_turn();
         let tab = self.caption_tab_target();
-        self.island.want(Slot::Caption, tab);
         let whisper = self.whisper_target(vw);
-        self.island.want(Slot::Whisper, whisper);
         let choices = self.choices_target(vw);
-        self.island.want(Slot::Choices, choices);
         let toast = self.toast_target();
-        self.island.want(Slot::Toast, toast);
         let tray = self.tray_target(vw);
-        self.island.want(Slot::Tray, tray);
-        self.want_plan(vw);
+        let plan = self.want_plan(vw);
         let top = self.top_target(vw);
+        // One panel above the dock at a time (island.rs `Stage`): the one just triggered, a hint never
+        // over what the user has open; the others stand down and the shape morphs into the winner.
+        let voice = self.voice_wanted();
+        let segs = [(Slot::Activity, activity), (Slot::Osd, osd), (Slot::Caption, tab), (Slot::Whisper, whisper), (Slot::Choices, choices), (Slot::Toast, toast), (Slot::Tray, tray), (Slot::Plan, plan)];
+        let winner = self.island.stage.pick(&stage_wants(voice, &segs, top.map(|(kind, _)| kind)));
+        let shown = |slot: Slot| winner.and_then(Panel::slot) == Some(slot);
+        // The panel that was up hands its shape to the new one (it morphs rather than closing while
+        // another buds).
+        if let Some(to) = winner.and_then(Panel::slot) {
+            for (from, _) in segs.iter().chain(std::iter::once(&(Slot::Top, None))) {
+                self.island.hand_over(*from, to, top.map(|(kind, _)| kind).filter(|_| to == Slot::Top));
+            }
+        }
+        for (slot, t) in segs {
+            self.island.want(slot, t.filter(|_| shown(slot)));
+        }
+        let top = top.filter(|_| shown(Slot::Top));
+        let (toast, choices) = (toast.filter(|_| shown(Slot::Toast)), choices.filter(|_| shown(Slot::Choices)));
         // What the Island holds this frame, for its cues (cue.rs).
         let wanted = (toast.is_some(), choices.is_some(), top.as_ref().map(|(kind, _)| *kind));
         self.island.want_top(top);
@@ -365,27 +377,16 @@ impl Shell {
     /// place). A top segment that switched kind also draws the old kind's content, fading out under
     /// the new one. The dock lays itself out live.
     fn render_segment(&mut self, p: &Placed, t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let content = match p.slot {
-            Slot::Dock => return self.render_dock(p, t, cx),
-            Slot::Activity => self.render_activity(cx),
-            Slot::Osd => self.render_osd(),
-            Slot::Caption => self.render_caption_tab(cx),
-            Slot::Whisper => self.render_whisper(cx),
-            Slot::Choices => self.render_choices(cx),
-            Slot::Toast => self.render_toast(cx),
-            Slot::Tray => self.render_chip_tray(p.content_w, cx),
-            Slot::Plan => self.render_plan(p.content_w, cx),
-            Slot::Top => match self.island.top() {
-                Some(kind) => self.render_top(kind, p.content_w, true, cx),
-                None => div().into_any_element(),
-            },
-            // The conversation panel draws its own content (voice.rs).
-            Slot::Voice => div().into_any_element(),
-        };
+        if p.slot == Slot::Dock {
+            return self.render_dock(p, t, cx);
+        }
+        let content = self.segment_content(p.slot, self.island.top(), p.content_w, true, cx);
         let measured = matches!(self.island.top(), Some(Top::Settings)) && p.slot == Slot::Top;
-        let prev = self.island.prev_top().filter(|_| p.slot == Slot::Top).map(|(kind, at, alpha)| {
-            let content = self.render_top(kind, at.w, false, cx);
-            layer(p.w, at.w, (kind != Top::Settings).then_some(at.h), alpha).child(content)
+        // The panel this one morphed out of (another kind, or another segment): its content fades out
+        // under the new one.
+        let prev = self.island.prev_in(p.slot).map(|(slot, kind, at, alpha)| {
+            let content = self.segment_content(slot, kind, at.w, false, cx);
+            layer(p.w, at.w, (kind != Some(Top::Settings)).then_some(at.h), alpha).child(content)
         });
         div()
             .id(("island-seg", p.slot as usize))
@@ -398,6 +399,27 @@ impl Shell {
             .children(prev)
             .child(layer(p.w, p.content_w, (!measured).then_some(p.content_h), p.alpha).child(content))
             .into_any_element()
+    }
+
+    /// A segment's content laid out `w` wide (`kind`: what the top segment holds). `measure`: see
+    /// `render_top`.
+    fn segment_content(&mut self, slot: Slot, kind: Option<Top>, w: f32, measure: bool, cx: &mut Context<Self>) -> AnyElement {
+        match slot {
+            Slot::Activity => self.render_activity(cx),
+            Slot::Osd => self.render_osd(w),
+            Slot::Caption => self.render_caption_tab(cx),
+            Slot::Whisper => self.render_whisper(cx),
+            Slot::Choices => self.render_choices(cx),
+            Slot::Toast => self.render_toast(cx),
+            Slot::Tray => self.render_chip_tray(w, cx),
+            Slot::Plan => self.render_plan(w, cx),
+            Slot::Top => match kind {
+                Some(kind) => self.render_top(kind, w, measure, cx),
+                None => div().into_any_element(),
+            },
+            // The dock lays itself out live; the conversation panel draws its own content (voice.rs).
+            Slot::Dock | Slot::Voice => div().into_any_element(),
+        }
     }
 
     /// The top segment's content of one kind, `w` wide. `measure`: the settings panel reports its

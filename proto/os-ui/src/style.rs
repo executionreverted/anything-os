@@ -695,9 +695,44 @@ pub const RADIUS_KEY_SMALL: f32 = 4.0;
 /// The tile index keycap.
 pub const RADIUS_INDEX: f32 = 2.0;
 
+/// The panel size scale: widths are these multiples of a base (above the dock: the closed dock's
+/// width), heights whole `GRID` steps. Panels snap up to the smallest size their content fits, so
+/// every panel lines up with what it stands on like one piece, and switching panels morphs between a
+/// few known shapes. Tiles and other surfaces may use the same scale.
+pub const PANEL_STEPS: [f32; 3] = [1.0, 1.5, 2.0];
+/// The panels' corner radius: the dock body's, so panel and dock share their corners.
+pub const RADIUS_STACK: f32 = RADIUS_BODY;
+
+/// The standard size for content that needs `w` x `h` on a base width `base`, no wider than `max`: the
+/// smallest `PANEL_STEPS` width that fits (the largest when none does), the height rounded up to the
+/// grid. A step wider than `max` falls back to the widest step that is not (or `max` itself).
+pub fn panel_size(w: f32, h: f32, base: f32, max: f32) -> (f32, f32) {
+    let steps = PANEL_STEPS.map(|s| (s * base).round());
+    let fitting: Vec<f32> = steps.iter().copied().filter(|s| *s <= max.max(steps[0])).collect();
+    let width = fitting.iter().copied().find(|s| *s >= w - 0.5).unwrap_or(*fitting.last().unwrap_or(&steps[0]));
+    (width, (h / GRID).ceil() * GRID)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_sizes_snap_to_the_scale() {
+        let base = 420.0;
+        let steps = PANEL_STEPS.map(|s| s * base);
+        for (w, h) in [(10.0, 30.0), (300.0, 36.0), (421.0, 90.0), (630.0, 100.0), (700.0, 7.0), (5000.0, 400.0)] {
+            let (sw, sh) = panel_size(w, h, base, 2000.0);
+            assert!(steps.contains(&sw), "{w} → {sw}");
+            assert!(sw >= w.min(steps[2]), "{w} fits in {sw}");
+            assert!(sh >= h && sh % GRID == 0.0 && sh - h < GRID, "{h} → {sh}");
+        }
+        assert_eq!(panel_size(300.0, 36.0, base, 2000.0).0, 420.0);
+        assert_eq!(panel_size(500.0, 36.0, base, 2000.0).0, 630.0);
+        // A narrow screen: never past the widest step it has room for.
+        assert_eq!(panel_size(800.0, 36.0, base, 700.0).0, 630.0);
+        assert_eq!(panel_size(800.0, 36.0, base, 300.0).0, 420.0);
+    }
 
     /// WCAG 2 relative luminance of 0xRRGGBB.
     fn lum(c: u32) -> f64 {

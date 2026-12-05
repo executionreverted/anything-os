@@ -776,14 +776,15 @@ impl Shell {
 
     /// The Plan segment this frame. The strip folding into its receipt (or a receipt giving way to a new
     /// strip) reveals the new content over the segment's morph.
-    pub(crate) fn want_plan(&mut self, vw: f32) {
+    /// The Plan Strip's wanted target this frame (the dock's one-panel stage decides whether it shows).
+    pub(crate) fn want_plan(&mut self, vw: f32) -> Option<crate::island::Target> {
         let target = self.plan_target(vw);
         let strip = self.island.plan.shows();
         if target.is_some() && strip != self.island.plan.drawn_strip {
             self.island.recontent(Slot::Plan);
         }
         self.island.plan.drawn_strip = strip;
-        self.island.want(Slot::Plan, target);
+        target
     }
 
     /// When the strip changes by itself: the current step's counter at the next whole second, the

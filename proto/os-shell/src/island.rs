@@ -112,6 +112,9 @@ pub(crate) struct Placed {
     pub alpha: f32,
 }
 
+/// The one preset every panel above the dock grows, morphs and resizes on (a close tucks on TUCK).
+pub(crate) const PANEL_MORPH: Preset = Preset::Morph;
+
 /// Gap of a detached segment.
 const DETACH: f32 = 8.0;
 /// A new segment buds out of the one below as a pill this wide.
@@ -154,11 +157,11 @@ impl Seg {
         }
     }
 
-    /// Moves toward `t`: growing on `grow`, shrinking on CLOSE.
-    fn retarget(&mut self, t: Target, grow: Preset) {
-        let pick = |cur: f32, to: f32| if to < cur { Preset::Close } else { grow };
-        self.w.to_with(t.w, pick(self.w.get(), t.w));
-        self.h.to_with(t.h, pick(self.h.get(), t.h));
+    /// Moves toward `t` on `p`, width and height on the one preset (they move together, so every
+    /// switch between panels has the same feel).
+    fn retarget(&mut self, t: Target, p: Preset) {
+        self.w.to_with(t.w, p);
+        self.h.to_with(t.h, p);
     }
 
     /// 0 at the start of the current move, 1 at its target.
@@ -186,14 +189,96 @@ fn progress(from: (f32, f32), to: (f32, f32), now: (f32, f32)) -> f32 {
     (1.0 - (to.0 - now.0).abs().max((to.1 - now.1).abs()) / total).clamp(0.0, 1.0)
 }
 
-/// The top segment's previous kind while it fades out after a switch: its content size, the
-/// opacity it had at the switch, and its opacity this frame.
+/// The content a panel had before it morphed into another one (a top segment switching kind, or one
+/// panel handing its shape to the next): what it was, where it was laid out, the opacity it had at the
+/// switch, and its opacity this frame. It fades out over the start of `host`'s travel.
 #[derive(Clone, Copy)]
 struct PrevTop {
-    kind: Top,
+    /// The segment that now holds the shape (the old content is drawn in it).
+    host: Slot,
+    /// What the old content was: its slot, and its kind when that was the top segment.
+    slot: Slot,
+    kind: Option<Top>,
     target: Target,
     from_alpha: f32,
     alpha: f32,
+}
+
+/// What may hold the one panel above the dock. Only one shows at a time (the owner: "if one is up
+/// the others close; they change by morphing"); opening another morphs the shape into it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Panel {
+    Seg(Slot),
+    Top(Top),
+    /// The conversation panel (voice.rs).
+    Voice,
+}
+
+impl Panel {
+    /// The Island segment that draws it (None: the conversation panel draws itself).
+    pub(crate) fn slot(self) -> Option<Slot> {
+        match self {
+            Panel::Seg(s) => Some(s),
+            Panel::Top(_) => Some(Slot::Top),
+            Panel::Voice => None,
+        }
+    }
+
+    /// How much it may take the place: ambient status (the caption tab, a Live Activity) only when
+    /// nothing else wants it; a transient hint (the OSD, a toast, a whisper) never evicts what the user
+    /// has open; everything the user opened or is reading ranks above both.
+    fn rank(self) -> u8 {
+        match self {
+            Panel::Seg(Slot::Activity | Slot::Caption) => 0,
+            Panel::Seg(Slot::Osd | Slot::Toast | Slot::Whisper) => 1,
+            _ => 2,
+        }
+    }
+}
+
+/// The panels that want to show this frame for `Stage::pick`, bottom to top: the conversation, the
+/// segments with a target (Island order), the top segment's kind.
+pub(crate) fn stage_wants(voice: bool, segs: &[(Slot, Option<Target>)], top: Option<Top>) -> Vec<Panel> {
+    let mut v: Vec<Panel> = Vec::new();
+    if voice {
+        v.push(Panel::Voice);
+    }
+    v.extend(segs.iter().filter(|(_, t)| t.is_some()).map(|(s, _)| Panel::Seg(*s)));
+    v.extend(top.map(Panel::Top));
+    v
+}
+
+/// Picks the one panel above the dock: of the highest rank wanted, the one that came last (the one
+/// just triggered). When it goes, the newest one still wanted comes back (the conversation, if it is
+/// still being read); a hint skipped meanwhile is not queued (it was about its moment).
+#[derive(Default)]
+pub(crate) struct Stage {
+    /// The wanted panels and the frame each started wanting to show.
+    since: Vec<(Panel, u64)>,
+    frame: u64,
+    winner: Option<Panel>,
+}
+
+impl Stage {
+    /// `wanted`: the panels that want to show this frame, bottom to top (of two that start together,
+    /// the later one wins). Returns the one that shows.
+    pub(crate) fn pick(&mut self, wanted: &[Panel]) -> Option<Panel> {
+        self.frame += 1;
+        self.since.retain(|(p, _)| wanted.contains(p));
+        for p in wanted {
+            if !self.since.iter().any(|(q, _)| q == p) {
+                self.since.push((*p, self.frame));
+            }
+        }
+        // `max_by_key` keeps the last of equal keys: the later in `wanted`.
+        self.winner = self.since.iter().max_by_key(|(p, at)| (p.rank(), *at)).map(|(p, _)| *p);
+        self.winner
+    }
+
+    /// The panel that shows (as of the last pick).
+    pub(crate) fn winner(&self) -> Option<Panel> {
+        self.winner
+    }
 }
 
 /// The highlight slab shared by menu and launcher rows: one rounded quad that slides to the hovered
@@ -386,6 +471,10 @@ pub struct Island {
     segs: [Seg; 10],
     top: Option<Top>,
     prev_top: Option<PrevTop>,
+    /// The one panel above the dock (`Stage`).
+    pub(crate) stage: Stage,
+    /// The panel size scale: base width and the widest panel (`set_scale`).
+    scale: (f32, f32),
     moving: bool,
     /// The app keys' opacity on the dock (they fade with SNAP as the dock opens).
     pub(crate) keys: Spring,
@@ -422,6 +511,8 @@ impl Island {
             segs: std::array::from_fn(|_| Seg::new()),
             top: None,
             prev_top: None,
+            stage: Stage::default(),
+            scale: (0.0, 0.0),
             moving: false,
             keys: Spring::ratio(Preset::Snap, 1.0),
             breath: Spring::px(Preset::Breath, 0.0),
@@ -455,8 +546,27 @@ impl Island {
         self.moving = true;
     }
 
+    /// The panel size scale's base (the closed dock's width) and the widest a panel may be (the
+    /// screen's room), set by the dock each frame.
+    pub(crate) fn set_scale(&mut self, base: f32, max: f32) {
+        self.scale = (base, max);
+    }
+
+    /// `t` at its standard size (`os_ui::style::panel_size`) with the dock's corner radius. Without a
+    /// scale yet (no dock laid out) it stays as asked.
+    fn standard(&self, t: Target) -> Target {
+        let (base, max) = self.scale;
+        if base <= 0.0 {
+            return t;
+        }
+        let (w, h) = style::panel_size(t.w, t.h, base, max);
+        Target { w, h, r: style::RADIUS_STACK, gap: t.gap }
+    }
+
     /// Sets what a segment wants this frame (None: it closes).
     pub(crate) fn want(&mut self, slot: Slot, t: Option<Target>) {
+        // A panel above the dock takes a standard size (os_ui::style::panel_size) and the dock's corners.
+        let t = t.map(|t| if slot == Slot::Dock { t } else { self.standard(t) });
         let s = &mut self.segs[slot as usize];
         let Some(t) = t else {
             if s.live && s.closing.is_none() {
@@ -472,7 +582,7 @@ impl Island {
             s.shown = true;
             s.live = true;
         } else if !s.live {
-            // A bud: a pill on the seam that grows into the module (POP).
+            // A bud: a pill on the seam that grows into the panel (PANEL_MORPH, as every panel move).
             let bud = t.w.min(BUD_W);
             s.w.snap(bud);
             s.h.snap(0.0);
@@ -481,18 +591,25 @@ impl Island {
             s.from = (bud, 0.0);
             s.shown = false;
             s.live = true;
-            s.retarget(t, Preset::Pop);
+            s.retarget(t, PANEL_MORPH);
         } else if s.closing.is_some() {
             // Wanted again while collapsing: it grows back from where it is.
             s.closing = None;
             s.from = (s.w.get(), s.h.get());
             s.shown = false;
-            s.retarget(t, Preset::Pop);
+            s.retarget(t, PANEL_MORPH);
         } else if s.target != Some(t) {
             if !s.shown {
                 s.from = (s.w.get(), s.h.get());
             }
-            s.retarget(t, Preset::Morph);
+            if slot == Slot::Dock {
+                // The dock opening into the input grows on MORPH and closes without a bounce.
+                let pick = |cur: f32, to: f32| if to < cur { Preset::Close } else { Preset::Morph };
+                s.w.to_with(t.w, pick(s.w.get(), t.w));
+                s.h.to_with(t.h, pick(s.h.get(), t.h));
+            } else {
+                s.retarget(t, PANEL_MORPH);
+            }
         }
         s.gap.to(t.gap);
         s.target = Some(t);
@@ -517,16 +634,56 @@ impl Island {
             Some((kind, _)) => {
                 let s = &mut self.segs[Slot::Top as usize];
                 if let Some(old) = self.top.filter(|old| *old != kind && s.live && s.closing.is_none()) {
-                    self.prev_top = (s.alpha > 0.0).then(|| PrevTop { kind: old, target: s.last, from_alpha: s.alpha, alpha: s.alpha });
+                    self.prev_top = (s.alpha > 0.0).then(|| PrevTop { host: Slot::Top, slot: Slot::Top, kind: Some(old), target: s.last, from_alpha: s.alpha, alpha: s.alpha });
                     s.from = (s.w.get(), s.h.get());
                     s.shown = false;
                     s.alpha = 0.0;
                 }
                 self.top = Some(kind);
             }
-            None => self.prev_top = None,
+            None => self.prev_top = self.prev_top.filter(|p| p.host != Slot::Top),
         }
         self.want(Slot::Top, top.map(|(_, t)| t));
+    }
+
+    /// The one panel moves from segment `from` to segment `to` (`to_top`: the kind it will hold when
+    /// `to` is the top segment): `to` takes over `from`'s shape where it is now and morphs on to its own
+    /// size, `from`'s content fading out inside it, so two panels never stand on each other and nothing
+    /// buds from nothing. Nothing happens unless `from` is up and `to` is not.
+    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, to_top: Option<Top>) {
+        if from == to || from == Slot::Dock || to == Slot::Dock {
+            return;
+        }
+        let (f, t) = (from as usize, to as usize);
+        if !self.segs[f].live || self.segs[f].closing.is_some() || (self.segs[t].live && self.segs[t].closing.is_none()) {
+            return;
+        }
+        let old_kind = if from == Slot::Top { self.top } else { None };
+        let (w, h, gap, alpha, last) = {
+            let s = &self.segs[f];
+            (s.w.get(), s.h.get(), s.gap.get(), s.alpha, s.last)
+        };
+        let s = &mut self.segs[f];
+        s.live = false;
+        s.closing = None;
+        s.target = None;
+        s.alpha = 0.0;
+        s.w.snap(0.0);
+        s.h.snap(0.0);
+        let s = &mut self.segs[t];
+        s.w.snap(w);
+        s.h.snap(h);
+        s.gap.snap(gap);
+        s.from = (w, h);
+        s.alpha = 0.0;
+        s.shown = false;
+        s.closing = None;
+        s.target = None;
+        s.live = true;
+        if to == Slot::Top {
+            self.top = to_top;
+        }
+        self.prev_top = (alpha > 0.0).then(|| PrevTop { host: to, slot: from, kind: old_kind, target: last, from_alpha: alpha, alpha });
     }
 
     /// The kind of content the top segment shows (also while it collapses).
@@ -534,9 +691,10 @@ impl Island {
         self.top.filter(|_| self.segs[Slot::Top as usize].live)
     }
 
-    /// The top segment's previous kind fading out after a switch: its content size and opacity.
-    pub(crate) fn prev_top(&self) -> Option<(Top, Target, f32)> {
-        self.prev_top.map(|p| (p.kind, p.target, p.alpha))
+    /// The content a panel had before it morphed into `host`, fading out: what it was (its slot, and
+    /// its kind for the top segment), its size and its opacity.
+    pub(crate) fn prev_in(&self, host: Slot) -> Option<(Slot, Option<Top>, Target, f32)> {
+        self.prev_top.filter(|p| p.host == host).map(|p| (p.slot, p.kind, p.target, p.alpha))
     }
 
     /// The dock's current width and height.
@@ -554,7 +712,15 @@ impl Island {
 
     /// `step` by a given `dt` (seconds).
     fn step_by(&mut self, dt: f32, center_x: f32, base_y: f32) -> Vec<Placed> {
-        let reduce = look().reduce_motion;
+        self.step_in(dt, os_ui::motion::mode(), center_x, base_y)
+    }
+
+    /// `step_by` in a given motion mode. On Lean no frame steps the springs more than
+    /// `os_ui::reveal::LEAN_DT`: a slow frame (llvmpipe while Hyprland slides a workspace) shows a step
+    /// of a morph, never its end in one jump.
+    fn step_in(&mut self, dt: f32, mode: os_ui::motion::Mode, center_x: f32, base_y: f32) -> Vec<Placed> {
+        let reduce = mode.reduce;
+        let dt = os_ui::reveal::paced(dt, mode);
         let mut moving = false;
         for s in self.segs.iter_mut().filter(|s| s.live) {
             moving |= s.w.step(dt, reduce) | s.h.step(dt, reduce) | s.gap.step(dt, reduce);
@@ -570,10 +736,10 @@ impl Island {
             s.alpha = if s.shown || reduce { 1.0 } else { reveal(s.travel()) };
             s.shown |= s.alpha >= 1.0;
         }
-        // The old kind's content leaves over the first third of the switch's travel.
-        let top = &self.segs[Slot::Top as usize];
-        self.prev_top = self.prev_top.filter(|_| top.live && top.closing.is_none()).and_then(|mut p| {
-            p.alpha = p.from_alpha * conceal(top.travel());
+        // The old content leaves over the first third of the switch's travel.
+        let segs = &self.segs;
+        self.prev_top = self.prev_top.filter(|p| segs[p.host as usize].live && segs[p.host as usize].closing.is_none()).and_then(|mut p| {
+            p.alpha = p.from_alpha * conceal(segs[p.host as usize].travel());
             (p.alpha > 0.0).then_some(p)
         });
         moving |= self.keys.step(dt, reduce) | self.breath.step(dt, reduce) | self.launcher.slab.step(dt, reduce) | self.sessions.slab.step(dt, reduce);
@@ -1207,5 +1373,141 @@ mod tests {
         assert_eq!(c.items[0].action, ChoiceAction::Send("Yes".into()));
         assert_eq!(c.items[1].action, ChoiceAction::Run("/desktop-revert 3".into()));
         assert_eq!(c.items[2].action, ChoiceAction::Dismiss);
+    }
+
+    const FULL: os_ui::motion::Mode = os_ui::motion::Mode { lean: false, reduce: false };
+    const LEAN: os_ui::motion::Mode = os_ui::motion::Mode { lean: true, reduce: false };
+
+    #[test]
+    fn one_panel_at_a_time_the_newest_wins() {
+        let mut st = Stage::default();
+        let conv = Panel::Voice;
+        let switcher = Panel::Top(Top::Switcher);
+        let tray = Panel::Seg(Slot::Tray);
+        assert_eq!(st.pick(&[]), None);
+        assert_eq!(st.pick(&[conv]), Some(conv));
+        // The switcher opened over the conversation: it takes the place.
+        assert_eq!(st.pick(&[conv, switcher]), Some(switcher));
+        // The tray comes after it: the newest wins, the others stand down.
+        assert_eq!(st.pick(&[conv, tray, switcher]), Some(tray));
+        // Two starting together: the later one in the stack.
+        let mut st = Stage::default();
+        assert_eq!(st.pick(&stage_wants(true, &[(Slot::Tray, Some(Target::new(1.0, 1.0, 0.0)))], None)), Some(tray));
+    }
+
+    #[test]
+    fn a_hint_never_evicts_what_the_user_has_open() {
+        let mut st = Stage::default();
+        let conv = Panel::Voice;
+        let osd = Panel::Seg(Slot::Osd);
+        assert_eq!(st.pick(&[conv]), Some(conv));
+        assert_eq!(st.pick(&[conv, osd]), Some(conv), "the OSD is skipped");
+        assert_eq!(st.pick(&[conv, osd, Panel::Seg(Slot::Toast)]), Some(conv));
+        // Alone it shows; the caption tab (ambient) gives way to it.
+        let mut st = Stage::default();
+        assert_eq!(st.pick(&[Panel::Seg(Slot::Caption)]), Some(Panel::Seg(Slot::Caption)));
+        assert_eq!(st.pick(&[Panel::Seg(Slot::Caption), osd]), Some(osd));
+        // A skipped hint is not queued: when the conversation goes, the hint is gone too.
+        let mut st = Stage::default();
+        st.pick(&[conv]);
+        st.pick(&[conv, osd]);
+        assert_eq!(st.pick(&[]), None);
+    }
+
+    #[test]
+    fn closing_the_newest_returns_to_the_previous_one_while_it_is_still_wanted() {
+        let mut st = Stage::default();
+        let conv = Panel::Voice;
+        let picker = Panel::Top(Top::Picker);
+        st.pick(&[conv]);
+        assert_eq!(st.pick(&[conv, picker]), Some(picker));
+        // The picker closes: the conversation is still being read, it comes back.
+        assert_eq!(st.pick(&[conv]), Some(conv));
+        // A kind switch of the top segment is a new trigger.
+        st.pick(&[conv, Panel::Top(Top::Menu)]);
+        assert_eq!(st.pick(&[conv, Panel::Top(Top::Launcher)]), Some(Panel::Top(Top::Launcher)));
+        // The conversation was dismissed meanwhile: nothing comes back.
+        assert_eq!(st.pick(&[]), None);
+    }
+
+    fn settle(island: &mut Island, mode: os_ui::motion::Mode) -> Vec<Placed> {
+        let mut placed = island.step_in(1.0 / 60.0, mode, 500.0, 900.0);
+        for _ in 0..240 {
+            if !island.moving {
+                break;
+            }
+            placed = island.step_in(1.0 / 60.0, mode, 500.0, 900.0);
+        }
+        placed
+    }
+
+    #[test]
+    fn one_panel_morphs_into_the_next_instead_of_stacking() {
+        let mut island = Island::new();
+        island.set_scale(400.0, 1600.0);
+        island.want(Slot::Dock, Some(Target::new(400.0, 56.0, 24.0)));
+        island.want(Slot::Osd, Some(Target::new(300.0, 36.0, 4.0)));
+        let placed = settle(&mut island, FULL);
+        let osd = *placed.iter().find(|p| p.slot == Slot::Osd).unwrap();
+        // The choices replace it: the shape is handed over where it is and morphs on.
+        island.hand_over(Slot::Osd, Slot::Choices, None);
+        island.want(Slot::Osd, None);
+        island.want(Slot::Choices, Some(Target::new(700.0, 58.0, 14.0)));
+        let first = island.step_in(1.0 / 60.0, FULL, 500.0, 900.0);
+        let above: Vec<&Placed> = first.iter().filter(|p| p.slot != Slot::Dock).collect();
+        assert_eq!(above.len(), 1, "one panel above the dock");
+        assert_eq!(above[0].slot, Slot::Choices);
+        assert!(above[0].w >= osd.w && above[0].w < 600.0, "it starts from the OSD's shape: {}", above[0].w);
+        assert!(island.prev_in(Slot::Choices).is_some_and(|(slot, _, _, a)| slot == Slot::Osd && a > 0.0), "the old content fades inside it");
+        let placed = settle(&mut island, FULL);
+        let c = placed.iter().find(|p| p.slot == Slot::Choices).unwrap();
+        assert_eq!((c.w, c.h), (800.0, 64.0), "a standard size: 2x the dock, the height on the grid");
+    }
+
+    #[test]
+    fn every_panel_takes_a_standard_size_and_the_same_morph() {
+        let mut island = Island::new();
+        island.set_scale(420.0, 2000.0);
+        let steps = os_ui::style::PANEL_STEPS.map(|s| (s * 420.0f32).round());
+        for (slot, w, h) in [(Slot::Osd, 300.0, 36.0), (Slot::Choices, 500.0, 42.0), (Slot::Tray, 640.0, 40.0), (Slot::Top, 760.0, 333.0), (Slot::Toast, 900.0, 64.0)] {
+            island.want(slot, Some(Target::new(w, h, 6.0)));
+            let t = island.segs[slot as usize].target.unwrap();
+            assert!(steps.contains(&t.w), "{slot:?}: {}", t.w);
+            assert_eq!(t.h % os_ui::style::GRID, 0.0, "{slot:?}: {}", t.h);
+            assert_eq!(t.r, os_ui::style::RADIUS_STACK);
+            let s = &island.segs[slot as usize];
+            assert_eq!((s.w.preset(), s.h.preset()), (PANEL_MORPH, PANEL_MORPH), "{slot:?} grows on the one preset");
+        }
+        // A resize between two sizes: both axes on the same preset, whichever way they go.
+        settle(&mut island, FULL);
+        island.want(Slot::Top, Some(Target::new(300.0, 500.0, 6.0)));
+        let s = &island.segs[Slot::Top as usize];
+        assert_eq!((s.w.preset(), s.h.preset()), (PANEL_MORPH, PANEL_MORPH));
+    }
+
+    #[test]
+    fn a_width_change_while_shown_glides_on_lean_too() {
+        for mode in [FULL, LEAN] {
+            let mut island = Island::new();
+            island.set_scale(400.0, 1600.0);
+            island.want(Slot::Dock, Some(Target::new(400.0, 56.0, 24.0)));
+            island.want(Slot::Osd, Some(Target::new(300.0, 36.0, 4.0)));
+            settle(&mut island, mode);
+            // The next workspace's hint is wider: the shown segment morphs across.
+            island.want(Slot::Osd, Some(Target::new(500.0, 36.0, 4.0)));
+            // A slow compositor frame (a quarter second) on Lean is a step, never the whole way.
+            let dt = if mode.lean { 0.25 } else { 1.0 / 60.0 };
+            let mut widths = vec![];
+            for _ in 0..40 {
+                let w = island.step_in(dt, mode, 500.0, 900.0).iter().find(|p| p.slot == Slot::Osd).unwrap().w;
+                widths.push(w);
+                if !island.moving {
+                    break;
+                }
+            }
+            let between = widths.iter().filter(|w| **w > 401.0 && **w < 599.0).count();
+            assert!(between >= 3, "{mode:?}: {widths:?}");
+            assert_eq!(*widths.last().unwrap(), 600.0);
+        }
     }
 }

@@ -25,7 +25,7 @@
 //! over the last part of the growth; leaving, it walks the same path back (`grown`). It is drawn inside
 //! the Island's silhouette the whole way, so the seam with the input never opens, and the corners of
 //! the segment under it ease from round to flat as it merges (`seam_r`).
-use crate::island::{Placed, Slot, Top, BUD_W};
+use crate::island::{Panel, Placed, Slot, Top, BUD_W};
 use crate::i18n::Sentence;
 use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, ScrollEvent, Window};
@@ -170,6 +170,8 @@ pub(crate) struct Voice {
     moving: bool,
     /// A message's right-click menu.
     menu: CopyMenu,
+    /// An app window was under the panel's place last frame (it shows compact then).
+    over: bool,
 }
 
 impl Voice {
@@ -198,6 +200,7 @@ impl Voice {
             leaving: None,
             moving: false,
             menu: CopyMenu::new(),
+            over: false,
         }
     }
 
@@ -519,21 +522,32 @@ impl Shell {
         }
     }
 
+    /// The conversation wants the place above the dock this frame (as of the last frame's window
+    /// cover), for the one-panel stage.
+    pub(crate) fn voice_wanted(&self) -> bool {
+        self.voice_shape(self.island.voice.over).is_some() && !self.voice_rows().is_empty()
+    }
+
     /// The voice panel standing on `top` (the Island's live top edge; `vh` is the dock surface's
     /// height, for the windows under it), with the panel's body for the Island's silhouette while it
     /// is up, coming or going. Records the panel's rect in the input region while it is up.
     pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Placed>) {
         // The column's width (dock.rs `column`): as wide as the open input and the Plan Strip under it, one
         // silhouette, no ledge at the seam.
-        let w = self.desk.dock_full_w.round();
+        // A standard panel size (os_ui::style::panel_size) for the column it stands in: one piece with the dock.
+        let w = style::panel_size(self.desk.dock_full_w, 0.0, self.desk.dock_closed_w.max(1.0), vw - 120.0).0.round();
         let x = vw / 2.0 - w / 2.0;
         let bottom = top;
         let over = self.running.window_over((x, bottom - PANEL_H, w, PANEL_H), vh);
-        let mut rows = match self.voice_shape(over) {
+        self.island.voice.over = over;
+        // Another panel holds the place above the dock (island.rs `Stage`): the conversation stands
+        // down until it goes, and comes back then if it is still being read.
+        let yields = self.island.stage.winner().is_some_and(|p| p != Panel::Voice);
+        let mut rows = match self.voice_shape(over).filter(|_| !yields) {
             Some(_) => self.voice_rows(),
             None => Vec::new(),
         };
-        let shape = self.voice_shape(over).filter(|_| !rows.is_empty());
+        let shape = self.voice_shape(over).filter(|_| !rows.is_empty() && !yields);
         if shape == Some(Shape::Compact) {
             // A reply still writing shows its newest words; a finished one its start.
             let writing = self.streaming.is_some() && matches!(self.state, AgentState::Thinking | AgentState::Permission);
@@ -547,7 +561,7 @@ impl Shell {
         let typing = self.desk.typing;
         let dock_w = self.desk.dock_w;
         let v = &mut self.island.voice;
-        let dt = v.clock.tick();
+        let dt = os_ui::reveal::paced(v.clock.tick(), os_ui::motion::mode());
         // In full the panel fits the current turn up to seven lines; while its text writes it only grows
         // (its top only moves up), so the text never jumps down. A passing row under it (the wait, a
         // status) comes and goes with the panel; a new turn fits again: the earlier ones are scrolled
