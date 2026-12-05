@@ -113,8 +113,6 @@ pub fn t(key: &'static str) -> &'static str {
         "m_remove_place" => ("Remove from list", "Listeden kaldır"),
         "add_folder" => ("Add folder", "Klasör ekle"),
         "pick_folder" => ("Choose a folder…", "Klasör seç…"),
-        "ph_folder" => ("Folder path, like ~/Music", "Klasör yolu, örneğin ~/Music"),
-        "add_hint" => ("Enter adds, Tab completes, Esc cancels", "Enter ekler, Tab tamamlar, Esc vazgeçer"),
         "no_files" => ("Files is not installed", "Dosyalar yüklü değil"),
         "e_empty" => ("Type a folder path", "Bir klasör yolu yaz"),
         "e_relative" => ("Use a full path, like /mnt/data or ~/Music", "Tam yol kullan, örneğin /mnt/data veya ~/Music"),

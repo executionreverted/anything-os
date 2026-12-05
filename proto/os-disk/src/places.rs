@@ -118,30 +118,6 @@ impl Places {
     }
 }
 
-/// Tab completion for a typed folder path: the folders that start with what follows the last slash.
-/// One match completes it (with a slash), several complete their common start. None when nothing
-/// more can be added.
-pub fn complete(text: &str) -> Option<String> {
-    let (dir_text, stem) = match text.rfind('/') {
-        Some(i) => (&text[..=i], &text[i + 1..]),
-        None if text == "~" => return Some("~/".into()),
-        None => return None,
-    };
-    let dir = fsops::expand_home(dir_text);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) || e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(stem) && (stem.starts_with('.') || !n.starts_with('.')))
-        .collect();
-    names.sort();
-    let first = names.first()?.clone();
-    let common = names.iter().fold(first.clone(), |acc, n| acc.chars().zip(n.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect());
-    let done = if names.len() == 1 { format!("{common}/") } else { common };
-    (done.len() > stem.len()).then(|| format!("{dir_text}{done}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,22 +207,5 @@ mod tests {
         q.save_to(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("\"other\"") && Places::load_from(&file).folders.is_empty());
-    }
-
-    #[test]
-    fn tab_completes_folders() {
-        let t = Temp::new("complete");
-        for d in ["Music", "Movies", "Documents", ".hidden"] {
-            std::fs::create_dir_all(t.0.join(d)).unwrap();
-        }
-        std::fs::write(t.0.join("Mix.txt"), "x").unwrap();
-        let base = format!("{}/", t.0.display());
-        assert_eq!(complete(&format!("{base}Mus")), Some(format!("{base}Music/")));
-        assert_eq!(complete(&format!("{base}M")), None, "two folders share only the M: nothing to add");
-        assert_eq!(complete(&format!("{base}Mo")), Some(format!("{base}Movies/")));
-        assert_eq!(complete(&format!("{base}Mi")), None, "a file is not a folder");
-        assert_eq!(complete(&format!("{base}.h")), Some(format!("{base}.hidden/")));
-        assert_eq!(complete(&format!("{base}Q")), None);
-        assert_eq!(complete("~"), Some("~/".into()));
     }
 }

@@ -52,8 +52,8 @@ mod shot;
 use cleanup::{Act, Candidate, Confirm, Order};
 use draw::{Cell, Seg};
 use gpui::{
-    canvas, div, prelude::*, px, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, SharedString,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    canvas, div, prelude::*, px, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::t;
 use kinds::{Kind, KINDS};
@@ -62,7 +62,6 @@ use menu::{Menu, Subject};
 use mounts::Mount;
 use os_ui::icons::{icon, tip, tip_keys, Icon};
 use os_ui::motion::{self, Animated, Clock, Preset, Spring};
-use os_ui::input::{TextInput, TextInputEvent};
 use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
 use places::Places;
@@ -195,18 +194,12 @@ struct Disk {
     places: Places,
     /// The open context menu.
     menu: Option<Menu>,
-    /// The path field of the Add key (open while a folder is being typed).
-    add: Option<Add>,
+    /// The folder picker of the Add key (open while a folder is being chosen).
+    picker: Option<Entity<os_picker::Picker>>,
     /// Where the pointer last was (window px): the keyboard's menu opens there.
     pointer: (f32, f32),
     /// The reclaimable row last under the pointer (the keyboard's menu is about it).
     clean_hot: Option<usize>,
-}
-
-/// The path field and what keeps its events coming.
-struct Add {
-    input: Entity<TextInput>,
-    _sub: Subscription,
 }
 
 /// Where the view stands: reading the cache, never scanned (the idle screen), scanning, or showing
@@ -257,7 +250,7 @@ impl Disk {
             idle_pin: None,
             places: Places::default(),
             menu: None,
-            add: None,
+            picker: None,
             pointer: (400.0, 300.0),
             clean_hot: None,
         }
@@ -826,45 +819,18 @@ impl Disk {
         cx.notify();
     }
 
-    /// Opens the path field in the left column.
+    /// Opens the folder picker over the window (the Add key's "Choose a folder…").
     fn begin_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            let mut i = TextInput::new(cx, t("ph_folder"));
-            i.set_single_line(cx);
-            i
-        });
-        let sub = cx.subscribe_in(&input, window, |this, _i, ev: &TextInputEvent, window, cx| this.on_add_input(ev, window, cx));
-        input.update(cx, |i, cx| i.set_text("~/", window, cx));
-        window.focus(&input.focus_handle(cx), cx);
-        self.add = Some(Add { input, _sub: sub });
-        cx.notify();
-    }
-
-    fn end_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add = None;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn on_add_input(&mut self, ev: &TextInputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match ev {
-            TextInputEvent::Submit(text) => {
-                if self.add_place(text, cx) {
-                    self.end_add(window, cx);
-                }
+        let opts = os_picker::Options::folder().title(t("add_folder")).remember(self.home.join(".local/state/os-disk/picker.json"), "add");
+        self.picker = Some(os_picker::open(opts, window, cx, |this: &mut Self, picked, window, cx| {
+            this.picker = None;
+            if let Some(p) = picked.and_then(|p| p.into_iter().next()) {
+                this.add_place(&p.to_string_lossy(), cx);
             }
-            TextInputEvent::Cancel => self.end_add(window, cx),
-            _ => {}
-        }
-    }
-
-    /// Tab in the path field: completes the folder name.
-    fn complete_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(a) = &self.add else { return };
-        let input = a.input.clone();
-        if let Some(done) = places::complete(input.read(cx).text()) {
-            input.update(cx, |i, cx| i.set_text(done, window, cx));
-        }
+            window.focus(&this.focus_handle, cx);
+            cx.notify();
+        }));
+        cx.notify();
     }
 
     /// The menu of an item of the tree. The scan root and a filesystem's own folder get a place's
@@ -978,12 +944,8 @@ impl Disk {
             cx.stop_propagation();
             return;
         }
-        if self.add.is_some() {
-            // The path field has the keyboard; Tab completes.
-            if ks.key == "tab" {
-                self.complete_add(window, cx);
-                cx.stop_propagation();
-            }
+        if self.picker.is_some() {
+            // The picker has the keyboard (its fields pass typed keys on).
             return;
         }
         let asking = self.confirm.asking();
@@ -1143,38 +1105,14 @@ impl Disk {
                 }
             })
             .collect();
-        let bottom = match &self.add {
-            Some(a) => div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(px(10.0))
-                        .bg(style::bg())
-                        .border_1()
-                        .border_color(style::edge_lit())
-                        .child(icon(Icon::FolderPlus, 14.0, style::muted()))
-                        .child(div().flex_1().min_w_0().child(a.input.clone())),
-                )
-                .child(label(t("add_hint"), style::faint()).px(px(4.0)))
-                .into_any_element(),
-            None => kit::text_key("add-place", Some(Icon::FolderPlus), t("add_folder"), false)
-                .w_full()
-                .justify_center()
-                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _w, cx| {
-                    let at = ev.position();
-                    this.open_add_menu(at.x / px(1.0), at.y / px(1.0));
-                    cx.notify();
-                }))
-                .into_any_element(),
-        };
+        let bottom = kit::text_key("add-place", Some(Icon::FolderPlus), t("add_folder"), false)
+            .w_full()
+            .justify_center()
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _w, cx| {
+                let at = ev.position();
+                this.open_add_menu(at.x / px(1.0), at.y / px(1.0));
+                cx.notify();
+            }));
         div()
             .id("side")
             .w(px(SIDE_W))
@@ -1870,6 +1808,7 @@ impl Render for Disk {
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().gap(px(PAD)).child(self.render_side(cx)).child(div().flex_1().min_w_0().flex().flex_col().child(main)))
             .child(self.render_status(cx))
             .children(menu)
+            .children(self.picker.clone())
     }
 }
 
