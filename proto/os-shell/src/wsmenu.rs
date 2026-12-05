@@ -1,8 +1,8 @@
 //! A workspace tab's settings menu (right click on a tab in the top bar, bar/wstabs.rs): its name, colour,
 //! its type (a tile board or an app workspace, wstype.rs; an app workspace has no tile rows), logo (the dot or one of the curated icons, os-wsfiles logo.rs; an agent-drawn SVG shows as "own"), window layout, its tile history (the bar's dropdown under the tab, bar/history.rs), who adds its tiles, whether it shows the global tiles, how many tiles the agent makes
-//! by itself, and "reset to default". It is a context menu (menu.rs): under the tab on a bare desktop,
-//! the Island's top segment when windows cover the desktop layer; a row with choices opens its page
-//! in its place.
+//! by itself, and "reset to default". It is a context menu (menu.rs) drawn as the top bar's dropdown
+//! under the tab (`Module::WsMenu`, above every window); a row with choices opens its page in its place
+//! and the dropdown morphs to the page's size.
 //!
 //! Every change goes through `os-ws set NAME KEY VALUE` (`os-ws reset NAME` for the reset): os-ws writes
 //! the key into `~/.config/os/workspaces/<name>.toml`, which overrides the default key by key, and syncs
@@ -319,6 +319,13 @@ impl MenuEdit {
     }
 }
 
+/// The bar dropdown to open for workspace `ws`'s menu when the menu in the bar now is `shown`'s (None:
+/// none): a page of the same menu stays in its open dropdown, which morphs to the page; another tab's
+/// menu (or none) opens the dropdown under `ws`'s tab, whether or not windows cover the desktop.
+pub(crate) fn bar_dropdown(shown: Option<i64>, ws: i64) -> Option<crate::topbar::Module> {
+    (shown != Some(ws)).then_some(crate::topbar::Module::WsMenu(ws))
+}
+
 /// The new name typed for workspace `ws`: the `set` it runs (None: nothing usable was typed).
 pub fn rename(ws: &str, text: &str) -> Option<WsAct> {
     let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
@@ -333,15 +340,15 @@ impl Shell {
     }
 
     fn ws_menu_page(&mut self, ws: &str, page: Page) {
-        let (title, rows) = match crate::workspaces::temp_index(ws) {
+        let (index, title, rows) = match crate::workspaces::temp_index(ws) {
             Some(index) => {
                 let keepable = crate::workspaces::kept_definition(index, &self.ws.defs, &self.ws.saved).is_some();
-                (i18n::tf("overview_ws", index), temp_rows(index, keepable))
+                (index, i18n::tf("overview_ws", index), temp_rows(index, keepable))
             }
             None => {
                 let Some(d) = self.ws.by_name(ws).cloned() else { return };
                 let order = self.ws.bar_order();
-                (d.label().to_string(), rows(&d, page, &order))
+                (d.index, d.label().to_string(), rows(&d, page, &order))
             }
         };
         let items = rows
@@ -361,11 +368,17 @@ impl Shell {
             })
             .collect();
         self.desk.menu_extra.clear();
-        // The desktop lies under the windows: with windows on this workspace the menu is the Island's
-        // top segment (as the orb's), which is always above them; on a bare desktop it opens under the tab.
-        let windows = self.ws.active.id.map_or(0, |id| self.ws.active.view().dots(id).n);
-        let part = if windows > 0 { Part::Dock } else { Part::Desktop };
-        self.open_menu(part, self.ws.menu_x, crate::topbar::BAR_H, title, items);
+        // The menu is the top bar's dropdown under the tab (`Module::WsMenu`): the bar's surface is above
+        // every window, so with or without windows it opens there and grows out of the tab like the
+        // bar's other dropdowns. A page of the same menu morphs inside the open dropdown.
+        let open = bar_dropdown(self.desk.menu.as_ref().and_then(|m| m.bar), index);
+        self.open_menu(Part::Desktop, self.ws.menu_x, crate::topbar::BAR_H, title, items);
+        if let Some(m) = self.desk.menu.as_mut() {
+            m.bar = Some(index);
+        }
+        if let Some(module) = open {
+            self.open_bar_module(module);
+        }
     }
 
     /// Keep on a temporary workspace: its definition is written (confirmed, as the overview's empty one)
@@ -409,8 +422,9 @@ impl Shell {
         if let Some(m) = self.desk.menu.as_mut() {
             m.hover = Some(row);
             m.edit = Some(MenuEdit { row, ws, text });
-            // The keys go to the surface (the dock's own handle when the menu is the Island's segment).
-            if !self.desk.typing {
+            // The keys go to the surface (the dock's own handle when the menu is the Island's segment); in
+            // the bar's dropdown the bar has them already and passes them on (`bar_menu_key`).
+            if !self.desk.typing && m.bar.is_none() {
                 self.desk.focus_input = Some(false);
             }
         }
@@ -465,6 +479,17 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_is_the_bar_dropdown_under_its_tab() {
+        use crate::topbar::Module;
+        // Nothing open (on a bare desktop or over windows alike): the dropdown under the tab.
+        assert_eq!(bar_dropdown(None, 3), Some(Module::WsMenu(3)));
+        // A page of the open menu: it stays in its dropdown (which morphs to the page).
+        assert_eq!(bar_dropdown(Some(3), 3), None);
+        // Another tab's menu: the dropdown moves across to this tab.
+        assert_eq!(bar_dropdown(Some(2), 3), Some(Module::WsMenu(3)));
+    }
 
     fn def() -> WsDef {
         crate::workspaces::parse_defs(&serde_json::json!({ "workspaces": [

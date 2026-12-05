@@ -573,6 +573,7 @@ impl Bar {
                                 // The card grows out of the cartridge it belongs to.
                                 modules.borrow_mut().insert(Module::Peek(index), b);
                                 modules.borrow_mut().insert(Module::History(index), b);
+                                modules.borrow_mut().insert(Module::WsMenu(index), b);
                                 // Its seat: where the row lays it out, without a reorder's offset.
                                 let r = (f32::from(b.origin.x) - shift, f32::from(b.size.width));
                                 if rects.borrow_mut().insert(index, r) != Some(r) {

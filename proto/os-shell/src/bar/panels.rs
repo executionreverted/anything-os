@@ -65,8 +65,24 @@ impl Bar {
             Module::Privacy => (self.privacy_panel(st, shell.recording.is_some(), cx)?, 300.0),
             Module::Capture => (self.capture_panel(cx), 240.0),
             Module::Updates => (self.updates_panel(shell.update.as_ref()?, cx), 320.0),
+            Module::WsMenu(ws) => self.ws_menu_panel(ws, cx),
         };
         Some((rows.items, w, rows.h))
+    }
+
+    /// The workspace menu (wsmenu.rs): the shell's menu rows, edge to edge in the dropdown (they have
+    /// their own padding). Once the shell's menu is gone (a row ran) the dropdown tucks away empty at its
+    /// last size.
+    fn ws_menu_panel(&mut self, ws: i64, cx: &mut Context<Self>) -> (Rows, f32) {
+        let mut r = Rows::new();
+        let Some((rows, w, h, moving)) = self.shell.update(cx, |s, cx| s.bar_menu_rows(ws, cx)) else {
+            r.add((self.menu_h - 2.0 * PAD).max(0.0), nothing());
+            return (r, crate::menu::MENU_W);
+        };
+        self.menu_moving |= moving;
+        self.menu_h = h;
+        r.add(h - 2.0 * PAD, div().ml(px(-PAD)).mt(px(-PAD)).child(rows));
+        (r, w)
     }
 
     fn net_panel(&mut self, n: &net::Net, cx: &mut Context<Self>) -> Rows {

@@ -20,7 +20,7 @@ use os_ui::motion::{melt, reveal, Animated, Clock, Preset, RectSpring, REVEAL_SH
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-const MENU_W: f32 = 248.0;
+pub(crate) const MENU_W: f32 = 248.0;
 const ITEM_H: f32 = 32.0;
 const SEP_H: f32 = 9.0;
 const HEAD_H: f32 = 28.0;
@@ -135,6 +135,9 @@ pub struct Menu {
     /// A row being edited in place (the workspace menu's Rename, wsmenu.rs): the menu stays open
     /// and takes the typing until Enter or Esc.
     pub edit: Option<crate::wsmenu::MenuEdit>,
+    /// Drawn in the top bar's dropdown under this workspace's tab (the workspace menu, wsmenu.rs): the
+    /// bar's surface is above every window, so it always opens where it was asked for.
+    pub bar: Option<i64>,
     /// The mini-island's rect (desktop menus; it starts as a pill at the pointer).
     rect: Option<RectSpring>,
     slab: Slab,
@@ -276,6 +279,7 @@ impl Shell {
             hover: None,
             instances: None,
             edit: None,
+            bar: None,
             rect: None,
             slab: Slab::new(),
             clock: Clock::new(),
@@ -516,7 +520,8 @@ impl Shell {
 
     /// Transparent layer under an open menu: a left click anywhere else closes it (and goes nowhere else).
     pub(crate) fn render_menu_catcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.desk.menu.as_ref()?;
+        // The bar's dropdown has its own catcher.
+        self.desk.menu.as_ref().filter(|m| m.bar.is_none())?;
         Some(
             div()
                 .id("menu-catcher")
@@ -540,7 +545,7 @@ impl Shell {
     /// the Island's top segment (`render_menu_rows`), so this draws nothing for them.
     pub(crate) fn render_menu(&mut self, part: Part, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.desk.menu.as_mut()?;
-        if m.part == Part::Dock || !(m.part == part || part == Part::All) {
+        if m.part == Part::Dock || m.bar.is_some() || !(m.part == part || part == Part::All) {
             return None;
         }
         let h = height(&m.items);
@@ -764,13 +769,45 @@ impl Shell {
 
     /// The dock menu in the Island: its size, after stepping its slab.
     pub(crate) fn dock_menu_target(&mut self) -> Option<Target> {
-        let m = self.desk.menu.as_mut().filter(|m| m.part == Part::Dock)?;
+        let m = self.desk.menu.as_mut().filter(|m| m.part == Part::Dock && m.bar.is_none())?;
         m.step(None);
         let t = Target::new(MENU_W, height(&m.items), style::RADIUS);
         if m.moving {
             self.island.wake();
         }
         Some(t)
+    }
+}
+
+impl Shell {
+    /// The workspace menu drawn in the bar's dropdown under tab `ws`: its rows (title, rows, slab) at
+    /// their size, after stepping the slab, and whether the slab still slides. None: no such menu.
+    pub(crate) fn bar_menu_rows(&mut self, ws: i64, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32, bool)> {
+        let m = self.desk.menu.as_mut().filter(|m| m.bar == Some(ws))?;
+        m.step(None);
+        let (h, moving) = (height(&m.items), m.moving);
+        Some((self.render_menu_rows(cx), MENU_W, h, moving))
+    }
+
+    /// A key for the workspace menu in the bar (the bar has the keyboard): a row being renamed takes
+    /// every key; Up/Down move the slab, Enter runs the row under it. True when it was used.
+    pub(crate) fn bar_menu_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.desk.menu.as_ref().map_or(true, |m| m.bar.is_none()) {
+            return false;
+        }
+        if self.menu_edit_key(key, typed) {
+            cx.notify();
+            return true;
+        }
+        let Some(menu) = self.desk.menu.as_mut() else { return false };
+        match key {
+            "up" => menu.move_hover(-1),
+            "down" => menu.move_hover(1),
+            "enter" => self.run_hovered(cx),
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 }
 
@@ -839,7 +876,7 @@ mod tests {
     }
 
     fn menu(items: Vec<Item>) -> Menu {
-        Menu { part: Part::Desktop, x: 0.0, y: 0.0, title: String::new(), items, hover: None, instances: None, edit: None, rect: None, slab: Slab::new(), clock: Clock::new(), opened: Instant::now(), moving: false }
+        Menu { part: Part::Desktop, x: 0.0, y: 0.0, title: String::new(), items, hover: None, instances: None, edit: None, bar: None, rect: None, slab: Slab::new(), clock: Clock::new(), opened: Instant::now(), moving: false }
     }
 
     #[test]

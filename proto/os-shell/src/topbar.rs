@@ -80,6 +80,9 @@ pub enum Module {
     Capture,
     /// A ready OS release: Update now or Later (bar/more.rs).
     Updates,
+    /// A workspace's settings menu, grown from its tab (its right click; wsmenu.rs, the rows are the
+    /// shell's context menu).
+    WsMenu(i64),
 }
 
 /// What the agent dropdown opens on when the shell asks for it.
@@ -231,6 +234,10 @@ pub struct Bar {
     pub(crate) power_armed: Option<usize>,
     /// The scrim's strength, 0..1 (bar/scrim.rs).
     scrim: f32,
+    /// The workspace menu's slab slides (another frame); its last height (it tucks away at that size
+    /// after its rows have gone with the shell's menu).
+    pub(crate) menu_moving: bool,
+    pub(crate) menu_h: f32,
     snap: Option<Snap>,
     _subs: Vec<Subscription>,
 }
@@ -291,6 +298,15 @@ impl Bar {
                 } else if let Some(m) = m {
                     bar.request(m, cx);
                 }
+                // The workspace menu lives in the shell: its hover and pages redraw the bar, and the menu
+                // gone (a row ran, a click elsewhere) tucks the dropdown away.
+                if let Some(Module::WsMenu(ws)) = bar.open_module() {
+                    if shell.read(cx).desk.menu.as_ref().and_then(|m| m.bar) == Some(ws) {
+                        cx.notify();
+                    } else {
+                        bar.close(cx);
+                    }
+                }
                 let next = snap(shell.read(cx));
                 if bar.snap.as_ref() != Some(&next) {
                     bar.snap = Some(next);
@@ -348,6 +364,8 @@ impl Bar {
             power_sel: None,
             power_armed: None,
             scrim: 0.0,
+            menu_moving: false,
+            menu_h: 0.0,
             snap: None,
             _subs: subs,
         }
@@ -359,12 +377,15 @@ impl Bar {
 
     /// Opens a module's dropdown, morphs the open one across to it, or closes it (same module).
     pub(crate) fn toggle(&mut self, m: Module, window: &mut Window, cx: &mut Context<Self>) {
-        // A bar module taking the click closes the shell's context menu (the workspace tab menu).
-        self.shell.update(cx, |s, cx| {
-            if s.desk.menu.take().is_some() {
-                cx.notify();
-            }
-        });
+        // A bar module taking the click closes the shell's context menu (the workspace tab menu, unless
+        // it is the one opening).
+        if !matches!(m, Module::WsMenu(_)) {
+            self.shell.update(cx, |s, cx| {
+                if s.desk.menu.take().is_some() {
+                    cx.notify();
+                }
+            });
+        }
         if self.open_module() == Some(m) {
             return self.close(cx);
         }
@@ -434,6 +455,16 @@ impl Bar {
         p.prev = None;
         crate::wake::poke();
         let bell = p.module == Module::Bell;
+        // The workspace menu's rows are the shell's: it closes there too.
+        if let Module::WsMenu(ws) = p.module {
+            self.shell.update(cx, |s, cx| {
+                if s.desk.menu.as_ref().and_then(|m| m.bar) == Some(ws) {
+                    s.desk.menu = None;
+                    cx.notify();
+                }
+            });
+        }
+        let p = self.panel.as_mut().expect("panel");
         self.model_pick = false;
         self.power_armed = None;
         let home = self.rects.borrow().get(&p.module).copied().unwrap_or(p.from);
@@ -452,6 +483,15 @@ impl Bar {
         if key == "escape" && self.order_cancel(cx) {
             cx.stop_propagation();
             return;
+        }
+        // The workspace menu: a row being renamed takes every key (Esc leaves the field first), the
+        // arrows and Enter pick a row.
+        if matches!(self.open_module(), Some(Module::WsMenu(_))) {
+            let typed = ev.keystroke.key_char.clone();
+            if self.shell.update(cx, |s, cx| s.bar_menu_key(key, typed.as_deref(), cx)) {
+                cx.stop_propagation();
+                return;
+            }
         }
         if key == "escape" {
             self.close(cx);
@@ -750,11 +790,7 @@ impl Bar {
         // The rows of the module this panel morphs away from, at their old place.
         let prev_rows = prev.and_then(|(m, at, _)| self.panel_content(m, shell, st, cx).map(|(rows, _, _)| (rows, at)));
         let anchor = self.module_rect(module);
-        // A module on the right half hangs its panel from its right edge, one on the left from its left.
-        let left = f32::from(anchor.origin.x);
-        let right = left + f32::from(anchor.size.width);
-        let x = if right < vw / 2.0 { left - 8.0 } else { right - w + 8.0 };
-        let x = x.clamp(8.0, (vw - w - 8.0).max(8.0));
+        let x = panel_x(f32::from(anchor.origin.x), f32::from(anchor.size.width), w, vw);
         let target = Bounds::new(point(px(x), px(BAR_H - 6.0)), size(px(w), px(h)));
         let reduce = os_ui::look::look().reduce_motion;
         let p = self.panel.as_mut().expect("panel");
@@ -850,6 +886,15 @@ impl Bar {
         self.track.set(None);
         false
     }
+}
+
+/// Where a dropdown `w` wide hangs from its key at `left`, `key_w` wide, on an output `vw` wide: a key
+/// on the right half hangs it from its right edge, one on the left from its left, always 8 px inside
+/// the output.
+pub(crate) fn panel_x(left: f32, key_w: f32, w: f32, vw: f32) -> f32 {
+    let right = left + key_w;
+    let x = if right < vw / 2.0 { left - 8.0 } else { right - w + 8.0 };
+    x.clamp(8.0, (vw - w - 8.0).max(8.0))
 }
 
 /// The keys whose click does something of its own; their dropdown opens on a right click.
@@ -981,8 +1026,8 @@ impl Render for Bar {
         // The scrim behind the strip when the backdrop's tone is the ink's (bar/scrim.rs).
         let fading = bar::scrim::step(&mut self.scrim, bar::scrim::wanted_now() && !shell.top_reached, dt, look.reduce_motion);
         let scrim = bar::scrim::element(self.scrim);
-        // The media dropdown's progress eases on its own spring.
-        if moving || fading || std::mem::take(&mut self.media.moving) {
+        // The media dropdown's progress eases on its own spring; the workspace menu's slab slides.
+        if moving || fading || std::mem::take(&mut self.media.moving) | std::mem::take(&mut self.menu_moving) {
             window.request_animation_frame();
         } else {
             self.clock.rest();
@@ -1135,6 +1180,18 @@ mod tests {
         u.on_update(&json!({ "sessionUpdate": "usage_update", "used": 12400, "size": 200000, "cost": { "amount": 0.04, "currency": "USD" } }));
         u.on_turn(&json!({ "inputTokens": 1200, "outputTokens": 340, "totalTokens": 1540 }));
         assert_eq!(u, Usage { used: 12400, size: 200000, cost: Some((0.04, "USD".into())), turn: Some((1200, 340)) });
+    }
+
+    #[test]
+    fn a_dropdown_hangs_under_its_key_inside_the_output() {
+        // A tab on the left: the menu starts 8 px left of the tab, under it.
+        assert_eq!(panel_x(300.0, 90.0, 248.0, 1920.0), 292.0);
+        // A key on the right half hangs it from its right edge.
+        assert_eq!(panel_x(1700.0, 40.0, 248.0, 1920.0), 1740.0 + 8.0 - 248.0);
+        // Never past the output's edges.
+        assert_eq!(panel_x(2.0, 30.0, 248.0, 1920.0), 8.0);
+        assert_eq!(panel_x(1900.0, 30.0, 248.0, 1920.0), 1920.0 - 248.0 - 8.0);
+        assert_eq!(panel_x(100.0, 30.0, 600.0, 500.0), 8.0, "wider than the output: from its left edge");
     }
 
     #[test]
