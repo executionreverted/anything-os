@@ -138,6 +138,8 @@ pub(crate) fn agenda_rows(el: &Value, now: NaiveDateTime) -> Vec<Row> {
 /// Height of an Agenda row and of a day heading (each with the gap under it).
 pub(crate) const AGENDA_ROW: f32 = 22.0;
 pub(crate) const AGENDA_GAP: f32 = 8.0;
+/// The agenda's time column: "All day" / "Tüm gün" in 11 px mono (7 characters) on one line.
+const AGENDA_TIME_W: f32 = 48.0;
 
 /// The month a Calendar shows: `month` ("2026-12" or a date in it), else the current month.
 pub(crate) fn calendar_month(el: &Value, now: NaiveDateTime) -> (i32, u32) {
@@ -252,7 +254,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().w(px(44.0)).flex_none().font_family(style::mono()).text_size(px(11.0)).text_color(time_ink).child(if r.all_day && r.time.is_empty() {
+                .child(div().w(px(AGENDA_TIME_W)).flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(11.0)).text_color(time_ink).child(if r.all_day && r.time.is_empty() {
                     word(Word::AllDay, lang).to_string()
                 } else {
                     r.time
@@ -263,8 +265,8 @@ impl<H: GenuiHost> Ren<'_, H> {
                 // Drawn in the gap above the row, so it takes no room of its own.
                 let y = -(AGENDA_GAP / 2.0) - 0.5;
                 row = row
-                    .child(div().absolute().left(px(56.0)).right_0().top(px(y)).h(px(1.0)).bg(pal.fg))
-                    .child(div().absolute().left(px(53.5)).top(px(y - 2.5)).size(px(6.0)).rounded_full().bg(pal.fg));
+                    .child(div().absolute().left(px(AGENDA_TIME_W + 12.0)).right_0().top(px(y)).h(px(1.0)).bg(pal.fg))
+                    .child(div().absolute().left(px(AGENDA_TIME_W + 9.5)).top(px(y - 2.5)).size(px(6.0)).rounded_full().bg(pal.fg));
             }
             col = col.child(row);
         }
@@ -339,6 +341,12 @@ impl<H: GenuiHost> Ren<'_, H> {
                         .child(n.to_string());
                     if is_marked {
                         disc = disc.bg(pal.fg);
+                    }
+                    if is_today && is_marked {
+                        // Today with something on: the filled day inside a ring, apart from the other
+                        // marked days.
+                        let inner = disc.size(px(mark - 6.0)).text_size(px((cell * 0.38).clamp(8.0, 12.0)));
+                        return slot.child(div().size(px(mark)).rounded_full().border_1().border_color(pal.fg).flex().items_center().justify_center().child(inner));
                     }
                     if is_today {
                         disc = disc.border_1().border_color(pal.fg);
