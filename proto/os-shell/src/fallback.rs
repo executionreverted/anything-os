@@ -446,7 +446,10 @@ impl Shell {
         };
         // Moving back after other work is silent; a preferred model whose rest ended is announced.
         let announce = task == Task::Chat && back.is_none();
-        let next = match back.map(|m| Ok(Some(m))).unwrap_or_else(|| route(&chain, &rule, &offered, &current, &|p| self.fallback.blocked(p, Some(text), at))) {
+        // On battery background work stays off a local model on the discrete GPU (powermodels.rs).
+        let local_off = crate::powermodels::local_blocked_now(task);
+        let blocked = |p: &str| self.fallback.blocked(p, Some(text), at) || (local_off && p == LOCAL);
+        let next = match back.map(|m| Ok(Some(m))).unwrap_or_else(|| route(&chain, &rule, &offered, &current, &blocked)) {
             Ok(next) => next,
             Err(()) if task == Task::Chat => None,
             Err(()) => {
