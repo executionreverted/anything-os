@@ -39,6 +39,7 @@ mod desktop;
 mod dictation;
 mod dock;
 mod emoji;
+mod escape;
 mod expanded;
 mod fallback;
 mod favicon;
@@ -410,6 +411,10 @@ pub struct Shell {
     config: Vec<settings::ConfigOption>,
     settings_open: bool,
     settings_filter: String,
+    /// Whether Hyprland is in the `os-esc` submap as the shell last set it (None: not known, escape.rs).
+    esc_submap: Option<bool>,
+    /// `/escape` came through the inbox: the state loop closes the top layer (it has the context).
+    escape_pending: bool,
     /// Time of the last event from the agent (for the timeout).
     last_activity: Instant,
     /// What the agent reported about its token use and cost (shown by the top bar).
@@ -544,6 +549,9 @@ impl Shell {
             config: Vec::new(),
             settings_open: false,
             settings_filter: String::new(),
+            // A shell that restarts may have left the submap on: the first look resets it.
+            esc_submap: Some(true),
+            escape_pending: false,
             last_activity: Instant::now(),
             usage: topbar::Usage::default(),
             bar: None,

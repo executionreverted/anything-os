@@ -340,42 +340,51 @@ local function switch_end(how)
     end
 end
 
-for _, a in ipairs(ACTIONS) do
-    local keys = a.keys
-    local o = overrides[a.id]
-    if o == "none" then
-        keys = {}
-    elseif type(o) == "table" then
-        keys = o
-    elseif type(o) == "string" then
-        keys = { o }
-    end
-    local opts = { description = a.id, repeating = a.repeating or nil, locked = a.locked or nil, mouse = a.mouse or nil }
-    for _, combo in ipairs(type(keys) == "table" and keys or {}) do
-        if type(combo) ~= "string" or combo == "" then
-            print("os: " .. a.id .. ": ignored a combination that is not text")
-        elseif a.switch then
-            bind(combo, switch("next"), { description = a.id })
-            local back = shifted(combo)
-            if back then
-                bind(back, switch("prev"))
-            end
-            switch_keys[#switch_keys + 1] = combo
-        elseif a.each then
-            for _, k in ipairs(SETS[a.each] or { a.each }) do
-                bind(join(combo, k), a.run(k), opts)
-                if a.id == "window.drag" then
-                    -- The shell follows a window drag: dropped on a workspace tab in the top bar, the
-                    -- window moves to that workspace (os-shell bar/wsdrop.rs). Bound after the drag itself.
-                    bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag start"))
-                    bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag end"), { release = true })
+-- Binds every action of the table: once for the global map (`collect` notes the switch combinations)
+-- and again inside the os-esc submap (below), so every shortcut works there too.
+local function bind_actions(collect)
+    for _, a in ipairs(ACTIONS) do
+        local keys = a.keys
+        local o = overrides[a.id]
+        if o == "none" then
+            keys = {}
+        elseif type(o) == "table" then
+            keys = o
+        elseif type(o) == "string" then
+            keys = { o }
+        end
+        local opts = { description = a.id, repeating = a.repeating or nil, locked = a.locked or nil, mouse = a.mouse or nil }
+        for _, combo in ipairs(type(keys) == "table" and keys or {}) do
+            if type(combo) ~= "string" or combo == "" then
+                if collect then
+                    print("os: " .. a.id .. ": ignored a combination that is not text")
                 end
+            elseif a.switch then
+                bind(combo, switch("next"), { description = a.id })
+                local back = shifted(combo)
+                if back then
+                    bind(back, switch("prev"))
+                end
+                if collect then
+                    switch_keys[#switch_keys + 1] = combo
+                end
+            elseif a.each then
+                for _, k in ipairs(SETS[a.each] or { a.each }) do
+                    bind(join(combo, k), a.run(k), opts)
+                    if a.id == "window.drag" then
+                        -- The shell follows a window drag: dropped on a workspace tab in the top bar, the
+                        -- window moves to that workspace (os-shell bar/wsdrop.rs). Bound after the drag itself.
+                        bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag start"))
+                        bind(join(combo, k), hl.dsp.exec_cmd(OSCTL .. " drag end"), { release = true })
+                    end
+                end
+            else
+                bind(combo, a.run(), opts)
             end
-        else
-            bind(combo, a.run(), opts)
         end
     end
 end
+bind_actions(true)
 
 -- Releasing the switch modifier commits. Hyprland matches a release against the submap its key was
 -- pressed in, and the modifier went down before the first Tab entered os-switch, so a release bind inside
@@ -445,9 +454,21 @@ local function custom_cmd(c)
         return OSCTL .. " say " .. quote(c.ask)
     end
 end
-for _, c in ipairs(type(user.custom) == "table" and user.custom or {}) do
-    local cmd = type(c) == "table" and type(c.keys) == "string" and c.keys ~= "" and custom_cmd(c)
-    if cmd then
-        bind(c.keys, hl.dsp.exec_cmd(cmd), { description = "custom." .. tostring(c.name or c.keys) })
+local function bind_custom()
+    for _, c in ipairs(type(user.custom) == "table" and user.custom or {}) do
+        local cmd = type(c) == "table" and type(c.keys) == "string" and c.keys ~= "" and custom_cmd(c)
+        if cmd then
+            bind(c.keys, hl.dsp.exec_cmd(cmd), { description = "custom." .. tostring(c.name or c.keys) })
+        end
     end
 end
+bind_custom()
+
+-- While the shell has something open (a panel, a dropdown, the open input...), it enters this submap and
+-- resets it when nothing is open (os-shell escape.rs). Every shortcut works as in the global map; Esc
+-- closes the innermost open thing whichever window has the keyboard, instead of reaching the app.
+hl.define_submap("os-esc", function()
+    bind_actions(false)
+    bind_custom()
+    bind("Escape", hl.dsp.exec_cmd(OSCTL .. " escape"))
+end)

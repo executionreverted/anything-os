@@ -45,6 +45,18 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Esc closes the innermost open thing (escape.rs). A permission ask, dictation, setup and the
+        // window switcher keep their own Esc below; a tile's field lets go of the keyboard first.
+        let holds = self.permission.is_some()
+            || self.dictation.phase != crate::dictation::Phase::Idle
+            || self.onboard_has_keys()
+            || self.island.switcher.open
+            || self.canvas.input_focused(window, cx);
+        if key == "escape" && !holds && self.escape_top(cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "q" && m.control && m.shift {
             cx.quit();
             return;

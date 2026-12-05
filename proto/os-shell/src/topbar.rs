@@ -398,6 +398,8 @@ impl Bar {
         if m == Module::Calendar {
             self.calendar_opened();
         }
+        // The state loop moves Esc to the shell while a dropdown is open (escape.rs).
+        crate::wake::poke();
         cx.notify();
     }
 
@@ -409,6 +411,7 @@ impl Bar {
         }
         p.closing = Some((p.rect.bounds(), p.alpha));
         p.prev = None;
+        crate::wake::poke();
         let bell = p.module == Module::Bell;
         self.model_pick = false;
         self.power_armed = None;

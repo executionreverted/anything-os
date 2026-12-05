@@ -800,6 +800,9 @@ impl Settings {
                     }
                 }
             }
+            // Esc clears the search first; on the home screen with nothing typed it closes Settings
+            // (it was the innermost thing open).
+            TextInputEvent::Cancel if esc_closes(self.home, &self.query) => cx.quit(),
             TextInputEvent::Cancel => {
                 self.query.clear();
                 self.cursor = 0;
@@ -1338,6 +1341,22 @@ impl Render for Settings {
             .capture_action(cx.listener(|this, _: &input::Right, _w, cx| this.arrow("right", cx)))
             .child(self.header(cx))
             .child(area)
+    }
+}
+
+/// Esc in the search: on the home screen with nothing typed, Settings closes; otherwise the query clears.
+fn esc_closes(home: bool, query: &str) -> bool {
+    home && query.is_empty()
+}
+
+#[cfg(test)]
+mod esc_tests {
+    #[test]
+    fn esc_clears_the_search_then_closes() {
+        assert!(!super::esc_closes(true, "wifi"));
+        assert!(super::esc_closes(true, ""));
+        // Leaving a section's closing morph is not the home screen yet.
+        assert!(!super::esc_closes(false, ""));
     }
 }
 

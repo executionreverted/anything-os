@@ -97,7 +97,11 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
         let _ = this.update(cx, |shell, _| shell.pacing.inbox_polled = inbox_polled);
         loop {
             let alive = this.update(cx, |shell, cx| {
-                let changed = shell.tick_state();
+                let mut changed = shell.tick_state();
+                if std::mem::take(&mut shell.escape_pending) {
+                    shell.escape_command(cx);
+                    changed = true;
+                }
                 // Composes wait while the dock input is open or holds a draft.
                 let input_busy = shell.desk.typing || !shell.input.read(cx).text().is_empty();
                 let changed = shell.tick_workspaces(input_busy) || changed;
@@ -106,6 +110,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 shell.sync_ambient(cx);
                 shell.sync_gravity(cx);
                 shell.sync_input_lock(cx);
+                shell.sync_escape(cx);
                 let sec = chrono::Utc::now().timestamp();
                 let scan_step = shell.desk.agent_step().unwrap_or(u64::MAX);
                 // The minute turned, or a second did under a running Timer.
@@ -333,6 +338,10 @@ impl Shell {
             window.focus(&focus, cx);
         }
         let layers = self.render_part(part, window, cx);
+        // What opened or closed on the dock this frame moves Esc to or from the shell (escape.rs).
+        if part != Part::Desktop {
+            self.sync_escape(cx);
+        }
         if part == Part::Dock {
             // Only the visible dock parts (and the composer's text menu) take pointer input; the rest clicks through.
             let mut region: Vec<Bounds<gpui::Pixels>> =
