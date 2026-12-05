@@ -60,7 +60,8 @@
 //! travelling the last `REVEAL_SHIFT` px along the container's growth as it comes). A move to another container (one dropdown to the next) crossfades:
 //! the old content leaves with `conceal` while the new one reveals. Closing starts the collapse at
 //! once (TUCK) and the content is gone by a third of it (`conceal`); the empty shape melts into
-//! what it grew from (`melt`), so nothing pops away at the end.
+//! what it grew from (`melt`), so nothing pops away at the end. `reveal.rs` packages this model as
+//! one state machine (`Reveal`, `Revealed<T>`) that every triggered surface uses.
 //!
 //! **Lean (CPU rendering).** Same springs, fewer frames. A surface that is rendered on the CPU does
 //! not request vsync frames; it draws at `Keyframes` instants, chosen where the spring's step

@@ -17,6 +17,7 @@ pub mod motion;
 pub mod perf;
 pub mod plates;
 pub mod powermode;
+pub mod reveal;
 pub mod style;
 pub mod textmenu;
 pub mod turns;
