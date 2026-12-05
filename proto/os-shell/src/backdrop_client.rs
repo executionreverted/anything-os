@@ -333,7 +333,7 @@ impl Shell {
     /// when the backdrop came or went (the desktop then redraws, see-through or opaque).
     pub(crate) fn sync_backdrop(&mut self) -> bool {
         let tool = self.tool_until.map_or(false, |u| Instant::now() < u);
-        let mode = match self.state {
+        let mode = match self.shown_state() {
             AgentState::Idle => Mode::Idle,
             AgentState::Thinking if tool => Mode::Tool,
             AgentState::Thinking | AgentState::Connecting => Mode::Thinking,

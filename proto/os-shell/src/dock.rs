@@ -738,7 +738,7 @@ impl Shell {
         let mode = if listening {
             orb::Mode::Listening
         } else {
-            match self.state {
+            match self.shown_state() {
                 AgentState::Thinking if tool => orb::Mode::Tool,
                 AgentState::Thinking | AgentState::Connecting => orb::Mode::Thinking,
                 AgentState::Permission => orb::Mode::Alert,

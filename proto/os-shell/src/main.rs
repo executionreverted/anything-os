@@ -621,6 +621,11 @@ impl Shell {
         shell
     }
 
+    /// The agent's state as the screen shows it (the orb, the companion, the backdrop).
+    pub(crate) fn shown_state(&self) -> AgentState {
+        shown_state(self.state, self.loading)
+    }
+
     /// The agent's turn is over (or broke off): no tile is being built any more.
     fn end_building(&mut self) {
         self.desk.building = None;
@@ -735,11 +740,13 @@ impl Shell {
         )
     }
 
-    /// The first prompt of a session loaded after a restart.
+    /// The first prompt of a session loaded after a restart (every update of the shell restarts it): a
+    /// greeting only. The conversation it follows is history; stale tiles are the heartbeat's work.
     fn restart_prompt() -> String {
         format!(
-            "[OS event] The system restarted. The data on the desktop tiles may be stale; update what needs it. \
-             Greet the user again in one short sentence, in {}.",
+            "[OS event] The shell restarted. The conversation above is history: nothing from it is running now, \
+             so do not resume, repeat or check earlier work, and call no tools in this turn. Greet the user again \
+             in one short sentence, in {}, and wait for their next request.",
             i18n::lang_name()
         )
     }
@@ -1119,16 +1126,21 @@ impl Shell {
                     self.streaming = None;
                 }
             },
+            // A replayed call (session/load) is history: it joins the conversation quietly and nothing
+            // on screen or in the log says it runs now.
+            "tool_call" if self.loading => {
+                let title = u.get("title").and_then(|t| t.as_str()).unwrap_or("tool");
+                self.messages.push((Role::System, format!("⚙ {title}")));
+                self.streaming = None;
+            }
             "tool_call" => {
                 let title = u.get("title").and_then(|t| t.as_str()).unwrap_or("tool").to_string();
                 self.sys(format!("⚙ {title}"));
                 self.tool_until = Some(Instant::now() + Duration::from_secs(4));
-                if !self.loading {
-                    self.fx(Fx::Tool, None);
-                    // One more orange tick on the dial.
-                    self.desk.orb.note_tool();
-                }
-                if !self.loading && self.streaming.is_none() {
+                self.fx(Fx::Tool, None);
+                // One more orange tick on the dial.
+                self.desk.orb.note_tool();
+                if self.streaming.is_none() {
                     let label = self.caption_label();
                     // A verb, not the raw tool name (that is shown only with the debug overlay, Ctrl+Shift+D).
                     if self.show_stats {
@@ -1549,6 +1561,12 @@ fn main() {
     });
 }
 
+/// A session's history replaying (session/load, `loading`) is not work: the screen shows the agent at
+/// rest through it, not thinking.
+fn shown_state(state: AgentState, loading: bool) -> AgentState {
+    if loading && state == AgentState::Connecting { AgentState::Idle } else { state }
+}
+
 /// What a tile line in [OS context] adds about a tile the agent can act on: the Today tile's reminders,
 /// a tile's actions for tile_act ("actions: add(text), toggle(item)").
 fn tile_extra(kit: &str, acts: &Value) -> String {
@@ -1586,6 +1604,25 @@ mod context_tests {
         assert_eq!(tile_extra("counter", &serde_json::Value::Null), "");
         let today = tile_extra("today", &serde_json::Value::Null);
         assert!(today.contains("lists the user's reminders") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::{shown_state, AgentState, Shell};
+
+    #[test]
+    fn a_replay_shows_the_agent_at_rest() {
+        assert!(shown_state(AgentState::Connecting, true) == AgentState::Idle);
+        assert!(shown_state(AgentState::Connecting, false) == AgentState::Connecting);
+        assert!(shown_state(AgentState::Thinking, false) == AgentState::Thinking);
+    }
+
+    #[test]
+    fn the_restart_greeting_asks_for_no_work() {
+        let p = Shell::restart_prompt();
+        assert!(p.contains("call no tools") && p.contains("history") && p.contains("one short sentence"), "{p}");
+        assert!(!p.contains("update what needs it"));
     }
 }
 

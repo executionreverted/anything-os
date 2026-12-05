@@ -261,7 +261,7 @@ impl Shell {
         let now = Instant::now();
         self.companion.step_bubble(now, character);
         let away = self.away.presence.since().is_some() || self.away.saver_up();
-        let base = Signals { agent: self.state.into(), listening, tool, away, ..Signals::default() };
+        let base = Signals { agent: self.shown_state().into(), listening, tool, away, ..Signals::default() };
         let state = state(&self.companion.signals(base, now));
         let player = match &mut self.companion.player {
             Some(p) if p.character() == character => p,
