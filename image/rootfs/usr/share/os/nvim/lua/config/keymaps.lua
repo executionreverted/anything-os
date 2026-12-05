@@ -1,0 +1,3 @@
+-- Keymaps, loaded on the VeryLazy event, after LazyVim's own:
+-- https://github.com/LazyVim/LazyVim/blob/main/lua/lazyvim/config/keymaps.lua
+-- Add yours here, e.g. vim.keymap.set("n", "<leader>w", "<cmd>write<cr>", { desc = "Save" })

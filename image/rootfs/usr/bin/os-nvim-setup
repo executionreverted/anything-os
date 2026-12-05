@@ -1,0 +1,39 @@
+#!/bin/bash
+# os-nvim-setup: gives the user the OS's Neovim config (LazyVim with the OS colours) once.
+#   os-nvim-setup           login hook (/etc/profile.d/os-nvim.sh): copy /usr/share/os/nvim to ~/.config/nvim
+#                           when that folder has no init.lua or init.vim, and only the first time (a stamp in
+#                           ~/.local/state/os remembers it: a user who removes the config keeps it removed)
+#   os-nvim-setup --force   the same without the stamp (to start over: move ~/.config/nvim away first)
+# A config of the user's own (init.lua or init.vim) is never touched, and no file already in ~/.config/nvim is
+# overwritten (os-theme's colors/os.lua may be there before us). The plugins are not copied here: the config
+# copies them from /usr/share/os/nvim/lazy on its first start, or downloads them (lua/config/lazy.lua).
+# Prints what it did; exit 0 also when there was nothing to do, 2 on a usage error.
+set -eu
+
+SHARE=${OS_NVIM_SHARE:-/usr/share/os/nvim}
+DEST=${XDG_CONFIG_HOME:-$HOME/.config}/nvim
+STAMP=${XDG_STATE_HOME:-$HOME/.local/state}/os/nvim-setup
+
+force=0
+case ${1:-} in
+  "") ;;
+  --force) force=1 ;;
+  -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "usage: os-nvim-setup [--force]" >&2; exit 2 ;;
+esac
+
+[ "$(id -u)" != 0 ] || { echo "skipped: not for root"; exit 0; }
+[ -r "$SHARE/init.lua" ] || { echo "skipped: no default config in $SHARE"; exit 0; }
+if [ -e "$DEST/init.lua" ] || [ -e "$DEST/init.vim" ]; then echo "skipped: $DEST has a config"; exit 0; fi
+if [ $force = 0 ] && [ -e "$STAMP" ]; then echo "skipped: installed once already ($STAMP)"; exit 0; fi
+
+mkdir -p "$DEST"
+# Everything but the plugin copies (lazy/, site/), without overwriting.
+for f in "$SHARE"/* "$SHARE"/.[!.]*; do
+  [ -e "$f" ] || continue
+  case ${f##*/} in lazy|site) continue ;; esac
+  cp -R -n "$f" "$DEST/"
+done
+mkdir -p "${STAMP%/*}"
+date -Iseconds > "$STAMP"
+echo "installed: $DEST"

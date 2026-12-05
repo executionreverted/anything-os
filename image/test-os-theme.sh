@@ -219,6 +219,43 @@ else
   echo "SKIP: nvim reload (no python3 to make sockets)"
 fi
 
+# ---- nvim: the shipped config (/usr/share/os/nvim) and os-nvim-setup
+SHARE=$HERE/rootfs/usr/share/os/nvim
+SETUP=$HERE/rootfs/usr/bin/os-nvim-setup
+for f in init.lua lua/config/lazy.lua lua/config/options.lua lua/config/keymaps.lua lua/config/autocmds.lua \
+         lua/plugins/theme.lua lua/plugins/icons.lua lua/plugins/offline.lua lua/plugins/ui.lua; do
+  lua_check "nvim config: $f is valid Lua" "$SHARE/$f"
+done
+check "nvim config: LazyVim picks the os colorscheme" grep -q 'colorscheme = os_colors' "$SHARE/lua/plugins/theme.lua"
+check "nvim config: tokyonight and catppuccin are not installed" \
+  bash -c "grep -q '\"folke/tokyonight.nvim\", enabled = false' '$SHARE/lua/plugins/theme.lua' && grep -q '\"catppuccin/nvim\", name = \"catppuccin\", enabled = false' '$SHARE/lua/plugins/theme.lua'"
+check "nvim config: the installer window is in the os colours" grep -q 'install = { colorscheme = { "os", "habamax" } }' "$SHARE/lua/config/lazy.lua"
+check "nvim config: offline start falls back to plain Neovim, no exit" \
+  bash -c "grep -q 'pcall(vim.cmd.colorscheme, \"os\")' '$SHARE/lua/config/lazy.lua' && ! grep -q 'os.exit' '$SHARE/lua/config/lazy.lua'"
+check "nvim config: the LazyVim starter's licence ships with it" grep -q 'Apache License' "$SHARE/LICENSE"
+check "nvim config: no Nerd Font by default" grep -qx 'vim.g.os_nerd_font = false' "$SHARE/init.lua"
+fresh
+NVD=$XDG_CONFIG_HOME/nvim
+mkdir -p "$NVD/colors"; printf -- '-- os-theme:generated\n' > "$NVD/colors/os.lua"
+out=$(OS_NVIM_SHARE=$SHARE bash "$SETUP")
+check "nvim setup: installs into an empty config folder" test "$out" = "installed: $NVD"
+check "nvim setup: init.lua and the plugin specs are there" bash -c "cmp -s '$SHARE/init.lua' '$NVD/init.lua' && test -f '$NVD/lua/plugins/theme.lua'"
+check "nvim setup: os-theme's colors/os.lua is kept" test "$(cat "$NVD/colors/os.lua")" = "-- os-theme:generated"
+check "nvim setup: a second run does nothing" bash -c "OS_NVIM_SHARE='$SHARE' bash '$SETUP' | grep -q '^skipped: '"
+mv "$NVD" "$T/nvim.moved"
+check "nvim setup: a config the user removed stays removed" bash -c "OS_NVIM_SHARE='$SHARE' bash '$SETUP' | grep -q 'installed once already' && test ! -e '$NVD/init.lua'"
+check "nvim setup: --force installs it again" bash -c "OS_NVIM_SHARE='$SHARE' bash '$SETUP' --force | grep -q '^installed: ' && test -f '$NVD/init.lua'"
+fresh
+NVD=$XDG_CONFIG_HOME/nvim
+mkdir -p "$NVD"; printf 'set number\n' > "$NVD/init.vim"
+cp -r "$NVD" "$T/own.before"
+check "nvim setup: a user's own init.vim is left alone" bash -c "OS_NVIM_SHARE='$SHARE' bash '$SETUP' --force | grep -q 'has a config' && diff -r '$T/own.before' '$NVD'"
+fresh
+mkdir -p "$T/share/lazy/lazy.nvim"; cp "$SHARE/init.lua" "$T/share/init.lua"
+OS_NVIM_SHARE=$T/share bash "$SETUP" >/dev/null
+check "nvim setup: the plugin copies (lazy/) are not copied into the config" test ! -e "$XDG_CONFIG_HOME/nvim/lazy"
+check "nvim setup: the login hook runs it" grep -q 'bash /usr/bin/os-nvim-setup' "$HERE/rootfs/etc/profile.d/os-nvim.sh"
+
 # ---- firefox: fresh HOME
 fresh
 out=$(run firefox)

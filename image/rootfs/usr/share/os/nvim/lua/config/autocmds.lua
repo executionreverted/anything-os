@@ -1,0 +1,4 @@
+-- Autocommands, loaded on the VeryLazy event, after LazyVim's own:
+-- https://github.com/LazyVim/LazyVim/blob/main/lua/lazyvim/config/autocmds.lua
+-- Add yours here with vim.api.nvim_create_autocmd, or remove one of LazyVim's by its group name
+-- (prefixed lazyvim_), e.g. vim.api.nvim_del_augroup_by_name("lazyvim_wrap_spell")
