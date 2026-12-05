@@ -210,6 +210,16 @@ impl Shell {
                 }
                 Err(e) => log::warn!("[inbox] /suggest: {e}"),
             },
+            // "/update-offer <json>": a ready OS release for the Queue's DECIDE lane, "Update now" or "Later"
+            // (os-update auto-check, os-update queue.rs); "/update-clear": it was installed or staged.
+            _ if text.starts_with("/update-offer ") => match serde_json::from_str::<serde_json::Value>(text["/update-offer ".len()..].trim()) {
+                Ok(v) => match crate::queue::UpdateOffer::parse(&v) {
+                    Some(o) => self.island.queue.update = Some(o),
+                    None => log::warn!("[inbox] /update-offer: no valid version"),
+                },
+                Err(e) => log::warn!("[inbox] /update-offer: {e}"),
+            },
+            "/update-clear" => self.island.queue.update = None,
             // "/whisper <text>" or "/whisper <json with text, prompt>": a one-line suggestion in the Island
             // (Tab sends it to the agent, Esc dismisses, it hides by itself after 20 s).
             _ if text.starts_with("/whisper ") => self.whisper(&text["/whisper ".len()..]),

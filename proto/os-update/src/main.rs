@@ -4,7 +4,9 @@
 //!   os-update check [--json]             ask GitHub (ETag-cached), verify the signed manifest
 //!   os-update auto-check                 the daily timer: check, download, notify (if enabled)
 //!   os-update download                   fetch the offered bundle (resumable), verify it
-//!   os-update apply [--now|--on-restart] install (default: the user's preference)
+//!   os-update apply [--now|--on-restart] [--notify]
+//!                                        install (default: the user's preference); --notify: say how it
+//!                                        went in a notification (the Queue's "Update now" runs detached)
 //!   os-update rollback                   back to the previous version
 //!   os-update session-check              at session start: confirm or roll back an unconfirmed version
 //!   os-update --prefix DIR boot          the boot step on a fake root (dry runs)
@@ -22,6 +24,7 @@ mod client;
 mod config;
 mod github;
 mod manifest;
+mod queue;
 mod session;
 mod store;
 mod system;
@@ -109,7 +112,14 @@ fn user(ctx: &Ctx, args: &[String]) -> Res<String> {
             } else {
                 Prefs::load().install
             };
-            client::apply(ctx, when)
+            let r = client::apply(ctx, when);
+            if has_flag(rest, "--notify") && !ctx.dry {
+                match &r {
+                    Ok(out) => client::notify_fyi("Update installed", out.lines().last().unwrap_or("")),
+                    Err(e) => client::notify("The update did not install", e),
+                }
+            }
+            r
         }
         Some("rollback") => client::rollback(ctx),
         Some("session-check") => Ok(client::session_check(ctx)?.unwrap_or_default()),

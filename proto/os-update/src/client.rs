@@ -278,12 +278,18 @@ pub fn apply(ctx: &Ctx, when: When) -> Res<String> {
     if when == When::Restart {
         p.stage_for_boot(&dir)?;
         let _ = fs::remove_file(offer_path());
+        if !ctx.dry {
+            crate::queue::post(crate::queue::CLEAR_LINE);
+        }
         notes.push(format!("{} installs at the next start", offer.version));
         return Ok(notes.join("\n"));
     }
     let applied = p.install(&dir)?;
     let _ = fs::remove_file(offer_path());
     let _ = fs::remove_dir_all(&dir);
+    if !ctx.dry {
+        crate::queue::post(crate::queue::CLEAR_LINE);
+    }
     notes.extend(after_apply(ctx, &p, &applied)?);
     Ok(notes.join("\n"))
 }
@@ -371,12 +377,23 @@ pub fn status(ctx: &Ctx) -> serde_json::Value {
 /// A desktop notification (the shell shows it on the Island); "Open" opens Settings › Updates.
 /// Detached, so the check that raised it can exit.
 pub fn notify(title: &str, body: &str) {
-    let script = r#"a=$(notify-send -a Updates -i system-software-update -A open=Open -w "$1" "$2" 2>/dev/null); [ "$a" = open ] && exec os-settings updates"#;
-    let _ = Command::new("setsid").args(["-f", "sh", "-c", script, "sh", title, body]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    notify_with(title, body, "open");
 }
 
-/// The daily timer: check when the user wants automatic checks, notify once per new version,
-/// download it in the background so installing is quick.
+/// The same, with "Open" as the click only (the notification's default action), so it is an FYI line in
+/// the shell's Queue: a notification with an action key of its own is a DECIDE ticket there, and a
+/// ready release already has one (queue.rs) that offers "Update now" and "Later".
+pub fn notify_fyi(title: &str, body: &str) {
+    notify_with(title, body, "default");
+}
+
+fn notify_with(title: &str, body: &str, key: &str) {
+    let script = r#"a=$(notify-send -a Updates -i system-software-update -A "$3=Open" -w "$1" "$2" 2>/dev/null); [ "$a" = "$3" ] && exec os-settings updates"#;
+    let _ = Command::new("setsid").args(["-f", "sh", "-c", script, "sh", title, body, key]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// The daily timer: check when the user wants automatic checks, notify once per new version (a
+/// notification and a ticket in the shell's Queue), download it in the background so installing is quick.
 pub fn auto_check(ctx: &Ctx) -> Res<Option<String>> {
     if !Prefs::load().auto_check {
         return Ok(None);
@@ -386,7 +403,8 @@ pub fn auto_check(ctx: &Ctx) -> Res<Option<String>> {
     if fs::read_to_string(&seen).ok().as_deref() != Some(o.version.as_str()) {
         download(ctx)?;
         if !ctx.dry {
-            notify(&format!("Update {} is ready", o.version), o.changelog.lines().next().unwrap_or(""));
+            notify_fyi(&format!("Update {} is ready", o.version), o.changelog.lines().next().unwrap_or(""));
+            crate::queue::post(&crate::queue::offer_line(&o.version, &o.changelog));
         }
         write_atomic(&seen, o.version.as_bytes(), 0o644)?;
         return Ok(Some(format!("{} downloaded, notified", o.version)));

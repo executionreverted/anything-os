@@ -7,7 +7,8 @@
 //! - NEEDS (red rail): the agent's permission asks (main.rs keeps every ask that arrives while one is
 //!   answered, in order) and critical notifications;
 //! - DECIDE: the agent's choice chips (offer_choices), its suggestions (os-mcp suggest: ✓ runs the action,
-//!   ✕ lets it go) and notifications that ask for an action;
+//!   ✕ lets it go), a ready OS release (os-update auto-check: ✓ updates now, ✕ later, ↗ Settings ›
+//!   Updates) and notifications that ask for an action;
 //! - DONE: finished scheduled jobs (jobs.rs) and multi-step turns (the Plan Strip's receipt, plan.rs);
 //! - FYI: the other unread notifications, one line each.
 //!
@@ -93,6 +94,8 @@ pub(crate) enum Source {
     Model(u64),
     /// A suggestion of the agent's (`Queue::suggestions`).
     Suggest(u64),
+    /// A ready OS release (`Queue::update`).
+    Update,
 }
 
 /// What decides a ticket's lane.
@@ -264,6 +267,15 @@ pub(crate) enum QKey {
     Close,
 }
 
+/// A key's tooltip on this ticket: a ready release says what ✓ and ✕ do to it.
+pub(crate) fn act_tip(item: &Item, act: Act) -> &'static str {
+    match (&item.first().source, act) {
+        (Source::Update, Act::Yes) => "q_update_now",
+        (Source::Update, Act::No) => "q_update_later",
+        _ => act.tip(),
+    }
+}
+
 /// The Queue's keys: 1 to 4 act on the selected ticket, the arrows walk the stack, Esc closes it.
 pub(crate) fn key(k: &str) -> Option<QKey> {
     Some(match k {
@@ -379,6 +391,42 @@ impl Suggestion {
     }
 }
 
+/// A ready OS release, from os-update's `/update-offer {"version", "summary"}` line (os-update queue.rs).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UpdateOffer {
+    pub version: String,
+    pub summary: String,
+}
+
+impl UpdateOffer {
+    /// A version is a release tag's characters only (it is shown, never run).
+    pub(crate) fn parse(v: &serde_json::Value) -> Option<UpdateOffer> {
+        let version = v["version"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64)?;
+        if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
+            return None;
+        }
+        let summary = v["summary"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(120).collect::<String>();
+        Some(UpdateOffer { version: version.to_string(), summary: summary.trim().to_string() })
+    }
+
+    pub(crate) fn ticket(&self) -> Ticket {
+        Ticket {
+            source: Source::Update,
+            lane: Lane::Decide,
+            title: i18n::t("q_update_ready").replace("{v}", &self.version),
+            detail: self.summary.clone(),
+            tool: String::new(),
+            path: None,
+        }
+    }
+}
+
+/// "Update now": os-update installs in its own session (installing may restart the shell) and says how
+/// it went in a notification. "Later" only lets the ticket go; the release stays in Settings › Updates.
+fn run_update() {
+    crate::apps::spawn("os-update apply --now --notify");
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
     pub open: bool,
@@ -394,6 +442,8 @@ pub(crate) struct Queue {
     /// The agent's suggestions, oldest first.
     pub suggestions: Vec<Suggestion>,
     next_suggest: u64,
+    /// A ready OS release (one at a time: a newer one replaces it).
+    pub update: Option<UpdateOffer>,
 }
 
 impl Queue {
@@ -502,6 +552,7 @@ impl Shell {
             });
         }
         out.extend(q.suggestions.iter().map(Suggestion::ticket));
+        out.extend(q.update.iter().map(UpdateOffer::ticket));
         for d in &q.done {
             out.push(Ticket { source: Source::Done(d.id), lane: classify(Raw::Done), title: d.title.clone(), detail: d.detail.clone(), tool: String::new(), path: None });
         }
@@ -635,6 +686,16 @@ impl Shell {
                     self.model_err.open = Some(*id);
                     self.model_err.details = false;
                     leaves = false;
+                }
+                // ↗ Settings › Updates; ✓ installs now, ✕ is "later" (snooze is the shared one).
+                (Source::Update, Act::Open) => {
+                    self.island.queue.open = false;
+                    crate::apps::spawn("os-settings updates");
+                }
+                (Source::Update, act) => {
+                    if self.island.queue.update.take().is_some() && act == Act::Yes {
+                        run_update();
+                    }
                 }
                 (Source::Suggest(id), act) => {
                     let s = self.island.queue.suggestions.iter().position(|s| s.id == *id).map(|i| self.island.queue.suggestions.remove(i));
@@ -799,7 +860,7 @@ impl Shell {
                         .rounded(px(style::RADIUS_KEY))
                         .bg(style::key())
                         .when(on, |d| {
-                            d.cursor_pointer().hover(|s| s.bg(style::key_hover())).tooltip(tip(i18n::t(act.tip()))).on_mouse_down(
+                            d.cursor_pointer().hover(|s| s.bg(style::key_hover())).tooltip(tip(i18n::t(act_tip(&it, act)))).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
                                     this.island.queue.sel = index;
@@ -931,6 +992,26 @@ mod tests {
         }
         assert_eq!(q.suggestions.len(), SUGGESTIONS_MAX);
         assert_eq!(q.suggestions.last().unwrap().text, "q7");
+    }
+
+    #[test]
+    fn a_ready_release_is_a_decide_ticket_with_update_now_and_later() {
+        let o = UpdateOffer::parse(&serde_json::json!({ "version": "0.4.0-beta.1", "summary": "Weather glyphs\u{7}" })).unwrap();
+        assert_eq!(o, UpdateOffer { version: "0.4.0-beta.1".into(), summary: "Weather glyphs".into() });
+        let t = o.ticket();
+        assert_eq!((t.lane, t.source.clone(), t.detail.as_str()), (Lane::Decide, Source::Update, "Weather glyphs"));
+        assert!(t.title.contains("0.4.0-beta.1"));
+        let item = Item { lane: t.lane, tickets: vec![t], dir: None };
+        assert!(ACTS.iter().all(|a| offers(&item, *a)));
+        assert_eq!((act_tip(&item, Act::Yes), act_tip(&item, Act::No), act_tip(&item, Act::Open)), ("q_update_now", "q_update_later", "q_open"));
+        // Only a release tag's characters; no version, no ticket.
+        assert!(UpdateOffer::parse(&serde_json::json!({ "version": "1.0; rm -rf ~" })).is_none());
+        assert!(UpdateOffer::parse(&serde_json::json!({ "version": " ", "summary": "x" })).is_none());
+        assert!(UpdateOffer::parse(&serde_json::json!({ "summary": "x" })).is_none());
+        assert_eq!(UpdateOffer::parse(&serde_json::json!({ "version": "1.0.0" })).unwrap().summary, "");
+        // Other tickets keep the plain tips.
+        let n = note(1, Lane::Decide);
+        assert_eq!(act_tip(&Item { lane: Lane::Decide, tickets: vec![n], dir: None }, Act::Yes), "q_yes");
     }
 
     fn ask(seq: u64, tool: &str, path: Option<&str>) -> Ticket {
