@@ -1,7 +1,8 @@
 //! Appearance: the colour theme (three swatch cards), the performance mode (balanced or turbo, os-ui
 //! perf.rs), the look tier, reduce motion and the shell's transition effects, the dock's companion and its speech bubble (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
-//! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame).
+//! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame),
+//! and the shell's panel opacity (settings.json `panel_opacity`, os-ui look.rs: fills only).
 use super::{opts, Body, Ctl, Val};
 use crate::{i18n, prefs, sys, theme, ui, Load, Settings};
 use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, FontWeight, SharedString};
@@ -33,7 +34,7 @@ impl Settings {
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_bar")), &["bar_bluetooth", "bar_layout", "bar_privacy", "bar_updates", "bar_meter", "bar_clipboard", "bar_capture"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
-        self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
+        self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "panel_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
     }
 
     pub(super) fn appearance_ctl(&self, id: &str) -> Ctl {
@@ -90,6 +91,11 @@ impl Settings {
             ),
             // The top bar's optional modules (os_ui::barmods).
             _ if os_ui::barmods::BarModule::from_key(id).is_some() => Ctl::Toggle(os_ui::barmods::BarModule::from_key(id).map_or(false, |m| self.prefs.bar.on(m))),
+            "panel_opacity" => {
+                let v = self.prefs.panel_opacity;
+                let (min, max) = os_ui::look::PANEL_OPACITY;
+                Ctl::Level { v: v as f64, min: min as f64, max: max as f64, step: 5.0, text: format!("{v} %") }
+            }
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
                 let Some((key, step, unit)) = SIZES.iter().find(|(k, _, _)| *k == id) else { return Ctl::Hidden };
@@ -172,6 +178,14 @@ impl Settings {
                     self.prefs.bar.set(m, on);
                 }
                 self.row_work(id, None, cx, move || prefs::set(key, json!(on)), |_, _| {});
+            }
+            // The shell follows settings.json at its next frame (os-ui look `watch`): fills only.
+            ("panel_opacity", Val::Num(n)) => {
+                let (min, max) = os_ui::look::PANEL_OPACITY;
+                let pct = n.round().clamp(min as f64, max as f64) as u8;
+                self.prefs.panel_opacity = pct;
+                let share = prefs::panel_share(pct);
+                self.row_work(id, None, cx, move || prefs::set(os_ui::look::PANEL_OPACITY_KEY, json!(share)), |_, _| os_ui::look::invalidate());
             }
             ("theme_reset", Val::Press) => {
                 self.theme = Load::Loading;

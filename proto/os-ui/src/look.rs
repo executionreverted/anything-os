@@ -16,6 +16,8 @@
 //! change at its next frame (`watch` makes that frame happen in apps that are otherwise idle).
 //! Window opacity is the theme key `window_opacity` (percent): `/etc/os/theme/theme.toml`, overridden by
 //! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
+//! Panel opacity is settings.json `"panel_opacity"` (0.5 to 1.0, default 1.0, Settings › Appearance): it
+//! thins the fills of the shell's panels only (style.rs `translucent`), never their text or edges.
 //! `look()` is cached; call `refresh()` from an idle tick or a render (it re-reads only when settings.json,
 //! gfx-tier or a theme file changed) and `invalidate()` when the backdrop says hello.
 use crate::perf::Performance;
@@ -87,6 +89,8 @@ pub struct Look {
     /// How opaque a window is on Full, in percent (`WINDOW_OPACITY` bounds it); style.rs derives every
     /// surface level and the Lean lift from it.
     pub window_opacity: u8,
+    /// How opaque the shell's panels are, in percent (`PANEL_OPACITY` bounds it; 100 by default).
+    pub panel_opacity: u8,
     pub theme: Theme,
     /// Turbo performance mode (perf.rs): implies Lean and reduce motion; surfaces drop their remaining
     /// fluff (idle glows, peek thumbnails) on it.
@@ -96,6 +100,18 @@ pub struct Look {
 /// The theme's `window_opacity` bounds (the os-theme schema) and its shipped default.
 pub const WINDOW_OPACITY: (u8, u8) = (50, 100);
 pub const WINDOW_OPACITY_DEFAULT: u8 = 80;
+/// settings.json `panel_opacity` bounds, in percent (the file holds 0.5 to 1.0), and its default.
+pub const PANEL_OPACITY: (u8, u8) = (50, 100);
+pub const PANEL_OPACITY_DEFAULT: u8 = 100;
+/// The settings.json key of the panel opacity.
+pub const PANEL_OPACITY_KEY: &str = "panel_opacity";
+
+/// A settings.json `panel_opacity` value (a share, 0.5 to 1.0) in percent, held in bounds. None for a
+/// value that is not a number.
+pub fn panel_opacity_of(v: &serde_json::Value) -> Option<u8> {
+    let share = v.as_f64().filter(|s| s.is_finite())?;
+    Some((share * 100.0).round().clamp(f64::from(PANEL_OPACITY.0), f64::from(PANEL_OPACITY.1)) as u8)
+}
 
 /// Modification times of the files the look depends on: settings.json, gfx-tier, the shipped theme,
 /// the user's theme.
@@ -303,7 +319,8 @@ fn resolve(i: &Inputs) -> Look {
         .rev()
         .find_map(|t| theme_int(t.as_deref()?, "window_opacity"))
         .map_or(WINDOW_OPACITY_DEFAULT, |v| v.clamp(WINDOW_OPACITY.0 as i64, WINDOW_OPACITY.1 as i64) as u8);
-    Look { tier, reduce_motion, backdrop, window_opacity, theme, turbo }
+    let panel_opacity = setting(PANEL_OPACITY_KEY).and_then(panel_opacity_of).unwrap_or(PANEL_OPACITY_DEFAULT);
+    Look { tier, reduce_motion, backdrop, window_opacity, panel_opacity, theme, turbo }
 }
 
 #[cfg(test)]
@@ -340,7 +357,7 @@ mod tests {
             ("still", Tier::Lean, Backdrop::Still),
         ] {
             let i = Inputs { gfx_tier: Some(file.into()), render_node: true, ..Default::default() };
-            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }, "{file}");
+            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }, "{file}");
         }
     }
 
@@ -363,8 +380,23 @@ mod tests {
         };
         assert_eq!(
             resolve(&i),
-            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }
+            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }
         );
+    }
+
+    #[test]
+    fn panel_opacity_comes_from_settings_held_in_bounds() {
+        let of = |v: serde_json::Value| resolve(&Inputs { settings: Some(json!({ "panel_opacity": v })), ..Default::default() }).panel_opacity;
+        assert_eq!(resolve(&Inputs::default()).panel_opacity, 100);
+        assert_eq!(of(json!(0.75)), 75);
+        assert_eq!(of(json!(1.0)), 100);
+        assert_eq!(of(json!(0.5)), 50);
+        // Out of range is held to it; not a number is the default.
+        assert_eq!(of(json!(0.1)), 50);
+        assert_eq!(of(json!(3)), 100);
+        assert_eq!(of(json!(-1.0)), 50);
+        assert_eq!(of(json!("half")), 100);
+        assert_eq!(of(json!(null)), 100);
     }
 
     #[test]

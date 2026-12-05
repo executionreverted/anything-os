@@ -16,6 +16,7 @@
 //! agent), "backdrop_motion" (0..100), "backdrop_palette" (theme | ocean | rose |
 //! sunset, the gradient's inks) and "backdrop_tone" (auto | light | dark: white or black ground; auto
 //! follows the theme).
+//! "panel_opacity" (0.5..1.0, how opaque the shell's panels are; os-ui look.rs reads it).
 //! The top bar's optional modules (os-shell bar/more.rs): "bar_bluetooth", "bar_layout", "bar_privacy",
 //! "bar_updates", "bar_meter", "bar_clipboard", "bar_capture" (os_ui::barmods).
 //! Power: "battery_60hz" (the built-in panel at 60 Hz on battery, os-shell poweractions.rs; off when absent).
@@ -85,6 +86,8 @@ pub struct Prefs {
     pub backdrop_motion: u64,
     pub backdrop_palette: String,
     pub backdrop_tone: String,
+    /// The shell's panel opacity in percent (settings.json holds it as a share).
+    pub panel_opacity: u8,
     /// The top bar's optional modules.
     pub bar: os_ui::barmods::BarPrefs,
     pub battery_60hz: bool,
@@ -127,9 +130,15 @@ pub fn from_value(v: &Value) -> Prefs {
         backdrop_motion: v["backdrop_motion"].as_f64().map_or(BACKDROP_MOTION_DEFAULT, |m| m.round().clamp(0.0, 100.0) as u64),
         backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
         backdrop_tone: pick("backdrop_tone", &BACKDROP_TONES, "auto"),
+        panel_opacity: os_ui::look::panel_opacity_of(&v[os_ui::look::PANEL_OPACITY_KEY]).unwrap_or(os_ui::look::PANEL_OPACITY_DEFAULT),
         bar: os_ui::barmods::BarPrefs::from_value(v),
         battery_60hz: v["battery_60hz"].as_bool().unwrap_or(false),
     }
+}
+
+/// The settings.json value of a panel opacity in percent: a share, 0.5 to 1.0.
+pub fn panel_share(pct: u8) -> f64 {
+    f64::from(pct.clamp(os_ui::look::PANEL_OPACITY.0, os_ui::look::PANEL_OPACITY.1)) / 100.0
 }
 
 pub fn set(key: &str, value: Value) -> Result<(), String> {
@@ -180,6 +189,24 @@ mod tests {
         for tone in BACKDROP_TONES {
             assert_eq!(from_value(&json!({"backdrop_tone": tone})).backdrop_tone, tone);
         }
+    }
+
+    /// The panel opacity Settings writes (a share) is the one os-ui reads back, held in its bounds.
+    #[test]
+    fn panel_opacity_round_trip() {
+        use os_ui::look::{panel_opacity_of, PANEL_OPACITY, PANEL_OPACITY_KEY};
+        assert_eq!(from_value(&json!({})).panel_opacity, 100, "opaque by default");
+        for pct in (PANEL_OPACITY.0..=PANEL_OPACITY.1).step_by(5) {
+            let written = panel_share(pct);
+            let v = json!({ PANEL_OPACITY_KEY: written });
+            assert_eq!(from_value(&v).panel_opacity, pct);
+            assert_eq!(panel_opacity_of(&v[PANEL_OPACITY_KEY]), Some(pct));
+            assert!((0.5..=1.0).contains(&written));
+        }
+        assert_eq!(from_value(&json!({ PANEL_OPACITY_KEY: 0.2 })).panel_opacity, 50);
+        assert_eq!(from_value(&json!({ PANEL_OPACITY_KEY: 7 })).panel_opacity, 100);
+        assert_eq!(from_value(&json!({ PANEL_OPACITY_KEY: "glass" })).panel_opacity, 100);
+        assert_eq!(panel_share(20), 0.5, "the slider cannot write past the range");
     }
 
     #[test]

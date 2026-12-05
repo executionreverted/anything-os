@@ -117,6 +117,7 @@ pub const ITEMS: &[Item] = items![
     "radius", "appearance", "l_radius", "", "corners rounding köşe yuvarlak";
     "border", "appearance", "l_border", "", "window outline pencere çerçeve";
     "window_opacity", "appearance", "l_window_opacity", "h_window_opacity", "transparency translucent glass see-through saydamlık şeffaf cam";
+    "panel_opacity", "appearance", "l_panel_opacity", "h_panel_opacity", "panel dock bar menu transparency translucent see-through saydamlık şeffaf";
     "theme_reset", "appearance", "l_theme_reset", "h_theme_reset", "default restore varsayılan geri";
     "kb_layouts", "input", "l_kb_layouts", "", "keyboard language layout klavye düzeni q f";
     "kb_switch", "input", "l_kb_switch", "h_kb_switch", "switch layout shortcut düzen değiştir kısayol";

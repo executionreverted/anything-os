@@ -302,7 +302,74 @@ pub enum Level {
 
 /// The level's material for the current theme.
 pub fn surface(level: Level, tier: Tier) -> Glass {
-    surface_of(theme(), level, tier, look::look().window_opacity)
+    let l = look::look();
+    let g = surface_of(theme(), level, tier, l.window_opacity);
+    if level == Level::Panel {
+        translucent(g, l.panel_opacity, tier, rgb(tokens().ink))
+    } else {
+        g
+    }
+}
+
+/// The backdrops a translucent panel is checked over: the lightest paper and the darkest night.
+pub const BACKDROP_EXTREMES: [u32; 2] = [0xF7F6F2, 0x0B0B0A];
+/// Body text on a panel keeps this contrast over either extreme, at any panel opacity (WCAG AA).
+pub const PANEL_TEXT_CONTRAST: f32 = 4.5;
+
+/// WCAG relative luminance of an opaque colour.
+pub fn luminance(c: Rgba) -> f32 {
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `fill` at `alpha` over the opaque `bg`.
+pub fn over(fill: Rgba, alpha: f32, bg: Rgba) -> Rgba {
+    let m = |f: f32, b: f32| f * alpha + b * (1.0 - alpha);
+    Rgba { r: m(fill.r, bg.r), g: m(fill.g, bg.g), b: m(fill.b, bg.b), a: 1.0 }
+}
+
+/// The lowest alpha of `fill` that keeps `ink` at `PANEL_TEXT_CONTRAST` over both extremes.
+pub fn readable_floor(fill: Rgba, ink: Rgba) -> f32 {
+    let ok = |a: f32| BACKDROP_EXTREMES.iter().all(|bg| contrast(ink, over(fill, a, rgb(*bg))) >= PANEL_TEXT_CONTRAST);
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    if ok(lo) {
+        return 0.0;
+    }
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// The panel material at the user's panel opacity (settings.json `panel_opacity`, look.rs): only the
+/// fills let the backdrop through; text, icons and edges keep their colour. Lean has no blur budget, so
+/// it closes 40% of the gap (as the window scale does), and no fill goes below the alpha that keeps body
+/// text readable over the lightest and the darkest backdrop.
+pub fn translucent(g: Glass, panel_opacity: u8, tier: Tier, ink: Rgba) -> Glass {
+    let k = f32::from(panel_opacity.clamp(look::PANEL_OPACITY.0, look::PANEL_OPACITY.1)) / 100.0;
+    let k = match tier {
+        Tier::Full => k,
+        Tier::Lean => k + (1.0 - k) * 0.4,
+    };
+    if k >= 1.0 {
+        return g;
+    }
+    let fade = |c: Rgba| {
+        let floor = readable_floor(Rgba { a: 1.0, ..c }, ink);
+        Rgba { a: (c.a * k).max(floor).min(c.a), ..c }
+    };
+    Glass { fill: fade(g.fill), fill_hover: fade(g.fill_hover), fill_dense: fade(g.fill_dense), ..g }
 }
 
 fn surface_of(theme: Theme, level: Level, tier: Tier, opacity: u8) -> Glass {
@@ -850,6 +917,36 @@ mod tests {
             assert_eq!((g.bevel_l.a, g.bevel_r.a), (0.0, 0.0));
         }
         assert_eq!((bevel().a, bevel_hover().a, keycap().bevel.a), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn panel_opacity_thins_only_the_fills_and_keeps_text_readable() {
+        for th in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+            let t = tokens_of(th);
+            let ink = rgb(t.ink);
+            for tier in [Tier::Full, Tier::Lean] {
+                let g = surface_of(th, Level::Panel, tier, look::WINDOW_OPACITY_DEFAULT);
+                assert_eq!(translucent(g, 100, tier, ink), g, "100% is the panel as it was");
+                let low = translucent(g, look::PANEL_OPACITY.0, tier, ink);
+                let mid = translucent(g, 75, tier, ink);
+                assert!(low.fill.a <= mid.fill.a && mid.fill.a <= g.fill.a, "{th:?} {tier:?}");
+                // Only fills: edges and the colours themselves stay.
+                assert_eq!((low.edge, low.edge_lit, low.tint), (g.edge, g.edge_lit, g.tint));
+                assert_eq!((low.fill.r, low.fill.g, low.fill.b), (g.fill.r, g.fill.g, g.fill.b));
+                // Below the setting's range it is the range's end.
+                assert_eq!(translucent(g, 10, tier, ink), low);
+                // Body text on the lowest fill, over the lightest and the darkest backdrop.
+                for bg in BACKDROP_EXTREMES {
+                    let c = contrast(ink, over(low.fill, low.fill.a, rgb(bg)));
+                    assert!(c >= PANEL_TEXT_CONTRAST - 0.01, "{th:?} {tier:?}: ink over {bg:06x} is {c:.2}:1");
+                }
+            }
+        }
+        // Paper's light panel really does let the backdrop through at the low end.
+        let g = surface_of(Theme::Paper, Level::Panel, Tier::Full, 80);
+        assert!(translucent(g, 50, Tier::Full, rgb(PAPER.ink)).fill.a < 0.6);
+        // The contrast helpers agree with the token checks.
+        assert!((contrast(rgb(PAPER.ink), rgb(PAPER.raised)) as f64 - ratio(PAPER.ink, PAPER.raised)).abs() < 0.01);
     }
 
     #[test]

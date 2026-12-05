@@ -581,6 +581,11 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "l_border" => ("Window border", "Pencere kenarlığı"),
         "l_window_opacity" => ("Window opacity", "Pencere opaklığı"),
         "h_window_opacity" => ("Lower lets the desktop light show through windows and panels.", "Düşük değer masaüstünün ışığını pencere ve panellerden gösterir."),
+        "l_panel_opacity" => ("Panel opacity", "Panel opaklığı"),
+        "h_panel_opacity" => (
+            "Lower lets what is behind show through the dock and the shell's panels. Text and edges stay solid.",
+            "Düşük değer arkadakini dock ve kabuk panellerinden gösterir. Yazılar ve kenarlar net kalır.",
+        ),
         "l_theme_reset" => ("Reset appearance", "Görünümü sıfırla"),
         "h_theme_reset" => ("Returns sizes and shapes to the defaults.", "Boyutları ve biçimleri varsayılana döndürür."),
         "l_kb_layouts" => ("Keyboard layouts", "Klavye düzenleri"),
