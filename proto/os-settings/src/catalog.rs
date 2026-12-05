@@ -96,7 +96,7 @@ pub const ITEMS: &[Item] = items![
     "look", "appearance", "l_look", "h_look", "effects glass blur quality performance efekt cam kalite performans";
     "reduce_motion", "appearance", "l_reduce_motion", "h_reduce_motion", "animation accessibility animasyon erişilebilirlik";
     "transition_fx", "appearance", "l_transition_fx", "h_transition_fx", "effects transition dots ring prism animation efekt geçiş nokta halka animasyon";
-    "backdrop_mode", "appearance", "l_backdrop_mode", "h_backdrop_mode", "backdrop wallpaper background desktop gradient aquarium fish jellyfish blob logo penguin dots arka plan duvar kağıdı masaüstü balık denizanası penguen nokta";
+    "backdrop_mode", "appearance", "l_backdrop_mode", "h_backdrop_mode", "backdrop wallpaper background desktop gradient aquarium fish jellyfish blob logo penguin dots stars constellations oscilloscope life contours map wave clock agent pulse arka plan duvar kağıdı masaüstü balık denizanası penguen nokta yıldız takımyıldız osiloskop hayat harita dalga saat ajan nabız";
     "backdrop_tone", "appearance", "l_backdrop_tone", "h_backdrop_tone", "backdrop tone light dark white black ground arka plan ton açık koyu beyaz siyah zemin";
     "backdrop_motion", "appearance", "l_backdrop_motion", "h_backdrop_motion", "backdrop animation speed movement arka plan hareket hız";
     "backdrop_palette", "appearance", "l_backdrop_palette", "h_backdrop_palette", "backdrop colours colors palette ocean rose sunset arka plan renk palet okyanus gül gün batımı";
