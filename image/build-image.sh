@@ -32,12 +32,12 @@ WORK=${OS_WORK:-/home/cnr/os-build}
 OUT=$WORK/out
 IMG=$OUT/os.img
 MNT=$WORK/mnt
-SIZE=8G
+SIZE=12G
 SHELL_BIN=${OS_BIN_DIR:-/home/cnr/os-proto/target-linux/release}/os-shell   # produced by build-shell-linux.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USERNAME=cnr
 HOSTNAME=os-proto
-DEV_KEY=/home/cnr/.ssh/os_dev
+DEV_KEY=${OS_DEV_KEY:-/home/cnr/.ssh/os_dev}   # only $DEV_KEY.pub is read (OS_DEV_KEY: another key's path)
 if [ "$DIST" = 1 ]; then
   IMG=$OUT/os-dist.img
   USERNAME=${OS_USER:-user}
@@ -59,7 +59,7 @@ case $XKB_LAYOUT in ''|*[!a-z0-9,_-]*) echo "bad keyboard layout: $XKB_LAYOUT"; 
 [ -x "$SHELL_BIN" ] || { echo "shell binary missing: $SHELL_BIN"; exit 1; }
 
 # Development SSH key (stays only in WSL; only the .pub goes into the image).
-if [ "$DIST" != 1 ] && [ ! -f "$DEV_KEY" ]; then
+if [ "$DIST" != 1 ] && [ ! -f "$DEV_KEY.pub" ]; then
   sudo -u cnr mkdir -p /home/cnr/.ssh
   sudo -u cnr ssh-keygen -q -t ed25519 -N "" -C "os-dev" -f "$DEV_KEY"
 fi
