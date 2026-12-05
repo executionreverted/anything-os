@@ -16,7 +16,7 @@
 //!
 //! Springs step only while something moves: `animating` reports it and the dock asks for frames;
 //! at rest the Island costs nothing.
-use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size, AnyElement, Bounds, PathBuilder, Rgba};
+use gpui::{canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, PathBuilder, Rgba};
 use os_ui::look::{look, Tier};
 use os_ui::motion::{conceal, reveal, Animated, Clock, Preset, Spring};
 use os_ui::style;
@@ -333,26 +333,6 @@ pub(crate) fn slab_el(left: f32, right: f32, y: f32, h: f32) -> gpui::Div {
         .rounded(px(10.0))
         .overflow_hidden()
         .bg(style::key_hover())
-}
-
-/// The Glyph strip on the Island's top bevel (design §5.5).
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Strip {
-    Rest,
-    /// A tool runs: a 64 px segment ping-pongs every 1.2 s; `t` is seconds since the tool started.
-    Tool(f32),
-    /// Permission: a red segment, lit or dark for this step.
-    Alert(bool),
-}
-
-impl Strip {
-    /// The alert step schedule: 3 pulses of 300 ms, then static; at 20 s one more dark step.
-    pub fn alert(since: Instant) -> Self {
-        let t = since.elapsed().as_secs_f32();
-        let step = (t / 0.3) as u32;
-        let lit = if t < 1.8 { step % 2 == 0 } else { !(20.0..20.3).contains(&t) };
-        Strip::Alert(lit)
-    }
 }
 
 /// A suggestion from the agent, one line in the Island (Tab accepts, Esc dismisses).
@@ -1055,8 +1035,8 @@ fn span(b: &mut PathBuilder, c: &[Corner], i: usize, k: usize, arc_i: bool, arc_
 }
 
 /// The silhouette as one canvas: one fill (and the agent cast, the same path again), one 1 px stroke,
-/// the bevel on the top edge of each run and the Glyph strip on the topmost one.
-pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) -> AnyElement {
+/// the bevel on the top edge of each run.
+pub(crate) fn silhouette(placed: &[Placed], agent_active: bool) -> AnyElement {
     let runs = runs(placed);
     let contours: Vec<Vec<Corner>> = runs.iter().map(|run| contour(run)).collect();
     let shoulders: Vec<_> = runs.iter().map(|run| shoulders(run)).collect();
@@ -1097,7 +1077,7 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 (l.0 + l.2, r.0 - r.2, l.1)
             };
             for (i, c) in contours.iter().enumerate() {
-                let (x0, x1, y) = top_of(c);
+                let (x0, x1, _) = top_of(c);
                 if x1 - x0 < 2.0 {
                     continue;
                 }
@@ -1106,9 +1086,6 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
                 if let Some(Ok(path)) = lit.then(|| top_edge(&rings[i]).build()) {
                     let shade = linear_gradient(90.0, linear_color_stop(glass.bevel_l, 0.0), linear_color_stop(glass.bevel_r, 1.0));
                     window.paint_path(path, shade);
-                }
-                if i + 1 == contours.len() {
-                    paint_strip(window, strip, x0, x1, y);
                 }
             }
             // The lit top edge coming back on the shoulders of a segment under a short one (a bud
@@ -1133,21 +1110,6 @@ pub(crate) fn silhouette(placed: &[Placed], agent_active: bool, strip: Strip) ->
     .left_0()
     .size_full()
     .into_any_element()
-}
-
-fn paint_strip(window: &mut gpui::Window, strip: Strip, x0: f32, x1: f32, y: f32) {
-    let span = x1 - x0;
-    let quad = |x: f32, w: f32, color: Rgba| fill(Bounds::new(point(px(x), px(y)), size(px(w), px(2.0))), color);
-    match strip {
-        Strip::Rest | Strip::Alert(false) => {}
-        Strip::Tool(t) => {
-            let seg = 64.0f32.min(span);
-            let phase = (t / 1.2).fract();
-            let tri = if phase < 0.5 { phase * 2.0 } else { 2.0 - phase * 2.0 };
-            window.paint_quad(quad(x0 + (span - seg) * tri, seg, style::glyph()));
-        }
-        Strip::Alert(true) => window.paint_quad(quad(x0, span, style::red())), // red: NEEDS-YOU
-    }
 }
 
 #[cfg(test)]

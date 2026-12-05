@@ -467,7 +467,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    // The ask reads in ink; the orb and the strip carry the red.
+                    // The ask reads in ink; the orb carries the red.
                     .child(mono(10.0, style::text(), i18n::t("allow_prompt")))
                     .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(title))
                     .when(waiting > 0, |d| {

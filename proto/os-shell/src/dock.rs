@@ -8,7 +8,7 @@
 use crate::fx::Fx;
 use crate::i18n::Sentence;
 use crate::desktop::pixels;
-use crate::island::{self, stage_wants, Panel, Placed, Slot, Strip, Target, Top};
+use crate::island::{self, stage_wants, Panel, Placed, Slot, Target, Top};
 use crate::mention::{display_path, Pick};
 use crate::{apps, home_dir, i18n, orb, style, voice, AgentState, Shell};
 use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
@@ -42,8 +42,6 @@ const PICK_ROW: f32 = 36.0;
 const PICK_HEAD: f32 = 30.0;
 /// The recent conversations' key on the orb's rim.
 const SESSIONS_KEY: f32 = 20.0;
-/// The strip's alert steps on a new permission ask (island.rs `Strip::alert`: 6 of 300 ms).
-const ALERT_STEPS: Duration = Duration::from_millis(1800);
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
 /// The tallest the settings panel stands: with the dock under it, it stays inside the dock surface
@@ -95,8 +93,6 @@ pub(crate) struct Caption {
     pub alert: bool,
     /// None: indefinite (while the agent is writing); Some: visible until this instant.
     pub until: Option<Instant>,
-    /// When it was shown (a tool's verb: when the tool started).
-    pub since: Instant,
     /// A tool is running: the text is a verb, shown on the caption tab.
     pub progress: bool,
 }
@@ -114,7 +110,6 @@ impl Shell {
             text: text.to_string(),
             alert,
             until: if secs > 0.0 { Some(Instant::now() + Duration::from_secs_f32(secs)) } else { None },
-            since: Instant::now(),
             progress: false,
         });
     }
@@ -126,7 +121,6 @@ impl Shell {
             text: verb.to_string(),
             alert: false,
             until: None,
-            since: Instant::now(),
             progress: true,
         });
     }
@@ -247,19 +241,6 @@ impl Shell {
         None
     }
 
-    /// The Glyph strip: red while a permission ask waits, a ping-pong segment while a tool runs.
-    fn strip(&self, t: f32) -> Strip {
-        if let Some(ask) = self.permission.as_ref() {
-            return Strip::alert(ask.since);
-        }
-        let tool = self.tool_until.map_or(false, |u| Instant::now() < u);
-        match self.caption.as_ref().filter(|c| c.progress && c.visible()) {
-            Some(c) if tool => Strip::Tool(c.since.elapsed().as_secs_f32()),
-            _ if tool => Strip::Tool(t),
-            _ => Strip::Rest,
-        }
-    }
-
     /// Dock layer: the Island and what floats above it. Records pointer-receiving areas in `desk.hit`
     /// (the layer-shell input region; transparent parts pass clicks through, the voice panel takes them while it is up).
     pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -366,7 +347,7 @@ impl Shell {
         }
         self.desk.hit.extend(self.island.hits(&placed, center, base));
         let parts: Vec<Placed> = placed.iter().copied().chain(panel).collect();
-        out.insert(body, island::silhouette(&parts, active, self.strip(t)));
+        out.insert(body, island::silhouette(&parts, active));
         out.extend(above);
         out.extend(voice);
         // The companion's speech bubble stands on the same top edge (companion.rs).
@@ -967,9 +948,7 @@ impl Shell {
     pub(crate) fn dock_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
-        // The strip's late dark step on a waiting ask (island.rs `Strip::alert`).
-        let ask = self.permission.as_ref().and_then(|a| [a.since + Duration::from_millis(20_000), a.since + Duration::from_millis(20_300)].into_iter().find(|t| *t > now));
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), ask, self.desk.dock_pointer.wake()]
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), self.desk.dock_pointer.wake()]
             .into_iter()
             .flatten()
             .filter(|t| *t > now)
@@ -985,9 +964,9 @@ impl Shell {
             || self.desk.shelf.moving()
             || self.ws.ui.moving()
             // The orb turns while the agent works; turbo holds it still (orb.rs), so no frames for it.
-            // The strip's tool segment and its alert steps (island.rs `Strip`); the orb's dial keeps
-            // its own capped pace (`dock_wake`).
-            || (!os_ui::look::look().turbo && (self.tool_until.map_or(false, |u| Instant::now() < u) || self.permission.as_ref().map_or(false, |a| a.since.elapsed() < ALERT_STEPS)))
+            // A tool's run (the caption tab's clock); the orb's dial keeps its own capped pace
+            // (`dock_wake`).
+            || (!os_ui::look::look().turbo && self.tool_until.map_or(false, |u| Instant::now() < u))
     }
 }
 
