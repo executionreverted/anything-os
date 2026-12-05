@@ -163,6 +163,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   fcitx5 fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-mozc fcitx5-chinese-addons fcitx5-hangul \
   hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder \
   opencode openai-codex ollama ollama-vulkan \
+  vdirsyncer khal libsecret \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
@@ -186,6 +187,11 @@ install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/bin/os-mcp"
 for app in os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/bin/$app"
 done
+# The calendar sync helper: its user timer (os-calendar-sync.timer, enabled by Settings once an account is
+# connected) and vdirsyncer's password fetch run it; never on PATH.
+if [ -f "$(dirname "$SHELL_BIN")/os-calendar-sync" ]; then
+  install -D -m 755 "$(dirname "$SHELL_BIN")/os-calendar-sync" "$MNT/usr/lib/os/bin/os-calendar-sync"
+fi
 
 echo "== configuration files"
 cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"

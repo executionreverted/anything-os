@@ -29,7 +29,8 @@ if [ -f /tmp/os-usr.tar ]; then
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 755
   done
   for f in /tmp/os-usr/usr/share/applications/os-*.desktop /tmp/os-usr/usr/share/mime/packages/os-*.xml \
-           /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy /tmp/os-usr/usr/share/os/themes/*/theme.toml; do
+           /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy /tmp/os-usr/usr/share/os/themes/*/theme.toml \
+           /tmp/os-usr/usr/lib/systemd/user/os-*.service /tmp/os-usr/usr/lib/systemd/user/os-*.timer; do
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
   done
   # The default Neovim config (os-nvim-setup copies it into a home without one) and the login hooks.
@@ -59,6 +60,11 @@ for b in os-shell os-mcp os-term os-files os-settings os-agents os-scroll os-not
   put "/tmp/$b.new" "$BIN/$b" 755 >/dev/null
   rm -f "/tmp/$b.new"
 done
+# The calendar sync helper is a helper, not on PATH (its user timer and vdirsyncer run it).
+if [ -f /tmp/os-calendar-sync.new ]; then
+  put /tmp/os-calendar-sync.new "$HELPERS/os-calendar-sync" 755 >/dev/null
+  rm -f /tmp/os-calendar-sync.new
+fi
 
 # 3. Migration from /usr/local (remote-migrate-prefix.sh, sent along by dev.ps1).
 [ -f /tmp/remote-migrate-prefix.sh ] && bash /tmp/remote-migrate-prefix.sh

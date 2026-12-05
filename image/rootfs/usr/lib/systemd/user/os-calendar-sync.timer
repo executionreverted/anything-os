@@ -1,0 +1,11 @@
+# Settings enables this when the first calendar account is connected and disables it with the last one.
+[Unit]
+Description=Sync the connected calendars every 10 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=10min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

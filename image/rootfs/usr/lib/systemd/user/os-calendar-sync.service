@@ -1,0 +1,14 @@
+# Two-way sync of the calendar accounts connected in Settings > Calendar (vdirsyncer, with the OS's own
+# config). The timer runs it every 10 minutes; the shell starts it when the network comes up and after a
+# change to a synced calendar; Settings' "Sync now" starts it too. The outcome goes to
+# ~/.local/state/os/calendar-sync.json, the details to calendar-sync.log beside it.
+[Unit]
+Description=Sync the connected calendars
+ConditionPathExists=%h/.config/os/calendar/vdirsyncer.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/os/bin/os-calendar-sync
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

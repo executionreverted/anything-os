@@ -10,7 +10,7 @@
 #
 # Layout. Paths are the same as in the image (the programs take them from proto/prefix.rs, built with
 # the default prefix /usr): programs and the OS scripts in /usr/bin, root helpers in /usr/lib/os/bin.
-# Installed: the release binaries and the OS scripts (/usr/bin, three helpers in /usr/lib/os/bin),
+# Installed: the release binaries and the OS scripts (/usr/bin, helpers in /usr/lib/os/bin), the calendar sync user units,
 # /etc/os (defaults the session and the apps read), app entries for our apps, fonts, icons, polkit
 # actions, the lock screen's PAM file, and a display-manager session entry.
 # Left out on purpose (the image's, not a guest's on someone else's system): boot and kernel (GRUB
@@ -44,6 +44,9 @@ depends=(
   # search for its pickers; the agents work in repositories and search with ripgrep too)
   neovim git ripgrep
   hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder
+  # calendar accounts (Settings › Calendar): two-way CalDAV sync into local folders khal reads too, and the
+  # keyring client that keeps their passwords
+  vdirsyncer khal libsecret
   # local models (os-models; Vulkan offload works on most GPUs, ollama-cuda/-rocm are optional)
   ollama ollama-vulkan
   # the look
@@ -124,7 +127,7 @@ sha256sums=('SKIP'
 
 # The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
 _crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-workspaces os-sound
-         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut)
+         os-backdrop os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut os-calendar)
 _bins=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop
        os-proof os-update os-stt os-bell os-view os-monitor os-disk os-snap os-models os-cut)
 
@@ -169,6 +172,11 @@ package() {
   # Root helpers behind polkit (the actions ask for an administrator's password).
   for f in os-agent-policy os-firewall os-ollama-config os-update-root; do
     install -Dm755 "$root/usr/lib/os/bin/$f" "$pkgdir/usr/lib/os/bin/$f"
+  done
+  # The calendar sync helper and its user units (Settings enables the timer once an account is connected).
+  install -Dm755 "$rel/os-calendar-sync" "$pkgdir/usr/lib/os/bin/os-calendar-sync"
+  for f in "$root"/usr/lib/systemd/user/os-calendar-sync.*; do
+    install -Dm644 "$f" "$pkgdir/usr/lib/systemd/user/${f##*/}"
   done
 
   # Our apps' entries and the tile file type (pacman's hooks update the desktop and mime databases). The
