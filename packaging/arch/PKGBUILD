@@ -39,6 +39,8 @@ depends=(
   # OCR/QR/recording for screenshots
   fzf zoxide eza fd bat tealdeer starship lazygit
   hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder
+  # local models (os-models; Vulkan offload works on most GPUs, ollama-cuda/-rocm are optional)
+  ollama ollama-vulkan
   # the look
   noto-fonts ttf-dejavu ttf-jetbrains-mono ttf-jetbrains-mono-nerd inter-font
   adw-gtk-theme adwaita-icon-theme adwaita-cursors qt6ct
@@ -91,7 +93,8 @@ optdepends=(
   'vulkan-swrast: software rendering fallback'
   'vulkan-tools: vulkaninfo in health reports'
   'cage: fallback compositor when Hyprland does not start'
-  'ollama: local models (Models; ollama-cuda, ollama-rocm or ollama-vulkan for a GPU)'
+  'ollama-cuda: NVIDIA offload for local models'
+  'ollama-rocm: AMD ROCm offload for local models'
   'snapper: snapshots before package upgrades'
   'snap-pac: snapper pre/post snapshots for pacman'
 )
