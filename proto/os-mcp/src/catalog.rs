@@ -562,7 +562,7 @@ pub const ENTRIES: &[Entry] = &[
         name: ("Dice", "Zar"),
         about: ("Two dice that roll in dots", "Noktalarla yuvarlanan iki zar"),
         category: "fun",
-        sizes: &["2x1", "2x2"],
+        sizes: &["1x1", "2x1", "1x2"],
         params: |_| json!({ "kind": "dice" }),
         preview: none,
         plate: None,

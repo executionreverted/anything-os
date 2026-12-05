@@ -353,7 +353,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         let label = props::text(el, "label");
         let glyph = self.prop_icon(el, 14.0, pal.fg);
         let icon_only = glyph.is_some() && !label.is_empty();
-        div()
+        // `"align": "center"`: the key keeps its own width, centred on its row (a lone key under a visual).
+        let centered = props::s(el, "align") == "center";
+        let key_el = div()
             .id(SharedString::from(key.clone()))
             .flex()
             .items_center()
@@ -386,7 +388,11 @@ impl<H: GenuiHost> Ren<'_, H> {
                     }
                 }),
             )
-            .into_any_element()
+            .into_any_element();
+        if centered {
+            return div().w_full().flex().justify_center().child(key_el).into_any_element();
+        }
+        key_el
     }
 
     /// The box a visual component fills: the body height inside a tile, `height` or `full` elsewhere.

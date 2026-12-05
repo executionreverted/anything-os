@@ -169,7 +169,7 @@ pub fn fit(cols: usize, rows: usize, w: f32, h: f32) -> (f32, f32, f32, f32) {
 impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn cells(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         if let Some(t) = toss::of(props::s(el, "toss"), props::get(el, "face").unwrap_or(&Value::Null)) {
-            return self.toss(el, path, t);
+            return self.toss(el, path, t, cx);
         }
         let g = grid(el);
         let pal = *self.pal();
@@ -255,7 +255,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// A tossed coin or rolled dice (toss.rs): frames at 30 fps (15 on Lean) only while it moves.
-    fn toss(&self, el: &Value, path: &str, t: toss::Toss) -> AnyElement {
+    fn toss(&self, el: &Value, path: &str, t: toss::Toss, cx: &mut Context<H>) -> AnyElement {
         let at = props::num(el, "at").unwrap_or(0.0);
         let seed = (at * 1000.0) as u64;
         let a = toss::anim(&t, seed);
@@ -303,7 +303,31 @@ impl<H: GenuiHost> Ren<'_, H> {
         )
         .h(px((h - word_h).max(24.0)));
         let board = if beside { board.w(px(h)).flex_none() } else { board.w_full() };
-        let Some(word) = word else { return board.into_any_element() };
+        // `do`: pressing the coin or the dice runs it (a one-row tile tosses by a press, no key).
+        let board = match props::get(el, "do").map(ops::parse) {
+            Some(Ok(todo)) => {
+                let (artifact, key) = (self.sc.artifact.to_string(), format!("toss-{path}"));
+                div()
+                    .id(SharedString::from(key.clone()))
+                    .w_full()
+                    .cursor_pointer()
+                    .child(board)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut H, _e: &gpui::MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.on_ops(artifact.clone(), key.clone(), todo.clone(), cx);
+                        }),
+                    )
+                    .into_any_element()
+            }
+            Some(Err(why)) => {
+                self.host.lint(crate::check::Lint::Action(format!("Cells do: {why}")));
+                board.into_any_element()
+            }
+            None => board.into_any_element(),
+        };
+        let Some(word) = word else { return board };
         // The word resolves out of the off dots once the coin lands.
         let on = mascot::mix(pal.off, pal.fg, reveal);
         div()

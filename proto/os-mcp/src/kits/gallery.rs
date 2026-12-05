@@ -33,7 +33,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "brightness", about: "screen brightness with icon keys", params: &[], sizes: &["2x1"], build: brightness },
     Kit { id: "mic", about: "microphone level and mute key", params: &[], sizes: &["2x1"], build: mic },
     Kit { id: "folder", about: "files in Downloads|Documents|Pictures|Desktop|Music", params: &[p("dir", P::Choice(DIRS))], sizes: &["2x1", "2x2"], build: folder },
-    Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["2x1", "2x2"], build: chance },
+    Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["1x1", "2x1", "1x2", "2x2"], build: chance },
     Kit { id: "since", about: "days since something, one key resets", params: &[p("label", P::Text)], sizes: &["2x1", "2x2"], build: since },
     Kit { id: "dateinfo", about: "week number and day of the year", params: &[], sizes: &["2x1", "1x1"], build: dateinfo },
     Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2", "2x1"], build: month },
@@ -557,9 +557,16 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         let spec = if cx.rows() == 1 { row(vec![(9, face), (3, ask)]) } else { col(vec![face, ask]) };
         return Ok(json!({ "title": cx.t("Decide", "Karar ver"), "spec": spec, "state": { "n": 0 } }));
     }
-    let dice = el("Cells", json!({ "key": "dice", "toss": "dice", "face": "{{= [state.a || 1, state.b || 1]}}", "at": "{{state.at}}" }));
-    let both = roll(json!({ "a": "=random(1, 7)", "b": "=random(1, 7)", "at": "=now" }));
-    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": toss(dice, both), "state": { "a": 1, "b": 1, "at": 0 } }))
+    // The dice in the middle, one small roll key centred under them at every size.
+    // The dice in the middle; a press on them rolls. A taller tile adds one small key centred under them.
+    let set = json!({ "set": { "a": "=random(1, 7)", "b": "=random(1, 7)", "at": "=now" } });
+    let dice = el("Cells", json!({ "key": "dice", "toss": "dice", "face": "{{= [state.a || 1, state.b || 1]}}", "at": "{{state.at}}", "do": set }));
+    let spec = if cx.rows() == 1 {
+        dice
+    } else {
+        col(vec![dice, el("Button", json!({ "icon": "refresh-cw", "label": cx.t("Roll", "At"), "align": "center", "do": set }))])
+    };
+    Ok(json!({ "title": cx.t("Dice", "Zar"), "spec": spec, "state": { "a": 1, "b": 1, "at": 0 } }))
 }
 
 // ---------------------------------------------------------------------------------------------
