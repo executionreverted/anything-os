@@ -39,7 +39,7 @@ mod timeline;
 mod tools;
 mod view;
 
-use gpui::{prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels, RenderImage, TitlebarOptions, Window, WindowBounds, WindowOptions};
+use gpui::{prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, RenderImage, TitlebarOptions, Window, WindowBounds, WindowOptions};
 use graph::{Encoder, Preset};
 use i18n::t;
 use model::{Aspect, Doc, Sound, Timeline};
@@ -230,6 +230,8 @@ pub struct Cut {
     pub stale: Vec<Arc<RenderImage>>,
     pub ask: Entity<TextInput>,
     pub asking: bool,
+    /// The shared file picker, while one is open over the window (clips to add, a sound).
+    pub picker: Option<Entity<os_picker::Picker>>,
     /// The inspector's field for the selected text's words.
     pub title_input: Entity<TextInput>,
     /// The field on the viewer while a text is edited in place.
@@ -361,6 +363,7 @@ impl Cut {
             stale: Vec::new(),
             ask,
             asking: false,
+            picker: None,
             title_input,
             inline,
             text_sel: None,
@@ -527,22 +530,37 @@ impl Cut {
         i
     }
 
-    pub fn prompt_open(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |v, cx| v.add_paths(paths, cx));
-            }
-        })
-        .detach();
+    /// Where the picker remembers its last folders (the clips', the sound's).
+    fn picker_memory() -> PathBuf {
+        std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp")).join(".local/state/os-cut/picker.json")
     }
 
-    pub fn prompt_sound(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    /// Opens the shared picker over the window; `done` gets the paths when some are picked.
+    fn pick(&mut self, opts: os_picker::Options, window: &mut Window, cx: &mut Context<Self>, done: impl Fn(&mut Self, Vec<PathBuf>, &mut Context<Self>) + 'static) {
+        self.picker = Some(os_picker::open(opts, window, cx, move |this: &mut Self, picked, window, cx| {
+            this.picker = None;
+            if let Some(paths) = picked {
+                done(this, paths, cx);
+            }
+            window.focus(&this.focus, cx);
+            cx.notify();
+        }));
+        cx.notify();
+    }
+
+    /// Ctrl+O, Open video, Add clips: video files, several at once.
+    pub fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opts = os_picker::Options::open_many().title(t("add")).action(t("add")).filter(os_picker::Filter::videos()).remember(Self::picker_memory(), "video");
+        self.pick(opts, window, cx, |v, paths, cx| v.add_paths(paths, cx));
+    }
+
+    pub fn prompt_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opts = os_picker::Options::open().filter(os_picker::Filter::audio()).remember(Self::picker_memory(), "sound");
+        self.pick(opts, window, cx, |v, paths, cx| v.replace_sound(paths, cx));
+    }
+
+    fn replace_sound(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
             let Some(p) = paths.into_iter().next() else {
                 return;
             };
@@ -1303,7 +1321,7 @@ impl Cut {
     // ------------------------------------------------------------------ keys
 
     pub fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking {
+        if self.asking || self.picker.is_some() {
             return;
         }
         if self.title_input.focus_handle(cx).is_focused(window) || self.inline.focus_handle(cx).is_focused(window) {
@@ -1400,7 +1418,7 @@ impl Cut {
                 self.seek(d, false, cx);
             }
             "i" => self.mark(false, cx),
-            "o" if ctrl => self.prompt_open(cx),
+            "o" if ctrl => self.prompt_open(window, cx),
             "o" => self.mark(true, cx),
             "x" => self.clear_marks(cx),
             "s" if !ctrl => self.split(cx),

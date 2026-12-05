@@ -10,6 +10,8 @@ edition = "2021"
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
 os-ui = { path = "../os-ui" }
+# The shared file picker (clips to add, a sound).
+os-picker = { path = "../os-picker" }
 serde_json = "1"
 libc = "0.2"
 mime_guess = "2"

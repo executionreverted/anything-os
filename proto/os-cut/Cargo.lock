@@ -3940,6 +3940,19 @@ dependencies = [
  "libc",
  "log",
  "mime_guess",
+ "os-picker",
+ "os-ui",
+ "serde_json",
+]
+
+[[package]]
+name = "os-picker"
+version = "0.1.0"
+dependencies = [
+ "gpui-pre",
+ "libc",
+ "log",
+ "mime_guess",
  "os-ui",
  "serde_json",
 ]

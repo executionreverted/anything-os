@@ -130,7 +130,7 @@ impl Cut {
             .child(kit::divider())
             .child(
                 kit::cluster()
-                    .child(Key::new("c-add", Icon::Plus, t("add")).keys("CTRL O").el().on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
+                    .child(Key::new("c-add", Icon::Plus, t("add")).keys("CTRL O").el().on_click(cx.listener(|this, _e, w, cx| this.prompt_open(w, cx))))
                     .child(Key::new("c-ask", Icon::Sparkles, t("ask")).keys("A").agent().enabled(has).el().on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))))
                     .child(Key::new("c-keys", Icon::Keyboard, t("keys")).keys("?").on(self.keymap).el().on_click(cx.listener(|this, _e, _w, cx| this.toggle_keymap(cx)))),
             )
@@ -527,10 +527,10 @@ impl Cut {
                 vec![Seg::Text(t("keep_short").into()), Seg::Text(t("mute_short").into()), Seg::Text(t("replace_short").into())],
                 Some(picked),
                 has,
-                cx.listener(|this, i: &usize, _w, cx| match i {
+                cx.listener(|this, i: &usize, w, cx| match i {
                     0 => this.set_sound(Sound::Keep, cx),
                     1 => this.set_sound(Sound::Mute, cx),
-                    _ => this.prompt_sound(cx),
+                    _ => this.prompt_sound(w, cx),
                 }),
             ))
             .children(sound_name.map(|n| div().flex().items_center().gap(px(8.0)).child(icon(Icon::Music, 12.0, style::faint())).child(label(n, style::muted()).min_w_0().truncate())));
@@ -905,7 +905,7 @@ impl Cut {
             return div().flex_1().min_h_0().child(kit::loading(t("reading"), window)).into_any_element();
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let open = kit::text_key("c-open", Some(Icon::FolderOpen), t("open_video"), true).tooltip(os_ui::icons::tip_keys(t("open_video"), "CTRL O")).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx)));
+        let open = kit::text_key("c-open", Some(Icon::FolderOpen), t("open_video"), true).tooltip(os_ui::icons::tip_keys(t("open_video"), "CTRL O")).on_click(cx.listener(|this, _e, w, cx| this.prompt_open(w, cx)));
         let recent = (!self.recent.is_empty()).then(|| {
             div()
                 .w(px(440.0))
@@ -1037,6 +1037,7 @@ impl Render for Cut {
             .children(self.render_ask())
             .when(self.sheet_p.visible(), |d| d.child(self.render_sheet(sheet_p, cx)))
             .when(self.keymap_p.visible(), |d| d.child(self.render_keymap(keymap_p, cx)))
+            .children(self.picker.clone())
     }
 }
 
