@@ -164,6 +164,8 @@ pub const ITEMS: &[Item] = items![
     "harness", "agent", "l_harness", "", "opencode claude codex";
     "agent_cmd", "agent", "l_agent_cmd", "", "acp command komut";
     "heartbeat", "agent", "l_heartbeat", "h_heartbeat", "interval review aralık";
+    "heartbeat_edit", "agent", "l_heartbeat_edit", "h_heartbeat_edit", "heartbeat prompt instructions standing markdown talimat";
+    "heartbeat_reset", "agent", "l_heartbeat_reset", "h_heartbeat_reset", "heartbeat prompt default restore varsayılan geri";
     "model_prefs", "agent", "l_model_prefs", "", "model thinking effort düşünme";
     "api_keys", "agent", "l_api_keys", "", "key token secret anthropic openai anahtar gizli";
     "providers", "agent", "l_providers", "", "provider fallback quota openrouter anthropic openai gemini ollama local llama sağlayıcı kota yedek yerel";

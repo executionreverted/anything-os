@@ -126,7 +126,7 @@ impl Settings {
         };
         b.push(self.harness_module(&cfg, cx));
         b.push(self.cmd_module(&cfg, cx));
-        self.rows(b, None, &["heartbeat", "restart_agent", "restart_shell"], cx);
+        self.rows(b, None, &["heartbeat", "heartbeat_edit", "heartbeat_reset", "restart_agent", "restart_shell"], cx);
         if let Some(p) = self.picker.as_ref().is_some_and(|p| matches!(p.kind, PickKind::Model(_) | PickKind::Task(_))).then(|| self.picker_module(cx)).flatten() {
             b.push(p);
         }
@@ -153,6 +153,8 @@ impl Settings {
                 }
                 Ctl::Choice(opts.into_iter().map(|s| (s.to_string(), super::fmt_secs(s as i64))).collect(), c.heartbeat_secs.to_string())
             }
+            "heartbeat_edit" => Ctl::Action { label: i18n::t("tl_edit").to_string(), value: String::new(), danger: false },
+            "heartbeat_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             "model_prefs" => Ctl::Open(c.prefs.iter().map(|(_, v)| v.clone()).next().unwrap_or_default()),
             "api_keys" => Ctl::Open(i18n::tf("count_set", c.keys.iter().filter(|k| k.set).count())),
             "providers" => Ctl::Open(i18n::tf("count_on", c.providers.entries.iter().filter(|e| e.on).count())),
@@ -171,6 +173,11 @@ impl Settings {
                     a.heartbeat_secs = secs;
                 }
                 self.row_work(id, Some(i18n::t("saved_restart").to_string()), cx, move || agent::save_heartbeat(secs), |this, cx| this.load_agent(cx));
+            }
+            ("heartbeat_edit", Val::Press) => self.row_work(id, None, cx, agent::heartbeat_edit, |_, _| {}),
+            ("heartbeat_reset", Val::Press) => {
+                let done = Some(i18n::t("heartbeat_reset_done").to_string());
+                self.row_work(id, done, cx, || agent::heartbeat_reset(&agent::heartbeat_file()), |_, _| {});
             }
             ("restart_agent", Val::Press) => self.row_work(id, Some(i18n::t("agent_restarting").to_string()), cx, agent::restart_agent, |_, _| {}),
             _ => {}

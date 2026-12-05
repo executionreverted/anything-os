@@ -251,6 +251,40 @@ pub fn save_heartbeat(secs: u64) -> Result<(), String> {
     crate::sys::merge_json(&agent_path(), m)
 }
 
+/// The heartbeat prompt shipped with the OS, and the user's copy that overrides it section by section
+/// (os-shell agenda.rs reads both at every beat).
+pub const HEARTBEAT_SHIPPED: &str = "/usr/share/os/heartbeat.md";
+pub fn heartbeat_file() -> PathBuf {
+    config_dir().join("heartbeat.md")
+}
+
+/// Makes sure the user has a heartbeat prompt to edit: their own when there is one, else a copy of the
+/// shipped file. Returns the file's path.
+pub fn heartbeat_prepare(shipped: &std::path::Path, user: &std::path::Path) -> Result<PathBuf, String> {
+    if user.exists() {
+        return Ok(user.to_path_buf());
+    }
+    if let Some(dir) = user.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::copy(shipped, user).map_err(|e| format!("{}: {e}", shipped.display()))?;
+    Ok(user.to_path_buf())
+}
+
+/// Deletes the user's heartbeat prompt: the shipped one applies again. None there is fine.
+pub fn heartbeat_reset(user: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(user) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", user.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Opens the heartbeat prompt in the user's editor, created from the shipped file first.
+pub fn heartbeat_edit() -> Result<(), String> {
+    let path = heartbeat_prepare(std::path::Path::new(HEARTBEAT_SHIPPED), &heartbeat_file())?;
+    crate::sys::spawn("xdg-open", &[&path.to_string_lossy()]).map_err(|e| e.text())
+}
+
 pub fn save_approvals(mode: &str) -> Result<(), String> {
     if !APPROVALS.contains(&mode) {
         return Err(format!("approvals: {mode}"));
@@ -295,6 +329,25 @@ pub(crate) fn inbox(line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_heartbeat_prompt_is_copied_once_and_reset_by_deleting_it() {
+        let dir = std::env::temp_dir().join(format!("os-settings-hb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shipped, user) = (dir.join("shipped.md"), dir.join("cfg/heartbeat.md"));
+        std::fs::write(&shipped, "## Notes\nshipped\n").unwrap();
+        assert!(heartbeat_prepare(&dir.join("none.md"), &user).is_err(), "no shipped file, no copy");
+        assert_eq!(heartbeat_prepare(&shipped, &user).unwrap(), user);
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), "## Notes\nshipped\n");
+        std::fs::write(&user, "## Notes\nmine\n").unwrap();
+        heartbeat_prepare(&shipped, &user).unwrap();
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), "## Notes\nmine\n", "the user's copy is kept");
+        heartbeat_reset(&user).unwrap();
+        assert!(!user.exists() && shipped.exists());
+        heartbeat_reset(&user).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn policy_lines() {
