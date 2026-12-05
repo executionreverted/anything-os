@@ -435,7 +435,7 @@ impl Shell {
             Top::Launcher => self.render_launcher(cx),
             Top::Settings => {
                 let measured = self.island.settings_h.clone();
-                let panel = self.render_settings(w + 120.0, cx);
+                let panel = self.render_settings(w, cx);
                 // The panel's own height is measured (the inner column); past SETTINGS_MAX_H it scrolls.
                 let inner = div()
                     .relative()

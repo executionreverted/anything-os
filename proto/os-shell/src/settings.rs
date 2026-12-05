@@ -171,8 +171,9 @@ impl Shell {
         }
     }
 
-    pub(crate) fn render_settings(&self, vw: f32, cx: &mut Context<Self>) -> AnyElement {
-        let w = (vw - 120.0).min(560.0);
+    /// The panel `w` wide: the Island's segment as it stands (snapped to the panel scale, so it may be
+    /// wider than asked for).
+    pub(crate) fn render_settings(&self, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut panel = div()
             .w(px(w))
             .flex()
