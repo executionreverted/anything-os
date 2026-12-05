@@ -140,7 +140,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   base linux linux-firmware intel-ucode amd-ucode \
   btrfs-progs dosfstools gptfdisk cloud-guest-utils \
   grub efibootmgr \
-  networkmanager openssh rsync sudo nano less man-db pciutils usbutils jq \
+  networkmanager wireless-regdb openssh rsync sudo nano less man-db pciutils usbutils jq \
   mesa vulkan-intel vulkan-radeon vulkan-swrast vulkan-icd-loader vulkan-tools \
   nvidia-open nvidia-utils nvidia-prime hyperv \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
@@ -159,7 +159,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   cups cups-pdf \
   fcitx5 fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-mozc fcitx5-chinese-addons fcitx5-hangul \
   hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder \
-  opencode openai-codex \
+  opencode openai-codex ollama ollama-vulkan \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
