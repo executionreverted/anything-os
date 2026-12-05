@@ -564,16 +564,10 @@ impl Shell {
         self.agent_notice(&json!({ "text": text, "level": "quiet" }).to_string());
     }
 
-    /// The refused turn ends quietly (its prompt goes out again on the next model).
+    /// The refused turn ends quietly: cancelled, and a prompt sent again on the next model waits until
+    /// the harness ended it (main.rs `abandon_turn`).
     fn end_refused_turn(&mut self) {
-        if self.state == crate::AgentState::Thinking {
-            if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
-                agent.notify("session/cancel", json!({ "sessionId": sid }));
-            }
-        }
-        self.pending.retain(|_, p| !matches!(p, crate::Pending::Prompt));
-        self.streaming = None;
-        self.end_building();
+        self.abandon_turn();
         self.state = crate::AgentState::Idle;
     }
 }

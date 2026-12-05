@@ -59,6 +59,8 @@ impl Shell {
             // "/onboarding": first-run setup again (Settings > About, os-ctl onboarding).
             "/onboarding" => self.restart_onboarding(),
             "/new" | "/clear" => {
+                // A turn that runs is cancelled; the new session's output is never mixed with it.
+                self.abandon_turn();
                 self.messages.clear();
                 let _ = std::fs::remove_file(session_file());
                 self.show_caption(i18n::t("new_session"), i18n::t("new_session_text"), false, 4.0);
@@ -67,6 +69,9 @@ impl Shell {
             "/connect" => {
                 self.agent = None;
                 self.pending.clear();
+                self.permission = None;
+                self.asks_waiting.clear();
+                self.turn_broke();
                 self.reset_approvals();
                 self.connect();
             }

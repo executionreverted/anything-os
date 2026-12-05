@@ -415,6 +415,7 @@ impl Shell {
         let busy = self.state != AgentState::Idle
             || self.permission.is_some()
             || self.loading
+            || self.draining()
             || self.pending.values().any(|p| matches!(p, Pending::Prompt | Pending::NewSession | Pending::LoadSession | Pending::SwitchSession));
         busy.then_some("sessions_busy")
     }

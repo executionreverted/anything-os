@@ -15,7 +15,7 @@
 use crate::desktop::{pixels, Part};
 use crate::keys::InputKey;
 use crate::wake::{self, Pace};
-use crate::{style, AgentState, Pending, Shell};
+use crate::{style, AgentState, Shell};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, ScrollEvent, SharedString, Size, Window, WindowBounds, WindowOptions,
@@ -266,8 +266,8 @@ impl Shell {
     /// Work in progress the state loop follows at 20 Hz: the agent's turn (its timeouts, the refusal
     /// check), the build scanner and edge light, a composer turn, a message ready to go out.
     fn tick_busy(&self) -> bool {
-        let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
-        self.state == AgentState::Thinking || self.desk.agent_step().is_some() || self.composer_busy() || (ready && !self.queue.is_empty())
+        // A cancelled turn still ending is followed too: the queue goes out when it ended.
+        self.state == AgentState::Thinking || self.desk.agent_step().is_some() || self.composer_busy() || (self.agent_ready() && !self.queue.is_empty()) || self.draining()
     }
 
     /// What changes with time alone, each subsystem's next moment (the state loop's deadlines).

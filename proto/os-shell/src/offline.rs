@@ -9,7 +9,6 @@
 //! message from the user is a retry too.
 use crate::island::{Choice, ChoiceAction, Choices};
 use crate::{i18n, AgentState, PromptKind, Shell};
-use serde_json::json;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -296,14 +295,7 @@ impl Shell {
     /// The provider refused: the turn ends, the agent reads offline until a retry or a new message.
     pub(crate) fn go_offline(&mut self, off: Offline) {
         log::warn!("[agent] offline: {:?} ({})", off.cause, off.detail);
-        if self.state == AgentState::Thinking {
-            if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
-                agent.notify("session/cancel", json!({ "sessionId": sid }));
-            }
-        }
-        self.pending.retain(|_, p| !matches!(p, crate::Pending::Prompt));
-        self.streaming = None;
-        self.end_building();
+        self.abandon_turn();
         self.state = AgentState::Offline;
         // The model-error modal (modelerr.rs) says why and offers what fits: another model, RETRY,
         // sign-in or billing; when the user is not there it waits in the Queue.

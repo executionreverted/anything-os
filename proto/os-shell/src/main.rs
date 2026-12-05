@@ -180,6 +180,9 @@ pub(crate) enum Pending {
     ListSessions,
     Prompt,
     SetConfig,
+    /// A prompt the shell ended itself (cancelled, `abandon_turn`): its late answer is ignored and the
+    /// next prompt waits until it came (at most liveturn.rs `DRAIN` from this moment).
+    Abandoned(Instant),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -632,6 +635,48 @@ impl Shell {
         self.desk.building = None;
     }
 
+    /// The running turn is over without its normal end (a timeout, a refusal, an error, the agent gone):
+    /// no reply streams, no tile is being built, no tool runs and the Plan Strip folds as stopped.
+    pub(crate) fn turn_broke(&mut self) {
+        self.streaming = None;
+        self.end_building();
+        self.tool_until = None;
+        self.live.end();
+        if let Some(r) = self.island.plan.finish(false, Instant::now()) {
+            self.queue_receipt(&r, "");
+        }
+    }
+
+    /// The shell ends the running turn itself: the harness is told to cancel it, open asks are answered
+    /// as cancelled and its request is kept as abandoned, so its late answer and output are ignored and
+    /// the next prompt waits until it ended (`draining`). The caller sets the state that follows.
+    pub(crate) fn abandon_turn(&mut self) {
+        let running: Vec<u64> = self.pending.iter().filter(|(_, p)| matches!(p, Pending::Prompt)).map(|(id, _)| *id).collect();
+        if !running.is_empty() {
+            if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
+                agent.notify("session/cancel", json!({ "sessionId": sid }));
+            }
+            let now = Instant::now();
+            for id in running {
+                self.pending.insert(id, Pending::Abandoned(now));
+            }
+        }
+        self.cancel_asks();
+        self.turn_broke();
+    }
+
+    /// A turn the shell cancelled has not ended yet.
+    pub(crate) fn draining(&self) -> bool {
+        let now = Instant::now();
+        self.pending.values().any(|p| matches!(p, Pending::Abandoned(at) if liveturn::draining(*at, now)))
+    }
+
+    /// A prompt may go out now: the agent is idle in a session, no model change is under way and no
+    /// cancelled turn is still ending (two turns never run in one session at once).
+    pub(crate) fn agent_ready(&self) -> bool {
+        self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig)) && !self.draining()
+    }
+
     fn sys(&mut self, text: impl Into<String>) {
         let text = text.into();
         log::info!("[system] {text}");
@@ -928,6 +973,11 @@ impl Shell {
     }
 
     fn on_response(&mut self, kind: Pending, result: Option<Value>, error: Option<Value>) {
+        if let Pending::Abandoned(_) = kind {
+            let how = result.as_ref().and_then(|r| r.get("stopReason")).and_then(|r| r.as_str()).unwrap_or(if error.is_some() { "error" } else { "?" });
+            log::info!("[prompt late] a turn the shell cancelled ended ({how}); its answer is ignored");
+            return;
+        }
         if let Some(err) = error {
             let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("unknown error").to_string();
             match kind {
@@ -942,6 +992,20 @@ impl Shell {
                 Pending::Prompt if offline::classify(&msg).is_some() => {
                     self.sys(format!("agent error: {msg}"));
                     self.refused(offline::classify(&msg).expect("a refusal"));
+                }
+                // A setting the harness refused: said, and a turn that runs goes on.
+                Pending::SetConfig => {
+                    self.sys(format!("agent error: {msg}"));
+                    self.show_caption(i18n::t("error"), &msg, true, 8.0);
+                    self.fx(Fx::Error, None);
+                }
+                Pending::Prompt => {
+                    self.sys(format!("agent error: {msg}"));
+                    self.turn_broke();
+                    self.show_caption(i18n::t("error"), &msg, true, 8.0);
+                    self.fx(Fx::Error, None);
+                    self.companion.error(Instant::now());
+                    self.state = AgentState::Idle;
                 }
                 _ => {
                     self.sys(format!("agent error: {msg}"));
@@ -998,7 +1062,9 @@ impl Shell {
             }
             Pending::SwitchSession => self.on_switched(&result),
             Pending::ListSessions => self.on_session_list(Some(&result)),
+            Pending::Abandoned(_) => {}
             Pending::Prompt => {
+                self.live.end();
                 let reply = self.streaming.map(|i| self.messages[i].1.trim().to_string()).unwrap_or_default();
                 log::info!("[agent] {reply}");
                 let reason = result.get("stopReason").and_then(|r| r.as_str()).unwrap_or("?");
@@ -1074,6 +1140,11 @@ impl Shell {
 
     fn on_update(&mut self, params: &Value) {
         let Some(u) = params.get("update") else { return };
+        let in_turn = matches!(self.state, AgentState::Thinking | AgentState::Permission);
+        if stale_update(params.get("sessionId").and_then(|s| s.as_str()), self.session_id.as_deref(), self.draining(), in_turn) {
+            log::debug!("[agent] ignored a late update: {}", u.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("?"));
+            return;
+        }
         let kind = u.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
         let text = u.pointer("/content/text").and_then(|t| t.as_str()).unwrap_or("");
         if !self.loading {
@@ -1163,6 +1234,15 @@ impl Shell {
     }
 
     fn on_request(&mut self, id: Value, method: &str, params: &Value) {
+        let in_turn = matches!(self.state, AgentState::Thinking | AgentState::Permission);
+        if method == "session/request_permission" && stale_update(params.get("sessionId").and_then(|s| s.as_str()), self.session_id.as_deref(), self.draining(), in_turn) {
+            // A turn the shell ended (or another session's) asks: nobody is there to allow it.
+            log::info!("[agent] a permission ask of an ended turn was cancelled");
+            if let Some(agent) = self.agent.as_mut() {
+                agent.respond(id, json!({ "outcome": { "outcome": "cancelled" } }));
+            }
+            return;
+        }
         if method == "session/request_permission" {
             let title = params.pointer("/toolCall/title").and_then(|t| t.as_str()).unwrap_or("an action").to_string();
             let key = params.get("toolCall").map(approval_key).unwrap_or_else(|| "action".into());
@@ -1335,11 +1415,14 @@ impl Shell {
                 acp::Event::Request { id, method, params } => self.on_request(id, &method, &params),
                 acp::Event::Exited => {
                     self.agent = None;
-                    // Nobody waits for these answers any more.
+                    // Nobody waits for these answers any more, and nobody will answer ours: a new agent
+                    // numbers its requests from 1 again.
                     self.permission = None;
                     self.asks_waiting.clear();
+                    self.pending.clear();
+                    self.loading = false;
+                    self.turn_broke();
                     self.state = AgentState::Offline;
-                    self.end_building();
                     self.sys("agent process exited");
                     self.show_caption(i18n::t("offline"), i18n::t("agent_exited"), true, 0.0);
                     self.island.choices = Some(island::Choices::recovery(false));
@@ -1388,7 +1471,7 @@ impl Shell {
         self.release_held();
         // The QUEUED notice never covers an alert (a permission ask must stay visible until answered).
         let alert_up = self.caption.as_ref().map_or(false, |c| c.alert && c.visible());
-        if (self.state != AgentState::Idle || self.session_id.is_none()) && !alert_up {
+        if !self.agent_ready() && !alert_up {
             // The words only: the attachment blocks after them are for the agent.
             let shown = text.split("\n\n[").next().unwrap_or(&text).to_string();
             self.show_caption(i18n::t("queued"), &shown, false, 3.0);
@@ -1413,13 +1496,9 @@ impl Shell {
         let limit = self.live.silence_limit();
         if self.state == AgentState::Thinking && self.last_activity.elapsed() >= limit {
             log::warn!("[agent] turn silent for {} s (a tool running: {}): cancelled", limit.as_secs(), self.live.tool_running());
-            if let (Some(agent), Some(sid)) = (self.agent.as_mut(), self.session_id.clone()) {
-                agent.notify("session/cancel", json!({ "sessionId": sid }));
-            }
-            self.pending.retain(|_, p| !matches!(p, Pending::Prompt));
+            self.abandon_turn();
+            self.companion.error(Instant::now());
             self.state = AgentState::Idle;
-            self.streaming = None;
-            self.end_building();
             self.show_caption(i18n::t("timeout_title"), &i18n::tf("timeout_text", limit.as_secs()), true, 0.0);
             self.island.choices = Some(island::Choices::recovery(true));
             self.fx(Fx::Error, None);
@@ -1440,8 +1519,12 @@ impl Shell {
                 self.beat(false);
             }
         }
-        // A prompt waits while the model changes; before it goes out, the provider list may change the model.
-        let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));
+        // A cancelled turn that never answered is given up after liveturn.rs `DRAIN`.
+        let now = Instant::now();
+        self.pending.retain(|_, p| !matches!(p, Pending::Abandoned(at) if !liveturn::draining(*at, now)));
+        // A prompt waits while the model changes and while a cancelled turn ends; before it goes out, the
+        // provider list may change the model.
+        let ready = self.agent_ready();
         if let Some(text) = poweractions::take_notice() {
             self.agent_notice(&json!({ "text": text, "level": "quiet" }).to_string());
             changed = true;
@@ -1568,6 +1651,16 @@ fn main() {
     });
 }
 
+/// An update (or a permission ask) that belongs to no running turn of this session: another session's
+/// (one left by /new), or a cancelled turn's while it ends (`draining` and no turn of ours runs). Words
+/// that come while nothing runs and nothing was cancelled are still the harness going on by itself.
+fn stale_update(session: Option<&str>, current: Option<&str>, draining: bool, in_turn: bool) -> bool {
+    if session.is_some_and(|s| Some(s) != current) {
+        return true;
+    }
+    draining && !in_turn
+}
+
 /// What the agent's `initialize` answer offers: loading a session, and image blocks in a prompt. Both
 /// are known before the first session opens, whichever way it opens.
 fn capabilities(result: &Value) -> (bool, bool) {
@@ -1618,6 +1711,26 @@ mod context_tests {
         assert_eq!(tile_extra("counter", &serde_json::Value::Null), "");
         let today = tile_extra("today", &serde_json::Value::Null);
         assert!(today.contains("lists the user's reminders") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
+    }
+}
+
+#[cfg(test)]
+mod late_output_tests {
+    use super::stale_update;
+
+    #[test]
+    fn a_cancelled_turns_output_is_not_shown() {
+        // The running turn of this session is shown.
+        assert!(!stale_update(Some("ses_a"), Some("ses_a"), false, true));
+        // A cancelled turn still ending, with no turn of ours running: ignored.
+        assert!(stale_update(Some("ses_a"), Some("ses_a"), true, false));
+        // The next turn only goes out once the cancelled one ended (or was given up): it is shown.
+        assert!(!stale_update(Some("ses_a"), Some("ses_a"), true, true));
+        // Another session's output (the one /new left) never is.
+        assert!(stale_update(Some("ses_old"), Some("ses_new"), false, true));
+        // The harness going on by itself after a turn (nothing cancelled) still shows.
+        assert!(!stale_update(Some("ses_a"), Some("ses_a"), false, false));
+        assert!(!stale_update(None, Some("ses_a"), false, false));
     }
 }
 
