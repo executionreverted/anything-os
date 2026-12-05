@@ -815,7 +815,8 @@ impl Picker {
     fn render_foot(&self, cx: &mut Context<Self>) -> Div {
         let b = &self.browser;
         let mode = self.opts.mode;
-        let filters = (mode != Mode::Folder && b.filters.len() > 1).then(|| {
+        // The filter steps aside while a question or notice needs the line, so it reads whole.
+        let filters = (mode != Mode::Folder && b.filters.len() > 1 && self.confirm.is_none() && self.notice.is_none()).then(|| {
             let segs = b.filters.iter().map(|f| kit::Seg::Text(SharedString::from(f.name.clone()))).collect();
             let picker = cx.entity().downgrade();
             div().flex_none().w(px((b.filters.len() as f32 * 110.0).min(330.0))).child(kit::choice("picker-filter", segs, Some(b.filter), true, move |i, _w, cx| {
@@ -833,7 +834,7 @@ impl Picker {
                 .items_center()
                 .gap(px(10.0))
                 .child(kit::label(t("file_name"), style::faint()).flex_none())
-                .child(kit::sunken().flex_1().min_w_0().h(px(30.0)).px(px(10.0)).flex().items_center().child(div().flex_1().min_w_0().child(self.name.clone())))
+                .child(kit::sunken().flex_1().min_w_0().h(px(kit::m::FIELD_H)).px(px(10.0)).flex().items_center().child(div().flex_1().min_w_0().child(self.name.clone())))
         });
         // The line between: a notice, the replace question, or how many are selected.
         let note: Option<(String, Rgba)> = if let Some(n) = &self.notice {
