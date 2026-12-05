@@ -1,0 +1,29 @@
+[package]
+name = "os-fx"
+version = "0.1.0"
+edition = "2021"
+
+# Visual effects shared by the shell and the backdrop: the prism transition (channel split, ordered
+# dither, a travelling wave) as WGSL plus a CPU reference that gives the same frames, and the colour
+# maths (OKLab, ordered dither) the backdrop's dot modes use. The core has no dependencies.
+[features]
+default = []
+# The wgpu runner for the effect (gpu.rs).
+gpu = ["dep:wgpu", "dep:pollster"]
+# The dev harness binary: previews the presets and renders the clip match (needs `gpu` for --gpu).
+harness = ["gpu", "dep:image"]
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "gles", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+
+[[bin]]
+name = "os-fx"
+required-features = ["harness"]
+
+[profile.release]
+debug = false
