@@ -23,6 +23,7 @@ mod procs;
 mod reader;
 mod sessions;
 mod sheet;
+mod signin;
 mod usage;
 mod worker;
 
@@ -758,6 +759,10 @@ fn start_session(mut args: impl Iterator<Item = String>) -> Option<(Harness, Str
 }
 
 fn main() {
+    // Started as a login command's BROWSER (signin.rs): hand the link back and exit, no window.
+    if signin::browser_shim() {
+        return;
+    }
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("usage: os-agents [--session <OS agent session id>]\n  The agent app: accounts and usage, sessions and live agents of Claude Code, Codex, OpenCode and the OS agent.");
         return;
