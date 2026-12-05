@@ -311,14 +311,15 @@
     "Agenda": {
       "desc": "a schedule: a time column and items, what is on now marked and a hairline at the current time; items on several days get day headings",
       "props": {
-        "items": { "type": "rows", "required": true, "desc": "{at: \"09:30\" (today) or ISO date-time, end?, text}" }
+        "items": { "type": "rows", "required": true, "desc": "{at: \"09:30\" (today), ISO date-time or unix seconds, end?, text}" },
+        "empty": { "type": "text", "desc": "inside a tile: the line shown when there are no items" }
       }
     },
     "Calendar": {
       "desc": "month grid: marked days filled, today ringed; numbers when there is room, dots when small",
       "props": {
         "month": { "type": "string", "desc": "YYYY-MM (default: this month, live)" },
-        "marked": { "type": "array", "desc": "dates YYYY-MM-DD or day numbers" },
+        "marked": { "type": "array", "desc": "dates YYYY-MM-DD, unix seconds or day numbers" },
         "label": { "type": "text" },
         "edit": { "type": "string", "enum": ["day"], "desc": "\"day\": pressing a day opens the tile's edit sheet on that day's reminders" }
       }

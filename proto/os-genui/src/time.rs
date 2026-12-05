@@ -149,19 +149,41 @@ pub(crate) fn calendar_weeks(year: i32, month: u32) -> u32 {
     (offset + days).div_ceil(7)
 }
 
-/// The days of the shown month that `marked` names: "2026-12-05" dates (other months are ignored) or
-/// day numbers.
+/// The days of the shown month that `marked` names: "2026-12-05" dates or unix seconds (a reminder's
+/// `at`; other months are ignored), or day numbers.
 pub(crate) fn marked_days(el: &Value, year: i32, month: u32) -> Vec<u32> {
+    let in_month = |d: NaiveDate| (d.year() == year && d.month() == month).then_some(d.day());
     props::items(el, "marked")
         .iter()
         .filter_map(|v| match v {
             Value::String(s) => match NaiveDate::parse_from_str(s.get(..10).unwrap_or(""), "%Y-%m-%d") {
-                Ok(d) => (d.year() == year && d.month() == month).then_some(d.day()),
+                Ok(d) => in_month(d),
                 Err(_) => s.trim().parse().ok(),
             },
-            other => props::as_num(other).map(|n| n as u32),
+            other => match props::as_num(other) {
+                Some(n) if n > 1e6 => instant(other).and_then(|t| in_month(t.date())),
+                n => n.map(|n| n as u32),
+            },
         })
         .collect()
+}
+
+/// Rows that fit a box `room` px tall: when the day headings would push rows out of it, the headings go
+/// and a row of another day shows its weekday where the time stands (a strip of what comes next).
+pub(crate) fn fit_rows(mut rows: Vec<Row>, room: f32, now: NaiveDateTime, lang: Lang) -> Vec<Row> {
+    let heads = rows.iter().filter(|r| r.day.is_some()).count() as f32;
+    let n = rows.len() as f32;
+    let need = n * AGENDA_ROW + heads * (AGENDA_ROW - AGENDA_GAP) + (n + heads - 1.0).max(0.0) * AGENDA_GAP;
+    if heads == 0.0 || need <= room {
+        return rows;
+    }
+    for r in &mut rows {
+        r.day = None;
+        if let Some(s) = r.start.filter(|s| s.date() != now.date()) {
+            r.time = weekdays(lang)[s.weekday().num_days_from_monday() as usize].to_string();
+        }
+    }
+    rows
 }
 
 /// The smallest Calendar cell inside a tile, and the largest anywhere.
@@ -190,8 +212,16 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let now = now();
         let lang = self.sc.lang;
+        let rows = agenda_rows(el, now);
+        let (_, bh) = self.host.body();
+        // `empty`: the line a tile shows while nothing is coming up.
+        let empty = props::text(el, "empty");
+        if rows.is_empty() && self.sc.compact && !empty.is_empty() {
+            return div().h(px(AGENDA_ROW)).flex().items_center().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.muted).child(empty).into_any_element();
+        }
+        let rows = if self.sc.compact { fit_rows(rows, bh, now, lang) } else { rows };
         let mut col = div().flex().flex_col().gap(px(AGENDA_GAP));
-        for r in agenda_rows(el, now) {
+        for r in rows {
             if let Some(d) = r.day {
                 let head = if d == now.date() {
                     word(Word::Today, lang).to_string()
@@ -242,6 +272,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         let (bw, bh) = self.host.body();
         let by_width = (bw / 7.0).min(CAL_MAX_CELL);
         let cell = if self.sc.compact { by_width.min((bh - label_h - CAL_HEAD) / weeks as f32) } else { by_width }.floor().max(CAL_MIN_CELL);
+        // In a tile the days spread over the width they have (a short, wide box keeps its cells to its
+        // height): no empty band beside the month.
+        let slot_w = if self.sc.compact { (bw / 7.0).floor().max(cell) } else { cell };
         let numbers = cell >= CAL_NUMBERS;
         let lang = self.sc.lang;
         let pick = !props::s(el, "edit").is_empty();
@@ -251,13 +284,13 @@ impl<H: GenuiHost> Ren<'_, H> {
             col = col.child(self.label(&label).h(px(label_h)));
         }
         let head = div().flex().h(px(CAL_HEAD)).children(weekday_initials(lang).into_iter().map(|w| {
-            div().w(px(cell)).flex().justify_center().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(w)
+            div().w(px(slot_w)).flex().justify_center().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.faint).child(w)
         }));
         col = col.child(head);
         for w in 0..weeks {
             let row = (0..7).map(|d| {
                 let n = (w * 7 + d + 1) as i64 - offset as i64;
-                let slot = div().w(px(cell)).h(px(cell)).flex().items_center().justify_center();
+                let slot = div().w(px(slot_w)).h(px(cell)).flex().items_center().justify_center();
                 if n < 1 || n > days as i64 {
                     return slot;
                 }

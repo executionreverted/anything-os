@@ -278,6 +278,9 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
         }
         "Agenda" => {
             let rows = time::agenda_rows(el, time::now());
+            if rows.is_empty() && compact && !props::s(el, "empty").is_empty() {
+                return Est::fixed(time::AGENDA_ROW);
+            }
             let heads = rows.iter().filter(|r| r.day.is_some()).count() as f32;
             let n = rows.len() as f32;
             let cut = compact && rows.iter().any(|r| m.advance(&r.text, style::size::BODY, 400, false) > width - 68.0);

@@ -36,7 +36,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["1x1", "2x1", "1x2", "2x2"], build: chance },
     Kit { id: "since", about: "days since something, one key resets", params: &[p("label", P::Text)], sizes: &["2x1", "2x2"], build: since },
     Kit { id: "dateinfo", about: "week number and day of the year", params: &[], sizes: &["2x1", "1x1"], build: dateinfo },
-    Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2", "2x1"], build: month },
+    Kit { id: "month", about: "this month on a calendar with the reminders ahead", params: &[], sizes: &["2x2", "2x1", "3x2"], build: month },
     Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2", "2x1"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "diskuse", about: "the root disk's use as dots and its biggest recent growth", params: &[], sizes: &["2x1", "1x1", "2x2"], build: diskuse },
@@ -55,7 +55,7 @@ pub const KITS: &[Kit] = &[
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
+pub const COMMAND_KITS: &[&str] = &["today", "month", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -614,14 +614,23 @@ fn dateinfo(cx: &Cx) -> Result<Value, String> {
 // Month: this month on a calendar, today ringed.
 // ---------------------------------------------------------------------------------------------
 
-/// A day pressed opens the tile's edit sheet on that day's reminders (set through `remind`).
+/// The month with the days that have reminders filled, and what comes next: the reminders `remind`
+/// sets (the Today tile's source). A day pressed opens the tile's edit sheet on that day's reminders.
 fn month(cx: &Cx) -> Result<Value, String> {
-    if cx.rows() == 1 {
-        // The strip: today's date, large.
-        let date = el("Display", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }));
-        return Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": date }));
-    }
-    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": el("Calendar", json!({ "key": "month", "edit": "day" })) }))
+    let none = cx.t("Nothing coming up", "Yaklaşan bir şey yok");
+    let next = |n: usize| el("Agenda", json!({ "key": "next", "items": format!("{{{{items|take:{n}}}}}"), "empty": none }));
+    let month = el("Calendar", json!({ "key": "month", "edit": "day", "marked": "{{items|pluck:at}}" }));
+    let spec = if cx.rows() == 1 {
+        // The strip: today's date beside the next two (another day's shows its weekday).
+        row(vec![(4, el("Metric", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }))), (8, next(2))])
+    } else if cx.wide() {
+        // The month beside the agenda.
+        row(vec![(6, month), (6, next(6))])
+    } else {
+        // The month over the next two.
+        col(vec![month, next(2)])
+    };
+    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": spec, "source": { "command": TODAY_CMD, "every": 10, "bloom": true } }))
 }
 
 // ---------------------------------------------------------------------------------------------

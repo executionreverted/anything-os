@@ -549,11 +549,11 @@ pub const ENTRIES: &[Entry] = &[
         id: "calendar",
         kit: "month",
         name: ("Month", "Ay takvimi"),
-        about: ("This month, today ringed", "Bu ay, bugün halkalı"),
+        about: ("This month and the reminders ahead", "Bu ay ve sıradaki hatırlatmalar"),
         category: "time",
-        sizes: &["2x2", "2x1"],
+        sizes: &["2x2", "2x1", "3x2"],
         params: no_params,
-        preview: none,
+        preview: calendar_preview,
         plate: None,
     },
     Entry {
@@ -990,6 +990,19 @@ fn today_preview(tr: bool) -> Value {
         ("21:00", "Water the plants", "Çiçekleri sula"),
     ];
     json!({ "items": items.iter().map(|(at, en, t)| json!({ "at": at, "text": if tr { t } else { en } })).collect::<Vec<_>>() })
+}
+
+/// Reminders as `remind` keeps them ({id, at (unix s), text}): one later today, the rest on coming days.
+fn calendar_preview(tr: bool) -> Value {
+    let now = crate::paths::now_secs();
+    let items: [(u64, &str, &str); 5] = [
+        (3, "Review the draft", "Taslağı gözden geçir"),
+        (20, "Dentist", "Diş hekimi"),
+        (50, "Call mom", "Annemi ara"),
+        (98, "Pay the rent", "Kirayı öde"),
+        (148, "Pick up the bike", "Bisikleti al"),
+    ];
+    json!({ "items": items.iter().enumerate().map(|(i, (h, en, t))| json!({ "id": format!("r{i}"), "at": now + h * 3600, "text": if tr { t } else { en } })).collect::<Vec<_>>() })
 }
 
 fn clocks_params(tr: bool) -> Value {
