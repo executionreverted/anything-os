@@ -287,6 +287,92 @@ cp "$AP" "$T/ap.user"
 run obsidian >/dev/null
 check "obsidian: a user-chosen theme survives a palette change" cmp -s "$T/ap.user" "$AP"
 
+# ---- developer tools: starship, bat, lazygit, tools.sh
+py_ok() { command -v python3 >/dev/null && python3 -c "$1" >/dev/null 2>&1; }
+toml_check() { # name file
+  if py_ok 'import tomllib'; then
+    if python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],"rb"))' "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi
+  else echo "SKIP: $1 (no python3 with tomllib here)"; fi
+}
+yaml_check() { # name file
+  if py_ok 'import yaml'; then
+    if python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi
+  elif command -v yq >/dev/null; then
+    if yq '.' "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi
+  else echo "SKIP: $1 (no python3 yaml or yq here)"; fi
+}
+xml_check() { # name file
+  if command -v xmllint >/dev/null; then
+    if xmllint --noout "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi
+  elif py_ok 'import xml.etree.ElementTree'; then
+    if python3 -c 'import sys,xml.etree.ElementTree as E; E.parse(sys.argv[1])' "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi
+  else echo "SKIP: $1 (no xmllint or python3 here)"; fi
+}
+fresh
+out=$(run tools)
+TD=$XDG_CONFIG_HOME
+check "tools: render prints changed=4" test "$out" = "changed=4"
+for f in os/theme/tools.sh starship.toml bat/themes/os.tmTheme lazygit/os-theme.yml; do
+  check "tools: $f carries the marker" grep -q 'os-theme:generated' "$TD/$f"
+done
+check "tools: tools.sh parses" bash -n "$TD/os/theme/tools.sh"
+check "tools: tools.sh does nothing in a non-interactive shell" bash -c ". '$TD/os/theme/tools.sh'; test -z \"\${FZF_DEFAULT_OPTS:-}\""
+check "tools: tools.sh never aliases cat" bash -c "! grep -q 'alias cat' '$TD/os/theme/tools.sh'"
+check "tools: fzf colours carry the text value" grep -qF -- "fg+:$(val text)," "$TD/os/theme/tools.sh"
+check "tools: fzf colours carry the accent value" grep -qF -- "hl:$(val accent)," "$TD/os/theme/tools.sh"
+check "tools: EZA_COLORS is set only when unset" grep -qF 'EZA_COLORS="${EZA_COLORS:-reset:' "$TD/os/theme/tools.sh"
+check "tools: lazygit config is added in front of the user's" grep -qF 'LG_CONFIG_FILE+=",' "$TD/os/theme/tools.sh"
+check "starship: directory style is the text value" grep -qx "style = \"$(val text)\"" "$TD/starship.toml"
+check "starship: error arrow is the accent value" grep -qF "error_symbol = \"[›]($(val accent))\"" "$TD/starship.toml"
+check "starship: prompt is dir, branch, state, status, arrow" grep -qF 'format = "$directory$git_branch$git_status$status$character"' "$TD/starship.toml"
+toml_check "starship: toml parses (light)" "$TD/starship.toml"
+check "bat: theme foreground is the text value" grep -qF "<key>foreground</key><string>$(val text)</string>" "$TD/bat/themes/os.tmTheme"
+check "bat: theme has no background of its own" bash -c "! grep -q '<key>background</key>' '$TD/bat/themes/os.tmTheme'"
+xml_check "bat: tmTheme parses (light)" "$TD/bat/themes/os.tmTheme"
+check "lazygit: activeBorderColor is the text value" grep -qF "      - '$(val text)'" "$TD/lazygit/os-theme.yml"
+check "lazygit: unstaged changes use the accent" grep -A1 -x '    unstagedChangesColor:' "$TD/lazygit/os-theme.yml" | grep -qF "'$(val accent)'"
+yaml_check "lazygit: yaml parses (light)" "$TD/lazygit/os-theme.yml"
+check "tools: second run changed=0" test "$(run tools)" = "changed=0"
+LIGHT_ST=$(cat "$TD/starship.toml")
+# dark palette: every output changes with it
+mkdir -p "$TD/os"
+printf 'bg = "#191918"\ntile = "#222221"\ntext = "#ecebe6"\nmuted = "#9a9a95"\nfaint = "#5c5c58"\naccent = "#ff4d3d"\n' > "$TD/os/theme.toml"
+out=$(run tools)
+check "tools: a dark palette rewrites all four" test "$out" = "changed=4"
+check "starship: dark text value in the toml" grep -qx 'style = "#ecebe6"' "$TD/starship.toml"
+check "starship: dark toml differs from light" test "$LIGHT_ST" != "$(cat "$TD/starship.toml")"
+check "tools: dark accent in the fzf colours" grep -qF -- 'hl:#ff4d3d,' "$TD/os/theme/tools.sh"
+check "lazygit: dark text in the theme" grep -qF "'#ecebe6'" "$TD/lazygit/os-theme.yml"
+toml_check "starship: toml parses (dark)" "$TD/starship.toml"
+xml_check "bat: tmTheme parses (dark)" "$TD/bat/themes/os.tmTheme"
+yaml_check "lazygit: yaml parses (dark)" "$TD/lazygit/os-theme.yml"
+check "tools: dark rerun changed=0" test "$(run tools)" = "changed=0"
+
+# the user's own files stay byte for byte
+fresh
+TD=$XDG_CONFIG_HOME
+mkdir -p "$TD/lazygit" "$TD/bat/themes" "$TD/fzf"
+printf '[character]\nsuccess_symbol = "$ "\n' > "$TD/starship.toml"
+printf 'gui:\n  nerdFontsVersion: "3"\n' > "$TD/lazygit/config.yml"
+printf '%s\n' '--theme="Nord"' > "$TD/bat/config"
+printf '<plist>mine</plist>\n' > "$TD/bat/themes/os.tmTheme"
+printf 'my own\n' > "$TD/lazygit/os-theme.yml"
+printf 'export FZF_DEFAULT_OPTS=--height=40%%\n' > "$TD/fzf/mine.sh"
+cp -r "$TD" "$T/tools.before"
+out=$(run tools 2>/dev/null)
+check "tools: user-owned starship, bat theme and lazygit files untouched, nothing else of theirs touched" \
+  bash -c "cd '$T/tools.before' && for f in starship.toml lazygit/config.yml bat/config bat/themes/os.tmTheme lazygit/os-theme.yml fzf/mine.sh; do cmp -s \"\$f\" '$TD'/\$f || exit 1; done"
+check "tools: only tools.sh is new beside the user's files" test "$out" = "changed=1"
+check "tools: user's lazygit config is listed after ours" grep -qF "LG_CONFIG_FILE+=\",$TD/lazygit/config.yml\"" "$TD/os/theme/tools.sh"
+cp "$TD/starship.toml" "$T/st.keep"
+run tools >/dev/null 2>&1
+check "tools: a second run leaves starship.toml byte for byte" cmp -s "$T/st.keep" "$TD/starship.toml"
+# bash.sh hands the prompt to starship when it is installed, and sources tools.sh
+fresh
+bash "$BIN" render tools >/dev/null
+check "bash.sh: sources tools.sh" bash -c "grep -n 'theme/tools.sh' '$BIN' | grep -q 'os/theme/tools.sh'"
+check "bash.sh: own prompt is skipped when starship exists" bash -c "grep -qF 'if ! command -v starship' '$BIN'"
+
 # ---- system policies
 fresh
 mkdir -p "$T/root"

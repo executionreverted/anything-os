@@ -111,6 +111,28 @@ hl.layer_rule({ name = "os-ambient", match = { namespace = "^os-ambient$" }, no_
 hl.layer_rule({ name = "os-saver", match = { namespace = "^os-saver$" }, no_anim = true })
 -- The attention cues' overlay (os-shell cue.rs) draws its own short rings and goes: no compositor pop.
 hl.layer_rule({ name = "os-fx", match = { namespace = "^os-fx$" }, no_anim = true })
+-- Input method (fcitx5): off until the user adds a non-keyboard input method (Chinese, Japanese, Korean) in
+-- fcitx5-configtool, so the Turkish/English layouts keep going through Hyprland's own XKB handling. The profile
+-- lists every method as "Name=" under [Groups/N/Items/M]; "keyboard-*" entries are plain layouts. Decided once
+-- per session start; adding a method takes effect at the next login.
+local function fcitx_wanted()
+    local f = io.open(home .. "/.config/fcitx5/profile", "r")
+    if not f then return false end
+    local wanted, in_item = false, false
+    for line in f:lines() do
+        local sect = line:match("^%[(.-)%]")
+        if sect then
+            in_item = sect:match("^Groups/%d+/Items/%d+$") ~= nil
+        elseif in_item then
+            local name = line:match("^Name=(.+)$")
+            if name and not name:match("^keyboard%-") then wanted = true end
+        end
+    end
+    f:close()
+    return wanted
+end
+local fcitx = fcitx_wanted()
+
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/bin/os-shell-start")
     -- ---- Session services (system baseline) ----
@@ -130,6 +152,7 @@ hl.on("hyprland.start", function()
     -- Clipboard history for the launcher (os-ctl clip store; Settings, Data turns it off).
     hl.exec_cmd("/usr/bin/os-ctl clip watch")
     -- ---- end capture and clipboard ----
+    if fcitx then hl.exec_cmd("fcitx5 -d") end
 end)
 
 local cursor_size = tostring(N("cursor_size", 24))
@@ -138,6 +161,12 @@ hl.env("XCURSOR_SIZE", cursor_size)
 hl.env("HYPRCURSOR_THEME", T("cursor_theme", "Adwaita"))
 hl.env("HYPRCURSOR_SIZE", cursor_size)
 hl.env("MOZ_ENABLE_WAYLAND", "1")
+if fcitx then
+    -- Wayland-native GTK and Qt clients talk to fcitx5 through the text-input protocol; XMODIFIERS is for XWayland
+    -- clients and QT_IM_MODULE for Qt (fcitx5-qt). GTK_IM_MODULE stays unset: it would force the X11 path in GTK 3/4.
+    hl.env("XMODIFIERS", "@im=fcitx")
+    hl.env("QT_IM_MODULE", "fcitx")
+end
 -- libadwaita reads prefer-dark from the settings portal (gtk, from gsettings). Qt: qt6ct when installed, else follow GTK.
 if file_exists("/usr/lib/qt6/plugins/platformthemes/libqt6ct.so") then
     hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")

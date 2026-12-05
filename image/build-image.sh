@@ -155,6 +155,11 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
   snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
   obsidian \
+  fzf zoxide eza fd bat tealdeer starship lazygit mise uv \
+  cups cups-pdf \
+  fcitx5 fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-mozc fcitx5-chinese-addons fcitx5-hangul \
+  hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder \
+  opencode openai-codex \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.
@@ -230,6 +235,14 @@ systemctl enable bluetooth power-profiles-daemon NetworkManager systemd-timesync
 systemctl --global enable os-update-check.timer >/dev/null 2>&1
 # SSH agent for every user (gnome-keyring-daemon.socket is enabled globally by its package).
 systemctl --global enable gcr-ssh-agent.socket >/dev/null 2>&1
+# Printing: cupsd starts when something talks to it (cups.socket); no printer is configured here.
+systemctl enable cups.socket >/dev/null 2>&1
+# Claude Code is not in the Arch repositories (OpenCode and Codex are: opencode, openai-codex, in the list
+# above), so it comes from npm into the system prefix: /usr/bin/claude, /usr/lib/node_modules. No login or key.
+npm install -g --prefix /usr --no-fund --no-audit @anthropic-ai/claude-code >/dev/null
+test -x /usr/bin/claude
+npm cache clean --force >/dev/null 2>&1
+rm -rf /root/.npm
 # Snapshots of / before and after every pacman transaction (snap-pac); config: /etc/snapper/configs/root.
 sed -i 's/^SNAPPER_CONFIGS=.*/SNAPPER_CONFIGS="root"/' /etc/conf.d/snapper
 # Firewall: deny incoming, allow outgoing. In the development image (the dev key is installed and sshd

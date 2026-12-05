@@ -15,7 +15,7 @@
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
-#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian), print changed=N
+#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian, starship, bat, tools), print changed=N
 #                                  OS_THEME_DEFAULTS=FILE overrides the shipped palette file
 #
 # Where things go:
@@ -32,7 +32,9 @@
 #                    ~/Notes with a Welcome.md and an obsidian.json entry is created once): .obsidian/snippets/os.css (one
 #                    marked block) and .obsidian/appearance.json (only its "theme" value, and only while it is still the one
 #                    we wrote; created with the os snippet enabled when absent)
-#                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
+#                    ~/.config/os/theme/{bash.sh,tools.sh,dircolors}, ~/.local/share/icons/default
+#                    ~/.config/starship.toml, ~/.config/bat/themes/os.tmTheme, ~/.config/lazygit/os-theme.yml (tools.sh points
+#                    LG_CONFIG_FILE at it ahead of the user's own config.yml, which is never edited)
 #                    ~/.local/share/gtksourceview-4/styles/os-mono.xml (the text editor's colours)
 #                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
 #   system (root):   /etc/fonts/local.conf, /etc/firefox/policies/policies.json,
@@ -849,7 +851,9 @@ if [[ \${COLORTERM:-} == truecolor || \${COLORTERM:-} == 24bit ]]; then
 else
   __os_c_user='\e[37m' __os_c_sep='\e[90m' __os_c_dir='\e[97m' __os_c_err='\e[31m'
 fi
-# cnr ~/dir ›   (the arrow turns accent after a non-zero exit)
+# cnr ~/dir ›   (the arrow turns accent after a non-zero exit). With starship installed, tools.sh draws the
+# prompt instead (starship.toml, same palette) and this one is skipped.
+if ! command -v starship >/dev/null 2>&1; then
 __os_prompt() {
   local rc=\$? a=\$__os_c_sep
   (( rc )) && a=\$__os_c_err
@@ -860,11 +864,15 @@ if [[ "\$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
 else
   case ";\${PROMPT_COMMAND:-};" in *";__os_prompt;"*) ;; *) PROMPT_COMMAND="__os_prompt\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}" ;; esac
 fi
+fi
 eval "\$(dircolors -b "$CFG/os/theme/dircolors" 2>/dev/null)"
 export GREP_COLORS='mt=01;97:fn=37:ln=90:bn=90:se=90'
 alias ls='ls --color=auto' grep='grep --color=auto'
 [[ \$TERM == linux ]] && printf '$ansi'
+# Developer tools (starship, zoxide, fzf, eza, bat, lazygit): each only when installed.
+[ -r "$CFG/os/theme/tools.sh" ] && . "$CFG/os/theme/tools.sh"
 EOF
+  render_tools
   # One guarded line in ~/.bashrc (after the skeleton PS1, so it wins).
   local rc=$HOME/.bashrc line='[ -r ~/.config/os/theme/bash.sh ] && . ~/.config/os/theme/bash.sh  # os-theme'
   if [ -z "$ROOT" ] && ! grep -qF '.config/os/theme/bash.sh' "$rc" 2>/dev/null; then
@@ -981,6 +989,160 @@ render_btop() {
   if cmp -s "$tmp" "$conf"; then rm -f "$tmp"; return 0; fi
   chmod --reference="$conf" "$tmp" 2>/dev/null
   mv -f "$tmp" "$conf"; CHANGED+=("$conf")
+}
+
+# Developer tools. Every file is a generated one with the marker (a file of the user's with the same name is
+# never overwritten) and nothing of the user's own config is edited: starship reads its own starship.toml; the
+# rest is picked up by environment variables set in tools.sh (sourced from bash.sh, interactive shells only).
+# starship: dir, git branch and state, failed exit code; greys, the accent only for a non-zero status.
+render_starship() {
+  emit "$CFG/starship.toml" <<EOF
+# $MARK from $DEFAULTS (a starship.toml without this line is yours and is never touched)
+add_newline = false
+format = "\$directory\$git_branch\$git_status\$status\$character"
+
+[directory]
+style = "$text"
+truncation_length = 3
+truncation_symbol = "…/"
+read_only = " ro"
+read_only_style = "$faint"
+format = "[\$path](\$style)[\$read_only](\$read_only_style) "
+
+[git_branch]
+symbol = ""
+style = "$muted"
+format = "[\$symbol\$branch](\$style) "
+
+[git_status]
+style = "$faint"
+format = "([\$all_status\$ahead_behind](\$style) )"
+
+[status]
+disabled = false
+style = "$acc"
+format = "[\$status](\$style) "
+
+[character]
+success_symbol = "[›]($faint)"
+error_symbol = "[›]($acc)"
+EOF
+}
+
+# bat: ~/.config/bat/themes/os.tmTheme (greys carry the syntax, no background so the terminal's own shows),
+# selected with BAT_THEME in tools.sh unless the user sets one. The cache is rebuilt when the theme changed.
+render_bat() {
+  local n=${#CHANGED[@]} sel cur str
+  sel=$(mixc "$bg" "$text" 16); cur=$(mixc "$bg" "$text" 6); str=$(mixc "$muted" "$text" 45)
+  scope() { # name scope colour [fontStyle]
+    printf '    <dict><key>name</key><string>%s</string><key>scope</key><string>%s</string><key>settings</key><dict><key>foreground</key><string>%s</string>' "$1" "$2" "$3"
+    [ -n "${4:-}" ] && printf '<key>fontStyle</key><string>%s</string>' "$4"
+    printf '</dict></dict>\n'
+  }
+  {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+    printf '<!-- %s from %s (regenerated on theme change; make your own theme under another name) -->\n' "$MARK" "$DEFAULTS"
+    printf '<plist version="1.0"><dict>\n  <key>name</key><string>os</string>\n  <key>settings</key><array>\n'
+    printf '    <dict><key>settings</key><dict><key>foreground</key><string>%s</string><key>caret</key><string>%s</string><key>selection</key><string>%s</string><key>lineHighlight</key><string>%s</string><key>invisibles</key><string>%s</string><key>gutterForeground</key><string>%s</string></dict></dict>\n' \
+      "$text" "$text" "$sel" "$cur" "$faint" "$faint"
+    scope Comment comment "$faint" italic
+    scope Punctuation punctuation "$faint"
+    scope Operator keyword.operator "$muted"
+    scope String string "$str"
+    scope Constant constant "$text"
+    scope Keyword 'keyword, storage' "$text" bold
+    scope Function 'entity.name.function, support.function' "$text"
+    scope Type 'entity.name.type, entity.name.class, support.type, support.class' "$muted"
+    scope Variable variable "$text"
+    scope Tag entity.name.tag "$text"
+    scope Attribute entity.other.attribute-name "$muted"
+    scope Invalid invalid "$acc"
+    scope Heading markup.heading "$text" bold
+    scope Bold markup.bold "$text" bold
+    scope Italic markup.italic "$text" italic
+    scope Raw markup.raw "$muted"
+    scope Inserted 'markup.inserted, markup.inserted.git_gutter' "$text"
+    scope Changed 'markup.changed, markup.changed.git_gutter' "$muted"
+    scope Deleted 'markup.deleted, markup.deleted.git_gutter' "$acc"
+    printf '  </array>\n</dict></plist>\n'
+  } | emit "$CFG/bat/themes/os.tmTheme"
+  unset -f scope
+  if [ "${#CHANGED[@]}" -gt "$n" ] && [ -z "$ROOT" ] && command -v bat >/dev/null 2>&1; then
+    bat cache --build >/dev/null 2>&1 || true
+  fi
+}
+
+# lazygit: a theme-only config file; tools.sh adds it to LG_CONFIG_FILE in front of the user's own config.yml
+# (a later file overrides an earlier one), so the user's settings win and config.yml itself is never edited.
+render_lazygit() {
+  local sel cur
+  sel=$(mixc "$bg" "$text" 16); cur=$(mixc "$bg" "$text" 8)
+  emit "$CFG/lazygit/os-theme.yml" <<EOF
+# $MARK from $DEFAULTS (do not edit; put your own settings in config.yml)
+gui:
+  theme:
+    activeBorderColor:
+      - '$text'
+      - bold
+    inactiveBorderColor:
+      - '$lit'
+    searchingActiveBorderColor:
+      - '$text'
+      - bold
+    optionsTextColor:
+      - '$muted'
+    selectedLineBgColor:
+      - '$sel'
+    inactiveViewSelectedLineBgColor:
+      - '$cur'
+    cherryPickedCommitFgColor:
+      - '$text'
+    cherryPickedCommitBgColor:
+      - '$edge'
+    markedBaseCommitFgColor:
+      - '$text'
+    markedBaseCommitBgColor:
+      - '$edge'
+    unstagedChangesColor:
+      - '$acc'
+    defaultFgColor:
+      - '$text'
+EOF
+}
+
+# tools.sh: starship, zoxide, fzf, eza, bat and lazygit for interactive bash, each only when installed. The
+# colours are the palette's. ls becomes eza only here (interactive); cat is never aliased.
+render_tools() {
+  local t m f a sel cur
+  t=$(dec "$text"); m=$(dec "$muted"); f=$(dec "$faint"); a=$(dec "$acc")
+  sel=$(mixc "$bg" "$text" 16); cur=$(mixc "$bg" "$text" 6)
+  local eza="reset:di=1;38;2;$t:ex=38;2;$t:ln=38;2;$m:lp=38;2;$f:or=38;2;$a:mi=38;2;$a:da=38;2;$f:sn=38;2;$m:sb=38;2;$m:uu=38;2;$m:un=38;2;$f:gu=38;2;$m:gn=38;2;$f:hd=4;38;2;$m:xx=38;2;$f"
+  local p
+  for p in ur uw ux ue gr gw gx tr tw tx su sf xa; do eza+=":$p=38;2;$m"; done
+  emit "$CFG/os/theme/tools.sh" <<EOF
+# $MARK  sourced from bash.sh: developer tools for interactive shells, each only when installed
+[[ \$- == *i* ]] || return 0
+if command -v starship >/dev/null 2>&1; then eval "\$(starship init bash)"; fi
+if command -v zoxide >/dev/null 2>&1; then eval "\$(zoxide init bash)"; fi
+if command -v fzf >/dev/null 2>&1; then
+  case "\${FZF_DEFAULT_OPTS:-}" in
+    *"--color=bg:-1,"*) ;;
+    *) export FZF_DEFAULT_OPTS="--color=bg:-1,bg+:$cur,fg:$muted,fg+:$text,hl:$acc,hl+:$acc,info:$faint,prompt:$text,pointer:$acc,marker:$acc,spinner:$faint,header:$faint,border:$edge,gutter:-1 \${FZF_DEFAULT_OPTS:-}" ;;
+  esac
+  eval "\$(fzf --bash 2>/dev/null)"
+fi
+if command -v eza >/dev/null 2>&1; then
+  export EZA_COLORS="\${EZA_COLORS:-$eza}"
+  alias ls='eza'
+fi
+command -v bat >/dev/null 2>&1 && export BAT_THEME="\${BAT_THEME:-os}"
+if command -v lazygit >/dev/null 2>&1 && [ -z "\${LG_CONFIG_FILE:-}" ]; then
+  LG_CONFIG_FILE="$CFG/lazygit/os-theme.yml"
+  [ -r "$CFG/lazygit/config.yml" ] && LG_CONFIG_FILE+=",$CFG/lazygit/config.yml"
+  export LG_CONFIG_FILE
+fi
+EOF
+  render_starship; render_bat; render_lazygit
 }
 
 # Neovim: ~/.config/nvim/colors/os.lua, a colorscheme of its own (the user's init.lua / init.vim are never touched;
@@ -1810,14 +1972,18 @@ case $cmd in
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
   render)
     load; vars
-    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian ..." 2
+    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian|starship|bat|tools ..." 2
     for t in "$@"; do
       case $t in
         btop) render_btop ;;
         nvim) render_nvim ;;
+        starship) render_starship ;;
+        bat) render_bat ;;
+        lazygit) render_lazygit ;;
+        tools) render_tools ;;
         firefox) render_firefox_user ;;
         obsidian) render_obsidian ;;
-        *) die "unknown render target '$t' (btop|firefox|nvim|obsidian)" 2 ;;
+        *) die "unknown render target '$t' (btop|firefox|nvim|obsidian|starship|bat|lazygit|tools)" 2 ;;
       esac
     done
     echo "changed=${#CHANGED[@]}" ;;

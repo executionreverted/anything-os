@@ -35,6 +35,10 @@ depends=(
   # what the shell and the scripts call
   bash jq grim slurp satty wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
   ffmpeg librsvg udisks2 unzip 7zip pacman-contrib
+  # terminal tools (os-theme renders their colours: starship, bat, lazygit, fzf, eza), the colour picker, and
+  # OCR/QR/recording for screenshots
+  fzf zoxide eza fd bat tealdeer starship lazygit
+  hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder
   # the look
   noto-fonts ttf-dejavu ttf-jetbrains-mono ttf-jetbrains-mono-nerd inter-font
   adw-gtk-theme adwaita-icon-theme adwaita-cursors qt6ct
@@ -48,6 +52,20 @@ optdepends=(
   'firefox: the default browser (sign-in flows of the coding agents open it)'
   'nodejs: coding agents installed with npm (Claude Code, Codex, OpenCode)'
   'npm: installing the coding agents'
+  'opencode: the OpenCode coding agent (official repository)'
+  'openai-codex: the Codex coding agent (official repository)'
+  'claude-code: the Claude Code agent (AUR; or npm i -g @anthropic-ai/claude-code)'
+  'mise: runtime and tool version manager'
+  'uv: Python packages and projects'
+  'cups: printing'
+  'cups-pdf: print to a PDF file'
+  'fcitx5: input methods for Chinese, Japanese and Korean (starts only once one is added in fcitx5-configtool)'
+  'fcitx5-gtk: fcitx5 for GTK apps'
+  'fcitx5-qt: fcitx5 for Qt apps'
+  'fcitx5-configtool: add and arrange input methods'
+  'fcitx5-mozc: Japanese input'
+  'fcitx5-chinese-addons: Chinese input (pinyin and others)'
+  'fcitx5-hangul: Korean input'
   'git: the agents work in repositories'
   'github-cli: GitHub from the agents'
   'ripgrep: fast search for the agents'
