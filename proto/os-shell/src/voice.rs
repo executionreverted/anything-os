@@ -16,7 +16,8 @@
 //! while a reply or notice is read (`reading_secs`, counted from its end). Background turns (the
 //! heartbeat, the OS's own prompts) never hold it: their replies only show for their reading time.
 //! Over an app window it never lingers: only the reading time of a new reply shows, compact (one
-//! line, the latest), and hovering opens it in full. Esc, its close key or a click on the desktop
+//! line, the latest), and hovering opens it in full. The reply of the user's own turn shows there
+//! compact while it writes, its newest words on the line (unless the Plan Strip shows it). Esc, its close key or a click on the desktop
 //! dismiss it until a new message arrives.
 //!
 //! It comes and goes as the launcher does (a morphing Island container): it buds out of the middle of
@@ -222,6 +223,25 @@ impl Voice {
         self.scroll.to(self.max);
         self.moving = true;
     }
+}
+
+/// About how many characters the compact panel's one line holds (15 px sans in the input's width).
+const COMPACT_CHARS: usize = 64;
+
+/// The newest words of `text` on one line of about `max` characters: its last line, cut at a word
+/// with an ellipsis in front when longer.
+fn tail_line(text: &str, max: usize) -> String {
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let n = last.chars().count();
+    if n <= max {
+        return last.to_string();
+    }
+    let cut: String = last.chars().skip(n - (max - 1)).collect();
+    let cut = match cut.find(' ') {
+        Some(i) if i + 1 < cut.len() => &cut[i + 1..],
+        _ => cut.as_str(),
+    };
+    format!("…{cut}")
 }
 
 /// Markdown emphasis out, line ends trimmed, at most one blank line between paragraphs.
@@ -488,8 +508,12 @@ impl Shell {
         let bubble = self.bubble_owns_reply();
         let reading = self.caption.as_ref().map_or(false, |c| c.visible() && !c.progress && c.until.is_some() && c.label != i18n::t("heartbeat") && !(bubble && c.label == i18n::t("agent")));
         let own_turn = self.current_kind == PromptKind::User && matches!(self.state, AgentState::Thinking | AgentState::Permission) && !bubble;
+        // Over a window the user's own turn shows once the reply writes, compact, following its newest
+        // words, unless the Plan Strip shows it (plan.rs).
+        let writing = own_turn && self.streaming.is_some() && !self.plan_up();
         match (over_windows, reading, own_turn) {
             (true, true, _) => Some(Shape::Compact),
+            (true, _, true) if writing => Some(Shape::Compact),
             (false, true, _) | (false, _, true) => Some(Shape::Full),
             _ => None,
         }
@@ -510,7 +534,13 @@ impl Shell {
         };
         let shape = self.voice_shape(over).filter(|_| !rows.is_empty());
         if shape == Some(Shape::Compact) {
-            rows = rows.pop().map(|r| Row { older: false, ..r }).into_iter().collect();
+            // A reply still writing shows its newest words; a finished one its start.
+            let writing = self.streaming.is_some() && matches!(self.state, AgentState::Thinking | AgentState::Permission);
+            rows = rows
+                .pop()
+                .map(|r| Row { older: false, text: if writing && r.who == Who::Agent { tail_line(&r.text, COMPACT_CHARS) } else { r.text.clone() }, ..r })
+                .into_iter()
+                .collect();
         }
         let reduce = look().reduce_motion;
         let typing = self.desk.typing;
@@ -716,6 +746,34 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_follows_the_reply_stops_on_a_wheel_up_and_resumes_at_the_end() {
+        let mut v = Voice::new();
+        v.max = 200.0;
+        v.latest();
+        assert!(v.follow);
+        // A wheel up: the reader stays where they are while the reply grows.
+        v.wheel(60.0);
+        assert!(!v.follow);
+        assert_eq!(v.scroll.target(), 140.0);
+        // Back down to the end: following again.
+        v.wheel(-80.0);
+        assert!(v.follow);
+        assert_eq!(v.scroll.target(), 200.0);
+    }
+
+    #[test]
+    fn the_compact_line_shows_the_newest_words_of_a_writing_reply() {
+        assert_eq!(tail_line("Short reply.", 64), "Short reply.");
+        assert_eq!(tail_line("First paragraph.\n\nSecond one is here.", 64), "Second one is here.");
+        let long = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+        let t = tail_line(long, 30);
+        assert!(t.starts_with('…') && long.ends_with(&t[3..]), "{t}");
+        assert!(t.chars().count() <= 30);
+        // Cut at a word: never half a word after the ellipsis.
+        assert!(long.split(' ').any(|w| t[3..].starts_with(w)));
+    }
 
     #[test]
     fn reading_time_grows_with_words() {

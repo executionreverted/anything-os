@@ -4,8 +4,11 @@
 //! - the middle is a row of step cells: a tool icon, a mono verb (`RUN cargo test`, `EDIT tile.rs +12 −3`)
 //!   and the step's state: done (✓ and its duration), current (an orange 2 px bar along the bottom and a
 //!   live elapsed counter), upcoming (a dashed outline), needs permission (a red corner notch);
-//! - the bottom is the current step's last three output lines in 11 px mono. A click on a finished cell
-//!   opens its full output there instead (a second click closes it).
+//! - the bottom is three lines of 11 px mono: the running step's output, or once the agent writes its
+//!   reply (no step runs since), the reply as it streams. Either follows its newest line; a wheel up
+//!   stops following, back at the bottom it follows again (follow.rs). A click on a finished cell
+//!   opens its full output there instead (a second click closes it). With the speech bubble on, the
+//!   reply is the bubble's (companion.rs) and the strip keeps the step's output.
 //!
 //! Where the cells come from (ACP `session/update`): a `plan` update lists the agent's entries with their
 //! status (pending, in_progress, completed); when the agent sends one, there is one cell per entry, and the
@@ -20,6 +23,7 @@
 //! When the turn ends the strip folds back into a one-line receipt above the dock that tucks away after
 //! `RECEIPT_TTL`, and the turn becomes a DONE ticket in the Queue (queue.rs). While the Queue is open the
 //! strip stands aside: the Queue takes the room above the dock.
+use crate::follow::TailScroll;
 use crate::i18n;
 use crate::island::{Slot, Target};
 use crate::{style, AgentState, Shell};
@@ -56,6 +60,8 @@ const OUTPUT_KEPT: usize = 400;
 const NOTCH: f32 = 12.0;
 /// Advance of a mono 10 px character.
 const MONO_10: f32 = 6.2;
+/// Advance of a mono 11 px character (the output lines).
+const MONO_11: f32 = 6.6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Status {
@@ -411,6 +417,8 @@ pub(crate) struct Plan {
     pub receipt: Option<Receipt>,
     /// The segment shows the strip (false: the receipt), as of the last frame.
     drawn_strip: bool,
+    /// The output area, following its newest line.
+    pub out: TailScroll,
 }
 
 impl Plan {
@@ -610,13 +618,21 @@ impl Plan {
         }
     }
 
-    /// The last `OUT_LINES` output lines of the step running now (else of the latest step with output).
-    pub(crate) fn tail(&self) -> Vec<String> {
+    /// The step the output area shows: the one running now with output, else the latest with output.
+    fn live_call(&self) -> Option<&Call> {
         let running = self.steps().map(|(_, c)| c).filter(|c| c.status == Status::Current && !c.output.is_empty()).last();
-        let latest = || self.steps().map(|(_, c)| c).filter(|c| !c.output.is_empty()).last();
-        let Some(c) = running.or_else(latest) else { return Vec::new() };
-        let lines: Vec<&String> = c.output.iter().filter(|l| !l.trim().is_empty()).collect();
-        lines[lines.len().saturating_sub(OUT_LINES)..].iter().map(|l| l.to_string()).collect()
+        running.or_else(|| self.steps().map(|(_, c)| c).filter(|c| !c.output.is_empty()).last())
+    }
+
+    /// That step's output lines (blank ones left out).
+    pub(crate) fn live_output(&self) -> Vec<String> {
+        self.live_call().map_or_else(Vec::new, |c| c.output.iter().filter(|l| !l.trim().is_empty()).cloned().collect())
+    }
+
+    /// The last `OUT_LINES` of them (what the area shows while it follows).
+    pub(crate) fn tail(&self) -> Vec<String> {
+        let lines = self.live_output();
+        lines[lines.len().saturating_sub(OUT_LINES)..].to_vec()
     }
 
     /// A cell's full output: each of its calls' verb line and output.
@@ -687,6 +703,32 @@ pub(crate) fn progress(elapsed: Duration, cells: &[Cell]) -> f32 {
     let took: Vec<f32> = cells.iter().filter_map(|c| c.took()).map(|d| d.as_secs_f32()).collect();
     let usual = if took.is_empty() { 8.0 } else { (took.iter().sum::<f32>() / took.len() as f32).max(1.0) };
     (1.0 - (-elapsed.as_secs_f32() / usual).exp()).clamp(0.0, 0.95)
+}
+
+/// What the output area shows this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Out {
+    /// A finished cell's full output, opened by a click.
+    Open(usize),
+    /// The reply the agent writes now (no step has started since it began).
+    Reply(String),
+    /// The running (else the latest) step's output.
+    Step,
+}
+
+/// The output area's subject: an open cell wins, then the reply being written, then the step's output.
+pub(crate) fn out_of(open: Option<usize>, reply: Option<&str>) -> Out {
+    match (open, reply.map(str::trim).filter(|r| !r.is_empty())) {
+        (Some(i), _) => Out::Open(i),
+        (None, Some(r)) => Out::Reply(r.to_string()),
+        (None, None) => Out::Step,
+    }
+}
+
+/// The reply as output lines `w` px wide (11 px mono, word-wrapped).
+fn reply_lines(text: &str, w: f32) -> Vec<String> {
+    let cols = ((w / MONO_11).floor() as usize).max(8);
+    os_ui::mascot::speech::wrap(text, cols)
 }
 
 /// The strip's width for `cells` cells on a screen `vw` wide.
@@ -776,12 +818,32 @@ impl Shell {
         self.show_caption(i18n::t("plan_stopping"), "", false, 2.0);
     }
 
+    /// The reply of the user's turn while the agent writes it (the text since its last tool call), for
+    /// the strip's output area. None while the speech bubble owns the reply (companion.rs).
+    pub(crate) fn plan_reply(&self) -> Option<(usize, String)> {
+        if !matches!(self.state, AgentState::Thinking | AgentState::Permission) || self.current_kind != crate::PromptKind::User || self.bubble_owns_reply() {
+            return None;
+        }
+        let i = self.streaming?;
+        let text = self.messages.get(i)?.1.replace("**", "");
+        Some((i, os_ui::turns::plain(&text)))
+    }
+
     /// The Plan segment's content, `w` wide.
-    pub(crate) fn render_plan(&self, w: f32, cx: &mut Context<Self>) -> AnyElement {
-        let plan = &self.island.plan;
-        if !plan.shows() {
+    pub(crate) fn render_plan(&mut self, w: f32, cx: &mut Context<Self>) -> AnyElement {
+        if !self.island.plan.shows() {
             return self.render_receipt(cx);
         }
+        let reply = self.plan_reply();
+        let out = out_of(self.island.plan.open, reply.as_ref().map(|(_, r)| r.as_str()));
+        // The area follows the newest line of what it shows; another subject starts at its end.
+        let subject = match (&out, &reply) {
+            (Out::Open(i), _) => format!("open:{i}"),
+            (Out::Reply(_), Some((i, _))) => format!("reply:{i}"),
+            _ => format!("step:{}", self.island.plan.live_call().map_or("", |c| c.id.as_str())),
+        };
+        self.island.plan.out.pin(&subject);
+        let plan = &self.island.plan;
         let now = Instant::now();
         let cells = plan.cells();
         let cur = Plan::current(&cells);
@@ -828,13 +890,15 @@ impl Shell {
             row = row.child(self.plan_cell(i, c, cur == Some(i), plan.open == Some(i), &cells, now, cx));
         }
 
-        let (lines, label) = match plan.open {
-            Some(i) => {
-                let all = plan.full_output(i);
-                let label = format!("{} · {}", i18n::t("plan_output"), cells.get(i).map_or(String::new(), |c| format!("{} {}", c.head, c.body)));
-                (all, Some(label))
+        // The reply reads in the text colour, a step's output muted.
+        let (lines, label, ink) = match &out {
+            Out::Open(i) => {
+                let all = plan.full_output(*i);
+                let label = format!("{} · {}", i18n::t("plan_output"), cells.get(*i).map_or(String::new(), |c| format!("{} {}", c.head, c.body)));
+                (all, Some(label), style::muted())
             }
-            None => (plan.tail(), None),
+            Out::Reply(r) => (reply_lines(r, w - 2.0 * PAD_X), None, style::text()),
+            Out::Step => (plan.live_output(), None, style::muted()),
         };
         let out_h = match label {
             Some(_) => lines.len().clamp(1, OPEN_LINES) as f32 * OUT_LINE,
@@ -844,13 +908,26 @@ impl Shell {
         let body: Vec<gpui::Div> = if lines.is_empty() {
             vec![line_el(i18n::t("plan_no_output"), style::faint())]
         } else {
-            lines.iter().map(|l| line_el(l, style::muted())).collect()
+            lines.iter().map(|l| line_el(l, ink)).collect()
         };
         let output = div()
             .flex()
             .flex_col()
             .when_some(label, |d, label| d.child(line_el(&label, style::text())))
-            .child(div().id("plan-output").h(px(out_h)).flex().flex_col().overflow_y_scroll().children(body));
+            .child(
+                div()
+                    .id("plan-output")
+                    .h(px(out_h))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&plan.out.handle)
+                    .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _w, cx| {
+                        this.island.plan.out.wheel(e);
+                        cx.notify();
+                    }))
+                    .children(body),
+            );
 
         div()
             .size_full()
@@ -1170,6 +1247,26 @@ mod tests {
         assert_eq!(strip_w(6, 1920.0), 6.0 * (CELL_W + CELL_GAP) - CELL_GAP + 2.0 * PAD_X);
         assert_eq!(strip_w(20, 1920.0), STRIP_MAX_W);
         assert_eq!(strip_w(20, 1000.0), 880.0);
+    }
+
+    #[test]
+    fn the_output_area_follows_the_reply_once_the_agent_writes() {
+        let t0 = Instant::now();
+        let mut p = tracking(t0);
+        for id in ["a", "b"] {
+            p.on_update(&json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": "fetch", "status": "completed", "rawOutput": {"output": "page 1\npage 2\npage 3\npage 4"}}), t0);
+        }
+        // No reply yet: the latest step's output, all of it (the area follows its end).
+        assert_eq!(out_of(None, None), Out::Step);
+        assert_eq!(p.live_output().len(), 4);
+        assert_eq!(p.tail(), vec!["page 2", "page 3", "page 4"]);
+        // The agent writes: the reply takes the area, wrapped to its width; an open cell still wins.
+        assert_eq!(out_of(None, Some("  ")), Out::Step);
+        assert_eq!(out_of(None, Some("Here is what I found")), Out::Reply("Here is what I found".into()));
+        assert_eq!(out_of(Some(1), Some("Here is what I found")), Out::Open(1));
+        let lines = reply_lines(&"finding ".repeat(60), 600.0);
+        assert!(lines.len() > OUT_LINES, "a long reply overflows the three lines and scrolls");
+        assert!(lines.iter().all(|l| l.chars().count() as f32 * MONO_11 <= 600.0));
     }
 
     #[test]

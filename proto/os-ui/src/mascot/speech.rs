@@ -5,8 +5,9 @@
 //!   by more than about two seconds.
 //! - Size: `WIDTH` px, at most `LINES` lines; a fourth line scrolls the oldest away a whole line at a
 //!   time.
-//! - A long reply (more than `LIMIT` characters, or code, a list or a table) shows its first two lines
-//!   and a key to the conversation panel, which owns long text.
+//! - A long reply (more than `LIMIT` characters, or code, a list or a table) shows two lines and a
+//!   key to the conversation panel, which owns long text: its newest two while it is read out, its
+//!   first two once it all shows.
 //! - It opens as its outline draws from the tail (`OPEN`), holds `hold` after the reply ends, then the
 //!   outline un-draws back into the tail (`CLOSE`). Reduced motion: it appears and goes at once.
 use std::time::Duration;
@@ -148,13 +149,14 @@ pub fn wrap(text: &str, cols: usize) -> Vec<String> {
     out
 }
 
-/// The lines the bubble shows: the last `LINES` (it scrolls by whole lines), or for a long reply its
-/// first two (a key to the panel takes the third).
-pub fn view(lines: &[String], long: bool) -> Vec<String> {
-    if long {
-        lines.iter().take(LINES - 1).cloned().collect()
-    } else {
-        lines[lines.len().saturating_sub(LINES)..].to_vec()
+/// The lines the bubble shows: the last `LINES` (it scrolls by whole lines). A long reply leaves the
+/// third line to a key to the panel: while it is still being read out (`revealing`) the bubble
+/// follows its newest two lines, once all of it shows it holds its first two.
+pub fn view(lines: &[String], long: bool, revealing: bool) -> Vec<String> {
+    match (long, revealing) {
+        (true, true) => lines[lines.len().saturating_sub(LINES - 1)..].to_vec(),
+        (true, false) => lines.iter().take(LINES - 1).cloned().collect(),
+        (false, _) => lines[lines.len().saturating_sub(LINES)..].to_vec(),
     }
 }
 
@@ -272,8 +274,11 @@ mod tests {
         assert!(is_long("Steps:\n1. one\n2. two"));
         assert!(!is_long("It is 3. Then 4."));
         let lines = wrap(&"kelime ".repeat(40), cols());
-        assert_eq!(view(&lines, true), lines[..2].to_vec());
-        assert_eq!(view(&lines, false), lines[lines.len() - 3..].to_vec());
+        assert_eq!(view(&lines, true, false), lines[..2].to_vec());
+        assert_eq!(view(&lines, false, false), lines[lines.len() - 3..].to_vec());
+        // While a long reply is still read out, the bubble follows its newest lines.
+        assert_eq!(view(&lines, true, true), lines[lines.len() - 2..].to_vec());
+        assert_eq!(view(&lines[..1], true, true), lines[..1].to_vec());
     }
 
     #[test]

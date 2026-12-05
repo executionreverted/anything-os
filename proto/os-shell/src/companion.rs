@@ -10,8 +10,10 @@
 //! The bubble is the one place a reply of the user's own turn shows while it is on (Settings >
 //! Appearance > Speech bubble, with Nib or Oru): the conversation panel then no longer pops up for the
 //! reply or the user's turn (voice.rs `voice_shape`), it opens only when asked (the input, the pointer,
-//! the bubble's key). A long reply (speech.rs `is_long`) shows its first two lines and a key that opens
-//! the conversation. Background turns (the heartbeat, automations) never use the bubble.
+//! the bubble's key). A long reply (speech.rs `is_long`) shows two lines and a key that opens the
+//! conversation: its newest two while it is read out, its first two once it all shows. The Plan Strip
+//! then keeps the step's output and leaves the reply to the bubble (plan.rs `plan_reply`). Background
+//! turns (the heartbeat, automations) never use the bubble.
 //!
 //! Cost: frames only while something moves (mascot.rs `Player::next_frame`, one frame a revealed word,
 //! the bubble's outline drawing in or out); a held picture and a held bubble draw nothing.
@@ -294,7 +296,8 @@ impl Shell {
         .clamp(0.0, 1.0);
         let long = b.long();
         let shown = b.reveal.text(&b.text);
-        let lines = speech::view(&speech::wrap(shown, speech::cols()), long);
+        // A long reply's two lines follow its newest words while it is read out (never its frozen start).
+        let lines = speech::view(&speech::wrap(shown, speech::cols()), long, b.revealing());
         let open = progress >= 1.0 && b.closing.is_none();
         if b.text.trim().is_empty() && b.closing.is_none() {
             return None;

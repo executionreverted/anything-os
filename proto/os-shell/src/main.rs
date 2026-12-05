@@ -45,6 +45,7 @@ mod fallback;
 mod favicon;
 mod fence;
 mod focus;
+mod follow;
 mod fx;
 mod grab;
 mod gravity;
