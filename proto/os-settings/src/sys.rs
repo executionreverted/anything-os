@@ -478,7 +478,7 @@ pub fn fmt_uptime(secs: u64) -> String {
     let h = (secs % 86_400) / 3600;
     let m = (secs % 3600) / 60;
     if d > 0 {
-        format!("{d}D {h:02}:{m:02}")
+        format!("{d} d {h:02}:{m:02}")
     } else {
         format!("{h:02}:{m:02}")
     }

@@ -191,7 +191,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "in_use" => ("In use", "Kullanımda"),
         "not_installed" => ("Not installed", "Kurulu değil"),
         "harness_note" => ("CLI: login and models. acp: what the shell talks to", "CLI: giriş ve modeller. acp: kabuğun konuştuğu program"),
-        "acp_command" => ("Acp command", "Acp komutu"),
+        "acp_command" => ("ACP command", "ACP komutu"),
         "harness_hint" => ("Click to edit, ENTER saves", "Düzenlemek için tıkla, ENTER kaydeder"),
         "default" => ("Default", "Varsayılan"),
         "approve_ask" => ("Ask every time", "Her seferinde sor"),
@@ -208,7 +208,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
             "Her şeye izin ver, ajanın yıkıcı komutları (rm, sudo, pacman) sormadan çalıştırmasına izin verir",
         ),
         "approvals_forgotten" => ("Session approvals forgotten", "Oturum onayları unutuldu"),
-        "min" => ("Min", "Dk"),
+        "min" => ("min", "dk"),
         "model_options" => ("Model & thinking", "Model ve düşünme"),
         "no_prefs" => ("Nothing saved, the harness defaults apply", "Kayıt yok, harness varsayılanları geçerli"),
         "reset" => ("Reset", "Sıfırla"),
@@ -261,9 +261,9 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "opened_terminal" => ("Opened in a terminal", "Terminalde açıldı"),
         "press_enter" => ("Press Enter to close.", "Kapatmak için Enter'a bas."),
         "never" => ("Never", "Asla"),
-        "hour_short" => ("H", "Sa"),
+        "hour_short" => ("h", "sa"),
         "applying" => ("Applying…", "Uygulanıyor…"),
-        "not_found" => ("Not found", "Yok"),
+        "not_found" => ("not found", "yok"),
         "count_workspaces" => ("{} workspaces", "{} çalışma alanı"),
         "count_connected" => ("{} connected", "{} bağlı"),
         "count_set" => ("{} set", "{} ayarlı"),
@@ -1148,6 +1148,7 @@ pub fn tf(key: &'static str, arg: impl std::fmt::Display) -> String {
 }
 
 /// Sentence case for display: the first letter capital (Turkish: i -> İ, ı -> I), the rest as written.
+/// A first word that already mixes cases is a name written its own way ("iCloud", "macOS") and stays.
 pub trait Sentence {
     fn sentence(&self) -> String;
 }
@@ -1156,11 +1157,28 @@ impl Sentence for str {
     fn sentence(&self) -> String {
         let mut chars = self.chars();
         let Some(first) = chars.next() else { return String::new() };
+        let word = self.split(|c: char| c.is_whitespace()).next().unwrap_or("");
+        if first.is_lowercase() && word.chars().skip(1).any(char::is_uppercase) {
+            return self.to_string();
+        }
         let head = match first {
             'i' if lang() == Lang::Tr => "İ".to_string(),
             'ı' => "I".to_string(),
             c => c.to_uppercase().to_string(),
         };
         head + chars.as_str()
+    }
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    use super::Sentence;
+
+    #[test]
+    fn names_written_their_own_way_stay() {
+        assert_eq!("iCloud".sentence(), "iCloud");
+        assert_eq!("iCloud · me@icloud.com".sentence(), "iCloud · me@icloud.com");
+        assert_eq!("synced 2 min ago".sentence(), "Synced 2 min ago");
+        assert_eq!("10 min".sentence(), "10 min");
     }
 }

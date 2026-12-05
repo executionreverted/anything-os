@@ -508,7 +508,7 @@ impl Settings {
                 .flex_col()
                 .gap(px(4.0))
                 .child(div().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(if shown { style::text() } else { style::muted() }).truncate().child(c.name.clone()))
-                .child(ui::label(account).text_color(style::faint()).truncate());
+                .child(ui::mono(account).text_color(style::faint()).truncate());
             let def = {
                 let id = c.id.clone();
                 ui::icon_key(SharedString::from(format!("cal-def-{i}")), Icon::Check, i18n::t(if is_default { "cal_is_default" } else { "cal_make_default" }))

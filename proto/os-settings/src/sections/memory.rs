@@ -101,12 +101,14 @@ impl Settings {
         let mut m = ui::module().child(ui::head(i18n::t("l_memory_list")));
         m = m.child(ui::note(i18n::t(if self.mem.on { "mem_note" } else { "mem_off_note" })));
         let searching = self.field == Some(Field::MemQuery);
-        m = m.child(div().flex().flex_col().gap(px(6.0)).child(ui::label(i18n::t("mem_search"))).child(
+        // Nothing to search yet: no search field, just the line saying so.
+        let has_any = self.mem.list.as_ref().is_some_and(|l| !l.is_empty());
+        m = m.when(has_any, |m| m.child(div().flex().flex_col().gap(px(6.0)).child(ui::label(i18n::t("mem_search"))).child(
             text_box("mem-query", self.input(Field::MemQuery), searching).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.field = Some(Field::MemQuery);
                 cx.notify();
             })),
-        ));
+        )));
         if let Some(msg) = ui::message(&self.mem.msg) {
             m = m.child(msg);
         }

@@ -188,7 +188,7 @@ impl Settings {
         let mut m = ui::module().child(ui::head(i18n::t("harness")));
         for (i, (h, inst)) in HARNESSES.iter().zip(&cfg.installed).enumerate() {
             let current = cfg.cmd.trim() == h.cmd;
-            let found = |ok: bool, what: &str| ui::label(format!("{what} {}", i18n::t(if ok { "found" } else { "not_found" }))).text_color(if ok { style::text() } else { style::faint() });
+            let found = |ok: bool, what: &str| ui::mono(format!("{what} {}", i18n::t(if ok { "found" } else { "not_found" }))).whitespace_nowrap().text_color(if ok { style::text() } else { style::faint() });
             let pick = if current {
                 ui::key(SharedString::from(format!("harness-{i}")), i18n::t("in_use"), true)
             } else if inst.acp {
@@ -204,9 +204,9 @@ impl Settings {
             m = m.child(
                 list_row()
                     .child(ui::dot(current))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(ui::mono(h.name)).child(ui::label(h.cmd).text_color(style::faint())))
-                    .child(div().w(px(90.0)).child(found(inst.cli, h.cli)))
-                    .child(div().w(px(70.0)).child(found(inst.acp, "ACP")))
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(ui::mono(h.name)).child(ui::mono(h.cmd).text_color(style::faint())))
+                    .child(div().w(px(124.0)).flex_none().child(found(inst.cli, h.cli)))
+                    .child(div().w(px(100.0)).flex_none().child(found(inst.acp, "ACP")))
                     .child(pick),
             );
         }

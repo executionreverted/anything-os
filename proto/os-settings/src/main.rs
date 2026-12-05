@@ -40,6 +40,8 @@ mod theme;
 mod timedate;
 mod ui;
 mod wifi;
+#[cfg(test)]
+mod shot;
 
 use catalog::{Hit, SECTIONS};
 use gpui::{

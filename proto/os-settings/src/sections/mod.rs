@@ -309,7 +309,7 @@ impl Settings {
             ui::module()
                 .p(px(8.0))
                 .gap(px(2.0))
-                .when_some(title, |d, t| d.child(div().px(px(14.0)).pt(px(10.0)).pb(px(4.0)).child(ui::label(t).text_color(style::faint()))))
+                .when_some(title, |d, t| d.child(div().px(px(if self.narrow() { 6.0 } else { 12.0 })).pt(px(10.0)).pb(px(4.0)).child(ui::label(t).text_color(style::faint()))))
                 .children(rows),
         );
     }
@@ -357,7 +357,8 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .px(px(if self.narrow() { 10.0 } else { 14.0 }))
+            // The words line up with a plain module's (its 20 or 14 px pad): 8 module pad + 1 border + this.
+            .px(px(if self.narrow() { 5.0 } else { 11.0 }))
             .py(px(10.0))
             .rounded(px(12.0))
             .border_1()
