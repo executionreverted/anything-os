@@ -41,6 +41,11 @@ impl Switcher {
     }
 
     /// The first window shown: the strip keeps the highlight inside it.
+    /// The highlighted window while the strip is up.
+    pub(crate) fn highlighted(&self) -> Option<&OpenWindow> {
+        self.windows.get(self.sel).filter(|_| self.open)
+    }
+
     fn first(&self) -> usize {
         let n = self.windows.len();
         if n <= VISIBLE { 0 } else { self.sel.saturating_sub(VISIBLE / 2).min(n - VISIBLE) }
@@ -211,6 +216,9 @@ impl Shell {
 
     /// The highlighted window's title over a row of tiles (icon, app, workspace).
     pub(crate) fn render_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // The highlighted window glows where it is (cue.rs, bloom.rs); a minimized one is not on screen.
+        let lit = self.island.switcher.highlighted().filter(|w| !w.minimized()).map(|w| w.address.clone());
+        self.glow_switch(lit.as_deref());
         let s = &self.island.switcher;
         let first = s.first();
         let title = s.windows.get(s.sel).map(|w| if w.title.trim().is_empty() { w.class.clone() } else { w.title.clone() }).unwrap_or_default();

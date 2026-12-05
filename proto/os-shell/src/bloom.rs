@@ -67,6 +67,98 @@ pub(crate) fn calm() -> bool {
     look.reduce_motion || look.turbo
 }
 
+/// How fast a window the switcher's highlight left lets its glow go (ms).
+pub(crate) const LEAVE_MS: u64 = 2 * FADE_IN_MS;
+/// Hyprland's window rounding (hyprland.lua `rounding`, the theme's radius): the glow hugs it.
+pub(crate) const WINDOW_R: f32 = 16.0;
+/// How far the glow reaches past the window's edge, and its blur (hyprland.lua's shadow `range`).
+pub(crate) const GLOW_RANGE: f32 = 60.0;
+
+/// No switcher glow: reduce motion, turbo or the Lean tier.
+pub(crate) fn glow_off() -> bool {
+    let look = os_ui::look::look();
+    look.reduce_motion || look.turbo || look.tier == os_ui::look::Tier::Lean
+}
+
+/// The switcher's glow: the window Alt+Tab highlights blooms the way a window the shell takes you to
+/// does (the focus bloom's colour, peak and timing), drawn around the window on the cue overlay while the
+/// focus stays where it is. It follows the highlight: the window it leaves lets its glow go in
+/// `LEAVE_MS`. Nothing at rest.
+#[derive(Default)]
+pub(crate) struct Glow {
+    /// The highlighted window's address (its rect is being read, or it glows).
+    pub want: Option<String>,
+    halos: Vec<Halo>,
+}
+
+struct Halo {
+    key: String,
+    /// x, y, w, h on the overlay surface.
+    rect: [f32; 4],
+    start: Instant,
+    /// When the highlight moved on.
+    left: Option<Instant>,
+}
+
+impl Halo {
+    fn level(&self, now: Instant) -> f32 {
+        match self.left {
+            None => level(now.saturating_duration_since(self.start)),
+            Some(t) => {
+                let base = level(t.saturating_duration_since(self.start));
+                let k = 1.0 - (now.saturating_duration_since(t).as_secs_f32() * 1000.0 / LEAVE_MS as f32).clamp(0.0, 1.0);
+                base * k * k
+            }
+        }
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        match self.left {
+            None => now.saturating_duration_since(self.start) >= Duration::from_millis(BLOOM_MS),
+            Some(t) => now.saturating_duration_since(t) >= Duration::from_millis(LEAVE_MS),
+        }
+    }
+}
+
+impl Glow {
+    /// The highlighted window `key` is at `rect`: it starts glowing (it keeps its glow when it already
+    /// does). Nothing when `off`.
+    pub(crate) fn show(&mut self, key: &str, rect: [f32; 4], now: Instant, off: bool) {
+        for h in self.halos.iter_mut().filter(|h| h.left.is_none() && h.key != key) {
+            h.left = Some(now);
+        }
+        if off {
+            return;
+        }
+        match self.halos.iter_mut().find(|h| h.left.is_none() && h.key == key) {
+            Some(h) => h.rect = rect,
+            None => self.halos.push(Halo { key: key.to_string(), rect, start: now, left: None }),
+        }
+    }
+
+    /// The highlight moved on (or the switcher closed): every glow goes.
+    pub(crate) fn leave(&mut self, now: Instant) {
+        for h in self.halos.iter_mut().filter(|h| h.left.is_none()) {
+            h.left = Some(now);
+        }
+    }
+
+    /// A glow is drawn: the overlay wants frames. Ended ones are dropped.
+    pub(crate) fn animating(&mut self, now: Instant) -> bool {
+        self.halos.retain(|h| !h.done(now));
+        !self.halos.is_empty()
+    }
+
+    pub(crate) fn live(&self) -> bool {
+        !self.halos.is_empty()
+    }
+
+    /// Every glow now: its window's rect and the colour's alpha.
+    pub(crate) fn frame(&self, now: Instant) -> Vec<([f32; 4], f32)> {
+        self.halos.iter().map(|h| (h.rect, PEAK * h.level(now))).filter(|(_, a)| *a > 0.004).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +187,43 @@ mod tests {
         assert_eq!(b.level("gh", after + ms(5000)), 0.0);
         b.changed("gh", after, false);
         assert_eq!(b.level("gh", after + ms(FADE_IN_MS + 10)), 1.0, "the next change blooms again");
+    }
+
+    #[test]
+    fn the_switcher_glow_follows_the_highlight() {
+        let mut g = Glow::default();
+        let t0 = Instant::now();
+        assert!(!g.animating(t0) && g.frame(t0).is_empty(), "nothing at rest");
+        let a = [10.0, 20.0, 400.0, 300.0];
+        g.show("0xa", a, t0, false);
+        assert!(g.animating(t0));
+        let f = g.frame(t0 + ms(FADE_IN_MS + 10));
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].0, a);
+        assert!((f[0].1 - PEAK).abs() < 1e-4, "the focus bloom's peak: {}", f[0].1);
+        // The highlight moves on: the new window glows, the old one lets go fast.
+        let t1 = t0 + ms(FADE_IN_MS + 20);
+        g.show("0xb", [500.0, 20.0, 300.0, 300.0], t1, false);
+        let f = g.frame(t1 + ms(FADE_IN_MS + 10));
+        assert!(f.iter().any(|(r, a)| r[0] == 500.0 && (*a - PEAK).abs() < 1e-4));
+        assert!(f.iter().all(|(r, a)| r[0] != 10.0 || *a < PEAK * 0.3), "the left window fades: {f:?}");
+        assert!(g.frame(t1 + ms(LEAVE_MS + 1)).iter().all(|(r, _)| r[0] == 500.0));
+        // The same window again keeps its glow (no restart), and it is transient.
+        g.show("0xb", [500.0, 20.0, 300.0, 300.0], t1 + ms(200), false);
+        assert!(!g.animating(t1 + ms(BLOOM_MS + 1)), "a held highlight does not glow forever");
+        // The switcher closes: the glow goes at once.
+        let t2 = t1 + ms(5000);
+        g.show("0xc", a, t2, false);
+        g.leave(t2 + ms(50));
+        assert!(!g.animating(t2 + ms(50 + LEAVE_MS)));
+    }
+
+    #[test]
+    fn no_switcher_glow_when_it_is_off() {
+        let mut g = Glow::default();
+        let t0 = Instant::now();
+        g.show("0xa", [0.0, 0.0, 100.0, 100.0], t0, true);
+        assert!(!g.animating(t0) && g.frame(t0 + ms(FADE_IN_MS)).is_empty());
     }
 
     #[test]

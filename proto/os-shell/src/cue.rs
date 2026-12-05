@@ -367,6 +367,8 @@ pub(crate) struct Cues {
     /// The desktop surface's size.
     pub view: (f32, f32),
     pub surface: Surface,
+    /// The window switcher's glow on the highlighted window (bloom.rs), drawn on the Over surface.
+    pub glow: crate::bloom::Glow,
 }
 
 impl Cues {
@@ -458,15 +460,51 @@ pub(crate) fn window(address: &str, cue: Cue) {
     if tier() == Tier::Off {
         return;
     }
-    let Some(w) = crate::hyprws::read_windows().and_then(|ws| ws.into_iter().find(|w| same(&w.address, address))) else { return };
+    if let Some((address, r)) = window_on_screen(address) {
+        post(Target::window(&address, r), cue);
+    }
+}
+
+/// The window at `address` and its rect on the overlay surface, read from Hyprland now (worker threads
+/// only). None for a window on a workspace that is not shown.
+fn window_on_screen(address: &str) -> Option<(String, [f32; 4])> {
+    let w = crate::hyprws::read_windows()?.into_iter().find(|w| same(&w.address, address))?;
     let monitors = crate::hyprws::read_monitors().unwrap_or_default();
     let m = monitors.iter().find(|m| m.id == w.monitor);
     if m.is_some_and(|m| m.active_ws != w.ws) {
-        return;
+        return None;
     }
     let (mx, my) = m.map_or((0.0, 0.0), |m| (m.rect.0, m.rect.1));
     let (x, y, ww, wh) = w.rect;
-    post(Target::window(&w.address, [x - mx, y - my, ww, wh]), cue);
+    Some((w.address, [x - mx, y - my, ww, wh]))
+}
+
+/// The switcher's highlighted window and its rect, read off the UI thread.
+static GLOW_POSTED: Mutex<Option<(String, [f32; 4])>> = Mutex::new(None);
+
+/// Paints the switcher's glows: the focus bloom's soft agent-blue light around each window, outside its
+/// border only (never over its content): a blurred shadow of the window's rounded rect, seen through
+/// four strips around it.
+fn paint_glows(glows: Vec<([f32; 4], f32)>) -> AnyElement {
+    use crate::bloom::{GLOW_RANGE, WINDOW_R};
+    let blue = style::agent();
+    let mut root = div().absolute().top_0().left_0().size_full();
+    for ([x, y, w, h], a) in glows {
+        let r = GLOW_RANGE;
+        // (strip x, y, w, h) around the window.
+        for [sx, sy, sw, sh] in [[x - r, y - r, w + 2.0 * r, r], [x - r, y + h, w + 2.0 * r, r], [x - r, y, r, h], [x + w, y, r, h]] {
+            let light = div()
+                .absolute()
+                .left(px(x - sx))
+                .top(px(y - sy))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(WINDOW_R))
+                .shadow(vec![gpui::BoxShadow { color: Rgba { a, ..blue }.into(), offset: point(px(0.0), px(0.0)), blur_radius: px(r / 2.0), spread_radius: px(0.0), inset: false }]);
+            root = root.child(div().absolute().left(px(sx)).top(px(sy)).w(px(sw)).h(px(sh)).overflow_hidden().child(light));
+        }
+    }
+    root.into_any_element()
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -531,7 +569,36 @@ impl Shell {
     /// Takes the cues other threads posted. True when one started.
     pub(crate) fn drain_cues(&mut self) -> bool {
         let posted = std::mem::take(&mut *POSTED.lock().unwrap_or_else(|e| e.into_inner()));
-        posted.into_iter().fold(false, |any, (t, c)| self.cue(t, c) | any)
+        let mut any = posted.into_iter().fold(false, |any, (t, c)| self.cue(t, c) | any);
+        if let Some((address, r)) = GLOW_POSTED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let glow = &mut self.desk.cues.glow;
+            if self.island.switcher.open && glow.want.as_deref().is_some_and(|w| same(w, &address)) {
+                glow.show(&address, r, Instant::now(), crate::bloom::glow_off());
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The switcher's highlight is on `address` (None: on nothing, or the switcher closed): the glow
+    /// follows it. The window's rect is read off the UI thread; a window not on screen does not glow.
+    pub(crate) fn glow_switch(&mut self, address: Option<&str>) {
+        let glow = &mut self.desk.cues.glow;
+        if glow.want.as_deref() == address {
+            return;
+        }
+        glow.want = address.map(str::to_string);
+        glow.leave(Instant::now());
+        let Some(address) = address.map(str::to_string) else { return };
+        if crate::bloom::glow_off() {
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Some(found) = window_on_screen(&address) {
+                *GLOW_POSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+                crate::wake::poke();
+            }
+        });
     }
 
     /// A tile is about to go: it dissolves where it was drawn.
@@ -614,7 +681,11 @@ impl Shell {
 
     /// The shared ticker: opens the overlay surface while a window cue plays (it removes itself).
     pub(crate) fn sync_cue_layer(&mut self, cx: &mut Context<Self>) {
-        if self.dock_window.is_none() || self.desk.cues.surface != Surface::Closed || !self.desk.cues.live_on(Layer::Over) {
+        if !self.island.switcher.open && self.desk.cues.glow.want.is_some() {
+            self.glow_switch(None);
+        }
+        let glows = self.desk.cues.glow.live();
+        if self.dock_window.is_none() || self.desk.cues.surface != Surface::Closed || !(self.desk.cues.live_on(Layer::Over) || glows) {
             return;
         }
         self.desk.cues.surface = Surface::Opening;
@@ -640,9 +711,9 @@ impl Render for CueView {
             self.region = true;
         }
         let now = Instant::now();
-        let (paints, busy) = self.shell.update(cx, |s, _| {
-            let busy = s.desk.cues.animating(Layer::Over, now);
-            (s.desk.cues.frame(Layer::Over, now, |a| s.cue_rect(a)), busy)
+        let (paints, glows, busy) = self.shell.update(cx, |s, _| {
+            let busy = s.desk.cues.animating(Layer::Over, now) | s.desk.cues.glow.animating(now);
+            (s.desk.cues.frame(Layer::Over, now, |a| s.cue_rect(a)), s.desk.cues.glow.frame(now), busy)
         });
         if busy {
             self.idle = None;
@@ -668,6 +739,9 @@ impl Render for CueView {
             }
         }
         let mut root = div().size_full().relative();
+        if !glows.is_empty() {
+            root = root.child(paint_glows(glows));
+        }
         if !paints.is_empty() {
             root = root.child(paint_layer(paints));
         }
