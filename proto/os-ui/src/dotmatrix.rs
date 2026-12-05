@@ -366,6 +366,19 @@ pub const MODELS: [u16; 9] = [
     0b000000000,
 ];
 
+/// A strip of film cut in two, its sprocket rows above and below (the video editor).
+pub const CUT: [u16; 9] = [
+    0b111101111,
+    0b101101101,
+    0b111101111,
+    0b100101001,
+    0b100101001,
+    0b100101001,
+    0b111101111,
+    0b101101101,
+    0b111101111,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
