@@ -1,5 +1,6 @@
 //! Interface preferences in ~/.config/os/settings.json, the file the shell, os-ui and the sound engine
 //! read: "theme" (paper | graphite | signal, os-ui's colours), "look" (auto | full | lean, os-ui's tier), "reduce_motion",
+//! "transition_fx" (the shell's attention cues, os-shell cue.rs; on when absent),
 //! "performance" (balanced | turbo, os-ui perf.rs; Hyprland reads it too), "ui_sounds" (quiet | full | off),
 //! "ui_sound_level" (0.0..1.0), "key_clicks", "clipboard_history" (os-ctl clip store reads it) and the
 //! desktop cleanup the shell runs (keep.rs): "desktop_cleanup" (off | daily | weekly | custom) with
@@ -31,12 +32,15 @@ pub const FOCUS_DEFAULT: &str = "50";
 pub const BACKDROP_MODES: [&str; 8] = ["heartbeat", "gradient", "aquarium", "jellyfish", "blob", "logo", "penguin", "spin"];
 pub const BACKDROP_PALETTES: [&str; 4] = ["theme", "ocean", "rose", "sunset"];
 pub const BACKDROP_MOTION_DEFAULT: u64 = 50;
+/// The shell's attention cues (os-shell cue.rs `KEY`).
+pub const TRANSITION_FX: &str = "transition_fx";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub theme: String,
     pub look: String,
     pub reduce_motion: bool,
+    pub transition_fx: bool,
     pub performance: String,
     pub ui_sounds: String,
     pub ui_sound_level: f64,
@@ -69,6 +73,7 @@ pub fn from_value(v: &Value) -> Prefs {
         theme: pick("theme", &THEMES, "paper"),
         look: pick("look", &LOOKS, "auto"),
         reduce_motion: v["reduce_motion"].as_bool().unwrap_or(false),
+        transition_fx: v[TRANSITION_FX].as_bool().unwrap_or(true),
         performance: pick("performance", &PERFORMANCES, "balanced"),
         ui_sounds: pick("ui_sounds", &UI_SOUNDS, "quiet"),
         ui_sound_level: v["ui_sound_level"].as_f64().unwrap_or(DEFAULT_SOUND_LEVEL).clamp(0.0, 1.0),
@@ -147,6 +152,8 @@ mod tests {
         let p = from_value(&json!({}));
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks, p.reduce_motion), ("auto", "quiet", 0.6, false, false));
         assert_eq!(p.performance, "balanced");
+        assert!(p.transition_fx, "transition effects are on by default");
+        assert!(!from_value(&json!({TRANSITION_FX: false})).transition_fx);
         assert_eq!(from_value(&json!({"performance": "turbo"})).performance, "turbo");
         assert_eq!(from_value(&json!({"performance": "warp"})).performance, "balanced");
         for k in PERFORMANCES {

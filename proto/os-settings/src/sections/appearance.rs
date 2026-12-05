@@ -1,5 +1,5 @@
 //! Appearance: the colour theme (three swatch cards), the performance mode (balanced or turbo, os-ui
-//! perf.rs), the look tier and reduce motion, the dock's companion and its speech bubble (settings.json,
+//! perf.rs), the look tier, reduce motion and the shell's transition effects, the dock's companion and its speech bubble (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
 //! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame).
 use super::{opts, Body, Ctl, Val};
@@ -28,7 +28,7 @@ impl Settings {
 
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
-        self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion"], cx);
+        self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion", "transition_fx"], cx);
         self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_motion", "backdrop_palette"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
@@ -43,6 +43,9 @@ impl Settings {
             ),
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
+            // Reduce motion and turbo already silence them.
+            "transition_fx" if self.prefs.reduce_motion || self.prefs.performance == "turbo" => Ctl::Off(i18n::t("transition_fx_off").to_string()),
+            "transition_fx" => Ctl::Toggle(self.prefs.transition_fx),
             "companion" => Ctl::Choice(opts(&[("nib", "companion_nib"), ("oru", "companion_oru"), ("orb", "companion_orb")]), self.prefs.companion.clone()),
             // The bubble belongs to a character; the dial keeps the conversation panel.
             "companion_bubble" if self.prefs.companion == "orb" => Ctl::Off(i18n::t("companion_bubble_orb").to_string()),
@@ -115,6 +118,11 @@ impl Settings {
             ("reduce_motion", Val::Bool(b)) => {
                 self.prefs.reduce_motion = b;
                 self.row_work(id, None, cx, move || prefs::set("reduce_motion", json!(b)), |_, _| os_ui::look::invalidate());
+            }
+            // The shell reads it from settings.json at its next cue.
+            ("transition_fx", Val::Bool(b)) => {
+                self.prefs.transition_fx = b;
+                self.row_work(id, None, cx, move || prefs::set(prefs::TRANSITION_FX, json!(b)), |_, _| {});
             }
             // The backdrop watches settings.json and redraws in its new mode by itself (os-backdrop theme.rs).
             ("backdrop_mode", Val::Pick(m)) => {

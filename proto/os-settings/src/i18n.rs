@@ -537,6 +537,12 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "h_look" => ("Lean drops blur and glow for slower machines; Auto picks by hardware.", "Sade, yavaş makineler için bulanıklık ve parıltıyı kapatır; Otomatik donanıma göre seçer."),
         "l_reduce_motion" => ("Reduce motion", "Hareketi azalt"),
         "h_reduce_motion" => ("Panels appear at once instead of moving.", "Paneller hareket etmeden hemen belirir."),
+        "l_transition_fx" => ("Transition effects", "Geçiş efektleri"),
+        "h_transition_fx" => (
+            "A short ring of dots marks a new window, a failed action or a notification as it arrives.",
+            "Kısa bir nokta halkası yeni bir pencereyi, başarısız bir işlemi ya da gelen bir bildirimi gösterir.",
+        ),
+        "transition_fx_off" => ("Off while motion is reduced", "Hareket azaltılmışken kapalı"),
         "l_font_size" => ("Text size", "Yazı boyutu"),
         "h_font_size" => ("Interface and app text.", "Arayüz ve uygulama yazıları."),
         "l_font_mono_size" => ("Monospace text size", "Eş aralıklı yazı boyutu"),
