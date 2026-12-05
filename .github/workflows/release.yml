@@ -99,3 +99,70 @@ jobs:
           # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$VERSION" --notes-file changelog.txt $PRE \
             dist/manifest.json dist/manifest.json.minisig "dist/os-$VERSION.tar.gz"
+
+  # DRAFT: the bootable dist image (image/build-image.sh --dist), split into parts under GitHub's 2 GiB
+  # per-asset limit (image/package-dist.sh), kept as a workflow artifact and attached to the release.
+  #
+  # Off until the owner turns it on: set the repository VARIABLE (not a secret) DIST_IMAGE=1 and register
+  # a self-hosted runner with the labels below. Why self-hosted: the build needs root, loop devices with
+  # partition nodes (losetup -P -> /dev/loopNp1..p4), btrfs and pacstrap. GitHub's hosted runners give
+  # root, but inside a container (needed for Arch's pacstrap) the loop partition nodes do not appear
+  # without udev, so this job runs on an Arch Linux machine directly.
+  # The runner machine needs: arch-install-scripts, btrfs-progs, dosfstools, gptfdisk, util-linux, xz,
+  # the Rust toolchain and the build libraries of the release job, ~25 GB free, and passwordless sudo
+  # for the runner's account (only build-image.sh and the cleanup run as root).
+  # Security: a self-hosted runner on a public repository must never run workflows from pull requests
+  # or forks. This job runs only for v* tags pushed to this repository; put the runner in a runner
+  # group limited to this workflow (Settings > Actions > Runner groups).
+  dist-image:
+    needs: release
+    if: vars.DIST_IMAGE == '1'
+    runs-on: [self-hosted, linux, x64, os-image]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from the tag
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          case "$V" in *[!0-9A-Za-z.-]*|'') echo "bad tag $GITHUB_REF_NAME" >&2; exit 1 ;; esac
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Refuse to build without the public key
+        run: test -s image/rootfs/etc/os/update.pub || { echo "commit image/rootfs/etc/os/update.pub first" >&2; exit 1; }
+
+      - name: Build the release binaries (as image/build-shell-linux.sh)
+        run: |
+          MAXLINES=400 OS_ROOT="$GITHUB_WORKSPACE" OS_TARGET="$RUNNER_TEMP/target" bash image/build-shell-linux.sh
+          for p in os-shell os-mcp os-term os-files os-settings os-agents os-ws os-backdrop os-proof os-update os-stt; do
+            test -x "$RUNNER_TEMP/target/release/$p" || { echo "missing $p" >&2; exit 1; }
+          done
+
+      - name: Build the dist image (root)
+        run: |
+          sudo env OS_WORK="$RUNNER_TEMP/os-build" OS_BIN_DIR="$RUNNER_TEMP/target/release" \
+            bash image/build-image.sh --dist
+
+      - name: Compress and split
+        run: bash image/package-dist.sh "$RUNNER_TEMP/os-build/out/os-dist.img" dist-image "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-${{ env.VERSION }}-image
+          path: dist-image/
+          retention-days: 7
+          compression-level: 0
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist-image/* --clobber
+
+      - name: Remove the raw image and the build output
+        if: always()
+        run: |
+          case "$RUNNER_TEMP" in /*/_temp) ;; *) echo "unexpected RUNNER_TEMP: $RUNNER_TEMP" >&2; exit 1 ;; esac
+          # Unmount whatever a failed build left; never rm -r the mount point (it may still hold the image).
+          sudo umount -R "$RUNNER_TEMP/os-build/mnt" 2>/dev/null || true
+          sudo rm -f "$RUNNER_TEMP/os-build/out/os-dist.img"
+          rm -rf "$RUNNER_TEMP/target" dist-image
