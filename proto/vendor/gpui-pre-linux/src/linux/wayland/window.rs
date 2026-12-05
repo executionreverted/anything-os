@@ -1,3 +1,15 @@
+// PATCHED copy of gpui-pre-linux 0.3.15 (also layer_shell.rs). Layer surfaces now follow their
+// output's size:
+//
+// - An axis anchored to both of its edges requests size 0, at creation and on every later
+//   `set_size` (`layer_shell::layer_size_request`), so the compositor stretches the surface and
+//   sends the new size in a configure when the output's mode changes. Upstream requested the
+//   window's bounds on every configure, pinning the surface to the size it opened at.
+// - A configure axis of 0 keeps the current size on that axis instead of dropping the whole
+//   configure size (`layer_shell::layer_configured_size`).
+// - `PlatformWindow::resize` on a layer surface commits the size request and leaves the buffer
+//   resize to the configure reply. Upstream left the request uncommitted and resized the buffer at
+//   once, so a configure still carrying the old size could undo the resize.
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
@@ -177,7 +189,9 @@ impl WaylandSurfaceState {
 
             let width = f32::from(params.bounds.size.width);
             let height = f32::from(params.bounds.size.height);
-            layer_surface.set_size(width as u32, height as u32);
+            let (width, height) =
+                super::layer_shell::layer_size_request(options.anchor, width as u32, height as u32);
+            layer_surface.set_size(width, height);
 
             layer_surface.set_anchor(super::layer_shell::wayland_anchor(options.anchor));
             layer_surface.set_keyboard_interactivity(
@@ -433,9 +447,14 @@ impl WaylandSurfaceState {
             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.set_window_geometry(x, y, width, height);
             }
-            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
+            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+                layer_surface,
+                anchor,
+            }) => {
                 // cannot set window position of a layer surface
-                layer_surface.set_size(width as u32, height as u32);
+                let (width, height) =
+                    super::layer_shell::layer_size_request(*anchor, width as u32, height as u32);
+                layer_surface.set_size(width, height);
             }
             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.set_window_geometry(x, y, width, height);
@@ -1358,15 +1377,11 @@ impl WaylandWindowStatePtr {
                 height,
                 serial,
             } => {
-                let size = if width == 0 || height == 0 {
-                    None
-                } else {
-                    Some(size(px(width as f32), px(height as f32)))
-                };
-
                 let mut state = self.state.borrow_mut();
+                let size =
+                    super::layer_shell::layer_configured_size(width, height, state.bounds.size);
                 state.in_progress_configure = Some(InProgressConfigure {
-                    size,
+                    size: Some(size),
                     fullscreen: false,
                     maximized: false,
                     resizing: false,
@@ -1800,6 +1815,18 @@ impl PlatformWindow for WaylandWindow {
                     .surface_state
                     .reposition_popup(&state.globals, size, parent_geometry);
             }
+            return;
+        }
+
+        // A layer surface's size is the compositor's: the request is double-buffered, so commit
+        // it now, and the configure reply drives the buffer resize. Resizing ahead of the reply
+        // would let a configure still carrying the old size undo it. Axes anchored to both edges
+        // stay stretched whatever the request says.
+        if matches!(state.surface_state, WaylandSurfaceState::LayerShell(_)) {
+            let width = f32::from(size.width).max(1.0) as i32;
+            let height = f32::from(size.height).max(1.0) as i32;
+            state.surface_state.set_geometry(0, 0, width, height);
+            state.surface.commit();
             return;
         }
 

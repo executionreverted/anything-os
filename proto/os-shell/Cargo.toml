@@ -58,3 +58,8 @@ os-docs = { path = "../os-docs" }
 os-fx = { path = "../os-fx" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).
 zbus = "5"
+
+# Layer surfaces that follow their output's size (stretched axes, a committed resize): a patched
+# copy of the Wayland backend; the patch is described at the top of its wayland/window.rs.
+[patch.crates-io]
+gpui-pre-linux = { path = "../vendor/gpui-pre-linux" }
