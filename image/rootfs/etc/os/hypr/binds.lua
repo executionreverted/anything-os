@@ -399,13 +399,13 @@ local function bind_actions(collect)
 end
 bind_actions(true)
 
--- Releasing the switch modifier commits. Hyprland matches a release against the submap its key was
--- pressed in, and the modifier went down before the first Tab entered os-switch, so a release bind inside
--- the submap never fires: these are submap-universal, do nothing outside os-switch, and never consume.
--- They are transparent too: when a bind fires (Alt+Tab), Hyprland shadows every other bind whose key is
--- still held, and Alt is held, so a plain release bind on ALT_L was shadowed and never ran (the strip
--- stayed up until Enter). When the submap cannot be read, the shell is told and decides: it commits only
--- while the strip is up and leaves the submap itself (os-shell switcher.rs).
+-- Releasing the switch modifier commits. Bind matching cannot be trusted with that release: the
+-- modifier went down before the first Tab entered os-switch, and once Alt+Tab fired, Hyprland 0.57
+-- dropped the release bind on Alt even when it was transparent (the strip stayed up until Enter). The
+-- raw key event comes before any bind is matched, so the release is read there: an xkb keycode and a
+-- state (0 up, 1 down). The release binds stay only for a Hyprland without the event.
+local MOD_CODES = { ALT = { 64, 108 }, SUPER = { 133, 134 }, CTRL = { 37, 105 } }
+local MOD_KEYS = { ALT = { "ALT_L", "ALT_R" }, SUPER = { "SUPER_L", "SUPER_R" }, CTRL = { "Control_L", "Control_R" } }
 local function on_switch_release()
     local ok, current = pcall(hl.get_current_submap)
     if ok and current == "os-switch" then
@@ -414,15 +414,28 @@ local function on_switch_release()
         hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " switch release"))
     end
 end
-local released = {}
+local release_codes = {}
+local switch_mods = {}
 for _, combo in ipairs(switch_keys) do
     local mods = split(combo):upper()
-    for mod, keys in pairs({ ALT = { "ALT_L", "ALT_R" }, SUPER = { "SUPER_L", "SUPER_R" }, CTRL = { "Control_L", "Control_R" } }) do
-        if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not released[mod] then
-            released[mod] = true
-            for _, key in ipairs(keys) do
-                bind(key, on_switch_release, { release = true, ignore_mods = true, submap_universal = true, non_consuming = true, transparent = true })
+    for mod, codes in pairs(MOD_CODES) do
+        if (" " .. mods .. " "):find("[ +]" .. mod .. "[ +]") and not switch_mods[mod] then
+            switch_mods[mod] = true
+            for _, code in ipairs(codes) do
+                release_codes[code] = true
             end
+        end
+    end
+end
+local key_event = type(hl.on) == "function" and pcall(hl.on, "input.keyboard.key", function(code, _, state)
+    if state == 0 and release_codes[code] then
+        on_switch_release()
+    end
+end)
+if not key_event then
+    for mod in pairs(switch_mods) do
+        for _, key in ipairs(MOD_KEYS[mod]) do
+            bind(key, on_switch_release, { release = true, ignore_mods = true, submap_universal = true, non_consuming = true, transparent = true })
         end
     end
 end

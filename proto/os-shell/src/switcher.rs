@@ -328,11 +328,14 @@ mod tests {
     }
 
     #[test]
-    fn the_release_binds_cannot_be_shadowed() {
-        // Alt+Tab firing shadows every bind whose key is still held (Alt): only a transparent release
-        // bind still runs when Alt comes up.
+    fn the_release_is_read_before_any_bind() {
+        // Alt+Tab firing made Hyprland drop the release bind on Alt: the raw key event (before binds) commits.
         let binds = include_str!("../../../image/rootfs/etc/os/hypr/binds.lua");
-        let line = binds.lines().find(|l| l.contains("bind(key, on_switch_release")).expect("the release bind");
+        assert!(binds.contains("hl.on, \"input.keyboard.key\""), "the release comes from the key event");
+        assert!(binds.contains("state == 0 and release_codes[code]"));
+        assert!(binds.contains("ALT = { 64, 108 }"), "Alt's xkb keycodes");
+        // Without the event, the transparent release binds are the fallback.
+        let line = binds.lines().find(|l| l.contains("bind(key, on_switch_release")).expect("the fallback release bind");
         for flag in ["release = true", "ignore_mods = true", "submap_universal = true", "non_consuming = true", "transparent = true"] {
             assert!(line.contains(flag), "{flag}: {line}");
         }
