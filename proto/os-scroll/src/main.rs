@@ -18,8 +18,8 @@ use gpui::{
 use i18n::t;
 use os_ui::md;
 use os_docs::{Meta, Store};
-use os_ui::icons::{icon, tip, Icon};
-use os_ui::style;
+use os_ui::icons::Icon;
+use os_ui::kit::{self, Key};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,7 +28,6 @@ use std::time::{Duration, Instant};
 const MARK: Duration = Duration::from_millis(2400);
 /// How long the copy key shows its check.
 const COPIED: Duration = Duration::from_millis(1200);
-const HEAD_H: f32 = 44.0;
 /// One arrow key's scroll (px).
 const STEP: f32 = 64.0;
 
@@ -158,71 +157,44 @@ impl Scroll {
         cx.stop_propagation();
     }
 
-    /// A header key: 24 px, icon-first, its words in the tooltip.
-    fn key(id: &'static str, glyph: Icon, ink: gpui::Rgba, lit: bool, words: &'static str) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(6.0))
-            .bg(if lit { style::key_hover() } else { style::key() })
-            .border_1()
-            .border_color(if lit { style::edge_lit() } else { style::edge() })
-            .cursor_pointer()
-            .hover(|s| s.border_color(style::edge_lit()))
-            .tooltip(tip(words))
-            .child(icon(glyph, 13.0, ink))
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mono = |size: f32, color: gpui::Rgba, text: String| div().flex_none().whitespace_nowrap().font_family(style::mono()).text_size(px(size)).text_color(color).child(text);
+    /// os-files' header: the focus dot, the document with its version and time as quiet info, pin
+    /// (latched while pinned), show in Files, copy (latched for a moment once copied), the window keys.
+    /// Dragging the strip moves the window.
+    fn header(&self, focused: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let copied = self.copied.is_some_and(|c| c.elapsed() < COPIED);
         let pinned = self.meta.pinned;
-        div()
+        kit::title_strip(focused)
             .id("head")
-            .h(px(HEAD_H))
-            .flex_none()
-            .px(px(14.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
             .on_mouse_down(MouseButton::Left, |_e, window, _cx| window.start_window_move())
-            .child(icon(Icon::ScrollText, 14.0, style::muted()))
-            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(self.meta.title.clone()))
-            .child(mono(10.0, style::text(), format!("V{}", self.version)))
-            .child(mono(10.0, style::faint(), stamp(self.meta.updated)))
-            .child(div().w(px(4.0)))
+            .child(kit::doc_name(Icon::ScrollText, self.meta.title.clone()))
+            .child(kit::quiet(format!("V{}", self.version)))
+            .child(kit::quiet(stamp(self.meta.updated)))
+            .child(kit::spacer())
             .child(
-                Self::key("pin", if pinned { Icon::PinOff } else { Icon::Pin }, style::text(), pinned, if pinned { t("unpin") } else { t("pin") })
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _e, _w, cx| {
-                        cx.stop_propagation();
-                        this.toggle_pin(cx);
-                    })),
+                kit::cluster()
+                    .child(Key::new("pin", if pinned { Icon::PinOff } else { Icon::Pin }, if pinned { t("unpin") } else { t("pin") }).on(pinned).el().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.toggle_pin(cx);
+                        }),
+                    ))
+                    .child(Key::new("files", Icon::FolderOpen, t("files")).el().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.show_in_files();
+                        }),
+                    ))
+                    .child(Key::new("copy", if copied { Icon::Check } else { Icon::Copy }, if copied { t("copied") } else { t("copy") }).keys("CTRL C").on(copied).el().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.copy(cx);
+                        }),
+                    )),
             )
-            .child(Self::key("files", Icon::FolderOpen, style::text(), false, t("files")).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    cx.stop_propagation();
-                    this.show_in_files();
-                }),
-            ))
-            .child(Self::key("copy", if copied { Icon::Check } else { Icon::Copy }, style::text(), copied, if copied { t("copied") } else { t("copy") }).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _e, _w, cx| {
-                    cx.stop_propagation();
-                    this.copy(cx);
-                }),
-            ))
-            .child(
-                // red: DESTRUCTIVE (only while hovered, like the window controls)
-                Self::key("close", Icon::Close, style::muted(), false, t("close")).hover(|s| s.border_color(style::red())).on_mouse_down(MouseButton::Left, |_e, window, cx| {
-                    cx.stop_propagation();
-                    window.remove_window();
-                }),
-            )
+            .child(kit::window_keys())
     }
 }
 
@@ -254,11 +226,12 @@ impl gpui::Render for Scroll {
             .bg(os_ui::chrome::window_fill())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.header(cx))
+            .child(self.header(window.is_window_active(), cx))
             .child(
-                div().flex_1().min_h_0().mx(px(8.0)).mb(px(8.0)).rounded(px(8.0)).overflow_hidden().bg(sheet::paper()).border_1().border_color(sheet::seam()).child(
+                // The sheet: os-files' pane on the padded body, printed paper in every theme.
+                div().flex_1().min_h_0().p(px(kit::m::BODY_PAD)).child(kit::pane().size_full().overflow_hidden().bg(sheet::paper()).border_color(sheet::seam()).child(
                     div().id("sheet").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().w_full().flex().justify_center().child(body)),
-                ),
+                )),
             )
     }
 }

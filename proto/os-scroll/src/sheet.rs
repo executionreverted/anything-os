@@ -2,36 +2,36 @@
 //! theme (a printed page on the instrument), warm off-white with graphite ink; colour only marks what a
 //! new version brought (the action orange, fading).
 use os_ui::md::{Align, Block, Marker};
-use gpui::{div, font, prelude::*, px, rgb, rgba, Div, Font, FontWeight, Rgba, StyledText};
+use gpui::{div, font, prelude::*, px, rgb, Div, Font, FontWeight, Rgba, StyledText};
 use os_ui::icons::{icon, Icon};
-use os_ui::style;
+use os_ui::style::{self, PAPER};
 
 /// The reading column's width and the sheet's margins.
 const COLUMN: f32 = 620.0;
 const BODY: f32 = 15.0;
 const LEADING: f32 = 25.0;
 
+// The sheet's colours are the Paper theme's tokens whatever the theme: a printed page.
 pub fn paper() -> Rgba {
-    rgb(0xF4F1E8)
+    rgb(PAPER.raised)
 }
 pub fn seam() -> Rgba {
-    rgb(0xD9D3C5)
+    rgb(PAPER.seam)
 }
 fn ink() -> Rgba {
-    rgb(0x151513)
+    rgb(PAPER.ink)
 }
 fn ink2() -> Rgba {
-    rgb(0x4E4C46)
+    rgb(PAPER.ink2)
 }
 fn ink3() -> Rgba {
-    rgb(0x77746B)
+    rgb(PAPER.ink3)
 }
 fn well() -> Rgba {
-    rgb(0xEAE5D8)
+    rgb(PAPER.panel)
 }
 fn mark(a: f32) -> Rgba {
-    let c = rgba(0xFF5F1F00);
-    Rgba { a: a.clamp(0.0, 1.0), ..c }
+    Rgba { a: a.clamp(0.0, 1.0), ..rgb(PAPER.action) }
 }
 
 /// One block's inline text as styled runs.
