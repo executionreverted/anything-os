@@ -334,6 +334,14 @@ hl.window_rule({
     center = true,
     size = { 720, "(monitor_h*0.8)" },
 })
+-- A note of the user's vault (os-note: the second brain's reader) floats the same way; Esc closes it.
+hl.window_rule({
+    name = "os-note",
+    match = { class = "^(os-note)$" },
+    float = true,
+    center = true,
+    size = { 720, "(monitor_h*0.8)" },
+})
 -- Settings floats over the tiled windows like a panel (the desktop tiles stay under every window).
 hl.window_rule({
     name = "os-float-settings",

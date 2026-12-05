@@ -1,0 +1,17 @@
+[package]
+name = "os-note"
+version = "0.1.0"
+edition = "2021"
+
+# The note view: one note of the user's vault (os-notes, the second brain Obsidian also opens), read in
+# the OS's look: wikilinks that navigate, tags, task boxes that tick the file, backlinks at the foot.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
+os-ui = { path = "../os-ui" }
+os-notes = { path = "../os-notes" }
+serde_json = "1"
+# Wakes the UI from the file watcher.
+async-channel = "2"
+env_logger = "0.11"
+log = "0.4"

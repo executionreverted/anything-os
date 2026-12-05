@@ -162,7 +162,7 @@ echo "== shell binary"
 install -m 755 "$SHELL_BIN" "$MNT/usr/local/bin/os-shell"
 install -m 755 "$(dirname "$SHELL_BIN")/os-mcp" "$MNT/usr/local/bin/os-mcp"
 # os-stt: on-device dictation. Its speech models are not part of the image (Settings > Sound downloads one).
-for app in os-bay os-term os-files os-settings os-agents os-scroll os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor; do
+for app in os-bay os-term os-files os-settings os-agents os-scroll os-note os-ws os-sound os-backdrop os-proof os-update os-stt os-bell os-view os-monitor; do
   [ -f "$(dirname "$SHELL_BIN")/$app" ] && install -m 755 "$(dirname "$SHELL_BIN")/$app" "$MNT/usr/local/bin/$app"
 done
 
