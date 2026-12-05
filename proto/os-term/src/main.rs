@@ -35,6 +35,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod bellwatch;
+#[cfg(test)]
+mod shot;
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 const MIN_FONT_SIZE: f32 = 8.0;
@@ -1198,7 +1200,7 @@ impl Render for TermView {
                     .items_center()
                     .gap(px(kit::m::STATUS_GAP))
                     .children(scroll_ind)
-                    .when(fs != DEFAULT_FONT_SIZE, |d| d.child(kit::quiet(format!("{}PX", fs as u32))))
+                    .when(fs != DEFAULT_FONT_SIZE, |d| d.child(kit::quiet(format!("{} px", fs as u32))))
                     .child(kit::quiet(format!("{cols}×{nrows}"))),
             )
             .child(kit::window_keys());
