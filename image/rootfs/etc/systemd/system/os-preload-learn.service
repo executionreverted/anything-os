@@ -2,6 +2,8 @@
 Description=Record which programs and libraries the session uses, for os-preload
 Documentation=file:/usr/lib/os/bin/os-preload
 ConditionMemory=>=7500M
+# Not on battery: the learning pass reads a lot from disk; it runs again plugged in.
+ConditionACPower=true
 
 [Service]
 Type=oneshot

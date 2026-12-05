@@ -1,6 +1,6 @@
 //! Network status for the bar (NetworkManager through nmcli): the active link, the Wi-Fi radio and,
 //! while the panel is open, the visible networks. `nmcli monitor` drives re-reads; a Wi-Fi link's
-//! signal (which NetworkManager does not announce) is re-read every 30 s. Passwords live only in the
+//! signal (which NetworkManager does not announce) is re-read every 30 s (120 s on battery). Passwords live only in the
 //! arguments of the one nmcli call that uses them.
 use super::{follow, run, split_terse, Hub};
 use std::sync::mpsc;
@@ -41,7 +41,9 @@ pub fn start(hub: Hub) {
     follow("nmcli", &["monitor"], move |_| tx.send(()).is_ok());
     std::thread::spawn(move || loop {
         refresh(&hub);
-        match rx.recv_timeout(Duration::from_secs(30)) {
+        // On battery the Wi-Fi signal is re-read less often (events still come at once).
+        let every = if crate::power::mode().on_battery() { 120 } else { 30 };
+        match rx.recv_timeout(Duration::from_secs(every)) {
             // A state change comes as a burst of lines: settle, then read once.
             Ok(()) => {
                 std::thread::sleep(Duration::from_millis(250));
