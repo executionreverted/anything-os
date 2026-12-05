@@ -120,7 +120,8 @@ mod tests {
         assert!(graphite.contains(&("raised".into(), "#262624".into())));
         assert!(graphite.contains(&("key_hover".into(), "#3d3c37".into())));
         assert!(graphite.contains(&("gtk_theme".into(), "adw-gtk3-dark".into())));
-        let keys: Vec<&str> = paper.iter().map(|(k, _)| k.as_str()).collect();
+        // (action and agent are the theme's own hues for os-theme's editor scheme: never overrides.)
+        let keys: Vec<&str> = paper.iter().map(|(k, _)| k.as_str()).filter(|k| !matches!(*k, "action" | "agent")).collect();
         assert_eq!(keys, os_ui::theme_file::APP_PALETTE_KEYS, "a switch unsets exactly the keys a theme gives");
     }
 
