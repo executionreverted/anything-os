@@ -386,6 +386,16 @@ hl.window_rule({
     center = true,
     size = { 860, 540 },
 })
+-- An agent's sign-in in a terminal (os-agents: OpenCode's provider picker, or "Try in terminal") opens
+-- in front of the app, floating and centred, never tiled under it: os-term --class os-term-signin.
+-- os-float-fit caps it to a small monitor; a new window takes the focus.
+hl.window_rule({
+    name = "os-term-signin",
+    match = { class = "^(os-term-signin)$" },
+    float = true,
+    center = true,
+    size = { 900, 560 },
+})
 -- A scroll (os-scroll: a document the agent wrote for the user to read) floats centred at a reading
 -- size over the tiled windows; Esc closes it.
 hl.window_rule({

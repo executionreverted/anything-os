@@ -92,12 +92,16 @@ fn in_terminal(cwd: &str, argv: Vec<String>) -> std::io::Result<()> {
     spawn_detached("os-term", &term_args(cwd, None, argv))
 }
 
-/// os-term's arguments; `popup` gives the window the class Hyprland floats and centres (os-popup), so a
-/// short step such as signing in doesn't squeeze the tiled windows beside it.
-fn term_args(cwd: &str, popup: Option<&str>, argv: Vec<String>) -> Vec<String> {
+/// The class of the terminal a sign-in runs in: Hyprland floats it centred in front of the app
+/// (hyprland.lua, os-term-signin).
+pub const SIGNIN_CLASS: &str = "os-term-signin";
+
+/// os-term's arguments; `class_title` gives the window its own class and title (a sign-in terminal floats
+/// in front instead of tiling beside, or under, the app).
+fn term_args(cwd: &str, class_title: Option<(&str, &str)>, argv: Vec<String>) -> Vec<String> {
     let mut args = vec!["--working-directory".to_string(), cwd.to_string()];
-    if let Some(title) = popup {
-        args.extend(["--class".to_string(), "os-popup".to_string(), "--title".to_string(), title.to_string()]);
+    if let Some((class, title)) = class_title {
+        args.extend(["--class".to_string(), class.to_string(), "--title".to_string(), title.to_string()]);
     }
     args.push("-e".to_string());
     args.extend(argv);
@@ -137,12 +141,35 @@ pub fn login_argv(h: Harness, bin: String) -> Vec<String> {
     }
 }
 
-/// Opens a terminal running the harness's sign-in command.
-pub fn sign_in(h: Harness) -> std::io::Result<()> {
+/// Opens a floating terminal running the harness's sign-in command (OpenCode's provider picker, or the
+/// fallback of an in-app sign-in). The terminal is returned so the caller can wait for it to close and
+/// re-check the sign-in; it runs in its own session, so it outlives the app.
+pub fn sign_in(h: Harness) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
     let bin = which(program(h)).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
-    log::info!("[sign in] {}", h.slug());
-    let title = format!("Sign in · {}", h.slug());
-    spawn_detached("os-term", &term_args(&home().to_string_lossy(), Some(&title), login_argv(h, bin.to_string_lossy().into_owned())))
+    log::info!("[sign in] {} in a terminal", h.slug());
+    let title = format!("Sign in · {}", h.name());
+    let mut cmd = Command::new("os-term");
+    cmd.args(term_args(&home().to_string_lossy(), Some((SIGNIN_CLASS, &title)), login_argv(h, bin.to_string_lossy().into_owned())))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe; the terminal leaves the app's session so it survives the app.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+/// Opens a sign-in link in the browser (validated: https, printable, no spaces, so never a flag).
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    if !crate::signin::safe_url(url) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a safe link"));
+    }
+    spawn_detached("xdg-open", &[url.to_string()])
 }
 
 /// Whether the session can be continued in this app's chat (an ACP agent for the harness, its folder
@@ -372,9 +399,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sign_in_terminal_is_a_floating_popup() {
-        let a = term_args("/home/u", Some("Sign in · claude"), vec!["claude".into(), "auth".into()]);
-        assert_eq!(a, ["--working-directory", "/home/u", "--class", "os-popup", "--title", "Sign in · claude", "-e", "claude", "auth"]);
+    fn a_sign_in_terminal_has_its_own_class() {
+        let a = term_args("/home/u", Some((SIGNIN_CLASS, "Sign in · Claude Code")), vec!["claude".into(), "auth".into()]);
+        assert_eq!(a, ["--working-directory", "/home/u", "--class", "os-term-signin", "--title", "Sign in · Claude Code", "-e", "claude", "auth"]);
         let b = term_args("/p", None, vec!["codex".into()]);
         assert_eq!(b, ["--working-directory", "/p", "-e", "codex"]);
     }
@@ -422,7 +449,16 @@ mod tests {
         assert_eq!(new_argv(Harness::Claude, "claude".into(), Some("--dangerously-skip-permissions")), None);
         assert_eq!(new_argv(Harness::Claude, "claude".into(), Some("a b")), None);
         assert_eq!(new_argv(Harness::Os, "opencode".into(), None), None);
-        assert_eq!(login_argv(Harness::Codex, "codex".into()), vec!["codex".to_string(), "login".into()]);
+    }
+
+    #[test]
+    fn login_argv_per_harness() {
+        assert_eq!(login_argv(Harness::Claude, "/b/claude".into()), ["/b/claude", "auth", "login"]);
+        assert_eq!(login_argv(Harness::Codex, "/b/codex".into()), ["/b/codex", "login"]);
+        assert_eq!(login_argv(Harness::OpenCode, "/b/opencode".into()), ["/b/opencode", "auth", "login"]);
+        assert_eq!(login_argv(Harness::Os, "/b/opencode".into()), ["/b/opencode", "auth", "login"]);
+        assert!(open_url("--help").is_err());
+        assert!(open_url("http://example.com/auth").is_err());
     }
 
     #[test]
