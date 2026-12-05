@@ -13,7 +13,9 @@ pub enum Tool {
     Select,
     /// Split a clip where it is pressed.
     Blade,
-    /// A press anywhere on a clip trims its nearer edge (ripple).
+    /// A press anywhere on a clip trims its nearer edge, rippling: the later clips, the texts after
+    /// the edit and the marks move with the change (Timeline::ripple_trim). Select's edge trim moves
+    /// only the clips.
     Trim,
     /// The frame: aspect and rotation (the crop is drawn on the viewer).
     Crop,

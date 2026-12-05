@@ -201,7 +201,8 @@ impl Cut {
                         }
                         Tool::Trim => {
                             self.doc.begin();
-                            self.drag = Some(if trim_in_side(x, x0, x1) { Drag::TrimIn { idx: i, x0: x, orig: c.src_in } } else { Drag::TrimOut { idx: i, x0: x, orig: c.src_out } });
+                            let trim_in = trim_in_side(x, x0, x1);
+                            self.drag = Some(Drag::Ripple { idx: i, trim_in, x0: x, orig: if trim_in { c.src_in } else { c.src_out }, marks: self.marks });
                         }
                         _ => {
                             self.drag = Some(if x - x0 <= EDGE_PX && x1 - x0 > EDGE_PX * 3.0 {
@@ -286,6 +287,33 @@ impl Cut {
                 let end = start + self.tl().clips[idx].len();
                 self.seek(end - self.frame_secs(), true, cx);
             }
+            Drag::Ripple { idx, trim_in, x0, orig, marks } => {
+                // Always from the timeline as the drag found it, so dragging back restores it.
+                let Some(base) = self.doc.gesture_base().cloned() else {
+                    return;
+                };
+                let Some(c) = base.clips.get(idx).cloned() else {
+                    return;
+                };
+                let start = base.starts()[idx];
+                let edge0 = if trim_in { start } else { start + (orig - c.src_in) / c.speed };
+                let edge = self.snapped(edge0 + ((x - x0) / pps) as f64, true);
+                let src_len = self.sources.get(c.source).map_or(c.src_out, |s| s.probe.duration);
+                let src = if trim_in { orig + (edge - start) * c.speed } else { c.src_in + (edge - start) * c.speed };
+                if let Some(r) = base.ripple_trim(idx, trim_in, src, src_len) {
+                    let total = r.tl.duration();
+                    let shift = |m: Option<f64>| m.map(|m| crate::model::ripple_shift(m, r.at, r.delta, r.floor).min(total));
+                    self.marks = (shift(marks.0), shift(marks.1));
+                    self.doc.tl = r.tl;
+                }
+                self.sync_places(true);
+                if trim_in {
+                    self.seek(start, true, cx);
+                } else {
+                    let end = start + self.tl().clips[idx].len();
+                    self.seek(end - self.frame_secs(), true, cx);
+                }
+            }
             Drag::Stretch { idx, x0, len0 } => {
                 let Some(c) = self.tl().clips.get(idx).cloned() else {
                     return;
@@ -323,7 +351,7 @@ impl Cut {
         match drag {
             Drag::ViewMove { .. } | Drag::ViewScale { .. } => {}
             Drag::Scrub => self.seek(self.playhead, false, cx),
-            Drag::TrimIn { .. } | Drag::TrimOut { .. } | Drag::Stretch { .. } | Drag::Fade { .. } | Drag::TextTime { .. } => {
+            Drag::TrimIn { .. } | Drag::TrimOut { .. } | Drag::Ripple { .. } | Drag::Stretch { .. } | Drag::Fade { .. } | Drag::TextTime { .. } => {
                 self.doc.end();
                 self.sync_places(true);
                 self.seek(self.playhead, false, cx);
@@ -631,7 +659,7 @@ impl Cut {
             let name = src.map(|s| s.probe.name()).unwrap_or_default();
             let (head_bg, head_ink, head_ink2) = if sel { (style::text(), style::bg(), style::bg()) } else { (style::key(), style::text(), style::muted()) };
             let gid = SharedString::from(format!("clip-{}", c.id));
-            let trimming = matches!(drag, Some(Drag::TrimIn { idx, .. } | Drag::TrimOut { idx, .. } | Drag::Stretch { idx, .. }) if idx == i);
+            let trimming = matches!(drag, Some(Drag::TrimIn { idx, .. } | Drag::TrimOut { idx, .. } | Drag::Ripple { idx, .. } | Drag::Stretch { idx, .. }) if idx == i);
             let stretch = self.tool == Tool::Speed;
             // The trim handles: brackets at the edges, shown on the selected clip, under the trim and
             // speed tools, and on hover. The speed tool's right handle is the action colour.

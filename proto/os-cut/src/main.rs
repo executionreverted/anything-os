@@ -15,7 +15,8 @@
 //! X clear marks, S split, Delete delete (the clip, or the marked range), Alt+← → move the clip,
 //! Ctrl+Z / Ctrl+Shift+Z undo/redo, N snapping, + − 0 zoom, E export (in its sheet: 1-4 pick, Enter
 //! exports), A ask the agent, Ctrl+O open, F11 fullscreen, ? the key map, Esc closes a sheet. The tool
-//! rail (tools.rs): V select, B blade, R ripple trim, C frame, T text (and a new text each press),
+//! rail (tools.rs): V select (its edges trim the clip alone), B blade, R ripple trim (what follows,
+//! texts and marks too, moves with the edit), C frame, T text (and a new text each press),
 //! P rate stretch, F fades. A selected text (texts.rs): arrows nudge it, Enter edits it, Ctrl+D
 //! copies it, Delete removes it, Esc lets it go.
 #[path = "../../os-files/src/fsops.rs"]
@@ -143,6 +144,9 @@ pub enum Drag {
     Scrub,
     TrimIn { idx: usize, x0: f32, orig: f64 },
     TrimOut { idx: usize, x0: f32, orig: f64 },
+    /// The ripple tool: clip `idx`'s in point (`trim_in`) or out point from `orig` (source seconds);
+    /// the later texts and the marks (as they were, `marks`) move with the change.
+    Ripple { idx: usize, trim_in: bool, x0: f32, orig: f64, marks: (Option<f64>, Option<f64>) },
     Move { id: u64, x0: f32, x: f32, moved: bool },
     /// Rate stretch (the speed tool): the clip's right edge, its source length fixed.
     Stretch { idx: usize, x0: f32, len0: f64 },

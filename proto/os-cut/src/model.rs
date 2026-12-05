@@ -618,6 +618,56 @@ impl Timeline {
     }
 }
 
+/// A ripple's effect on a time `t` (a text's start, a mark): from the edit point `at` on, it moves
+/// by `delta`, never before `floor` (where what was inside a closed span lands).
+pub fn ripple_shift(t: f64, at: f64, delta: f64, floor: f64) -> f64 {
+    if t >= at - 1e-9 {
+        (t + delta).max(floor)
+    } else {
+        t
+    }
+}
+
+/// A ripple trim's result: the timeline, the edit point and how far what follows it moved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ripple {
+    pub tl: Timeline,
+    pub at: f64,
+    pub delta: f64,
+    /// The earliest a moved time lands: the clip's start for its in point (what was in the trimmed
+    /// head lands there), the new end for its out point.
+    pub floor: f64,
+}
+
+impl Timeline {
+    /// A ripple trim, from the timeline as it was when the trim started (`self`): clip `i`'s in
+    /// point (`trim_in`) or out point moves to `src` (source seconds), and everything after the edit
+    /// follows the change, closing or opening the gap: the later clips (the track has no gaps) and
+    /// the texts from the edit point on. The edit point is the clip's start for its in point (its
+    /// own texts ride with its pictures) and its end for its out point. None for no such clip.
+    pub fn ripple_trim(&self, i: usize, trim_in: bool, src: f64, src_len: f64) -> Option<Ripple> {
+        let start = *self.starts().get(i)?;
+        let len0 = self.clips[i].len();
+        let mut tl = self.clone();
+        if trim_in {
+            tl.trim_in(i, src);
+        } else {
+            tl.trim_out(i, src, src_len);
+        }
+        let delta = tl.clips[i].len() - len0;
+        let at = if trim_in { start } else { start + len0 };
+        let floor = if trim_in { start } else { start + len0 + delta };
+        let total = tl.duration();
+        for o in &mut tl.fx.texts {
+            o.start = ripple_shift(o.start, at, delta, floor);
+            o.clamp(Some(total));
+        }
+        let (fi, fo) = (tl.fx.fade_in, tl.fx.fade_out);
+        tl.set_fades(fi, fo);
+        Some(Ripple { tl, at, delta, floor })
+    }
+}
+
 /// `t` pulled to the nearest target within `tolerance` (timeline seconds), if any.
 pub fn snap(t: f64, targets: &[f64], tolerance: f64) -> f64 {
     targets.iter().copied().filter(|x| (x - t).abs() <= tolerance).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).unwrap_or(t)
@@ -672,6 +722,11 @@ impl Doc {
         self.pending.is_some()
     }
 
+    /// The timeline as it was when the open gesture started.
+    pub fn gesture_base(&self) -> Option<&Timeline> {
+        self.pending.as_ref()
+    }
+
     fn push(&mut self, before: Timeline) {
         self.undo.push(before);
         if self.undo.len() > UNDO_KEPT {
@@ -714,6 +769,91 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three clips of 4 s (0..4, 4..8, 8..12) and texts at 1, 5 and 9 s.
+    fn rippled() -> Timeline {
+        let mut t = Timeline::new();
+        t.add(0, 0.0, 4.0, 1.0);
+        t.add(1, 0.0, 4.0, 1.0);
+        t.add(2, 2.0, 6.0, 2.0); // 2 s of source at 2× would be 1 s: 4 s of source here is 2 s
+        t.clips[2].src_out = 10.0; // 8 s of source at 2×: 4 s on the timeline
+        for s in [1.0, 5.0, 9.0] {
+            let mut o = Overlay::new("x", s, 1.0, 0.5, 0.5);
+            o.fade_in = 0.0;
+            o.fade_out = 0.0;
+            t.add_text(o);
+        }
+        t
+    }
+
+    fn text_starts(t: &Timeline) -> Vec<f64> {
+        t.fx.texts.iter().map(|o| (o.start * 1000.0).round() / 1000.0).collect()
+    }
+
+    #[test]
+    fn a_ripple_trim_moves_what_follows() {
+        let base = rippled();
+        assert_eq!(base.edges(), vec![0.0, 4.0, 8.0, 12.0]);
+
+        // The middle clip's out point 1 s earlier: the gap closes, the last clip and its text move
+        // back; the texts before the edit stay.
+        let r = base.ripple_trim(1, false, 3.0, 4.0).unwrap();
+        assert_eq!((r.at, r.delta), (8.0, -1.0));
+        assert_eq!(r.tl.edges(), vec![0.0, 4.0, 7.0, 11.0]);
+        assert_eq!(text_starts(&r.tl), vec![1.0, 5.0, 8.0]);
+        // The same trim the other way opens it (within the source).
+        let r = base.ripple_trim(0, false, 6.0, 5.0).unwrap();
+        assert_eq!((r.at, r.delta), (4.0, 1.0));
+        assert_eq!(text_starts(&r.tl), vec![1.0, 6.0, 10.0]);
+        assert_eq!(r.tl.duration(), 13.0);
+
+        // The in point: the edit point is the clip's start, its own texts ride with its pictures.
+        let r = base.ripple_trim(1, true, 1.5, 4.0).unwrap();
+        assert_eq!((r.at, r.delta), (4.0, -1.5));
+        assert_eq!(r.tl.edges(), vec![0.0, 4.0, 6.5, 10.5]);
+        assert_eq!(text_starts(&r.tl), vec![1.0, 4.0, 7.5]);
+        // At 2× a second of source is half a second here.
+        let r = base.ripple_trim(2, true, 4.0, 10.0).unwrap();
+        assert_eq!((r.at, r.delta), (8.0, -1.0));
+        assert_eq!(text_starts(&r.tl), vec![1.0, 5.0, 8.0]);
+
+        // A text inside the span a trim closes lands on the edit point, and never past the cut.
+        let r = base.ripple_trim(0, true, 2.0, 4.0).unwrap();
+        assert_eq!(text_starts(&r.tl), vec![0.0, 3.0, 7.0]);
+        let r = base.ripple_trim(2, false, 2.0, 10.0).unwrap();
+        assert!(r.tl.fx.texts.iter().all(|o| o.end() <= r.tl.duration() + 1e-9));
+
+        // Clamped like a normal trim: never shorter than MIN_LEN; the result starts from the base
+        // each time, so dragging back restores it exactly.
+        let r = base.ripple_trim(1, false, -5.0, 4.0).unwrap();
+        assert!((r.tl.clips[1].len() - MIN_LEN).abs() < 1e-9);
+        assert_eq!(base.ripple_trim(1, false, 4.0, 4.0).unwrap().tl, base);
+        assert!(base.ripple_trim(9, false, 1.0, 4.0).is_none());
+
+        // Marks follow the same rule.
+        assert_eq!(ripple_shift(3.0, 4.0, -1.0, 4.0), 3.0);
+        assert_eq!(ripple_shift(9.0, 8.0, -1.5, 6.5), 7.5);
+        assert_eq!(ripple_shift(7.5, 8.0, -1.5, 6.5), 7.5);
+        assert_eq!(ripple_shift(4.5, 4.0, -1.0, 4.0), 4.0);
+        assert_eq!(ripple_shift(4.0, 4.0, 2.0, 4.0), 6.0);
+    }
+
+    #[test]
+    fn a_ripple_trim_is_one_undo_step() {
+        let mut d = Doc::new(rippled());
+        d.begin();
+        for src in [3.5, 3.0, 2.5] {
+            let base = d.gesture_base().unwrap().clone();
+            d.tl = base.ripple_trim(1, false, src, 4.0).unwrap().tl;
+        }
+        d.end();
+        assert_eq!(text_starts(&d.tl), vec![1.0, 5.0, 7.5]);
+        assert!(d.undo());
+        assert_eq!(d.tl, rippled());
+        assert!(!d.can_undo());
+        assert!(d.redo());
+        assert_eq!(text_starts(&d.tl), vec![1.0, 5.0, 7.5]);
+    }
 
     fn tl() -> Timeline {
         let mut t = Timeline::new();
