@@ -8,21 +8,55 @@
 # os-health.timer) only writes what changed: journal-errors.txt when there are new errors,
 # health.json when its contents other than the clock change, and a bounded tail of the shell log
 # together with either of them or at most every 15 minutes.
+#
+# The GPU facts (lspci, vulkaninfo) are read once per boot and cached in /run/os/gpu-facts.json: reading
+# a PCI device's config space and starting the Vulkan drivers resumes a sleeping discrete GPU, and on a
+# hybrid laptop that every minute is watts. On battery --write runs at most every BATTERY_EVERY seconds.
 set -u
 # The person's account (uid 1000: the image's user, whatever its name).
 USER_HOME=$(getent passwd 1000 | cut -d: -f6)
 USER_HOME=${USER_HOME:-/home/cnr}
 SHELL_LOG=$USER_HOME/.local/state/os-shell.log
+RUN=${OS_HEALTH_RUN:-/run/os}
+FACTS=$RUN/gpu-facts.json
+BATTERY_EVERY=${OS_HEALTH_BATTERY_EVERY:-300}
+
+# On battery the timer's minute is stretched: the report is made only when the last one is old enough.
+if [ "${1:-}" = "--write" ] && [ "${2:-}" != "--all" ] && command -v systemd-ac-power >/dev/null && ! systemd-ac-power; then
+  last=$(stat -c %Y "$RUN/health-last" 2>/dev/null || echo 0)
+  [ $(( $(date +%s) - last )) -lt "$BATTERY_EVERY" ] && exit 0
+fi
+if [ "${1:-}" = "--write" ] && mkdir -p "$RUN" 2>/dev/null; then touch "$RUN/health-last"; fi
+
+# The GPU facts: once per boot (root writes the cache; anyone reads it).
+gpu_facts() {
+  local pci drm vk soft=false
+  pci=$(lspci -nnk 2>/dev/null | grep -A3 -E 'VGA|3D|Display' | jq -R . | jq -s .)
+  drm=$(ls /sys/class/drm 2>/dev/null | grep -E '^card[0-9]+$' | jq -R . | jq -s .)
+  vk=$(vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | sed 's/^\s*//')
+  # Only llvmpipe (or nothing) answers: rendering is software whatever the session's mode says.
+  printf '%s\n' "$vk" | grep deviceName | grep -vq llvmpipe || soft=true
+  jq -n --argjson pci "$pci" --argjson drm "$drm" --argjson vulkan "$(printf '%s\n' "$vk" | grep . | jq -R . | jq -s .)" \
+    --argjson soft "$soft" --arg boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" \
+    '{boot: $boot, pci: $pci, drm_cards: $drm, vulkan: $vulkan, software_only: $soft}'
+}
+facts=$(jq -c --arg boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" 'select(.boot == $boot)' "$FACTS" 2>/dev/null)
+if [ -z "$facts" ]; then
+  facts=$(gpu_facts)
+  if [ -w "$RUN" ] || mkdir -p "$RUN" 2>/dev/null; then
+    printf '%s\n' "$facts" > "$FACTS.tmp" 2>/dev/null && chmod 644 "$FACTS.tmp" && mv -f "$FACTS.tmp" "$FACTS"
+  fi
+fi
+gpu_pci=$(jq -c '.pci' <<< "$facts")
+drm=$(jq -c '.drm_cards' <<< "$facts")
+vk=$(jq -c '.vulkan' <<< "$facts")
 
 failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | jq -R . | jq -s .)
-gpu_pci=$(lspci -nnk 2>/dev/null | grep -A3 -E 'VGA|3D|Display' | jq -R . | jq -s .)
-drm=$(ls /sys/class/drm 2>/dev/null | grep -E '^card[0-9]+$' | jq -R . | jq -s .)
-vk=$(vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | sed 's/^\s*//' | jq -R . | jq -s .)
 net=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | jq -R . | jq -s .)
 addrs=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2" "$4}' | jq -R . | jq -s .)
 render=$(cat "$USER_HOME/.local/state/render-mode" 2>/dev/null || echo unknown)
 # Even if the session is in "gpu" mode, it is effectively software rendering when the only Vulkan device is llvmpipe.
-if [ "$render" = gpu ] && ! vulkaninfo --summary 2>/dev/null | grep deviceName | grep -vq llvmpipe; then
+if [ "$render" = gpu ] && [ "$(jq -r '.software_only' <<< "$facts")" = true ]; then
   render="gpu (effectively software: no GPU Vulkan driver)"
 fi
 shell_up=$(pgrep -x os-shell >/dev/null && echo true || echo false)

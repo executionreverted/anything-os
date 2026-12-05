@@ -1,5 +1,5 @@
 [Unit]
-Description=Check the OS health report every minute (OSDROP copies are written only on change)
+Description=Check the OS health report every minute, every 5 minutes on battery (OSDROP copies are written only on change)
 
 [Timer]
 OnBootSec=30s
