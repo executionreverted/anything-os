@@ -1,26 +1,32 @@
-//! The timeline panel: a ruler, the main track (each clip a filmstrip of its thumbnails), the audio
-//! track (the waveform in dots, the dot-matrix language of the OS) and the playhead in the action
-//! orange. Pointer work: scrub on the ruler or an empty track, drag a clip's edge to trim it (ripple),
-//! drag a clip to move it, click to select; the wheel pans, Ctrl + wheel zooms at the pointer.
+//! The timeline panel: its key strip (split, delete, snapping, the selection, zoom), the lane heads
+//! and the lanes: a ruler with the playhead's time flag, the title on its own lane, the main track
+//! (each clip a name band over a filmstrip, with trim handles, its speed and the fade ramps) and the
+//! sound (the waveform in dots, the dot-matrix language of the OS). Over them: the marked range, the
+//! snap guide and the blade's line. What a press does follows the tool on the rail (tools.rs).
 use super::*;
+use crate::tools::lanes::{self, Lane};
+use crate::tools::{blade_ok, fade_at, fade_side, stretch_speed, trim_in_side};
 use gpui::{canvas, div, fill, img, point, size, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Rgba, ScrollDelta, ScrollEvent, SharedString, StyledImage};
 use os_ui::icons::{icon, Icon};
+use os_ui::kit::{self, Key};
 use os_ui::style;
 
-pub const RULER_H: f32 = 22.0;
-pub const VIDEO_H: f32 = 64.0;
-pub const AUDIO_H: f32 = 40.0;
-pub const GAP: f32 = 6.0;
-pub const GUTTER: f32 = 30.0;
-pub const INNER: f32 = 12.0;
+/// The key strip over the lanes.
+pub const BAR_H: f32 = 40.0;
+/// Padding around the lanes.
+pub const INNER: f32 = 10.0;
+/// The lane heads' column.
+pub const HEAD_W: f32 = 108.0;
 /// The whole panel's height.
-pub const PANEL_H: f32 = INNER * 2.0 + RULER_H + GAP + VIDEO_H + GAP + AUDIO_H;
-/// How near a clip's edge a press trims it.
+pub const PANEL_H: f32 = BAR_H + INNER * 1.5 + lanes::H;
+/// How near a clip's edge a press trims it (select tool).
 const EDGE_PX: f32 = 7.0;
 /// Waveform dots: size, pitch, rows.
 const DOT: f32 = 3.0;
 const PITCH: f32 = 5.0;
 const ROWS: i32 = 7;
+/// Steps of a fade ramp.
+const RAMP: usize = 14;
 
 fn label(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text.into())
@@ -37,10 +43,10 @@ fn ruler_text(t: f64, fine: bool) -> String {
     }
 }
 
-/// The labelled tick step: the first that leaves at least 64 px between labels.
+/// The labelled tick step: the first that leaves at least 72 px between labels.
 fn tick_step(pps: f32) -> f64 {
     const STEPS: [f64; 14] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0];
-    STEPS.into_iter().find(|s| *s as f32 * pps >= 64.0).unwrap_or(3600.0)
+    STEPS.into_iter().find(|s| *s as f32 * pps >= 72.0).unwrap_or(3600.0)
 }
 
 /// Lit rows of a waveform column, from the centre out.
@@ -50,6 +56,11 @@ fn lit_rows(level: u8) -> i32 {
     } else {
         ((level as f32 / 255.0) * (ROWS as f32 / 2.0)).round().min((ROWS / 2) as f32) as i32
     }
+}
+
+/// The black over the picture at step `k` of a fade ramp of `n` steps (0 the dark end).
+fn ramp_alpha(k: usize, n: usize) -> f32 {
+    0.62 * (1.0 - (k as f32 + 0.5) / n.max(1) as f32)
 }
 
 impl Cut {
@@ -66,62 +77,140 @@ impl Cut {
         (f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y))
     }
 
-    /// Snaps a time to the targets within reach (and notes where, for the guide line).
-    fn snapped(&mut self, t: f64, with_playhead: bool) -> f64 {
+    /// Snaps a time to `targets` within reach (and notes where, for the guide line).
+    fn snap_to(&mut self, t: f64, targets: &[f64]) -> f64 {
         if !self.snapping {
             self.snap_hit = None;
             return t;
         }
         let pps = self.pps(self.track_w) as f64;
-        let s = model::snap(t, &self.snap_targets(with_playhead), SNAP_PX as f64 / pps);
+        let s = model::snap(t, targets, SNAP_PX as f64 / pps);
         self.snap_hit = (s != t).then_some(s);
         s
     }
 
+    fn snapped(&mut self, t: f64, with_playhead: bool) -> f64 {
+        let targets = self.snap_targets(with_playhead);
+        self.snap_to(t, &targets)
+    }
+
+    /// The clip under track x, with its index and edges in px.
+    fn clip_at(&self, x: f32, pps: f32) -> Option<(usize, f32, f32)> {
+        let starts = self.tl().starts();
+        self.tl().clips.iter().zip(&starts).enumerate().find_map(|(i, (c, s))| {
+            let (x0, x1) = (self.x_of(*s, pps), self.x_of(s + c.len(), pps));
+            (x >= x0 - 1.0 && x <= x1 + 1.0).then_some((i, x0, x1))
+        })
+    }
+
     fn on_down(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let (x, y) = self.local(ev.position);
-        if x < 0.0 {
+        if x < 0.0 || x > self.track_w {
             return;
         }
         self.stop(cx);
         let pps = self.pps(self.track_w);
         let t = self.t_of(x, pps);
-        let video = (RULER_H + GAP..RULER_H + GAP + VIDEO_H).contains(&y);
-        if video {
-            let starts = self.tl().starts();
-            let clips = self.tl().clips.clone();
-            for (i, (c, s)) in clips.iter().zip(&starts).enumerate() {
-                let (x0, x1) = (self.x_of(*s, pps), self.x_of(s + c.len(), pps));
-                if x < x0 - 1.0 || x > x1 + 1.0 {
-                    continue;
+        let dur = self.tl().duration();
+        match lanes::at(y) {
+            Lane::Title => {
+                if let Some(ti) = self.tl().fx.title.clone() {
+                    let (a, z) = (self.x_of(ti.start, pps), self.x_of(ti.start + ti.duration, pps));
+                    if x >= a && x <= z {
+                        self.doc.begin();
+                        self.drag = Some(Drag::TitleMove { x0: x, start0: ti.start });
+                        cx.notify();
+                        return;
+                    }
                 }
-                let id = c.id;
-                self.selected = Some(id);
-                self.drag = Some(if x - x0 <= EDGE_PX && x1 - x0 > EDGE_PX * 3.0 {
-                    self.doc.begin();
-                    Drag::TrimIn { idx: i, x0: x, orig: c.src_in }
-                } else if x1 - x <= EDGE_PX {
-                    self.doc.begin();
-                    Drag::TrimOut { idx: i, x0: x, orig: c.src_out }
-                } else {
-                    Drag::Move { id, x0: x, x, moved: false }
-                });
+            }
+            Lane::Video if self.tool == Tool::Fade && dur > 0.0 => {
+                self.doc.begin();
+                let fade_in = fade_side(t, dur);
+                self.drag = Some(Drag::Fade { fade_in });
+                self.drag_fade(fade_in, t);
                 cx.notify();
                 return;
             }
+            Lane::Video => {
+                if let Some((i, x0, x1)) = self.clip_at(x, pps) {
+                    let c = self.tl().clips[i].clone();
+                    self.selected = Some(c.id);
+                    match self.tool {
+                        Tool::Blade => {
+                            let at = self.snapped(t, true);
+                            let start = self.tl().starts()[i];
+                            if blade_ok(at - start, c.len()) {
+                                self.edit(|tl| tl.split(at), cx);
+                                self.seek(at, false, cx);
+                            } else {
+                                self.set_status(t_("split_here"), false, cx);
+                            }
+                            self.snap_hit = None;
+                            return;
+                        }
+                        Tool::Speed => {
+                            self.doc.begin();
+                            self.drag = Some(Drag::Stretch { idx: i, x0: x, len0: c.len() });
+                        }
+                        Tool::Trim => {
+                            self.doc.begin();
+                            self.drag = Some(if trim_in_side(x, x0, x1) { Drag::TrimIn { idx: i, x0: x, orig: c.src_in } } else { Drag::TrimOut { idx: i, x0: x, orig: c.src_out } });
+                        }
+                        _ => {
+                            self.drag = Some(if x - x0 <= EDGE_PX && x1 - x0 > EDGE_PX * 3.0 {
+                                self.doc.begin();
+                                Drag::TrimIn { idx: i, x0: x, orig: c.src_in }
+                            } else if x1 - x <= EDGE_PX {
+                                self.doc.begin();
+                                Drag::TrimOut { idx: i, x0: x, orig: c.src_out }
+                            } else {
+                                Drag::Move { id: c.id, x0: x, x, moved: false }
+                            });
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+            _ => {}
         }
         self.drag = Some(Drag::Scrub);
         let t = self.snapped(t, false);
         self.seek(t, true, cx);
     }
 
+    /// The fade tool: sets the fade in (or out) to reach time `t`, keeping the other.
+    fn drag_fade(&mut self, fade_in: bool, t: f64) {
+        let dur = self.tl().duration();
+        let edges = [0.0, dur];
+        let mut targets = self.snap_targets(true);
+        targets.retain(|x| !edges.contains(x));
+        let t = self.snap_to(t, &targets);
+        let f = fade_at(t, dur, fade_in);
+        let (fi, fo) = (self.tl().fx.fade_in, self.tl().fx.fade_out);
+        if fade_in {
+            self.doc.tl.set_fades(f, fo);
+        } else {
+            self.doc.tl.set_fades(fi, f);
+        }
+    }
+
     fn on_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let (x, y) = self.local(ev.position);
+        // The blade's line follows the pointer over the main track.
+        if self.drag.is_none() {
+            let hover = (self.tool == Tool::Blade && lanes::at(y) == Lane::Video && (0.0..=self.track_w).contains(&x)).then_some(x);
+            if hover != self.hover_x {
+                self.hover_x = hover;
+                cx.notify();
+            }
+        }
         let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             self.on_up(cx);
             return;
         }
-        let (x, _) = self.local(ev.position);
         let pps = self.pps(self.track_w);
         match drag {
             Drag::Scrub => {
@@ -151,6 +240,33 @@ impl Cut {
                 let end = start + self.tl().clips[idx].len();
                 self.seek(end - self.frame_secs(), true, cx);
             }
+            Drag::Stretch { idx, x0, len0 } => {
+                let Some(c) = self.tl().clips.get(idx).cloned() else {
+                    return;
+                };
+                let start = self.tl().starts()[idx];
+                let edge = self.snapped(start + len0 + ((x - x0) / pps) as f64, false);
+                self.doc.tl.set_speed(idx, stretch_speed(c.src_out - c.src_in, edge - start));
+                self.sync_places(true);
+                cx.notify();
+            }
+            Drag::Fade { fade_in } => {
+                let t = self.t_of(x, pps);
+                self.drag_fade(fade_in, t);
+                cx.notify();
+            }
+            Drag::TitleMove { x0, start0 } => {
+                let dur = self.tl().duration();
+                let mut targets = self.tl().edges();
+                targets.extend(self.marks.0);
+                targets.extend(self.marks.1);
+                targets.push(self.playhead);
+                let start = self.snap_to(start0 + ((x - x0) / pps) as f64, &targets).clamp(0.0, (dur - 0.1).max(0.0));
+                if let Some(ti) = self.doc.tl.fx.title.as_mut() {
+                    ti.start = start;
+                }
+                cx.notify();
+            }
             Drag::Move { id, x0, moved, .. } => {
                 self.drag = Some(Drag::Move { id, x0, x, moved: moved || (x - x0).abs() > 4.0 });
                 cx.notify();
@@ -163,7 +279,7 @@ impl Cut {
         self.snap_hit = None;
         match drag {
             Drag::Scrub => self.seek(self.playhead, false, cx),
-            Drag::TrimIn { .. } | Drag::TrimOut { .. } => {
+            Drag::TrimIn { .. } | Drag::TrimOut { .. } | Drag::Stretch { .. } | Drag::Fade { .. } | Drag::TitleMove { .. } => {
                 self.doc.end();
                 self.sync_places(true);
                 self.seek(self.playhead, false, cx);
@@ -234,6 +350,87 @@ impl Cut {
         moving
     }
 
+    /// The strip over the lanes: split and delete, snapping, what is selected, zoom.
+    fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has = !self.tl().clips.is_empty();
+        let sel = self.selected.and_then(|id| self.tl().find(id)).map(|i| {
+            let c = &self.tl().clips[i];
+            let name = self.sources.get(c.source).map(|s| s.probe.name()).unwrap_or_default();
+            format!("{} {} / {} · {name} · {}", t("clip"), i + 1, self.tl().clips.len(), view::secs_text(c.len()))
+        });
+        div()
+            .h(px(BAR_H))
+            .flex_none()
+            .pl(px(INNER))
+            .pr(px(INNER))
+            .flex()
+            .items_center()
+            .gap(px(kit::m::KEY_GAP))
+            .child(
+                kit::cluster()
+                    .child(Key::new("c-split", Icon::Cut, t("split")).keys("S").enabled(has).el().on_click(cx.listener(|this, _e, _w, cx| this.split(cx))))
+                    .child(Key::new("c-delete", Icon::Trash, t("delete")).keys("DEL").enabled(has).danger().el().on_click(cx.listener(|this, _e, _w, cx| this.delete(cx)))),
+            )
+            .child(kit::divider())
+            .child(Key::new("c-snap", Icon::Magnet, t("snap")).keys("N").on(self.snapping).el().on_click(cx.listener(|this, _e, _w, cx| this.toggle_snapping(cx))))
+            .child(div().ml(px(kit::m::CLUSTER_GAP)).min_w_0().children(sel.map(|s| kit::quiet(s).truncate())))
+            .child(kit::spacer())
+            .child(kit::zoom(
+                "c-zoom",
+                format!("{}×", trim_num((self.zoom as f64 * 10.0).round() / 10.0)),
+                has && self.zoom > 1.0,
+                has && self.zoom < ZOOM_MAX,
+                [t("zoom_out"), t("zoom_fit"), t("zoom_in")],
+                cx.listener(|this, d: &i32, _w, cx| match d {
+                    -1 => this.set_zoom(this.zoom / 1.5, cx),
+                    1 => this.set_zoom(this.zoom * 1.5, cx),
+                    _ => this.set_zoom(1.0, cx),
+                }),
+            ))
+    }
+
+    /// The lane heads: what each lane holds; the sound's head mutes it.
+    fn render_heads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has = !self.tl().clips.is_empty();
+        let head = |ic: Icon, words: &'static str, top: f32, h: f32| {
+            div()
+                .absolute()
+                .left_0()
+                .top(px(top))
+                .w(px(HEAD_W - 8.0))
+                .h(px(h))
+                .pl(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(ic, kit::m::ICON_SMALL, style::muted()))
+                .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(style::muted()).child(t(words)))
+        };
+        let muted = matches!(self.tl().fx.sound, Sound::Mute);
+        let sound_icon = match &self.tl().fx.sound {
+            Sound::Keep => Icon::Volume,
+            Sound::Mute => Icon::VolumeOff,
+            Sound::Replace(_) => Icon::Music,
+        };
+        div()
+            .relative()
+            .flex_none()
+            .w(px(HEAD_W))
+            .h(px(lanes::H))
+            .child(head(Icon::Text, "lane_title", lanes::TITLE_Y, lanes::TITLE))
+            .child(head(Icon::Film, "lane_video", lanes::VIDEO_Y, lanes::VIDEO))
+            .child(
+                head(sound_icon, "lane_sound", lanes::AUDIO_Y, lanes::AUDIO).child(
+                    Key::new("c-lane-mute", Icon::VolumeOff, t("mute"))
+                        .small()
+                        .on(muted)
+                        .enabled(has)
+                        .el()
+                        .on_click(cx.listener(move |this, _e, _w, cx| this.set_sound(if muted { Sound::Keep } else { Sound::Mute }, cx))),
+                ),
+            )
+    }
+
     pub fn render_timeline(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let tw = self.track_w;
         let pps = self.pps(tw);
@@ -242,8 +439,13 @@ impl Cut {
         let dur = tl.duration();
         let seen = self.timeline_bounds.clone();
         let drag = self.drag;
+        let view_start = self.view_start;
+        let has = !tl.clips.is_empty();
 
-        // The ruler: dots for the ticks, labels under the larger ones.
+        // The lanes' wells: the tracks stay visible when they are empty.
+        let well = |top: f32, h: f32| div().absolute().left_0().top(px(top)).w(px(tw)).h(px(h)).rounded(px(style::RADIUS)).bg(style::bg());
+
+        // The ruler: dots for the ticks, labels beside the larger ones.
         let step = tick_step(pps);
         let minor = if step * (pps as f64) >= 160.0 {
             step / 10.0
@@ -253,9 +455,8 @@ impl Cut {
             step / 2.0
         };
         let span = (tw / pps.max(0.0001)) as f64;
-        let first = (self.view_start / minor).floor() as i64;
-        let last = ((self.view_start + span) / minor).ceil() as i64;
-        let view_start = self.view_start;
+        let first = (view_start / minor).floor() as i64;
+        let last = ((view_start + span) / minor).ceil() as i64;
         let mut ticks: Vec<(f32, bool)> = Vec::new();
         let mut labels = Vec::new();
         for k in first.max(0)..=last {
@@ -266,17 +467,15 @@ impl Cut {
             let x = (t - view_start) as f32 * pps;
             let major = (t / step - (t / step).round()).abs() < 1e-6;
             ticks.push((x, major));
-            if major && x >= 0.0 && x < tw - 24.0 {
-                labels.push(label(ruler_text(t, step < 1.0), style::faint()).absolute().left(px(x + 4.0)).top(px(4.0)));
+            if major && x >= 0.0 && x < tw - 28.0 {
+                labels.push(label(ruler_text(t, step < 1.0), style::faint()).absolute().left(px(x + 4.0)).top(px(3.0)).font_features(style::tabular()));
             }
         }
         let (tick_on, tick_off) = (style::muted(), style::faint());
-        let title_band = tl.fx.title.as_ref().map(|t| ((t.start - view_start) as f32 * pps, ((t.start + t.duration).min(dur) - view_start) as f32 * pps));
-        let band_ink = style::muted();
         let ruler = canvas(
             |_, _, _| {},
             move |b, (), window, _| {
-                let y = b.origin.y + px(RULER_H - 4.0);
+                let y = b.origin.y + px(lanes::RULER - 5.0);
                 for (x, major) in &ticks {
                     if *x < 0.0 || *x > tw {
                         continue;
@@ -285,23 +484,43 @@ impl Cut {
                     let o = point(b.origin.x + px(x - d / 2.0), y - px(d / 2.0));
                     window.paint_quad(fill(Bounds::new(o, size(px(d), px(d))), if *major { tick_on } else { tick_off }).corner_radii(px(d / 2.0)));
                 }
-                if let Some((a, z)) = title_band {
-                    let (a, z) = (a.max(0.0), z.min(tw));
-                    if z > a {
-                        window.paint_quad(fill(Bounds::new(point(b.origin.x + px(a), b.origin.y + px(RULER_H - 1.5)), size(px(z - a), px(1.5))), band_ink));
-                    }
-                }
             },
         )
         .absolute()
         .top_0()
         .left_0()
         .w(px(tw))
-        .h(px(RULER_H));
+        .h(px(lanes::RULER));
+
+        // The title lane: the title as a block, a key cap, with the lit seam under the title tool (os-files' latched key).
+        let title_block = tl.fx.title.as_ref().map(|ti| {
+            let (a, z) = ((ti.start - view_start) as f32 * pps, ((ti.start + ti.duration).min(dur) - view_start) as f32 * pps);
+            let lit = self.tool == Tool::Title || matches!(drag, Some(Drag::TitleMove { .. }));
+            let ink = style::text();
+            div()
+                .absolute()
+                .left(px(a))
+                .top(px(lanes::TITLE_Y + 2.0))
+                .w(px((z - a).max(4.0)))
+                .h(px(lanes::TITLE - 4.0))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .overflow_hidden()
+                .rounded(px(style::RADIUS_KEY))
+                .bg(style::key())
+                .border_1()
+                .border_color(if lit { style::edge_lit() } else { style::edge() })
+                .cursor_grab()
+                .child(icon(Icon::Text, 11.0, ink))
+                .child(label(ti.text.clone(), ink).truncate())
+        });
 
         // The main track.
         let mut clips: Vec<gpui::AnyElement> = Vec::new();
         let mut dragged = None;
+        let all_handles = matches!(self.tool, Tool::Trim | Tool::Speed);
         for (i, c) in tl.clips.iter().enumerate() {
             let place = self.places.get(&c.id).copied();
             let (s, len) = place.map_or((starts[i], c.len()), |p| (p.start.get() as f64, p.len.get() as f64));
@@ -318,10 +537,11 @@ impl Cut {
             }
             let sel = self.selected == Some(c.id);
             let src = self.sources.get(c.source);
+            let strip_h = lanes::VIDEO - lanes::CLIP_HEAD;
             let mut slots = Vec::new();
             if let Some(src) = src {
                 let (tw_, th_) = src.thumb_dims;
-                let slot_w = (VIDEO_H * tw_ as f32 / th_.max(1) as f32).max(16.0);
+                let slot_w = (strip_h * tw_ as f32 / th_.max(1) as f32).max(16.0);
                 let n = (w / slot_w).ceil() as usize;
                 for j in 0..n {
                     let lx = j as f32 * slot_w;
@@ -330,20 +550,44 @@ impl Cut {
                     }
                     let off = ((lx + slot_w / 2.0) / pps) as f64;
                     if let Some(th) = src.thumb_at(c.source_at(off)) {
-                        slots.push(img(th).absolute().left(px(lx)).top_0().w(px(slot_w)).h(px(VIDEO_H)).object_fit(ObjectFit::Cover).into_any_element());
+                        slots.push(img(th).absolute().left(px(lx)).top(px(lanes::CLIP_HEAD)).w(px(slot_w)).h(px(strip_h)).object_fit(ObjectFit::Cover).into_any_element());
                     }
                 }
             }
+            let name = src.map(|s| s.probe.name()).unwrap_or_default();
+            let (head_bg, head_ink, head_ink2) = if sel { (style::text(), style::bg(), style::bg()) } else { (style::key(), style::text(), style::muted()) };
             let gid = SharedString::from(format!("clip-{}", c.id));
-            let edge = |left: bool| {
-                let d = div().absolute().top(px(6.0)).bottom(px(6.0)).w(px(3.0)).rounded(px(2.0)).bg(style::text()).invisible().group_hover(gid.clone(), |s| s.visible());
-                if left {
-                    d.left(px(3.0))
+            let trimming = matches!(drag, Some(Drag::TrimIn { idx, .. } | Drag::TrimOut { idx, .. } | Drag::Stretch { idx, .. }) if idx == i);
+            let stretch = self.tool == Tool::Speed;
+            // The trim handles: brackets at the edges, shown on the selected clip, under the trim and
+            // speed tools, and on hover. The speed tool's right handle is the action colour.
+            let handle = |left: bool| {
+                let ink = if stretch && !left { style::accent() } else { style::text() };
+                let d = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(6.0))
+                    .bg(ink)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .child(div().size(px(2.0)).rounded_full().bg(style::bg()))
+                    .child(div().size(px(2.0)).rounded_full().bg(style::bg()))
+                    .child(div().size(px(2.0)).rounded_full().bg(style::bg()));
+                let d = if left { d.left_0().rounded_l(px(style::RADIUS)) } else { d.right_0().rounded_r(px(style::RADIUS)) };
+                let always = sel || all_handles || trimming;
+                if stretch && left {
+                    d.invisible()
+                } else if always {
+                    d
                 } else {
-                    d.right(px(3.0))
+                    d.invisible().group_hover(gid.clone(), |s| s.visible())
                 }
             };
-            let trimming = matches!(drag, Some(Drag::TrimIn { idx, .. } | Drag::TrimOut { idx, .. }) if idx == i);
+            let speed = (c.speed != 1.0).then(|| format!("{}×", trim_num(c.speed)));
             let el = div()
                 .id(("clip", c.id as usize))
                 .group(gid.clone())
@@ -351,30 +595,32 @@ impl Cut {
                 .left(px(x))
                 .top_0()
                 .w(px(w))
-                .h(px(VIDEO_H))
+                .h(px(lanes::VIDEO))
                 .rounded(px(style::RADIUS))
                 .overflow_hidden()
                 .bg(style::key())
-                .cursor_grab()
+                .when(self.tool == Tool::Blade, |d| d.cursor(gpui::CursorStyle::IBeam))
+                .when(self.tool != Tool::Blade, |d| d.cursor_grab())
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(lanes::CLIP_HEAD))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .bg(head_bg)
+                        .child(label(name, head_ink).flex_1().min_w_0().truncate())
+                        .children(speed.map(|s| label(s, head_ink).flex_none().font_features(style::tabular())))
+                        .when(w > 120.0, |d| d.child(label(view::secs_text(c.len()), head_ink2).flex_none().font_features(style::tabular()))),
+                )
                 .children(slots)
-                .when(sel, |d| d.border_2().border_color(style::text()))
-                .when(c.speed != 1.0, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(4.0))
-                            .left(px(4.0))
-                            .h(px(16.0))
-                            .px(px(5.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(style::RADIUS_KEY))
-                            .bg(style::tile())
-                            .child(label(format!("{}×", trim_num(c.speed)), style::text())),
-                    )
-                })
-                .child(edge(true).when(trimming, |d| d.visible()))
-                .child(edge(false).when(trimming, |d| d.visible()))
+                .when(sel, |d| d.border_1().border_color(style::text()))
+                .child(handle(true))
+                .child(handle(false))
                 .when(moving, |d| d.opacity(0.85))
                 .into_any_element();
             if moving {
@@ -387,7 +633,6 @@ impl Cut {
         let drop_x = match drag {
             Some(Drag::Move { id, x, moved: true, .. }) => {
                 let to = self.drop_index(id, x, pps);
-                // Between the other clips where they stand now.
                 let others: Vec<(f64, f64)> = tl.clips.iter().zip(&starts).filter(|(c, _)| c.id != id).map(|(c, s)| (*s, s + c.len())).collect();
                 let t = if to == 0 { others.first().map_or(0.0, |o| o.0) } else { others.get(to - 1).map_or(dur, |o| o.1) };
                 Some((t - view_start) as f32 * pps)
@@ -397,12 +642,12 @@ impl Cut {
         let video = div()
             .absolute()
             .left_0()
-            .top(px(RULER_H + GAP))
+            .top(px(lanes::VIDEO_Y))
             .w(px(tw))
-            .h(px(VIDEO_H))
+            .h(px(lanes::VIDEO))
             .children(clips)
             .children(dragged)
-            .children(drop_x.map(|x| div().absolute().left(px(x - 1.0)).top(px(-3.0)).w(px(2.0)).h(px(VIDEO_H + 6.0)).rounded(px(1.0)).bg(style::text())));
+            .children(drop_x.map(|x| div().absolute().left(px(x - 1.0)).top(px(-3.0)).w(px(2.0)).h(px(lanes::VIDEO + 6.0)).rounded(px(1.0)).bg(style::accent())));
 
         // The audio track: one column of dots per pitch, lit from the centre by the peak level.
         let mut cols: Vec<(f32, i32, bool)> = Vec::new();
@@ -411,8 +656,8 @@ impl Cut {
             Sound::Replace(p) => {
                 let wave = self.sound_wave.as_ref().filter(|(wp, _)| wp == p).map(|(_, w)| w.clone()).unwrap_or_default();
                 let end_x = ((dur - view_start) as f32 * pps).min(tw);
-                let mut x = 0.0f32.max((-(view_start as f32) * pps).max(0.0));
-                while x < end_x {
+                let mut x = 0.0f32.max((-(view_start as f32) * pps).max(0.0)) + 4.0;
+                while x < end_x - DOT {
                     let a = self.t_of(x, pps);
                     let z = self.t_of(x + PITCH, pps);
                     cols.push((x, lit_rows(peak(&wave, a, z)), false));
@@ -426,8 +671,8 @@ impl Cut {
                     let w = len as f32 * pps - 2.0;
                     let wave = self.sources.get(c.source).and_then(|s| s.wave.as_deref()).unwrap_or(&[]);
                     let sel = self.selected == Some(c.id);
-                    let mut k = 0.0f32;
-                    while k + DOT <= w {
+                    let mut k = 4.0f32;
+                    while k + DOT <= w - 3.0 {
                         let x = x0 + k;
                         if x >= -PITCH && x <= tw {
                             let a = c.source_at((k / pps) as f64);
@@ -439,11 +684,11 @@ impl Cut {
                 }
             }
         }
-        let (on, on_sel, off) = (style::muted(), style::text(), style::dot_off_tile());
+        let (on, on_sel, off) = (style::muted(), style::text(), style::dot_off());
         let audio = canvas(
             |_, _, _| {},
             move |b, (), window, _| {
-                let top = b.origin.y + px((AUDIO_H - (ROWS as f32 - 1.0) * PITCH - DOT) / 2.0);
+                let top = b.origin.y + px((lanes::AUDIO - (ROWS as f32 - 1.0) * PITCH - DOT) / 2.0);
                 for (x, lit, sel) in &cols {
                     if *x < 0.0 || *x > tw - DOT {
                         continue;
@@ -467,44 +712,74 @@ impl Cut {
         )
         .absolute()
         .left_0()
-        .top(px(RULER_H + GAP + VIDEO_H + GAP))
+        .top(px(lanes::AUDIO_Y))
         .w(px(tw))
-        .h(px(AUDIO_H));
+        .h(px(lanes::AUDIO));
 
-        // Over everything: the marked range, the snap guide and the playhead.
-        let full_h = RULER_H + GAP + VIDEO_H + GAP + AUDIO_H;
+        // Over everything: the fade ramps, the marked range, the snap guide, the blade's line and the
+        // playhead.
+        let full_h = lanes::H;
         let marks = self.marks;
         let mark_x = |t: Option<f64>| t.map(|t| (t - view_start) as f32 * pps);
         let (mi, mo) = (mark_x(marks.0), mark_x(marks.1));
         let snap_x = self.snap_hit.map(|t| (t - view_start) as f32 * pps);
         let head_x = (self.playhead - view_start) as f32 * pps;
-        let (wash, ink, hot) = (style::ink_alpha(0.07), style::text(), style::accent());
-        let has = !tl.clips.is_empty();
+        let blade_x = if self.tool == Tool::Blade && self.drag.is_none() { self.hover_x } else { None };
+        let fades = (tl.fx.fade_in, tl.fx.fade_out);
+        let fade_x = (mark_x(Some(0.0)).unwrap_or(0.0), mark_x(Some(fades.0)).unwrap_or(0.0), mark_x(Some(dur - fades.1)).unwrap_or(0.0), mark_x(Some(dur)).unwrap_or(0.0));
+        let (wash, ink, hot) = (style::ink_alpha(0.08), style::text(), style::accent());
+        let shade = kit::picture::fade();
         let overlay = canvas(
             move |b, _, _| seen.set(b),
             move |b, (), window, _| {
                 let at = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(b.origin.x + px(x), b.origin.y + px(y)), size(px(w), px(h)));
+                let clip_x = |x: f32| x.clamp(0.0, tw);
+                // Fade ramps: black stepping down over the picture (in) and up again (out).
+                let (f0, f1, g0, g1) = fade_x;
+                let vy = lanes::VIDEO_Y + lanes::CLIP_HEAD;
+                let vh = lanes::VIDEO - lanes::CLIP_HEAD;
+                if fades.0 > 0.0 {
+                    let step = (f1 - f0) / RAMP as f32;
+                    for k in 0..RAMP {
+                        let (a, z) = (clip_x(f0 + step * k as f32), clip_x(f0 + step * (k + 1) as f32));
+                        if z > a {
+                            window.paint_quad(fill(at(a, vy, z - a, vh), shade.opacity(ramp_alpha(k, RAMP))));
+                        }
+                    }
+                }
+                if fades.1 > 0.0 {
+                    let step = (g1 - g0) / RAMP as f32;
+                    for k in 0..RAMP {
+                        let (a, z) = (clip_x(g1 - step * (k + 1) as f32), clip_x(g1 - step * k as f32));
+                        if z > a {
+                            window.paint_quad(fill(at(a, vy, z - a, vh), shade.opacity(ramp_alpha(k, RAMP))));
+                        }
+                    }
+                }
                 if let (Some(a), Some(z)) = (mi, mo) {
                     let (a, z) = (a.min(z).max(0.0), a.max(z).min(tw));
                     if z > a {
-                        window.paint_quad(fill(at(a, 0.0, z - a, full_h), wash));
+                        window.paint_quad(fill(at(a, lanes::RULER, z - a, full_h - lanes::RULER), wash));
                     }
                 }
                 // The marks: a bracket on the ruler, opening toward the range.
                 for (x, inward) in [(mi, 1.0f32), (mo, -1.0)] {
                     if let Some(x) = x.filter(|x| *x >= 0.0 && *x <= tw) {
-                        window.paint_quad(fill(at(x - 1.0, 2.0, 2.0, RULER_H - 4.0), ink));
-                        let foot = if inward > 0.0 { x } else { x - 6.0 };
+                        window.paint_quad(fill(at(x - 1.0, 2.0, 2.0, lanes::RULER - 4.0), ink));
+                        let foot = if inward > 0.0 { x - 1.0 } else { x - 5.0 };
                         window.paint_quad(fill(at(foot, 2.0, 6.0, 2.0), ink));
-                        window.paint_quad(fill(at(foot, RULER_H - 4.0, 6.0, 2.0), ink));
+                        window.paint_quad(fill(at(foot, lanes::RULER - 4.0, 6.0, 2.0), ink));
                     }
                 }
+                if let Some(x) = blade_x.filter(|x| *x >= 0.0 && *x <= tw) {
+                    window.paint_quad(fill(at(x - 0.5, lanes::VIDEO_Y - 2.0, 1.0, lanes::VIDEO + 4.0), ink));
+                }
                 if let Some(x) = snap_x.filter(|x| *x >= 0.0 && *x <= tw) {
-                    window.paint_quad(fill(at(x - 0.5, 0.0, 1.0, full_h), ink));
+                    window.paint_quad(fill(at(x - 0.5, lanes::RULER - 2.0, 1.0, full_h - lanes::RULER + 2.0), hot));
+                    window.paint_quad(fill(at(x - 3.0, lanes::RULER - 6.0, 6.0, 6.0), hot).corner_radii(px(1.0)));
                 }
                 if has && (0.0..=tw).contains(&head_x) {
-                    window.paint_quad(fill(at(head_x - 1.0, 0.0, 2.0, full_h), hot));
-                    window.paint_quad(fill(at(head_x - 5.0, 0.0, 10.0, 8.0), hot).corner_radii(px(2.0)));
+                    window.paint_quad(fill(at(head_x - 1.0, lanes::RULER - 4.0, 2.0, full_h - lanes::RULER + 4.0), hot));
                 }
             },
         )
@@ -514,30 +789,85 @@ impl Cut {
         .w(px(tw))
         .h(px(full_h));
 
-        let gutter_icon = |ic: Icon, top: f32, h: f32| {
-            div().absolute().left(px(INNER)).top(px(INNER + top)).w(px(GUTTER - 8.0)).h(px(h)).flex().items_center().justify_center().child(icon(ic, 14.0, style::faint()))
-        };
-        let sound_icon = match &tl.fx.sound {
-            Sound::Keep => Icon::Volume,
-            Sound::Mute => Icon::VolumeOff,
-            Sound::Replace(_) => Icon::Music,
-        };
-        div()
-            .id("timeline")
+        // The playhead's flag on the ruler: its time, in the action colour.
+        let flag_w = 52.0;
+        let flag = (has && (0.0..=tw).contains(&head_x)).then(|| {
+            div()
+                .absolute()
+                .left(px((head_x - flag_w / 2.0).clamp(0.0, tw - flag_w)))
+                .top(px(1.0))
+                .w(px(flag_w))
+                .h(px(lanes::RULER - 6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(style::RADIUS_KEY))
+                .bg(style::accent())
+                .child(label(view::clock_text(self.playhead), style::accent_ink()).font_features(style::tabular()))
+        });
+        // What the pointer is about to do: the blade's scissors, the snap's magnet.
+        let blade_mark = blade_x.filter(|x| *x >= 0.0 && *x <= tw).map(|x| div().absolute().left(px(x - 7.0)).top(px(lanes::TITLE_Y + 4.0)).child(icon(Icon::Cut, 14.0, style::text())));
+        // The fade handles under the fade tool.
+        let fade_handles = (self.tool == Tool::Fade && has).then(|| {
+            let (_, f1, g0, _) = fade_x;
+            let knob = |x: f32| div().absolute().left(px(x - 5.0)).top(px(lanes::VIDEO_Y + lanes::CLIP_HEAD - 5.0)).size(px(10.0)).rounded_full().bg(style::accent()).border_2().border_color(style::bg());
+            div().absolute().inset_0().child(knob(f1.clamp(0.0, tw))).child(knob(g0.clamp(0.0, tw)))
+        });
+
+        let lanes_el = div()
             .relative()
             .flex_none()
+            .w(px(tw))
+            .h(px(full_h))
+            .child(well(lanes::TITLE_Y, lanes::TITLE))
+            .child(well(lanes::VIDEO_Y, lanes::VIDEO))
+            .child(well(lanes::AUDIO_Y, lanes::AUDIO))
+            .child(ruler)
+            .children(labels)
+            .children(title_block)
+            .child(video)
+            .child(audio)
+            .child(overlay)
+            .children(fade_handles)
+            .children(blade_mark)
+            .children(flag);
+
+        kit::pane()
+            .id("timeline")
+            .flex_none()
             .h(px(PANEL_H))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::tile())
-            .overflow_hidden()
-            .child(gutter_icon(Icon::Film, RULER_H + GAP, VIDEO_H))
-            .child(gutter_icon(sound_icon, RULER_H + GAP + VIDEO_H + GAP, AUDIO_H))
-            .child(div().absolute().left(px(INNER + GUTTER)).top(px(INNER)).w(px(tw)).h(px(full_h)).overflow_hidden().child(ruler).children(labels).child(video).child(audio).child(overlay))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _w, cx| this.on_down(ev, cx)))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| this.on_move(ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _ev, _w, cx| this.on_up(cx)))
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| this.on_wheel(ev, cx)))
+            .flex()
+            .flex_col()
+            .child(self.render_bar(cx))
+            .child(
+                div()
+                    .px(px(INNER))
+                    .pb(px(INNER - 2.0))
+                    .pt(px(INNER / 2.0))
+                    .flex()
+                    .child(self.render_heads(cx))
+                    .child(
+                        div().id("lanes")
+                            .overflow_hidden()
+                            .child(lanes_el)
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _w, cx| this.on_down(ev, cx)))
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| this.on_move(ev, cx)))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _ev, _w, cx| this.on_up(cx)))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _ev, _w, cx| this.on_up(cx)))
+                            .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
+                                if !hovered && this.hover_x.take().is_some() {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| this.on_wheel(ev, cx))),
+                    ),
+            )
     }
+}
+
+/// i18n lookup under another name (the timeline has a `t` for times).
+fn t_(key: &'static str) -> &'static str {
+    t(key)
 }
 
 /// The loudest bucket of `wave` between source times `a` and `b`.
@@ -563,7 +893,7 @@ mod tests {
     #[test]
     fn ruler_steps_and_text() {
         assert_eq!(tick_step(100.0), 1.0);
-        assert_eq!(tick_step(700.0), 0.1);
+        assert_eq!(tick_step(800.0), 0.1);
         assert_eq!(tick_step(2.0), 60.0);
         assert_eq!(ruler_text(65.0, false), "1:05");
         assert_eq!(ruler_text(5.5, true), "0:05.5");
@@ -579,5 +909,18 @@ mod tests {
         assert_eq!(trim_num(0.5), "0.5");
         assert_eq!(trim_num(2.0), "2");
         assert_eq!(trim_num(1.25), "1.25");
+    }
+
+    #[test]
+    fn fade_ramps_darken_toward_the_ends() {
+        let a: Vec<f32> = (0..RAMP).map(|k| ramp_alpha(k, RAMP)).collect();
+        assert!(a.windows(2).all(|w| w[0] > w[1]));
+        assert!(a[0] < 0.63 && a[RAMP - 1] > 0.0);
+    }
+
+    #[test]
+    fn the_panel_holds_its_lanes() {
+        assert_eq!(PANEL_H, BAR_H + INNER * 1.5 + lanes::H);
+        assert!(PANEL_H < 260.0, "the timeline leaves the viewer most of a 900 px window");
     }
 }

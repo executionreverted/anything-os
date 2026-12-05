@@ -149,12 +149,53 @@ fn shot() {
     };
     std::fs::create_dir_all(&out).unwrap();
     let mut cx = HeadlessAppContext::with_platform(text_system(), Arc::new(()), gpui_platform::current_headless_renderer);
-    shoot(&mut cx, &out, "cut-main", |v, w, cx| {
+    fn main_at(tool: Tool) -> impl Fn(&mut Cut, &mut Window, &mut Context<Cut>) + 'static {
+        move |v, w, cx| {
+            load(v);
+            edited(v);
+            frame_at(v, 2.1);
+            v.refresh_title_input(w, cx);
+            v.snap_hit = None;
+            v.tool = tool;
+        }
+    }
+    shoot(&mut cx, &out, "cut-main", main_at(Tool::Select)).unwrap();
+    shoot(&mut cx, &out, "cut-blade", |v, w, cx| {
+        main_at(Tool::Blade)(v, w, cx);
+        v.hover_x = Some(560.0);
+        v.snap_hit = Some(2.6);
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "cut-crop", main_at(Tool::Crop)).unwrap();
+    shoot(&mut cx, &out, "cut-title", |v, w, cx| {
+        main_at(Tool::Title)(v, w, cx);
+        frame_at(v, 2.4);
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "cut-fade", |v, w, cx| {
+        main_at(Tool::Fade)(v, w, cx);
+        v.doc.edit(|tl| tl.set_fades(1.0, 1.5));
+        frame_at(v, 0.4);
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "cut-speed", |v, w, cx| {
+        main_at(Tool::Speed)(v, w, cx);
+        v.selected = Some(v.tl().clips[2].id);
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "cut-saved", |v, _w, _cx| {
         load(v);
         edited(v);
-        frame_at(v, 2.1);
-        v.refresh_title_input(w, cx);
-        v.snap_hit = None;
+        frame_at(v, 3.4);
+        v.saved = Some(PathBuf::from("/home/u/Videos/a-cut.mp4"));
+        v.sheet = true;
+        v.sheet_p.step(true, true);
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "cut-keys", |v, w, cx| {
+        main_at(Tool::Select)(v, w, cx);
+        v.keymap = true;
+        v.keymap_p.step(true, true);
     })
     .unwrap();
     shoot(&mut cx, &out, "cut-export", |v, w, cx| {
@@ -177,6 +218,8 @@ fn shot() {
         v.exporting = Some(Exporting { preset: Preset::Share, copy: true, progress, cancel: Arc::new(AtomicBool::new(false)), out: PathBuf::from("/home/u/Videos/a-cut.mp4"), fallback: false });
         v.zoom = 2.0;
         v.view_start = 1.2;
+        v.sheet = true;
+        v.sheet_p.step(true, true);
     })
     .unwrap();
     shoot(&mut cx, &out, "cut-ask", |v, w, cx| {
@@ -187,7 +230,14 @@ fn shot() {
         v.begin_ask(w, cx);
     })
     .unwrap();
-    shoot(&mut cx, &out, "cut-empty", |_v, _w, _cx| {}).unwrap();
+    shoot(&mut cx, &out, "cut-empty", |v, _w, _cx| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        v.recent = [("holiday.mp4", 3_600_000_000u64, 3600 * 5), ("talk-2026.mkv", 6_300_000_000, 86_400 * 2), ("screen-recording.webm", 1_400_000_000, 86_400 * 6)]
+            .into_iter()
+            .map(|(n, bytes, ago)| Recent { path: PathBuf::from(format!("/home/u/Videos/{n}")), bytes, modified: now - ago })
+            .collect();
+    })
+    .unwrap();
     // The GPU driver's threads outlive the headless app; leave without their destructors (WSL).
     unsafe { libc::_exit(0) }
 }

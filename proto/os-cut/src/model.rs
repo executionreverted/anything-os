@@ -5,8 +5,7 @@ use std::path::PathBuf;
 
 /// The shortest a clip may become, in timeline seconds.
 pub const MIN_LEN: f64 = 0.1;
-/// The speeds offered (and the range the edit list accepts).
-pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// The speed range the edit list accepts (the meter steps through it).
 pub const SPEED_MIN: f64 = 0.5;
 pub const SPEED_MAX: f64 = 2.0;
 /// The longest fade, in seconds.

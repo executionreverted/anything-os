@@ -1,23 +1,32 @@
-//! Drawing the editor: the header, the stage (the picture with the crop, fade and title previews),
-//! the inspector (speed, frame, fades, title, sound), the transport row, the export sheet, the ask
-//! bar and the status line. The timeline panel is timeline.rs.
+//! Drawing the editor on the os-ui kit: the title strip, the tool rail, the viewer (the picture with
+//! the crop, fade and title previews) and its transport, the inspector (clip, frame, fades, title,
+//! sound), the status bar, the export sheet, the key map, the ask bar and the empty state. The
+//! timeline panel is timeline.rs.
 use super::*;
-use crate::timeline::{trim_num, GUTTER, INNER, PANEL_H};
+use crate::timeline::{trim_num, PANEL_H};
+use crate::tools::{bytes_text, estimate_bytes};
 use gpui::{div, img, ExternalPaths, ObjectFit, Rgba, SharedString, StyledImage};
-use os_ui::icons::{icon, tip_keys, Icon};
+use os_ui::icons::{icon, Icon};
+use os_ui::kit::{self, m, Key, Seg};
 use os_ui::{chrome, dotmatrix, style};
 
-pub const HEADER_H: f32 = 48.0;
-pub const STATUS_H: f32 = 30.0;
-pub const PAD: f32 = 12.0;
-pub const INSPECTOR_W: f32 = 268.0;
-pub const TRANSPORT_H: f32 = 40.0;
-/// The picture's margin inside the stage.
-const STAGE_INSET: f32 = 14.0;
-const SHEET_W: f32 = 340.0;
+/// os-files' body padding: around the panes and between them.
+pub const PAD: f32 = m::BODY_PAD;
+pub const INSPECTOR_W: f32 = 300.0;
+/// The tool rail: a column of loose keys, flat on the window like os-files' sidebar.
+pub const RAIL_W: f32 = m::KEY;
+pub const TRANSPORT_H: f32 = 56.0;
+/// The picture's margin inside the viewer.
+const STAGE_INSET: f32 = 16.0;
+const SHEET_W: f32 = 560.0;
+const KEYMAP_W: f32 = 640.0;
+/// Meter ranges: speed 0.5..2 in 0.05, fades 0..FADE_MAX in 0.25, the title 0.5..10 s in 0.5.
+const SPEED_STEPS: usize = 31;
+const FADE_STEP: f64 = 0.25;
+const TITLE_STEP: f64 = 0.5;
 
 pub fn label(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(color).child(text.into())
+    kit::label(text, color)
 }
 
 /// "0:06.00"-style duration for lines of text.
@@ -25,6 +34,15 @@ pub fn clock_text(t: f64) -> String {
     let t = if t > 0.0 { t } else { 0.0 };
     let m = (t / 60.0).floor() as u64;
     format!("{m}:{:05.2}", t - m as f64 * 60.0)
+}
+
+/// "2.60 s" (seconds with hundredths; minutes once it is a minute or more).
+pub fn secs_text(t: f64) -> String {
+    if t >= 60.0 {
+        clock_text(t)
+    } else {
+        format!("{:.2} s", t.max(0.0))
+    }
 }
 
 /// The timecode readout, "MM:SS.FF" (FF: the frame within the second).
@@ -36,185 +54,101 @@ pub fn timecode(t: f64, fps: f64) -> String {
     format!("{m:02}:{:02}.{frame:02}", whole as u64 % 60)
 }
 
-/// An icon key (os-view's and os-monitor's header key).
-fn key(id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, enabled: bool, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(30.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .when(on, |d| d.bg(style::key()))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-        .tooltip(tip_keys(t(tip_key), keys))
-        .child(icon(
-            ic,
-            16.0,
-            if !enabled {
-                style::faint()
-            } else if on {
-                style::text()
-            } else {
-                style::muted()
-            },
-        ))
+/// The meter step for a value on a `step` grid from `lo`, and back.
+pub fn to_step(v: f64, lo: f64, step: f64) -> usize {
+    ((v - lo) / step).round().max(0.0) as usize
+}
+pub fn from_step(k: usize, lo: f64, step: f64) -> f64 {
+    lo + k as f64 * step
 }
 
-/// A destructive icon key: red only while hovered.
-fn danger_key(id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(30.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .group(id)
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-        .tooltip(tip_keys(t(tip_key), keys))
-        .child(icon(ic, 16.0, if enabled { style::muted() } else { style::faint() }).when(enabled, |i| i.group_hover(id, |s| s.text_color(style::red()))))
-    // red: DESTRUCTIVE, only while hovered
-}
-
-/// Settings' segmented strip, sized for the inspector: segments share the width.
-fn segmented() -> gpui::Div {
-    div().flex().gap(px(4.0)).p(px(4.0)).rounded(px(12.0)).bg(style::bg()).border_1().border_color(style::edge())
-}
-
-fn segment(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex_1()
-        .min_w_0()
-        .h(px(24.0))
-        .px(px(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.0))
-        .font_family(style::mono())
-        .text_size(px(11.0))
-        .when(on, |d| d.bg(style::text()).text_color(style::bg()))
-        .when(!on && enabled, |d| d.cursor_pointer().text_color(style::muted()).hover(|s| s.bg(style::key()).text_color(style::text())))
-        .when(!on && !enabled, |d| d.text_color(style::faint()))
-        .child(text.into())
-}
-
-/// An inspector module: os-monitor's module (tile, panel radius, an icon and a label).
-fn module(ic: Icon, title: &'static str, value: Option<String>) -> gpui::Div {
-    module_with(ic, title, value.map(|v| label(v, style::text()).font_features(style::tabular()).into_any_element()))
-}
-
-/// A module whose header carries its controls on the right.
-fn module_with(ic: Icon, title: &'static str, right: Option<gpui::AnyElement>) -> gpui::Div {
-    div()
-        .flex_none()
-        .p(px(14.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .rounded(px(style::RADIUS_PANEL))
-        .bg(style::tile())
-        .child(div().flex().items_center().gap(px(6.0)).child(icon(ic, 14.0, style::muted())).child(label(t(title), style::muted())).child(div().flex_1()).children(right))
+/// "Mar 4"-free day text for a recent file: how long ago, in the largest whole unit.
+pub fn ago_text(now: u64, then: u64) -> String {
+    let d = now.saturating_sub(then);
+    match d {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{} min", d / 60),
+        3600..=86_399 => format!("{} h", d / 3600),
+        _ => format!("{} d", d / 86_400),
+    }
 }
 
 impl Cut {
-    /// The stage's size this frame (laid out by hand, so the crop mask can match the picture).
+    /// The viewer's size this frame (laid out by hand, so the crop mask can match the picture).
     fn stage_size(window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
-        let w = f32::from(vp.width) - PAD * 3.0 - INSPECTOR_W;
-        let h = f32::from(vp.height) - HEADER_H - STATUS_H - PAD * 4.0 - TRANSPORT_H - PANEL_H;
+        Self::stage_for(f32::from(vp.width), f32::from(vp.height))
+    }
+
+    /// The viewer in a `vw`×`vh` window: the body's padding, the rail, the inspector and the gaps
+    /// between them across; the strip, the timeline pane, the transport and the paddings down.
+    pub fn stage_for(vw: f32, vh: f32) -> (f32, f32) {
+        let w = vw - PAD * 4.0 - RAIL_W - INSPECTOR_W;
+        let h = vh - m::HEADER_H - m::STATUS_H - PANEL_H - TRANSPORT_H - PAD * 3.0;
         (w.max(80.0), h.max(60.0))
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let has = !self.tl().clips.is_empty();
         let first = self.tl().clips.first().and_then(|c| self.sources.get(c.source));
-        let name = first.map(|s| s.probe.name()).unwrap_or_default();
         let more = self.sources.len().saturating_sub(1);
-        let info = first.and_then(|s| s.probe.video.as_ref().map(|v| (v.display(), v.fps()))).map(|((w, h), fps)| format!("{w}×{h} · {} fps", trim_num(fps)));
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .border_b_1()
-            .border_color(style::edge())
-            .child(dotmatrix::dot_icon(dotmatrix::CUT, 2.0, style::text(), style::dot_off()))
-            .child(div().ml(px(8.0)).font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t("title")))
+        let name = first.map(|s| if more > 0 { format!("{} +{more}", s.probe.name()) } else { s.probe.name() });
+        let (dims, fps, _) = self.export_shape();
+        let info = has.then(|| format!("{}×{} · {} fps · {}", dims.0, dims.1, trim_num((fps * 100.0).round() / 100.0), clock_text(self.tl().duration())));
+        kit::title_strip(focused)
+            .child(match name {
+                Some(n) => kit::doc_name(Icon::Film, n),
+                None => kit::app_name(t("title")),
+            })
+            .children(info.map(kit::quiet))
+            .child(kit::spacer())
             .child(
-                div()
-                    .ml(px(10.0))
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(label(name, style::muted()).min_w_0().truncate())
-                    // The other clips: an icon and a number.
-                    .when(more > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .h(px(22.0))
-                                .px(px(8.0))
-                                .rounded(px(style::RADIUS))
-                                .bg(style::key())
-                                .child(icon(Icon::Film, 12.0, style::muted()))
-                                .child(label(format!("+{more}"), style::muted()).font_features(style::tabular())),
-                        )
-                    })
-                    .children(info.map(|i| label(i, style::faint()).flex_none())),
+                kit::cluster()
+                    .child(Key::new("c-undo", Icon::Undo, t("undo")).keys("CTRL Z").enabled(self.doc.can_undo()).el().on_click(cx.listener(|this, _e, w, cx| this.undo(w, cx))))
+                    .child(Key::new("c-redo", Icon::Redo, t("redo")).keys("CTRL SHIFT Z").enabled(self.doc.can_redo()).el().on_click(cx.listener(|this, _e, w, cx| this.redo(w, cx)))),
             )
-            .child(key("c-add", Icon::Plus, "add", "CTRL O", true, false).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
-            .child(div().w(px(6.0)))
-            .child(key("c-undo", Icon::Undo, "undo", "CTRL Z", self.doc.can_undo(), false).on_click(cx.listener(|this, _e, w, cx| this.undo(w, cx))))
-            .child(key("c-redo", Icon::Redo, "redo", "CTRL SHIFT Z", self.doc.can_redo(), false).on_click(cx.listener(|this, _e, w, cx| this.redo(w, cx))))
-            .child(div().w(px(6.0)))
+            .child(kit::divider())
             .child(
-                // The agent's key: its icon in the agent blue.
-                div()
-                    .id("c-ask")
-                    .flex_none()
-                    .size(px(30.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.0))
-                    .when(has, |d| d.cursor_pointer().hover(|s| s.bg(style::key_hover())))
-                    .tooltip(tip_keys(t("ask"), "A"))
-                    .child(icon(Icon::Sparkles, 16.0, if has { style::agent() } else { style::faint() }))
-                    .on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))),
+                kit::cluster()
+                    .child(Key::new("c-add", Icon::Plus, t("add")).keys("CTRL O").el().on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx))))
+                    .child(Key::new("c-ask", Icon::Sparkles, t("ask")).keys("A").agent().enabled(has).el().on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx))))
+                    .child(Key::new("c-keys", Icon::Keyboard, t("keys")).keys("?").on(self.keymap).el().on_click(cx.listener(|this, _e, _w, cx| this.toggle_keymap(cx)))),
             )
-            .child(key("c-export", Icon::Download, "export", "E", has, self.sheet).on_click(cx.listener(|this, _e, _w, cx| this.toggle_sheet(cx))))
-            .child(div().flex_none().w(px(6.0)))
-            .child(chrome::window_controls())
+            .child(div().w(px(m::CLUSTER_GAP - m::KEY_GAP)))
+            .child(if has {
+                kit::text_key("c-export", Some(Icon::Download), t("export"), true).tooltip(os_ui::icons::tip_keys(t("export"), "E")).on_click(cx.listener(|this, _e, _w, cx| this.toggle_sheet(cx)))
+            } else {
+                kit::text_key("c-export", Some(Icon::Download), t("export"), false).text_color(style::faint()).cursor_default()
+            })
+            .child(kit::window_keys())
     }
 
-    fn render_stage(&self, (sw, sh): (f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
+    /// The tool rail: the seven tools in one well, standing up.
+    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has = !self.tl().clips.is_empty();
+        let tool_icon = |tool: Tool| match tool {
+            Tool::Select => Icon::Pointer,
+            Tool::Blade => Icon::Cut,
+            Tool::Trim => Icon::Trim,
+            Tool::Crop => Icon::Crop,
+            Tool::Title => Icon::Text,
+            Tool::Speed => Icon::Gauge,
+            Tool::Fade => Icon::Blend,
+        };
+        div().w(px(RAIL_W)).flex_none().flex().flex_col().gap(px(m::KEY_GAP)).children(Tool::ALL.into_iter().map(|tool| {
+            Key::new(SharedString::from(format!("tool-{}", tool.key())), tool_icon(tool), t(tool.words()))
+                .keys(tool.key())
+                .enabled(has)
+                .on(has && self.tool == tool)
+                .el()
+                .on_click(cx.listener(move |this, _e, _w, cx| this.set_tool(tool, cx)))
+        }))
+    }
+
+    fn render_stage(&self, (sw, sh): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tl = self.tl();
         let body: gpui::AnyElement = match &self.shown {
-            _ if tl.clips.is_empty() && self.loading > 0 => div().size_full().flex().items_center().justify_center().child(icon(Icon::Loader, 20.0, style::faint())).into_any_element(),
-            _ if tl.clips.is_empty() => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(14.0))
-                .child(dotmatrix::dot_icon(dotmatrix::CUT, 5.0, style::muted(), style::dot_off()))
-                .child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(t("empty")))
-                .child(label(t("empty_hint"), style::faint()))
-                .into_any_element(),
-            None => div().size_full().flex().items_center().justify_center().child(icon(Icon::Loader, 20.0, style::faint())).into_any_element(),
+            None => kit::loading(t("reading"), window).into_any_element(),
             Some(s) => {
                 // The picture, fitted and centred.
                 let (aw, ah) = (sw - STAGE_INSET * 2.0, sh - STAGE_INSET * 2.0);
@@ -225,6 +159,7 @@ impl Cut {
                 let crop = [self.crop[0].get(), self.crop[1].get(), self.crop[2].get(), self.crop[3].get()];
                 let (cx0, cy0, cw, ch) = (x + crop[0] * w, y + crop[1] * h, crop[2] * w, crop[3] * h);
                 let cropped = crop != [0.0, 0.0, 1.0, 1.0];
+                let framing = self.tool == Tool::Crop;
                 let veil = style::scrim();
                 let rect = |l: f32, tp: f32, rw: f32, rh: f32| div().absolute().left(px(l)).top(px(tp)).w(px(rw.max(0.0))).h(px(rh.max(0.0))).bg(veil);
                 // Fades: black over the picture as the export will have it.
@@ -237,9 +172,11 @@ impl Cut {
                 if tl.fx.fade_out > 0.0 && ph > dur - tl.fx.fade_out {
                     black = black.max(((ph - (dur - tl.fx.fade_out)) / tl.fx.fade_out) as f32);
                 }
-                // The title where drawtext will put it, at its size and fade.
-                let title = tl.fx.title.as_ref().filter(|ti| ph >= ti.start && ph <= ti.start + ti.duration).map(|ti| {
-                    let alpha = (((ph - ti.start) / 0.4).min((ti.start + ti.duration - ph) / 0.4)).clamp(0.0, 1.0) as f32;
+                // The title where drawtext will put it, at its size and fade; under the title tool its
+                // box is outlined so a press reads as "here".
+                let titling = self.tool == Tool::Title;
+                let title = tl.fx.title.as_ref().filter(|ti| titling || (ph >= ti.start && ph <= ti.start + ti.duration)).map(|ti| {
+                    let alpha = if titling { 1.0 } else { (((ph - ti.start) / 0.4).min((ti.start + ti.duration - ph) / 0.4)).clamp(0.0, 1.0) as f32 };
                     let size = (cw.min(ch) * 0.075).max(8.0);
                     let row = div()
                         .absolute()
@@ -247,204 +184,310 @@ impl Cut {
                         .w(px(cw))
                         .flex()
                         .justify_center()
-                        .font_family(style::sans())
-                        .text_size(px(size))
-                        .line_height(px(size * 1.2))
-                        .text_color(gpui::white())
-                        .opacity(alpha)
-                        .child(ti.text.clone());
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .when(titling, |d| d.border_1().border_color(style::accent()).rounded(px(style::RADIUS_KEY)))
+                                .font_family(style::sans())
+                                .text_size(px(size))
+                                .line_height(px(size * 1.3))
+                                .text_color(kit::picture::title())
+                                .opacity(alpha)
+                                .child(ti.text.clone()),
+                        );
                     match ti.place {
                         Place::Top => row.top(px(cy0 + ch * 0.08)),
-                        Place::Center => row.top(px(cy0 + (ch - size * 1.2) / 2.0)),
-                        Place::Bottom => row.top(px(cy0 + ch * 0.88 - size * 1.2)),
+                        Place::Center => row.top(px(cy0 + (ch - size * 1.3) / 2.0)),
+                        Place::Bottom => row.top(px(cy0 + ch * 0.88 - size * 1.3)),
                     }
+                });
+                // The frame tool: the crop's corners in the action colour and its thirds.
+                let corners = framing.then(|| {
+                    let hot = style::accent();
+                    let (l, tp, r, b) = (cx0, cy0, cx0 + cw, cy0 + ch);
+                    let arm = 18.0;
+                    let bar = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(hot);
+                    let thirds = kit::picture::guide();
+                    let line = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(thirds);
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(line(l + cw / 3.0, tp, 1.0, ch))
+                        .child(line(l + cw * 2.0 / 3.0, tp, 1.0, ch))
+                        .child(line(l, tp + ch / 3.0, cw, 1.0))
+                        .child(line(l, tp + ch * 2.0 / 3.0, cw, 1.0))
+                        .child(bar(l - 2.0, tp - 2.0, arm, 3.0))
+                        .child(bar(l - 2.0, tp - 2.0, 3.0, arm))
+                        .child(bar(r - arm + 2.0, tp - 2.0, arm, 3.0))
+                        .child(bar(r - 1.0, tp - 2.0, 3.0, arm))
+                        .child(bar(l - 2.0, b - 1.0, arm, 3.0))
+                        .child(bar(l - 2.0, b - arm + 2.0, 3.0, arm))
+                        .child(bar(r - arm + 2.0, b - 1.0, arm, 3.0))
+                        .child(bar(r - 1.0, b - arm + 2.0, 3.0, arm))
                 });
                 div()
                     .size_full()
                     .relative()
                     .child(img(s.image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill))
-                    .when(black > 0.0, |d| d.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(gpui::black()).opacity(black.min(1.0))))
+                    .when(black > 0.0, |d| d.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(kit::picture::fade()).opacity(black.min(1.0))))
                     .when(cropped, |d| {
                         d.child(rect(x, y, w, cy0 - y))
                             .child(rect(x, cy0 + ch, w, y + h - cy0 - ch))
                             .child(rect(x, cy0, cx0 - x, ch))
                             .child(rect(cx0 + cw, cy0, x + w - cx0 - cw, ch))
-                            .child(div().absolute().left(px(cx0)).top(px(cy0)).w(px(cw)).h(px(ch)).border_1().border_color(style::edge_lit()))
                     })
+                    .children(corners)
                     .children(title)
                     .into_any_element()
             }
         };
-        div()
+        kit::sunken()
             .id("stage")
-            .relative()
             .flex_none()
             .w(px(sw))
             .h(px(sh))
             .overflow_hidden()
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::bg())
-            .on_click(cx.listener(|this, _e, _w, cx| this.toggle_play(cx)))
+            .when(self.tool == Tool::Title, |d| d.cursor(gpui::CursorStyle::IBeam))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
+            .on_click(cx.listener(|this, _e, w, cx| {
+                if this.tool == Tool::Title {
+                    this.place_title(w, cx);
+                } else {
+                    this.toggle_play(cx);
+                }
+            }))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _w, cx| this.add_paths(ext.paths().to_vec(), cx)))
             .child(body)
     }
 
-    fn render_inspector(&self, sh: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let tl = self.tl();
-        let has = !tl.clips.is_empty();
-        let target = self.target_clip().and_then(|i| tl.clips.get(i));
-        let speed_now = target.map(|c| c.speed);
-        let speed = module(Icon::Gauge, "speed", speed_now.map(|s| format!("{}×", trim_num(s)))).child(segmented().children(model::SPEEDS.iter().enumerate().map(|(i, s)| {
-            let s = *s;
-            segment(("sp", i), trim_num(s), speed_now == Some(s), has).when(has, |d| d.on_click(cx.listener(move |this, _e, _w, cx| this.set_speed(s, cx))))
-        })));
-        let frame = module(Icon::Crop, "frame", (tl.fx.rotate != 0).then(|| format!("{}°", tl.fx.rotate))).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(segmented().flex_1().children(Aspect::ALL.iter().enumerate().map(|(i, a)| {
-                    let a = *a;
-                    let text = if a == Aspect::Source { t("source").to_string() } else { a.key().to_string() };
-                    segment(("asp", i), text, tl.fx.aspect == a, has).when(has, |d| d.on_click(cx.listener(move |this, _e, _w, cx| this.set_aspect(a, cx))))
-                })))
-                .child(key("c-rot", Icon::RotateCw, "rotate", "", has, tl.fx.rotate != 0).when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.rotate(cx))))),
-        );
-        let fades = module(Icon::Blend, "fades", None).child(Self::fade_row(true, tl.fx.fade_in, has, cx)).child(Self::fade_row(false, tl.fx.fade_out, has, cx));
-        let ti = tl.fx.title.clone();
-        let title = module(Icon::Text, "title_text", ti.as_ref().map(|x| format!("{} – {}", clock_text(x.start), clock_text(x.start + x.duration))))
-            .child(div().h(px(30.0)).px(px(10.0)).flex().items_center().rounded(px(style::RADIUS)).bg(style::key()).child(div().flex_1().min_w_0().child(self.title_input.clone())))
-            .when_some(ti, |d, ti| {
-                d.child(segmented().children(Place::ALL.iter().enumerate().map(|(i, p)| {
-                    let p = *p;
-                    segment(("tp", i), t(p.key()), ti.place == p, true).on_click(cx.listener(move |this, _e, _w, cx| this.set_title_place(p, cx)))
-                })))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(segmented().flex_1().children([2.0, 3.0, 5.0].into_iter().enumerate().map(|(i, s)| {
-                            segment(("td", i), format!("{} s", trim_num(s)), (ti.duration - s).abs() < 1e-6, true).on_click(cx.listener(move |this, _e, _w, cx| this.set_title_duration(s, cx)))
-                        })))
-                        .child(key("c-title-here", Icon::MarkIn, "title_start", "", true, false).on_click(cx.listener(|this, _e, _w, cx| this.title_here(cx))))
-                        .child(danger_key("c-title-x", Icon::Close, "remove_title", "", true).on_click(cx.listener(|this, _e, w, cx| this.remove_title(w, cx)))),
-                )
-            });
-        let sound_name = match &tl.fx.sound {
-            Sound::Replace(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
-            _ => None,
-        };
-        let s = &tl.fx.sound;
-        let sound = module_with(
-            Icon::Volume,
-            "sound",
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .my(px(-7.0))
-                    .child(key("c-keep", Icon::Volume, "keep", "", has, matches!(s, Sound::Keep)).when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.set_sound(Sound::Keep, cx)))))
-                    .child(key("c-mute", Icon::VolumeOff, "mute", "", has, matches!(s, Sound::Mute)).when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.set_sound(Sound::Mute, cx)))))
-                    .child(key("c-replace", Icon::Music, "replace", "", has, matches!(s, Sound::Replace(_))).when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.prompt_sound(cx)))))
-                    .into_any_element(),
-            ),
-        )
-        .children(sound_name.map(|n| div().flex().items_center().gap(px(6.0)).child(icon(Icon::Music, 12.0, style::faint())).child(label(n, style::muted()).min_w_0().truncate())));
-        div().id("inspector").flex_none().w(px(INSPECTOR_W)).h(px(sh)).overflow_y_scroll().flex().flex_col().gap(px(PAD)).child(speed).child(frame).child(fades).child(title).child(sound)
-    }
-
-    fn fade_row(which_in: bool, now: f64, has: bool, cx: &mut Context<Self>) -> gpui::Div {
-        const FADES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
-        div().flex().items_center().gap(px(8.0)).child(label(t(if which_in { "fade_in" } else { "fade_out" }), style::faint()).w(px(30.0)).flex_none()).child(segmented().flex_1().children(
-            FADES.iter().enumerate().map(|(i, f)| {
-                let f = *f;
-                let text = if f == 0.0 { "0".to_string() } else { format!("{} s", trim_num(f)) };
-                segment(SharedString::from(format!("fd-{which_in}-{i}")), text, (now - f).abs() < 1e-6, has)
-                    .when(has, |d| d.on_click(cx.listener(move |this, _e, _w, cx| this.set_fade(which_in, f, cx))))
-            }),
-        ))
-    }
-
+    /// Under the viewer: the timecode, the transport keys, the marks.
     fn render_transport(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has = !self.tl().clips.is_empty();
         let fps = self.current_source().map_or(30.0, |s| s.probe.fps());
         let code = timecode(self.playhead, fps);
-        let playing = self.playing.is_some() || self.rewind.is_some();
+        let playing = self.playing.is_some();
+        let rewinding = self.rewind.is_some();
         let rate = self.playing.as_ref().map(|p| p.rate).or(self.rewind.as_ref().map(|r| -r.rate)).filter(|r| *r != 1.0);
+        let marks = match self.marks {
+            (Some(a), Some(b)) => Some(format!("{} – {} · {}", clock_text(a.min(b)), clock_text(a.max(b)), secs_text((b - a).abs()))),
+            (Some(a), None) => Some(format!("{} –", clock_text(a))),
+            (None, Some(b)) => Some(format!("– {}", clock_text(b))),
+            _ => None,
+        };
+        let k = |id: &'static str, ic: Icon, words: &'static str, keys: &'static str| Key::new(id, ic, t(words)).keys(keys).enabled(has);
         div()
             .h(px(TRANSPORT_H))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.0))
-            // The playhead's timecode: a live readout, so the dot matrix (on a tile, like os-monitor's).
+            .gap(px(m::CLUSTER_GAP))
+            .child(kit::lcd(&code, m::LCD_DOT, has))
+            .child(div().flex().flex_col().gap(px(2.0)).child(label(clock_text(self.tl().duration()), style::faint()).font_features(style::tabular())).children(rate.map(|r| label(format!("{}×", trim_num(r)), style::accent_text()).font_features(style::tabular()))))
+            .child(kit::spacer())
+            .child(
+                kit::cluster()
+                    .child(k("c-first", Icon::SkipBack, "first", "HOME").el().on_click(cx.listener(|this, _e, _w, cx| {
+                        this.stop(cx);
+                        this.seek(0.0, false, cx);
+                    })))
+                    .child(k("c-prev", Icon::ChevronLeft, "prev_frame", "←").el().on_click(cx.listener(|this, _e, _w, cx| this.step_frames(-1.0, cx))))
+                    .child(k("c-rev", Icon::Rewind, "reverse", "J").on(rewinding).el().on_click(cx.listener(|this, _e, _w, cx| this.shuttle(-1, cx))))
+                    .child(k("c-play", if playing || rewinding { Icon::Pause } else { Icon::Play }, if playing { "pause" } else { "play" }, "SPACE").on(playing).el().on_click(cx.listener(|this, _e, _w, cx| this.toggle_play(cx))))
+                    .child(k("c-fwd", Icon::FastForward, "forward", "L").on(playing && rate.is_some()).el().on_click(cx.listener(|this, _e, _w, cx| this.shuttle(1, cx))))
+                    .child(k("c-next", Icon::ChevronRight, "next_frame", "→").el().on_click(cx.listener(|this, _e, _w, cx| this.step_frames(1.0, cx))))
+                    .child(k("c-last", Icon::SkipForward, "last", "END").el().on_click(cx.listener(|this, _e, _w, cx| {
+                        this.stop(cx);
+                        let d = this.tl().duration();
+                        this.seek(d, false, cx);
+                    }))),
+            )
+            .child(kit::spacer())
+            .children(marks.map(|s| label(s, style::muted()).font_features(style::tabular())))
+            .child(
+                kit::cluster()
+                    .child(k("c-in", Icon::MarkIn, "mark_in", "I").on(self.marks.0.is_some()).el().on_click(cx.listener(|this, _e, _w, cx| this.mark(false, cx))))
+                    .child(k("c-out", Icon::MarkOut, "mark_out", "O").on(self.marks.1.is_some()).el().on_click(cx.listener(|this, _e, _w, cx| this.mark(true, cx))))
+                    .child(
+                        Key::new("c-clear", Icon::Close, t("clear_marks"))
+                            .keys("X")
+                            .enabled(self.marks != (None, None))
+                            .el()
+                            .on_click(cx.listener(|this, _e, _w, cx| this.clear_marks(cx))),
+                    ),
+            )
+    }
+
+    fn render_inspector(&self, h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let tl = self.tl();
+        let has = !tl.clips.is_empty();
+        let tool = self.tool;
+        let target_i = self.target_clip();
+        let target = target_i.and_then(|i| tl.clips.get(i));
+
+        // The clip: which one, its speed, its length and source range.
+        let clip_value = target_i.map(|i| kit::head_value(format!("{} / {}", i + 1, tl.clips.len())));
+        let speed_step = target.map_or(10, |c| to_step(c.speed, model::SPEED_MIN, 0.05));
+        let clip = kit::panel_section(Icon::Film, t("clip"), clip_value, matches!(tool, Tool::Select | Tool::Blade | Tool::Trim | Tool::Speed))
+            .child(kit::row(
+                t("speed"),
+                kit::meter(
+                    "c-speed",
+                    speed_step,
+                    SPEED_STEPS,
+                    target.map(|c| format!("{}×", trim_num(c.speed))).unwrap_or_else(|| "–".into()),
+                    target.is_some(),
+                    cx.listener(|this, k: &usize, _w, cx| this.set_speed(from_step(*k, model::SPEED_MIN, 0.05), cx)),
+                ),
+            ))
+            .children(target.map(|c| {
+                let src = self.sources.get(c.source).map(|s| s.probe.name()).unwrap_or_default();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(kit::row(t("length"), label(secs_text(c.len()), style::text()).font_features(style::tabular())))
+                    .child(kit::row(t("range"), label(format!("{} – {} · {src}", clock_text(c.src_in), clock_text(c.src_out)), style::muted()).truncate().font_features(style::tabular())))
+            }))
+            .when(target.is_none(), |d| d.child(label(t("no_clip"), style::faint())));
+
+        // The frame: aspect and turn.
+        let frame = kit::panel_section(Icon::Crop, t("frame"), None, tool == Tool::Crop)
+            .child(kit::row(
+                t("aspect"),
+                kit::choice(
+                    "c-aspect",
+                    Aspect::ALL.iter().map(|a| Seg::Text(if *a == Aspect::Source { t("source").into() } else { a.key().into() })).collect(),
+                    Aspect::ALL.iter().position(|a| *a == tl.fx.aspect),
+                    has,
+                    cx.listener(|this, i: &usize, _w, cx| this.set_aspect(Aspect::ALL[*i], cx)),
+                ),
+            ))
+            .child(kit::row(
+                t("turn"),
+                kit::choice(
+                    "c-turn",
+                    [0, 90, 180, 270].iter().map(|d| Seg::Text(format!("{d}°").into())).collect(),
+                    Some((tl.fx.rotate / 90) as usize),
+                    has,
+                    cx.listener(|this, i: &usize, _w, cx| {
+                        let want = (*i as u32) * 90;
+                        this.edit(
+                            |tl| {
+                                tl.fx.rotate = want;
+                                true
+                            },
+                            cx,
+                        );
+                    }),
+                ),
+            ));
+
+        // Fades: two meters to FADE_MAX.
+        let fade_steps = (model::FADE_MAX / FADE_STEP) as usize + 1;
+        let fade_row = |which_in: bool, now: f64| {
+            kit::row(
+                t(if which_in { "fade_in" } else { "fade_out" }),
+                kit::meter(
+                    if which_in { "c-fade-in" } else { "c-fade-out" },
+                    to_step(now, 0.0, FADE_STEP),
+                    fade_steps,
+                    if now > 0.0 { format!("{} s", trim_num(now)) } else { "0".into() },
+                    has,
+                    cx.listener(move |this, k: &usize, _w, cx| this.set_fade(which_in, from_step(*k, 0.0, FADE_STEP), cx)),
+                ),
+            )
+        };
+        let fades = kit::panel_section(Icon::Blend, t("fades"), None, tool == Tool::Fade).child(fade_row(true, tl.fx.fade_in)).child(fade_row(false, tl.fx.fade_out));
+
+        // The title: its words, place, length and start.
+        let ti = tl.fx.title.clone();
+        let remove = ti.is_some().then(|| Key::new("c-title-x", Icon::Trash, t("remove_title")).small().danger().el().on_click(cx.listener(|this, _e, w, cx| this.remove_title(w, cx))).into_any_element());
+        let title_steps = (10.0 / TITLE_STEP) as usize;
+        let title = kit::panel_section(Icon::Text, t("title_text"), remove, tool == Tool::Title)
             .child(
                 div()
-                    .flex_none()
-                    .h(px(TRANSPORT_H))
-                    .px(px(12.0))
+                    .h(px(m::KEY))
+                    .px(px(10.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .rounded(px(style::RADIUS_PANEL))
-                    .bg(style::tile())
-                    .child(dotmatrix::dot_text(&code, 2.0, if has { style::text() } else { style::faint() }, style::dot_off_tile()))
-                    .child(label(clock_text(self.tl().duration()), style::faint()).font_features(style::tabular())),
+                    .rounded(px(m::WELL_KEY_R))
+                    .bg(style::key())
+                    .border_1()
+                    .border_color(style::edge())
+                    .when(!has, |d| d.opacity(0.5))
+                    .child(div().flex_1().min_w_0().child(self.title_input.clone())),
             )
-            .child(div().flex_1())
-            .child(key("c-prev", Icon::ChevronLeft, "prev_frame", "←", has, false).on_click(cx.listener(|this, _e, _w, cx| this.step_frames(-1.0, cx))))
-            .child(
-                key("c-play", if playing { Icon::Pause } else { Icon::Play }, if playing { "pause" } else { "play" }, "SPACE", has, playing)
-                    .on_click(cx.listener(|this, _e, _w, cx| this.toggle_play(cx))),
-            )
-            .child(key("c-next", Icon::ChevronRight, "next_frame", "→", has, false).on_click(cx.listener(|this, _e, _w, cx| this.step_frames(1.0, cx))))
-            // The shuttle rate, when it is not 1×.
-            .child(div().w(px(40.0)).flex_none().children(rate.map(|r| label(format!("{}×", trim_num(r)), style::text()).font_features(style::tabular()))))
-            .child(div().flex_1())
-            .child(key("c-in", Icon::MarkIn, "mark_in", "I", has, self.marks.0.is_some()).on_click(cx.listener(|this, _e, _w, cx| this.mark(false, cx))))
-            .child(key("c-out", Icon::MarkOut, "mark_out", "O", has, self.marks.1.is_some()).on_click(cx.listener(|this, _e, _w, cx| this.mark(true, cx))))
-            .child(key("c-split", Icon::Cut, "split", "S", has, false).on_click(cx.listener(|this, _e, _w, cx| this.split(cx))))
-            .child(danger_key("c-delete", Icon::Trash, "delete", "DEL", has).on_click(cx.listener(|this, _e, _w, cx| this.delete(cx))))
-            .child(div().w(px(10.0)))
-            .child(key("c-snap", Icon::Magnet, "snap", "N", true, self.snapping).on_click(cx.listener(|this, _e, _w, cx| {
-                this.snapping = !this.snapping;
-                cx.notify();
-            })))
-            .child(key("c-zoom-out", Icon::ZoomOut, "zoom_out", "−", has && self.zoom > 1.0, false).on_click(cx.listener(|this, _e, _w, cx| this.set_zoom(this.zoom / 1.5, cx))))
-            .child(key("c-zoom-in", Icon::ZoomIn, "zoom_in", "+", has, false).on_click(cx.listener(|this, _e, _w, cx| this.set_zoom(this.zoom * 1.5, cx))))
+            .when_some(ti, |d, ti| {
+                d.child(kit::row(
+                    t("place"),
+                    kit::choice(
+                        "c-place",
+                        Place::ALL.iter().map(|p| Seg::Text(t(p.key()).into())).collect(),
+                        Place::ALL.iter().position(|p| *p == ti.place),
+                        true,
+                        cx.listener(|this, i: &usize, _w, cx| this.set_title_place(Place::ALL[*i], cx)),
+                    ),
+                ))
+                .child(kit::row(
+                    t("length"),
+                    kit::meter(
+                        "c-title-len",
+                        to_step(ti.duration, TITLE_STEP, TITLE_STEP),
+                        title_steps,
+                        format!("{} s", trim_num(ti.duration)),
+                        true,
+                        cx.listener(|this, k: &usize, _w, cx| this.set_title_duration(from_step(*k, TITLE_STEP, TITLE_STEP), cx)),
+                    ),
+                ))
+                .child(kit::row(
+                    t("starts"),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .child(label(clock_text(ti.start), style::text()).flex_1().font_features(style::tabular()))
+                        .child(Key::new("c-title-here", Icon::MarkIn, t("title_start")).small().el().on_click(cx.listener(|this, _e, _w, cx| this.title_here(cx)))),
+                ))
+            });
+
+        // The sound: keep, mute or replace; the replacement's name.
+        let s = &tl.fx.sound;
+        let picked = match s {
+            Sound::Keep => 0,
+            Sound::Mute => 1,
+            Sound::Replace(_) => 2,
+        };
+        let sound_name = match s {
+            Sound::Replace(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let sound = kit::panel_section(Icon::Volume, t("sound"), None, false)
+            .child(kit::choice(
+                "c-sound",
+                vec![Seg::Text(t("keep_short").into()), Seg::Text(t("mute_short").into()), Seg::Text(t("replace_short").into())],
+                Some(picked),
+                has,
+                cx.listener(|this, i: &usize, _w, cx| match i {
+                    0 => this.set_sound(Sound::Keep, cx),
+                    1 => this.set_sound(Sound::Mute, cx),
+                    _ => this.prompt_sound(cx),
+                }),
+            ))
+            .children(sound_name.map(|n| div().flex().items_center().gap(px(8.0)).child(icon(Icon::Music, 12.0, style::faint())).child(label(n, style::muted()).min_w_0().truncate())));
+
+        kit::side_panel("inspector", INSPECTOR_W).h(px(h)).child(clip).child(frame).child(fades).child(title).child(sound)
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div().h(px(STATUS_H)).flex_none().px(px(PAD + 4.0)).flex().items_center().gap(px(12.0)).overflow_hidden().border_t_1().border_color(style::edge());
-        if let Some(e) = &self.exporting {
-            let p = e.progress.get().clamp(0.0, 1.0);
-            let name = match e.preset {
-                Preset::Share => "share",
-                Preset::High => "high",
-                Preset::Gif => "gif",
-                Preset::Audio => "audio",
-            };
-            return base
-                .child(icon(Icon::Download, 14.0, style::text()))
-                .child(label(format!("{} · {}", t("exporting"), t(name)), style::text()))
-                .when(e.copy, |d| d.child(label(t("lossless"), style::faint()).truncate()))
-                .child(div().flex_1())
-                .child(div().w(px(180.0)).h(px(6.0)).rounded_full().bg(style::dot_off()).child(div().h_full().w(gpui::relative(p)).rounded_full().bg(style::text())))
-                .child(label(format!("{:.0}%", p * 100.0), style::muted()).w(px(36.0)).font_features(style::tabular()))
-                .child(key("c-cancel", Icon::Stop, "cancel", "ESC", true, false).size(px(24.0)).on_click(cx.listener(|this, _e, _w, cx| this.cancel_export(cx))))
-                .into_any_element();
-        }
+        let base = kit::status_bar();
         let line = (!self.tl().clips.is_empty()).then(|| {
             let tl = self.tl();
-            format!("{} · {}", tl.clips.len(), clock_text(tl.duration()))
+            format!("{} {} · {}", tl.clips.len(), t("clips_n"), clock_text(tl.duration()))
         });
         let status = self.status.as_ref().map(|s| {
             let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
             let file = s.file.clone();
-            div().flex_none().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink)).children(file.map(|f| {
-                key("c-show", Icon::FolderOpen, "show_file", "", true, false).size(px(24.0)).on_click(cx.listener(move |_this, _e, _w, _cx| {
+            div().min_w_0().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Alert } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink).truncate()).children(file.map(|f| {
+                Key::new("c-show", Icon::FolderOpen, t("show_file")).small().el().on_click(cx.listener(move |_this, _e, _w, _cx| {
                     if let Some(dir) = f.parent() {
                         let _ = fsops::open_file(dir);
                     }
@@ -452,78 +495,160 @@ impl Cut {
             }))
         });
         // What the agent proposed, in its own blue.
-        let note = self
-            .agent_note
-            .as_ref()
-            .map(|n| div().min_w_0().flex().items_center().gap(px(6.0)).child(icon(Icon::Sparkles, 14.0, style::agent())).child(label(n.clone(), style::agent_text()).truncate()));
+        let note = self.agent_note.as_ref().map(|n| div().min_w_0().flex().items_center().gap(px(6.0)).child(icon(Icon::Sparkles, 14.0, style::agent())).child(label(n.clone(), style::agent_text()).truncate()));
+        let has = !self.tl().clips.is_empty();
         base.when(self.loading > 0, |d| d.child(icon(Icon::Loader, 14.0, style::faint())))
             .children(line.map(|l| div().flex_none().flex().items_center().gap(px(6.0)).child(icon(Icon::Film, 12.0, style::faint())).child(label(l, style::faint()).font_features(style::tabular()))))
             .children(note)
-            .child(div().flex_1())
             .children(status)
-            .into_any_element()
+            .child(kit::spacer())
+            .when(has && self.status.is_none(), |d| d.child(label(t(self.tool.hint()), style::faint()).flex_none()))
+            .child(kit::hint("SPACE", t("play")))
+            .child(kit::hint("?", t("keys")))
     }
 
+    /// The export sheet: pick a preset (1-4), see what it writes, export; then its progress and the
+    /// saved file, without leaving the sheet.
     fn render_sheet(&self, p: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let g = style::g2(os_ui::look::look().tier, false);
-        let row = |preset: Preset, ic: Icon, name: &'static str, hint: &'static str| {
+        let (scrim, body) = kit::sheet("export-sheet", SHEET_W, p);
+        let close = cx.listener(|this, _e: &gpui::ClickEvent, _w, cx| this.close_sheet(cx));
+        let head = kit::sheet_head(t("export"), t("close"), close);
+        let content: gpui::AnyElement = if let Some(e) = &self.exporting {
+            let pct = (e.progress.get().clamp(0.0, 1.0) * 100.0).round() as u32;
+            let name = e.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let how = if e.copy { t("copying").to_string() } else { format!("{} {}", t("encoding_with"), self.encoder.name()) };
             div()
-                .id(SharedString::from(format!("ex-{}", preset.key())))
-                .h(px(44.0))
-                .px(px(10.0))
+                .p(px(28.0))
                 .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(16.0))
+                .child(kit::lcd(&format!("{pct}%"), 3.0, true))
+                .child(kit::progress_dots(e.progress.get(), 40))
+                .child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(name))
+                .child(label(how, style::muted()))
+                .child(kit::text_key("c-cancel", Some(Icon::Stop), t("cancel"), false).on_click(cx.listener(|this, _e, _w, cx| this.cancel_export(cx))))
+                .into_any_element()
+        } else if let Some(path) = &self.saved {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = path.parent().map(|d| fsops::display_path(d)).unwrap_or_default();
+            let f = path.clone();
+            div()
+                .p(px(28.0))
+                .flex()
+                .flex_col()
                 .items_center()
                 .gap(px(12.0))
-                .rounded(px(style::RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(style::key_hover()))
-                .child(icon(ic, 16.0, style::muted()))
+                .child(div().size(px(44.0)).rounded_full().bg(style::accent()).flex().items_center().justify_center().child(icon(Icon::Check, 22.0, style::accent_ink())))
+                .child(div().mt(px(4.0)).font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(format!("{} {name}", t("saved_as"))))
+                .child(label(dir, style::muted()))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .mt(px(8.0))
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(div().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t(name)))
-                        .child(label(t(hint), style::faint())),
+                        .gap(px(8.0))
+                        .child(kit::text_key("c-show-saved", Some(Icon::FolderOpen), t("show"), false).on_click(cx.listener(move |_this, _e, _w, _cx| {
+                            if let Some(dir) = f.parent() {
+                                let _ = fsops::open_file(dir);
+                            }
+                        })))
+                        .child(kit::text_key("c-done", Some(Icon::Check), t("done"), true).on_click(cx.listener(|this, _e, _w, cx| this.close_sheet(cx)))),
                 )
-                .on_click(cx.listener(move |this, _e, _w, cx| this.start_export(preset, cx)))
-        };
-        let copy = self.copy_ok(Preset::Share).is_ok();
-        let dir = self.out_for(Preset::Share).and_then(|p| p.parent().map(|d| fsops::display_path(d)));
-        let fact = |ic: Icon, text: String| div().flex().items_center().gap(px(8.0)).px(px(10.0)).child(icon(ic, 12.0, style::faint())).child(label(text, style::muted()).min_w_0().truncate());
-        div()
-            .id("sheet")
-            .absolute()
-            .top(px(HEADER_H + 6.0 + (1.0 - p) * -6.0))
-            .right(px(PAD + 60.0))
-            .w(px(SHEET_W))
-            .opacity(p.clamp(0.0, 1.0))
-            .p(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(g.fill)
-            .border_1()
-            .border_color(g.edge_lit)
-            .occlude()
-            .child(row(Preset::Share, Icon::Share, "share", "share_hint"))
-            .child(row(Preset::High, Icon::Video, "high", "high_hint"))
-            .child(row(Preset::Gif, Icon::Image, "gif", "gif_hint"))
-            .child(row(Preset::Audio, Icon::Music, "audio", "audio_hint"))
-            .child(div().my(px(4.0)).h(px(1.0)).bg(style::edge()))
-            .child(
+                .into_any_element()
+        } else {
+            let (dims, fps, sound) = self.export_shape();
+            let dur = self.tl().duration();
+            let card = |preset: Preset, ic: Icon, name: &'static str, hint: &'static str, n: usize| {
+                let on = self.sheet_preset == preset;
+                let est = format!("≈ {}", bytes_text(estimate_bytes(preset, dur, dims, fps, sound)));
+                // os-files' selected key: the picked card is a key cap with the lit seam; the others are seams only.
+                let (ink, ink2) = (style::text(), style::muted());
                 div()
-                    .py(px(4.0))
+                    .id(SharedString::from(format!("ex-{}", preset.key())))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(92.0))
+                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .when(copy, |d| d.child(fact(Icon::Check, t("lossless").to_string())))
-                    .child(fact(Icon::Cpu, format!("{} {}", t("encoder"), self.encoder.name())))
-                    .children(dir.map(|d| fact(Icon::FolderOpen, format!("{} {d}", t("saves_to"))))),
-            )
+                    .justify_between()
+                    .rounded(px(m::WELL_KEY_R))
+                    .border_1()
+                    .border_color(if on { style::edge_lit() } else { style::edge() })
+                    .when(on, |d| d.bg(style::key()))
+                    .cursor_pointer()
+                    .when(!on, |d| d.hover(|s| s.bg(style::key_hover())))
+                    .child(div().flex().items_center().gap(px(8.0)).child(icon(ic, 16.0, ink)).child(div().flex_1().font_family(style::sans()).text_size(px(14.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(ink).child(t(name))).child(kit::keycap(n.to_string())))
+                    .child(div().flex().items_end().justify_between().gap(px(8.0)).child(label(t(hint), ink2).min_w_0().truncate()).child(label(est, ink).flex_none().font_features(style::tabular())))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _w, cx| {
+                        this.sheet_preset = preset;
+                        if ev.click_count() >= 2 {
+                            this.start_export(preset, cx);
+                        }
+                        cx.notify();
+                    }))
+            };
+            let preset = self.sheet_preset;
+            let copy = self.copy_ok(preset).is_ok();
+            let out = self.out_for(preset);
+            let file = out.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = out.as_ref().and_then(|p| p.parent()).map(|d| fsops::display_path(d)).unwrap_or_default();
+            let probes: Vec<Probe> = self.sources.iter().map(|s| s.probe.clone()).collect();
+            let refused = graph::refuse(self.tl(), &probes, preset);
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .p(px(m::SECTION_PAD + 4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(div().flex().gap(px(8.0)).child(card(Preset::Share, Icon::Share, "share", "share_hint", 1)).child(card(Preset::High, Icon::Video, "high", "high_hint", 2)))
+                        .child(div().flex().gap(px(8.0)).child(card(Preset::Gif, Icon::Image, "gif", "gif_hint", 3)).child(card(Preset::Audio, Icon::Music, "audio", "audio_hint", 4))),
+                )
+                .child(
+                    div()
+                        .px(px(m::SECTION_PAD + 4.0))
+                        .pb(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .child(kit::row(t("file"), label(file, style::text()).truncate()))
+                        .child(kit::row(t("folder"), label(dir, style::muted()).truncate()))
+                        .child(kit::row(t("encoder"), label(if copy { t("lossless").to_string() } else { self.encoder.name().to_string() }, style::muted()).truncate())),
+                )
+                .child(
+                    div()
+                        .h(px(56.0))
+                        .px(px(m::SECTION_PAD + 4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .border_t_1()
+                        .border_color(style::edge())
+                        .child(kit::hint("1–4", t("pick_preset")))
+                        .children(refused.map(|why| label(t(why), style::red()).truncate())) // red: NEEDS-YOU (this preset cannot export the cut)
+                        .child(kit::spacer())
+                        .child(kit::text_key("c-sheet-cancel", None, t("cancel"), false).on_click(cx.listener(|this, _e, _w, cx| this.close_sheet(cx))))
+                        .child(kit::text_key("c-sheet-go", Some(Icon::Download), t("export"), true).tooltip(os_ui::icons::tip_keys(t("export"), "ENTER")).on_click(cx.listener(|this, _e, _w, cx| {
+                            let p = this.sheet_preset;
+                            this.start_export(p, cx);
+                        }))),
+                )
+                .into_any_element()
+        };
+        scrim.on_click(cx.listener(|this, _e, _w, cx| this.close_sheet(cx))).child(body.child(head).child(content))
+    }
+
+    fn render_keymap(&self, p: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let (scrim, body) = kit::sheet("keymap-sheet", KEYMAP_W, p);
+        let head = kit::sheet_head(t("keys"), t("close"), cx.listener(|this, _e: &gpui::ClickEvent, _w, cx| this.toggle_keymap(cx)));
+        let tools: Vec<(&str, &str)> = Tool::ALL.iter().map(|tool| (tool.key(), t(tool.words()))).collect();
+        let play: [(&str, &str); 5] = [("SPACE", t("k_play")), ("J K L", t("k_shuttle")), ("← →", t("k_frame")), ("HOME END", t("k_ends")), ("I O", t("k_marks"))];
+        let edit: [(&str, &str); 7] = [("S", t("k_split")), ("DEL", t("k_delete")), ("ALT ← →", t("k_move")), ("X", t("k_clear")), ("CTRL Z", t("k_undo")), ("N", t("k_snap")), ("+ − 0", t("k_zoom"))];
+        let app: [(&str, &str); 5] = [("E", t("k_export")), ("A", t("k_ask")), ("CTRL O", t("k_open")), ("F11", t("k_full")), ("?", t("keys"))];
+        let groups: [(&str, &[(&str, &str)]); 4] = [(t("g_play"), &play), (t("g_edit"), &edit), (t("g_tools"), &tools), (t("g_app"), &app)];
+        scrim.on_click(cx.listener(|this, _e, _w, cx| this.toggle_keymap(cx))).child(body.child(head).child(kit::keymap(&groups)))
     }
 
     fn render_ask(&self) -> Option<impl IntoElement> {
@@ -533,7 +658,7 @@ impl Cut {
         let name = self.tl().clips.first().and_then(|c| self.sources.get(c.source)).map(|s| s.probe.name()).unwrap_or_default();
         let g = style::g2(os_ui::look::look().tier, true);
         Some(
-            div().absolute().bottom(px(STATUS_H + PAD)).left(px(PAD + 40.0)).right(px(PAD + 40.0)).flex().justify_center().child(
+            div().absolute().bottom(px(m::STATUS_H + PAD)).left(px(PAD + 40.0)).right(px(PAD + 40.0)).flex().justify_center().child(
                 div()
                     .w_full()
                     .max_w(px(640.0))
@@ -543,16 +668,66 @@ impl Cut {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .rounded(px(style::RADIUS))
+                    .rounded(px(style::RADIUS_PANEL))
                     .bg(g.fill)
                     .border_1()
                     .border_color(g.edge_lit)
                     .child(icon(Icon::Sparkles, 16.0, style::agent()))
                     .child(label(format!("{} {}", t("ask_about"), name), style::muted()).flex_none().max_w(px(200.0)).truncate())
                     .child(div().flex_1().min_w_0().child(self.ask.clone()))
-                    .child(label("ENTER", style::faint())),
+                    .child(kit::keycap("ENTER")),
             ),
         )
+    }
+
+    /// No clips: the glyph, one line, the Open key and the newest videos in ~/Videos.
+    fn render_empty(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.loading > 0 {
+            return div().flex_1().min_h_0().child(kit::loading(t("reading"), window)).into_any_element();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let open = kit::text_key("c-open", Some(Icon::FolderOpen), t("open_video"), true).tooltip(os_ui::icons::tip_keys(t("open_video"), "CTRL O")).on_click(cx.listener(|this, _e, _w, cx| this.prompt_open(cx)));
+        let recent = (!self.recent.is_empty()).then(|| {
+            div()
+                .w(px(440.0))
+                .mt(px(28.0))
+                .flex()
+                .flex_col()
+                .child(div().pb(px(6.0)).px(px(10.0)).font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(style::muted()).child(t("recent")))
+                .children(self.recent.iter().enumerate().map(|(i, r)| {
+                    let path = r.path.clone();
+                    let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    div()
+                        .id(("recent", i))
+                        .h(px(36.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .rounded(px(m::KEY_R))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::key_hover()))
+                        .child(icon(Icon::Film, 14.0, style::muted()))
+                        .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(name))
+                        .child(label(bytes_text(r.bytes), style::faint()).font_features(style::tabular()))
+                        .child(label(ago_text(now, r.modified), style::faint()).w(px(44.0)).flex().justify_end().font_features(style::tabular()))
+                        .on_click(cx.listener(move |this, _e, _w, cx| this.add_paths(vec![path.clone()], cx)))
+                }))
+        });
+        kit::pane()
+            .id("empty")
+            .flex_1()
+            .min_h_0()
+            .m(px(PAD))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
+            .on_drop(cx.listener(|this, ext: &ExternalPaths, _w, cx| this.add_paths(ext.paths().to_vec(), cx)))
+            .child(div().h(px(220.0)).flex_none().child(kit::empty(dotmatrix::CUT, t("empty"), t("empty_hint"), Some(open.into_any_element()))))
+            .children(recent)
+            .into_any_element()
     }
 }
 
@@ -567,8 +742,9 @@ impl Render for Cut {
             self.window_title = title;
         }
         let vw = f32::from(window.viewport_size().width);
-        self.track_w = (vw - PAD * 2.0 - INNER * 2.0 - GUTTER).max(100.0);
-        // Motion: playback, the clip springs, the crop mask, the sheet and the export bar.
+        // The timeline pane spans the body inside its padding and its 1 px seams.
+        self.track_w = (vw - PAD * 2.0 - 2.0 - crate::timeline::INNER * 2.0 - crate::timeline::HEAD_W).max(100.0);
+        // Motion: playback, the clip springs, the crop mask, the sheets and the export bar.
         let mut more = false;
         if self.playing.is_some() || self.rewind.is_some() {
             more |= self.tick_play(cx);
@@ -586,6 +762,8 @@ impl Render for Cut {
         more |= crop_moving;
         let sheet_p = self.sheet_p.step(self.sheet, reduce);
         more |= self.sheet_p.moving();
+        let keymap_p = self.keymap_p.step(self.keymap, reduce);
+        more |= self.keymap_p.moving();
         if let Some(e) = self.exporting.as_mut() {
             more |= e.progress.step(1.0 / 60.0, reduce);
         }
@@ -595,7 +773,33 @@ impl Render for Cut {
         if !self.title_input.focus_handle(cx).is_focused(window) {
             self.refresh_title_input(window, cx);
         }
-        let stage = Self::stage_size(window);
+        let empty = self.tl().clips.is_empty() && self.sources.is_empty();
+        let body = if empty {
+            self.render_empty(window, cx).into_any_element()
+        } else {
+            let stage = Self::stage_size(window);
+            let upper_h = stage.1 + TRANSPORT_H;
+            // os-files' body: padded, panes apart by the same padding.
+            div()
+                .flex_1()
+                .min_h_0()
+                .p(px(PAD))
+                .flex()
+                .flex_col()
+                .gap(px(PAD))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(upper_h))
+                        .flex()
+                        .gap(px(PAD))
+                        .child(self.render_rail(cx))
+                        .child(div().flex_none().w(px(stage.0)).flex().flex_col().child(self.render_stage(stage, window, cx)).child(self.render_transport(cx)))
+                        .child(self.render_inspector(upper_h, cx)),
+                )
+                .child(self.render_timeline(cx))
+                .into_any_element()
+        };
         div()
             .id("os-cut")
             .track_focus(&self.focus)
@@ -607,22 +811,12 @@ impl Render for Cut {
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _w, cx| this.add_paths(ext.paths().to_vec(), cx)))
-            .child(self.render_header(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(PAD))
-                    .child(div().flex_none().flex().gap(px(PAD)).child(self.render_stage(stage, cx)).child(self.render_inspector(stage.1, cx)))
-                    .child(self.render_transport(cx))
-                    .child(self.render_timeline(cx)),
-            )
+            .child(self.render_header(window.is_window_active(), cx))
+            .child(body)
             .child(self.render_status(cx))
-            .when(self.sheet_p.visible(), |d| d.child(self.render_sheet(sheet_p, cx)))
             .children(self.render_ask())
+            .when(self.sheet_p.visible(), |d| d.child(self.render_sheet(sheet_p, cx)))
+            .when(self.keymap_p.visible(), |d| d.child(self.render_keymap(keymap_p, cx)))
     }
 }
 
@@ -636,5 +830,38 @@ mod tests {
         assert_eq!(timecode(0.0, 25.0), "00:00.00");
         assert_eq!(clock_text(6.0), "0:06.00");
         assert_eq!(clock_text(75.25), "1:15.25");
+        assert_eq!(secs_text(2.6), "2.60 s");
+        assert_eq!(secs_text(75.25), "1:15.25");
+        assert_eq!(ago_text(1000, 1000), "now");
+        assert_eq!(ago_text(1000 + 7200, 1000), "2 h");
+        assert_eq!(ago_text(1000 + 3 * 86_400, 1000), "3 d");
+    }
+
+    #[test]
+    fn inspector_meters_round_trip_their_values() {
+        // Speed: 0.5..2 on a 0.05 grid, 31 steps.
+        assert_eq!(to_step(0.5, model::SPEED_MIN, 0.05), 0);
+        assert_eq!(to_step(2.0, model::SPEED_MIN, 0.05), SPEED_STEPS - 1);
+        assert_eq!(to_step(1.0, model::SPEED_MIN, 0.05), 10);
+        for k in 0..SPEED_STEPS {
+            let v = from_step(k, model::SPEED_MIN, 0.05);
+            assert_eq!(to_step(v, model::SPEED_MIN, 0.05), k);
+        }
+        // Fades: 0..FADE_MAX by 0.25.
+        let n = (model::FADE_MAX / FADE_STEP) as usize + 1;
+        assert_eq!(to_step(model::FADE_MAX, 0.0, FADE_STEP), n - 1);
+        assert_eq!(from_step(6, 0.0, FADE_STEP), 1.5);
+        // The title: 0.5..10 by 0.5.
+        assert_eq!(to_step(3.0, TITLE_STEP, TITLE_STEP), 5);
+        assert_eq!(from_step(5, TITLE_STEP, TITLE_STEP), 3.0);
+    }
+
+    #[test]
+    fn the_viewer_keeps_room_at_the_shot_size() {
+        // 1320×900: the viewer gets most of the width and a usable height.
+        let (w, h) = Cut::stage_for(1320.0, 900.0);
+        assert!(w > 900.0 && h > 380.0, "{w}×{h}");
+        // Across: padding, rail, gap, viewer, gap, inspector, padding.
+        assert_eq!(PAD + RAIL_W + PAD + w + PAD + INSPECTOR_W + PAD, 1320.0);
     }
 }

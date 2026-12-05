@@ -13,8 +13,9 @@
 //!
 //! Keys: Space play/pause, J K L shuttle, ← → a frame (Shift: a second), Home/End, I / O marks,
 //! X clear marks, S split, Delete delete (the clip, or the marked range), Alt+← → move the clip,
-//! Ctrl+Z / Ctrl+Shift+Z undo/redo, N snapping, + − 0 zoom, E export, A ask the agent, Ctrl+O open,
-//! F fullscreen, Esc closes a sheet.
+//! Ctrl+Z / Ctrl+Shift+Z undo/redo, N snapping, + − 0 zoom, E export (in its sheet: 1-4 pick, Enter
+//! exports), A ask the agent, Ctrl+O open, F11 fullscreen, ? the key map, Esc closes a sheet. The tool
+//! rail (tools.rs): V select, B blade, R ripple trim, C frame, T title, P rate stretch, F fades.
 #[path = "../../os-files/src/fsops.rs"]
 #[allow(dead_code)]
 mod fsops;
@@ -31,6 +32,7 @@ mod probe;
 #[cfg(test)]
 mod shot;
 mod timeline;
+mod tools;
 mod view;
 
 use gpui::{prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels, RenderImage, TitlebarOptions, Window, WindowBounds, WindowOptions};
@@ -40,6 +42,7 @@ use model::{Aspect, Doc, Place, Sound, Timeline, Title};
 use os_ui::input::{TextInput, TextInputEvent};
 use os_ui::motion::{Animated, Clock, Presence, Preset as Motion, Spring};
 use probe::Probe;
+use tools::Tool;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -138,6 +141,41 @@ pub enum Drag {
     TrimIn { idx: usize, x0: f32, orig: f64 },
     TrimOut { idx: usize, x0: f32, orig: f64 },
     Move { id: u64, x0: f32, x: f32, moved: bool },
+    /// Rate stretch (the speed tool): the clip's right edge, its source length fixed.
+    Stretch { idx: usize, x0: f32, len0: f64 },
+    /// The fade tool: the fade in (true) or out being dragged.
+    Fade { fade_in: bool },
+    /// The title block moved along its lane.
+    TitleMove { x0: f32, start0: f64 },
+}
+
+/// A video in ~/Videos the empty editor offers to open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// Seconds since the Unix epoch it was last changed.
+    pub modified: u64,
+}
+
+/// The newest videos in `dir` (by change time), at most `n`.
+pub fn recent_in(dir: &Path, n: usize) -> Vec<Recent> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<Recent> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| mime_guess::from_path(e.path()).first().is_some_and(|m| m.type_() == "video"))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+            Some(Recent { path: e.path(), bytes: meta.len(), modified })
+        })
+        .collect();
+    v.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    v.truncate(n);
+    v
 }
 
 /// A clip's place on the timeline, sprung so edits glide (in timeline seconds).
@@ -189,6 +227,18 @@ pub struct Cut {
     pub loading: usize,
     pub no_sound_said: bool,
     window_title: String,
+    /// The tool on the rail.
+    pub tool: Tool,
+    /// The pointer over the tracks (track x), for the blade's line.
+    pub hover_x: Option<f32>,
+    /// The preset picked in the export sheet, and the file the last export wrote (the sheet's done state).
+    pub sheet_preset: Preset,
+    pub saved: Option<PathBuf>,
+    /// The key map (`?`).
+    pub keymap: bool,
+    pub keymap_p: Presence,
+    /// Videos the empty editor offers.
+    pub recent: Vec<Recent>,
 }
 
 fn now_ratio(v: f32) -> Spring {
@@ -251,6 +301,13 @@ impl Cut {
             loading: 0,
             no_sound_said: false,
             window_title: String::new(),
+            tool: Tool::Select,
+            hover_x: None,
+            sheet_preset: Preset::Share,
+            saved: None,
+            keymap: false,
+            keymap_p: Presence::new(Motion::Pop),
+            recent: if paths.is_empty() && edits.is_none() && !cfg!(test) { recent_in(&Self::videos_dir(), 5) } else { Vec::new() },
         };
         cx.spawn(async move |this, cx| {
             let enc = cx.background_executor().spawn(async { export::detect_encoder() }).await;
@@ -707,6 +764,47 @@ impl Cut {
         cx.notify();
     }
 
+    pub fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        if self.marks != (None, None) {
+            self.marks = (None, None);
+            self.set_status(t("marks_cleared"), false, cx);
+        }
+    }
+
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tool = tool;
+        self.hover_x = None;
+        cx.notify();
+    }
+
+    pub fn toggle_snapping(&mut self, cx: &mut Context<Self>) {
+        self.snapping = !self.snapping;
+        cx.notify();
+    }
+
+    /// The title tool's press on the picture: a title at the playhead (the one there is moves to it),
+    /// its text field focused to type over the placeholder words.
+    pub fn place_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tl().duration();
+        if len <= 0.0 {
+            return;
+        }
+        let start = self.playhead.min((len - 0.5).max(0.0));
+        let text = t("title_default").to_string();
+        self.edit(
+            |tl| {
+                match tl.fx.title.as_mut() {
+                    Some(ti) => ti.start = start,
+                    None => tl.fx.title = Some(Title { text, start, duration: 3.0f64.min(len - start).max(0.5), place: Place::Bottom }),
+                }
+                true
+            },
+            cx,
+        );
+        self.refresh_title_input(window, cx);
+        window.focus(&self.title_input.focus_handle(cx), cx);
+    }
+
     // ------------------------------------------------------------------ the playhead and the picture
 
     /// Snapping targets: the cuts, the marks and (for a drag) the playhead.
@@ -973,9 +1071,46 @@ impl Cut {
 
     // ------------------------------------------------------------------ export
 
+    /// Opens or closes the export sheet. It stays while an export runs (its progress is there).
     pub fn toggle_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.sheet && self.exporting.is_some() {
+            return;
+        }
+        if !self.sheet && self.tl().clips.is_empty() {
+            return;
+        }
         self.sheet = !self.sheet;
+        if self.sheet && self.exporting.is_none() {
+            self.saved = None;
+        }
         cx.notify();
+    }
+
+    pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.exporting.is_none() {
+            self.sheet = false;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_keymap(&mut self, cx: &mut Context<Self>) {
+        self.keymap = !self.keymap;
+        cx.notify();
+    }
+
+    /// What the export sheet would write for `preset`: (dims, fps, sound) of the cut.
+    pub fn export_shape(&self) -> ((u32, u32), f64, bool) {
+        let first = self.tl().clips.first().and_then(|c| self.sources.get(c.source));
+        let dims = first.map(|s| s.probe.display()).unwrap_or((1920, 1080));
+        let (cw, ch, _, _) = graph::crop_rect(dims.0.max(2), dims.1.max(2), self.tl().fx.aspect);
+        let dims = if self.tl().fx.rotate % 180 == 90 { (ch, cw) } else { (cw, ch) };
+        let fps = first.map_or(30.0, |s| s.probe.fps());
+        let sound = match &self.tl().fx.sound {
+            Sound::Keep => self.tl().clips.iter().any(|c| self.sources.get(c.source).is_some_and(|s| s.probe.audio.is_some())),
+            Sound::Mute => false,
+            Sound::Replace(_) => true,
+        };
+        (dims, fps, sound)
     }
 
     pub fn copy_ok(&self, preset: Preset) -> Result<(), &'static str> {
@@ -1012,7 +1147,7 @@ impl Cut {
             let _ = std::fs::create_dir_all(dir);
         }
         self.stop(cx);
-        self.sheet = false;
+        self.saved = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let job = export::Job { tl: self.tl().clone(), sources: probes, preset, encoder: self.encoder, copy, font: os_ui::style::sans().to_string(), out: out.clone() };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1048,6 +1183,7 @@ impl Cut {
                     let done = match fin.take() {
                         Some(export::Event::Done(path)) => {
                             v.exporting = None;
+                            v.saved = Some(path.clone());
                             v.set_status_file(format!("{} {}", t("exported"), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), path, cx);
                             true
                         }
@@ -1176,6 +1312,45 @@ impl Cut {
         }
         let ks = &ev.keystroke;
         let (ctrl, shift, alt) = (ks.modifiers.control, ks.modifiers.shift, ks.modifiers.alt);
+        // The key map: `?` (Shift + /) opens and closes it; any other key closes it first.
+        if ks.key == "?" || (ks.key == "/" && shift) {
+            self.toggle_keymap(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.keymap {
+            self.keymap = false;
+            cx.notify();
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // The export sheet takes its own keys: 1 to 4 pick, Enter exports, Esc closes.
+        if self.sheet {
+            match ks.key.as_str() {
+                "1" | "2" | "3" | "4" if self.exporting.is_none() && self.saved.is_none() => {
+                    self.sheet_preset = Preset::ALL[ks.key.parse::<usize>().unwrap_or(1) - 1];
+                    cx.notify();
+                }
+                "enter" if self.saved.is_some() => self.close_sheet(cx),
+                "enter" if self.exporting.is_none() => self.start_export(self.sheet_preset, cx),
+                "escape" if self.exporting.is_some() => self.cancel_export(cx),
+                "escape" | "e" => self.close_sheet(cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if !ctrl && !alt {
+            if let Some(tool) = Tool::from_key(&ks.key) {
+                if !self.tl().clips.is_empty() {
+                    self.set_tool(tool, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         match ks.key.as_str() {
             "space" => self.toggle_play(cx),
             "k" => self.shuttle(0, cx),
@@ -1197,31 +1372,22 @@ impl Cut {
             "i" => self.mark(false, cx),
             "o" if ctrl => self.prompt_open(cx),
             "o" => self.mark(true, cx),
-            "x" => {
-                self.marks = (None, None);
-                self.set_status(t("marks_cleared"), false, cx);
-            }
+            "x" => self.clear_marks(cx),
             "s" if !ctrl => self.split(cx),
             "b" if ctrl => self.split(cx),
             "delete" | "backspace" => self.delete(cx),
             "z" if ctrl && shift => self.redo(window, cx),
             "z" if ctrl => self.undo(window, cx),
             "y" if ctrl => self.redo(window, cx),
-            "n" => {
-                self.snapping = !self.snapping;
-                cx.notify();
-            }
+            "n" => self.toggle_snapping(cx),
             "+" | "=" | "kp_add" => self.set_zoom(self.zoom * 1.5, cx),
             "-" | "kp_subtract" => self.set_zoom(self.zoom / 1.5, cx),
             "0" => self.set_zoom(1.0, cx),
             "e" => self.toggle_sheet(cx),
             "a" => self.begin_ask(window, cx),
-            "f" | "f11" => window.toggle_fullscreen(),
-            "escape" if self.sheet => {
-                self.sheet = false;
-                cx.notify();
-            }
+            "f11" => window.toggle_fullscreen(),
             "escape" if self.exporting.is_some() => self.cancel_export(cx),
+            "escape" if self.tool != Tool::Select => self.set_tool(Tool::Select, cx),
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" => {
                 self.selected = None;
@@ -1303,5 +1469,22 @@ mod tests {
         assert_eq!(paths, vec![PathBuf::from("/v/a.mp4"), PathBuf::from("/v/b c.mp4")]);
         assert_eq!(edits, Some(PathBuf::from("/tmp/e.json")));
         assert_eq!(class, "x");
+    }
+
+    #[test]
+    fn recent_videos_newest_first_and_only_videos() {
+        let dir = std::env::temp_dir().join(format!("os-cut-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, age) in [("old.mp4", 300u64), ("new.mkv", 10), ("mid.webm", 100), ("notes.txt", 0)] {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+        }
+        let names: Vec<String> = recent_in(&dir, 2).iter().map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["new.mkv", "mid.webm"]);
+        assert_eq!(recent_in(&dir, 9).len(), 3);
+        assert!(recent_in(&dir.join("missing"), 3).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
