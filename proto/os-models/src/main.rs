@@ -3,16 +3,21 @@
 //!
 //! - the machine column: the engine (installed, running, its version; start and stop), the GPU and
 //!   memory, what is in memory and the downloads under way;
-//! - Library: ollama.com's library (its search page, else a built-in list) and Hugging Face GGUF repos,
-//!   each size or quant with a verdict for this machine (fits on GPU, partial offload, CPU only, too
-//!   big) and a download key;
-//! - Installed: the models on disk (size, quant), load, keep in memory, unload, settings, use with
-//!   the OS agent, delete after a confirm;
+//! - Library: a curated catalogue (catalog.json) merged with ollama.com's search, and Hugging Face
+//!   GGUF repos; capability filters, "fits this machine", each size or quant with a verdict for this
+//!   machine and a download key, and any `name:tag` typed pulled as it is. Downloads queue one at a
+//!   time, pause and resume, are checked against the free disk space and outlive the window;
+//! - Installed: the models on disk, load, keep in memory, unload, settings variants; the details pane
+//!   (facts from /api/show, the fit at its context, update, copy, rename, the Modelfile, delete, and
+//!   the OS agent: local fallback or the agent's own model);
 //! - In memory: Ollama's /api/ps with each model's share on the GPU and when it unloads;
-//! - Chat: a quick try of a model, streamed, with its tokens per second;
-//! - Server: the endpoint and its OpenAI-compatible /v1 URL, where it listens (this machine or the
-//!   local network, after a warning), allowed origins, the models folder, code snippets, the request
-//!   log from the journal, and llama-server.
+//! - Chat: a playground (system prompt, temperature, top_p, context, seed), streamed; stop keeps text;
+//! - Server: the endpoint and its OpenAI-compatible /v1 URL, code snippets, the request log, and
+//!   llama-server;
+//! - Settings: the service (start, stop, restart, start at boot) and the server's settings (memory,
+//!   context, parallel requests, flash attention, the cache, where it listens, origins, the models
+//!   folder, partial downloads, the GPU backend) as one systemd drop-in, for the system unit through
+//!   the root helper os-ollama-config (pkexec, org.os.ollama, an allow-list: servercfg.rs).
 //!
 //! Per-model settings are saved as an Ollama Modelfile variant, `os-<name>` (POST /api/create with
 //! the parameters and system prompt), not sent as request options: the OS agent talks to the
@@ -20,10 +25,10 @@
 //! only a model that carries its settings gets them everywhere. The original model stays untouched.
 //!
 //! Requests go only to the loopback engine, ollama.com and huggingface.co (net.rs); model names are
-//! checked before they reach a request (names.rs); programs run as argv, and the two terminal scripts
-//! take their values as arguments (engine.rs). Readings refresh every 2 s while the window is drawn.
+//! checked before they reach a request (names.rs); programs run as argv, and the install script
+//! takes its package as an argument (engine.rs). Readings refresh every 2 s while the window is drawn.
 //!
-//! Keys: Ctrl+1..5 the tabs, Ctrl+F / search, Ctrl+R refresh, Enter confirm, Esc cancel / close.
+//! Keys: Ctrl+1..6 the tabs, Ctrl+F / search, Ctrl+R refresh, Enter confirm, Esc cancel / close.
 mod agentcfg;
 mod engine;
 mod downloads;
@@ -39,6 +44,9 @@ mod names;
 mod net;
 mod ollama;
 mod playground;
+#[path = "../../prefix.rs"]
+mod prefix;
+mod servercfg;
 #[cfg(test)]
 mod shot;
 mod tilestate;
@@ -114,10 +122,11 @@ enum Tab {
     Running,
     Chat,
     Server,
+    Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Library, Tab::Installed, Tab::Running, Tab::Chat, Tab::Server];
+    const ALL: [Tab; 6] = [Tab::Library, Tab::Installed, Tab::Running, Tab::Chat, Tab::Server, Tab::Settings];
 
     fn icon(self) -> Icon {
         match self {
@@ -126,6 +135,7 @@ impl Tab {
             Tab::Running => Icon::MemoryStick,
             Tab::Chat => Icon::Ask,
             Tab::Server => Icon::Network,
+            Tab::Settings => Icon::Settings,
         }
     }
 
@@ -136,6 +146,7 @@ impl Tab {
             Tab::Running => "tab_running",
             Tab::Chat => "tab_chat",
             Tab::Server => "tab_server",
+            Tab::Settings => "tab_settings",
         }
     }
 }
@@ -229,23 +240,39 @@ struct Snapshot {
     gpu: gpu::Gpu,
     ram: (u64, u64),
     requests: Option<Vec<engine::Request>>,
+    /// The server settings this app wrote, the ollama packages, and (Settings tab) the devices
+    /// Ollama found at its last start.
+    settings: Option<Vec<(String, String)>>,
+    packages: Option<Vec<String>>,
+    compute: Option<Vec<servercfg::Compute>>,
 }
 
-/// `with_engine`: the systemd state too (a few systemctl calls); `nvidia`: read nvidia-smi (its VRAM
-/// figures exist nowhere else).
-fn snapshot(root: &gpu::Root, base: &str, with_engine: bool, nvidia: bool, with_log: Option<engine::Scope>) -> Snapshot {
-    let engine = with_engine.then(engine::status);
+/// What a refresh reads besides the engine's API: the systemd state and the settings (a few systemctl
+/// calls), nvidia-smi (its VRAM figures exist nowhere else), and the journal for the open tab.
+struct Reads {
+    engine: bool,
+    nvidia: bool,
+    requests: Option<engine::Scope>,
+    compute: Option<engine::Scope>,
+}
+
+fn snapshot(root: &gpu::Root, base: &str, r: Reads) -> Snapshot {
+    let engine = r.engine.then(engine::status);
     let base = engine.as_ref().map(|e| ollama::base_from_host(e.var("OLLAMA_HOST"))).unwrap_or_else(|| base.to_string());
     let version = ollama::version(&base).ok();
     let up = version.is_some();
+    let scope = engine.as_ref().and_then(|e| e.scope);
     Snapshot {
         installed: up.then(|| ollama::tags(&base).ok()).flatten(),
         loaded: up.then(|| ollama::ps(&base).ok()).flatten(),
         version,
-        engine,
-        gpu: gpu::detect(root, if with_engine || nvidia { gpu::nvidia_smi() } else { None }),
+        gpu: gpu::detect(root, if r.engine || r.nvidia { gpu::nvidia_smi() } else { None }),
         ram: gpu::ram(root),
-        requests: with_log.map(|s| engine::requests(s, 30)),
+        requests: r.requests.map(|s| engine::requests(s, 30)),
+        settings: scope.map(engine::read_settings),
+        packages: r.engine.then(|| servercfg::packages(&root.path("var/lib/pacman/local"))),
+        compute: r.compute.map(engine::compute),
+        engine,
     }
 }
 
@@ -302,6 +329,15 @@ struct Models {
     /// Tokens of the last answer.
     last_tokens: Option<u64>,
     chat_opts: ChatOpts,
+    // Settings: what the drop-in holds, the form, its typed fields, the packages and devices.
+    saved_cfg: servercfg::ServerCfg,
+    draft: servercfg::ServerCfg,
+    port_input: Entity<TextInput>,
+    models_input: Entity<TextInput>,
+    packages: Vec<String>,
+    compute: Vec<servercfg::Compute>,
+    /// A settings or service change is under way (polkit may be asking).
+    applying: bool,
     // Server.
     origins: Entity<TextInput>,
     requests: Vec<engine::Request>,
@@ -357,6 +393,8 @@ impl Models {
             seed: cx.new(|cx| single(cx, "ph_seed", "")),
         };
         let origins = cx.new(|cx| single(cx, "ph_origins", ""));
+        let port_input = cx.new(|cx| single(cx, "ph_port", ""));
+        let models_input = cx.new(|cx| single(cx, "ph_models_dir", ""));
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let found = llamacpp::find_gguf(&home, 6);
         let llama = Llama {
@@ -411,6 +449,13 @@ impl Models {
             last_tps: None,
             last_tokens: None,
             chat_opts,
+            saved_cfg: servercfg::ServerCfg::from_pairs(&[]),
+            draft: servercfg::ServerCfg::from_pairs(&[]),
+            port_input,
+            models_input,
+            packages: Vec::new(),
+            compute: Vec::new(),
+            applying: false,
             origins,
             requests: Vec::new(),
             llama,
@@ -474,14 +519,27 @@ impl Models {
         }
         self.busy = true;
         let (root, base) = (self.root.clone(), self.base.clone());
-        let log = (self.tab == Tab::Server).then_some(self.engine.scope).flatten();
-        let nvidia = self.gpu.vendor == gpu::Vendor::Nvidia;
-        self.work(cx, move || snapshot(&root, &base, with_engine, nvidia, log), |v, s, cx| {
+        let reads = Reads {
+            engine: with_engine,
+            nvidia: self.gpu.vendor == gpu::Vendor::Nvidia,
+            requests: (self.tab == Tab::Server).then_some(self.engine.scope).flatten(),
+            compute: (self.tab == Tab::Settings && with_engine).then_some(self.engine.scope).flatten(),
+        };
+        self.work(cx, move || snapshot(&root, &base, reads), |v, s, cx| {
             v.busy = false;
             if let Some(e) = s.engine {
                 v.base = ollama::base_from_host(e.var("OLLAMA_HOST"));
                 v.engine = e;
                 v.agent = agentcfg::agent_use();
+            }
+            if let Some(p) = s.settings {
+                v.settings_read(servercfg::ServerCfg::from_pairs(&p), cx);
+            }
+            if let Some(p) = s.packages {
+                v.packages = p;
+            }
+            if let Some(c) = s.compute {
+                v.compute = c;
             }
             v.version = s.version;
             v.installed = s.installed.unwrap_or_default();
@@ -1037,29 +1095,90 @@ impl Models {
 
     // -------------------------------------------------------------- server
 
-    fn set_bind(&mut self, lan: bool, cx: &mut Context<Self>) {
+    // -------------------------------------------------------------- settings
+
+    /// The settings as the form shows them: the choices, and the typed fields read now.
+    fn draft_now(&self, cx: &App) -> servercfg::ServerCfg {
+        let mut d = self.draft.clone();
+        let text = |i: &Entity<TextInput>| i.read(cx).text().trim().to_string();
+        d.port = text(&self.port_input).parse().unwrap_or(if text(&self.port_input).is_empty() { 11434 } else { 1 });
+        d.origins = text(&self.origins);
+        d.models = text(&self.models_input);
+        d
+    }
+
+    /// Whether the form differs from what is applied.
+    fn settings_dirty(&self, cx: &App) -> bool {
+        self.draft_now(cx) != self.saved_cfg
+    }
+
+    /// The settings read from the drop-in: the form follows them unless it is being edited.
+    fn settings_read(&mut self, cfg: servercfg::ServerCfg, cx: &mut Context<Self>) {
+        let editing = self.settings_dirty(cx);
+        self.saved_cfg = cfg.clone();
+        if !editing {
+            self.set_form(cfg, cx);
+        }
+    }
+
+    fn set_form(&mut self, cfg: servercfg::ServerCfg, cx: &mut Context<Self>) {
+        let put = |i: &Entity<TextInput>, s: String, cx: &mut Context<Self>| i.update(cx, |i, cx| i.replace_text(s, cx));
+        put(&self.port_input, if cfg.port == 11434 || cfg.port == 0 { String::new() } else { cfg.port.to_string() }, cx);
+        put(&self.origins, cfg.origins.clone(), cx);
+        put(&self.models_input, cfg.models.clone(), cx);
+        self.draft = cfg;
+        cx.notify();
+    }
+
+    /// Writes the form (the root helper for the system service) and restarts Ollama.
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.engine.scope else {
             self.set_status(t("no_service"), true, cx);
             return;
         };
-        let port = engine::port_of(self.engine.var("OLLAMA_HOST"));
-        let origins = self.origins.read(cx).text().trim().to_string();
-        let origins = if origins.is_empty() { self.engine.var("OLLAMA_ORIGINS").unwrap_or("").to_string() } else { origins };
-        let text = match engine::render_dropin(if lan { engine::Bind::Lan } else { engine::Bind::Local }, port, &origins) {
-            Ok(t) => t,
-            Err(e) => {
-                self.set_status(e, true, cx);
-                return;
-            }
-        };
-        self.work(cx, move || engine::apply_bind(scope, &text, t("bind"), t("press_enter")), |v, r, cx| {
+        let cfg = self.draft_now(cx);
+        if let Err(k) = cfg.check() {
+            self.set_status(t(k), true, cx);
+            return;
+        }
+        self.applying = true;
+        self.work(cx, move || engine::apply_settings(scope, &cfg).map(|_| cfg), |v, r, cx| {
+            v.applying = false;
             match r {
-                Ok(true) => v.set_status(t("applied"), false, cx),
-                Ok(false) => v.set_status(t("opened_terminal"), false, cx),
+                Ok(cfg) => {
+                    v.saved_cfg = cfg.clone();
+                    v.set_form(cfg, cx);
+                    v.set_status(t("applied_restarted"), false, cx);
+                }
                 Err(e) => v.set_status(e, true, cx),
             }
             v.refresh(true, cx);
         });
+        cx.notify();
+    }
+
+    /// Starts, stops, restarts, enables or disables the Ollama service.
+    fn service(&mut self, verb: engine::Verb, cx: &mut Context<Self>) {
+        let Some(scope) = self.engine.scope else {
+            self.set_status(t("no_service"), true, cx);
+            return;
+        };
+        self.applying = true;
+        self.work(cx, move || engine::service(scope, verb), move |v, r, cx| {
+            v.applying = false;
+            match r {
+                Ok(()) => v.set_status(t(match verb {
+                    engine::Verb::Start => "started",
+                    engine::Verb::Stop => "stopped_ok",
+                    engine::Verb::Restart => "restarted",
+                    engine::Verb::Enable => "enabled_boot",
+                    engine::Verb::Disable => "disabled_boot",
+                }), false, cx),
+                Err(e) => v.set_status(e, true, cx),
+            }
+            v.refresh(true, cx);
+        });
+        cx.notify();
     }
 
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1116,7 +1235,8 @@ impl Models {
     fn confirm_yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.confirm.take() {
             Some(Confirm::Delete(m)) => self.delete(m, cx),
-            Some(Confirm::Lan) => self.set_bind(true, cx),
+            // The form changes; nothing is applied before Apply.
+            Some(Confirm::Lan) => self.draft.lan = true,
             Some(Confirm::Install(p)) => self.install(p, cx),
             Some(Confirm::Quit) => {
                 self.closing = true;
@@ -1168,7 +1288,7 @@ impl Models {
                 window.focus(&self.search.focus_handle(cx), cx);
             }
             "r" if ctrl => self.refresh(true, cx),
-            k if ctrl && k.len() == 1 && ("1"..="5").contains(&k) => {
+            k if ctrl && k.len() == 1 && ("1"..="6").contains(&k) => {
                 self.tab = Tab::ALL[k.parse::<usize>().unwrap_or(1) - 1];
                 cx.notify();
             }
@@ -1302,13 +1422,13 @@ impl Models {
                 .border_color(if on { gpui::Hsla::from(style::edge_lit()) } else { gpui::transparent_black() })
                 .when(on, |d| d.bg(style::key()))
                 .hover(|s| s.bg(style::key_hover()))
-                .tooltip(tip_keys(t(tab.key()), ["CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4", "CTRL 5"][i]))
+                .tooltip(tip_keys(t(tab.key()), ["CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4", "CTRL 5", "CTRL 6"][i]))
                 .child(icon(tab.icon(), 15.0, if on { style::text() } else { style::muted() }))
                 .child(label(t(tab.key()), if on { style::text() } else { style::muted() }))
                 .on_click(cx.listener(move |this, _e, _w, cx| {
                     this.tab = tab;
-                    if tab == Tab::Server {
-                        this.refresh(false, cx);
+                    if tab == Tab::Server || tab == Tab::Settings {
+                        this.refresh(tab == Tab::Settings, cx);
                     }
                     cx.notify();
                 }))
@@ -1827,7 +1947,10 @@ impl Models {
                     facts.push(fact("license", ollama::license_title(&s.license)).into_any_element());
                 }
             }
-            facts.push(fact("modified", ollama::date_text(&m.modified)).into_any_element());
+            let changed = ollama::date_text(if m.modified.is_empty() { shown.map_or("", |s| s.modified.as_str()) } else { &m.modified });
+            if !changed.is_empty() {
+                facts.push(fact("modified", changed).into_any_element());
+            }
         }
         // How it fits here at the context it runs with (its own num_ctx, else the estimate's 8K).
         let fits = m.zip(shown).map(|(m, s)| {
@@ -2181,6 +2304,193 @@ impl Models {
         (curl, py)
     }
 
+    /// Settings: the service, then the server's settings as a form applied in one step (Apply), each
+    /// left at Ollama's default unless picked.
+    fn render_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let st = &self.engine;
+        let d = &self.draft;
+        let busy = self.applying;
+        let this = cx.entity().downgrade();
+        // A form change: `f` edits the draft.
+        let edit = move |f: Box<dyn Fn(&mut servercfg::ServerCfg, usize)>| {
+            let this = this.clone();
+            move |i: &usize, _w: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |v, cx| {
+                    f(&mut v.draft, *i);
+                    cx.notify();
+                });
+            }
+        };
+        let segs = |keys: &[&'static str]| keys.iter().map(|k| kit::Seg::Text(t(k).into())).collect::<Vec<_>>();
+        let pick_of = |opts: &[&str], v: &str| opts.iter().position(|o| *o == v);
+        let note = |k: &'static str| label(t(k), style::faint());
+
+        // The service.
+        let service = {
+            let state = if !st.installed() {
+                t("not_installed")
+            } else if st.active {
+                t("running")
+            } else {
+                t("stopped")
+            };
+            let scope = match st.scope {
+                Some(engine::Scope::System) => t("scope_system"),
+                Some(engine::Scope::User) => t("scope_user"),
+                None => t("no_service"),
+            };
+            let version = self.version.clone().map(|v| format!("Ollama {v}")).unwrap_or_default();
+            let has = st.scope.is_some() && !busy;
+            let verb_key = |id: &'static str, ic: Icon, k: &'static str, verb: engine::Verb, cx: &mut Context<Self>| {
+                Key::new(id, ic, t(k)).enabled(has).el().on_click(cx.listener(move |this, _e, _w, cx| this.service(verb, cx)))
+            };
+            panel()
+                .child(head(Icon::Power, "service"))
+                .child(kit::row(t("state"), label(format!("{state} · {scope}{}", if version.is_empty() { String::new() } else { format!(" · {version}") }), style::text())))
+                .child(kit::row(
+                    t("actions"),
+                    kit::cluster()
+                        .child(if st.active { verb_key("svc-stop", Icon::Stop, "stop", engine::Verb::Stop, cx) } else { verb_key("svc-start", Icon::Play, "start", engine::Verb::Start, cx) })
+                        .child(verb_key("svc-restart", Icon::Refresh, "restart", engine::Verb::Restart, cx)),
+                ))
+                .child(kit::row(
+                    t("start_at_boot"),
+                    div().flex().items_center().gap(px(8.0)).child(kit::switch("svc-boot", st.enabled).when(has, |s| {
+                        s.on_click(cx.listener(|this, _e, _w, cx| {
+                            let verb = if this.engine.enabled { engine::Verb::Disable } else { engine::Verb::Enable };
+                            this.service(verb, cx)
+                        }))
+                    })),
+                ))
+                .when(st.scope == Some(engine::Scope::System), |p| p.child(note("system_note")))
+        };
+
+        // The engine: memory and speed.
+        const KEEP: [&str; 5] = ["", "0", "30m", "2h", "-1"];
+        const CTX: [&str; 7] = ["", "4096", "8192", "16384", "32768", "65536", "131072"];
+        const KV: [&str; 4] = ["", "f16", "q8_0", "q4_0"];
+        let count = |id: &str, v: Option<u32>, set: fn(&mut servercfg::ServerCfg, Option<u32>), get: fn(&servercfg::ServerCfg) -> Option<u32>, cx: &mut Context<Self>| {
+            let this = cx.entity().downgrade();
+            let text = v.map_or_else(|| t("default").to_string(), |n| n.to_string());
+            kit::stepper(id, text, v.is_some(), v.is_none_or(|n| n < 16), move |step, _w, cx| {
+                let _ = this.update(cx, |m, cx| {
+                    let now = get(&m.draft);
+                    let next = match (now, *step) {
+                        (None, s) if s > 0 => Some(1),
+                        (Some(1), s) if s < 0 => None,
+                        (Some(n), s) => Some((n as i32 + s).clamp(1, 16) as u32),
+                        (None, _) => None,
+                    };
+                    set(&mut m.draft, next);
+                    cx.notify();
+                });
+            })
+        };
+        let engine_panel = panel()
+            .child(head(Icon::Sliders, "engine_opts"))
+            .child(kit::row(
+                t("keep_alive"),
+                kit::choice("keep", segs(&["default_5m", "ka_unload", "ka_30m", "ka_2h", "ka_forever"]), pick_of(&KEEP, &d.keep_alive), !busy, edit(Box::new(|c, i| c.keep_alive = KEEP[i].to_string()))),
+            ))
+            .child(kit::row(t("context_len"), kit::choice("ctxlen", segs(&["ctx_auto", "4K", "8K", "16K", "32K", "64K", "128K"]), pick_of(&CTX, &d.context_length.map(|n| n.to_string()).unwrap_or_default()), !busy, edit(Box::new(|c, i| c.context_length = CTX[i].parse().ok())))))
+            .child(kit::row(t("num_parallel"), count("par", d.num_parallel, |c, v| c.num_parallel = v, |c| c.num_parallel, cx)))
+            .child(kit::row(t("max_loaded"), count("maxl", d.max_loaded, |c, v| c.max_loaded = v, |c| c.max_loaded, cx)))
+            .child(kit::row(
+                t("flash_attention"),
+                kit::choice("fa", segs(&["default", "on", "off"]), Some(match d.flash_attention { None => 0, Some(true) => 1, Some(false) => 2 }), !busy, edit(Box::new(|c, i| c.flash_attention = [None, Some(true), Some(false)][i]))),
+            ))
+            .child(kit::row(t("kv_cache"), kit::choice("kv", segs(&["default", "f16", "q8_0", "q4_0"]), pick_of(&KV, &d.kv_cache), !busy, edit(Box::new(|c, i| c.kv_cache = KV[i].to_string())))))
+            .child(note("engine_note"));
+
+        // The network.
+        let network = panel()
+            .child(head(Icon::Network, "network"))
+            .child(kit::row(
+                t("bind"),
+                kit::choice("listen", segs(&["bind_local", "bind_lan"]), Some(d.lan as usize), !busy, {
+                    let this = cx.entity().downgrade();
+                    move |i, _w, cx| {
+                        let _ = this.update(cx, |v, cx| {
+                            if *i == 1 && !v.draft.lan {
+                                v.ask(Confirm::Lan, cx);
+                            } else {
+                                v.draft.lan = *i == 1;
+                                cx.notify();
+                            }
+                        });
+                    }
+                }),
+            ))
+            .child(kit::row(t("port"), div().w(px(120.0)).child(input_box(&self.port_input))))
+            .child(kit::row(t("origins"), div().flex_1().child(input_box(&self.origins))))
+            .when(d.lan, |p| p.child(div().flex().items_center().gap(px(6.0)).child(icon(Icon::Alert, 13.0, style::red())).child(label(t("lan_warn"), style::red())))); // red: NEEDS-YOU (open to the network)
+
+        // Storage.
+        let dir = engine::models_dir(st);
+        let free = downloads::free_bytes(std::path::Path::new(&dir)).map(size_text).map(|f| format!("{f} {}", t("free_on_disk"))).unwrap_or_default();
+        let storage = panel()
+            .child(head(Icon::HardDrive, "storage"))
+            .child(kit::row(t("models_dir"), label(format!("{dir}{}", if free.is_empty() { String::new() } else { format!(" · {free}") }), style::text())))
+            .child(kit::row(t("move_to"), div().flex_1().child(input_box(&self.models_input))))
+            .child(kit::row(t("keep_partial"), kit::switch("noprune", d.noprune).when(!busy, |s| {
+                s.on_click(cx.listener(|this, _e, _w, cx| {
+                    this.draft.noprune = !this.draft.noprune;
+                    cx.notify();
+                }))
+            })))
+            .child(note("storage_note"));
+
+        // The GPU backend.
+        let installed = if self.packages.is_empty() { t("none").to_string() } else { self.packages.join(", ") };
+        let in_use = if self.compute.is_empty() {
+            t("unknown").to_string()
+        } else {
+            self.compute.iter().map(|c| if c.name.is_empty() { c.library.clone() } else { format!("{} ({})", c.name, c.library) }).collect::<Vec<_>>().join(", ")
+        };
+        let vulkan_missing = d.backend == servercfg::Backend::Vulkan && !self.packages.iter().any(|p| p == "ollama-vulkan");
+        let gpu_panel = panel()
+            .child(head(Icon::Gauge, "gpu_backend"))
+            .child(kit::row(
+                t("backend"),
+                kit::choice("backend", segs(&["backend_auto", "Vulkan", "backend_cpu"]), Some(d.backend as usize), !busy, edit(Box::new(|c, i| c.backend = [servercfg::Backend::Auto, servercfg::Backend::Vulkan, servercfg::Backend::Cpu][i]))),
+            ))
+            .child(kit::row(t("packages"), label(installed, style::text()).truncate()))
+            .child(kit::row(t("in_use"), label(in_use, style::text()).truncate()))
+            .when(vulkan_missing, |p| p.child(div().flex().items_center().gap(px(6.0)).child(icon(Icon::Alert, 13.0, style::red())).child(label(t("vulkan_missing"), style::red())))); // red: NEEDS-YOU (it will not take effect)
+
+        // Apply, revert, defaults.
+        let dirty = self.settings_dirty(cx);
+        let can = st.scope.is_some() && !busy;
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(label(t(if busy { "applying" } else if dirty { "unsaved" } else { "settings_note" }), style::faint()).flex_1().min_w_0().truncate())
+            .child(kit::text_key("set-defaults", None, t("defaults"), false).when(can, |k| {
+                k.on_click(cx.listener(|this, _e, _w, cx| this.set_form(servercfg::ServerCfg::from_pairs(&[]), cx)))
+            }))
+            .child(kit::text_key("set-revert", None, t("revert"), false).when(can && dirty, |k| {
+                k.on_click(cx.listener(|this, _e, _w, cx| {
+                    let s = this.saved_cfg.clone();
+                    this.set_form(s, cx)
+                }))
+            }))
+            .child(kit::text_key("set-apply", Some(Icon::Check), t("apply_restart"), can && dirty).when(can && dirty, |k| k.on_click(cx.listener(|this, _e, _w, cx| this.apply_settings(cx)))));
+
+        div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .gap(px(PAD))
+            .child(service)
+            .child(div().flex().gap(px(PAD)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(engine_panel).child(storage)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(PAD)).child(network).child(gpu_panel)))
+            .child(bar)
+            .into_any_element()
+    }
+
     fn render_server(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let st = &self.engine;
         let host = st.var("OLLAMA_HOST");
@@ -2199,6 +2509,7 @@ impl Models {
                 .child(label(v, style::text()).flex_1().min_w_0().truncate())
                 .when(copy, |d| d.child(key(id, Icon::Copy, "copy", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.copy(value.clone(), cx)))))
         };
+        // Where it listens is set in Settings; here it is only shown (with the network warning).
         let bind_row = div()
             .flex()
             .items_center()
@@ -2207,39 +2518,21 @@ impl Models {
             .border_t_1()
             .border_color(style::edge())
             .child(div().w(px(150.0)).flex_none().child(label(t("bind"), style::faint())))
-            .child(
-                segmented()
-                    .child(segment("bind-local", "bind_local", bind == engine::Bind::Local).on_click(cx.listener(|this, _e, _w, cx| {
-                        if engine::Bind::of(this.engine.var("OLLAMA_HOST")) != engine::Bind::Local {
-                            this.set_bind(false, cx);
-                        }
-                    })))
-                    .child(segment("bind-lan", "bind_lan", bind == engine::Bind::Lan).on_click(cx.listener(|this, _e, _w, cx| {
-                        if engine::Bind::of(this.engine.var("OLLAMA_HOST")) != engine::Bind::Lan {
-                            this.ask(Confirm::Lan, cx);
-                        }
-                    }))),
-            )
-            .when(bind == engine::Bind::Lan, |d| d.child(icon(Icon::Alert, 13.0, style::red())).child(label(t("lan_warn"), style::red()))); // red: NEEDS-YOU (open to the network)
-        let origins_row = div()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .py(px(6.0))
-            .border_t_1()
-            .border_color(style::edge())
-            .child(div().w(px(150.0)).flex_none().child(label(t("origins"), style::faint())))
-            .child(input_box(&self.origins).flex_1())
-            .child(plain("origins-apply", Icon::Check, t("apply"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
-                let lan = engine::Bind::of(this.engine.var("OLLAMA_HOST")) == engine::Bind::Lan;
-                this.set_bind(lan, cx);
+            .child(label(t(if bind == engine::Bind::Lan { "bind_lan" } else { "bind_local" }), style::text()))
+            .when(bind == engine::Bind::Lan, |d| d.child(icon(Icon::Alert, 13.0, style::red())).child(label(t("lan_warn"), style::red()))) // red: NEEDS-YOU (open to the network)
+            .child(kit::spacer())
+            .child(plain("to-settings", Icon::Settings, t("tab_settings"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                this.tab = Tab::Settings;
+                this.refresh(true, cx);
+                cx.notify();
             })));
+        let origins = st.var("OLLAMA_ORIGINS").map(str::to_string).unwrap_or_else(|| t("none").to_string());
         let endpoint = panel()
             .child(head(Icon::Network, "endpoint"))
             .child(row("copy-api", "api", self.base.clone(), true, cx))
             .child(row("copy-v1", "openai", v1, true, cx))
             .child(bind_row)
-            .child(origins_row)
+            .child(row("copy-origins", "origins", origins, false, cx))
             .child(row("copy-dir", "models_dir", engine::models_dir(st), true, cx));
         let (curl, py) = self.snippets();
         let snippet = |id: &'static str, text: String, cx: &mut Context<Self>| {
@@ -2352,9 +2645,31 @@ impl Models {
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let needs_engine = matches!(self.tab, Tab::Installed | Tab::Running | Tab::Chat | Tab::Server);
+        let needs_engine = matches!(self.tab, Tab::Installed | Tab::Running | Tab::Chat | Tab::Server | Tab::Settings);
         if needs_engine && !self.engine.installed() && self.version.is_none() {
             return self.render_install(cx);
+        }
+        // The tabs that read the API, while it does not answer (once the service is known): one key
+        // to start it, or to restart it when it runs but does not answer.
+        if matches!(self.tab, Tab::Installed | Tab::Running | Tab::Chat) && self.engine.scope.is_some() && !self.api_up() {
+            let active = self.engine.active;
+            let key = kit::text_key("offline-start", Some(if active { Icon::Refresh } else { Icon::Play }), t(if active { "restart" } else { "start" }), true)
+                .when(!self.applying, |k| {
+                    k.on_click(cx.listener(move |this, _e, _w, cx| {
+                        if active {
+                            this.service(engine::Verb::Restart, cx)
+                        } else {
+                            this.toggle_engine(cx)
+                        }
+                    }))
+                });
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(420.0)).child(kit::empty(dotmatrix::MODELS, t(if active { "api_down" } else { "engine_off" }), t(if active { "api_down_hint" } else { "engine_off_hint" }), Some(key.into_any_element()))))
+                .into_any_element();
         }
         match self.tab {
             Tab::Library => self.render_library(cx),
@@ -2362,6 +2677,7 @@ impl Models {
             Tab::Running => self.render_running(cx),
             Tab::Chat => self.render_chat(cx),
             Tab::Server => self.render_server(cx),
+            Tab::Settings => self.render_settings(cx),
         }
     }
 

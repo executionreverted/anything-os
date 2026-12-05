@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// The provider id the shell and Settings know the local endpoint by.
 pub const PROVIDER: &str = "ollama";
+#[cfg_attr(not(test), allow(dead_code))]
 pub const V1_URL: &str = "http://127.0.0.1:11434/v1";
 
 fn home() -> PathBuf {

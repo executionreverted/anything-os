@@ -83,6 +83,7 @@ impl Queue {
     }
 
     /// Waiting or running: what closing the window would stop.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active(&self) -> usize {
         self.items.iter().filter(|i| matches!(i.state, State::Running | State::Queued)).count()
     }

@@ -167,7 +167,7 @@ package() {
   install -Dm755 "$srcdir/os-migrate" "$pkgdir/usr/bin/os-migrate"
   install -Dm755 "$srcdir/os-desktop-session" "$pkgdir/usr/bin/os-desktop-session"
   # Root helpers behind polkit (the actions ask for an administrator's password).
-  for f in os-agent-policy os-firewall os-update-root; do
+  for f in os-agent-policy os-firewall os-ollama-config os-update-root; do
     install -Dm755 "$root/usr/lib/os/bin/$f" "$pkgdir/usr/lib/os/bin/$f"
   done
 

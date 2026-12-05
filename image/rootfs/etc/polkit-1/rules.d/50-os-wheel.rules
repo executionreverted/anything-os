@@ -17,6 +17,8 @@ polkit.addRule(function (action, subject) {
         // Wi-Fi and wired connections, the radio, shared and system-wide profiles (Settings › Network).
         id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
         id === "org.os.firewall" ||
+        // The Ollama service and its allow-listed server settings (Local AI › Settings).
+        id === "org.os.ollama" ||
         // What the OS agent may do (Settings › Permissions). The agent itself never gets here: it
         // runs with no_new_privs (pkexec fails for it) unless the user already gave it sudo.
         id === "org.os.agent-policy") {

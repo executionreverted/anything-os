@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- pkexec os-ollama-config (Local AI › Settings: the Ollama service and its server settings).
+     /etc/polkit-1/rules.d/50-os-wheel.rules lets administrators run it without a prompt. -->
+<policyconfig>
+  <action id="org.os.ollama">
+    <description>Change the Ollama service and its settings</description>
+    <message>Authentication is required to change the Ollama service</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/os/bin/os-ollama-config</annotate>
+  </action>
+</policyconfig>
