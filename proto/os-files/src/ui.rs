@@ -13,7 +13,7 @@ use gpui::{
     MouseButton, MouseDownEvent, ObjectFit, Rgba, SharedString, StyledImage, Window,
 };
 use os_ui::icons::{icon, tip, tip_keys, Icon};
-use os_ui::{chrome, fit, style};
+use os_ui::{chrome, dotmatrix, fit, kit, style};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -758,24 +758,27 @@ impl Files {
     }
 
     fn empty_state(&self) -> AnyElement {
+        // Settled states are the kit's (a dot glyph, a line, what to do); a passing one stays a quiet line.
+        let settled = |title: &'static str, hint: &'static str| div().flex_1().flex().child(kit::empty(dotmatrix::FILES, t(title), t(hint), None)).into_any_element();
+        if let Some(e) = &self.error {
+            return div().flex_1().flex().child(kit::failed(t("cant_read"), e.clone(), None)).into_any_element();
+        }
         let (ic, key, ink) = if let Some(s) = &self.search {
             if s.query.trim().is_empty() {
                 (Icon::Search, "search_hint", style::faint())
             } else if s.running {
                 (Icon::Loader, "searching", style::faint())
             } else {
-                (Icon::Search, "no_results", style::faint())
+                return settled("no_results", "no_results_hint");
             }
-        } else if self.error.is_some() {
-            (Icon::Lock, "cant_read", style::red()) // red: NEEDS-YOU (the folder can't be read)
         } else if self.loading {
             (Icon::Loader, "loading", style::faint())
         } else if self.filtering {
-            (Icon::Search, "no_match", style::faint())
+            return settled("no_match", "no_match_hint");
         } else if self.loc == Location::Trash {
-            (Icon::Trash, "trash_empty", style::faint())
+            return settled("trash_empty", "trash_empty_hint");
         } else {
-            (Icon::FolderOpen, "empty", style::faint())
+            return settled("empty", "empty_hint");
         };
         div()
             .flex_1()
@@ -786,7 +789,6 @@ impl Files {
             .gap(px(10.0))
             .child(icon(ic, 20.0, ink))
             .child(label(t(key), ink))
-            .when_some(self.error.clone(), |d, e| d.child(label(e, style::faint())))
             .into_any_element()
     }
 

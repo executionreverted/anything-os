@@ -159,13 +159,17 @@ pub fn t(key: &'static str) -> &'static str {
         "ask_about" => ("Ask about", "Sor"),
         // Empty states
         "empty" => ("Empty folder", "Boş klasör"),
+        "empty_hint" => ("Drop files here, or make a folder with the new folder key", "Dosyaları buraya bırakın ya da yeni klasör tuşuyla bir klasör açın"),
         "no_match" => ("Nothing matches", "Eşleşen yok"),
+        "no_match_hint" => ("Esc clears the filter", "Esc süzgeci temizler"),
         "trash_empty" => ("The trash is empty", "Çöp kutusu boş"),
+        "trash_empty_hint" => ("What you delete waits here until you empty it", "Sildikleriniz siz boşaltana kadar burada bekler"),
         "cant_read" => ("Can't read this folder", "Bu klasör okunamıyor"),
         "loading" => ("Reading", "Okunuyor"),
         "search_hint" => ("Type to search this folder and below", "Bu klasörde ve altında aramak için yazın"),
         "searching" => ("Searching", "Aranıyor"),
         "no_results" => ("No results", "Sonuç yok"),
+        "no_results_hint" => ("Try fewer letters, or search inside the files too", "Daha az harf deneyin ya da dosyaların içinde de arayın"),
         // Status
         "opening" => ("Opening", "Açılıyor"),
         "opening_n" => ("Opening {} files", "{} dosya açılıyor"),
