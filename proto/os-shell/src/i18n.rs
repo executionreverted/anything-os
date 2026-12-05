@@ -157,6 +157,13 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "verb_k_close" => ("Close", "Kapat"),
         "verb_k_recent" => ("Recent", "Son kullanılanlar"),
         "verb_recent" => ("Recent", "Son kullanılanlar"),
+        // The launcher's all-apps list and clearing its recents.
+        "verb_all_apps" => ("All apps", "Tüm uygulamalar"),
+        "verb_all_matching" => ("All matching apps", "Eşleşen tüm uygulamalar"),
+        "verb_clear_recents" => ("Clear recents", "Son kullanılanları temizle"),
+        "verb_recents_cleared" => ("Recents cleared", "Son kullanılanlar temizlendi"),
+        "verb_k_back" => ("Back", "Geri"),
+        "verb_k_page" => ("Page", "Sayfa"),
         "verb_folder" => ("Folder", "Klasör"),
         "verb_t_image" => ("image", "görsel"),
         "verb_t_video" => ("video", "video"),

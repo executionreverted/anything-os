@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub(crate) const ICON_THEME: &str = "/usr/share/icons/OS-Mono";
-/// Apps ranked at most.
-const ROWS: usize = 12;
+/// Apps a query lists at most (the all-apps list scrolls through them).
+pub(crate) const MAX_MATCHES: usize = 60;
 const ROW_H: f32 = 40.0;
 const HEAD_H: f32 = 44.0;
 const PAD: f32 = 6.0;
@@ -117,6 +117,13 @@ pub(crate) struct Launcher {
     /// moves there, Right back to the results).
     pub recents: Vec<crate::recents::Recent>,
     pub recent_sel: Option<usize>,
+    /// The all-apps list is shown in place of the results (Tab on an empty query, or its row).
+    pub all_apps: bool,
+    /// The all-apps list's first visible row, and the part of a wheel step not yet a whole row.
+    pub apps_top: usize,
+    pub wheel_rest: f32,
+    /// The all-apps list for the last query (and what it was built from).
+    apps_cache: RefCell<Option<(String, usize, Rc<Vec<Arc<Entry>>>)>>,
 }
 
 fn app_dirs() -> Vec<PathBuf> {
@@ -129,6 +136,16 @@ fn recent_file() -> PathBuf {
 
 fn pins_file() -> PathBuf {
     crate::session_file().with_file_name("launcher-pins")
+}
+
+/// When the recents were last cleared (unix seconds): anything used before is not listed.
+fn recents_cleared_file() -> PathBuf {
+    crate::session_file().with_file_name("launcher-recents-cleared")
+}
+
+/// When the recents were last cleared (0: never).
+pub(crate) fn recents_cleared() -> i64 {
+    std::fs::read_to_string(recents_cleared_file()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
 }
 
 fn emoji_recent_file() -> PathBuf {
@@ -175,6 +192,10 @@ impl Launcher {
             view_cache: RefCell::default(),
             recents: Vec::new(),
             recent_sel: None,
+            all_apps: false,
+            apps_top: 0,
+            wheel_rest: 0.0,
+            apps_cache: RefCell::default(),
         };
         l.refresh();
         l
@@ -212,6 +233,55 @@ impl Launcher {
         let mut v = rank(&s.entries, &s.recent, q);
         v.truncate(n);
         v
+    }
+
+    /// The all-apps list: every app by name for an empty query, otherwise every match best first (at
+    /// most `MAX_MATCHES`; a leading verb is not part of the name). Cached until the query or the apps
+    /// change.
+    pub fn all_apps_list(&self) -> Rc<Vec<Arc<Entry>>> {
+        let q = i18n::lower(crate::verbs::parse(self.query.trim_start()).1.trim());
+        let len = self.entries_len();
+        if let Some((k, n, v)) = self.apps_cache.borrow().as_ref() {
+            if *k == q && *n == len {
+                return v.clone();
+            }
+        }
+        let list = Rc::new(if q.is_empty() {
+            alphabetical(&self.shared.lock().unwrap_or_else(|e| e.into_inner()).entries)
+        } else {
+            self.rank_apps(&q, MAX_MATCHES)
+        });
+        *self.apps_cache.borrow_mut() = Some((q, len, list.clone()));
+        list
+    }
+
+    /// Opens or leaves the all-apps list, from its first row.
+    pub fn show_all_apps(&mut self, on: bool) {
+        self.all_apps = on;
+        self.sel = 0;
+        self.apps_top = 0;
+        self.wheel_rest = 0.0;
+        self.recent_sel = None;
+    }
+
+    /// Forgets the recents: the recent apps (the pads keep what they show) and, from now on, every
+    /// recent project, session and file used before this moment. Their sources (git folders,
+    /// recently-used.xbel, the sessions) are left as they are.
+    pub fn clear_recents(&mut self) {
+        if !self.pins.saved {
+            self.pins.saved = true;
+            self.save_pins();
+        }
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).recent.clear();
+        let now = chrono::Utc::now().timestamp();
+        std::thread::spawn(move || {
+            let _ = std::fs::write(recent_file(), "");
+            let _ = std::fs::write(recents_cleared_file(), now.to_string());
+        });
+        self.recents.clear();
+        self.recent_sel = None;
+        self.view_cache.take();
+        self.apps_cache.take();
     }
 
     /// How many apps are known (a new read changes the Verb Launcher's rows).
@@ -366,7 +436,33 @@ fn rank(entries: &[Arc<Entry>], recent: &[String], q: &str) -> Vec<Arc<Entry>> {
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name_l.cmp(&b.1.name_l)));
-    scored.into_iter().take(ROWS).map(|(_, e)| e.clone()).collect()
+    scored.into_iter().map(|(_, e)| e.clone()).collect()
+}
+
+/// Every app by name (then by id, so two apps of one name keep an order).
+fn alphabetical(entries: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
+    let mut v = entries.to_vec();
+    v.sort_by(|a, b| a.name_l.cmp(&b.name_l).then_with(|| a.id.cmp(&b.id)));
+    v
+}
+
+/// The first visible row of a list of `len` rows showing `visible` at once, so that `sel` is in view
+/// (moving as little as possible from `top`).
+pub(crate) fn keep_in_view(sel: usize, top: usize, visible: usize, len: usize) -> usize {
+    let visible = visible.max(1);
+    let top = if sel < top {
+        sel
+    } else if sel >= top + visible {
+        sel + 1 - visible
+    } else {
+        top
+    };
+    top.min(len.saturating_sub(visible))
+}
+
+/// The first visible row after a wheel of `rows` (negative: up), kept inside the list.
+pub(crate) fn scrolled(top: usize, rows: i32, visible: usize, len: usize) -> usize {
+    (top as i64 + rows as i64).clamp(0, len.saturating_sub(visible.max(1)) as i64) as usize
 }
 
 /// How well a lowercased query matches: name prefix, word start, substring, other fields, then
@@ -624,6 +720,7 @@ impl Shell {
         l.query.clear();
         l.sel = 0;
         l.scroll = 0;
+        l.show_all_apps(false);
         self.close_input();
         self.settings_open = false;
         self.island.keysheet.open = false;
@@ -643,6 +740,7 @@ impl Shell {
         l.clips.clear();
         l.chip_cache.take();
         l.view_cache.take();
+        l.apps_cache.take();
         l.windows.clear();
     }
 
@@ -1071,5 +1169,41 @@ StartupWMClass=Org.Gnome.Nautilus
         assert_eq!(names(rank(&all, &["term".into()], ""))[0], "Terminal");
         assert_eq!(names(rank(&all, &[], "trm")), ["Terminal"]);
         assert!(rank(&all, &[], "zzz").is_empty());
+    }
+
+    fn app(id: &str, name: &str) -> Arc<Entry> {
+        Arc::new(entry(&format!("[Desktop Entry]\nType=Application\nName={name}\nExec={id}\n")).map(|e| Entry { id: id.into(), ..e }).unwrap())
+    }
+
+    #[test]
+    fn all_apps_are_listed_by_name_whatever_was_used_lately() {
+        let all = vec![app("term", "Terminal"), app("disk", "Disk"), app("cut", "Cut"), app("b2", "about"), app("b1", "About")];
+        let ids: Vec<String> = alphabetical(&all).iter().map(|e| e.id.clone()).collect();
+        // Case does not split the order; one name twice keeps its ids in order.
+        assert_eq!(ids, ["b1", "b2", "cut", "disk", "term"]);
+    }
+
+    #[test]
+    fn a_query_ranks_every_match_not_only_twelve() {
+        let all: Vec<Arc<Entry>> = (0..40).map(|i| app(&format!("a{i}"), &format!("Tool {i:02}"))).collect();
+        assert_eq!(rank(&all, &[], "tool").len(), 40);
+        assert_eq!(rank(&all, &[], "").len(), 40);
+    }
+
+    #[test]
+    fn the_selection_is_kept_in_view() {
+        // Ten rows visible of fifty.
+        assert_eq!(keep_in_view(3, 0, 10, 50), 0);
+        assert_eq!(keep_in_view(10, 0, 10, 50), 1);
+        assert_eq!(keep_in_view(25, 0, 10, 50), 16);
+        assert_eq!(keep_in_view(4, 16, 10, 50), 4);
+        assert_eq!(keep_in_view(49, 30, 10, 50), 40);
+        // Wrapping to the first row from the last.
+        assert_eq!(keep_in_view(0, 40, 10, 50), 0);
+        // A short list never scrolls.
+        assert_eq!(keep_in_view(5, 3, 10, 6), 0);
+        assert_eq!(scrolled(0, -3, 10, 50), 0);
+        assert_eq!(scrolled(38, 5, 10, 50), 40);
+        assert_eq!(scrolled(5, 2, 10, 50), 7);
     }
 }

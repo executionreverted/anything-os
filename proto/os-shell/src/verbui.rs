@@ -18,7 +18,7 @@ use crate::verbs::{self, Act, Group, Setting, Verb};
 use crate::i18n::Sentence;
 use crate::{apps, i18n, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage, Window};
-use os_ui::icons::{icon, Icon};
+use os_ui::icons::{icon, tip_keys, Icon};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -119,6 +119,8 @@ enum Row {
     Answer(Answer),
     Do(DoLine),
     Item(Item),
+    /// Opens the all-apps list: every app (an empty query) or every match, this many.
+    AllApps(usize),
 }
 
 /// The right column's rows for one query: selectable rows in order, the headers before some of them,
@@ -140,7 +142,7 @@ fn row_h(r: &Row) -> f32 {
     match r {
         Row::Answer(_) => ANS_H,
         Row::Do(_) => DO_H,
-        Row::Item(_) => ROW_H,
+        Row::Item(_) | Row::AllApps(_) => ROW_H,
     }
 }
 
@@ -215,11 +217,16 @@ impl Shell {
         let answer = if verb.is_none() { answers::answer(&query, chrono::Local::now().fixed_offset()) } else { None };
         let groups = verbs::groups(verb, false);
         let alone = groups.len() == 1;
-        // Every group's candidates, best first.
+        // Every group's candidates, best first; how many apps there are in all.
         let mut found: Vec<(Group, Vec<Item>)> = Vec::new();
+        let mut apps_total = 0;
         for g in groups {
             let items: Vec<Item> = match g {
-                Group::Apps => l.rank_apps(&q, cap(g, alone)).into_iter().map(Item::App).collect(),
+                Group::Apps => {
+                    let all = l.rank_apps(&q, crate::launcher::MAX_MATCHES);
+                    apps_total = if q.is_empty() { l.entries_len() } else { all.len() };
+                    all.into_iter().take(cap(g, alone)).map(Item::App).collect()
+                }
                 Group::Windows => {
                     let mut ws: Vec<(i32, &apps::OpenWindow)> =
                         l.windows.iter().filter_map(|w| Some((score(&q, &i18n::lower(&w.title), &i18n::lower(&w.class))?, w))).collect();
@@ -281,11 +288,16 @@ impl Shell {
                 break;
             }
             let fit = ((budget - y - HEAD_H) / ROW_H).floor().max(0.0) as usize;
-            let total = items.len();
+            let shown = items.len().min(fit);
+            let total = if g == Group::Apps { apps_total } else { items.len() };
             heads.push((rows.len(), g, total));
             y += HEAD_H;
             for it in items.into_iter().take(fit) {
                 push(&mut rows, Row::Item(it), &mut y);
+            }
+            // More apps than listed: a row opens them all.
+            if g == Group::Apps && total > shown && y + ROW_H <= budget {
+                push(&mut rows, Row::AllApps(total), &mut y);
             }
         }
         View { rows, heads, ys, verb }
@@ -336,7 +348,7 @@ impl Shell {
     /// Opens the launcher's apps mode: the files index, the pins and the open windows.
     pub(crate) fn verb_open(&mut self) {
         let windows = self.running.switch_list();
-        let recents = crate::recents::load(self.recent_sessions());
+        let recents = crate::recents::load(self.recent_sessions(), crate::launcher::recents_cleared());
         let l = &mut self.island.launcher;
         l.files.refresh();
         l.load_pins();
@@ -376,16 +388,95 @@ impl Shell {
         }
     }
 
+    /// Clears the recents (the key in their header, or Delete on them).
+    fn clear_recents(&mut self) {
+        self.island.launcher.clear_recents();
+        self.fx(Fx::KeyBack, None);
+        self.show_caption(i18n::t("verb_recents_cleared"), "", false, 1.5);
+    }
+
+    /// Rows of the all-apps list in view: the list's height less its header.
+    fn apps_visible(&self) -> usize {
+        ((self.list_budget() - HEAD_H) / ROW_H).floor().max(1.0) as usize
+    }
+
+    /// Starts app `k` of the all-apps list.
+    fn launch_listed(&mut self, k: usize) {
+        let Some(e) = self.island.launcher.all_apps_list().get(k).cloned() else { return };
+        self.close_launcher();
+        self.fx(Fx::MenuSelect, None);
+        self.island.launcher.launch(&e);
+    }
+
+    /// Opens or leaves the all-apps list (Tab on an empty query, its row, the key in the input line).
+    fn toggle_all_apps(&mut self) {
+        let on = !self.island.launcher.all_apps;
+        self.island.launcher.show_all_apps(on);
+        self.fx(if on { Fx::MenuOpen } else { Fx::KeyBack }, None);
+    }
+
+    /// Keys in the all-apps list: the arrows and the page keys move (the list scrolls with them), Enter
+    /// starts the app, typing narrows the list; Esc, Left, Tab or Backspace on an empty query go back.
+    fn all_apps_key(&mut self, key: &str, typed: Option<&str>) {
+        let n = self.island.launcher.all_apps_list().len();
+        let vis = self.apps_visible();
+        let l = &mut self.island.launcher;
+        let sel = l.sel.min(n.saturating_sub(1));
+        let last = n.saturating_sub(1);
+        let to = match key {
+            "escape" | "left" | "tab" => return self.toggle_all_apps(),
+            "enter" => return self.launch_listed(sel),
+            "backspace" if l.query.is_empty() => return self.toggle_all_apps(),
+            "backspace" => {
+                l.query.pop();
+                0
+            }
+            "up" => {
+                if sel == 0 {
+                    last
+                } else {
+                    sel - 1
+                }
+            }
+            "down" => {
+                if sel >= last {
+                    0
+                } else {
+                    sel + 1
+                }
+            }
+            "pageup" => sel.saturating_sub(vis),
+            "pagedown" => (sel + vis).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => {
+                let Some(ch) = typed else { return };
+                l.query.push_str(ch);
+                self.fx(if ch == " " { Fx::KeySpace } else { Fx::Key }, None);
+                0
+            }
+        };
+        // The list may have changed with the query: the selection is kept in view of the new one.
+        let n = self.island.launcher.all_apps_list().len();
+        let l = &mut self.island.launcher;
+        l.sel = to;
+        l.apps_top = crate::launcher::keep_in_view(to, l.apps_top, vis, n);
+    }
+
     /// Keys in the apps mode.
     pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+        if self.island.launcher.all_apps {
+            return self.all_apps_key(key, typed);
+        }
         let fit = self.recents_fit();
-        // On the recents: up and down move there, Enter opens, Right goes back to the results; a typed
-        // letter goes back too and types.
+        // On the recents: up and down move there, Enter opens, Delete clears them all, Right goes back to
+        // the results; a typed letter goes back too and types.
         if let Some(r) = self.island.launcher.recent_sel {
             let r = r.min(fit.saturating_sub(1));
             match key {
                 "escape" => return self.close_launcher(),
                 "enter" => return self.open_recent(r),
+                "delete" => return self.clear_recents(),
                 "left" => return,
                 "right" => {
                     self.island.launcher.recent_sel = None;
@@ -408,6 +499,8 @@ impl Shell {
             "left" if fit > 0 => l.recent_sel = Some(0),
             "left" | "right" => {}
             "enter" => self.verb_activate(sel, cx),
+            // Tab: all the apps on an empty query, the agent refining the text otherwise.
+            "tab" if l.query.trim().is_empty() => self.toggle_all_apps(),
             "tab" => self.verb_refine(cx),
             "up" => l.sel = (sel + rows - 1) % rows,
             "down" => l.sel = (sel + 1) % rows,
@@ -448,6 +541,9 @@ impl Shell {
     pub(crate) fn verb_activate(&mut self, i: usize, cx: &mut Context<Self>) {
         let view = self.verb_view();
         let Some(row) = view.rows.get(i).cloned() else { return };
+        if let Row::AllApps(_) = row {
+            return self.toggle_all_apps();
+        }
         let query = self.island.launcher.query.trim().to_string();
         let verb = view.verb;
         self.close_launcher();
@@ -464,6 +560,7 @@ impl Shell {
             },
             Row::Item(item) if verb.map_or(false, |v| v.act == Act::Agent) => self.user_prompt(action_prompt(&query, Some(&item))),
             Row::Item(item) => self.open_item(item),
+            Row::AllApps(_) => {}
         }
         let _ = cx;
     }
@@ -493,22 +590,38 @@ impl Shell {
     /// The Verb Launcher.
     pub(crate) fn render_verb(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let view = self.verb_view();
-        let rows = view.len().max(1);
+        let all = self.island.launcher.all_apps;
+        let (apps_n, vis) = (self.island.launcher.all_apps_list().len(), self.apps_visible());
+        let rows = if all { apps_n.max(1) } else { view.len().max(1) };
         let l = &mut self.island.launcher;
         l.sel = l.sel.min(rows - 1);
         let sel = l.sel;
-        // The slab marks result rows; the answer and DO rows mark themselves.
+        l.apps_top = l.apps_top.min(apps_n.saturating_sub(vis));
+        let top = l.apps_top;
+        // The slab marks result rows (the answer and DO rows mark themselves), or the all-apps row in
+        // view.
         let on_recents = l.recent_sel.is_some();
-        let slab_row = (matches!(view.rows.get(sel), Some(Row::Item(_))) && !on_recents).then_some(sel);
         let strip_h = l.strip_h();
         let list_top = INPUT_H + strip_h + LIST_GAP;
-        let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, ROW_H));
-        let slab_y = list_top + ry;
+        let (slab_row, slab_y, rh) = if all {
+            let shown = apps_n > 0 && sel >= top && sel < top + vis;
+            (shown.then_some(sel), list_top + HEAD_H + sel.saturating_sub(top) as f32 * ROW_H, ROW_H)
+        } else {
+            let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, ROW_H));
+            ((matches!(view.rows.get(sel), Some(Row::Item(_) | Row::AllApps(_))) && !on_recents).then_some(sel), list_top + ry, rh)
+        };
         if l.slab.to(slab_row, slab_y) {
             self.island.wake();
         }
         let slab_y = self.island.launcher.slab.y();
-        let left = self.render_pads(&view, sel, cx);
+        // The readout follows the results only (an all-apps row has none).
+        let left = self.render_pads(&view, if all { usize::MAX } else { sel }, cx);
+        let list = if all {
+            self.render_all_apps(sel, top, vis, cx)
+        } else {
+            // On the recents no result row is marked.
+            self.render_verb_rows(&view, if on_recents { usize::MAX } else { sel }, cx)
+        };
         let right = div()
             .flex_1()
             .min_w_0()
@@ -517,21 +630,129 @@ impl Shell {
             .flex()
             .flex_col()
             .when(slab_row.is_some(), |d| d.child(slab_el(0.0, 0.0, slab_y, rh)))
-            .child(self.render_verb_input(&view))
+            .child(self.render_verb_input(&view, cx))
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(div().h(px(LIST_GAP)))
-            // On the recents no result row is marked.
-            .child(self.render_verb_rows(&view, if on_recents { usize::MAX } else { sel }, cx));
+            .child(list);
+        let empty = self.island.launcher.query.trim().is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().p(px(PAD)).pb(px(0.0)).flex().gap(px(COL_GAP)).child(left).child(right))
-            .child(render_footer())
+            .child(render_footer(all, empty))
             .into_any_element()
     }
 
-    fn render_verb_input(&self, view: &View) -> AnyElement {
+    /// The all-apps list: a header with the count, then the rows in view (the wheel scrolls them).
+    fn render_all_apps(&self, sel: usize, top: usize, vis: usize, cx: &mut Context<Self>) -> AnyElement {
+        let l = &self.island.launcher;
+        let list = l.all_apps_list();
+        let title = if l.query.trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
+        let head = div()
+            .h(px(HEAD_H))
+            .flex_none()
+            .px(px(12.0))
+            .flex()
+            .items_end()
+            .pb(px(5.0))
+            .gap(px(8.0))
+            .child(mono(10.0, style::faint(), i18n::t(title).to_string()))
+            .child(div().flex_1().h(px(1.0)).mb(px(4.0)).bg(style::edge()))
+            .child(mono(10.0, style::faint(), list.len().to_string()));
+        let mut rows = div()
+            .id("all-apps")
+            .flex()
+            .flex_col()
+            .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _w, cx| {
+                let n = this.island.launcher.all_apps_list().len();
+                let vis = this.apps_visible();
+                let l = &mut this.island.launcher;
+                // dy > 0 is towards the top; whole rows move, the rest waits for the next step.
+                l.wheel_rest -= f32::from(e.delta.pixel_delta(px(ROW_H)).y);
+                let steps = (l.wheel_rest / ROW_H).trunc();
+                l.wheel_rest -= steps * ROW_H;
+                l.apps_top = crate::launcher::scrolled(l.apps_top, steps as i32, vis, n);
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        if list.is_empty() {
+            rows = rows.child(
+                div().h(px(ROW_H)).px(px(12.0)).flex().items_center().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(i18n::t("launcher_no_match")),
+            );
+        }
+        for (k, e) in list.iter().enumerate().skip(top).take(vis) {
+            rows = rows.child(self.all_app_row(k, e, k == sel, cx));
+        }
+        div().flex().flex_col().child(head).child(rows).into_any_element()
+    }
+
+    /// One app of the all-apps list: its icon, name and kind; hovering selects it, a click starts it,
+    /// a right-click or a drag pins it like a result row.
+    fn all_app_row(&self, k: usize, e: &Arc<Entry>, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let row = div()
+            .id(("all-app", k))
+            .h(px(ROW_H))
+            .flex_none()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
+                let l = &mut this.island.launcher;
+                if *hovered && (l.sel != k || l.recent_sel.is_some()) {
+                    l.sel = k;
+                    l.recent_sel = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                this.launch_listed(k);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(app_icon(e, 20.0)))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(e.name.clone()))
+            .child(div().flex_none().max_w(px(220.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(e.generic.clone()));
+        let mut row = self.pinnable(row, e, cx);
+        if on {
+            row = row.child(mono(11.0, style::muted(), "⏎".into()));
+        }
+        row.into_any_element()
+    }
+
+    /// An app row's pinning: dragged onto a pad, or right-clicked onto the first empty one; its pad's
+    /// letter when it has one.
+    fn pinnable(&self, row: gpui::Stateful<gpui::Div>, e: &Entry, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (id, name, icon_path) = (e.id.clone(), e.name.clone(), e.icon.clone());
+        let pin_id = e.id.clone();
+        let mut row = row.on_drag(PinDrag { id, name, icon: icon_path }, |d: &PinDrag, _offset, _w, cx| cx.new(|_| d.clone())).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _e, _w, cx| {
+                this.pin_app(&pin_id);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+        if let Some(pad) = self.island.launcher.pins.pad_of_id(&e.id).filter(|_| self.island.launcher.pins.saved) {
+            row = row.child(mono(9.0, style::faint(), format!("[{}]", keypad::letter(pad))));
+        }
+        row
+    }
+
+    /// The "all apps" row under the APPS results.
+    fn all_apps_row(&self, i: usize, total: usize, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let label = if self.island.launcher.query.trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
+        self.verb_row(i, ROW_H, cx)
+            .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(icon(Icon::Grid, 16.0, style::muted())))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::muted()).child(i18n::t(label)))
+            .child(mono(10.0, style::faint(), total.to_string()))
+            .when(on, |r| r.child(mono(11.0, style::muted(), "⏎".into())))
+            .into_any_element()
+    }
+
+    fn render_verb_input(&self, view: &View, cx: &mut Context<Self>) -> AnyElement {
         let query = self.island.launcher.query.clone();
         let caret = || div().flex_none().w(px(2.0)).h(px(18.0)).bg(style::text());
         let mut line = div().h(px(INPUT_H)).px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).bg(style::key()).border_1().border_color(style::edge());
@@ -561,7 +782,30 @@ impl Shell {
         if let Some(v) = view.verb {
             line = line.child(mono(9.0, style::faint(), v.id.sentence()));
         }
-        line.into_any_element()
+        // The all-apps key: lit while the list is shown (a press goes back).
+        let on = self.island.launcher.all_apps;
+        let all = div()
+            .id("all-apps-key")
+            .flex_none()
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(style::RADIUS_INDEX))
+            .cursor_pointer()
+            .when(on, |d| d.bg(style::key_hover()))
+            .hover(|s| s.bg(style::key_hover()))
+            .tooltip(tip_keys(i18n::t("verb_all_apps"), "TAB"))
+            .child(icon(Icon::Grid, 14.0, if on { style::text() } else { style::faint() }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.toggle_all_apps();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        line.child(all).into_any_element()
     }
 
     fn render_verb_rows(&self, view: &View, sel: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -586,6 +830,7 @@ impl Shell {
                 Row::Answer(a) => self.answer_row(i, a, on, cx),
                 Row::Do(d) => self.do_row(i, d, on, cx),
                 Row::Item(it) => self.item_row(i, it, on, cx),
+                Row::AllApps(total) => self.all_apps_row(i, *total, on, cx),
             };
             list = list.child(el);
             if matches!(row, Row::Answer(_)) {
@@ -678,21 +923,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(it.name()))
             .child(div().flex_none().max_w(px(220.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(it.detail()));
         if let Item::App(e) = it {
-            let (id, name, icon_path) = (e.id.clone(), e.name.clone(), e.icon.clone());
-            let pin_id = e.id.clone();
-            row = row
-                .on_drag(PinDrag { id, name, icon: icon_path }, |d: &PinDrag, _offset, _w, cx| cx.new(|_| d.clone()))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _e, _w, cx| {
-                        this.pin_app(&pin_id);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                );
-            if let Some(pad) = self.island.launcher.pins.pad_of_id(&e.id).filter(|_| self.island.launcher.pins.saved) {
-                row = row.child(mono(9.0, style::faint(), format!("[{}]", keypad::letter(pad))));
-            }
+            row = self.pinnable(row, e, cx);
         }
         if on {
             row = row.child(mono(11.0, style::muted(), "⏎".into()));
@@ -724,6 +955,27 @@ impl Shell {
                 .child(mono(10.0, style::faint(), keys.into()))
         };
         let fit = self.recents_fit();
+        // The recents' header ends in the key that clears them.
+        let clear = div()
+            .id("recents-clear")
+            .flex_none()
+            .size(px(LABEL_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(style::RADIUS_INDEX))
+            .cursor_pointer()
+            .hover(|s| s.bg(style::key_hover()))
+            .tooltip(tip_keys(i18n::t("verb_clear_recents"), "DEL"))
+            .child(icon(Icon::Trash, 12.0, style::faint()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.clear_recents();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
         div()
             .w(px(LEFT_W))
             .flex_none()
@@ -734,7 +986,7 @@ impl Shell {
             .child(label("verb_pads", "Q–V"))
             .child(grid)
             .child(self.render_readout(view, sel))
-            .when(fit > 0, |d| d.child(label("verb_recent", "←")).child(self.render_recents(fit, cx)))
+            .when(fit > 0, |d| d.child(label("verb_recent", "←").child(clear)).child(self.render_recents(fit, cx)))
             .into_any_element()
     }
 
@@ -948,19 +1200,24 @@ fn key_hint(cap: &str, label: &str, lit: bool) -> gpui::Div {
         .child(mono(9.0, style::faint(), label.to_string()))
 }
 
-fn render_footer() -> AnyElement {
-    let keys: [(&str, &str); 8] = [
-        ("⏎", "verb_k_run"),
-        ("TAB", "verb_k_refine"),
-        ("↑↓", "verb_k_move"),
-        ("← →", "verb_k_recent"),
-        ("ALT Q–V", "verb_k_pads"),
-        ("⇧", "verb_k_type"),
-        ("RMB", "verb_k_pin"),
-        ("ESC", "verb_k_close"),
-    ];
+/// The footer's keys: the results' (Tab lists all the apps on an empty query), or the all-apps list's.
+fn render_footer(all: bool, empty: bool) -> AnyElement {
+    let keys: &[(&str, &str)] = if all {
+        &[("⏎", "verb_k_run"), ("↑↓", "verb_k_move"), ("PG ↑↓", "verb_k_page"), ("ALT Q–V", "verb_k_pads"), ("RMB", "verb_k_pin"), ("ESC TAB", "verb_k_back")]
+    } else {
+        &[
+            ("⏎", "verb_k_run"),
+            ("TAB", if empty { "verb_all_apps" } else { "verb_k_refine" }),
+            ("↑↓", "verb_k_move"),
+            ("← →", "verb_k_recent"),
+            ("ALT Q–V", "verb_k_pads"),
+            ("⇧", "verb_k_type"),
+            ("RMB", "verb_k_pin"),
+            ("ESC", "verb_k_close"),
+        ]
+    };
     let mut foot = div().h(px(FOOT_H)).flex_none().mx(px(PAD)).border_t_1().border_color(style::edge()).flex().items_center().gap(px(16.0)).overflow_hidden();
-    for (cap, key) in keys {
+    for &(cap, key) in keys {
         foot = foot.child(key_hint(cap, i18n::t(key), false));
     }
     foot.into_any_element()

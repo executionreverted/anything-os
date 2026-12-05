@@ -123,12 +123,19 @@ pub(crate) fn sessions(list: Vec<(String, String, i64)>, agent: &str) -> Vec<Rec
         .collect()
 }
 
-/// Every source, read now (the launcher's apps mode opening).
-pub(crate) fn load(session_list: Vec<(String, String, i64)>) -> Vec<Recent> {
+/// What was used after the recents were last cleared (unix seconds; 0: never cleared).
+pub(crate) fn since(list: Vec<Recent>, cleared: i64) -> Vec<Recent> {
+    list.into_iter().filter(|r| r.t > cleared).collect()
+}
+
+/// Every source, read now (the launcher's apps mode opening), less what was used before the recents
+/// were cleared.
+pub(crate) fn load(session_list: Vec<(String, String, i64)>, cleared: i64) -> Vec<Recent> {
     let home = crate::home_dir();
     let xbel = std::fs::read_to_string(home.join(".local/share/recently-used.xbel")).unwrap_or_default();
     let agent = crate::i18n::t("agent").to_string();
-    merge([projects(&home), sessions(session_list, &agent), files(&xbel, &home, |p| p.is_file())], PER_KIND)
+    let kinds = [projects(&home), sessions(session_list, &agent), files(&xbel, &home, |p| p.is_file())];
+    merge(kinds.map(|k| since(k, cleared)), PER_KIND)
 }
 
 /// Up and down in the recents (wrapping); None for any other key.
@@ -196,6 +203,19 @@ mod tests {
         let out = sessions(vec![("s1".into(), "Plan the week".into(), 9_000)], "AGENT");
         assert_eq!(out, [Recent { kind: Kind::Session, name: "Plan the week".into(), detail: "AGENT".into(), target: "s1".into(), t: 9 }]);
         assert_eq!(out[0].glyph(), "bot");
+    }
+
+    #[test]
+    fn clearing_hides_what_was_used_before_it() {
+        let projects = vec![r(Kind::Project, "os", 50), r(Kind::Project, "old", 0)];
+        let files = vec![r(Kind::File, "a.png", 60), r(Kind::File, "b.txt", 40)];
+        let sessions = vec![r(Kind::Session, "plan", 45)];
+        // Never cleared: everything that was used.
+        assert_eq!(since(projects.clone(), 0).len(), 1);
+        // Cleared at 45: only what came after (one used at the very moment is gone too).
+        let out = merge([since(projects, 45), since(sessions, 45), since(files, 45)], 3);
+        let names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["a.png", "os"]);
     }
 
     #[test]
