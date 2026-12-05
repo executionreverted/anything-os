@@ -392,7 +392,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "backdrop_still" => ("Still", "Durağan"),
         "backdrop_dots_only" => ("Only with a dot backdrop", "Yalnızca noktalı bir arka planla"),
         "l_backdrop_palette" => ("Backdrop colours", "Arka plan renkleri"),
-        "h_backdrop_palette" => ("The inks the gradient prints with.", "Geçişin bastığı mürekkepler."),
+        "h_backdrop_palette" => ("The gradient's inks and print: Ocean in squares, Rose in rings, Sunset in diamonds.", "Geçişin mürekkepleri ve baskısı: Okyanus karelerle, Gül halkalarla, Gün batımı elmaslarla."),
         "backdrop_gradient_only" => ("Only with the gradient", "Yalnızca geçişle"),
         "backdrop_inks_theme" => ("Theme", "Tema"),
         "backdrop_inks_ocean" => ("Ocean", "Okyanus"),
