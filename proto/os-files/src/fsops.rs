@@ -275,6 +275,41 @@ pub fn open_file(path: &Path) -> std::io::Result<()> {
     spawn_detached("xdg-open", &[path.as_os_str()])
 }
 
+#[derive(Debug)]
+pub enum OpenError {
+    /// No app takes this MIME type (xdg-open would give it to $BROWSER).
+    NoApp(String),
+    Io(std::io::Error),
+}
+
+/// Entries that are not an app for a file: os-files itself (it would only show the file again) and
+/// its run flow (programs never reach xdg-open from here).
+const NOT_OPENERS: &[&str] = &["os-files.desktop", "os-run.desktop"];
+
+/// The MIME type xdg-open would use (`xdg-mime query filetype`, which reads the content too).
+fn xdg_filetype(path: &Path) -> Option<String> {
+    let out = Command::new("xdg-mime").args(["query", "filetype"]).arg(path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let mime = String::from_utf8_lossy(&out.stdout).split(';').next().unwrap_or_default().trim().to_string();
+    (!mime.is_empty()).then_some(mime)
+}
+
+/// Is `default` (the desktop id xdg-mime names for a type, if any) an app that opens files?
+pub fn opens_files(default: Option<&str>) -> bool {
+    default.is_some_and(|id| !id.is_empty() && !NOT_OPENERS.contains(&id))
+}
+
+/// Opens `path` with its default app, unless none takes its type (blocking: run it off the UI thread).
+pub fn open_checked(path: &Path) -> Result<(), OpenError> {
+    if have("xdg-mime") {
+        let mime = xdg_filetype(path).unwrap_or_else(|| mime_of(path, false));
+        if !opens_files(crate::apps::default_for(&mime).as_deref()) {
+            log::info!("[open] {}: no app for {mime}", path.display());
+            return Err(OpenError::NoApp(mime));
+        }
+    }
+    open_file(path).map_err(OpenError::Io)
+}
+
 pub fn open_terminal(dir: &Path) -> std::io::Result<()> {
     log::info!("[open] os-term --working-directory {}", dir.display());
     spawn_detached("os-term", &[std::ffi::OsStr::new("--working-directory"), dir.as_os_str()])
@@ -478,6 +513,15 @@ mod tests {
         let enc = uri_encode(p);
         assert!(!enc.contains(' '));
         assert_eq!(uri_decode(&enc), p);
+    }
+
+    #[test]
+    fn only_a_real_app_opens_a_file() {
+        assert!(opens_files(Some("org.xfce.mousepad.desktop")));
+        assert!(!opens_files(None), "nothing claims it: xdg-open would hand it to the browser");
+        assert!(!opens_files(Some("")));
+        assert!(!opens_files(Some("os-files.desktop")), "it would only show the file again");
+        assert!(!opens_files(Some("os-run.desktop")));
     }
 
     #[test]

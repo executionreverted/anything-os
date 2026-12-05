@@ -5,7 +5,7 @@ use crate::fsops::{self, Entry, SortKey};
 use crate::i18n::{t, tf, Sentence};
 use crate::places::Location;
 use crate::ui::label;
-use crate::{apps, archive, jobs, Edit, Files};
+use crate::{apps, archive, jobs, program, Edit, Files};
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, SharedString, Window};
 use os_ui::icons::{icon, Icon};
 use os_ui::motion::{Animated, Preset, Spring};
@@ -20,6 +20,10 @@ const SEP_H: f32 = 9.0;
 #[derive(Clone)]
 pub enum Act {
     Open,
+    /// A script's own "Open": its editor, never the run flow.
+    OpenFile(PathBuf),
+    /// Runs a program (None: in a window or the terminal, as the program is).
+    Run(PathBuf, Option<program::How>),
     ExtractHere(PathBuf),
     Compress,
     OpenWith,
@@ -197,6 +201,18 @@ fn sep() -> MenuItem {
 pub enum Confirm {
     DeleteForever(Vec<PathBuf>),
     EmptyTrash,
+    /// A program without its executable bit: made executable, then run.
+    Run(PathBuf, Option<program::How>),
+}
+
+impl Confirm {
+    /// The confirm key's glyph and word (drawn red: the one dangerous word of the dialog).
+    pub fn key(&self) -> (Icon, &'static str) {
+        match self {
+            Confirm::DeleteForever(_) | Confirm::EmptyTrash => (Icon::Trash, "delete"),
+            Confirm::Run(..) => (Icon::Play, "m_run"),
+        }
+    }
 }
 
 pub enum DialogKind {
@@ -238,6 +254,12 @@ impl Dialog {
 
     pub fn empty_trash() -> Dialog {
         Dialog::new(DialogKind::Confirm { title: "confirm_empty", body: t("cant_undo").into(), act: Confirm::EmptyTrash })
+    }
+
+    /// The one confirm before a program without its executable bit runs.
+    pub fn run_program(path: PathBuf, how: Option<program::How>) -> Dialog {
+        let body = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Dialog::new(DialogKind::Confirm { title: "confirm_run", body, act: Confirm::Run(path, how) })
     }
 }
 
@@ -285,8 +307,20 @@ impl Files {
             Some(e) => {
                 let n = self.targets().len();
                 title = if n > 1 { tf("n_items", n) } else { e.name.clone() };
-                items.push(item(Icon::ExternalLink, "m_open", Some("ENTER"), Act::Open));
-                // An archive extracts beside itself.
+                // A program runs (in a window or the terminal, as it is) or runs in the terminal; a
+                // script opens in its editor. An archive extracts beside itself.
+                let prog = if !e.is_dir && n == 1 { program::inspect(&e.path) } else { None };
+                match prog {
+                    Some(program::Program::Script) => {
+                        items.push(item(Icon::ExternalLink, "m_open", Some("ENTER"), Act::OpenFile(e.path.clone())));
+                        items.push(item(Icon::Terminal, "m_run_terminal", None, Act::Run(e.path.clone(), Some(program::How::Terminal))));
+                    }
+                    Some(_) => {
+                        items.push(item(Icon::Play, "m_run", Some("ENTER"), Act::Run(e.path.clone(), None)));
+                        items.push(item(Icon::Terminal, "m_run_terminal", None, Act::Run(e.path.clone(), Some(program::How::Terminal))));
+                    }
+                    None => items.push(item(Icon::ExternalLink, "m_open", Some("ENTER"), Act::Open)),
+                }
                 if !e.is_dir && n == 1 && archive::detect(&e.path).is_some() {
                     items.push(item(Icon::FolderOpen, "m_extract_here", None, Act::ExtractHere(e.path.clone())));
                 }
@@ -535,6 +569,7 @@ impl Files {
             match act {
                 Confirm::DeleteForever(paths) => self.delete_forever(paths, cx),
                 Confirm::EmptyTrash => self.empty_trash(cx),
+                Confirm::Run(path, how) => self.start_program(path, how, true, cx),
             }
         }
     }
@@ -566,6 +601,8 @@ impl Files {
         self.menu = None;
         match act {
             Act::Open => self.open_targets(cx),
+            Act::OpenFile(path) => self.open_file(path, cx),
+            Act::Run(path, how) => self.run_program(path, how, cx),
             Act::ExtractHere(path) => self.extract_here(path, cx),
             Act::Compress => self.compress_targets(cx),
             Act::OpenWith => {
@@ -829,7 +866,8 @@ impl Files {
                 .child(label(hint, style::faint()))
         };
         let (title, body, keys): (String, String, Vec<AnyElement>) = match &d.kind {
-            DialogKind::Confirm { title, body, .. } => {
+            DialogKind::Confirm { title, body, act } => {
+                let (ok_icon, ok_word) = act.key();
                 (
                     t(title).to_string(),
                     body.clone(),
@@ -840,7 +878,7 @@ impl Files {
                                 cx.notify();
                             }))
                             .into_any_element(),
-                        key("dlg-ok", Icon::Trash, t("delete").into(), "ENTER", true, true)
+                        key("dlg-ok", ok_icon, t(ok_word).into(), "ENTER", true, true)
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _e, _w, cx| {
                                 this.confirm(cx);
                                 cx.notify();

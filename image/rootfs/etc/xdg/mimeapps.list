@@ -50,6 +50,13 @@ application/toml=org.xfce.mousepad.desktop
 application/yaml=org.xfce.mousepad.desktop
 application/x-zerosize=org.xfce.mousepad.desktop
 application/x-os-tile=os-tile-import.desktop
+application/x-executable=os-run.desktop
+application/x-pie-executable=os-run.desktop
+application/x-sharedlib=os-run.desktop
+application/x-elf=os-run.desktop
+application/vnd.appimage=os-run.desktop
+application/x-iso9660-appimage=os-run.desktop
+application/octet-stream=os-files.desktop
 
 [Added Associations]
 image/png=os-snap.desktop;

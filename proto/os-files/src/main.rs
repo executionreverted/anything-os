@@ -16,6 +16,7 @@ mod menu;
 mod panel;
 mod picture;
 mod places;
+mod program;
 mod search;
 mod thumbs;
 mod trash;
@@ -790,12 +791,67 @@ impl Files {
             self.set_status(t("restore_first"), false, cx);
         } else if e.is_dir {
             self.navigate(Location::Dir(e.path.clone()), None, cx);
+        } else if matches!(program::inspect(&e.path), Some(program::Program::Elf | program::Program::AppImage)) {
+            // A program runs like `./app` (asking first when it is not executable yet); a script
+            // opens in its editor and runs from the menu.
+            self.run_program(e.path.clone(), None, cx);
         } else {
-            match fsops::open_file(&e.path) {
-                Ok(()) => self.set_status(format!("{} {}", t("opening"), e.name), false, cx),
-                Err(err) => self.fail(err, cx),
+            self.open_file(e.path.clone(), cx);
+        }
+    }
+
+    /// Opens a file in its app off the UI thread. A type no app takes is said in the status line
+    /// instead of going to xdg-open, which would hand it to the browser as a download.
+    pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { fsops::open_checked(&path) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match r {
+                    Ok(()) => v.set_status(format!("{} {name}", t("opening")), false, cx),
+                    Err(fsops::OpenError::NoApp(mime)) => v.set_status(tf("no_app_for", mime), true, cx),
+                    Err(fsops::OpenError::Io(e)) => v.fail(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs a program: at once when it has its executable bit, else after the confirm (which makes
+    /// it executable). `how` None picks the window or the terminal from the program itself.
+    pub fn run_program(&mut self, path: PathBuf, how: Option<program::How>, cx: &mut Context<Self>) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match std::fs::metadata(&path) {
+            Ok(m) => m.permissions().mode(),
+            Err(e) => return self.fail(e, cx),
+        };
+        match program::gate(mode) {
+            program::Gate::Run => self.start_program(path, how, false, cx),
+            program::Gate::Confirm => {
+                self.dialog = Some(Dialog::run_program(path, how));
+                cx.notify();
             }
         }
+    }
+
+    /// Starts a program off the UI thread (`chmod`: make it executable first, after the confirm).
+    pub fn start_program(&mut self, path: PathBuf, how: Option<program::How>, chmod: bool, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.background_op(
+            cx,
+            move || -> std::io::Result<()> {
+                if chmod {
+                    program::make_executable(&path)?;
+                }
+                let kind = program::inspect(&path).ok_or_else(|| std::io::Error::other(t("not_program")))?;
+                program::run(&path, how.unwrap_or_else(|| program::how(&path, kind)))
+            },
+            move |v, r, cx| match r {
+                Ok(()) => v.set_status(format!("{} {name}", t("running")), false, cx),
+                Err(e) => v.fail(e, cx),
+            },
+        );
     }
 
     /// Extracts an archive into a new folder beside it (named after it, never over anything).
@@ -824,12 +880,10 @@ impl Files {
             [] => {}
             [one] => self.open_entry(&one.clone(), cx),
             many => {
-                // Several items: files open in their apps; folders are not entered.
-                for e in many.iter().filter(|e| !e.is_dir && e.trash_id.is_none()) {
-                    if let Err(err) = fsops::open_file(&e.path) {
-                        self.fail(err, cx);
-                        return;
-                    }
+                // Several items: files open in their apps; folders are not entered and programs
+                // are not started (each runs on its own, from its menu or a double click).
+                for e in many.iter().filter(|e| !e.is_dir && e.trash_id.is_none() && program::inspect(&e.path).is_none()) {
+                    self.open_file(e.path.clone(), cx);
                 }
                 self.set_status(tf("opening_n", many.len()), false, cx);
             }
@@ -1336,13 +1390,16 @@ fn start_location() -> (PathBuf, Option<PathBuf>) {
 fn main() {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: os-files [--class NAME] [DIRECTORY | FILE]\n  Opens the file manager at DIRECTORY (default: $HOME); a FILE is selected in its folder.\n  --class sets the Wayland app id (default os-files)."
+            "usage: os-files [--class NAME] [--run] [DIRECTORY | FILE]\n  Opens the file manager at DIRECTORY (default: $HOME); a FILE is selected in its folder.\n  --run runs FILE when it is a program (asking first when it is not executable).\n  --class sets the Wayland app id (default os-files)."
         );
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let (start, select) = start_location();
     let args: Vec<String> = std::env::args().collect();
+    // `--run FILE` (os-run.desktop: what xdg-open does with a program): the file is shown in its
+    // folder and run through the same gate as a double click.
+    let run = args.iter().any(|a| a == "--run").then(|| select.clone()).flatten();
     let app_id = args.iter().position(|a| a == "--class").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "os-files".into());
     gpui_platform::application().run(move |cx: &mut App| {
         // A theme change in Settings redraws every window at once (look.rs).
@@ -1359,7 +1416,12 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| Files::new(start.clone(), select.clone(), window, cx));
             window.focus(&view.read(cx).focus.clone(), cx);
-            view.update(cx, |_, cx| {
+            view.update(cx, |this, cx| {
+                if let Some(path) = run.clone() {
+                    if program::inspect(&path).is_some() {
+                        this.run_program(path, None, cx);
+                    }
+                }
                 // Drives may have come or gone while the window was in the background.
                 cx.observe_window_activation(window, |this: &mut Files, window, cx| {
                     if window.is_window_active() {

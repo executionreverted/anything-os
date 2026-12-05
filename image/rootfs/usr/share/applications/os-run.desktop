@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Run program
+Name[tr]=Programı çalıştır
+Comment=Runs a program file, asking first when it is not executable yet
+Comment[tr]=Bir program dosyasını çalıştırır, henüz çalıştırılabilir değilse önce sorar
+Exec=os-files --run %f
+Icon=os-files
+NoDisplay=true
+Terminal=false
+MimeType=application/x-executable;application/x-pie-executable;application/x-sharedlib;application/x-elf;application/vnd.appimage;application/x-iso9660-appimage;

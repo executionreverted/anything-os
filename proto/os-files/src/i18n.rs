@@ -138,11 +138,17 @@ pub fn t(key: &'static str) -> &'static str {
         "m_organize" => ("Organize this folder", "Bu klasörü düzenle"),
         "m_ai_rename" => ("Rename with AI", "Yz ile adlandır"),
         "no_apps" => ("No other app, open", "Başka uygulama yok, aç"),
+        "m_run" => ("Run", "Çalıştır"),
+        "m_run_terminal" => ("Run in terminal", "Terminalde çalıştır"),
         "m_extract_here" => ("Extract here", "Buraya çıkar"),
         "m_compress" => ("Compress", "Sıkıştır"),
         // Dialogs
         "confirm_delete" => ("Delete forever? This can't be undone", "Kalıcı olarak silinsin mi? Geri alınamaz"),
         "confirm_empty" => ("Empty the trash?", "Çöp kutusu boşaltılsın mı?"),
+        "confirm_run" => (
+            "This file is a program downloaded from the internet. Make it executable and run?",
+            "Bu dosya internetten indirilmiş bir program. Çalıştırılabilir yapılıp çalıştırılsın mı?",
+        ),
         "cant_undo" => ("Everything in the trash is deleted for good.", "Çöp kutusundaki her şey kalıcı olarak silinir."),
         "delete" => ("Delete", "Sil"),
         "cancel" => ("Cancel", "Vazgeç"),
@@ -187,6 +193,11 @@ pub fn t(key: &'static str) -> &'static str {
         "no_bsdtar" => ("Archives need bsdtar (libarchive)", "Arşivler için bsdtar (libarchive) gerekli"),
         "archive_failed" => ("The archive could not be read", "Arşiv okunamadı"),
         "archive_name" => ("Archive", "Arşiv"),
+        "running" => ("Running", "Çalıştırılıyor"),
+        "not_program" => ("not a program", "program değil"),
+        "exited_with" => ("Exited with code", "Çıkış kodu"),
+        "enter_closes" => ("Enter closes", "Enter kapatır"),
+        "no_app_for" => ("No app opens {}", "{} açacak uygulama yok"),
         "into_itself" => ("can't go inside itself", "kendi içine taşınamaz"),
         "restore_first" => ("Restore it first", "Önce geri yükleyin"),
         "sent_agent" => ("Sent to the agent", "Ajana gönderildi"),
@@ -259,7 +270,7 @@ mod tests {
     #[test]
     fn every_used_key_has_both_languages() {
         // Keys that reach `t` from the code; an unknown key falls through as itself.
-        let src: String = ["main.rs", "menu.rs", "panel.rs", "ui.rs", "fsops.rs", "places.rs", "jobs.rs", "archive.rs"]
+        let src: String = ["main.rs", "menu.rs", "panel.rs", "ui.rs", "fsops.rs", "places.rs", "jobs.rs", "archive.rs", "program.rs"]
             .iter()
             .map(|f| std::fs::read_to_string(format!("{}/src/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap())
             .collect();
