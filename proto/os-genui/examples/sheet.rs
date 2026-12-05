@@ -34,6 +34,13 @@ const ROW_H: f32 = 168.0;
 const GAP: f32 = 14.0;
 /// Space around the tile in each PNG.
 const MARGIN: f32 = 16.0;
+/// The shell's tile chrome (os-shell tile.rs): header strip, body paddings, the gap and the footer line.
+const HEADER_H: f32 = 34.0;
+const PAD_X: f32 = 20.0;
+const PAD_TOP: f32 = 14.0;
+const PAD_BOTTOM: f32 = 17.0;
+const BODY_GAP: f32 = 12.0;
+const FOOTER_H: f32 = 14.0;
 
 /// One fixture rendered as a tile. It is also the renderer's host.
 struct Tile {
@@ -52,10 +59,10 @@ struct Tile {
 }
 
 impl Tile {
-    /// The body box inside the tile frame (the same arithmetic as the shell's tile.rs).
+    /// The body box inside the tile frame (the same arithmetic as the shell's tile.rs `body_box`).
     fn body_box(&self) -> (f32, f32) {
         let (w, h) = self.tile;
-        (w - 40.0, h - 40.0 - 14.0 - 14.0 - 2.0 * 12.0)
+        (w - 2.0 * (PAD_X + 1.0), h - 2.0 - HEADER_H - 1.0 - PAD_TOP - BODY_GAP - FOOTER_H - PAD_BOTTOM)
     }
 }
 
@@ -111,26 +118,54 @@ impl Render for Tile {
         self.body.set((bw, bh));
         let scope = Scope { artifact: &self.name, compact: true, pal, lang: self.lang, stage: stage(), update: os_genui::Update::Roll };
         let body = os_genui::render_spec(&*self, &self.spec, &self.name, &scope, cx);
-        let title = div()
-            .h(px(14.0))
-            .font_family(style::mono())
-            .text_size(px(style::size::LABEL))
-            .text_color(pal.muted)
-            .child(os_genui::sentence(&self.title, self.lang));
+        // The shell's tile chrome (tile.rs): a header strip with the name and the hue chip, a seam, the
+        // padded body and the footer's reserved line.
+        let header = div()
+            .flex_none()
+            .h(px(HEADER_H))
+            .px(px(PAD_X))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(style::mono())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(11.0))
+                    .text_color(pal.fg)
+                    .child(os_genui::sentence(&self.title, self.lang)),
+            )
+            .child(div().flex_none().size(px(8.0)).border_1().border_color(pal.faint));
         div().size_full().bg(style::bg()).p(px(MARGIN)).child(
             div()
                 .w(px(w))
                 .h(px(h))
-                .p(px(20.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
                 .rounded(px(style::RADIUS))
                 .bg(pal.bg)
                 .border_1()
                 .border_color(pal.edge)
-                .child(title)
-                .child(div().w(px(bw)).h(px(bh)).overflow_hidden().child(body)),
+                .overflow_hidden()
+                .child(header)
+                .child(div().flex_none().h(px(1.0)).bg(pal.rule))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(BODY_GAP))
+                        .pt(px(PAD_TOP))
+                        .px(px(PAD_X))
+                        .pb(px(PAD_BOTTOM))
+                        .child(div().w(px(bw)).h(px(bh)).overflow_hidden().child(body))
+                        .child(div().flex_none().h(px(FOOTER_H))),
+                ),
         )
     }
 }
@@ -324,7 +359,7 @@ fn run(cx: &mut HeadlessAppContext) -> anyhow::Result<Vec<String>> {
         let lang = if fixture["lang"].as_str() == Some("tr") { Lang::Tr } else { Lang::En };
         let state = fixture.get("state").cloned().unwrap_or(Value::Null);
         let spec = os_genui::bind::bind(&fixture["spec"], fixture.get("data"), Some(&state), lang);
-        let pal = Palette::tile();
+        let pal = Palette::cell(os_genui::cell_state(&spec));
         write_test_image(&artifacts.join(&name).join("assets"))?;
         warm_images(&images, &artifacts, &name, &spec, &pal);
 
