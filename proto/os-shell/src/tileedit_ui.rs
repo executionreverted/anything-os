@@ -8,6 +8,7 @@ use crate::{style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, AppContext, Context, Entity, MouseButton, SharedString};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::reveal::{RevealExt, Side};
 use os_ui::style::Plate;
 use serde_json::json;
 
@@ -200,6 +201,11 @@ impl Shell {
 
     /// The sheet, or None when it is closed.
     pub(crate) fn render_tile_edit(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // The sheet opens and closes on the shared reveal (os_ui::reveal) from the edge it stands on.
+        if self.tile_edit.is_none() {
+            return self.render_tile_edit_leaving();
+        }
+        self.desk.sheet.open();
         let id = self.tile_edit.as_ref()?.id.clone();
         let pal = Palette::tile();
         // The right edge, or the left one when the tile is under the sheet there.
@@ -268,6 +274,9 @@ impl Shell {
             (true, None) => self.render_tile_edit_form(&pal, cx),
         };
         let hint = div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.faint).child(i18n::t("te_keys").sentence());
+        let ph = self.desk.sheet.step();
+        self.desk.busy |= ph.moving;
+        self.desk.sheet_at = (x, h, !covered);
         let panel = div()
             .id("tile-edit")
             .absolute()
@@ -290,8 +299,39 @@ impl Shell {
             .child(head)
             .child(div().flex_none().h(px(1.0)).w_full().bg(pal.rule))
             .child(div().id("tile-edit-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
-            .child(hint);
+            .child(hint)
+            .revealed(&ph, if covered { Side::Left } else { Side::Right });
         Some(panel.into_any_element())
+    }
+
+    /// A sheet that was just closed: its empty glass leaves toward its edge and melts (the content
+    /// went with the sheet's state). Nothing once it is gone.
+    fn render_tile_edit_leaving(&mut self) -> Option<AnyElement> {
+        self.desk.sheet.close();
+        if !self.desk.sheet.visible() {
+            return None;
+        }
+        let ph = self.desk.sheet.step();
+        self.desk.busy |= ph.moving;
+        if !ph.visible {
+            return None;
+        }
+        let (x, h, right) = self.desk.sheet_at;
+        let pal = Palette::tile();
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(TOP))
+                .w(px(SHEET_W))
+                .h(px(h))
+                .rounded(px(style::RADIUS_PANEL))
+                .bg(pal.bg)
+                .border_1()
+                .border_color(pal.edge)
+                .revealed(&ph, if right { Side::Right } else { Side::Left })
+                .into_any_element(),
+        )
     }
 
     /// A text stop's field: the input in its frame; a press puts the walk there.

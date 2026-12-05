@@ -167,6 +167,10 @@ pub struct Desktop {
     pub(crate) shelf_hover: bool,
     /// The window shelf rising out of the Island and sinking back (dock.rs).
     pub(crate) shelf: os_ui::motion::Presence,
+    /// The tile edit sheet coming and going (os_ui::reveal), and where it was last drawn (x, height,
+    /// on the right edge): a closed sheet's glass tucks away there.
+    pub(crate) sheet: os_ui::reveal::Reveal,
+    pub(crate) sheet_at: (f32, f32, bool),
     /// The fx bus (fx.rs): events that visuals and sounds read, drained by the shared ticker.
     pub fx_queue: Vec<FxEvent>,
     /// A widget dragged out of the catalog onto the desktop, and one dropped there whose tile is on its way.
@@ -279,6 +283,8 @@ impl Desktop {
             dock_region: None,
             shelf_hover: false,
             shelf: os_ui::motion::Presence::new(os_ui::motion::Preset::Pop),
+            sheet: os_ui::reveal::Reveal::new(),
+            sheet_at: (0.0, 0.0, true),
             fx_queue: Vec::new(),
             placing: None,
             landing: None,

@@ -45,7 +45,7 @@ pub fn paced(dt: f32, m: Mode) -> f32 {
 
 /// The side a surface grows from (where its trigger is): its content travels in from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum From {
+pub enum Side {
     /// Hangs under its trigger (a dropdown, a menu opening down).
     Top,
     /// Stands on its trigger (a menu opening up, an Island segment).
@@ -56,15 +56,15 @@ pub enum From {
     Center,
 }
 
-impl From {
+impl Side {
     /// The offset (dx, dy) of content `shift` px short of its place.
     fn offset(self, shift: f32) -> (f32, f32) {
         match self {
-            From::Top => (0.0, -shift),
-            From::Bottom => (0.0, shift),
-            From::Left => (-shift, 0.0),
-            From::Right => (shift, 0.0),
-            From::Center => (0.0, shift / 2.0),
+            Side::Top => (0.0, -shift),
+            Side::Bottom => (0.0, shift),
+            Side::Left => (-shift, 0.0),
+            Side::Right => (shift, 0.0),
+            Side::Center => (0.0, shift / 2.0),
         }
     }
 }
@@ -101,13 +101,13 @@ impl Phase {
 
     /// Where content laid out at `to` sits inside the shape drawn at `cur` (relative to `cur`'s
     /// origin), including its travel along `from`.
-    pub fn content_at(&self, cur: Bounds<Pixels>, to: Bounds<Pixels>, side: From) -> (f32, f32) {
+    pub fn content_at(&self, cur: Bounds<Pixels>, to: Bounds<Pixels>, side: Side) -> (f32, f32) {
         let (dx, dy) = self.offset(side);
         (f32::from(to.origin.x - cur.origin.x) + dx, f32::from(to.origin.y - cur.origin.y) + dy)
     }
 
     /// The content's travel now: `REVEAL_SHIFT` px short of its place at 0 opacity, home at 1.
-    pub fn offset(&self, side: From) -> (f32, f32) {
+    pub fn offset(&self, side: Side) -> (f32, f32) {
         side.offset((1.0 - self.content) * REVEAL_SHIFT)
     }
 
@@ -368,7 +368,7 @@ impl<T> Revealed<T> {
 /// travel from `side`, applied as margins (they move an absolutely placed or deferred element without
 /// changing its size or its neighbours' layout).
 pub trait RevealExt: Styled + Sized {
-    fn revealed(self, ph: &Phase, side: From) -> Self {
+    fn revealed(self, ph: &Phase, side: Side) -> Self {
         let (dx, dy) = ph.offset(side);
         let mut el = self;
         if dx != 0.0 {
@@ -544,9 +544,9 @@ mod tests {
         assert_eq!(b.size, size(px(170.0), px(115.0)));
         assert_eq!(Phase::SHOWN.rect(from, to), to);
         // Content short of its place by the shift, along the side it grows from.
-        assert_eq!(half.offset(From::Top), (0.0, -REVEAL_SHIFT));
-        assert_eq!(Phase::SHOWN.offset(From::Left), (0.0, 0.0));
-        assert_eq!(Phase::SHOWN.content_at(to, to, From::Top), (0.0, 0.0));
+        assert_eq!(half.offset(Side::Top), (0.0, -REVEAL_SHIFT));
+        assert_eq!(Phase::SHOWN.offset(Side::Left), (0.0, 0.0));
+        assert_eq!(Phase::SHOWN.content_at(to, to, Side::Top), (0.0, 0.0));
         assert_eq!(Phase::SHOWN.whole(), 1.0);
         assert_eq!(Phase::GONE.whole(), 0.0);
     }

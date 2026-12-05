@@ -42,6 +42,7 @@ use gpui::{
 };
 use os_ui::look::look;
 use os_ui::motion::{self, conceal, melt, reveal, Animated, Beat, Clock, Keyframes, Preset, RectSpring, REVEAL_SHIFT};
+use os_ui::reveal::{RevealExt, Side};
 use serde_json::Value;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -315,8 +316,14 @@ pub(crate) struct Overview {
     new_kinds: Vec<crate::newws::Kind>,
     templates: Vec<crate::bar::cartridge::ShelfCart>,
     cue_since: Instant,
-    /// A window's menu: its address and where it opened.
-    menu: Option<(String, f32, f32)>,
+    /// A window's menu: its address and where it opened. It opens and closes on the shared reveal
+    /// (os_ui::reveal); `menu_phase` is this frame's.
+    menu: os_ui::reveal::Revealed<(String, f32, f32)>,
+    menu_phase: os_ui::reveal::Phase,
+    /// The new-workspace card's step (newws.rs) arriving: each step's content is revealed in place.
+    new_step: os_ui::reveal::Reveal,
+    new_step_was: Option<std::mem::Discriminant<crate::newws::Step>>,
+    new_phase: os_ui::reveal::Phase,
     drag: Option<Drag>,
     panel: RectSpring,
     /// Zooming: the panel opens from and closes to the whole screen, a card zooms with it.
@@ -373,7 +380,11 @@ impl Overview {
             new_kinds: Vec::new(),
             templates: Vec::new(),
             cue_since: Instant::now(),
-            menu: None,
+            menu: os_ui::reveal::Revealed::with(Preset::Pop),
+            menu_phase: os_ui::reveal::Phase::GONE,
+            new_step: os_ui::reveal::Reveal::shown(),
+            new_step_was: None,
+            new_phase: os_ui::reveal::Phase::SHOWN,
             drag: None,
             panel: RectSpring::at(Preset::Morph, (0.0, 0.0, 0.0, 0.0), style::RADIUS_PANEL),
             zooming: false,
@@ -775,7 +786,7 @@ impl Shell {
             o.submap = true;
             list_submap(true);
         }
-        o.menu = None;
+        o.menu.clear();
         o.drag = None;
         // The focused window is highlighted (from the last read until the fresh one lands).
         o.sel = o.snap.wins.iter().find(|w| w.focus == 0).map_or(Sel::None, |w| Sel::Win(w.address.clone()));
@@ -818,7 +829,7 @@ impl Shell {
             return;
         }
         o.open = false;
-        o.menu = None;
+        o.menu.clear();
         o.drag = None;
         if std::mem::take(&mut o.submap) {
             list_submap(false);
@@ -896,6 +907,18 @@ impl Shell {
         }
         let dt = o.clock.tick();
         let mut moving = o.panel.step(dt, m.reduce);
+        // The window menu and the new-workspace card's steps (os_ui::reveal): they ask for frames on
+        // Lean too (their steps are paced there).
+        o.menu_phase = o.menu.step_with(dt, m);
+        let step_now = o.new_ws.as_ref().map(std::mem::discriminant);
+        if step_now != o.new_step_was {
+            // A new step (the plus, pick, write, templates) is revealed where the last one was.
+            o.new_step.snap(false);
+            o.new_step.open();
+            o.new_step_was = step_now;
+        }
+        o.new_phase = o.new_step.step_with(dt, m);
+        let revealing = o.menu_phase.moving || o.new_phase.moving;
         if let Some(z) = o.zoom.as_mut() {
             let zooming = z.rect.as_mut().is_some_and(|r| r.step(dt, m.reduce));
             moving |= zooming;
@@ -914,7 +937,7 @@ impl Shell {
                     Frame::Idle
                 }
             }
-        } else if moving && !m.lean {
+        } else if (moving && !m.lean) || revealing {
             Frame::Now
         } else {
             if moving {
@@ -994,7 +1017,7 @@ impl Shell {
         if !self.overview.open {
             return false;
         }
-        if self.overview.menu.take().is_some() && key == "escape" {
+        if self.overview.menu.close() && key == "escape" {
             return true;
         }
         if let Some(step) = self.overview.new_ws.clone() {
@@ -1161,7 +1184,7 @@ impl Shell {
             .when(alpha > 0.0, |d| d.child(content))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
-                if this.overview.menu.take().is_some() {
+                if this.overview.menu.close() {
                     cx.notify();
                 }
             }));
@@ -1291,7 +1314,7 @@ impl Shell {
             .child(body)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
-                if this.overview.menu.take().is_none() {
+                if !this.overview.menu.close() {
                     this.overview_go(id);
                 }
                 cx.notify();
@@ -1375,7 +1398,7 @@ impl Shell {
             .when(w.pinned, |d| d.child(pin_mark))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
-                if this.overview.menu.take().is_some() {
+                if this.overview.menu.close() {
                     cx.notify();
                     return;
                 }
@@ -1388,7 +1411,7 @@ impl Shell {
                 let address = w.address.clone();
                 cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
-                    this.overview.menu = Some((address.clone(), pixels(e.position.x), pixels(e.position.y)));
+                    this.overview.menu.open((address.clone(), pixels(e.position.x), pixels(e.position.y)));
                     this.overview.sel = Sel::Win(address.clone());
                     cx.notify();
                 })
@@ -1524,10 +1547,10 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .child(body)
+            .child(body.revealed(&o.new_phase, Side::Bottom))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _e: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
-                this.overview.menu = None;
+                this.overview.menu.close();
                 this.overview.sel = Sel::New;
                 this.overview_describe();
                 cx.notify();
@@ -1545,7 +1568,8 @@ impl Shell {
 
     /// A window's menu: pin it to every workspace (or unpin it), close it.
     fn overview_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (address, x, y) = self.overview.menu.clone()?;
+        let (address, x, y) = self.overview.menu.get().cloned()?;
+        let ph = self.overview.menu_phase;
         let w = self.overview.snap.wins.iter().find(|w| w.address == address)?;
         let (pinned, floating) = (w.pinned, w.floating);
         let glass = style::surface(style::Level::Popover, look().tier);
@@ -1561,6 +1585,8 @@ impl Shell {
                 .absolute()
                 .left(px(x.min(vw - mw - 8.0)))
                 .top(px(y.min(vh - mh - 8.0)))
+                // It grows from the pointer and tucks back there (os_ui::reveal).
+                .revealed(&ph, Side::Top)
                 .w(px(mw))
                 .p(px(4.0))
                 .flex()
@@ -1573,7 +1599,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        this.overview.menu = None;
+                        this.overview.menu.close();
                         if let Some(w) = this.overview.snap.wins.iter_mut().find(|w| w.address == a1) {
                             w.pinned = !w.pinned;
                         }
@@ -1586,7 +1612,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(move |this, _e: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        this.overview.menu = None;
+                        this.overview.menu.close();
                         if let Some(d) = close_window(&a2) {
                             this.overview.reread(vec![d]);
                         }

@@ -800,7 +800,8 @@ impl Bar {
             let preset = if p.prev.is_some() || p.shown { Preset::Layout } else { Preset::Morph };
             p.rect.to_with(target, style::RADIUS_PANEL, preset);
         }
-        let moving = p.rect.step(dt, reduce);
+        // Lean: no frame steps the morph past `reveal::LEAN_DT` (a slow frame is a step, not the end).
+        let moving = p.rect.step(os_ui::reveal::paced(dt, os_ui::motion::mode()), reduce);
         let cur = p.rect.bounds();
         let travel = p.travel();
         // The rows' opacity and the glass's own (it melts into the module at the end of a tuck).
