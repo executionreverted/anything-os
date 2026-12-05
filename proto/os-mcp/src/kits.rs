@@ -830,8 +830,8 @@ fn converter(cx: &Cx) -> Result<Value, String> {
     let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
     // The label names the unit, so the number carries none (a "mi MI" pair said it twice).
     let out = el("Metric", json!({ "key": "out", "label": to,
-        "value": format!("{{{{= state.v ? round(num(state.v) * {}{offset_text}, 2) : '-'}}}}", num_text(factor)) }));
-    Ok(json!({ "title": format!("{from} → {to}"), "spec": row(vec![(6, input), (6, out)]) }))
+        "value": format!("{{{{= round(num(state.v || 0) * {}{offset_text}, 2)}}}}", num_text(factor)) }));
+    Ok(json!({ "title": format!("{from} → {to}"), "spec": row(vec![(6, input), (6, out)]), "state": { "v": "1" } }))
 }
 
 type Pair = (&'static str, &'static str, &'static str, f64, f64);
@@ -853,22 +853,25 @@ fn converter_pick(cx: &Cx) -> Result<Value, String> {
     let (fw, bw) = (list(&|p| num_text(p.3)), list(&|p| num_text(rev(p).3)));
     let (ofw, obw) = (list(&|p| num_text(p.4)), list(&|p| num_text(rev(p).4)));
     let (ua, ub) = (list(&|p| format!("'{}'", p.1)), list(&|p| format!("'{}'", p.2)));
-    let value = format!("{{{{= state.v ? round(num(state.v) * (state.rev ? {bw} : {fw}){at} + (state.rev ? {obw} : {ofw}){at}, 2) : '-'}}}}");
+    // An empty field reads as its placeholder, 0, so the result is always a number.
+    let value = format!("{{{{= round(num(state.v || 0) * (state.rev ? {bw} : {fw}){at} + (state.rev ? {obw} : {ofw}){at}, 2)}}}}");
     let from = format!("{{{{= (state.rev ? {ub} : {ua}){at}}}}}");
     let to = format!("{{{{= (state.rev ? {ua} : {ub}){at}}}}}");
     let options: Vec<Value> = pairs.iter().enumerate().map(|(i, p)| json!({ "value": i.to_string(), "label": format!("{} {}", p.1, p.2) })).collect();
     let input = el("Input", json!({ "key": "v", "label": from, "placeholder": "0" }));
     let swap = el("Button", json!({ "icon": "arrow-up-down", "label": cx.t("Swap", "Çevir"), "do": { "set": { "rev": "=!state.rev" } } }));
     let pick = el("Segmented", json!({ "key": "pair", "options": options, "value": "0" }));
+    // A new converter shows one of the first pair converted, not a blank.
+    let state = json!({ "v": "1" });
     if cx.size == "2x1" {
         // The strip: the number and its conversion; the pair is the one picked on the larger tile
         // (or set in Edit).
         let out = el("Metric", json!({ "key": "out", "label": to.clone(), "value": value.clone() }));
-        return Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x1", "spec": row(vec![(5, input), (2, swap), (5, out)]) }));
+        return Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x1", "spec": row(vec![(5, input), (2, swap), (5, out)]), "state": state }));
     }
     let out = el("Display", json!({ "key": "out", "label": to, "value": value }));
     Ok(json!({ "title": cx.t("Unit converter", "Birim çevirici"), "size": "2x2",
-        "spec": col(vec![row(vec![(10, input), (2, swap)]), out, pick]) }))
+        "spec": col(vec![row(vec![(10, input), (2, swap)]), out, pick]), "state": state }))
 }
 
 /// A zone name the shell can pass to TZ: letters, digits, _ + - and /.
