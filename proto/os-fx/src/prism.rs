@@ -413,13 +413,21 @@ impl Prism {
 }
 
 /// One frame's constants, derived once.
-struct Frame<'a> {
+pub(crate) struct Frame<'a> {
     p: &'a Prism,
     c: Curves,
     t: f32,
     w: f32,
     h: f32,
     o: [f32; 2],
+}
+
+impl<'a> Frame<'a> {
+    /// Frame `t` (wall time; a loop wraps) of `p` on a `w` × `h` px element.
+    pub(crate) fn new(p: &'a Prism, t: f32, w: f32, h: f32) -> Self {
+        let t = p.local_t(t);
+        Frame { p, c: p.curves(t), t, w, h, o: [p.origin[0] * w, p.origin[1] * h] }
+    }
 }
 
 impl Frame<'_> {
@@ -453,13 +461,11 @@ impl Frame<'_> {
         out
     }
 
-    /// Steps 4–6 at pixel (x, y), given the source there.
-    fn pixel(&self, a: &Image, b: &Image, x: f32, y: f32, src: [f32; 3]) -> [f32; 3] {
+    /// Step 4 for the cell centred at (pcx, pcy): its dither energy (up to 1.2 times the intensity)
+    /// and how far it lies behind the ring front (the palette's depth).
+    pub(crate) fn energy(&self, pcx: f32, pcy: f32) -> (f32, f32) {
         let p = self.p;
         let s = p.scale;
-        let cell = p.cell * s;
-        let (cx, cy) = ((x / cell).floor(), (y / cell).floor());
-        let (pcx, pcy) = ((cx + 0.5) * cell, (cy + 0.5) * cell);
         let dcell = ((pcx - self.o[0]).powi(2) + (pcy - self.o[1]).powi(2)).sqrt();
         let rc = self.c.rc;
         let near = (1.0 - dcell / rc.max(1.0)).clamp(0.0, 1.0);
@@ -479,6 +485,17 @@ impl Frame<'_> {
         let e_edge = p.edge_e * (-sdf / (p.edge_w * s)).exp() * smooth(p.edge_at, p.edge_at + 0.3, self.t) * (-(self.t - p.edge_hold).max(0.0) / p.edge_decay.max(1e-4)).exp();
         let tail = (-(self.t - p.release - p.tail_at).max(0.0) / p.tail.max(1e-4)).exp();
         let e = (((e_charge + e_ring * p.ring_e) * tail + e_edge).clamp(0.0, 1.2)) * p.intensity;
+        (e, behind)
+    }
+
+    /// Steps 4–6 at pixel (x, y), given the source there.
+    fn pixel(&self, a: &Image, b: &Image, x: f32, y: f32, src: [f32; 3]) -> [f32; 3] {
+        let p = self.p;
+        let s = p.scale;
+        let cell = p.cell * s;
+        let (cx, cy) = ((x / cell).floor(), (y / cell).floor());
+        let (pcx, pcy) = ((cx + 0.5) * cell, (cy + 0.5) * cell);
+        let (e, behind) = self.energy(pcx, pcy);
         if e <= 0.0 {
             return src;
         }
@@ -509,7 +526,7 @@ impl Frame<'_> {
 }
 
 /// The palette at `u` (0..1): linear between the five stops (sRGB), as prism.wgsl.
-fn palette(stops: &[[f32; 3]; 5], u: f32) -> [f32; 3] {
+pub(crate) fn palette(stops: &[[f32; 3]; 5], u: f32) -> [f32; 3] {
     let x = u.clamp(0.0, 1.0) * 4.0;
     let i = (x.floor() as usize).min(3);
     let f = x - i as f32;
@@ -529,9 +546,7 @@ pub fn render(p: &Prism, a: &Image, b: &Image, t: f32) -> Image {
 /// Renders rows `y0..y1` into `out` (that many rows of `a.w` pixels).
 pub fn render_rows(p: &Prism, a: &Image, b: &Image, t: f32, y0: u32, y1: u32, out: &mut [[u8; 4]]) {
     assert_eq!((a.w, a.h), (b.w, b.h), "both inputs must be the same size");
-    let t = p.local_t(t);
-    let (w, h) = (a.w as f32, a.h as f32);
-    let f = Frame { p, c: p.curves(t), t, w, h, o: [p.origin[0] * w, p.origin[1] * h] };
+    let f = Frame::new(p, t, a.w as f32, a.h as f32);
     for y in y0..y1 {
         for x in 0..a.w {
             let (fx, fy) = (x as f32, y as f32);
