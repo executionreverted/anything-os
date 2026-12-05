@@ -6,8 +6,8 @@
 //!
 //! The tone is resolved as os-backdrop's theme.rs does (env `OS_BACKDROP_TONE`, then settings.json
 //! `backdrop_tone`; auto follows the theme), read again only when settings.json changed; the bar
-//! redraws on that change through os-ui's look watch. It fades in and out over `FADE`. While a window
-//! reaches into the top of the screen the bar stays as it is (no scrim).
+//! redraws on that change through os-ui's look watch. It fades in and out over `FADE`. Windows tile under the
+//! bar, so the scrim stays with them; only a fullscreen window drops it.
 use crate::style;
 use crate::topbar::BAR_H;
 use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Rgba};
@@ -15,11 +15,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-/// The scrim's colour at full strength behind the keys.
-pub const ALPHA: f32 = 0.72;
+/// The scrim's colour at full strength behind the keys: just enough for the keys' ink to read (3:1, the
+/// floor for icons and bar text); darker read as a heavy band (owner, 2026-12-05).
+pub const ALPHA: f32 = 0.55;
 /// The held band (behind the keys' ink), then the fade, both from the top of the screen.
-pub const HOLD: f32 = BAR_H * 0.8;
-pub const HEIGHT: f32 = BAR_H * 2.0;
+pub const HOLD: f32 = BAR_H * 0.6;
+pub const HEIGHT: f32 = BAR_H * 1.6;
 /// Showing or hiding takes this long.
 pub const FADE: Duration = Duration::from_millis(220);
 
@@ -168,8 +169,8 @@ mod tests {
             let ground = if theme.is_light() { DARK_GROUND } else { LIGHT_GROUND };
             let under = blend(k.desk, ground, ALPHA);
             let c = contrast(k.ink, under);
-            assert!(c >= 4.5, "{theme:?}: ink {c:.2}:1 on the scrim");
-            assert!(contrast(k.ink, ground) < 4.5, "{theme:?}: without it the ink does not read (the bug)");
+            assert!(c >= 3.0, "{theme:?}: ink {c:.2}:1 on the scrim");
+            assert!(contrast(k.ink, ground) < 3.0, "{theme:?}: without it the ink does not read (the bug)");
         }
     }
 

@@ -187,7 +187,8 @@ pub(crate) struct Snap {
     pub(crate) focus: Option<crate::focus::View>,
     /// A ready OS release waiting in the Queue (the updates key).
     pub(crate) update: Option<crate::queue::UpdateOffer>,
-    /// A window reaches into the top of the screen (no scrim then, bar/scrim.rs).
+    /// A fullscreen window covers the bar (no scrim then, bar/scrim.rs). Tiled windows start under the
+    /// bar, so the bar always sits on the backdrop otherwise.
     pub(crate) top_reached: bool,
 }
 
@@ -237,7 +238,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone(), top_reached: shell.running.top_reached() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone(), top_reached: shell.running.fullscreen() }
 }
 
 /// The harness's current model, by its display name.
