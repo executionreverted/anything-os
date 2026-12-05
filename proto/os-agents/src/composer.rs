@@ -602,10 +602,10 @@ impl Hub {
                 .px(px(4.0))
                 .when(!text.is_empty(), |d| d.child(label(text, color)))
                 .when(signin, |d| {
-                    d.child(small_key("chat-signin", Icon::Terminal, Some(t("sign_in").into()), true).on_mouse_down(
+                    d.child(small_key("chat-signin", if crate::signin::in_app(h) { Icon::Lock } else { Icon::Terminal }, Some(t("sign_in").into()), true).on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.bg(cx, move || actions::sign_in(h).is_ok(), |this, ok, cx| this.set_status(if ok { t("signin_opened") } else { t("failed") }, !ok, cx));
+                        cx.listener(move |this, _e, w, cx| {
+                            this.start_sign_in(h, w, cx);
                             this.chat_close(tok);
                             cx.stop_propagation();
                         }),

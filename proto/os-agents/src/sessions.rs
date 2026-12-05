@@ -675,12 +675,12 @@ impl Hub {
             .child(
                 div().flex().items_center().gap(px(8.0)).child(label(text, color)).when(action, |d| {
                     d.child(
-                        icon_key(SharedString::from(format!("signin-{}", h.slug())), Icon::Terminal, t("sign_in_tip"), true)
+                        icon_key(SharedString::from(format!("signin-{}", h.slug())), if crate::signin::in_app(h) { Icon::Lock } else { Icon::Terminal }, t(if crate::signin::in_app(h) { "sign_in" } else { "sign_in_tip" }), true)
                             .size(px(24.0))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _e, _w, cx| {
-                                    this.bg(cx, move || crate::actions::sign_in(h).is_ok(), |this, ok, cx| this.set_status(if ok { t("signin_opened") } else { t("failed") }, !ok, cx));
+                                cx.listener(move |this, _e, w, cx| {
+                                    this.start_sign_in(h, w, cx);
                                     cx.stop_propagation();
                                 }),
                             ),

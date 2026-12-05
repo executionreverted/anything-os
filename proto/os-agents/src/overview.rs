@@ -144,10 +144,10 @@ impl Hub {
             }
         };
         let key = signin_key.then(|| {
-            crate::word_key(SharedString::from(format!("ov-signin-{}", h.slug())), Icon::Terminal, t("sign_in"), true).on_mouse_down(
+            crate::word_key(SharedString::from(format!("ov-signin-{}", h.slug())), if crate::signin::in_app(h) { Icon::Lock } else { Icon::Terminal }, t("sign_in"), true).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _e, _w, cx| {
-                    this.bg(cx, move || crate::actions::sign_in(h).is_ok(), |this, ok, cx| this.set_status(if ok { t("signin_opened") } else { t("failed") }, !ok, cx));
+                cx.listener(move |this, _e, w, cx| {
+                    this.start_sign_in(h, w, cx);
                     cx.stop_propagation();
                 }),
             )

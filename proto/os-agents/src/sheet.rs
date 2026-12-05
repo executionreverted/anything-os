@@ -4,6 +4,7 @@
 use crate::i18n::t;
 use crate::model::*;
 use crate::sessions::{folder_name, projects};
+use crate::signin::{self, Effect, End, Ev, Flow, Stage};
 use crate::{keycap, label, title_of, Hub};
 use gpui::{actions, div, prelude::*, px, AnyElement, App, Context, Entity, Focusable, KeyBinding, MouseButton, SharedString, Window};
 use os_ui::icons::{icon, Icon};
@@ -49,10 +50,21 @@ pub enum Confirm {
     DiscardBay(String),
 }
 
+/// An in-app sign-in (signin.rs): the login command's progress, the link, a code field when asked.
+pub struct SignInSheet {
+    pub harness: Harness,
+    pub flow: Flow,
+    pub code: Entity<TextInput>,
+    /// The running login command (None until it started); dropping it ends the command.
+    pub login: Option<signin::Login>,
+    pub tok: u64,
+}
+
 pub enum Sheet {
     New(NewSheet),
     Rename { key: (Harness, String), input: Entity<TextInput> },
     Confirm(Confirm),
+    SignIn(SignInSheet),
 }
 
 impl Sheet {
@@ -61,8 +73,14 @@ impl Sheet {
             Sheet::New(n) => n.folder.read(cx).focus_handle(cx).is_focused(window) || n.model.read(cx).focus_handle(cx).is_focused(window),
             Sheet::Rename { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
             Sheet::Confirm(_) => false,
+            Sheet::SignIn(s) => s.code.read(cx).focus_handle(cx).is_focused(window),
         }
     }
+}
+
+/// The harness's name in a "{}" string of the table.
+fn named(key: &'static str, h: Harness) -> String {
+    t(key).replace("{}", h.name())
 }
 
 fn expand(dir: &str) -> String {
@@ -174,8 +192,132 @@ impl Hub {
     }
 
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
+        // Closing a sign-in cancels it: its login command is ended.
+        if let Some(Sheet::SignIn(s)) = self.sheet.take() {
+            if let Some(l) = &s.login {
+                l.cancel();
+            }
+        }
         window.focus(&self.focus, cx);
+    }
+
+    /// The sign-in key of an account: Claude Code and Codex sign in right here (the sign-in sheet), the
+    /// others in a floating terminal.
+    pub fn start_sign_in(&mut self, h: Harness, window: &mut Window, cx: &mut Context<Self>) {
+        if !signin::in_app(h) {
+            self.sign_in_terminal(h, cx);
+            return;
+        }
+        self.close_sheet(window, cx);
+        self.project_menu = false;
+        let tok = signin::next_tok();
+        let code = self.sheet_input(t("code_ph"), "", window, cx);
+        self.sheet = Some(Sheet::SignIn(SignInSheet { harness: h, flow: Flow::default(), code, login: None, tok }));
+        let (tx, rx) = async_channel::unbounded::<Ev>();
+        let tx2 = tx.clone();
+        self.bg(cx, move || signin::Login::start(h, tx), move |this, r, _cx| match r {
+            Ok(login) => match this.sheet.as_mut() {
+                Some(Sheet::SignIn(s)) if s.tok == tok => s.login = Some(login),
+                // Closed meanwhile: dropping it ends the command.
+                _ => drop(login),
+            },
+            Err(e) => {
+                log::warn!("[sign in] could not start: {e}");
+                let _ = tx2.try_send(Ev::NoStart);
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                if this.update_in(cx, |v, window, cx| v.on_sign_in(tok, ev, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_sign_in(&mut self, tok: u64, ev: Ev, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sheet::SignIn(s)) = self.sheet.as_mut() else { return };
+        if s.tok != tok {
+            return;
+        }
+        let h = s.harness;
+        match s.flow.apply(ev) {
+            Effect::None => {}
+            Effect::Open(url) => self.bg(cx, move || crate::actions::open_url(&url), |_, r, _| {
+                if let Err(e) = r {
+                    log::warn!("[sign in] could not open the browser: {e}");
+                }
+            }),
+            Effect::FocusCode => {
+                let f = s.code.read(cx).focus_handle(cx);
+                window.focus(&f, cx);
+            }
+            Effect::SignedIn => {
+                self.close_sheet(window, cx);
+                self.set_status(named("signed_in_to", h), false, cx);
+                self.ctl_refresh();
+            }
+        }
+        cx.notify();
+    }
+
+    /// A sign-in in a floating terminal; when the terminal closes, the accounts are read again.
+    pub fn sign_in_terminal(&mut self, h: Harness, cx: &mut Context<Self>) {
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        self.bg(
+            cx,
+            move || {
+                crate::actions::sign_in(h).map(|mut child| {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                        let _ = tx.send_blocking(());
+                    });
+                })
+            },
+            |this, r, cx| match r {
+                Ok(()) => this.set_status(t("signin_opened"), false, cx),
+                Err(e) => {
+                    log::warn!("[sign in] {e}");
+                    this.set_status(t("failed"), true, cx);
+                }
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            if rx.recv().await.is_ok() {
+                let _ = this.update(cx, |v, cx| {
+                    v.ctl_refresh();
+                    v.set_status(t("signin_checking_state"), false, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn sign_in_copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sheet::SignIn(SignInSheet { flow: Flow { url: Some(u), .. }, .. })) = &self.sheet {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(u.clone()));
+            self.set_status(t("link_copied"), false, cx);
+        }
+    }
+
+    fn sign_in_reopen(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sheet::SignIn(SignInSheet { flow: Flow { url: Some(u), .. }, .. })) = &self.sheet {
+            let u = u.clone();
+            self.bg(cx, move || crate::actions::open_url(&u).is_ok(), |this, ok, cx| {
+                if !ok {
+                    this.set_status(t("failed"), true, cx);
+                }
+            });
+        }
+    }
+
+    /// The fallback key: the same sign-in in a floating terminal.
+    fn sign_in_fallback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sheet::SignIn(s)) = &self.sheet else { return };
+        let h = s.harness;
+        self.close_sheet(window, cx);
+        self.sign_in_terminal(h, cx);
     }
 
     fn on_sheet_input(&mut self, input: Entity<TextInput>, ev: &TextInputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +434,11 @@ impl Hub {
                     self.close_sheet(window, cx);
                 }
             }
+            Some(Sheet::SignIn(_)) => match key {
+                "escape" => self.close_sheet(window, cx),
+                "enter" => self.sheet_submit(window, cx),
+                _ => {}
+            },
             None => {}
         }
     }
@@ -299,6 +446,28 @@ impl Hub {
     fn sheet_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet.take() else { return };
         match sheet {
+            Sheet::SignIn(mut s) => match s.flow.stage() {
+                // Enter on a failed sign-in: try it in a terminal.
+                Stage::Failed => {
+                    self.sheet = Some(Sheet::SignIn(s));
+                    self.sign_in_fallback(window, cx);
+                }
+                Stage::Browser if s.flow.code => {
+                    let code = s.code.read(cx).text().trim().to_string();
+                    if signin::safe_code(&code) {
+                        match s.login.as_ref().map(|l| l.send_code(&code)) {
+                            Some(Ok(())) => {
+                                s.flow.code_sent();
+                                s.code.update(cx, |i, cx| i.set_text(String::new(), window, cx));
+                                window.focus(&self.focus, cx);
+                            }
+                            _ => log::warn!("[sign in] the code could not be sent"),
+                        }
+                    }
+                    self.sheet = Some(Sheet::SignIn(s));
+                }
+                _ => self.sheet = Some(Sheet::SignIn(s)),
+            },
             Sheet::Confirm(Confirm::Delete(s)) => {
                 let key = s.key();
                 self.close_sheet(window, cx);
@@ -543,10 +712,117 @@ impl Hub {
             .into_any_element()
     }
 
+    fn sign_in_el(&self, s: &SignInSheet, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let stage = s.flow.stage();
+        let code_on = s.code.read(cx).focus_handle(cx).is_focused(window);
+        let text = |words: String, color: gpui::Rgba| div().font_family(style::sans()).text_size(px(13.0)).text_color(color).child(words);
+        let note = |words: String| div().font_family(style::sans()).text_size(px(12.0)).line_height(px(17.0)).text_color(style::muted()).child(words);
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(icon(Icon::Lock, 16.0, style::text()))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::LEAD)).text_color(style::text()).child(named("signin_title", s.harness)))
+            .child(keycap(s.harness, false));
+        let mut body = div().flex().flex_col().gap(px(14.0)).child(head);
+        match stage {
+            Stage::Starting => body = body.child(text(t("signin_starting").into(), style::muted())),
+            Stage::Browser | Stage::Checking | Stage::Done => {
+                body = body.child(div().flex().flex_col().gap(px(6.0)).child(text(t("signin_browser").into(), style::text())).child(note(t("signin_browser_note").into())));
+                if let Some(url) = &s.flow.url {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(label(t("signin_link"), style::faint()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().min_w_0().h(px(30.0)).px(px(10.0)).flex().items_center().rounded(px(9.0)).bg(style::bg()).child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::muted()).child(url.clone())))
+                                    .child(crate::icon_key("si-copy", Icon::Copy, t("copy_link"), true).on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _e, _w, cx| {
+                                            this.sign_in_copy(cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    ))
+                                    .child(crate::icon_key("si-open", Icon::ExternalLink, t("open_again"), true).on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _e, _w, cx| {
+                                            this.sign_in_reopen(cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )),
+                            ),
+                    );
+                }
+                if s.flow.code {
+                    let state = if stage == Stage::Checking {
+                        Some(label(t("signin_checking"), style::muted()))
+                    } else if s.flow.retry {
+                        // red: NEEDS-YOU (the pasted code was refused)
+                        Some(label(t("signin_code_retry"), style::red()))
+                    } else {
+                        None
+                    };
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(label(t("signin_code"), if code_on { style::text() } else { style::faint() }))
+                            .child(Self::field_box(code_on).child(s.code.clone()))
+                            .children(state),
+                    );
+                }
+            }
+            Stage::Failed => {
+                let (what, line) = match &s.flow.end {
+                    Some(End::NoStart) => (t("signin_no_start"), None),
+                    Some(End::Failed(line)) => (t("signin_failed"), line.clone()),
+                    _ => (t("signin_failed"), None),
+                };
+                // red: NEEDS-YOU (the sign-in failed)
+                body = body.child(text(what.into(), style::red())).children(line.map(|l| div().font_family(style::mono()).text_size(px(11.0)).line_height(px(16.0)).text_color(style::muted()).child(l)));
+            }
+        }
+        let fallback = matches!(stage, Stage::Starting | Stage::Failed);
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1())
+                .child(crate::word_key("si-cancel", Icon::Close, format!("{}  ESC", t(if stage == Stage::Failed { "close" } else { "cancel" })), true).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, w, cx| {
+                        this.close_sheet(w, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ))
+                .when(fallback, |d| {
+                    d.child(crate::word_key("si-term", Icon::Terminal, if stage == Stage::Failed { format!("{}  ENTER", t("try_terminal")) } else { t("try_terminal").to_string() }, true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _e, w, cx| {
+                            this.sign_in_fallback(w, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ))
+                }),
+        )
+        .into_any_element()
+    }
+
     pub fn render_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sheet = self.sheet.as_ref()?;
         let body: AnyElement = match sheet {
             Sheet::New(n) => self.new_sheet_el(n, window, cx),
+            Sheet::SignIn(s) => self.sign_in_el(s, window, cx),
             Sheet::Rename { key, input } => {
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
                 div()
@@ -624,7 +900,11 @@ impl Hub {
                     .into_any_element()
             }
         };
-        let width = if matches!(sheet, Sheet::New(_)) { 560.0 } else { 460.0 };
+        let width = match sheet {
+            Sheet::New(_) => 560.0,
+            Sheet::SignIn(_) => 520.0,
+            _ => 460.0,
+        };
         Some(
             div()
                 .id("sheet-scrim")
