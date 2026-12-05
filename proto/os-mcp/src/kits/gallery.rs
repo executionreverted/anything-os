@@ -235,6 +235,18 @@ fn ring(cx: &Cx) -> Result<Value, String> {
         let spec = if metric == "temp" { el("Display", reading("temp", "thermometer", label, cx.t("No temperature sensor", "Sıcaklık sensörü yok"), None)) } else { el("Display", hero) };
         return Ok(json!({ "title": title, "spec": spec, "source": { "command": ring_command(&metric), "every": every } }));
     }
+    if cx.rows() == 1 && matches!(metric.as_str(), "cpu" | "memory" | "disk") {
+        // A strip: the ring and, beside it, what the tall tile shows under it (the last minutes, or
+        // used and free), so the width is not left empty.
+        let beside = if metric == "cpu" {
+            el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "when": "len(data.history) > 2" }))
+        } else {
+            let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
+            el("KeyValue", json!({ "key": "sizes", "items": [{ "key": used, "value": "{{used}} GB" }, { "key": free, "value": "{{free}} GB" }] }))
+        };
+        let every = if metric == "cpu" { 5 } else { 60 };
+        return Ok(json!({ "title": title, "spec": row(vec![(5, el("Ring", ring)), (7, beside)]), "source": { "command": ring_command(&metric), "every": every } }));
+    }
     let mut kids = vec![el("Ring", ring)];
     if cx.rows() > 1 && metric == "cpu" {
         // The last minutes as bars under the ring, taking the height the ring leaves (a chart needs
