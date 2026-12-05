@@ -4,6 +4,7 @@ use super::list_row;
 use crate::catalog::fold;
 use crate::{i18n, keyboard, providers, timedate, ui, Field, Load, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, SharedString};
+use os_ui::reveal::{RevealExt, Side};
 use os_ui::style;
 
 /// Rows shown at once (the list scrolls).
@@ -29,6 +30,9 @@ pub struct Picker {
 impl Settings {
     pub(crate) fn open_picker(&mut self, kind: PickKind, cx: &mut Context<Self>) {
         self.picker = Some(Picker { kind, query: String::new(), sel: 0 });
+        // It arrives under the row that opened it (os_ui::reveal), from nothing each time.
+        self.picker_reveal.snap(false);
+        self.picker_reveal.open();
         self.field = Some(Field::Picker);
         match kind {
             PickKind::Zone if self.zones.is_empty() => self.bg(cx, timedate::zones, |this, z, _| this.zones = z),
@@ -61,6 +65,7 @@ impl Settings {
 
     pub(crate) fn close_picker(&mut self) {
         self.picker = None;
+        self.picker_reveal.snap(false);
         if self.field == Some(Field::Picker) {
             self.field = None;
         }
@@ -164,6 +169,7 @@ impl Settings {
                 })
                 .child(list)
                 .child(ui::label(i18n::t("picker_hint")).text_color(style::faint()))
+                .revealed(&self.picker_phase, Side::Top)
                 .into_any_element(),
         )
     }

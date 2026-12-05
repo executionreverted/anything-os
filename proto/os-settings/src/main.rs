@@ -248,6 +248,9 @@ pub struct Settings {
     pub time: Load<timedate::TimeInfo>,
     pub zones: Vec<String>,
     pub picker: Option<Picker>,
+    /// The picker arriving (os_ui::reveal), and this frame's phase of it.
+    pub picker_reveal: os_ui::reveal::Reveal,
+    pub picker_phase: os_ui::reveal::Phase,
     pub notify: Load<notify::Notify>,
     pub apps: Load<Vec<apps::Kind>>,
     // agent, permissions
@@ -389,6 +392,8 @@ impl Settings {
             time: Load::Loading,
             zones: Vec::new(),
             picker: None,
+            picker_reveal: os_ui::reveal::Reveal::new(),
+            picker_phase: os_ui::reveal::Phase::GONE,
             notify: Load::Loading,
             apps: Load::Loading,
             agent: Load::Loading,
@@ -648,7 +653,7 @@ impl Settings {
         self.field = None;
         self.armed = None;
         self.row_msg = None;
-        self.picker = None;
+        self.close_picker();
         self.mem.editing = None;
         self.ext.edit = None;
     }
@@ -1283,6 +1288,11 @@ impl Render for Settings {
         ui::set_narrow(os_ui::fit::Width::of(self.viewport.0) <= os_ui::fit::Width::Narrow);
         self.nav.clear();
 
+        // The searchable picker comes in on the shared reveal (frames only while it moves).
+        self.picker_phase = self.picker_reveal.step();
+        if self.picker_phase.moving {
+            window.request_animation_frame();
+        }
         // Step the morph; frames are requested only while it moves.
         let mut morph_state = None;
         if let Some(m) = self.morph.as_mut() {
