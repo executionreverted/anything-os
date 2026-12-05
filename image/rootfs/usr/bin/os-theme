@@ -7,16 +7,24 @@
 #   os-theme get [KEY...]          effective values, KEY=VALUE lines
 #   os-theme set KEY=VALUE ...     validate, back up to ~/attic, write ~/.config/os/theme.toml, apply
 #                                  (--no-apply: only write)
+#   os-theme unset KEY...          back up, drop these user overrides, apply (--no-apply: only write)
 #   os-theme apply                 back up, regenerate every target, reload what can be reloaded live
 #   os-theme reset                 back up, drop all user overrides, apply
 #   os-theme diff                  overrides vs shipped defaults (KEY=VALUE<TAB>default=VALUE)
 #   os-theme keys                  the schema (KEY<TAB>TYPE<TAB>CONSTRAINT)
-#   os-theme system [--root DIR] [--user-file F]
+#   os-theme system [--root DIR] [--user-file F] [--palette F]
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
 #   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian, starship, bat, tools), print changed=N
-#                                  OS_THEME_DEFAULTS=FILE overrides the shipped palette file
+#                                  OS_THEME_DEFAULTS=FILE overrides the shipped defaults file
+#
+# The colours come from the colour theme (settings.json "theme": a theme file in /usr/share/os/themes or
+# ~/.config/os/themes, see /etc/os/theme/AGENT.md): `os-settings theme-resolve --os-theme` prints its palette
+# (bg tile edge edge_lit key key_hover raised text muted faint accent gtk_theme, plus fonts, ansi_N, icon and
+# cursor themes when the theme sets them), resolved by os-ui itself (inheritance, user overrides). Layers:
+# shipped defaults < the theme's palette < ~/.config/os/theme.toml. OS_THEME_PALETTE=FILE (KEY=VALUE lines)
+# stands in for the resolver (tests; the root `system` run gets the user's through --palette).
 #
 # Where things go:
 #   user (no root):  ~/.config/{gtk-3.0,gtk-4.0,qt6ct,fuzzel,fastfetch,hypr/hyprlock.conf,hypr/hyprlock-open.conf,
@@ -48,6 +56,9 @@ shopt -s lastpipe   # emit runs at the end of pipelines and must update CHANGED
 DEFAULTS=${OS_THEME_DEFAULTS:-/etc/os/theme/theme.toml}
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 USER_FILE=$CFG/os/theme.toml
+# The theme's palette as last resolved (KEY = "VALUE"), for Hyprland (hyprland.lua reads it between the
+# defaults and the user's overrides) and the root `system` run.
+PALETTE_FILE=$CFG/os/theme/palette.toml
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/os
 SYS_STAMP=/var/lib/os/theme.hash
 MARK="os-theme:generated"
@@ -55,7 +66,7 @@ SELF=$(readlink -f "${BASH_SOURCE[0]}")
 ROOT=""
 
 die() { echo "error: $*" >&2; exit "${2:-1}"; }
-usage() { sed -n '7,16p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,17p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 # ---------------------------------------------------------------- schema
 # key|type|constraint   types: color, int (min:max), font, gtk, icon, cursor,
@@ -102,7 +113,8 @@ schema_line() { grep -m1 "^$1|" <<<"$SCHEMA"; }
 schema_keys() { grep -v '^$' <<<"$SCHEMA" | cut -d'|' -f1; }
 
 # ---------------------------------------------------------------- theme files
-declare -A D U T   # defaults, user overrides, effective
+declare -A D U T P  # defaults, user overrides, effective, the colour theme's palette
+PALETTE_TEXT=""     # the resolver's output (part of the input hash)
 
 # Flat TOML subset: key = "string" | key = integer. Never executed.
 parse_toml() { # file arrayname
@@ -118,13 +130,42 @@ parse_toml() { # file arrayname
   done < "$1"
 }
 
+# The colour theme's palette into P: OS_THEME_PALETTE, else the resolver. Each value is checked by its
+# type's shape only (an installed-font check per login would be slow); a bad line is skipped.
+load_palette() {
+  P=(); PALETTE_TEXT=""
+  local raw="" line k v type
+  if [ -n "${OS_THEME_PALETTE:-}" ]; then
+    raw=$(cat "$OS_THEME_PALETTE" 2>/dev/null)
+  elif command -v "${OS_THEME_RESOLVE:-os-settings}" >/dev/null 2>&1; then
+    raw=$(timeout 10 "${OS_THEME_RESOLVE:-os-settings}" theme-resolve --os-theme 2>/dev/null)
+  fi
+  # KEY=VALUE (the resolver) or KEY = "VALUE" (palette.toml).
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    [[ $line =~ ^([a-z0-9_]+)[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$ ]] || continue
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    type=$(schema_line "$k" | cut -d'|' -f2)
+    case $type in
+      color) [[ $v =~ ^#[0-9a-fA-F]{6}$ ]] && P[$k]=${v,,} ;;
+      font) [[ $v =~ ^[A-Za-z0-9\ ._-]+$ ]] && P[$k]=$v ;;
+      gtk|icon|cursor) [[ $v =~ ^[A-Za-z0-9._-]+$ ]] && P[$k]=$v ;;
+    esac
+  done <<<"$raw"
+  # One form whichever way it came, so the user's and the root run's input hashes agree.
+  for k in $(schema_keys); do [ -n "${P[$k]+x}" ] && PALETTE_TEXT+="$k=${P[$k]}"$'\n'; done
+  return 0
+}
+
 load() { # [user-file]
   D=(); U=(); T=()
   parse_toml "$DEFAULTS" D
   [ ${#D[@]} -gt 0 ] || die "defaults missing: $DEFAULTS"
   parse_toml "${1:-$USER_FILE}" U
+  load_palette
   local k
   for k in "${!D[@]}"; do T[$k]=${D[$k]}; done
+  for k in "${!P[@]}"; do [ -n "${D[$k]+x}" ] && T[$k]=${P[$k]}; done
   for k in "${!U[@]}"; do [ -n "${D[$k]+x}" ] && T[$k]=${U[$k]}; done
   # A palette written before key_hover and raised existed (a picked theme sets tile and key but not
   # these): derive them from it so a dark pick never keeps the shipped paper values.
@@ -1667,8 +1708,19 @@ EOF
   printf '%s\n' "$theme" > "$STATE/obsidian-theme"
 }
 
+# The colour theme's palette for Hyprland (between the defaults and the user's overrides, hyprland.lua) and
+# for the root `system` run (--palette).
+render_palette() {
+  local k
+  {
+    printf '# %s from the colour theme (os-settings theme-resolve --os-theme); do not edit\n' "$MARK"
+    for k in $(schema_keys); do [ -n "${P[$k]+x}" ] && printf '%s = "%s"\n' "$k" "${P[$k]}"; done
+  } | emit "$PALETTE_FILE"
+}
+
 render_user() {
   vars
+  render_palette
   render_gtk; render_qt; render_cursor; render_fuzzel; render_viewers; render_sourceview
   render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
@@ -1915,7 +1967,7 @@ reload_live() {
   echo "reloaded=${done[*]}"
 }
 
-input_hash() { cat "$DEFAULTS" "$@" "$SELF" 2>/dev/null | sha256sum | cut -c1-16; }
+input_hash() { { cat "$DEFAULTS" "$@" "$SELF" 2>/dev/null; printf '%s' "$PALETTE_TEXT"; } | sha256sum | cut -c1-16; }
 
 # Applies everything: user targets always; system targets when passwordless sudo (or root) is available.
 apply_all() {
@@ -1926,7 +1978,7 @@ apply_all() {
   if [ "$(id -u)" = 0 ]; then
     render_system && sys=ok
   elif sudo -n true 2>/dev/null; then
-    sudo -n bash "$SELF" system --user-file "$USER_FILE" >/dev/null 2>&1 && sys=ok || sys=failed
+    sudo -n bash "$SELF" system --user-file "$USER_FILE" --palette "$PALETTE_FILE" >/dev/null 2>&1 && sys=ok || sys=failed
   fi
   command -v os-icons >/dev/null && os-icons --user >/dev/null 2>&1
   echo "changed=${#CHANGED[@]}"
@@ -1972,9 +2024,20 @@ case $cmd in
     done
     attic_save "theme changed by the agent"
     for k in "${!NEW[@]}"; do
-      if [ "${NEW[$k]}" = "${D[$k]}" ]; then unset "U[$k]"; else U[$k]=${NEW[$k]}; fi
+      # Equal to what lies under the overrides (the theme's palette, else the default): no override needed.
+      if [ "${NEW[$k]}" = "${P[$k]-${D[$k]}}" ]; then unset "U[$k]"; else U[$k]=${NEW[$k]}; fi
       echo "$k=${NEW[$k]}"
     done
+    write_user_file
+    [ $no_apply = 1 ] || apply_all ;;
+  unset)
+    no_apply=0; keys=()
+    for a in "$@"; do [ "$a" = --no-apply ] && no_apply=1 || keys+=("${a,,}"); done
+    [ ${#keys[@]} -gt 0 ] || die "usage: os-theme unset KEY ..." 2
+    for k in "${keys[@]}"; do schema_line "$k" >/dev/null || die "unknown key '$k' (see: os-theme keys)" 2; done
+    load
+    attic_save "theme changed by the agent"
+    for k in "${keys[@]}"; do unset "U[$k]"; done
     write_user_file
     [ $no_apply = 1 ] || apply_all ;;
   apply)
@@ -1990,6 +2053,7 @@ case $cmd in
       case $1 in
         --root) ROOT=${2%/}; shift 2 ;;
         --user-file) ufile=$2; shift 2 ;;
+        --palette) export OS_THEME_PALETTE=$2; shift 2 ;;
         *) die "unknown option $1" 2 ;;
       esac
     done
@@ -2029,7 +2093,8 @@ case $cmd in
     mkdir -p "$STATE"
     if sudo -n true 2>/dev/null; then
       if [ "$(cat "$SYS_STAMP" 2>/dev/null)" != "$(input_hash "$USER_FILE" 2>/dev/null)" ]; then
-        (sudo -n bash "$SELF" system --user-file "$USER_FILE" >> "$STATE/theme.log" 2>&1 &)
+        render_palette
+        (sudo -n bash "$SELF" system --user-file "$USER_FILE" --palette "$PALETTE_FILE" >> "$STATE/theme.log" 2>&1 &)
       elif command -v os-icons >/dev/null; then
         # Apps installed outside pacman (system flatpaks); cached, so a login without new ones costs a few stats.
         (sudo -n os-icons --system >> "$STATE/theme.log" 2>&1 &)
@@ -2042,5 +2107,5 @@ case $cmd in
     # Today's sun times for the night light (cheap; rewrites the file only when they moved).
     vars; render_hyprsunset ;;
   ""|-h|--help|help) usage ;;
-  *) die "unknown command '$cmd' (get|set|apply|reset|diff|keys)" 2 ;;
+  *) die "unknown command '$cmd' (get|set|unset|apply|reset|diff|keys)" 2 ;;
 esac

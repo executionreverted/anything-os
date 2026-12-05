@@ -14,7 +14,9 @@ local function load_if_exists(path)
     end
 end
 
--- Theme: /etc/os/theme/theme.toml (defaults) + ~/.config/os/theme.toml (overrides via os-theme set).
+-- Theme: /etc/os/theme/theme.toml (defaults), then the colour theme's palette (~/.config/os/theme/palette.toml,
+-- written by os-theme from the theme files in /usr/share/os/themes and ~/.config/os/themes), then
+-- ~/.config/os/theme.toml (overrides via os-theme set).
 -- Flat TOML subset (key = "string" | key = int); `os-theme apply` runs `hyprctl reload` after changes.
 local theme = {}
 local function read_theme(path)
@@ -31,6 +33,7 @@ local function read_theme(path)
     f:close()
 end
 read_theme("/etc/os/theme/theme.toml")
+read_theme(home .. "/.config/os/theme/palette.toml")
 read_theme(home .. "/.config/os/theme.toml")
 local function T(k, default)
     return theme[k] or default

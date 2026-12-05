@@ -6,6 +6,10 @@ BIN=$HERE/rootfs/usr/bin/os-theme
 export OS_THEME_DEFAULTS=$HERE/rootfs/etc/os/theme/theme.toml
 # Act as if Firefox were installed (the first-run profile is only pre-created where it is).
 export OS_THEME_FIREFOX=1
+# No colour theme resolver unless a case sets one: the shipped defaults are the palette.
+# OS_THEME_TEST_RESOLVER=/path/to/os-settings runs the cases against the real resolver too.
+export OS_THEME_RESOLVE=/nonexistent/os-settings
+unset OS_THEME_PALETTE
 FAILS=0
 TMPS=()
 trap 'rm -rf "${TMPS[@]}"' EXIT
@@ -394,6 +398,88 @@ mkdir -p "$T/root"
 bash "$BIN" system --root "$T/root" >/dev/null 2>&1
 check "policies: stylesheets pref present" grep -q '"toolkit.legacyUserProfileCustomizations.stylesheets": { "Value": true, "Status": "default" }' "$T/root/etc/firefox/policies/policies.json"
 check "policies: telemetry policy kept" grep -q '"DisableTelemetry": true' "$T/root/etc/firefox/policies/policies.json"
+
+# ---- the colour theme's palette: defaults < the theme (resolver or OS_THEME_PALETTE) < user overrides
+fresh
+printf 'bg=#101010
+text=#fafafa
+bogus=#ffffff
+accent=red
+font_sans=Bad;Font
+gtk_theme=adw-gtk3-dark
+' > "$T/palette"
+out=$(OS_THEME_PALETTE=$T/palette bash "$BIN" get bg text accent gtk_theme font_sans)
+check "palette: the theme's colours win over the defaults" test "$(sed -n 1,2p <<<"$out")" = "$(printf 'bg=#101010
+text=#fafafa')"
+check "palette: a bad value is skipped, the default stays" grep -qx "accent=$(val accent)" <<<"$out"
+check "palette: a bad font is skipped" grep -qx "font_sans=$(val font_sans)" <<<"$out"
+check "palette: gtk_theme comes from the theme" grep -qx "gtk_theme=adw-gtk3-dark" <<<"$out"
+OS_THEME_PALETTE=$T/palette run btop >/dev/null
+check "palette: btop follows the theme" grep -qx 'theme\[main_bg\]="#101010"' "$XDG_CONFIG_HOME/btop/themes/os.theme"
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'bg = "#222222"
+radius = 9
+' > "$XDG_CONFIG_HOME/os/theme.toml"
+check "palette: a user override wins over the theme" test "$(OS_THEME_PALETTE=$T/palette bash "$BIN" get bg)" = "bg=#222222"
+printf '# os-theme:generated
+bg = "#303030"
+' > "$T/palette.toml"
+check "palette: palette.toml's form is read too" test "$(OS_THEME_PALETTE=$T/palette.toml bash "$BIN" get text)" = "text=$(val text)"
+rm -f "$XDG_CONFIG_HOME/os/theme.toml"
+check "palette: palette.toml's colour" test "$(OS_THEME_PALETTE=$T/palette.toml bash "$BIN" get bg)" = "bg=#303030"
+# unset drops overrides only (nothing applied with --no-apply); set to the theme's value is no override.
+printf 'bg = "#222222"
+radius = 9
+' > "$XDG_CONFIG_HOME/os/theme.toml"
+OS_THEME_PALETTE=$T/palette bash "$BIN" unset bg --no-apply >/dev/null
+check "unset: the override is gone" bash -c "! grep -q '^bg' '$XDG_CONFIG_HOME/os/theme.toml'"
+check "unset: other overrides stay" grep -qx 'radius = 9' "$XDG_CONFIG_HOME/os/theme.toml"
+check "unset: the theme shows again" test "$(OS_THEME_PALETTE=$T/palette bash "$BIN" get bg)" = "bg=#101010"
+check "unset: an unknown key fails with 2" bash -c "bash '$BIN' unset glow --no-apply >/dev/null 2>&1; [ \$? = 2 ]"
+OS_THEME_PALETTE=$T/palette bash "$BIN" set text=#fafafa --no-apply >/dev/null
+check "set: the theme's own value writes no override" bash -c "! grep -q '^text' '$XDG_CONFIG_HOME/os/theme.toml'"
+
+# ---- the real resolver (os-ui's theme files through os-settings), when one is given
+if [ -n "${OS_THEME_TEST_RESOLVER:-}" ]; then
+  fresh
+  export OS_THEMES_DIR=$HERE/rootfs/usr/share/os/themes
+  mkdir -p "$XDG_CONFIG_HOME/os"
+  printf '{"theme": "graphite"}
+' > "$HOME/.config/os/settings.json"
+  out=$(OS_THEME_RESOLVE=$OS_THEME_TEST_RESOLVER bash "$BIN" get bg text raised gtk_theme)
+  check "resolver: graphite's palette" test "$out" = "$(printf 'bg=#191918
+text=#eceae4
+raised=#262624
+gtk_theme=adw-gtk3-dark')"
+  # A theme of the user's own: extends graphite, its own action and alarm red, a terminal colour.
+  mkdir -p "$HOME/.config/os/themes/midnight"
+  printf 'extends = "graphite"
+[colors]
+desk = "#0b0c10"
+needs = "#ff3355"
+[apps]
+ansi_1 = "#ff3355"
+' > "$HOME/.config/os/themes/midnight/theme.toml"
+  printf '{"theme": "midnight"}
+' > "$HOME/.config/os/settings.json"
+  out=$(OS_THEME_RESOLVE=$OS_THEME_TEST_RESOLVER bash "$BIN" get bg accent ansi_1 text)
+  check "resolver: a user theme's palette" test "$out" = "$(printf 'bg=#0b0c10
+accent=#ff3355
+ansi_1=#ff3355
+text=#eceae4')"
+  OS_THEME_RESOLVE=$OS_THEME_TEST_RESOLVER run btop >/dev/null
+  check "resolver: btop follows the user theme" grep -qx 'theme\[main_bg\]="#0b0c10"' "$XDG_CONFIG_HOME/btop/themes/os.theme"
+  # Paper resolves to exactly the shipped defaults: nothing changes for anyone on the default theme.
+  printf '{"theme": "paper"}
+' > "$HOME/.config/os/settings.json"
+  for k in bg tile edge edge_lit key key_hover raised text muted faint accent gtk_theme; do
+    [ "$(OS_THEME_RESOLVE=$OS_THEME_TEST_RESOLVER bash "$BIN" get $k)" = "$k=$(val $k)" ] || bad "resolver: paper's $k is the shipped default"
+  done
+  ok "resolver: paper is the shipped defaults"
+  unset OS_THEMES_DIR
+else
+  echo "SKIP: the real resolver (set OS_THEME_TEST_RESOLVER=/path/to/os-settings)"
+fi
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "ALL PASS"; else echo "$FAILS FAILED"; exit 1; fi
