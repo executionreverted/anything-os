@@ -425,11 +425,20 @@ impl Settings {
 
 /// The /api/create body that saves `s` as the variant `os-<name>` of `from`.
 pub fn create_body(from: &str, s: &Settings) -> Result<Value, String> {
+    custom_body(&names::variant_of(from), from, s)
+}
+
+/// The /api/create body of a custom model `name`: the model `from` with a system prompt and
+/// parameters (a Modelfile's FROM, SYSTEM and PARAMETER lines, as the API takes them).
+pub fn custom_body(name: &str, from: &str, s: &Settings) -> Result<Value, String> {
     if !names::model_ok(from) {
         return Err(format!("not a model name: {from}"));
     }
+    if !names::model_ok(name) {
+        return Err(format!("not a model name: {name}"));
+    }
     s.check().map_err(|e| e.to_string())?;
-    let mut body = json!({ "model": names::variant_of(from), "from": from, "stream": false });
+    let mut body = json!({ "model": name, "from": from, "stream": false });
     let params = s.parameters();
     if !params.is_empty() {
         body["parameters"] = Value::Object(params);
@@ -509,7 +518,27 @@ pub fn keep_alive(base: &str, model: &str, keep: Value) -> Result<(), String> {
 }
 
 pub fn create(base: &str, from: &str, s: &Settings) -> Result<String, String> {
-    let body = create_body(from, s)?;
+    post_create(base, create_body(from, s)?)
+}
+
+/// Makes the custom model `name` from `from` (see `custom_body`).
+pub fn create_custom(base: &str, name: &str, from: &str, s: &Settings) -> Result<String, String> {
+    post_create(base, custom_body(name, from, s)?)
+}
+
+/// The Modelfile the custom model amounts to, shown before it is made.
+pub fn modelfile_text(from: &str, s: &Settings) -> String {
+    let mut out = format!("FROM {from}\n");
+    if !s.system.trim().is_empty() {
+        out.push_str(&format!("SYSTEM \"\"\"{}\"\"\"\n", s.system.trim()));
+    }
+    for (k, v) in s.parameters() {
+        out.push_str(&format!("PARAMETER {k} {v}\n"));
+    }
+    out
+}
+
+fn post_create(base: &str, body: Value) -> Result<String, String> {
     let text = net::send_json("POST", &format!("{base}/api/create"), &body, Duration::from_secs(120))?;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if let Some(e) = v["error"].as_str() {
@@ -710,6 +739,25 @@ mod tests {
         assert!(create_body("llama3.2:3b", &Settings { num_ctx: Some(10), ..Default::default() }).is_err());
         assert!(create_body("llama3.2:3b", &Settings { temperature: Some(3.0), ..Default::default() }).is_err());
         assert!(create_body("bad name", &Settings::default()).is_err());
+    }
+
+    #[test]
+    fn a_custom_model() {
+        let s = Settings { num_ctx: Some(8192), temperature: Some(0.2), system: " You review code. ".into(), ..Default::default() };
+        let b = custom_body("reviewer:v1", "qwen2.5:7b", &s).unwrap();
+        assert_eq!(b, json!({ "model": "reviewer:v1", "from": "qwen2.5:7b", "stream": false, "parameters": { "num_ctx": 8192, "temperature": 0.2 }, "system": "You review code." }));
+        assert_eq!(modelfile_text("qwen2.5:7b", &s), "FROM qwen2.5:7b\nSYSTEM \"\"\"You review code.\"\"\"\nPARAMETER num_ctx 8192\nPARAMETER temperature 0.2\n");
+        assert_eq!(modelfile_text("qwen2.5:7b", &Settings::default()), "FROM qwen2.5:7b\n");
+        assert!(custom_body("bad name", "qwen2.5:7b", &s).is_err());
+        assert!(custom_body("ok", "qwen2.5:7b", &Settings { top_p: Some(2.0), ..Default::default() }).is_err());
+
+        // Against the mock engine: one /api/create with that body; its error comes back.
+        let m = crate::mock::serve(vec![crate::mock::route("POST", "/api/create", 200, r#"{"status":"success"}"#)]);
+        assert_eq!(create_custom(&m.base, "reviewer:v1", "qwen2.5:7b", &s), Ok("reviewer:v1".to_string()));
+        assert_eq!(m.requests(), vec![("POST".to_string(), "/api/create".to_string())]);
+        assert_eq!(serde_json::from_str::<Value>(&m.body_of("/api/create").unwrap()).unwrap(), b);
+        let m = crate::mock::serve(vec![crate::mock::route("POST", "/api/create", 404, r#"{"error":"model 'nope' not found"}"#)]);
+        assert!(create_custom(&m.base, "x", "nope", &Settings::default()).unwrap_err().contains("not found"));
     }
 
     #[test]

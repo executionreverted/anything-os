@@ -212,8 +212,12 @@ struct ChatRun {
     cancel: Arc<AtomicBool>,
 }
 
+/// A model's settings being edited: saved as its `os-` variant, or (with a name) made into a custom
+/// version of it.
 struct Edit {
     model: String,
+    /// The custom version's name; none for the settings variant.
+    name: Option<Entity<TextInput>>,
     ctx: Entity<TextInput>,
     ngl: Entity<TextInput>,
     temp: Entity<TextInput>,
@@ -1125,6 +1129,24 @@ impl Models {
     }
 
     fn open_edit(&mut self, model: String, cx: &mut Context<Self>) {
+        self.open_edit_as(model, false, cx);
+    }
+
+    /// The custom version sheet: a name, then the same fields as the settings.
+    fn open_custom(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_edit_as(model, true, cx);
+        if let Some(n) = self.edit.as_ref().and_then(|e| e.name.clone()) {
+            window.focus(&n.focus_handle(cx), cx);
+        }
+    }
+
+    fn open_edit_as(&mut self, model: String, custom: bool, cx: &mut Context<Self>) {
+        let name = custom.then(|| {
+            let path = model.rsplit_once(':').map_or(model.as_str(), |(p, _)| p);
+            let base = path.rsplit('/').next().unwrap_or(path);
+            let suggestion = format!("{}-custom", base.trim_start_matches("os-"));
+            cx.new(|cx| single(cx, "ph_new_name", &suggestion))
+        });
         let field = |cx: &mut Context<Self>| cx.new(|cx| single(cx, "default", ""));
         let system = cx.new(|cx| {
             let mut i = TextInput::new(cx, t("default"));
@@ -1132,7 +1154,7 @@ impl Models {
             i.set_enter_newline(true, cx);
             i
         });
-        self.edit = Some(Edit { model: model.clone(), ctx: field(cx), ngl: field(cx), temp: field(cx), top_p: field(cx), repeat: field(cx), system, context_max: None, loaded: false });
+        self.edit = Some(Edit { model: model.clone(), name, ctx: field(cx), ngl: field(cx), temp: field(cx), top_p: field(cx), repeat: field(cx), system, context_max: None, loaded: false });
         self.selected = Some(model.clone());
         let base = self.base.clone();
         self.work(cx, move || ollama::show(&base, &model), |v, r, cx| {
@@ -1158,25 +1180,7 @@ impl Models {
 
     fn save_edit(&mut self, cx: &mut Context<Self>) {
         let Some(e) = &self.edit else { return };
-        fn num<T: std::str::FromStr>(i: &Entity<TextInput>, cx: &App) -> Result<Option<T>, ()> {
-            let s = i.read(cx).text().trim().replace(',', ".");
-            if s.is_empty() {
-                Ok(None)
-            } else {
-                s.parse().map(Some).map_err(|_| ())
-            }
-        }
-        let parsed = (|| -> Result<ollama::Settings, ()> {
-            Ok(ollama::Settings {
-                num_ctx: num(&e.ctx, cx)?,
-                num_gpu: num(&e.ngl, cx)?,
-                temperature: num(&e.temp, cx)?,
-                top_p: num(&e.top_p, cx)?,
-                repeat_penalty: num(&e.repeat, cx)?,
-                system: e.system.read(cx).text().to_string(),
-            })
-        })();
-        let Ok(settings) = parsed else {
+        let Ok(settings) = edit_settings(e, cx) else {
             self.set_status(t("bad_number"), true, cx);
             return;
         };
@@ -1193,6 +1197,28 @@ impl Models {
             return;
         }
         let (base, from) = (self.base.clone(), e.model.clone());
+        if let Some(input) = &e.name {
+            let name = input.read(cx).text().trim().to_ascii_lowercase();
+            if !names::model_ok(&name) {
+                self.set_status(t("bad_name"), true, cx);
+                return;
+            }
+            if self.installed.iter().any(|m| imports::full_name(&m.name) == imports::full_name(&name)) {
+                self.set_status(format!("{} {name}", t("name_taken")), true, cx);
+                return;
+            }
+            self.work(cx, move || ollama::create_custom(&base, &name, &from, &settings), |v, r, cx| match r {
+                Ok(name) => {
+                    v.imports.add_made(&name);
+                    v.imports_changed();
+                    v.edit = None;
+                    v.select(name.clone(), cx);
+                    v.report(Ok(format!("{} {name}", t("created_as"))), cx);
+                }
+                Err(e) => v.set_status(e, true, cx),
+            });
+            return;
+        }
         self.work(cx, move || ollama::create(&base, &from, &settings), |v, r, cx| match r {
             Ok(name) => {
                 v.edit = None;
@@ -2223,8 +2249,9 @@ impl Models {
                     }),
             );
         // An import is made again from its file (while the file is there); a pulled model updates.
-        let imported = self.imports.get(name).map(|r| std::path::Path::new(&r.file).is_file());
-        let pullable = ollama::pullable(name) && imported.is_none();
+        let made = self.imports.get(name);
+        let imported = made.filter(|r| !r.file.is_empty()).map(|r| std::path::Path::new(&r.file).is_file());
+        let pullable = ollama::pullable(name) && made.is_none();
         let can_update = pullable && !self.downloading(name);
         let can_reimport = imported == Some(true) && self.reimporting.is_none();
         let keys = kit::cluster()
@@ -2239,6 +2266,10 @@ impl Models {
                         .el()
                         .when(can_reimport, |k| k.on_click(cx.listener(move |this, _e, _w, cx| this.reimport(n.clone(), cx)))),
                 )
+            })
+            .child({
+                let n = n.clone();
+                Key::new("d-custom", Icon::Plus, t("make_custom")).el().on_click(cx.listener(move |this, _e, w, cx| this.open_custom(n.clone(), w, cx)))
             })
             .child(Key::new("d-copy", Icon::Copy, t("copy_as")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Copy)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Copy, w, cx))))
             .child(Key::new("d-rename", Icon::Rename, t("rename")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Rename)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Rename, w, cx))))
@@ -2294,6 +2325,7 @@ impl Models {
     }
 
     fn render_edit(&self, e: &Edit, cx: &mut Context<Self>) -> impl IntoElement {
+        let custom = e.name.is_some();
         let field = |k: &'static str, input: &Entity<TextInput>, hint: Option<String>| {
             div()
                 .flex()
@@ -2311,15 +2343,16 @@ impl Models {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(icon(Icon::Sliders, 14.0, style::muted()))
-                    .child(label(format!("{} {}", t("set_title"), e.model), style::muted()))
+                    .child(icon(if custom { Icon::Plus } else { Icon::Sliders }, 14.0, style::muted()))
+                    .child(label(format!("{} {}", t(if custom { "custom_title" } else { "set_title" }), e.model), style::muted()))
                     .child(div().flex_1())
                     .child(plain("edit-cancel", Icon::Close, t("cancel"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
                         this.edit = None;
                         cx.notify();
                     })))
-                    .child(action("edit-save", Icon::Check, "save_variant").on_click(cx.listener(|this, _e, _w, cx| this.save_edit(cx)))),
+                    .child(action("edit-save", Icon::Check, if custom { "create_custom" } else { "save_variant" }).on_click(cx.listener(|this, _e, _w, cx| this.save_edit(cx)))),
             )
+            .children(e.name.as_ref().map(|n| div().flex().flex_col().gap(px(4.0)).w(px(320.0)).child(label(t("custom_name"), style::faint())).child(input_box(n))))
             .child(
                 div()
                     .flex()
@@ -2332,7 +2365,22 @@ impl Models {
                     .child(field("repeat", &e.repeat, None)),
             )
             .child(div().flex().flex_col().gap(px(4.0)).child(label(t("system"), style::faint())).child(kit::sunken().min_h(px(30.0)).px(px(10.0)).py(px(4.0)).child(e.system.clone())))
-            .child(label(t("set_help").replace("<name>", &names::variant_of(&e.model).trim_start_matches("os-").to_string()), style::faint()))
+            .when(!custom, |d| d.child(label(t("set_help").replace("<name>", &names::variant_of(&e.model).trim_start_matches("os-").to_string()), style::faint())))
+            .when(custom, |d| {
+                // What it amounts to, as a Modelfile.
+                let preview = edit_settings(e, cx).map(|s| ollama::modelfile_text(&e.model, &s)).unwrap_or_default();
+                d.child(label(t("custom_help"), style::faint())).when(!preview.is_empty(), |d| {
+                    d.child(
+                        kit::sunken()
+                            .p(px(10.0))
+                            .font_family(style::mono())
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
+                            .text_color(style::muted())
+                            .children(preview.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>()),
+                    )
+                })
+            })
             .when(!e.loaded, |d| d.child(label(t("loading"), style::faint())))
     }
 
@@ -2994,6 +3042,26 @@ fn cap_key(c: &str) -> &'static str {
         "insert" => "cap_insert",
         _ => "cap_other",
     }
+}
+
+/// The settings typed in the edit sheet (an empty field: the model's own); Err on a bad number.
+fn edit_settings(e: &Edit, cx: &App) -> Result<ollama::Settings, ()> {
+    fn num<T: std::str::FromStr>(i: &Entity<TextInput>, cx: &App) -> Result<Option<T>, ()> {
+        let s = i.read(cx).text().trim().replace(',', ".");
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            s.parse().map(Some).map_err(|_| ())
+        }
+    }
+    Ok(ollama::Settings {
+        num_ctx: num(&e.ctx, cx)?,
+        num_gpu: num(&e.ngl, cx)?,
+        temperature: num(&e.temp, cx)?,
+        top_p: num(&e.top_p, cx)?,
+        repeat_penalty: num(&e.repeat, cx)?,
+        system: e.system.read(cx).text().to_string(),
+    })
 }
 
 /// "8.9M", "120K".

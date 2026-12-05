@@ -188,6 +188,7 @@ fn shot() {
         });
         m.edit = Some(Edit {
             model: "llama3.2:3b".into(),
+            name: None,
             ctx: field("16384", cx),
             ngl: field("", cx),
             temp: field("0.4", cx),

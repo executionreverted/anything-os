@@ -1,14 +1,16 @@
-//! The models this app made from a GGUF file. Nothing in the engine tells an import from a pulled
-//! model, and pulling an import fails ("no such model"), so each import is remembered here with its
-//! file: such a model offers "Re-import from file" instead of an update. Copies and renames carry
-//! the record along; a delete drops it. Kept in the app's state folder.
+//! The models this app made: imports from a GGUF file and custom versions of a model. Nothing in the
+//! engine tells them from a pulled model, and pulling one fails ("no such model"), so each is
+//! remembered here (an import with its file): an import offers "Re-import from file" instead of an
+//! update, a custom version neither. Copies and renames carry the record along; a delete drops it.
+//! Kept in the app's state folder.
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Where an imported model came from.
+/// Where a model made here came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
+    /// The GGUF file of an import; empty for a custom version.
     pub file: String,
     pub system: String,
 }
@@ -39,6 +41,11 @@ impl Imports {
 
     pub fn add(&mut self, name: &str, file: &str, system: &str) {
         self.map.insert(full_name(name), Record { file: file.to_string(), system: system.to_string() });
+    }
+
+    /// A custom version made from another model (nothing to pull or re-import).
+    pub fn add_made(&mut self, name: &str) {
+        self.add(name, "", "");
     }
 
     /// A copy is made from the same file.
@@ -77,7 +84,7 @@ impl Imports {
             .flatten()
             .filter(|(k, _)| crate::names::model_ok(k))
             .filter_map(|(k, r)| {
-                let file = r["file"].as_str()?.to_string();
+                let file = r.as_object().map(|r| r.get("file").and_then(Value::as_str).unwrap_or("").to_string())?;
                 Some((full_name(k), Record { file, system: r["system"].as_str().unwrap_or("").to_string() }))
             })
             .collect();
@@ -134,6 +141,8 @@ mod tests {
         assert_eq!(i.get("tiny2").map(|r| r.system.as_str()), Some("Be brief."));
         assert!(i.remove("tiny2:latest"));
         assert!(!i.remove("tiny2"));
+        i.add_made("reviewer:v1");
+        assert_eq!(i.get("reviewer:v1").map(|r| r.file.as_str()), Some(""));
 
         // Round trip through the file; bad names in the file are dropped.
         let d = std::env::temp_dir().join(format!("os-models-imports-{}", std::process::id()));
