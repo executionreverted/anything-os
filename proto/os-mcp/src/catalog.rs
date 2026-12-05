@@ -193,12 +193,12 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
-        id: "sticky",
-        kit: "sticky",
-        name: ("Sticky note", "Yapışkan not"),
-        about: ("One note on yellow paper, rewritten in place", "Sarı kağıtta tek not, yerinde yeniden yazılır"),
+        id: "notepad",
+        kit: "notes",
+        name: ("Notepad", "Not defteri"),
+        about: ("A page you write on in place, with Markdown", "Yerinde yazılan bir sayfa, Markdown ile"),
         category: "productivity",
-        sizes: &["2x1"],
+        sizes: crate::kits::gallery::NOTEPAD_SIZES,
         params: no_params,
         preview: none,
         plate: Some("yellow"),
@@ -265,17 +265,6 @@ pub const ENTRIES: &[Entry] = &[
         about: ("Add, tick and clear your tasks", "Görevlerini ekle, işaretle, sil"),
         category: "productivity",
         sizes: &["2x2"],
-        params: no_params,
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "quick-notes",
-        kit: "notes",
-        name: ("Quick notes", "Hızlı notlar"),
-        about: ("Short notes saved on this machine", "Bu makinede saklanan kısa notlar"),
-        category: "productivity",
-        sizes: &["2x2", "3x2"],
         params: no_params,
         preview: none,
         plate: None,
@@ -1298,6 +1287,11 @@ pub fn search(query: &str, category: Option<&str>, size: Option<&str>) -> Vec<&'
 /// The entry with this id (a near id is taken too).
 pub fn find(id: &str) -> Result<&'static Entry, String> {
     let by_id = |id: &str| ENTRIES.iter().find(|e| e.id == id);
+    // Entries folded into another keep their ids: the sticky note and the quick notes are the notepad.
+    let id = match id {
+        "sticky" | "quick-notes" => "notepad",
+        other => other,
+    };
     by_id(id).or_else(|| crate::autofix::closest(id, ENTRIES.iter().map(|e| e.id)).and_then(by_id)).ok_or_else(|| {
         let near: Vec<&str> = search(id, None, None).iter().take(5).map(|e| e.id).collect();
         let near = if near.is_empty() { String::new() } else { format!(" (near: {})", near.join(", ")) };

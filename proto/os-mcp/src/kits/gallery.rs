@@ -45,7 +45,6 @@ pub const KITS: &[Kit] = &[
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::List)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
     Kit { id: "brew", about: "a countdown with a play key; label, minutes", params: &[p("label", P::Text), p("minutes", P::Num)], sizes: &["2x1"], build: brew },
-    Kit { id: "sticky", about: "one note on paper, rewritten in place", params: &[p("note", P::Text)], sizes: &["2x1"], build: sticky },
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
@@ -279,25 +278,30 @@ fn launch(cx: &Cx) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sticky: a note on paper; typing a new one and pressing Enter writes over it.
+// Notepad: the tile is a page. It shows the note as Markdown and is written in place: a click opens it
+// on its source, what is typed is kept as it is typed (os-genui note.rs, the shell's autosave), Escape
+// or a click elsewhere leaves it. It scrolls inside, at every size from a strip to a tall page. It is
+// the `notes` kit without a file (kits.rs); the catalog's sticky and quick notes are it, and the kit
+// names `sticky` and `notepad` still find it.
 // ---------------------------------------------------------------------------------------------
 
-fn sticky(cx: &Cx) -> Result<Value, String> {
-    let note = cx.text_or("note", "Water the plants. Call mom about Sunday.", "Çiçekleri sula. Pazar için annemi ara.");
-    // Reading: the note and one icon key. Writing: a text area opened on the note, the caret at its end;
-    // Enter breaks the line, Ctrl+Enter or a click elsewhere keeps it, Escape leaves the old note. (A
-    // horizontal stack, so the estimate takes the larger of the two.)
-    let text = json!({ "type": "Text", "props": { "key": "note", "text": "{{state.note}}", "size": "lg" } });
-    let pencil = el("Button", json!({ "icon": "pencil", "label": cx.t("Edit note", "Notu düzenle"), "do": { "set": { "writing": true, "draft": "=state.note" } } }));
-    let mut reading = row(vec![(10, text), (2, pencil)]);
-    reading["props"]["when"] = json!("!state.writing");
-    let input = json!({ "type": "Input", "props": { "key": "draft", "multiline": true, "placeholder": cx.t("Write, Ctrl+Enter keeps it", "Yaz, Ctrl+Enter kaydeder"), "when": "state.writing",
-        "do": [{ "set": { "note": "=state.draft", "writing": false } }, { "clear": "draft" }],
-        "cancel": [{ "set": { "writing": false } }, { "clear": "draft" }] } });
-    let spec = json!({ "type": "Stack", "props": { "direction": "horizontal" }, "children": [reading, input] });
-    let acts = json!({ "set": { "about": "write the note over the old one", "args": { "text": "text" },
-        "do": [{ "set": { "note": "=data.args.text", "writing": false } }, { "clear": "draft" }] } });
-    Ok(json!({ "title": cx.t("Note", "Not"), "spec": spec, "state": { "note": note, "writing": false }, "acts": acts }))
+/// The notepad's sizes: a strip, the default page, then taller and wider pages.
+pub(crate) const NOTEPAD_SIZES: &[&str] = &["2x2", "2x1", "2x3", "3x2", "3x3", "4x2", "4x3"];
+
+pub(crate) fn notepad(cx: &Cx) -> Result<Value, String> {
+    let note = cx.text("note").unwrap_or_default();
+    let placeholder = cx.text_or("placeholder", "Write here: # heading, - [ ] task", "Buraya yaz: # başlık, - [ ] görev");
+    let page = el("Input", json!({ "key": "note", "multiline": true, "markdown": true, "page": true, "autosave": true, "placeholder": placeholder }));
+    Ok(json!({ "title": cx.t("Notes", "Notlar"), "spec": page, "state": { "note": note }, "acts": notepad_acts(), "user_text": ["note"] }))
+}
+
+/// tile_act on a notepad: write it over, add a line, tick a task.
+pub(crate) fn notepad_acts() -> Value {
+    json!({
+        "set": { "about": "write the whole note over the old one", "text": "note", "op": "set" },
+        "add": { "about": "add a line at the end of the note", "text": "note", "op": "add" },
+        "tick": { "about": "tick or untick a - [ ] task line of the note", "text": "note", "op": "tick" }
+    })
 }
 
 /// A countdown to a moment: the title says what it is, so the face carries only the time left (and the

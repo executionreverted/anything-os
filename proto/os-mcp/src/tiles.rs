@@ -9,7 +9,7 @@ use crate::{attic, brief, history, lang, layout, probe, provenance, recipes, tas
 use serde_json::{json, Value};
 
 /// Bento grid sizes: columns x rows (6-column grid, one row is ~170 px).
-pub const SIZES: &[&str] = &["1x1", "2x1", "3x1", "2x2", "1x2", "3x2", "4x2", "6x1"];
+pub const SIZES: &[&str] = &["1x1", "2x1", "3x1", "2x2", "1x2", "3x2", "4x2", "6x1", "2x3", "3x3", "4x3"];
 pub const MATERIALS: &[&str] = &["glass", "solid", "ceramic"];
 const APPEAR: &[&str] = &["print", "grow", "none"];
 const UPDATE: &[&str] = &["roll", "flash", "none"];

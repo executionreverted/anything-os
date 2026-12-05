@@ -931,6 +931,8 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         "Toggle" => 28.0,
         "Slider" => 44.0,
         "Segmented" => 50.0,
+        // A note fills its box (os-genui note.rs).
+        "Input" if prop(el, "page").as_bool() == Some(true) => visual(54.0),
         "Input" => 54.0,
         "Actions" => 26.0,
         // Records grow with what the user saves, and a keypad's keys fill their box.

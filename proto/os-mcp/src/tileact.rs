@@ -10,7 +10,10 @@
 //!   by element key and item id): {"checklist": true, "op": "toggle" | "untick_all"};
 //! - `do`: the tile's own state operations (os-genui ops.rs: set, toggle, append, remove, clear, submit,
 //!   load) with declared `args` ({"text": "text", "n": "number", "on": "bool"}), read as `data.args.<name>`;
-//! - `key`: a key of the tile's logic (os-logic `key(state, k)`), as if the user pressed it.
+//! - `key`: a key of the tile's logic (os-logic `key(state, k)`), as if the user pressed it;
+//! - `text`: a note the user writes (a string in the state, Markdown): {"text": "note", "op": "set" |
+//!   "add" | "tick"}. set writes it over, add puts a line at its end, tick ticks or unticks the `- [ ]`
+//!   task line that matches `item` (as a list's toggle finds it).
 //!
 //! Applying: the new state is computed here, the version the tile had (with its state) goes into its
 //! history, then state.json and view.json are written in that order, the path render_ui's `state` takes:
@@ -136,6 +139,9 @@ fn kind(s: &str) -> Option<Kind> {
 }
 
 const LIST_OPS: &[&str] = &["add", "toggle", "remove", "clear_done"];
+const TEXT_OPS: &[&str] = &["set", "add", "tick"];
+/// The longest note text an action leaves (characters): older lines go first.
+const NOTE_MAX: usize = 20_000;
 
 /// Checks a tile's `acts` against its program's keys and makes each carry its `args` explicitly (a list
 /// operation's are implied), so the shell can list them without knowing the kinds.
@@ -152,6 +158,15 @@ pub fn check(acts: &Value, keys: &[String]) -> Result<Value, String> {
         }
         let about = a["about"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or(format!("{at}.about: one line saying what it does"))?;
         let mut act = json!({ "about": about.chars().take(80).collect::<String>() });
+        if let Some(key) = a.get("text") {
+            let key = key.as_str().filter(|k| !k.is_empty()).ok_or(format!("{at}.text: the state key of the note"))?;
+            let op = a["op"].as_str().filter(|o| TEXT_OPS.contains(o)).ok_or(format!("{at}.op: one of {}", TEXT_OPS.join(", ")))?;
+            act["text"] = json!(key);
+            act["op"] = json!(op);
+            act["args"] = if op == "tick" { json!({ "item": "text" }) } else { json!({ "text": "text" }) };
+            out.insert(name.clone(), act);
+            continue;
+        }
         if a.get("checklist").is_some() {
             let op = a["op"].as_str().filter(|o| ["toggle", "untick_all"].contains(o)).ok_or(format!("{at}.op: toggle or untick_all"))?;
             act["checklist"] = json!(true);
@@ -292,6 +307,12 @@ pub fn apply(view: &Value, state: &Value, name: &str, args: Option<&Value>, now:
     if act["checklist"] == json!(true) {
         return checklist(view, next, act["op"].as_str().unwrap_or(""), args.get("item").and_then(Value::as_str).unwrap_or(""));
     }
+    if let Some(key) = act["text"].as_str() {
+        let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let (note, line) = note_op(next[key].as_str().unwrap_or(""), act["op"].as_str().unwrap_or(""), &arg("text"), &arg("item"))?;
+        next[key] = json!(note);
+        return Ok((next, line));
+    }
     if let Some(list) = act["list"].as_str() {
         let (field, check) = (act["field"].as_str().unwrap_or("text"), act["check"].as_str().unwrap_or("done"));
         if !next[list].is_array() {
@@ -349,6 +370,62 @@ pub fn apply(view: &Value, state: &Value, name: &str, args: Option<&Value>, now:
         return Err("this action does more than change the tile's state".into());
     }
     Ok((next, format!("ran {name}")))
+}
+
+/// A note action on the note's text: the new text and one line saying what changed.
+fn note_op(note: &str, op: &str, text: &str, item: &str) -> Result<(String, String), String> {
+    let keep = |mut s: String| {
+        let over = s.chars().count().saturating_sub(NOTE_MAX);
+        if over > 0 {
+            let cut = s.char_indices().nth(over).map_or(s.len(), |(i, _)| i);
+            let from = s[cut..].find('\n').map_or(cut, |n| cut + n + 1);
+            s.drain(..from);
+        }
+        s
+    };
+    match op {
+        "set" => Ok((keep(text.to_string()), format!("wrote the note ({} characters)", text.chars().count()))),
+        "add" => {
+            let mut s = note.to_string();
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str(text);
+            Ok((keep(s), format!("added \"{text}\"")))
+        }
+        _ => {
+            // The task lines: "- [ ] text" or "- [x] text" (any bullet, any indent).
+            let lines: Vec<&str> = note.split('\n').collect();
+            let tasks: Vec<(usize, Value)> = lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| {
+                    let t = l.trim_start();
+                    let rest = ["- ", "* ", "+ "].iter().find_map(|b| t.strip_prefix(b))?;
+                    let done = match rest.get(..3)? {
+                        "[ ]" => false,
+                        "[x]" | "[X]" => true,
+                        _ => return None,
+                    };
+                    Some((i, json!({ "text": rest[3..].trim(), "done": done })))
+                })
+                .collect();
+            if tasks.is_empty() {
+                return Err("the note has no - [ ] task lines".into());
+            }
+            let rows: Vec<Value> = tasks.iter().map(|(_, r)| r.clone()).collect();
+            let k = find(&rows, "text", item)?;
+            let (at, row) = &tasks[k];
+            let on = row["done"] != json!(true);
+            let l = lines[*at];
+            let open = l.find('[').unwrap_or(0);
+            let ticked = format!("{}{}{}", &l[..open], if on { "[x]" } else { "[ ]" }, &l[open + 3..]);
+            let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+            out[*at] = ticked;
+            let left = rows.iter().enumerate().filter(|(i, r)| if *i == k { !on } else { r["done"] != json!(true) }).count();
+            Ok((out.join("\n"), format!("{} \"{}\" ({left} open)", if on { "ticked" } else { "unticked" }, row["text"].as_str().unwrap_or(""))))
+        }
+    }
 }
 
 /// The Checklist items of a spec: (element key, item id, text, done by default).
@@ -483,6 +560,34 @@ Ahmet" }, "note": "sticky" })).unwrap();
         assert!(t.starts_with("a b c x") && t.chars().count() == TEXT_MAX && !t.contains('\n'), "{t}");
         assert!(apply(&v, &json!({}), "add", Some(&json!({ "text": " \n " })), 1.0).is_err(), "nothing to add");
         assert!(apply(&v, &json!({}), "add", None, 1.0).unwrap_err().contains("args.text is required"));
+    }
+
+    #[test]
+    fn note_actions_write_add_and_tick_lines() {
+        let acts = json!({
+            "set": { "about": "write it over", "text": "note", "op": "set" },
+            "add": { "about": "add a line", "text": "note", "op": "add" },
+            "tick": { "about": "tick a task", "text": "note", "op": "tick" }
+        });
+        let v = json!({ "acts": check(&acts, &[]).unwrap() });
+        assert_eq!(summary(&v["acts"]), "add(text), set(text), tick(item)");
+        let note = "# Alışveriş\n- [ ] süt\n  - [x] çay\nnot: yarın";
+        let (s, line) = apply(&v, &json!({ "note": note }), "add", Some(&json!({ "text": "Ahmet'i ara 18:00" })), 1.0).unwrap();
+        assert_eq!(s["note"], format!("{note}\nAhmet'i ara 18:00"));
+        assert_eq!(line, "added \"Ahmet'i ara 18:00\"");
+        // A note that ends with a line break gets no empty line; an empty one starts with the line.
+        assert_eq!(apply(&v, &json!({ "note": "a\n" }), "add", Some(&json!({ "text": "b" })), 1.0).unwrap().0["note"], "a\nb");
+        assert_eq!(apply(&v, &json!({}), "add", Some(&json!({ "text": "b" })), 1.0).unwrap().0["note"], "b");
+        // tick finds the task by its text and flips its box on its own line.
+        let (s, line) = apply(&v, &json!({ "note": note }), "tick", Some(&json!({ "item": "SÜT" })), 1.0).unwrap();
+        assert_eq!(s["note"], "# Alışveriş\n- [x] süt\n  - [x] çay\nnot: yarın");
+        assert_eq!(line, "ticked \"süt\" (0 open)");
+        let (s, _) = apply(&v, &s, "tick", Some(&json!({ "item": "çay" })), 1.0).unwrap();
+        assert_eq!(s["note"], "# Alışveriş\n- [x] süt\n  - [ ] çay\nnot: yarın");
+        assert!(apply(&v, &json!({ "note": "no tasks" }), "tick", Some(&json!({ "item": "x" })), 1.0).unwrap_err().contains("no - [ ] task"));
+        let (s, _) = apply(&v, &json!({ "note": note, "other": 1 }), "set", Some(&json!({ "text": "fresh" })), 1.0).unwrap();
+        assert_eq!(s, json!({ "note": "fresh", "other": 1 }));
+        assert!(check(&json!({ "x": { "about": "a", "text": "note", "op": "wipe" } }), &[]).is_err());
     }
 
     #[test]

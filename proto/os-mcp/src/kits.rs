@@ -95,7 +95,7 @@ pub const KITS: &[Kit] = &[
         build: expenses,
     },
     Kit { id: "habits", about: "mark done, today, log", params: &[req("habits", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: habits },
-    Kit { id: "notes", about: "saved notes; file appends to a file", params: &[p("file", P::Text), p("placeholder", P::Text)], sizes: &["2x2", "3x2", "2x1"], build: notes },
+    Kit { id: "notes", about: "a page the user writes in place, Markdown (# heading, - [ ] task); note seeds it; file: each line appended to that file instead", params: &[p("note", P::Text), p("file", P::Text), p("placeholder", P::Text)], sizes: gallery::NOTEPAD_SIZES, build: notes },
     Kit { id: "countdown", about: "time left until to (ISO)", params: &[req("to", P::Text), p("label", P::Text), p("done", P::Text)], sizes: &[], build: countdown },
     Kit { id: "weather", about: "now and the next hours", params: &[req("lat", P::Num), req("lon", P::Num), p("place", P::Text)], sizes: &[], build: weather },
     Kit {
@@ -126,10 +126,20 @@ fn all() -> impl Iterator<Item = &'static Kit> {
 
 pub fn find(id: &str) -> Result<&'static Kit, String> {
     let ids = || all().map(|k| k.id).collect::<Vec<_>>();
+    let id = renamed(id);
     all()
         .find(|k| k.id == id)
         .or_else(|| crate::autofix::closest(id, ids()).and_then(|c| all().find(|k| k.id == c)))
         .ok_or_else(|| format!("unknown kit \"{id}\" ({})", ids().join(", ")))
+}
+
+/// Kits folded into another: the old name finds the kit that does it now (a tile made by `sticky` is
+/// re-expanded as the notes page; its `note` state is the page's).
+pub(crate) fn renamed(id: &str) -> &str {
+    match id {
+        "sticky" | "notepad" => "notes",
+        other => other,
+    }
 }
 
 /// Kits whose source is a shell command: composing a workspace allows url sources only, so the
@@ -617,22 +627,12 @@ fn habits(cx: &Cx) -> Result<Value, String> {
     Ok(d.finish(out, json!([{ "name": "habit", "type": "text", "required": true }])))
 }
 
+/// A page of notes (gallery.rs notepad), or with `file` a line at a time appended to that file.
 fn notes(cx: &Cx) -> Result<Value, String> {
     if let Some(file) = cx.text("file") {
         return Ok(json!({ "title": cx.t("Notes", "Notlar"), "recipe": "quicknote", "fields": { "file": file, "placeholder": cx.text("placeholder") } }));
     }
-    let placeholder = cx.text_or("placeholder", "Write a note", "Not yaz");
-    let form = json!({ "type": "Form", "props": { "key": "draft", "to": "notes", "submit": cx.t("Save", "Kaydet") }, "children": [
-        el("Input", json!({ "key": "text", "placeholder": placeholder }))
-    ] });
-    let list = el("Records", json!({ "key": "notes", "fields": ["text", "ts"], "load": "draft", "delete": true, "empty": cx.t("No notes yet", "Henüz not yok") }));
-    let spec = match (cx.rows(), cx.wide()) {
-        (1, _) => json!({ "type": "Form", "props": { "key": "draft", "to": "notes", "submit": cx.t("Save", "Kaydet") }, "children": [
-            el("Input", json!({ "key": "text", "placeholder": placeholder }))] }),
-        (_, true) => row(vec![(5, form), (7, list)]),
-        _ => col(vec![form, list]),
-    };
-    Ok(json!({ "title": cx.t("Notes", "Notlar"), "spec": spec, "acts": list_acts("notes", "text", None, "note") }))
+    gallery::notepad(cx)
 }
 
 fn countdown(cx: &Cx) -> Result<Value, String> {
@@ -1024,9 +1024,8 @@ mod tests {
             ("tasks", "add(text), clear_done, remove(item), toggle(item)"),
             ("counter", "dec, inc, reset"),
             ("habits", "mark(habit)"),
-            ("notes", "add(text), remove(item)"),
+            ("notes", "add(text), set(text), tick(item)"),
             ("reading", "add(title), clear_done, remove(item), toggle(item)"),
-            ("sticky", "set(text)"),
             ("tally", "dec, inc, reset"),
             ("since", "done_now"),
             ("tick", "toggle(item), untick_all"),

@@ -173,6 +173,9 @@ options), Input. The user's value is kept in the tile's state.json, bound as {{s
 list_ui. on_change state (default) keeps it quietly; on_change agent also sends you one line (Tile 'groceries': \
 the user checked 'Milk' in Groceries.): use it only when you must act on the change. Re-rendering keeps the \
 user's values; pass render_ui state to change them.
+- Text the user writes (a note, a journal): one Input with multiline, markdown, page and autosave true fills \
+the tile, shows Markdown and is edited in place; name its key in user_text. Prefer tile_kit notes. Text or \
+Markdown with markdown:true renders # headings, lists, - [ ] tasks, `code` and links.
 - Next steps: render_ui `actions`, one row of 1-3 chips at the tile's foot, each {label, icon?} and one of prompt \
 (runs through you with the tile referenced), url, file, copy, refresh:true or run (an allowed command). Labels are \
 verbs (Reply, Snooze, Summarize): the obvious next moves, not a menu of everything. More tile-specific steps go in \
