@@ -2,10 +2,10 @@
 //! lossless stream copy and drawtext's escaping.
 //!
 //! The filtergraph is built from typed values only (numbers we format, keys from closed enums);
-//! the one piece of user text, the title, goes through `drawtext_text`, which escapes it for both
-//! of ffmpeg's levels (the option value, then the graph). Paths never enter the graph: each clip is
+//! the user's text (each text over the picture, and the font's name) goes through `drawtext_text`,
+//! which escapes it for both of ffmpeg's levels (the option value, then the graph). Paths never enter the graph: each clip is
 //! an input of its own (`-ss in -t len -i file:<path>`), so its range is a fast, exact input seek.
-use crate::model::{Aspect, Clip, Place, Sound, Timeline};
+use crate::model::{Align, Aspect, Clip, Overlay, Sound, Timeline, Weight};
 use crate::probe::{ff_path, Probe};
 use std::path::{Path, PathBuf};
 
@@ -161,23 +161,58 @@ fn rotate_filter(rotate: u32) -> Option<&'static str> {
     }
 }
 
-fn title_filter(t: &crate::model::Title, size: (u32, u32), font: &str, total: f64) -> Option<String> {
-    let text = drawtext_text(&t.text);
-    if text.is_empty() || t.start >= total {
+/// The font drawtext asks fontconfig for: the UI's family at the text's weight
+/// (`Inter:weight=bold`), escaped like the text.
+fn font_pattern(family: &str, weight: Weight) -> String {
+    drawtext_text(&format!("{family}:weight={}", weight.key()))
+}
+
+/// A text's opacity over time as drawtext's `alpha` expression, the arithmetic of
+/// `Overlay::alpha_at`: the smaller of 1 and its fades' ramps. None without fades.
+fn alpha_expr(o: &Overlay) -> Option<String> {
+    let mut terms = Vec::new();
+    if o.fade_in > 0.0 {
+        terms.push(format!("(t-{})/{}", f3(o.start), f3(o.fade_in)));
+    }
+    if o.fade_out > 0.0 {
+        terms.push(format!("({}-t)/{}", f3(o.end()), f3(o.fade_out)));
+    }
+    if terms.is_empty() {
         return None;
     }
-    let (s, e) = (t.start.max(0.0), (t.start + t.duration).min(total));
-    let fontsize = ((size.1.min(size.0) as f64) * 0.075).round().max(10.0) as u32;
-    let y = match t.place {
-        Place::Top => "h*0.08",
-        Place::Center => "(h-text_h)/2",
-        Place::Bottom => "h*0.88-text_h",
+    Some(terms.into_iter().fold("1".to_string(), |acc, t| format!("min({acc}\\,{t})")))
+}
+
+/// One text's drawtext on a `w`×`h` frame: where `Overlay::place` puts it (the viewer draws it from
+/// the same numbers), shown between its start and end. None when it has no words or starts after
+/// the cut.
+pub fn text_filter(o: &Overlay, (w, h): (u32, u32), family: &str, total: f64) -> Option<String> {
+    let text = drawtext_text(&o.text);
+    if text.is_empty() || o.start >= total {
+        return None;
+    }
+    let p = o.place(w as f64, h as f64);
+    let fontsize = p.font.round().max(4.0) as u32;
+    let x = match o.align {
+        Align::Left => f3(p.x),
+        Align::Center => format!("{}-text_w/2", f3(p.x)),
+        Align::Right => format!("{}-text_w", f3(p.x)),
     };
-    let (s3, e3) = (f3(s), f3(e));
-    Some(format!(
-        "drawtext=font={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=white:shadowcolor=black@0.45:shadowx=0:shadowy=2:x=(w-text_w)/2:y={y}:enable=between(t\\,{s3}\\,{e3}):alpha=min(1\\,min((t-{s3})/0.4\\,({e3}-t)/0.4))",
-        drawtext_text(font)
-    ))
+    let mut f = format!(
+        "drawtext=font={}:text={text}:expansion=none:fontsize={fontsize}:fontcolor=0x{:06x}:x={x}:y={}-text_h/2",
+        font_pattern(family, o.weight),
+        o.ink.rgb(),
+        f3(p.y)
+    );
+    if o.plate {
+        let (c, a) = o.ink.plate();
+        f += &format!(":box=1:boxcolor=0x{c:06x}@{a}:boxborderw={}", p.pad.round().max(1.0) as u32);
+    }
+    f += &format!(":enable=between(t\\,{}\\,{})", f3(o.start.max(0.0)), f3(o.end().min(total)));
+    if let Some(a) = alpha_expr(o) {
+        f += &format!(":alpha={a}");
+    }
+    Some(f)
 }
 
 /// What a sound chain needs to know about a clip's source.
@@ -250,15 +285,14 @@ pub fn filtergraph(tl: &Timeline, sources: &[Probe], preset: Preset, enc: Encode
         parts.push(format!("{ins}concat=n={n}:v={}:a={}{outs}", video as u8, clip_sound as u8));
     }
     if video {
-        let mut post = Vec::new();
+        // The texts in the order they were added (a later one over an earlier one), then the cut's
+        // fades over the whole picture, words included.
+        let mut post: Vec<String> = tl.fx.texts.iter().filter_map(|o| text_filter(o, (w, h), font, total)).collect();
         if tl.fx.fade_in > 0.0 {
             post.push(format!("fade=t=in:st=0.000:d={}", f3(tl.fx.fade_in)));
         }
         if tl.fx.fade_out > 0.0 {
             post.push(format!("fade=t=out:st={}:d={}", f3((total - tl.fx.fade_out).max(0.0)), f3(tl.fx.fade_out)));
-        }
-        if let Some(t) = &tl.fx.title {
-            post.extend(title_filter(t, (w, h), font, total));
         }
         if preset == Preset::Gif {
             let head = if post.is_empty() { String::new() } else { format!("{},", post.join(",")) };
@@ -488,7 +522,7 @@ fn writable(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Fx, Title};
+    use crate::model::Fx;
     use crate::probe::tests::fixture;
 
     fn sources() -> Vec<Probe> {
@@ -516,6 +550,131 @@ mod tests {
         assert_eq!(drawtext_text("100% 5:00"), r"100% 5\\:00");
         assert_eq!(drawtext_text("  two\nlines\t "), "twolines");
         assert_eq!(drawtext_text("Ünïcode ✓"), "Ünïcode ✓");
+    }
+
+    /// One `av_get_token` pass as ffmpeg reads a value: up to an unescaped terminator outside quotes,
+    /// `\x` is x, `'...'` is literal. Returns the token and what is left from the terminator on.
+    fn get_token<'a>(s: &'a str, terms: &[char]) -> (String, &'a str) {
+        let mut out = String::new();
+        let mut it = s.char_indices().peekable();
+        let mut quoted = false;
+        while let Some((i, c)) = it.next() {
+            if quoted {
+                if c == '\'' {
+                    quoted = false;
+                } else {
+                    out.push(c);
+                }
+            } else if c == '\\' {
+                if let Some((_, n)) = it.next() {
+                    out.push(n);
+                }
+            } else if c == '\'' {
+                quoted = true;
+            } else if terms.contains(&c) {
+                return (out, &s[i..]);
+            } else {
+                out.push(c);
+            }
+        }
+        (out, "")
+    }
+
+    #[test]
+    fn nasty_texts_come_back_whole_through_both_parsers() {
+        let nasty = [
+            "It's 5:00",
+            r"C:\Users\me\a'b",
+            "100% done %{pts} %{localtime}",
+            "[x],y;z",
+            r#"say "hi", then 'bye'"#,
+            r"\\server\share:\'",
+            "a:b:c::d",
+            "''''",
+            r"ends with a backslash \",
+            "=key=value=",
+            "Ünïcode ✓ 日本語 🎬",
+            "tab\there",
+        ];
+        for s in nasty {
+            let esc = drawtext_text(s);
+            // The graph's parser: the whole value is one filter argument (no , ; [ ] left bare)...
+            let (level1, rest) = get_token(&esc, &['[', ']', ',', ';']);
+            assert_eq!(rest, "", "{s:?}: the graph would cut the value at {rest:?}");
+            // ...then the option parser: one value (no bare :), which is the text.
+            let (text, rest) = get_token(&level1, &[':']);
+            assert_eq!(rest, "", "{s:?}: the option parser would cut it at {rest:?}");
+            let want: String = s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+            assert_eq!(text, want, "{s:?} came back as {text:?}");
+        }
+    }
+
+    fn texts3() -> Timeline {
+        let mut t = Timeline::new();
+        t.add(0, 0.0, 6.0, 1.0);
+        // Three texts that overlap in time, each with its own look.
+        t.add_text(Overlay::new("Day one: it's 5:00", 0.5, 3.0, 0.5, 0.85));
+        let mut b = Overlay::new("[ok], 100%; done", 1.0, 2.0, 0.05, 0.1);
+        (b.align, b.size, b.ink, b.weight, b.plate, b.fade_in) = (Align::Left, 0.05, crate::model::Ink::Yellow, Weight::Bold, true, 0.0);
+        t.add_text(b);
+        let mut c = Overlay::new(r"C:\path", 2.0, 4.0, 0.95, 0.5);
+        (c.align, c.ink, c.weight, c.fade_in, c.fade_out) = (Align::Right, crate::model::Ink::Black, Weight::Regular, 0.5, 0.0);
+        t.add_text(c);
+        t
+    }
+
+    #[test]
+    fn three_overlapping_texts_golden() {
+        let t = texts3();
+        let g = filtergraph(&t, &sources(), Preset::High, Encoder::X264, "Inter");
+        let tail = &g[g.find("[vc]drawtext").unwrap() + 4..g.find("[vout]").unwrap() + 6];
+        assert_eq!(
+            tail,
+            "drawtext=font=Inter\\\\:weight=medium:text=Day one\\\\: it\\\\\\'s 5\\\\:00:expansion=none:fontsize=54:fontcolor=0xffffff:x=640.000-text_w/2:y=612.000-text_h/2\
+             :enable=between(t\\,0.500\\,3.500):alpha=min(min(1\\,(t-0.500)/0.300)\\,(3.500-t)/0.300),\
+             drawtext=font=Inter\\\\:weight=bold:text=\\[ok\\]\\, 100%\\; done:expansion=none:fontsize=36:fontcolor=0xffd23f:x=64.000:y=72.000-text_h/2\
+             :box=1:boxcolor=0x000000@0.55:boxborderw=11:enable=between(t\\,1.000\\,3.000):alpha=min(1\\,(3.000-t)/0.300),\
+             drawtext=font=Inter\\\\:weight=regular:text=C\\\\:\\\\\\\\path:expansion=none:fontsize=54:fontcolor=0x111111:x=1216.000-text_w:y=360.000-text_h/2\
+             :enable=between(t\\,2.000\\,6.000):alpha=min(1\\,(t-2.000)/0.500)[vout]"
+        );
+        // A text with no words, or after the cut, draws nothing.
+        let mut t2 = texts3();
+        t2.fx.texts[0].text = "   ".into();
+        t2.fx.texts[1].start = 7.0;
+        let g2 = filtergraph(&t2, &sources(), Preset::High, Encoder::X264, "Inter");
+        assert_eq!(g2.matches("drawtext=").count(), 1);
+        // Texts are effects: no stream copy.
+        assert_eq!(copy_check(&t, &sources(), &[vec![0.0]], Preset::Share), Err("copy_effects"));
+    }
+
+    #[test]
+    fn the_viewer_places_texts_where_the_export_does() {
+        // The viewer draws the cropped picture at some size; the export writes it at another. Both
+        // come from `Overlay::place`, so one is the other scaled.
+        let t = texts3();
+        let s = sources();
+        for (aspect, preset) in [(Aspect::Source, Preset::High), (Aspect::Square, Preset::Share), (Aspect::Tall, Preset::Gif)] {
+            let mut t = t.clone();
+            t.fx.aspect = aspect;
+            let (w, h) = out_size(&t, &s, preset);
+            // The viewer: the crop of the shown frame, fitted into a 900×500 stage.
+            let (cw, ch, _, _) = crop_rect(1280, 720, aspect);
+            let k = (900.0 / cw as f64).min(500.0 / ch as f64);
+            let (vw, vh) = (cw as f64 * k, ch as f64 * k);
+            for o in &t.fx.texts {
+                let view = o.place(vw, vh);
+                let file = o.place(w as f64, h as f64);
+                let scale = w as f64 / vw;
+                // Even sizes may round the frame by a pixel: within that.
+                let near = |a: f64, b: f64| (a * scale - b).abs() <= 1.0 + b * 0.004;
+                assert!(near(view.x, file.x) && near(view.y, file.y) && near(view.font, file.font) && near(view.pad, file.pad), "{aspect:?} {preset:?} {view:?} vs {file:?}");
+                assert_eq!(view.ax, file.ax);
+                // And the export says exactly those numbers.
+                let f = text_filter(o, (w, h), "Inter", t.duration()).unwrap();
+                assert!(f.contains(&format!(":x={}", f3(file.x))) && f.contains(&format!(":y={}-text_h/2", f3(file.y))), "{f}");
+                assert!(f.contains(&format!(":fontsize={}:", file.font.round() as u32)), "{f}");
+            }
+        }
     }
 
     #[test]
@@ -564,16 +723,17 @@ mod tests {
     fn high_with_every_effect_golden() {
         let mut t = Timeline::new();
         t.add(0, 0.0, 6.0, 1.0);
-        t.fx =
-            Fx { aspect: Aspect::Tall, rotate: 180, fade_in: 0.5, fade_out: 1.0, title: Some(Title { text: "It's 5:00".into(), start: 1.0, duration: 3.0, place: Place::Bottom }), sound: Sound::Keep };
+        t.fx = Fx { aspect: Aspect::Tall, rotate: 180, fade_in: 0.5, fade_out: 1.0, texts: Vec::new(), sound: Sound::Keep };
+        t.add_text(Overlay::new("It's 5:00", 1.0, 3.0, 0.5, 0.85));
         let g = filtergraph(&t, &sources(), Preset::High, Encoder::X264, "Inter");
         assert_eq!(
             g,
             "[0:v:0]setpts=PTS-STARTPTS,hflip,vflip,crop=406:720:437:0,scale=406:720:force_original_aspect_ratio=decrease,pad=406:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30/1,format=yuv420p[v0];\
              [0:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=6.000[a0];\
              [v0][a0]concat=n=1:v=1:a=1[vc][ac];\
-             [vc]fade=t=in:st=0.000:d=0.500,fade=t=out:st=5.000:d=1.000,\
-             drawtext=font=Inter:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=white:shadowcolor=black@0.45:shadowx=0:shadowy=2:x=(w-text_w)/2:y=h*0.88-text_h:enable=between(t\\,1.000\\,4.000):alpha=min(1\\,min((t-1.000)/0.4\\,(4.000-t)/0.4))[vout];\
+             [vc]drawtext=font=Inter\\\\:weight=medium:text=It\\\\\\'s 5\\\\:00:expansion=none:fontsize=30:fontcolor=0xffffff:x=203.000-text_w/2:y=612.000-text_h/2\
+             :enable=between(t\\,1.000\\,4.000):alpha=min(min(1\\,(t-1.000)/0.300)\\,(4.000-t)/0.300),\
+             fade=t=in:st=0.000:d=0.500,fade=t=out:st=5.000:d=1.000[vout];\
              [ac]afade=t=in:st=0.000:d=0.500,afade=t=out:st=5.000:d=1.000[aout]"
         );
         let a = encode_argv(&t, &sources(), Preset::High, Encoder::X264, "Inter", &out());
@@ -729,7 +889,6 @@ mod tests {
 #[cfg(test)]
 mod dump {
     use super::*;
-    use crate::model::Title;
     use crate::probe::tests::fixture;
 
     #[test]
@@ -756,7 +915,10 @@ mod dump {
         fx.fx.rotate = 90;
         fx.fx.fade_in = 0.5;
         fx.fx.fade_out = 1.0;
-        fx.fx.title = Some(Title { text: "It's 5:00, [ok]; 100% \\ done".into(), start: 0.5, duration: 2.0, place: Place::Bottom });
+        fx.add_text(Overlay::new("It's 5:00, [ok]; 100% \\ done", 0.5, 2.0, 0.5, 0.85));
+        let mut b = Overlay::new("C:\\path 'quoted' %{pts}", 1.0, 2.0, 0.05, 0.1);
+        (b.align, b.plate, b.weight) = (Align::Left, true, Weight::Bold);
+        fx.add_text(b);
         lines.push(encode_argv(&fx, &s, Preset::High, Encoder::X264, "Inter", &o("high.mp4")));
         let mut au = t.clone();
         au.fx.sound = Sound::Replace(s[0].path.clone());

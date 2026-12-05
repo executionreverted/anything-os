@@ -24,8 +24,10 @@ pub const TOOLS: &[Tool] = &[Tool {
          nothing itself. The user is asked first. `edits` is an os-cut edit list: {\"version\": 1, \"sources\": \
          [absolute paths; default [path]], \"clips\": [{\"source\": index, \"in\": s, \"out\": s, \"speed\": 0.5-2}] \
          (source seconds, in timeline order; default every source whole), \"aspect\": \"source\"|\"16:9\"|\"9:16\"|\"1:1\", \
-         \"rotate\": 0|90|180|270, \"fade\": {\"in\": s, \"out\": s} (0-10), \"title\": {\"text\", \"start\", \"duration\" \
-         (0.5-60), \"place\": \"top\"|\"center\"|\"bottom\"}, \"audio\": \"keep\"|\"mute\"|{\"replace\": path}, \"note\": \
+         \"rotate\": 0|90|180|270, \"fade\": {\"in\": s, \"out\": s} (0-10), \"texts\": [up to 32 of {\"text\", \"start\", \
+         \"duration\" (0.2-600), \"x\", \"y\" (0-1 of the frame), \"size\" (0.03-0.25 of the short side), \"color\": \
+         \"white\"|\"black\"|\"yellow\"|\"red\"|\"blue\", \"weight\": \"regular\"|\"medium\"|\"bold\", \"align\": \
+         \"left\"|\"center\"|\"right\", \"plate\": bool, \"fade\": {\"in\": s, \"out\": s} (0-3)}], \"audio\": \"keep\"|\"mute\"|{\"replace\": path}, \"note\": \
          one line for the user}. Unknown keys are refused; ranges are checked against each source's length."
             .into()
     },

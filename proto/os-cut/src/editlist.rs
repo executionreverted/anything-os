@@ -13,7 +13,11 @@
 //!   "aspect": "9:16",
 //!   "rotate": 0,
 //!   "fade": { "in": 0.5, "out": 1.0 },
-//!   "title": { "text": "Summer", "start": 0, "duration": 3, "place": "bottom" },
+//!   "texts": [
+//!     { "text": "Summer", "start": 0, "duration": 3, "x": 0.5, "y": 0.85 },
+//!     { "text": "Day one", "start": 1, "duration": 2, "x": 0.05, "y": 0.1, "align": "left",
+//!       "size": 0.05, "color": "yellow", "weight": "bold", "plate": true, "fade": { "in": 0, "out": 0.5 } }
+//!   ],
 //!   "audio": "keep",
 //!   "note": "Tightened the intro and made it vertical for a story."
 //! }
@@ -25,8 +29,15 @@
 //! - `aspect`: "source" (default), "16:9", "9:16" or "1:1" (a centred crop).
 //! - `rotate`: clockwise degrees, 0, 90, 180 or 270.
 //! - `fade`: seconds of fade from and to black (and silence), each 0 to 10.
-//! - `title`: text (1 to 120 characters, one line) over the picture from `start` for `duration`
-//!   seconds (0.5 to 60), `place` "top", "center" (default) or "bottom".
+//! - `texts`: at most 32 texts over the picture, each `text` (1 to 120 characters, one line) from
+//!   `start` for `duration` seconds (0.2 to 600, default 3); `x`, `y` the anchor in the frame (0 to 1,
+//!   default 0.5 and 0.85): `align` "left", "center" (default) or "right" puts that side of the words
+//!   on x, y is their middle; `size` the font size as a share of the frame's short side (0.03 to 0.25,
+//!   default 0.075); `color` "white" (default), "black", "yellow", "red" or "blue"; `weight`
+//!   "regular", "medium" (default) or "bold"; `plate` a backing plate (default false); `fade` its own
+//!   fade in and out (0 to 3 s each, default 0.3).
+//! - `title`: the older single text, `{ text, start, duration, place: "top"|"center"|"bottom" }`;
+//!   read as one more text.
 //! - `audio`: "keep" (default), "mute", or `{ "replace": "/abs/path/song.mp3" }`.
 //! - `note`: one line for the user about what the edits do (at most 500 characters).
 //!
@@ -44,6 +55,12 @@ pub const FADE_MAX: f64 = 10.0;
 pub const ASPECTS: &[&str] = &["source", "16:9", "9:16", "1:1"];
 pub const PLACES: &[&str] = &["top", "center", "bottom"];
 pub const ROTATIONS: &[u32] = &[0, 90, 180, 270];
+pub const MAX_TEXTS: usize = 32;
+pub const COLORS: &[&str] = &["white", "black", "yellow", "red", "blue"];
+pub const WEIGHTS: &[&str] = &["regular", "medium", "bold"];
+pub const ALIGNS: &[&str] = &["left", "center", "right"];
+pub const TEXT_SIZE: (f64, f64) = (0.03, 0.25);
+pub const TEXT_FADE_MAX: f64 = 3.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditList {
@@ -53,7 +70,8 @@ pub struct EditList {
     pub rotate: u32,
     pub fade_in: f64,
     pub fade_out: f64,
-    pub title: Option<TitleSpec>,
+    /// The texts over the picture (an older list's `title` comes first).
+    pub texts: Vec<TextSpec>,
     pub audio: AudioSpec,
     pub note: String,
 }
@@ -68,11 +86,35 @@ pub struct ClipSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct TitleSpec {
+pub struct TextSpec {
     pub text: String,
     pub start: f64,
     pub duration: f64,
-    pub place: String,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub color: String,
+    pub weight: String,
+    pub align: String,
+    pub plate: bool,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+impl TextSpec {
+    /// A text with the defaults.
+    pub fn new(text: impl Into<String>, start: f64, duration: f64) -> Self {
+        Self { text: text.into(), start, duration, x: 0.5, y: 0.85, size: 0.075, color: "white".into(), weight: "medium".into(), align: "center".into(), plate: false, fade_in: 0.3, fade_out: 0.3 }
+    }
+}
+
+/// Where an older list's title `place` puts the text's middle.
+pub fn place_y(place: &str) -> f64 {
+    match place {
+        "top" => 0.12,
+        "bottom" => 0.85,
+        _ => 0.5,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,10 +166,92 @@ fn line(v: &Value, at: &str, max: usize, empty_ok: bool) -> Result<String, Strin
     Ok(s)
 }
 
+/// A number within `lo..=hi`, or `default` when left out.
+fn ranged(o: &Map<String, Value>, key: &str, at: &str, (lo, hi): (f64, f64), default: f64) -> Result<f64, String> {
+    match o.get(key) {
+        None => Ok(default),
+        Some(x) => {
+            let n = number(x, &format!("{at}{key}"))?;
+            if !(lo..=hi).contains(&n) {
+                return Err(format!("{at}{key}: {lo} to {hi}"));
+            }
+            Ok(n)
+        }
+    }
+}
+
+/// One of `allowed`, or `default` when left out.
+fn one_of(o: &Map<String, Value>, key: &str, at: &str, allowed: &[&str], default: &str) -> Result<String, String> {
+    match o.get(key) {
+        None => Ok(default.to_string()),
+        Some(v) => {
+            let s = v.as_str().unwrap_or("");
+            if !allowed.contains(&s) {
+                return Err(format!("{at}{key}: one of {}", allowed.join(", ")));
+            }
+            Ok(s.to_string())
+        }
+    }
+}
+
+/// One entry of `texts`.
+fn text_spec(v: &Value, at: &str) -> Result<TextSpec, String> {
+    let o = v.as_object().ok_or_else(|| format!("{at}: must be an object"))?;
+    let dot = format!("{at}.");
+    only_keys(o, &dot, &["text", "start", "duration", "x", "y", "size", "color", "weight", "align", "plate", "fade"])?;
+    let text = line(o.get("text").unwrap_or(&Value::Null), &format!("{at}.text"), TITLE_MAX, false)?;
+    let mut t = TextSpec::new(text, ranged(o, "start", &dot, (0.0, 86400.0), 0.0)?, ranged(o, "duration", &dot, (0.2, 600.0), 3.0)?);
+    t.x = ranged(o, "x", &dot, (0.0, 1.0), t.x)?;
+    t.y = ranged(o, "y", &dot, (0.0, 1.0), t.y)?;
+    t.size = ranged(o, "size", &dot, TEXT_SIZE, t.size)?;
+    t.color = one_of(o, "color", &dot, COLORS, &t.color)?;
+    t.weight = one_of(o, "weight", &dot, WEIGHTS, &t.weight)?;
+    t.align = one_of(o, "align", &dot, ALIGNS, &t.align)?;
+    if let Some(p) = o.get("plate") {
+        t.plate = p.as_bool().ok_or_else(|| format!("{at}.plate: true or false"))?;
+    }
+    if let Some(f) = o.get("fade") {
+        let fo = f.as_object().ok_or_else(|| format!("{at}.fade: must be an object {{\"in\", \"out\"}}"))?;
+        let fdot = format!("{at}.fade.");
+        only_keys(fo, &fdot, &["in", "out"])?;
+        t.fade_in = ranged(fo, "in", &fdot, (0.0, TEXT_FADE_MAX), t.fade_in)?;
+        t.fade_out = ranged(fo, "out", &fdot, (0.0, TEXT_FADE_MAX), t.fade_out)?;
+    }
+    Ok(t)
+}
+
+/// An older list's single `title`, as a text.
+fn legacy_title(v: &Value) -> Result<TextSpec, String> {
+    let o = v.as_object().ok_or("title: must be an object")?;
+    only_keys(o, "title.", &["text", "start", "duration", "place"])?;
+    let text = line(o.get("text").unwrap_or(&Value::Null), "title.text", TITLE_MAX, false)?;
+    let start = match o.get("start") {
+        None => 0.0,
+        Some(x) => number(x, "title.start")?,
+    };
+    if start < 0.0 {
+        return Err("title.start: must be 0 or more".into());
+    }
+    let duration = match o.get("duration") {
+        None => 3.0,
+        Some(x) => number(x, "title.duration")?,
+    };
+    if !(0.5..=60.0).contains(&duration) {
+        return Err("title.duration: 0.5 to 60 seconds".into());
+    }
+    let place = one_of(o, "place", "title.", PLACES, "center")?;
+    // The old title faded over 0.4 s at each end.
+    let mut t = TextSpec::new(text, start, duration);
+    t.y = place_y(&place);
+    t.fade_in = 0.4;
+    t.fade_out = 0.4;
+    Ok(t)
+}
+
 /// Reads and checks an edit list. `durations` (seconds per source, when known) bounds the clips.
 pub fn parse(v: &Value, durations: Option<&[f64]>) -> Result<EditList, String> {
     let obj = v.as_object().ok_or("the edit list must be a JSON object")?;
-    only_keys(obj, "", &["version", "sources", "clips", "aspect", "rotate", "fade", "title", "audio", "note"])?;
+    only_keys(obj, "", &["version", "sources", "clips", "aspect", "rotate", "fade", "texts", "title", "audio", "note"])?;
     if let Some(ver) = obj.get("version") {
         if ver.as_u64() != Some(VERSION) {
             return Err(format!("version: only {VERSION} is understood"));
@@ -236,39 +360,23 @@ pub fn parse(v: &Value, durations: Option<&[f64]>) -> Result<EditList, String> {
             }
         }
     }
-    let title = match obj.get("title") {
-        None | Some(Value::Null) => None,
-        Some(t) => {
-            let o = t.as_object().ok_or("title: must be an object")?;
-            only_keys(o, "title.", &["text", "start", "duration", "place"])?;
-            let text = line(o.get("text").unwrap_or(&Value::Null), "title.text", TITLE_MAX, false)?;
-            let start = match o.get("start") {
-                None => 0.0,
-                Some(x) => number(x, "title.start")?,
-            };
-            if start < 0.0 {
-                return Err("title.start: must be 0 or more".into());
+    let mut texts = Vec::new();
+    match obj.get("title") {
+        None | Some(Value::Null) => {}
+        Some(t) => texts.push(legacy_title(t)?),
+    }
+    match obj.get("texts") {
+        None | Some(Value::Null) => {}
+        Some(list) => {
+            let list = list.as_array().ok_or("texts: must be a list")?;
+            for (i, t) in list.iter().enumerate() {
+                texts.push(text_spec(t, &format!("texts[{i}]"))?);
             }
-            let duration = match o.get("duration") {
-                None => 3.0,
-                Some(x) => number(x, "title.duration")?,
-            };
-            if !(0.5..=60.0).contains(&duration) {
-                return Err("title.duration: 0.5 to 60 seconds".into());
-            }
-            let place = match o.get("place") {
-                None => "center".to_string(),
-                Some(p) => {
-                    let p = p.as_str().unwrap_or("");
-                    if !PLACES.contains(&p) {
-                        return Err(format!("title.place: one of {}", PLACES.join(", ")));
-                    }
-                    p.to_string()
-                }
-            };
-            Some(TitleSpec { text, start, duration, place })
         }
-    };
+    }
+    if texts.len() > MAX_TEXTS {
+        return Err(format!("texts: at most {MAX_TEXTS}"));
+    }
     let audio = match obj.get("audio") {
         None => AudioSpec::Keep,
         Some(Value::String(s)) if s == "keep" => AudioSpec::Keep,
@@ -283,7 +391,7 @@ pub fn parse(v: &Value, durations: Option<&[f64]>) -> Result<EditList, String> {
         None => String::new(),
         Some(n) => line(n, "note", NOTE_MAX, true)?,
     };
-    Ok(EditList { sources, clips, aspect, rotate, fade_in, fade_out, title, audio, note })
+    Ok(EditList { sources, clips, aspect, rotate, fade_in, fade_out, texts, audio, note })
 }
 
 impl EditList {
@@ -313,8 +421,19 @@ impl EditList {
         if self.fade_in > 0.0 || self.fade_out > 0.0 {
             v["fade"] = json!({ "in": round3(self.fade_in), "out": round3(self.fade_out) });
         }
-        if let Some(t) = &self.title {
-            v["title"] = json!({ "text": t.text, "start": round3(t.start), "duration": round3(t.duration), "place": t.place });
+        if !self.texts.is_empty() {
+            let texts: Vec<Value> = self
+                .texts
+                .iter()
+                .map(|t| {
+                    json!({
+                        "text": t.text, "start": round3(t.start), "duration": round3(t.duration), "x": round3(t.x), "y": round3(t.y),
+                        "size": round3(t.size), "color": t.color, "weight": t.weight, "align": t.align, "plate": t.plate,
+                        "fade": { "in": round3(t.fade_in), "out": round3(t.fade_out) }
+                    })
+                })
+                .collect();
+            v["texts"] = json!(texts);
         }
         match &self.audio {
             AudioSpec::Keep => {}
@@ -345,6 +464,10 @@ mod tests {
             "rotate": 90,
             "fade": { "in": 0.5, "out": 1 },
             "title": { "text": "  Summer  ", "start": 0, "duration": 3, "place": "bottom" },
+            "texts": [
+                { "text": "Day one", "start": 1, "duration": 2, "x": 0.05, "y": 0.1, "align": "left", "size": 0.05, "color": "yellow", "weight": "bold", "plate": true, "fade": { "in": 0, "out": 0.5 } },
+                { "text": "Pier" }
+            ],
             "audio": { "replace": "/m/song.mp3" },
             "note": "Vertical story cut."
         })
@@ -358,9 +481,24 @@ mod tests {
         assert_eq!(e.aspect, "9:16");
         assert_eq!(e.rotate, 90);
         assert_eq!((e.fade_in, e.fade_out), (0.5, 1.0));
-        assert_eq!(e.title.as_ref().unwrap().text, "Summer");
+        assert_eq!(e.texts.len(), 3);
+        assert_eq!(e.texts[1].color, "yellow");
+        assert_eq!((e.texts[1].x, e.texts[1].plate, e.texts[1].fade_in), (0.05, true, 0.0));
+        assert_eq!(e.texts[2], TextSpec::new("Pier", 0.0, 3.0));
         assert_eq!(e.audio, AudioSpec::Replace("/m/song.mp3".into()));
         assert_eq!(parse(&e.to_json(), None).unwrap(), e);
+        // Written back, the old title is one of the texts.
+        assert!(e.to_json().get("title").is_none());
+    }
+
+    #[test]
+    fn an_old_single_title_reads_as_one_text() {
+        let e = parse(&json!({ "sources": ["/v/a.mp4"], "title": { "text": "  Summer  ", "start": 1, "duration": 3, "place": "bottom" } }), None).unwrap();
+        assert_eq!(e.texts.len(), 1);
+        let t = &e.texts[0];
+        assert_eq!((t.text.as_str(), t.start, t.duration, t.x, t.y, t.align.as_str()), ("Summer", 1.0, 3.0, 0.5, 0.85, "center"));
+        assert_eq!((t.fade_in, t.fade_out), (0.4, 0.4));
+        assert_eq!(parse(&json!({ "sources": ["/v/a.mp4"], "title": { "text": "Hi", "place": "top" } }), None).unwrap().texts[0].y, 0.12);
     }
 
     #[test]
@@ -392,6 +530,13 @@ mod tests {
         assert!(err(|v| v["title"]["text"] = json!("x".repeat(121))).starts_with("title.text"));
         assert!(err(|v| v["title"]["text"] = json!("   ")).starts_with("title.text"));
         assert!(err(|v| v["title"]["place"] = json!("left")).starts_with("title.place"));
+        assert!(err(|v| v["texts"][0]["x"] = json!(1.5)).starts_with("texts[0].x: 0 to 1"));
+        assert!(err(|v| v["texts"][0]["color"] = json!("pink")).starts_with("texts[0].color: one of"));
+        assert!(err(|v| v["texts"][1]["text"] = json!("")).starts_with("texts[1].text"));
+        assert!(err(|v| v["texts"][0]["fade"]["in"] = json!(9)).starts_with("texts[0].fade.in"));
+        assert!(err(|v| v["texts"][0]["plate"] = json!("yes")).starts_with("texts[0].plate"));
+        assert!(err(|v| v["texts"][0]["colour"] = json!("red")).starts_with("texts[0].colour: unknown key"));
+        assert!(err(|v| v["texts"] = Value::Array(vec![json!({ "text": "x" }); 33])).starts_with("texts: at most"));
         assert!(err(|v| v["audio"] = json!("loud")).starts_with("audio"));
         assert!(err(|v| v["audio"] = json!({ "replace": "song.mp3" })).starts_with("audio.replace: must be an absolute path"));
         assert!(err(|v| v["sources"][0] = json!("relative.mp4")).starts_with("sources[0]"));

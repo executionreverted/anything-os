@@ -1,5 +1,5 @@
 //! The edit model: one main track of clips (each a range of a source at a speed) and the effects
-//! over the whole cut (aspect, rotation, fades, a title, the sound). Every change goes through `Doc`,
+//! over the whole cut (aspect, rotation, fades, the texts over the picture, the sound). Every change goes through `Doc`,
 //! which keeps the undo and redo stacks as whole snapshots (a cut is small).
 use std::path::PathBuf;
 
@@ -73,37 +73,285 @@ impl Aspect {
     }
 }
 
+/// The shortest a text may stay on screen, in timeline seconds.
+pub const TEXT_MIN_LEN: f64 = 0.2;
+/// A text's size: its font size as a share of the frame's short side.
+pub const TEXT_SIZE_MIN: f64 = 0.03;
+pub const TEXT_SIZE_MAX: f64 = 0.25;
+pub const TEXT_SIZE: f64 = 0.075;
+/// A text's own fades, at most.
+pub const TEXT_FADE_MAX: f64 = 3.0;
+pub const TEXT_FADE: f64 = 0.3;
+/// How long a new text stays, at most.
+pub const TEXT_LEN: f64 = 3.0;
+/// The safe margin: the share of the frame kept clear at each side (texts snap to it).
+pub const SAFE: f64 = 0.05;
+/// The backing plate's padding around the words, as a share of the font size.
+pub const PLATE_PAD: f64 = 0.3;
+/// The longest text, in characters (the edit list's limit too).
+pub const TEXT_MAX: usize = 120;
+
+/// A text's colour: a small set that does not follow the theme (it is burned into the picture).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Place {
-    Top,
+pub enum Ink {
     #[default]
-    Center,
-    Bottom,
+    White,
+    Black,
+    Yellow,
+    Red,
+    Blue,
 }
 
-impl Place {
-    pub const ALL: [Place; 3] = [Place::Top, Place::Center, Place::Bottom];
+impl Ink {
+    pub const ALL: [Ink; 5] = [Ink::White, Ink::Black, Ink::Yellow, Ink::Red, Ink::Blue];
 
-    pub fn key(self) -> &'static str {
+    pub fn rgb(self) -> u32 {
         match self {
-            Place::Top => "top",
-            Place::Center => "center",
-            Place::Bottom => "bottom",
+            Ink::White => 0xffffff,
+            Ink::Black => 0x111111,
+            Ink::Yellow => 0xffd23f,
+            Ink::Red => 0xff4b3e,
+            Ink::Blue => 0x3d8bff,
         }
     }
 
-    pub fn parse(s: &str) -> Option<Place> {
-        Place::ALL.into_iter().find(|p| p.key() == s)
+    /// The plate behind it: black, or white behind black words.
+    pub fn plate(self) -> (u32, f64) {
+        match self {
+            Ink::Black => (0xffffff, 0.8),
+            _ => (0x000000, 0.55),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Ink::White => "white",
+            Ink::Black => "black",
+            Ink::Yellow => "yellow",
+            Ink::Red => "red",
+            Ink::Blue => "blue",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Ink> {
+        Ink::ALL.into_iter().find(|i| i.key() == s)
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Weight {
+    #[default]
+    Regular,
+    Medium,
+    Bold,
+}
+
+impl Weight {
+    pub const ALL: [Weight; 3] = [Weight::Regular, Weight::Medium, Weight::Bold];
+
+    /// Also fontconfig's name for it (the export asks fontconfig for the face).
+    pub fn key(self) -> &'static str {
+        match self {
+            Weight::Regular => "regular",
+            Weight::Medium => "medium",
+            Weight::Bold => "bold",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Weight> {
+        Weight::ALL.into_iter().find(|w| w.key() == s)
+    }
+}
+
+/// Which side of the words sits on the anchor: the left edge, the middle or the right edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl Align {
+    pub const ALL: [Align; 3] = [Align::Left, Align::Center, Align::Right];
+
+    /// The share of the words' width left of the anchor.
+    pub fn factor(self) -> f64 {
+        match self {
+            Align::Left => 0.0,
+            Align::Center => 0.5,
+            Align::Right => 1.0,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Align> {
+        Align::ALL.into_iter().find(|a| a.key() == s)
+    }
+}
+
+/// One text over the picture: a clip on the title lane.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Title {
+pub struct Overlay {
+    /// Stable across edits (shared with the clips' ids).
+    pub id: u64,
     pub text: String,
     /// Timeline seconds.
     pub start: f64,
     pub duration: f64,
-    pub place: Place,
+    /// The anchor in the frame, 0..1 each way: x is where `align` puts the words, y their middle.
+    pub x: f64,
+    pub y: f64,
+    /// The font size as a share of the frame's short side.
+    pub size: f64,
+    pub ink: Ink,
+    pub weight: Weight,
+    pub align: Align,
+    /// A backing plate behind the words.
+    pub plate: bool,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+/// Where a text lands in a `w`×`h` frame, in that frame's pixels. The viewer and the export both
+/// use it, so the preview matches the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// The font size.
+    pub font: f64,
+    /// The anchor.
+    pub x: f64,
+    pub y: f64,
+    /// The share of the words' width left of the anchor.
+    pub ax: f64,
+    /// The plate's padding around the words.
+    pub pad: f64,
+}
+
+impl Overlay {
+    /// A text with the defaults, not yet on a timeline (id 0).
+    pub fn new(text: impl Into<String>, start: f64, duration: f64, x: f64, y: f64) -> Self {
+        Self { id: 0, text: text.into(), start, duration, x, y, size: TEXT_SIZE, ink: Ink::White, weight: Weight::Medium, align: Align::Center, plate: false, fade_in: TEXT_FADE, fade_out: TEXT_FADE }
+    }
+
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+
+    /// On screen at timeline time `t`.
+    pub fn shows_at(&self, t: f64) -> bool {
+        t >= self.start && t <= self.end()
+    }
+
+    /// Every value within its range (the time within a cut `total` long, when known).
+    pub fn clamp(&mut self, total: Option<f64>) {
+        self.text = clean_text(&self.text);
+        self.x = finite(self.x, 0.5).clamp(0.0, 1.0);
+        self.y = finite(self.y, 0.5).clamp(0.0, 1.0);
+        self.size = finite(self.size, TEXT_SIZE).clamp(TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+        self.duration = finite(self.duration, TEXT_LEN).max(TEXT_MIN_LEN);
+        self.start = finite(self.start, 0.0).max(0.0);
+        if let Some(total) = total.filter(|t| *t > 0.0) {
+            self.duration = self.duration.min(total.max(TEXT_MIN_LEN));
+            self.start = self.start.min((total - self.duration).max(0.0));
+        }
+        self.fade_in = finite(self.fade_in, 0.0).clamp(0.0, TEXT_FADE_MAX);
+        self.fade_out = finite(self.fade_out, 0.0).clamp(0.0, TEXT_FADE_MAX);
+        // Both fades together fit the text's time.
+        if self.fade_in + self.fade_out > self.duration {
+            let k = self.duration / (self.fade_in + self.fade_out);
+            self.fade_in *= k;
+            self.fade_out *= k;
+        }
+    }
+
+    pub fn place(&self, w: f64, h: f64) -> Placement {
+        let font = self.size * w.min(h);
+        Placement { font, x: self.x * w, y: self.y * h, ax: self.align.factor(), pad: font * PLATE_PAD }
+    }
+
+    /// Its opacity at timeline time `t` (its fades; 0 off screen). The export's alpha expression is
+    /// the same arithmetic (graph.rs).
+    pub fn alpha_at(&self, t: f64) -> f64 {
+        if !self.shows_at(t) {
+            return 0.0;
+        }
+        let mut a: f64 = 1.0;
+        if self.fade_in > 0.0 {
+            a = a.min((t - self.start) / self.fade_in);
+        }
+        if self.fade_out > 0.0 {
+            a = a.min((self.end() - t) / self.fade_out);
+        }
+        a.clamp(0.0, 1.0)
+    }
+}
+
+fn finite(v: f64, or: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        or
+    }
+}
+
+/// One line of words: no control characters, at most `TEXT_MAX` characters.
+pub fn clean_text(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(TEXT_MAX).collect()
+}
+
+/// The title lane's rows: each text goes in the first row free at its start (by start time), so
+/// texts that overlap in time sit on rows of their own. Returns each text's row (in `texts` order)
+/// and how many rows there are (at least one).
+pub fn text_rows(texts: &[Overlay]) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..texts.len()).collect();
+    order.sort_by(|a, b| texts[*a].start.total_cmp(&texts[*b].start).then(texts[*a].id.cmp(&texts[*b].id)));
+    let mut ends: Vec<f64> = Vec::new();
+    let mut rows = vec![0; texts.len()];
+    for i in order {
+        let o = &texts[i];
+        let r = match ends.iter().position(|e| *e <= o.start + 1e-9) {
+            Some(r) => r,
+            None => {
+                ends.push(0.0);
+                ends.len() - 1
+            }
+        };
+        ends[r] = o.end();
+        rows[i] = r;
+    }
+    (rows, ends.len().max(1))
+}
+
+/// What a text box snapped to while it is dragged on the viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Snap {
+    /// The shift that puts the box on its guide, in shares of the frame.
+    pub dx: f64,
+    pub dy: f64,
+    /// The guide lines it sits on (shares of the frame), to draw.
+    pub gx: Option<f64>,
+    pub gy: Option<f64>,
+}
+
+/// Snaps a box (left, top, width, height, in shares of the frame) to the centre lines and the safe
+/// margins: its middle to the middle, its sides to the margins, within `tol` (x, y) of them.
+pub fn snap_box(b: [f64; 4], tol: (f64, f64)) -> Snap {
+    let [l, t, w, h] = b;
+    let pick = |cands: [(f64, f64); 3], tol: f64| -> Option<(f64, f64)> {
+        // (where the box's point is, the guide it goes to)
+        cands.into_iter().map(|(at, guide)| (guide - at, guide)).filter(|(d, _)| d.abs() <= tol).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+    };
+    let sx = pick([(l + w / 2.0, 0.5), (l, SAFE), (l + w, 1.0 - SAFE)], tol.0);
+    let sy = pick([(t + h / 2.0, 0.5), (t, SAFE), (t + h, 1.0 - SAFE)], tol.1);
+    Snap { dx: sx.map_or(0.0, |s| s.0), dy: sy.map_or(0.0, |s| s.0), gx: sx.map(|s| s.1), gy: sy.map(|s| s.1) }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -123,14 +371,15 @@ pub struct Fx {
     pub rotate: u32,
     pub fade_in: f64,
     pub fade_out: f64,
-    pub title: Option<Title>,
+    /// The texts over the picture, in the order they were added (later ones draw on top).
+    pub texts: Vec<Overlay>,
     pub sound: Sound,
 }
 
 impl Fx {
     /// Nothing but cuts (the stream copy's first condition, with the sound kept or muted).
     pub fn is_plain(&self) -> bool {
-        self.aspect == Aspect::Source && self.rotate == 0 && self.fade_in == 0.0 && self.fade_out == 0.0 && self.title.is_none() && !matches!(self.sound, Sound::Replace(_))
+        self.aspect == Aspect::Source && self.rotate == 0 && self.fade_in == 0.0 && self.fade_out == 0.0 && self.texts.is_empty() && !matches!(self.sound, Sound::Replace(_))
     }
 }
 
@@ -305,6 +554,68 @@ impl Timeline {
     pub fn find(&self, id: u64) -> Option<usize> {
         self.index_of(id)
     }
+
+    // ------------------------------------------------------------------ texts
+
+    /// Puts a text on the cut (its values clamped); returns its id.
+    pub fn add_text(&mut self, mut o: Overlay) -> u64 {
+        self.next_id += 1;
+        o.id = self.next_id;
+        o.clamp(Some(self.duration()));
+        self.fx.texts.push(o);
+        self.next_id
+    }
+
+    pub fn text(&self, id: u64) -> Option<&Overlay> {
+        self.fx.texts.iter().find(|o| o.id == id)
+    }
+
+    /// Changes a text through `f`, then keeps its values in range. False when nothing changed.
+    pub fn edit_text(&mut self, id: u64, f: impl FnOnce(&mut Overlay)) -> bool {
+        let total = self.duration();
+        let Some(o) = self.fx.texts.iter_mut().find(|o| o.id == id) else {
+            return false;
+        };
+        let before = o.clone();
+        f(o);
+        o.clamp(Some(total));
+        *o != before
+    }
+
+    pub fn remove_text(&mut self, id: u64) -> bool {
+        let n = self.fx.texts.len();
+        self.fx.texts.retain(|o| o.id != id);
+        self.fx.texts.len() != n
+    }
+
+    /// A copy of a text, a little down and right of it (up and left near the far edges); its id.
+    pub fn duplicate_text(&mut self, id: u64) -> Option<u64> {
+        let mut o = self.text(id)?.clone();
+        const STEP: f64 = 0.04;
+        o.x += if o.x + STEP <= 1.0 - SAFE { STEP } else { -STEP };
+        o.y += if o.y + STEP <= 1.0 - SAFE { STEP } else { -STEP };
+        Some(self.add_text(o))
+    }
+
+    /// Moves a text's anchor (shares of the frame).
+    pub fn move_text(&mut self, id: u64, x: f64, y: f64) -> bool {
+        self.edit_text(id, |o| {
+            o.x = x;
+            o.y = y;
+        })
+    }
+
+    pub fn scale_text(&mut self, id: u64, size: f64) -> bool {
+        self.edit_text(id, |o| o.size = size)
+    }
+
+    /// Sets when a text shows, kept on the cut and at least `TEXT_MIN_LEN` long.
+    pub fn time_text(&mut self, id: u64, start: f64, duration: f64) -> bool {
+        self.edit_text(id, |o| {
+            o.start = start;
+            o.duration = duration;
+        })
+    }
 }
 
 /// `t` pulled to the nearest target within `tolerance` (timeline seconds), if any.
@@ -329,6 +640,8 @@ impl Doc {
 
     /// One undoable change; `f` returns whether it changed anything.
     pub fn edit(&mut self, f: impl FnOnce(&mut Timeline) -> bool) -> bool {
+        // A gesture still open (typing a text) is its own step, before this one.
+        self.end();
         let before = self.tl.clone();
         if f(&mut self.tl) && self.tl != before {
             self.push(before);
@@ -563,13 +876,195 @@ mod tests {
         assert!(!d.can_undo());
     }
 
+    fn text_at(start: f64, duration: f64) -> Overlay {
+        Overlay::new("Hello", start, duration, 0.5, 0.8)
+    }
+
     #[test]
-    fn aspect_and_place_keys_round_trip() {
+    fn many_texts_each_with_its_own_id() {
+        let mut d = Doc::new(tl());
+        let a = d.tl.add_text(text_at(1.0, 3.0));
+        let b = d.tl.add_text(text_at(1.0, 3.0));
+        assert_ne!(a, b);
+        assert_eq!(d.tl.fx.texts.len(), 2);
+        // Ids never collide with the clips'.
+        assert!(d.tl.clips.iter().all(|c| c.id != a && c.id != b));
+        assert!(!d.tl.fx.is_plain());
+    }
+
+    #[test]
+    fn text_values_are_kept_in_range() {
+        let mut t = tl();
+        let mut o = text_at(9.5, 3.0);
+        o.x = 1.4;
+        o.y = f64::NAN;
+        o.size = 9.0;
+        o.text = "two\nlines".into();
+        o.fade_in = 2.0;
+        o.fade_out = 2.0;
+        let id = t.add_text(o);
+        let o = t.text(id).unwrap();
+        assert_eq!((o.x, o.y, o.size), (1.0, 0.5, TEXT_SIZE_MAX));
+        assert_eq!(o.text, "twolines");
+        // On the cut: it ends with the cut at the latest.
+        assert!(close(o.end(), 10.0) && close(o.start, 7.0));
+        // The fades share its time.
+        assert!(close(o.fade_in + o.fade_out, 3.0));
+        assert!(t.time_text(id, -4.0, 0.0));
+        let o = t.text(id).unwrap();
+        assert_eq!((o.start, o.duration), (0.0, TEXT_MIN_LEN));
+    }
+
+    #[test]
+    fn move_scale_delete_and_duplicate() {
+        let mut t = tl();
+        let id = t.add_text(text_at(0.0, 2.0));
+        assert!(t.move_text(id, 0.25, 0.3));
+        assert!(!t.move_text(id, 0.25, 0.3), "the same place is no change");
+        assert_eq!((t.text(id).unwrap().x, t.text(id).unwrap().y), (0.25, 0.3));
+        assert!(t.scale_text(id, 0.1));
+        assert_eq!(t.text(id).unwrap().size, 0.1);
+        assert!(t.scale_text(id, 0.0));
+        assert_eq!(t.text(id).unwrap().size, TEXT_SIZE_MIN);
+        let copy = t.duplicate_text(id).unwrap();
+        assert_ne!(copy, id);
+        let (a, b) = (t.text(id).unwrap().clone(), t.text(copy).unwrap().clone());
+        assert!(close(b.x, a.x + 0.04) && close(b.y, a.y + 0.04));
+        assert_eq!((b.text.as_str(), b.start, b.size), (a.text.as_str(), a.start, a.size));
+        // Near the far edges the copy goes the other way.
+        t.move_text(id, 0.95, 0.95);
+        let back = t.duplicate_text(id).unwrap();
+        assert!(close(t.text(back).unwrap().x, 0.91));
+        assert!(t.remove_text(id));
+        assert!(!t.remove_text(id));
+        assert!(t.text(id).is_none() && t.text(copy).is_some());
+        assert_eq!(t.duplicate_text(999), None);
+    }
+
+    #[test]
+    fn every_text_op_undoes() {
+        let mut d = Doc::new(tl());
+        let start = d.tl.clone();
+        let mut id = 0;
+        d.edit(|t| {
+            id = t.add_text(text_at(1.0, 2.0));
+            true
+        });
+        let added = d.tl.clone();
+        assert!(d.edit(|t| t.move_text(id, 0.1, 0.1)));
+        assert!(d.edit(|t| t.scale_text(id, 0.2)));
+        assert!(d.edit(|t| t.duplicate_text(id).is_some()));
+        assert!(d.edit(|t| t.time_text(id, 3.0, 1.0)));
+        assert!(d.edit(|t| t.remove_text(id)));
+        for _ in 0..5 {
+            assert!(d.undo());
+        }
+        assert_eq!(d.tl, added);
+        assert!(d.undo());
+        assert_eq!(d.tl, start);
+        for _ in 0..6 {
+            assert!(d.redo());
+        }
+        assert!(d.tl.text(id).is_none() && d.tl.fx.texts.len() == 1);
+    }
+
+    #[test]
+    fn typing_is_one_step_and_an_edit_closes_it() {
+        let mut d = Doc::new(tl());
+        let start = d.tl.clone();
+        // Adding a text and typing into it: one gesture.
+        d.begin();
+        let id = d.tl.add_text(text_at(0.0, 2.0));
+        for s in ["H", "Hi", "Hi!"] {
+            d.tl.edit_text(id, |o| o.text = s.into());
+        }
+        // An edit while it is open ends it first: two steps.
+        assert!(d.edit(|t| t.scale_text(id, 0.2)));
+        assert!(!d.in_gesture());
+        assert!(d.undo());
+        assert_eq!(d.tl.text(id).unwrap().text, "Hi!");
+        assert!(d.undo());
+        assert_eq!(d.tl, start);
+    }
+
+    #[test]
+    fn overlapping_texts_stack_into_rows() {
+        let mut t = tl();
+        let a = t.add_text(text_at(0.0, 3.0));
+        let b = t.add_text(text_at(1.0, 3.0));
+        let c = t.add_text(text_at(2.0, 3.0));
+        let d = t.add_text(text_at(3.0, 1.0));
+        let e = t.add_text(text_at(6.0, 1.0));
+        let (rows, n) = text_rows(&t.fx.texts);
+        let row = |id: u64| rows[t.fx.texts.iter().position(|o| o.id == id).unwrap()];
+        assert_eq!((row(a), row(b), row(c)), (0, 1, 2));
+        // a ends at 3, where d starts: d takes a's row.
+        assert_eq!(row(d), 0);
+        assert_eq!(row(e), 0);
+        assert_eq!(n, 3);
+        assert_eq!(text_rows(&[]), (vec![], 1));
+    }
+
+    #[test]
+    fn texts_fade_in_and_out() {
+        let mut o = text_at(2.0, 2.0);
+        o.fade_in = 0.5;
+        o.fade_out = 1.0;
+        assert_eq!(o.alpha_at(1.9), 0.0);
+        assert!(close(o.alpha_at(2.25), 0.5));
+        assert_eq!(o.alpha_at(3.0), 1.0);
+        assert!(close(o.alpha_at(3.5), 0.5));
+        assert_eq!(o.alpha_at(4.1), 0.0);
+        o.fade_in = 0.0;
+        assert_eq!(o.alpha_at(2.0), 1.0);
+    }
+
+    #[test]
+    fn boxes_snap_to_the_centre_and_the_safe_margins() {
+        let tol = (0.02, 0.02);
+        // A box whose middle is a little right of the centre: pulled onto it, with the guide.
+        let s = snap_box([0.41, 0.2, 0.2, 0.1], tol);
+        assert!(close(s.dx, -0.01) && s.gx == Some(0.5));
+        assert_eq!((s.dy, s.gy), (0.0, None));
+        // Its left side near the safe margin, its bottom near the lower one.
+        let s = snap_box([0.06, 0.84, 0.2, 0.1], tol);
+        assert!(close(s.dx, -0.01) && s.gx == Some(SAFE));
+        assert!(close(s.dy, 0.01) && s.gy == Some(1.0 - SAFE));
+        // Far from every guide: no pull.
+        assert_eq!(snap_box([0.2, 0.3, 0.1, 0.1], tol), Snap::default());
+        // The nearer of two guides wins.
+        let s = snap_box([0.4, 0.04, 0.2, 0.92], (0.02, 0.02));
+        assert_eq!(s.gx, Some(0.5));
+        assert!(close(s.dy, 0.0) && s.gy.is_some());
+    }
+
+    #[test]
+    fn placement_scales_with_the_frame() {
+        let mut o = text_at(0.0, 1.0);
+        o.x = 0.25;
+        o.y = 0.75;
+        o.align = Align::Right;
+        let a = o.place(1280.0, 720.0);
+        assert_eq!((a.font, a.x, a.y, a.ax), (54.0, 320.0, 540.0, 1.0));
+        let b = o.place(640.0, 360.0);
+        assert!(close(b.font * 2.0, a.font) && close(b.x * 2.0, a.x) && close(b.y * 2.0, a.y) && close(b.pad * 2.0, a.pad));
+        // The short side sets the size, also for a tall frame.
+        assert_eq!(o.place(720.0, 1280.0).font, 54.0);
+    }
+
+    #[test]
+    fn keys_round_trip() {
         for a in Aspect::ALL {
             assert_eq!(Aspect::parse(a.key()), Some(a));
         }
-        for p in Place::ALL {
-            assert_eq!(Place::parse(p.key()), Some(p));
+        for i in Ink::ALL {
+            assert_eq!(Ink::parse(i.key()), Some(i));
+        }
+        for w in Weight::ALL {
+            assert_eq!(Weight::parse(w.key()), Some(w));
+        }
+        for a in Align::ALL {
+            assert_eq!(Align::parse(a.key()), Some(a));
         }
         assert_eq!(Aspect::parse("4:3"), None);
     }
