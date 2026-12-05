@@ -532,11 +532,7 @@ impl Shell {
     /// height, for the windows under it), with the panel's body for the Island's silhouette while it
     /// is up, coming or going. Records the panel's rect in the input region while it is up.
     pub(crate) fn render_voice(&mut self, vw: f32, vh: f32, top: f32, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Placed>) {
-        // The column's width (dock.rs `column`): as wide as the open input and the Plan Strip under it, one
-        // silhouette, no ledge at the seam.
-        // A standard panel size (os_ui::style::panel_size) for the column it stands in: one piece with the dock.
-        let w = style::panel_size(self.desk.dock_full_w, 0.0, self.desk.dock_closed_w.max(1.0), vw - 120.0).0.round();
-        let x = vw / 2.0 - w / 2.0;
+        let (x, w) = panel_span(vw, self.desk.dock_full_w);
         let bottom = top;
         let over = self.running.window_over((x, bottom - PANEL_H, w, PANEL_H), vh);
         self.island.voice.over = over;
@@ -758,9 +754,36 @@ impl Shell {
     }
 }
 
+/// The panel's left edge and width on a screen `vw` wide over a column `column_w` wide (dock.rs
+/// `column`): exactly the column, as wide as the open input and the Plan Strip it stands on, one
+/// silhouette with no ledge at the seam. The column is the base the panels above the dock stand on, so
+/// the panel is not snapped to the panel size scale: a step wider than the input laid its content out
+/// wider than the input clamps the drawn panel to, shifting it left and cutting its right keys.
+fn panel_span(vw: f32, column_w: f32) -> (f32, f32) {
+    let w = column_w.round();
+    (vw / 2.0 - w / 2.0, w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_is_as_wide_as_the_input_it_stands_on() {
+        for vw in [1920.0, 1600.0, 1366.0, 1280.0, 1024.0, 800.0] {
+            for slots in [4, 6, 8, 10] {
+                let c = crate::dock::column(vw, slots, None);
+                let (x, w) = panel_span(vw, c.w);
+                // Laid out at the input's width (which clamps the drawn panel while typing): its content
+                // keeps its padding and keys inside, centred like the input.
+                assert_eq!(w, c.input.round(), "{vw} / {slots}: {w} vs the input's {}", c.input);
+                assert_eq!(x, (vw - w) / 2.0);
+            }
+            // Widened for the Plan Strip: as wide as the strip under it.
+            let c = crate::dock::column(vw, 6, Some(12));
+            assert_eq!(panel_span(vw, c.w).1, c.w.round());
+        }
+    }
 
     #[test]
     fn the_panel_follows_the_reply_stops_on_a_wheel_up_and_resumes_at_the_end() {
