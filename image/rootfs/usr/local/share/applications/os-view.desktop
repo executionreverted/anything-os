@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Pictures
+Name[tr]=Resimler
+GenericName=Image Viewer
+GenericName[tr]=Resim Görüntüleyici
+Exec=os-view %f
+Icon=os-view
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/x-icon;image/vnd.microsoft.icon;image/svg+xml;
+Keywords=image;photo;picture;viewer;resim;fotoğraf;
+StartupWMClass=os-view
+Terminal=false

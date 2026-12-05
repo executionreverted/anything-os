@@ -297,6 +297,32 @@ pub const AGENT: [u16; 9] = [
     0b000111000,
 ];
 
+/// A frame with the sun and a hill (the image viewer).
+pub const VIEWER: [u16; 9] = [
+    0b111111111,
+    0b100000001,
+    0b100000101,
+    0b100000001,
+    0b100100001,
+    0b101010001,
+    0b110001011,
+    0b100000101,
+    0b111111111,
+];
+
+/// A trace with one beat (the system monitor).
+pub const MONITOR: [u16; 9] = [
+    0b000000000,
+    0b000100000,
+    0b000100000,
+    0b000110000,
+    0b111010011,
+    0b000011100,
+    0b000001000,
+    0b000001000,
+    0b000000000,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

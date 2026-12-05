@@ -73,11 +73,7 @@ fn class_of(kind: Kind) -> Class {
     }
 }
 
-/// Still images GPUI draws from the file itself; the rest (GIF and WebP would animate, TIFF and
-/// newer formats it may not decode) show the 512 px thumbnail, its first frame.
-fn draws_direct(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "bmp" | "svg")
-}
+use crate::picture::draws_direct;
 
 /// True when a file's head reads as text: no NUL, few control bytes, and UTF-8 apart from a
 /// sequence cut at the sample's end and a few stray bytes (more are allowed when the extension
@@ -253,7 +249,7 @@ fn build(e: &Entry) -> Detail {
         Class::Sniff if e.size == 0 => Preview::Text { lines: Vec::new(), spans: None, truncated: false },
         Class::Sniff => read_text(&e.path, &ext, matches!(e.kind, Kind::Text | Kind::Code)),
     };
-    let dims = (e.kind == Kind::Image && ext != "svg").then(|| image::image_dimensions(&e.path).ok()).flatten();
+    let dims = (e.kind == Kind::Image).then(|| crate::picture::dims(&e.path, &ext)).flatten();
     let mime = fsops::mime_of(&e.path, e.is_dir);
     Detail {
         path: e.path.clone(),

@@ -197,6 +197,16 @@ icons! {
     Gamepad => "gamepad-2",
     // The solid round dot (the dotOS mark, Home's logo): our own drawing in the Lucide frame, not Lucide's.
     Dot => "dot",
+    // The image viewer (os-view): zoom, fit, the wallpaper key.
+    ZoomIn => "zoom-in",
+    ZoomOut => "zoom-out",
+    Fit => "scan",
+    Wallpaper => "wallpaper",
+    // The system monitor (os-monitor): the app, network, load, swap.
+    Activity => "activity",
+    Network => "network",
+    Gauge => "gauge",
+    Swap => "arrow-left-right",
 }
 
 thread_local! {

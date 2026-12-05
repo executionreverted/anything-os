@@ -1,0 +1,29 @@
+[package]
+name = "os-view"
+version = "0.1.0"
+edition = "2021"
+
+# The OS image viewer: os-files' quick look grown into a window (folder stepping, zoom, pan, rotate,
+# an info line, trash, wallpaper, ask the agent). It shares os-files' file code by path (fsops,
+# trash, picture) rather than copying it.
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
+os-ui = { path = "../os-ui" }
+serde_json = "1"
+libc = "0.2"
+env_logger = "0.11"
+log = "0.4"
+mime_guess = "2"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+# SVG rasterised once per view (the version gpui and the shell already use).
+resvg = { version = "0.49", default-features = false }
+# The info line's camera fields (pure Rust).
+kamadak-exif = "0.6"
+
+# The offscreen shots (`cargo test shot -- --ignored`): GPUI's headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"

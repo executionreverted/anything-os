@@ -13,6 +13,7 @@ mod jobs;
 mod layout;
 mod menu;
 mod panel;
+mod picture;
 mod places;
 mod search;
 mod thumbs;
