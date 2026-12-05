@@ -33,6 +33,8 @@ mod hf;
 mod i18n;
 mod library;
 mod llamacpp;
+#[cfg(test)]
+mod mock;
 mod names;
 mod net;
 mod ollama;
@@ -57,6 +59,8 @@ use std::time::{Duration, Instant};
 const PAD: f32 = 12.0;
 const ROW_H: f32 = 30.0;
 const SIDE_W: f32 = 272.0;
+/// The installed model's details beside the list.
+const DETAILS_W: f32 = 330.0;
 /// The UI clock: progress and streams redraw at this pace.
 const TICK: Duration = Duration::from_millis(250);
 /// Readings refresh every this many ticks (2 s); the engine's systemd state every third refresh.
@@ -137,6 +141,12 @@ impl Tab {
 enum Source {
     Ollama,
     Hf,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum NameOp {
+    Copy,
+    Rename,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -267,6 +277,11 @@ struct Models {
     // Installed.
     selected: Option<String>,
     edit: Option<Edit>,
+    /// /api/show of the selected model.
+    shown: Option<(String, ollama::Shown)>,
+    show_modelfile: bool,
+    /// The new name being typed for a copy or a rename.
+    naming: Option<(NameOp, Entity<TextInput>)>,
     // Chat.
     chat_model: Option<String>,
     chat_input: Entity<TextInput>,
@@ -360,6 +375,9 @@ impl Models {
             closing: false,
             selected: None,
             edit: None,
+            shown: None,
+            show_modelfile: false,
+            naming: None,
             chat_model: None,
             chat_input,
             messages: Vec::new(),
@@ -747,6 +765,77 @@ impl Models {
             self.selected = None;
         }
         self.work(cx, move || ollama::delete(&base, &model).map(|_| format!("{} {model}", t("deleted"))), |v, r, cx| v.report(r, cx));
+    }
+
+    /// Selects an installed model and reads its details.
+    fn select(&mut self, model: String, cx: &mut Context<Self>) {
+        if self.selected.as_ref() != Some(&model) {
+            self.naming = None;
+        }
+        self.selected = Some(model.clone());
+        if self.shown.as_ref().is_some_and(|(n, _)| n == &model) {
+            cx.notify();
+            return;
+        }
+        let base = self.base.clone();
+        self.work(cx, move || (model.clone(), ollama::show(&base, &model)), |v, (model, r), cx| match r {
+            Ok(s) if v.selected.as_ref() == Some(&model) => v.shown = Some((model, s)),
+            Ok(_) => {}
+            Err(e) => v.set_status(e, true, cx),
+        });
+        cx.notify();
+    }
+
+    /// Opens the name field for a copy or a rename of the selected model.
+    fn start_naming(&mut self, op: NameOp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.selected.clone() else { return };
+        let suggestion = match op {
+            NameOp::Copy => format!("{}-copy", model.split(':').next().unwrap_or(&model)),
+            NameOp::Rename => model.clone(),
+        };
+        let input = cx.new(|cx| single(cx, "ph_new_name", &suggestion));
+        cx.subscribe_in(&input, window, |this, _i, ev: &TextInputEvent, window, cx| match ev {
+            TextInputEvent::Submit(_) => this.apply_naming(cx),
+            TextInputEvent::Cancel => {
+                this.naming = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        self.naming = Some((op, input));
+        cx.notify();
+    }
+
+    fn apply_naming(&mut self, cx: &mut Context<Self>) {
+        let (Some(from), Some((op, input))) = (self.selected.clone(), self.naming.as_ref()) else { return };
+        let op = *op;
+        let to = input.read(cx).text().trim().to_string();
+        if let Err(e) = ollama::copy_body(&from, &to) {
+            self.set_status(e, true, cx);
+            return;
+        }
+        let base = self.base.clone();
+        self.naming = None;
+        self.work(
+            cx,
+            move || {
+                let r = match op {
+                    NameOp::Copy => ollama::copy(&base, &from, &to),
+                    NameOp::Rename => ollama::rename(&base, &from, &to),
+                };
+                r.map(|_| to)
+            },
+            move |v, r, cx| match r {
+                Ok(to) => {
+                    v.select(to.clone(), cx);
+                    v.report(Ok(format!("{} {to}", t(if op == NameOp::Copy { "copied_as" } else { "renamed_to" }))), cx);
+                }
+                Err(e) => v.set_status(e, true, cx),
+            },
+        );
     }
 
     /// The model joins the agent: as its local fallback, or (`main`) as the conversation's model.
@@ -1598,7 +1687,7 @@ impl Models {
             .child(label(t("col_params"), style::faint()).w(px(64.0)).flex_none())
             .child(label(t("col_quant"), style::faint()).w(px(72.0)).flex_none())
             .child(label(t("col_size"), style::faint()).w(px(64.0)).flex_none().flex().justify_end())
-            .child(div().w(px(5.0 * 30.0)).flex_none());
+            .child(div().w(px(3.0 * 30.0)).flex_none());
         let rows: Vec<gpui::AnyElement> = self
             .installed
             .iter()
@@ -1610,7 +1699,7 @@ impl Models {
                 let pinned = loaded.is_some_and(|l| l.pinned());
                 let agent = self.agent.fallback.as_ref() == Some(&name) || self.agent.main.as_ref() == Some(&name);
                 let gid = SharedString::from(format!("row-{i}"));
-                let (n1, n2, n3, n4, n5, n6) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+                let (n1, n2, n3, n6) = (name.clone(), name.clone(), name.clone(), name.clone());
                 div()
                     .id(("installed", i))
                     .group(gid.clone())
@@ -1622,10 +1711,7 @@ impl Models {
                     .rounded(px(6.0))
                     .when(sel, |d| d.bg(style::key()))
                     .when(!sel, |d| d.hover(|s| s.bg(style::key_hover())))
-                    .on_click(cx.listener(move |this, _e, _w, cx| {
-                        this.selected = Some(n6.clone());
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _e, _w, cx| this.select(n6.clone(), cx)))
                     .child(
                         div()
                             .flex_1()
@@ -1642,7 +1728,7 @@ impl Models {
                     .child(label(size_text(m.size), style::muted()).w(px(64.0)).flex_none().flex().justify_end().font_features(style::tabular()))
                     .child(
                         div()
-                            .w(px(5.0 * 30.0))
+                            .w(px(3.0 * 30.0))
                             .flex_none()
                             .flex()
                             .justify_end()
@@ -1660,27 +1746,159 @@ impl Models {
                             } else {
                                 key(("pin", i), Icon::Pin, "pin", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.keep(n2.clone(), json!(-1), "pinned", cx)))
                             })
-                            .child(key(("edit", i), Icon::Sliders, "settings", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.open_edit(n3.clone(), cx))))
-                            .child(key(("agent", i), Icon::Bot, if agent { "agent_on" } else { "use_agent" }, style::agent()).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n4.clone(), false, cx))))
-                            .child(key(("delete", i), Icon::Trash, "delete", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.ask(Confirm::Delete(n5.clone()), cx)))),
+                            .child(key(("edit", i), Icon::Sliders, "settings", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.open_edit(n3.clone(), cx)))),
                     )
                     .into_any_element()
             })
             .collect();
+        let free = downloads::free_bytes(&self.models_dir());
+        let disk = match free {
+            Some(f) => format!("{} {}  {} {}", t("on_disk"), size_text(total), size_text(f), t("free_short")),
+            None => format!("{} {}", t("on_disk"), size_text(total)),
+        };
         let list = panel()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .child(div().flex().items_center().justify_between().child(head(Icon::HardDrive, "tab_installed")).child(label(format!("{} {}", t("on_disk"), size_text(total)), style::muted())))
+            .child(div().flex().items_center().justify_between().child(head(Icon::HardDrive, "tab_installed")).child(label(disk, style::muted())))
             .child(columns)
             .child(if rows.is_empty() {
                 div().flex_1().flex().items_center().justify_center().child(label(t("none_installed"), style::faint())).into_any_element()
             } else {
                 div().id("installed").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
             });
+        let top = div().flex_1().min_h_0().flex().gap(px(PAD)).child(list).children(self.selected.clone().filter(|_| self.edit.is_none()).map(|m| self.render_details(&m, cx)));
         match &self.edit {
-            Some(e) => div().flex_1().min_h_0().flex().flex_col().gap(px(PAD)).child(list).child(self.render_edit(e, cx)).into_any_element(),
-            None => list.into_any_element(),
+            Some(e) => div().flex_1().min_h_0().flex().flex_col().gap(px(PAD)).child(top).child(self.render_edit(e, cx)).into_any_element(),
+            None => top.into_any_element(),
         }
+    }
+
+    /// The selected model: what /api/show says, how it fits here, the agent, and what can be done
+    /// with it (update, copy, rename, Modelfile, delete).
+    fn render_details(&self, name: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let m = self.installed.iter().find(|m| m.name == name);
+        let shown = self.shown.as_ref().filter(|(n, _)| n == name).map(|(_, s)| s);
+        let fact = |k: &'static str, v: String| {
+            div().flex().items_center().gap(px(10.0)).min_h(px(22.0)).child(label(t(k), style::faint()).w(px(96.0)).flex_none()).child(label(v, style::text()).flex_1().min_w_0().truncate())
+        };
+        let mut facts: Vec<gpui::AnyElement> = Vec::new();
+        if let Some(m) = m {
+            let params = shown.map(|s| s.param_size.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| m.params.clone());
+            facts.push(fact("col_params", params).into_any_element());
+            facts.push(fact("col_quant", shown.map(|s| s.quant.clone()).filter(|q| !q.is_empty()).unwrap_or_else(|| m.quant.clone())).into_any_element());
+            facts.push(fact("col_size", size_text(m.size)).into_any_element());
+            if let Some(s) = shown {
+                if let Some(c) = s.context_max {
+                    facts.push(fact("col_ctx_max", library::context_text(c)).into_any_element());
+                }
+                let fam = if s.architecture.is_empty() { s.family.clone() } else { s.architecture.clone() };
+                if !fam.is_empty() {
+                    facts.push(fact("family", format!("{fam}  {}", s.format)).into_any_element());
+                }
+                let caps: Vec<&str> = s.capabilities.iter().filter(|c| c.as_str() != "completion").map(|c| t(cap_key(c))).collect();
+                if !caps.is_empty() {
+                    facts.push(fact("capabilities", caps.join("  ")).into_any_element());
+                }
+                if !s.license.is_empty() {
+                    facts.push(fact("license", ollama::license_title(&s.license)).into_any_element());
+                }
+            }
+            facts.push(fact("modified", ollama::date_text(&m.modified)).into_any_element());
+        }
+        // How it fits here at the context it runs with (its own num_ctx, else the estimate's 8K).
+        let fits = m.zip(shown).map(|(m, s)| {
+            let ctx = s.param("num_ctx").and_then(|c| c.parse().ok()).unwrap_or(fit::DEFAULT_CTX);
+            let v = fit::estimate(m.size, ctx, s.arch, s.param_count.or_else(|| fit::params_b(&m.params)), self.machine());
+            div().flex().items_center().gap(px(10.0)).child(label(format!("{} {}", t("at_ctx"), library::context_text(ctx)), style::faint()).w(px(96.0)).flex_none()).child(verdict_cell(v))
+        });
+        let n = name.to_string();
+        let (n1, n2, n3, n4) = (n.clone(), n.clone(), n.clone(), n.clone());
+        let fallback = self.agent.fallback.as_deref() == Some(name);
+        let main = self.agent.main.as_deref() == Some(name);
+        let agent_line = if main {
+            t("agent_main_on")
+        } else if fallback {
+            t("agent_on")
+        } else {
+            t("agent_off")
+        };
+        let agent = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(style::edge())
+            .child(head(Icon::Bot, "os_agent"))
+            .child(label(agent_line, if main || fallback { style::agent() } else { style::muted() }))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .when(!fallback, |d| d.child(kit::text_key("agent-fallback", Some(Icon::Bot), t("as_fallback"), false).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n1.clone(), false, cx)))))
+                    .child(if main {
+                        kit::text_key("agent-main-off", Some(Icon::Close), t("agent_main_clear"), false).on_click(cx.listener(|this, _e, _w, cx| this.clear_agent_main(cx)))
+                    } else {
+                        kit::text_key("agent-main", Some(Icon::Bot), t("as_main"), false).on_click(cx.listener(move |this, _e, _w, cx| this.use_with_agent(n2.clone(), true, cx)))
+                    }),
+            );
+        let can_update = ollama::pullable(name) && !self.downloading(name);
+        let keys = kit::cluster()
+            .when(ollama::pullable(name), |d| {
+                d.child(Key::new("d-update", Icon::Refresh, t("update")).enabled(can_update).el().when(can_update, |k| k.on_click(cx.listener(move |this, _e, _w, cx| this.pull(n3.clone(), 0, cx)))))
+            })
+            .child(Key::new("d-copy", Icon::Copy, t("copy_as")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Copy)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Copy, w, cx))))
+            .child(Key::new("d-rename", Icon::Rename, t("rename")).on(self.naming.as_ref().is_some_and(|(o, _)| *o == NameOp::Rename)).el().on_click(cx.listener(|this, _e, w, cx| this.start_naming(NameOp::Rename, w, cx))))
+            .child(Key::new("d-modelfile", Icon::FileCode, t("modelfile")).on(self.show_modelfile).el().on_click(cx.listener(|this, _e, _w, cx| {
+                this.show_modelfile = !this.show_modelfile;
+                cx.notify();
+            })))
+            .child(div().flex_1())
+            .child(Key::new("d-delete", Icon::Trash, t("delete")).danger().el().on_click(cx.listener(move |this, _e, _w, cx| this.ask(Confirm::Delete(n4.clone()), cx))));
+        let naming = self.naming.as_ref().map(|(op, input)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(input_box(input).flex_1())
+                .child(kit::text_key("d-name-ok", Some(Icon::Check), t(if *op == NameOp::Copy { "copy_as" } else { "rename" }), true).on_click(cx.listener(|this, _e, _w, cx| this.apply_naming(cx))))
+        });
+        let modelfile = (self.show_modelfile).then(|| {
+            let text = shown.map(|s| s.modelfile.clone()).unwrap_or_default();
+            let copy = text.clone();
+            kit::sunken()
+                .relative()
+                .p(px(10.0))
+                .max_h(px(220.0))
+                .child(
+                    div()
+                        .id("modelfile")
+                        .max_h(px(200.0))
+                        .overflow_y_scroll()
+                        .font_family(style::mono())
+                        .text_size(px(11.0))
+                        .line_height(px(16.0))
+                        .text_color(style::text())
+                        .children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>()),
+                )
+                .child(div().absolute().top(px(4.0)).right(px(4.0)).child(key("copy-modelfile", Icon::Copy, "copy", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.copy(copy.clone(), cx)))))
+        });
+        panel()
+            .id("details")
+            .w(px(DETAILS_W))
+            .flex_none()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(div().font_family(style::sans()).text_size(px(15.0)).text_color(style::text()).child(name.to_string()))
+            .children(facts)
+            .children(fits)
+            .when(shown.is_none(), |d| d.child(label(t("loading"), style::faint())))
+            .child(keys)
+            .children(naming)
+            .children(modelfile)
+            .child(agent)
+            .into_any_element()
     }
 
     fn render_edit(&self, e: &Edit, cx: &mut Context<Self>) -> impl IntoElement {
