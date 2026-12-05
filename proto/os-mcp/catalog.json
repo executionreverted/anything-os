@@ -200,7 +200,8 @@
         "caption": { "type": "text" },
         "fit": { "type": "string", "enum": ["cover", "contain"] },
         "dither": { "type": "boolean", "desc": "Bayer-dithered print look for tone mono (default true)" },
-        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" }
+        "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" },
+        "empty": { "type": "text", "desc": "shown in place of the picture while src is empty (no picture yet)" }
       }
     },
     "Pattern": {
@@ -244,7 +245,8 @@
         "do": { "type": "ops", "desc": "an operation or a list of them (APPS in the render_ui description)" },
         "tone": { "type": "tone" },
         "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" },
-        "edit": { "type": "string", "desc": "instead of the others: opens the tile's edit sheet at this param, for a tile that asks the user for its target (e.g. \"repo\")" }
+        "edit": { "type": "string", "desc": "instead of the others: opens the tile's edit sheet at this param, for a tile that asks the user for its target (e.g. \"repo\")" },
+        "align": { "type": "string", "enum": ["start", "center", "end"], "desc": "the key keeps its own width at the start, centre or end of its row (default: it fills the row)" }
       }
     },
     "Sparkline": {
@@ -457,6 +459,7 @@
         "to": { "type": "string", "required": true, "desc": "the state list the records go to, or @collection" },
         "submit": { "type": "text", "desc": "the save key's label (default Save)" },
         "do": { "type": "ops", "desc": "operations run after a save" },
+        "values": { "type": "object", "desc": "fields every saved record gets without a control, e.g. {\"status\": \"To do\"}" },
         "gap": { "type": "number", "min": 0, "max": 96 }
       }
     },
@@ -471,7 +474,11 @@
         "delete": { "type": "boolean" },
         "check": { "type": "string", "desc": "a boolean record field the row's tick flips" },
         "empty": { "type": "text", "desc": "shown while the list is empty" },
-        "limit": { "type": "integer", "min": 1, "max": 50 }
+        "limit": { "type": "integer", "min": 1, "max": 50 },
+        "where": { "type": "object", "desc": "only the records whose fields hold these values, e.g. {\"status\": \"Doing\"} (a board column); false or null also matches a missing field" },
+        "move": { "type": "object", "desc": "{field, to: [steps]}: an arrow key sends the record to the next step (a card to the next column); none on the last" },
+        "label": { "type": "text", "desc": "a head line over the rows with their count (a board column)" },
+        "reorder": { "type": "boolean", "desc": "a state list: an up key (on hover) moves a record one place up" }
       }
     },
     "Timer": {
@@ -483,6 +490,7 @@
         "label": { "type": "text" },
         "done": { "type": "text", "desc": "shown when a countdown has ended" },
         "on_done": { "type": "ops", "desc": "operations when a countdown ends, e.g. {\"notify\": \"Break time\"}" },
+        "laps": { "type": "boolean", "desc": "a stopwatch: a lap key while it runs, the laps listed under the keys" },
         "tone": { "type": "tone" }
       }
     },

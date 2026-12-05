@@ -10,6 +10,12 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
 use serde_json::Value;
 
+/// The gap between KeyValue rows: two facts in a tile get more air, so a strip reads as two lines
+/// across its height rather than two lines at its top.
+pub(crate) fn kv_gap(compact: bool, rows: usize) -> f32 {
+    if compact && rows <= 2 { 18.0 } else { 8.0 }
+}
+
 impl<H: GenuiHost> Ren<'_, H> {
     fn cell(&self, text: String, size: f32) -> gpui::Div {
         let d = div().min_w_0().font_family(style::sans()).text_size(px(size)).text_color(self.pal().fg).child(text);
@@ -154,7 +160,8 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .child(self.label(&props::display(&x["key"])).flex_none().pt(px(2.0)))
                 .child(if self.sc.compact { value.truncate() } else { value })
         });
-        div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+        let n = props::items(el, "items").len();
+        div().flex().flex_col().gap(px(kv_gap(self.sc.compact, n))).children(rows).into_any_element()
     }
 
     pub(crate) fn table(&self, el: &Value) -> AnyElement {

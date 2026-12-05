@@ -188,7 +188,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
                 .iter()
                 .map(|(k, v)| if compact { 20.0 } else { lines(m, v, 14.0, (width - key_w(k) - 16.0).max(60.0), false) as f32 * 24.0 })
                 .sum();
-            Est { h: h + (n - 1.0).max(0.0) * 8.0, cut }
+            Est { h: h + (n - 1.0).max(0.0) * crate::lists::kv_gap(compact, rows.len()), cut }
         }
         "Table" => {
             let cols = props::strings(el, "columns").len().max(1) as f32;
@@ -340,6 +340,8 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
         // The records come from the state: a tile shows the newest that fit.
         "Records" => Est::fixed(2.0 * apps::RECORD_ROW + apps::RECORD_GAP),
         // In a one-row tile the keys sit beside the time (apps.rs TIMER_STACKED).
+        // A stopwatch with laps lists them under its keys: it wants a square tile's height.
+        "Timer" if compact && props::flag(el, "laps") && props::s(el, "mode") == "stopwatch" => Est::fixed(TIMER_LAPS_MIN),
         "Timer" if compact => Est::fixed(label_h + 8.0 + 31.0),
         "Timer" => Est::fixed(label_h + 8.0 + 92.0 + 8.0 + interact::CHIP_H),
         "Keypad" => {
@@ -383,6 +385,9 @@ pub(crate) const DISPLAY_MIN_DOT: f32 = 3.0;
 
 /// The smallest Gauge dial (and the compact gauge's smallest height).
 pub(crate) const GAUGE_MIN: f32 = 56.0;
+
+/// The least a tile stopwatch with laps takes: its time, its keys and three laps.
+pub(crate) const TIMER_LAPS_MIN: f32 = 180.0;
 
 /// A tile gauge stacks its label over the dial only when the dial gets at least this much.
 pub(crate) const GAUGE_STACKED_MIN: f32 = 120.0;

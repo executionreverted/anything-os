@@ -174,7 +174,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
         let number = match stacked {
             _ if readout && dotmatrix::width_for(chars, METRIC_MIN_DOT) <= room => {
-                let hi = ((bh - 40.0 - line) / (7.0 * ROW)).clamp(3.0, 9.0);
+                // No label and no icon: the head line takes no height, the numerals take it.
+                let head_h = if props::s(el, "label").is_empty() && props::s(el, "icon").is_empty() { 8.0 } else { 40.0 };
+                let hi = ((bh - head_h - line) / (7.0 * ROW)).clamp(3.0, 9.0);
                 self.numeral(el, path, &value, self.fit_dot(chars, room, METRIC_MIN_DOT, hi), color)
             }
             Some(size) if !readout => self.figure(el, path, &value, size, color),

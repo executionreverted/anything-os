@@ -413,7 +413,11 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = self.pal();
         // A filled frame, not an outline: a border inside the tile's own would nest.
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).bg(pal.key);
-        let picture = if is_blank(src) || self.in_skeleton() {
+        // `empty`: what a tile with no picture says (a folder with none, a picture not picked yet).
+        let empty = props::text(el, "empty");
+        let picture = if is_blank(src) && !empty.is_empty() && !self.in_skeleton() {
+            crate::notice::notice(pal, crate::Notice::Empty, &empty, h < 120.0).h(px(h)).into_any_element()
+        } else if is_blank(src) || self.in_skeleton() {
             frame().into_any_element()
         } else {
             match self.host.image_path(self.sc.artifact, src, look) {
@@ -427,15 +431,10 @@ impl<H: GenuiHost> Ren<'_, H> {
                 ImageState::Pending => frame().into_any_element(),
                 ImageState::Failed(why) => {
                     self.host.lint(Lint::ImageFailed(format!("{src}: {why}")));
-                    frame()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(os_ui::style::mono())
-                        .text_size(px(14.0))
-                        .text_color(pal.faint)
-                        .child("×")
-                        .into_any_element()
+                    // The error state: the picture's file name, so the user knows which one.
+                    let name = src.rsplit('/').next().unwrap_or(src);
+                    let line = format!("{}: {name}", crate::text::word(crate::text::Word::CantOpen, self.sc.lang));
+                    crate::notice::notice(pal, crate::Notice::Error, &line, h < 120.0).h(px(h)).into_any_element()
                 }
             }
         };

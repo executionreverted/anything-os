@@ -42,6 +42,8 @@ pub(crate) const RECORD_GAP: f32 = 8.0;
 const RECORDS_MAX: usize = 50;
 /// Below this body height a Timer draws its keys beside the time.
 pub(crate) const TIMER_STACKED: f32 = 110.0;
+/// A Timer's square icon keys.
+pub(crate) const TIMER_KEY: f32 = 34.0;
 /// The gap between Keypad keys and the smallest and largest key heights in a tile.
 pub(crate) const KEY_GAP: f32 = 6.0;
 pub(crate) const KEY_MIN: f32 = 26.0;
@@ -156,6 +158,31 @@ fn timer_face(r: Reading, lean: bool) -> (String, Option<Word>, bool) {
     (clock(secs, up), None, r.running)
 }
 
+/// Laps as (number, the lap's own seconds, seconds so far), oldest first, from the times so far.
+pub(crate) fn lap_splits(laps: &[f64]) -> Vec<(usize, f64, f64)> {
+    let mut prev = 0.0;
+    laps.iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            let split = (t - prev).max(0.0);
+            prev = t;
+            (i + 1, split, t)
+        })
+        .collect()
+}
+
+/// A lap's time with tenths: 0:41.2, 12:03.0, 1:02:03.4.
+pub(crate) fn lap_clock(secs: f64) -> String {
+    let tenths = (secs.max(0.0) * 10.0).round() as i64;
+    let (s, t) = (tenths / 10, tenths % 10);
+    let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{t}")
+    } else {
+        format!("{m}:{s:02}.{t}")
+    }
+}
+
 /// A record's field as a row shows it: a unix time as how long ago, true as a tick.
 fn shown(name: &str, v: &Value, now: f64, lang: crate::Lang) -> String {
     match v {
@@ -218,6 +245,12 @@ impl<H: GenuiHost> Ren<'_, H> {
         let key = props::text(el, "key");
         let mut defaults = Map::new();
         field_defaults(el, &mut defaults);
+        // `values`: fields every saved record gets without a control of its own (a new card's column).
+        if let Some(values) = props::get(el, "values").and_then(Value::as_object) {
+            for (k, v) in values {
+                defaults.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
         let to = props::s(el, "to");
         let save = match (ops::key_path(&key), to.strip_prefix('@')) {
             (Ok(form), Some(name)) => ops::collection_name(name).map(|collection| Op::Save { form, collection, defaults }),
@@ -242,8 +275,11 @@ impl<H: GenuiHost> Ren<'_, H> {
         };
         let outer = self.form.replace(Some(FormCx { key, submit: submit.clone() }));
         if let Some(field) = inline_field(el) {
-            // One field: the save key sits inside it, at the right edge, instead of on a row below.
-            let save = self.op_key(format!("form-{path}"), label, true, submit, cx).h(px(INPUT_H - 8.0)).rounded(px(7.0)).flex_none();
+            // One field: the save key sits inside it, at the right edge, instead of on a row below; an
+            // icon key (add, or a tick while a loaded record is edited), its word the tooltip.
+            let ic = if editing { Icon::Check } else { Icon::Plus };
+            let side = INPUT_H - 8.0;
+            let save = self.icon_key(format!("form-{path}"), ic, &self.sentence(&label), true, submit, cx).size(px(side)).rounded(px(7.0));
             let out = self.input_with(field, &format!("{path}.0"), Some(save.into_any_element()), cx);
             self.form.replace(outer);
             return out;
@@ -276,21 +312,39 @@ impl<H: GenuiHost> Ren<'_, H> {
             RecordRows::Collection { order: (0..list.len()).collect(), list, name: collection }
         };
         let list = src.list().to_vec();
-        if list.is_empty() {
-            // Nothing saved yet: the designed empty state in the room the records would take.
+        // `where`: only the rows whose fields hold these values (a board's column).
+        let filter = props::get(el, "where").and_then(Value::as_object).cloned();
+        let order: Vec<usize> = src.order().iter().copied().filter(|&i| filter.as_ref().is_none_or(|w| row_matches(&list[i], w))).collect();
+        // `label`: a head line over the rows with how many there are (a board column's name).
+        let title = props::text(el, "label");
+        let head = (!title.is_empty()).then(|| div().flex().items_center().gap(px(6.0)).child(self.label(&title)).child(self.label(&order.len().to_string()).text_color(pal.faint)));
+        let headed = move |body: AnyElement| match head {
+            Some(h) => div().flex().flex_col().gap(px(RECORD_GAP)).child(h).child(body).into_any_element(),
+            None => body,
+        };
+        if order.is_empty() {
             let empty = props::text(el, "empty");
+            if filter.is_some() {
+                // One column of several: a quiet line, not a full empty state in each column.
+                return headed(div().h(px(RECORD_ROW)).flex().items_center().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.faint).child(empty).into_any_element());
+            }
+            // Nothing saved yet: the designed empty state in the room the records would take.
             let bh = self.host.body().1.clamp(RECORD_ROW, 160.0);
-            return crate::notice::notice(&pal, crate::Notice::Empty, &empty, bh < 2.0 * RECORD_ROW + 40.0).h(px(bh)).into_any_element();
+            return headed(crate::notice::notice(&pal, crate::Notice::Empty, &empty, bh < 2.0 * RECORD_ROW + 40.0).h(px(bh)).into_any_element());
         }
         let fields = props::strings(el, "fields");
         let check = props::text(el, "check");
         let load = ops::key_path(props::s(el, "load")).ok();
         let delete = props::flag(el, "delete");
         let limit = props::num(el, "limit").map_or(RECORDS_MAX, |n| (n as usize).clamp(1, RECORDS_MAX));
+        // `move`: {field, to: [steps]}: a key that sends the row on to the next step (a card to the next column).
+        let steps = record_steps(el);
+        // `reorder`: a key that moves a row of a state list up one place, as the rows are shown.
+        let reorder = props::flag(el, "reorder") && matches!(src, RecordRows::State { .. });
         let (now, lang) = (unix_now(), self.sc.lang);
         let artifact = self.sc.artifact.to_string();
-        let order = src.order().to_vec();
-        let rows = order.into_iter().take(limit).map(|i| {
+        let shown_order = order.clone();
+        let rows = order.into_iter().take(limit).enumerate().map(|(k, i)| {
             let rec = &list[i];
             let field = |name: &str| rec.get(name).map(|v| shown(name, v, now, lang)).unwrap_or_default();
             let (main, rest) = match fields.split_first() {
@@ -298,7 +352,8 @@ impl<H: GenuiHost> Ren<'_, H> {
                 None => (shown("", rec, now, lang), Vec::new()),
             };
             let done = !check.is_empty() && rec.get(check.as_str()).is_some_and(crate::expr::truthy);
-            let mut row = div().id(SharedString::from(format!("rec-{path}-{i}"))).h(px(RECORD_ROW)).flex().items_center().gap(px(10.0)).rounded(px(6.0));
+            let group = SharedString::from(format!("rec-{path}-{i}-row"));
+            let mut row = div().id(SharedString::from(format!("rec-{path}-{i}"))).group(group.clone()).h(px(RECORD_ROW)).flex().items_center().gap(px(10.0)).rounded(px(6.0));
             if !check.is_empty() {
                 let flip = vec![src.flip(i, &check, done)];
                 let tick = div().size(px(14.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
@@ -317,29 +372,43 @@ impl<H: GenuiHost> Ren<'_, H> {
             for t in rest {
                 row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.sentence(&t)));
             }
+            // The row's keys; with more than the × they show while the pointer is on the row, so a list
+            // still reads as a list.
+            let mut keys: Vec<(String, Icon, Vec<Op>, bool)> = Vec::new();
+            if reorder && k > 0 {
+                if let Some(op) = src.swap(i, shown_order[k - 1]) {
+                    keys.push((format!("rec-{path}-{i}-up"), Icon::ArrowUp, vec![op], true));
+                }
+            }
+            if let Some((f, to)) = &steps {
+                if let Some(next) = next_step(rec.get(f.as_str()), to) {
+                    keys.push((format!("rec-{path}-{i}-move"), Icon::ArrowRight, vec![src.set_field(i, f, next.clone())], false));
+                }
+            }
             if delete {
-                let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}-del"));
-                let remove = vec![src.remove(i)];
-                row = row.child(
-                    div()
-                        .id(SharedString::from(id.clone()))
-                        .flex_none()
-                        .size(px(18.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pal.key_hover))
-                        .child(icon(Icon::Close, 11.0, pal.muted))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this: &mut H, _e, _w, cx| {
-                                cx.stop_propagation();
-                                this.on_ops(artifact.clone(), id.clone(), remove.clone(), cx);
-                            }),
-                        ),
-                );
+                keys.push((format!("rec-{path}-{i}-del"), Icon::Close, vec![src.remove(i)], reorder || steps.is_some()));
+            }
+            for (id, ic, ops, hidden) in keys {
+                let artifact = artifact.clone();
+                let key = div()
+                    .id(SharedString::from(id.clone()))
+                    .flex_none()
+                    .size(px(18.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pal.key_hover))
+                    .child(icon(ic, 11.0, pal.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut H, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.on_ops(artifact.clone(), id.clone(), ops.clone(), cx);
+                        }),
+                    );
+                row = row.child(if hidden { key.invisible().group_hover(group.clone(), |s| s.visible()) } else { key });
             }
             if let Some(form) = &load {
                 let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}"));
@@ -354,7 +423,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             }
             row.into_any_element()
         });
-        div().flex().flex_col().gap(px(RECORD_GAP)).overflow_hidden().children(rows).into_any_element()
+        let rows: Vec<AnyElement> = rows.collect();
+        headed(div().flex().flex_col().gap(px(RECORD_GAP)).overflow_hidden().children(rows).into_any_element())
     }
 
     /// Records of the tile's source (`items`, no key or collection): read-only rows in the source's
@@ -441,19 +511,26 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
         let done = r.left == Some(0.0) && r.elapsed > 0.0;
         let (bw, bh) = self.host.body();
+        let lang = self.sc.lang;
+        // `laps` (a stopwatch): a key that writes the time so far under the key's `laps`, listed newest first.
+        let laps_on = props::flag(el, "laps") && r.left.is_none();
+        let laps: Vec<f64> = if laps_on { self.state_at(&format!("{}.laps", props::s(el, "key"))).and_then(Value::as_array).map(|a| a.iter().filter_map(props::as_num).collect()).unwrap_or_default() } else { Vec::new() };
         // A one-row tile puts the keys beside the time.
         let beside = self.sc.compact && bh < TIMER_STACKED;
-        let unit_w = if unit.is_some() { 40.0 } else { 0.0 } + if beside { 150.0 } else { 0.0 };
-        let hi = if beside { ((bh - 30.0) / (7.0 * 1.45)).clamp(2.5, 6.0) } else { ((bh - 40.0 - CHIP_H - 10.0) / (7.0 * 1.45)).clamp(3.0, 9.0) };
+        let label = props::text(el, "label");
+        let has_head = !label.is_empty() || done;
+        let head_h = if has_head { 22.0 } else { 0.0 };
+        let n_keys = 1.0 + if r.elapsed > 0.0 { 1.0 } else { 0.0 } + if laps_on && r.running { 1.0 } else { 0.0 };
+        let keys_w = n_keys * (TIMER_KEY + KEY_GAP);
+        let unit_w = if unit.is_some() { 40.0 } else { 0.0 } + if beside { keys_w + 16.0 } else { 0.0 };
+        // The face takes the height the keys (and a stopwatch's laps) leave.
+        let laps_h = if laps_on && !beside { (bh * 0.42).max(0.0) } else { 0.0 };
+        let hi = if beside { ((bh - head_h - 6.0) / (7.0 * 1.45)).clamp(2.5, 7.0) } else { ((bh - head_h - TIMER_KEY - 14.0 - laps_h) / (7.0 * 1.45)).clamp(3.0, 10.0) };
         let dot = self.fit_dot(value.chars().count(), bw - 4.0 - unit_w, 2.5, hi);
         let ink = self.value_ink(el, props::red_tone(el));
         let mut face = div().flex().items_end().gap(px(8.0)).child(dotmatrix::dot_text(&value, dot, ink, pal.off));
         if let Some(u) = unit {
-            face = face.child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.muted).child(word(u, self.sc.lang)));
-        }
-        let mut head = div().flex().items_center().justify_between().gap(px(8.0)).child(self.label(&props::text(el, "label")));
-        if done {
-            head = head.child(self.label(&props::text(el, "done")));
+            face = face.child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.muted).child(word(u, lang)));
         }
         let state = state_ref(&key);
         let start = if done || r.left.is_some_and(|l| l <= 0.0) {
@@ -462,24 +539,92 @@ impl<H: GenuiHost> Ren<'_, H> {
             Op::Set(vec![(sub(&key, "start"), expr_arg("now"))])
         };
         let pause = Op::Set(vec![
-            (sub(&key, "acc"), expr_arg(&format!("{state}.acc + now - {state}.start"))),
+            (sub(&key, "acc"), expr_arg(&format!("({state}.acc || 0) + now - {state}.start"))),
             (sub(&key, "start"), Arg::Lit(Value::Null)),
         ]);
-        let lang = self.sc.lang;
-        let mut keys = div().flex().items_center().gap(px(6.0));
+        // Icon keys, the words as tooltips: start or pause (filled), a lap while it runs, reset once it has run.
+        let mut keys = div().flex().flex_none().items_center().gap(px(KEY_GAP));
         keys = keys.child(if r.running {
-            self.op_key(format!("tmr-{path}-go"), word(Word::Pause, lang).to_string(), true, vec![pause], cx)
+            self.icon_key(format!("tmr-{path}-go"), Icon::Pause, word(Word::Pause, lang), true, vec![pause], cx)
         } else {
-            self.op_key(format!("tmr-{path}-go"), word(Word::Start, lang).to_string(), true, vec![start], cx)
+            self.icon_key(format!("tmr-{path}-go"), Icon::Play, word(Word::Start, lang), true, vec![start], cx)
         });
+        if laps_on && r.running {
+            let lap = Op::Append(sub(&key, "laps"), expr_arg(&format!("({state}.acc || 0) + now - {state}.start")));
+            keys = keys.child(self.icon_key(format!("tmr-{path}-lap"), Icon::Steps, word(Word::Lap, lang), false, vec![lap], cx));
+        }
         if r.elapsed > 0.0 {
-            keys = keys.child(self.op_key(format!("tmr-{path}-reset"), word(Word::Reset, lang).to_string(), false, vec![Op::Clear(key)], cx));
+            keys = keys.child(self.icon_key(format!("tmr-{path}-reset"), Icon::Restore, word(Word::Reset, lang), false, vec![Op::Clear(key)], cx));
         }
-        let reading = div().flex().flex_col().gap(px(8.0)).child(head).child(face);
+        let mut reading = div().flex().flex_col().gap(px(8.0));
+        if has_head {
+            let mut head = div().flex().items_center().justify_between().gap(px(8.0)).child(self.label(&label));
+            if done {
+                head = head.child(self.label(&props::text(el, "done")));
+            }
+            reading = reading.child(head);
+        }
+        reading = reading.child(face);
         if beside {
-            return div().flex().items_end().justify_between().gap(px(12.0)).child(reading).child(keys).into_any_element();
+            return div().flex().items_center().justify_between().gap(px(16.0)).child(reading).child(keys).into_any_element();
         }
-        reading.child(keys).into_any_element()
+        let mut out = reading.child(keys);
+        if laps_on {
+            out = out.child(self.lap_rows(&laps, laps_h));
+        }
+        out.into_any_element()
+    }
+
+    /// A stopwatch's laps, newest first: the lap's number, its own time and the time so far.
+    fn lap_rows(&self, laps: &[f64], room: f32) -> AnyElement {
+        let pal = *self.pal();
+        let fit = ((room + RECORD_GAP) / (RECORD_ROW + RECORD_GAP)).floor().max(0.0) as usize;
+        let lang = self.sc.lang;
+        let rows = lap_splits(laps).into_iter().rev().take(fit).map(|(n, split, total)| {
+            div()
+                .h(px(RECORD_ROW))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .font_family(style::mono())
+                .text_size(px(style::size::SMALL))
+                .child(div().w(px(56.0)).flex_none().text_color(pal.muted).child(format!("{} {n}", word(Word::Lap, lang))))
+                .child(div().flex_1().text_color(pal.fg).child(lap_clock(split)))
+                .child(div().flex_none().text_color(pal.muted).child(lap_clock(total)))
+        });
+        div().flex().flex_col().gap(px(RECORD_GAP)).overflow_hidden().children(rows).into_any_element()
+    }
+
+    /// A square icon key (the Keypad's material): `primary` filled in the ink; the label is its tooltip.
+    fn icon_key(&self, id: String, ic: Icon, label: &str, primary: bool, ops: Vec<Op>, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
+        let pal = *self.pal();
+        let failed = matches!(self.host.run_state(&id), RunState::Failed(_));
+        let artifact = self.sc.artifact.to_string();
+        div()
+            .id(SharedString::from(id.clone()))
+            .size(px(TIMER_KEY))
+            .flex_none()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(9.0))
+            .bg(if primary { pal.fg } else { pal.key })
+            .border_1()
+            .border_color(if primary { pal.fg } else { pal.edge })
+            .cursor_pointer()
+            .hover(move |s| if primary { s.opacity(0.85) } else { s.bg(pal.key_hover) })
+            .active(move |s| s.opacity(0.7))
+            .tooltip(os_ui::icons::tip(label.to_string()))
+            .when(failed, |d| d.child(div().absolute().top(px(4.0)).right(px(4.0)).size(px(5.0)).rounded_full().bg(style::red()))) // red: NEEDS-YOU
+            .child(icon(ic, 16.0, if primary { pal.bg } else { pal.fg }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut H, _e, _w, cx| {
+                    cx.stop_propagation();
+                    this.on_ops(artifact.clone(), id.clone(), ops.clone(), cx);
+                }),
+            )
     }
 
     /// A grid of keys that fills its box: each key is a prompt, a run, a local step or operations.
@@ -567,6 +712,39 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 }
 
+/// Two record values that read the same: equal JSON, or a number and its text.
+fn same(a: &Value, b: &Value) -> bool {
+    a == b || (!a.is_object() && !a.is_array() && props::display(a) == props::display(b))
+}
+
+/// Does a record hold every `where` value? A false or null value also matches a missing or falsy field
+/// (a task saved without `done` is open).
+pub(crate) fn row_matches(rec: &Value, filter: &Map<String, Value>) -> bool {
+    filter.iter().all(|(f, want)| {
+        let unset = want.is_null() || *want == Value::Bool(false);
+        match rec.get(f).filter(|v| !v.is_null()) {
+            Some(v) => same(v, want) || (unset && !crate::expr::truthy(v)),
+            None => unset,
+        }
+    })
+}
+
+/// A Records `move`: the field and its steps (two or more).
+fn record_steps(el: &Value) -> Option<(String, Vec<Value>)> {
+    let m = props::get(el, "move")?;
+    let field = m.get("field")?.as_str()?.to_string();
+    let to = m.get("to")?.as_array()?.clone();
+    (!field.is_empty() && to.len() > 1).then_some((field, to))
+}
+
+/// The step after a row's value; the first step for a value that is none of them; None on the last.
+pub(crate) fn next_step<'a>(value: Option<&Value>, to: &'a [Value]) -> Option<&'a Value> {
+    match value.and_then(|v| to.iter().position(|s| same(v, s))) {
+        Some(at) => to.get(at + 1),
+        None => to.first(),
+    }
+}
+
 /// Where a Records list's rows come from, and the operations its keys make for a row.
 /// What pressing a row of a source's data does.
 #[derive(Clone)]
@@ -611,6 +789,26 @@ impl RecordRows {
         match self {
             RecordRows::State { path, .. } => Op::Remove(path.clone(), Arg::Lit(Value::from(i))),
             RecordRows::Collection { name, .. } => Op::Delete { collection: name.clone(), id: self.id(i) },
+        }
+    }
+
+    /// Sets one field of a row (a card moved on to another column).
+    fn set_field(&self, i: usize, field: &str, value: Value) -> Op {
+        match self {
+            RecordRows::State { path, .. } => Op::Set(vec![(sub(&sub(path, &i.to_string()), field), Arg::Lit(value))]),
+            RecordRows::Collection { name, .. } => Op::Update { collection: name.clone(), id: self.id(i), value: vec![(field.to_string(), Arg::Lit(value))] },
+        }
+    }
+
+    /// Swaps two rows of a state list; a collection keeps its own order (None).
+    fn swap(&self, a: usize, b: usize) -> Option<Op> {
+        match self {
+            RecordRows::State { list, path, .. } if a < list.len() && b < list.len() && a != b => {
+                let mut l = list.clone();
+                l.swap(a, b);
+                Some(Op::Set(vec![(path.clone(), Arg::Lit(Value::Array(l)))]))
+            }
+            _ => None,
         }
     }
 
@@ -708,6 +906,62 @@ fn field_defaults(el: &Value, out: &mut Map<String, Value>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn laps_split_the_running_time() {
+        assert_eq!(lap_splits(&[10.0, 25.5, 26.0]), vec![(1, 10.0, 10.0), (2, 15.5, 25.5), (3, 0.5, 26.0)]);
+        assert_eq!(lap_clock(41.24), "0:41.2");
+        assert_eq!(lap_clock(723.0), "12:03.0");
+        assert_eq!(lap_clock(3723.44), "1:02:03.4");
+        assert_eq!(lap_clock(-1.0), "0:00.0");
+    }
+
+    #[test]
+    fn a_lap_is_the_time_so_far() {
+        let mut state = json!({ "watch": { "start": 100.0, "acc": 5.0 } });
+        let key = ops::key_path("watch").unwrap();
+        let lap = Op::Append(sub(&key, "laps"), expr_arg(&format!("({0}.acc || 0) + now - {0}.start", state_ref(&key))));
+        ops::apply(&mut state, &[lap], &Value::Null, ops::Clock { now: 130.0, today: 0.0 }).unwrap();
+        assert_eq!(state["watch"]["laps"][0].as_f64(), Some(35.0));
+    }
+
+    #[test]
+    fn a_column_keeps_the_rows_with_its_values() {
+        let w = |v: Value| v.as_object().unwrap().clone();
+        assert!(row_matches(&json!({ "text": "a", "status": "Doing" }), &w(json!({ "status": "Doing" }))));
+        assert!(!row_matches(&json!({ "text": "a", "status": "Done" }), &w(json!({ "status": "Doing" }))));
+        // An open task: no `done` yet, or done false; a ticked one is not.
+        assert!(row_matches(&json!({ "text": "a" }), &w(json!({ "done": false }))));
+        assert!(row_matches(&json!({ "text": "a", "done": false }), &w(json!({ "done": false }))));
+        assert!(!row_matches(&json!({ "text": "a", "done": true }), &w(json!({ "done": false }))));
+        assert!(row_matches(&json!({ "n": 3 }), &w(json!({ "n": "3" }))), "a number and its text");
+    }
+
+    #[test]
+    fn a_card_moves_on_to_the_next_column_and_stops_at_the_last() {
+        let to = [json!("To do"), json!("Doing"), json!("Done")];
+        assert_eq!(next_step(Some(&json!("To do")), &to), Some(&json!("Doing")));
+        assert_eq!(next_step(Some(&json!("Done")), &to), None);
+        assert_eq!(next_step(None, &to), Some(&json!("To do")), "a card with no status starts in the first");
+        assert_eq!(next_step(Some(&json!("Archived")), &to), Some(&json!("To do")));
+    }
+
+    #[test]
+    fn rows_of_a_state_list_swap_and_move() {
+        let path = ops::key_path("tasks").unwrap();
+        let src = RecordRows::State { list: vec![json!({ "t": "a" }), json!({ "t": "b" })], order: vec![1, 0], path };
+        let mut state = json!({ "tasks": [{ "t": "a" }, { "t": "b" }] });
+        let swap = src.swap(1, 0).unwrap();
+        ops::apply(&mut state, &[swap], &Value::Null, ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert_eq!(state["tasks"], json!([{ "t": "b" }, { "t": "a" }]));
+        assert!(src.swap(0, 0).is_none() && src.swap(0, 5).is_none());
+        let mv = src.set_field(0, "status", json!("Done"));
+        ops::apply(&mut state, &[mv], &Value::Null, ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert_eq!(state["tasks"][0]["status"], "Done");
+        let coll = RecordRows::Collection { list: vec![json!({ "id": "x" })], order: vec![0], name: "cards".into() };
+        assert!(coll.swap(0, 0).is_none());
+        assert!(matches!(coll.set_field(0, "status", json!("Done")), Op::Update { .. }));
+    }
 
     #[test]
     fn timers_read_their_state() {
