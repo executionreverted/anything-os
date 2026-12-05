@@ -22,3 +22,9 @@ png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # Quick-look syntax colour: pure-Rust regex (fancy-regex), no onig / C.
 syntect = { version = "5", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"

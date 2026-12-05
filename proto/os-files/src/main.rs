@@ -20,6 +20,8 @@ mod program;
 mod search;
 mod thumbs;
 mod trash;
+#[cfg(test)]
+mod shot;
 mod ui;
 
 use config::{FolderView, Prefs, View};
