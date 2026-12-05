@@ -160,7 +160,7 @@ pub(crate) fn schema_render_ui() -> Value {
             },
             "source": {
                 "type": "object",
-                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player}, {collection, where, sort, limit} or {watch: \"~/file-or-folder\" | [read-only argv], every}",
+                "description": "optional live data source polled by the OS: {url, every, headers}, {command, every}, {media: true, player}, {collection, where, sort, limit}, {watch: \"~/file-or-folder\" | [read-only argv], every} or {notes: \"recent\" | \"daily\" | \"graph\"} (the user's notes vault: the newest notes, today's daily note, the link graph)",
                 "properties": {
                     "watch": { "description": "a file or folder under ~ (read again the moment it changes) or a read-only argv such as [\"df\", \"-h\", \"/\"]" },
                     "url": { "type": "string" },
@@ -170,6 +170,7 @@ pub(crate) fn schema_render_ui() -> Value {
                     "every": { "type": "integer", "description": "seconds between refreshes: url 30-86400 (default 600), command 1-86400 (default 600), media 1-86400 (default 1)" },
                     "headers": { "type": "object" },
                     "bloom": { "type": "boolean", "description": "true for an event feed (new issues, messages, reminders): the tile glows softly once each time new data replaces old; leave it out for meters that change all the time" },
+                    "notes": { "type": "string", "enum": ["recent", "daily", "graph"], "description": "the notes vault: recent {count, notes: [{title, rel, modified, hay}]}, daily {rel, text, open, done}, graph {nodes, lines, at: {\"x,y\": rel}} on cols x rows" },
                     "collection": { "type": "string", "description": "a collection (see COLLECTIONS): its records, count, total and sums; with where, sort, limit" },
                     "where": { "type": "string" },
                     "sort": { "type": "string" },
@@ -269,6 +270,8 @@ pub fn source_every(src: &Value) -> u64 {
         (5, 30)
     } else if src.get("windows").is_some() {
         (2, 5)
+    } else if src.get("notes").is_some() {
+        (5, if src["notes"] == "daily" { 5 } else { 60 })
     } else if src.get("watch").is_some_and(Value::is_string) {
         (60, 600)
     } else if src.get("watch").is_some_and(|w| w.get(0).is_some_and(|p| p == "gh")) {
@@ -282,7 +285,7 @@ pub fn source_every(src: &Value) -> u64 {
 }
 
 /// The kinds of source, exactly one per source.
-const SOURCE_KINDS: [&str; 7] = ["url", "command", "media", "file", "windows", "collection", "watch"];
+const SOURCE_KINDS: [&str; 8] = ["url", "command", "media", "file", "windows", "collection", "watch", "notes"];
 
 /// Why the clipboard is not a source, and what to do instead.
 const NO_CLIPBOARD_SOURCE: &str = "source: the OS never polls the clipboard (a copied password would show on the desktop). \
@@ -316,6 +319,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
             spec::ops::home_file(f).map_err(|e| format!("source.file: {e}"))?;
         }
         "windows" if src[*kind] != Value::Bool(true) => return Err("source.windows: true".into()),
+        "notes" if !["recent", "daily", "graph"].contains(&src["notes"].as_str().unwrap_or("")) => return Err("source.notes: recent, daily or graph".into()),
         "watch" => match &src["watch"] {
             Value::String(p) => {
                 spec::ops::home_file(p.trim_end_matches('/')).map_err(|e| format!("source.watch: {e}"))?;
@@ -329,7 +333,7 @@ fn check_source(src: &Value) -> Result<Vec<String>, String> {
         _ => {}
     }
     match (url, cmd, media) {
-        _ if ["file", "windows", "watch"].contains(kind) => {}
+        _ if ["file", "windows", "watch", "notes"].contains(kind) => {}
         (Some(u), None, None) if u.starts_with("https://") || u.starts_with("http://") => {}
         (None, Some(c), None) if !c.trim().is_empty() => {}
         (None, None, Some(Value::Bool(true))) => {

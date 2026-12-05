@@ -138,7 +138,9 @@
         "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" },
         "empty": { "type": "text", "desc": "inside a tile: the line shown when there are no items" },
         "rotate": { "type": "switch", "min": 3, "max": 60, "desc": "inside a tile: one item at a time, the next every N s (true = 6)" },
-        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "inside a tile: one line that scrolls when it overflows; true, or px/s" }
+        "marquee": { "type": "switch", "min": 10, "max": 120, "desc": "inside a tile: one line that scrolls when it overflows; true, or px/s" },
+        "tap": { "type": "string", "desc": "a state key: a press on a row writes its index (0 = first) there, then runs do" },
+        "do": { "type": "ops", "desc": "operations after a row's press, e.g. {\"note\": \"=data.notes[state.pick].rel\"}" }
       }
     },
     "KeyValue": {

@@ -274,8 +274,19 @@ pub fn inline(src: &str) -> (String, Vec<(usize, Style)>) {
     (text, runs)
 }
 
-/// [`inline`], and the links: each one's range in the visible text and its address.
+/// [`inline`], and the links: each one's range in the visible text and its address. A note's
+/// `[[Target]]` or `[[Target|alias]]` shows its alias (else its target) as a link to `wiki:Target`.
 pub fn inline_links(src: &str) -> (String, Vec<(usize, Style)>, Vec<(std::ops::Range<usize>, String)>) {
+    inline_with(src, false)
+}
+
+/// [`inline_links`] for a vault note: `#tags` are links too, to `tag:name` (at a word's start, not
+/// all digits).
+pub fn inline_vault(src: &str) -> (String, Vec<(usize, Style)>, Vec<(std::ops::Range<usize>, String)>) {
+    inline_with(src, true)
+}
+
+fn inline_with(src: &str, tags: bool) -> (String, Vec<(usize, Style)>, Vec<(std::ops::Range<usize>, String)>) {
     let mut links = Vec::new();
     let mut out = String::new();
     let mut runs: Vec<(usize, Style)> = Vec::new();
@@ -305,6 +316,27 @@ pub fn inline_links(src: &str) -> (String, Vec<(usize, Style)>, Vec<(std::ops::R
             if let Some(z) = rest[1..].find('`').filter(|z| *z > 0) {
                 push(&mut out, &mut runs, &rest[1..1 + z], Style { code: true, ..st });
                 rest = &rest[2 + z..];
+                continue;
+            }
+        }
+        if rest.starts_with("[[") {
+            if let Some(end) = rest[2..].find("]]").filter(|e| *e > 0 && !rest[2..2 + e].contains('[')) {
+                let inner = &rest[2..2 + end];
+                let (target, alias) = inner.split_once('|').unwrap_or((inner, inner));
+                let at = out.len();
+                push(&mut out, &mut runs, alias.trim(), Style { link: true, ..st });
+                links.push((at..out.len(), format!("wiki:{}", target.trim())));
+                rest = &rest[2 + end + 2..];
+                continue;
+            }
+        }
+        if tags && c == '#' && out.chars().last().map_or(true, |p| p.is_whitespace() || p == '(') {
+            let name: String = rest[1..].chars().take_while(|x| x.is_alphanumeric() || matches!(x, '_' | '-' | '/')).collect();
+            if name.chars().any(|x| !x.is_ascii_digit() && x != '/') {
+                let at = out.len();
+                push(&mut out, &mut runs, &rest[..1 + name.len()], Style { link: true, ..st });
+                links.push((at..out.len(), format!("tag:{}", name.trim_end_matches(['/', '-']))));
+                rest = &rest[1 + name.len()..];
                 continue;
             }
         }
@@ -514,6 +546,19 @@ mod tests {
         assert_eq!(toggle_task(note, 3), None);
         assert_eq!(toggle_task(note, 0), None);
         assert_eq!(toggle_task(note, 9), None);
+    }
+
+    #[test]
+    fn wikilinks_and_tags() {
+        let (t, _, links) = inline_links("see [[Projects/Os|the OS]] and [[Plan]] #idea");
+        assert_eq!(t, "see the OS and Plan #idea");
+        assert_eq!(links, vec![(4..10, "wiki:Projects/Os".to_string()), (15..19, "wiki:Plan".to_string())]);
+        let (t, _, links) = inline_vault("#çay and #1 a#b (#x/y) **[[A]]**");
+        assert_eq!(t, "#çay and #1 a#b (#x/y) A");
+        let addr: Vec<&str> = links.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(addr, vec!["tag:çay", "tag:x/y", "wiki:A"]);
+        assert_eq!(&t[links[0].0.clone()], "#çay");
+        assert_eq!(inline_links("[[]] and [[open").0, "[[]] and [[open");
     }
 
     #[test]

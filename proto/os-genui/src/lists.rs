@@ -4,6 +4,7 @@ use crate::motion::marquee_speed;
 use crate::props;
 use crate::render::Ren;
 use crate::text::{word, Word};
+use crate::ops::{self, Arg, Op};
 use crate::{GenuiHost, MenuExtra};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use os_ui::style;
@@ -22,6 +23,8 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// Rows, each led by the element's icon or a small dot. Right-click offers the host's item actions; in the focus view each row is a
     /// key that asks the agent about it.
     /// Inside a tile, `rotate` shows one item at a time and `marquee` scrolls items that overflow.
+    /// With `tap` (a state key) and `do`, a row is a key: a press writes its index (0 = the first row)
+    /// to `tap`, then runs `do` (ops.rs), as Cells' tap does.
     pub(crate) fn list(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         if let Some(rotator) = self.rotator(el, path, cx) {
             return rotator;
@@ -31,6 +34,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let mark = props::s(el, "icon");
         let marquee = marquee_speed(el).filter(|_| compact);
         let key = self.memory_key(el, path);
+        let press = self.list_press(el);
         // The text's room in a row: the body less the mark (an icon or a dot) and its gap.
         let (bw, bh) = self.host.body();
         let room = bw - if mark.is_empty() { 4.0 } else { 14.0 } - 12.0;
@@ -71,6 +75,27 @@ impl<H: GenuiHost> Ren<'_, H> {
                     let line = div().flex_1().min_w_0().child(self.marquee(t, style::size::BODY, pal.fg, format!("{key}~marquee.{i}"), speed, room, cx));
                     return row.child(line).into_any_element();
                 }
+                if let Some((tap, todo)) = &press {
+                    let mut ops = vec![Op::Set(vec![(tap.clone(), Arg::Lit(serde_json::json!(i)))])];
+                    ops.extend(todo.iter().cloned());
+                    let (artifact, id) = (self.sc.artifact.to_string(), format!("li-{path}-{i}"));
+                    let row = if compact { row.h(px(LIST_ROW)).child(text.truncate().line_height(px(LIST_ROW))) } else { row.px(px(10.0)).py(px(8.0)).child(text) };
+                    return row
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.key))
+                        .active(move |s| s.bg(pal.key_hover))
+                        .children(more)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this: &mut H, _e, _w, cx| {
+                                // The tile under the list does not open: the press was the row's.
+                                cx.stop_propagation();
+                                this.on_ops(artifact.clone(), id.clone(), ops.clone(), cx);
+                            }),
+                        )
+                        .into_any_element();
+                }
                 if compact {
                     return row.h(px(LIST_ROW)).child(text.truncate().line_height(px(LIST_ROW))).children(more).into_any_element();
                 }
@@ -92,6 +117,30 @@ impl<H: GenuiHost> Ren<'_, H> {
             })
             .collect();
         div().flex().flex_col().gap(px(if compact { LIST_GAP } else { 4.0 })).children(rows).into_any_element()
+    }
+
+    /// A List's row key: its `tap` state key and `do` operations, when both are there and valid.
+    fn list_press(&self, el: &Value) -> Option<(ops::Path, Vec<Op>)> {
+        let tap = props::s(el, "tap");
+        let todo = props::get(el, "do").map(ops::parse);
+        match (tap, todo) {
+            ("", None) => None,
+            (tap, Some(Ok(todo))) if !tap.is_empty() => match ops::key_path(tap) {
+                Ok(p) => Some((p, todo)),
+                Err(why) => {
+                    self.host.lint(crate::check::Lint::Action(format!("List tap: {why}")));
+                    None
+                }
+            },
+            (_, Some(Err(why))) => {
+                self.host.lint(crate::check::Lint::Action(format!("List do: {why}")));
+                None
+            }
+            _ => {
+                self.host.lint(crate::check::Lint::Action("List: tap (a state key) and do go together".into()));
+                None
+            }
+        }
     }
 
     pub(crate) fn key_value(&self, el: &Value) -> AnyElement {

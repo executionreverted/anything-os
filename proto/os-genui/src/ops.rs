@@ -29,6 +29,8 @@
 //!   clipboard) with yt-dlp as a background job (kind audio or video, V or an expression) ·
 //!   {"cancel_download": V} stops a job by its id · {"scroll": V} opens a document (os-docs id) the way
 //!   the artifacts panel does
+//! Notes: {"note": V} opens a note of the user's vault (V vault-relative, "Projects/Plan.md"; nothing
+//! when V is empty) in the note view; the shell keeps the path inside the vault (os-notes)
 //! Logic (a tile with `logic`, os-logic): {"key": "step"} hands a key to its `key(state, k)` after the
 //! state is saved (an on-tile key that does what a keyboard key does; 1 to 16 of a-z and 0-9)
 //!
@@ -85,6 +87,8 @@ pub enum Op {
     Download { url: Arg, kind: Arg },
     CancelDownload(Arg),
     Scroll(Arg),
+    /// Open a vault note (its vault-relative path).
+    Note(Arg),
 }
 
 /// What the host carries out after the state is saved.
@@ -106,14 +110,16 @@ pub enum Effect {
     CancelDownload(String),
     /// Open the document (os-docs id) as a scroll.
     Scroll(String),
+    /// Open this vault note (vault-relative) in the note view.
+    Note(String),
     /// A collection write: a new record (`id` None), a change to one (only the given fields), or a
     /// delete (`fields` None).
     Collection { name: String, id: Option<String>, fields: Option<Map<String, Value>> },
 }
 
-const VERBS: [&str; 23] = [
+const VERBS: [&str; 24] = [
     "set", "toggle", "append", "remove", "clear", "submit", "load", "copy", "paste", "notify", "open", "launch", "focus", "write", "run", "ask", "insert",
-    "update", "delete", "key", "download", "cancel_download", "scroll",
+    "update", "delete", "key", "download", "cancel_download", "scroll", "note",
 ];
 
 /// The verbs a row of a source's data may carry (Records rows of `items`): bridges to the OS that
@@ -258,8 +264,20 @@ fn parse_op(v: &Value) -> Result<Op, String> {
             Some(k) if logic_key_ok(k) => Op::Key(k.to_string()),
             _ => return Err("key: a key for the tile's logic, 1 to 16 of a-z and 0-9 (\"step\", \"space\")".into()),
         },
+        "note" => match arg(main)? {
+            Arg::Lit(Value::String(p)) if !note_path_ok(&p) => return Err("note: a note's path inside the vault (\"Projects/Plan.md\")".into()),
+            Arg::Lit(v) if !v.is_string() => return Err("note: a note's path (text, or an =expression)".into()),
+            a => Op::Note(a),
+        },
         _ => unreachable!("VERBS covers every verb"),
     })
+}
+
+/// A vault-relative note path as a tile may name it: no absolute path, no `..`, no hidden part (the
+/// shell confines it again, symlinks included).
+pub fn note_path_ok(p: &str) -> bool {
+    let p = p.trim();
+    !p.starts_with(['/', '~', '\\']) && p.len() <= 400 && !p.chars().any(char::is_control) && p.split('/').all(|c| c != ".." && !c.starts_with('.'))
 }
 
 /// A name `{"key": k}` may hand to logic: 1 to 16 of a-z and 0-9.
@@ -575,6 +593,15 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
                 }
                 effects.push(Effect::Scroll(id));
             }
+            Op::Note(a) => {
+                let path = words(a)?.trim().to_string();
+                if !path.is_empty() {
+                    if !note_path_ok(&path) {
+                        return Err(format!("note: \"{path}\" is not a note in the vault"));
+                    }
+                    effects.push(Effect::Note(path));
+                }
+            }
         }
     }
     *state = next;
@@ -758,6 +785,16 @@ mod tests {
         assert!(matches!(&fx[5], Effect::Run(r) if r.argv[2] == "hl.dsp.focus({ window = \"class:firefox\" })"));
         assert_eq!(fx[6], Effect::Write { file: "~/notes/inbox.md".into(), line: "milk".into() });
         assert_eq!(fx[8], Effect::Ask("Summarize milk".into()));
+        let (_, fx) = run(json!({ "pick": 1, "at": { "3,4": "Projects/Os.md" } }), json!([
+            { "note": "Daily/2026-12-05.md" },
+            { "note": "=state.at['3,4']" },
+            { "note": "=state.at['0,0']" }
+        ])).unwrap();
+        assert_eq!(fx, vec![Effect::Note("Daily/2026-12-05.md".into()), Effect::Note("Projects/Os.md".into())], "an empty path opens nothing");
+        for bad in [json!({ "note": "../x.md" }), json!({ "note": "/etc/passwd" }), json!({ "note": ".obsidian/x.md" }), json!({ "note": 3 })] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        assert!(run(json!({ "p": "a/../../x.md" }), json!({ "note": "=state.p" })).is_err());
         // Notifications never turn into options.
         let (_, fx) = run(json!({}), json!({ "notify": "--icon=x\nhi" })).unwrap();
         assert!(matches!(&fx[0], Effect::Run(r) if r.argv[3] == "icon=x hi"));
