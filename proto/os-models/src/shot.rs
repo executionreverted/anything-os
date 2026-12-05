@@ -216,7 +216,7 @@ fn shot() {
         m.jobs.clear();
     })
     .unwrap();
-    shoot_at(&mut cx, &out, "models-tab-settings", 900.0, |m, cx| {
+    shoot_at(&mut cx, &out, "models-tab-settings", 1060.0, |m, cx| {
         stage(m);
         m.tab = Tab::Settings;
         m.queue = downloads::Queue::default();
@@ -232,6 +232,17 @@ fn shot() {
         m.show_modelfile = true;
         m.queue = downloads::Queue::default();
         m.jobs.clear();
+    })
+    .unwrap();
+    shoot(&mut cx, &out, "models-import", |m, cx| {
+        stage(m);
+        m.tab = Tab::Installed;
+        m.queue = downloads::Queue::default();
+        m.jobs.clear();
+        let path = cx.new(|cx| single(cx, "ph_gguf", "/home/cnr/Models/Qwen3-8B-Q4_K_M.gguf"));
+        let name = cx.new(|cx| single(cx, "ph_imp_name", ""));
+        let system = cx.new(|cx| single(cx, "default", "You answer in short sentences."));
+        m.import = Some(ImportForm { path, name, system, step: Arc::new(Mutex::new(Some(import::Step::Sending(2_100_000_000, 5_000_000_000)))), cancel: Arc::new(AtomicBool::new(false)), running: true });
     })
     .unwrap();
     shoot(&mut cx, &out, "models-offline", |m, _| {

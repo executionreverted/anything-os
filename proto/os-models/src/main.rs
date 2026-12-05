@@ -36,6 +36,7 @@ mod fit;
 mod gpu;
 mod hf;
 mod i18n;
+mod import;
 mod library;
 mod llamacpp;
 #[cfg(test)]
@@ -194,6 +195,16 @@ impl ChatOpts {
     }
 }
 
+/// A GGUF import: its fields, where it is (written by the worker), and its stop flag.
+struct ImportForm {
+    path: Entity<TextInput>,
+    name: Entity<TextInput>,
+    system: Entity<TextInput>,
+    step: Arc<Mutex<Option<import::Step>>>,
+    cancel: Arc<AtomicBool>,
+    running: bool,
+}
+
 struct ChatRun {
     model: String,
     out: Arc<Mutex<playground::Stream>>,
@@ -320,6 +331,7 @@ struct Models {
     show_modelfile: bool,
     /// The new name being typed for a copy or a rename.
     naming: Option<(NameOp, Entity<TextInput>)>,
+    import: Option<ImportForm>,
     // Chat.
     chat_model: Option<String>,
     chat_input: Entity<TextInput>,
@@ -442,6 +454,7 @@ impl Models {
             shown: None,
             show_modelfile: false,
             naming: None,
+            import: None,
             chat_model: None,
             chat_input,
             messages: Vec::new(),
@@ -498,7 +511,7 @@ impl Models {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticks = self.ticks.wrapping_add(1);
-        let streaming = !self.jobs.is_empty() || self.run.is_some();
+        let streaming = !self.jobs.is_empty() || self.run.is_some() || self.import.as_ref().is_some_and(|f| f.running);
         if streaming {
             self.reap_pulls(cx);
             self.reap_chat(cx);
@@ -873,6 +886,93 @@ impl Models {
     }
 
     /// Opens the name field for a copy or a rename of the selected model.
+    // -------------------------------------------------------------- import
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.llama.found.first().cloned().unwrap_or_default();
+        let path = cx.new(|cx| single(cx, "ph_gguf", &first));
+        let name = cx.new(|cx| single(cx, "ph_imp_name", ""));
+        let system = cx.new(|cx| single(cx, "default", ""));
+        for input in [&path, &name, &system] {
+            cx.subscribe_in(input, window, |this, _i, ev: &TextInputEvent, _w, cx| {
+                if let TextInputEvent::Submit(_) = ev {
+                    this.start_import(cx)
+                }
+            })
+            .detach();
+        }
+        window.focus(&path.focus_handle(cx), cx);
+        self.import = Some(ImportForm { path, name, system, step: Arc::new(Mutex::new(None)), cancel: Arc::new(AtomicBool::new(false)), running: false });
+        cx.notify();
+    }
+
+    fn pick_import(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(f) = &self.import {
+            f.path.update(cx, |i, cx| i.replace_text(path, cx));
+        }
+        cx.notify();
+    }
+
+    /// Stops a running import, or closes the form.
+    fn close_import(&mut self, cx: &mut Context<Self>) {
+        match &self.import {
+            Some(f) if f.running => f.cancel.store(true, Ordering::Relaxed),
+            _ => self.import = None,
+        }
+        cx.notify();
+    }
+
+    fn start_import(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.import else { return };
+        if f.running || !self.version.is_some() {
+            return;
+        }
+        let path = std::path::PathBuf::from(f.path.read(cx).text().trim());
+        let typed = f.name.read(cx).text().trim().to_ascii_lowercase();
+        let name = if typed.is_empty() { import::name_from_file(&path) } else { typed };
+        let system = f.system.read(cx).text().to_string();
+        let fail = |f: &mut ImportForm, e: String| *f.step.lock().unwrap() = Some(import::Step::Failed(e));
+        if let Err(k) = import::check_file(&path) {
+            fail(f, t(k).to_string());
+            cx.notify();
+            return;
+        }
+        if !names::model_ok(&name) {
+            fail(f, t("bad_name").to_string());
+            cx.notify();
+            return;
+        }
+        if self.installed.iter().any(|m| m.name == name || m.name == format!("{name}:latest")) {
+            fail(f, format!("{} {name}", t("name_taken")));
+            cx.notify();
+            return;
+        }
+        f.running = true;
+        f.cancel.store(false, Ordering::Relaxed);
+        let (step, cancel, base) = (f.step.clone(), f.cancel.clone(), self.base.clone());
+        *step.lock().unwrap() = Some(import::Step::Hashing);
+        let progress = step.clone();
+        self.work(
+            cx,
+            move || import::run(&base, &path, &name, &system, cancel, move |s| *progress.lock().unwrap() = Some(s)),
+            move |v, r, cx| {
+                if let Some(f) = &mut v.import {
+                    f.running = false;
+                    *f.step.lock().unwrap() = Some(match &r {
+                        Ok(n) => import::Step::Done(n.clone()),
+                        Err(e) if e.contains("cancelled") => import::Step::Failed(t("imp_cancelled").to_string()),
+                        Err(e) => import::Step::Failed(e.clone()),
+                    });
+                }
+                if let Ok(n) = r {
+                    v.selected = Some(n);
+                    v.refresh(false, cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
     fn start_naming(&mut self, op: NameOp, window: &mut Window, cx: &mut Context<Self>) {
         let Some(model) = self.selected.clone() else { return };
         let suggestion = match op {
@@ -1903,7 +2003,19 @@ impl Models {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(div().flex().items_center().justify_between().child(head(Icon::HardDrive, "tab_installed")).child(label(disk, style::muted())))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(head(Icon::HardDrive, "tab_installed"))
+                    .child(kit::spacer())
+                    .child(label(disk, style::muted()))
+                    .when(self.import.is_none(), |d| {
+                        d.child(Key::new("import-open", Icon::FilePlus, t("import")).el().on_click(cx.listener(|this, _e, window, cx| this.open_import(window, cx))))
+                    }),
+            )
+            .children(self.import.as_ref().map(|f| self.render_import(f, cx)))
             .child(columns)
             .child(if rows.is_empty() {
                 div().flex_1().flex().items_center().justify_center().child(label(t("none_installed"), style::faint())).into_any_element()
@@ -1915,6 +2027,55 @@ impl Models {
             Some(e) => div().flex_1().min_h_0().flex().flex_col().gap(px(PAD)).child(top).child(self.render_edit(e, cx)).into_any_element(),
             None => top.into_any_element(),
         }
+    }
+
+    /// The import form: a GGUF file, the model's name, an optional system prompt; then its progress.
+    fn render_import(&self, f: &ImportForm, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let step = f.step.lock().map(|s| s.clone()).unwrap_or(None);
+        let field = |k: &'static str, input: &Entity<TextInput>| kit::row(t(k), div().flex_1().child(input_box(input)));
+        let state = match &step {
+            None => None,
+            Some(import::Step::Hashing) => Some((t("imp_hashing").to_string(), style::muted())),
+            Some(import::Step::Sending(n, total)) => Some((format!("{} {}%", t("imp_sending"), if *total == 0 { 0 } else { n * 100 / total }), style::muted())),
+            Some(import::Step::Creating) => Some((t("imp_creating").to_string(), style::muted())),
+            Some(import::Step::Done(name)) => Some((format!("{} {name}", t("imp_done")), style::text())),
+            Some(import::Step::Failed(e)) => Some((e.clone(), style::red())), // red: NEEDS-YOU (it failed)
+        };
+        let picks = (!f.running && !self.llama.found.is_empty()).then(|| {
+            div().flex().flex_wrap().gap(px(4.0)).children(self.llama.found.iter().take(6).enumerate().map(|(i, p)| {
+                let path = p.clone();
+                let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                kit::text_key(("imp-pick", i), Some(Icon::File), name, false).on_click(cx.listener(move |this, _e, _w, cx| this.pick_import(path.clone(), cx)))
+            }))
+        });
+        // A band between the list's head and its rows, ruled above and below (its fields are the
+        // sunken ones; no box around boxes).
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_b_1()
+            .border_color(style::edge())
+            .child(head(Icon::FilePlus, "import_gguf"))
+            .child(field("imp_file", &f.path))
+            .children(picks.map(|p| kit::row("", p)))
+            .child(field("imp_name", &f.name))
+            .child(field("imp_system", &f.system))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(match state {
+                        Some((text, ink)) => label(text, ink).flex_1().min_w_0().truncate(),
+                        None => label(t("imp_note"), style::faint()).flex_1().min_w_0().truncate(),
+                    })
+                    .child(kit::text_key("imp-cancel", None, t(if f.running { "cancel" } else { "close" }), false).on_click(cx.listener(|this, _e, _w, cx| this.close_import(cx))))
+                    .when(!f.running, |d| d.child(kit::text_key("imp-go", Some(Icon::Check), t("import"), true).on_click(cx.listener(|this, _e, _w, cx| this.start_import(cx))))),
+            )
+            .into_any_element()
     }
 
     /// The selected model: what /api/show says, how it fits here, the agent, and what can be done

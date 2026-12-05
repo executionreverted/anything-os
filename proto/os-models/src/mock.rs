@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 
 pub struct Route {
     pub method: &'static str,
-    pub path: &'static str,
+    pub path: String,
     pub status: u16,
     pub body: String,
 }
 
-pub fn route(method: &'static str, path: &'static str, status: u16, body: &str) -> Route {
-    Route { method, path, status, body: body.to_string() }
+pub fn route(method: &'static str, path: &str, status: u16, body: &str) -> Route {
+    Route { method, path: path.to_string(), status, body: body.to_string() }
 }
 
 pub struct Mock {
