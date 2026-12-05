@@ -465,7 +465,8 @@ impl Cut {
                 t("aspect"),
                 kit::choice(
                     "c-aspect",
-                    Aspect::ALL.iter().map(|a| Seg::Text(if *a == Aspect::Source { t("source").into() } else { a.key().into() })).collect(),
+                    // The source shape is an icon (its words in the tooltip): the word did not fit its segment.
+                    Aspect::ALL.iter().map(|a| if *a == Aspect::Source { Seg::Icon(Icon::Film, t("source").into()) } else { Seg::Text(a.key().into()) }).collect(),
                     Aspect::ALL.iter().position(|a| *a == tl.fx.aspect),
                     has,
                     cx.listener(|this, i: &usize, _w, cx| this.set_aspect(Aspect::ALL[*i], cx)),
