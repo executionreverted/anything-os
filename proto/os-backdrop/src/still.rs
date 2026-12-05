@@ -60,8 +60,10 @@ impl Grid {
 }
 
 /// Renders the field into `canvas` (XRGB8888, little endian, `w`×`h` px at scale 1), with the
-/// backdrop photo printed over the base when there is one.
-pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, canvas: &mut [u8], w: usize, h: usize) {
+/// backdrop photo printed over the base when there is one, or a dot mode's cells in its place
+/// (`scene`, when `u.scene` says one is on).
+pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, scene: Option<&crate::scene::Grid>, canvas: &mut [u8], w: usize, h: usize) {
+    let scene = scene.filter(|_| u.scene[1] > 0.5);
     let grid = Grid::new(u);
     let (dim, ice) = (u.misc[1], u.misc[2]);
     let paper = paper(u);
@@ -90,9 +92,18 @@ pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, canvas: &mut [u8
                     px[c] += (to[c] - px[c]) * ink * k;
                 }
             }
+            if let Some(g) = scene {
+                let desk: [f32; 3] = std::array::from_fn(|c| {
+                    let (top, bottom) = if paper { (PAPER_TOP[c], PAPER_BOTTOM[c]) } else { (TOP[c], BOTTOM[c]) };
+                    (top + (bottom - top) * t) / 255.0
+                });
+                *px = scene_px(g, x as f32 + 0.5, y as f32 + 0.5, desk, u.scene[2] > 0.5).map(|v| v * 255.0);
+            }
         }
     }
-    dots(u, &grid, &mut rgb, w, h);
+    if scene.is_none() {
+        dots(u, &grid, &mut rgb, w, h);
+    }
     marks(u, &grid, &mut rgb, w, h);
     edge(u, &mut rgb, w, h);
     for (i, (px, out)) in rgb.iter().zip(canvas.as_chunks_mut::<4>().0).enumerate() {
@@ -100,6 +111,42 @@ pub fn paint(u: &Uniforms, photo: Option<&crate::photo::Print>, canvas: &mut [u8
         let q = |v: f32| (v + d).round().clamp(0.0, 255.0) as u8;
         *out = [q(px[2]), q(px[1]), q(px[0]), 0xff];
     }
+}
+
+/// A dot mode's cell at device pixel (x, y) over `desk` (0..1), as field.wgsl `scene_dot`.
+pub fn scene_px(g: &crate::scene::Grid, x: f32, y: f32, desk: [f32; 3], squares: bool) -> [f32; 3] {
+    use crate::scene::Glyph;
+    let pitch = g.pitch as f32;
+    let (cx, cy) = ((x / pitch).floor(), (y / pitch).floor());
+    if cx < 0.0 || cy < 0.0 || cx >= g.cols as f32 || cy >= g.rows as f32 {
+        return desk;
+    }
+    let cell = g.get(cx as u32, cy as u32);
+    let (size, glyph) = crate::scene::unpack(cell);
+    let (lx, ly) = (x - (cx + 0.5) * pitch, y - (cy + 0.5) * pitch);
+    let cover = match glyph {
+        Glyph::Dot => {
+            let r = 0.5 * pitch * size;
+            if squares {
+                1.0 - smoothstep(r - 0.5, r + 0.5, lx.abs().max(ly.abs()))
+            } else {
+                1.0 - smoothstep(r - 0.6, r + 0.6, (lx * lx + ly * ly).sqrt())
+            }
+        }
+        g => {
+            const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            let (dir, half) = match g {
+                Glyph::Slash => ((D, -D), D * pitch),
+                Glyph::Backslash => ((D, D), D * pitch),
+                _ => ((0.0, 1.0), 0.5 * pitch),
+            };
+            let along = (lx * dir.0 + ly * dir.1).abs();
+            let across = (lx * dir.1 - ly * dir.0).abs();
+            let w = (0.06 * pitch).max(0.5);
+            (1.0 - smoothstep(w - 0.5, w + 0.5, across)) * (1.0 - smoothstep(half - 0.5, half + 0.5, along)) * size
+        }
+    };
+    std::array::from_fn(|k| desk[k] + (cell[k] as f32 / 255.0 - desk[k]) * cover)
 }
 
 /// Grille dots over the composite: diameter 1.5 + √L, alpha 0.035 + 0.10·L, 0.75 px edge.
@@ -304,7 +351,7 @@ mod tests {
         f.resize(480.0, 270.0);
         let u = f.uniforms(0.0, 1.0);
         let mut canvas = vec![0u8; 480 * 270 * 4];
-        paint(&u, None, &mut canvas, 480, 270);
+        paint(&u, None, None, &mut canvas, 480, 270);
         let worst = canvas
             .chunks_exact(4)
             .map(|px| (px[2] as i32 - px[1] as i32).abs().max((px[1] as i32 - px[0] as i32).abs()))
@@ -322,8 +369,8 @@ mod tests {
         let (dw, dh) = crate::photo::dots((480.0, 270.0));
         let print = crate::photo::print(&lum, 480, 270, dw, dh, false);
         let (mut bare, mut printed) = (vec![0u8; 480 * 270 * 4], vec![0u8; 480 * 270 * 4]);
-        paint(&u, None, &mut bare, 480, 270);
-        paint(&u, Some(&print), &mut printed, 480, 270);
+        paint(&u, None, None, &mut bare, 480, 270);
+        paint(&u, Some(&print), None, &mut printed, 480, 270);
         let g = |c: &[u8], x: usize, y: usize| c[(y * 480 + x) * 4 + 1] as i32;
         // Away from the grille dots: darker on the black half, untouched on the white one.
         assert!(g(&printed, 100, 101) < g(&bare, 100, 101) - 20, "{} vs {}", g(&printed, 100, 101), g(&bare, 100, 101));
@@ -338,7 +385,7 @@ mod tests {
         let grid = Grid { x: 20.6, y: 49.4, dx: 100.0, dy: 90.0, cols: 4, top: 60.0, edit: false };
         f.apply(&ClientMsg::Grid(grid), 0.0);
         let mut canvas = vec![0u8; 480 * 270 * 4];
-        paint(&f.uniforms(0.0, 1.0), None, &mut canvas, 480, 270);
+        paint(&f.uniforms(0.0, 1.0), None, None, &mut canvas, 480, 270);
         let g = |x: usize, y: usize| canvas[(y * 480 + x) * 4 + 1];
         // Row 0 (y 49) is above the top limit; row 1 is at y 139, the first column at x 21.
         assert!(g(21, 139) > g(21, 134) + 10, "centre {} vs off {}", g(21, 139), g(21, 134));

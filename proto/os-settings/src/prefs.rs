@@ -10,6 +10,9 @@
 //! the shell's focus sessions (focus.rs): "focus_minutes" (the default length) and "focus_workspace".
 //! The dock's companion (os-ui mascot): "companion" (nib | oru | orb) and "companion_bubble" (replies in its
 //! speech bubble).
+//! The desktop backdrop (os-backdrop scene/): "backdrop_mode" (heartbeat | gradient | aquarium | jellyfish |
+//! blob | logo | penguin | spin), "backdrop_motion" (0..100) and "backdrop_palette" (theme | ocean | rose |
+//! sunset, the gradient's inks).
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -25,6 +28,9 @@ pub const CLEANUP_DAYS: (u64, u64, u64) = (1, 90, 14);
 /// Focus session lengths offered (minutes) and the default (os-shell focus.rs).
 pub const FOCUS_LENGTHS: [&str; 3] = ["25", "50", "90"];
 pub const FOCUS_DEFAULT: &str = "50";
+pub const BACKDROP_MODES: [&str; 8] = ["heartbeat", "gradient", "aquarium", "jellyfish", "blob", "logo", "penguin", "spin"];
+pub const BACKDROP_PALETTES: [&str; 4] = ["theme", "ocean", "rose", "sunset"];
+pub const BACKDROP_MOTION_DEFAULT: u64 = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -48,6 +54,9 @@ pub struct Prefs {
     pub focus_workspace: bool,
     pub companion: String,
     pub companion_bubble: bool,
+    pub backdrop_mode: String,
+    pub backdrop_motion: u64,
+    pub backdrop_palette: String,
 }
 
 pub fn load() -> Prefs {
@@ -82,6 +91,9 @@ pub fn from_value(v: &Value) -> Prefs {
         focus_workspace: v["focus_workspace"].as_bool().unwrap_or(false),
         companion: os_ui::mascot::Prefs::from_value(v).companion.key().to_string(),
         companion_bubble: os_ui::mascot::Prefs::from_value(v).bubble,
+        backdrop_mode: pick("backdrop_mode", &BACKDROP_MODES, "heartbeat"),
+        backdrop_motion: v["backdrop_motion"].as_f64().map_or(BACKDROP_MOTION_DEFAULT, |m| m.round().clamp(0.0, 100.0) as u64),
+        backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
     }
 }
 
@@ -113,6 +125,21 @@ mod tests {
             }
         }
         assert_eq!(from_value(&json!({"companion": "dragon"})).companion, "nib");
+    }
+
+    /// The backdrop's keys round-trip, and odd values fall back the way os-backdrop scene/ reads them.
+    #[test]
+    fn backdrop_round_trip() {
+        let p = from_value(&json!({}));
+        assert_eq!((p.backdrop_mode.as_str(), p.backdrop_motion, p.backdrop_palette.as_str()), ("heartbeat", 50, "theme"));
+        for m in BACKDROP_MODES {
+            for (motion, palette) in [(0, "ocean"), (35, "theme"), (100, "sunset")] {
+                let p = from_value(&json!({"backdrop_mode": m, "backdrop_motion": motion, "backdrop_palette": palette}));
+                assert_eq!((p.backdrop_mode.as_str(), p.backdrop_motion, p.backdrop_palette.as_str()), (m, motion, palette));
+            }
+        }
+        let odd = from_value(&json!({"backdrop_mode": "lava", "backdrop_motion": 400, "backdrop_palette": "neon"}));
+        assert_eq!((odd.backdrop_mode.as_str(), odd.backdrop_motion, odd.backdrop_palette.as_str()), ("heartbeat", 100, "theme"));
     }
 
     #[test]

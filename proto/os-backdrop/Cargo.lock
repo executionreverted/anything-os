@@ -834,6 +834,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "os-fx",
  "pollster",
  "raw-window-handle",
  "serde",
@@ -842,6 +843,10 @@ dependencies = [
  "wayland-client",
  "wgpu",
 ]
+
+[[package]]
+name = "os-fx"
+version = "0.1.0"
 
 [[package]]
 name = "parking_lot"

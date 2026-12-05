@@ -19,12 +19,15 @@ struct U {
     focus: vec4f,   // focus tile rect x0, y0, x1, y1
     edge: vec4f,    // edge light colour × strength (premultiplied); w: 1 on paper (the light theme)
     shift: vec4f,   // parallax: light layer x, y, grille and marks x, y (logical px)
+    scene: vec4f,   // dot modes (scene/mod.rs): cell pitch (device px), on, squares, unused
 }
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var field_tex: texture_2d<f32>;
 @group(0) @binding(2) var field_samp: sampler;
 @group(0) @binding(3) var photo_tex: texture_2d<f32>;
+// One texel per scene cell: colour, and in alpha the glyph (top two bits) and its size (0..63).
+@group(0) @binding(4) var scene_tex: texture_2d<f32>;
 
 const CELL: f32 = 6.0;
 const PITCH: f32 = 24.0;
@@ -191,6 +194,46 @@ fn bayer4(c: vec2u) -> f32 {
     return m[(c.y % 4u) * 4u + (c.x % 4u)];
 }
 
+// A scene cell drawn over the desk at device pixel `pix`: a round dot (a square in the gradient)
+// or a fine line glyph (| / \) through the cell. still.rs `scene_px` is the same.
+fn scene_dot(pix: vec2f, desk: vec3f) -> vec3f {
+    let pitch = u.scene.x;
+    let ci = vec2i(floor(pix / pitch));
+    let dims = vec2i(textureDimensions(scene_tex));
+    if (any(ci >= dims) || any(ci < vec2i(0))) {
+        return desk;
+    }
+    let c = textureLoad(scene_tex, ci, 0);
+    let packed = u32(round(c.a * 255.0));
+    let glyph = packed >> 6u;
+    let size = f32(packed & 63u) / 63.0;
+    let local = pix - (vec2f(ci) + 0.5) * pitch;
+    var cover = 0.0;
+    if (glyph == 0u) {
+        let r = 0.5 * pitch * size;
+        if (u.scene.z > 0.5) {
+            cover = 1.0 - smoothstep(r - 0.5, r + 0.5, max(abs(local.x), abs(local.y)));
+        } else {
+            cover = 1.0 - smoothstep(r - 0.6, r + 0.6, length(local));
+        }
+    } else {
+        var dir = vec2f(0.0, 1.0);
+        var half = 0.5 * pitch;
+        if (glyph == 2u) {
+            dir = vec2f(0.70710677, -0.70710677);
+            half = 0.70710677 * pitch;
+        } else if (glyph == 3u) {
+            dir = vec2f(0.70710677, 0.70710677);
+            half = 0.70710677 * pitch;
+        }
+        let along = abs(dot(local, dir));
+        let across = abs(local.x * dir.y - local.y * dir.x);
+        let w = max(0.5, 0.06 * pitch);
+        cover = (1.0 - smoothstep(w - 0.5, w + 0.5, across)) * (1.0 - smoothstep(half - 0.5, half + 0.5, along)) * size;
+    }
+    return mix(desk, c.rgb, cover);
+}
+
 @fragment
 fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let p = pos.xy / u.res.z;
@@ -214,12 +257,17 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // The photo prints under the grille and the marks: ink on paper, the light dot tone in the dark.
     let ink = photo_ink(p);
     col = select(mix(col, POOL, ink * PHOTO_INK.y), mix(col, PAPER_INK, ink * PHOTO_INK.x), paper);
+    // A dot mode replaces the light, the photo and the grille; the marks and the edge light stay.
+    let scene_on = u.scene.y > 0.5;
+    if (scene_on) {
+        col = scene_dot(pos.xy, select(mix(TOP, BOTTOM, ty), mix(PAPER_TOP, PAPER_BOTTOM, ty), paper));
+    }
 
     // Grille: each dot takes the field at its own centre, so it reads as one discrete element.
     let c = (floor(pg / PITCH) + 0.5) * PITCH;
     let fd = textureSampleLevel(field_tex, field_samp, c / span, 0.0);
     let ld = min(fd.x, L_MAX);
-    var show = u.res.w;
+    var show = select(u.res.w, 0.0, scene_on);
     if (u.misc.w >= 0.0) {
         let floor_row = (floor(u.misc.w / PITCH) + 0.5) * PITCH;
         show *= select(0.0, 1.0, abs(c.y - floor_row) < 1.0);

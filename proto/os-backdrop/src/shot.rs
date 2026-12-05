@@ -12,6 +12,11 @@
 //! a GPU, whatever the adapter), then one frame
 //! is written as a binary PPM. `--bench N` then renders N more frames and prints the time per frame
 //! (both passes, without the copy to a Wayland buffer).
+//!
+//! `--scene MODE [--motion 0..100] [--inks NAME] [--still]` renders a dot mode (scene/mod.rs) instead
+//! of the light field, at scene time `--at` (`--still`: the one frame Lean shows). With `--bench N`
+//! it also prints the scene's CPU cost per frame (stepping and writing the cells) apart from the
+//! GPU passes. `--cpu` paints the frame with the still tier's CPU painter instead of wgpu.
 
 use crate::ipc::ClientMsg;
 use crate::params::Field;
@@ -34,12 +39,15 @@ struct Args {
     outro: Option<f32>,
     from: Option<[f32; 2]>,
     msgs: Vec<(f32, ClientMsg)>,
+    scene: Option<crate::scene::Setting>,
+    still: bool,
+    cpu: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     let out = it.next().ok_or("usage: os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...")?.clone();
-    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, outro: None, from: None, msgs: Vec::new() };
+    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, outro: None, from: None, msgs: Vec::new(), scene: None, still: false, cpu: false };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -58,6 +66,22 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.from = Some([x.parse().map_err(|_| format!("bad --from {v}"))?, y.parse().map_err(|_| format!("bad --from {v}"))?]);
             }
             "--bench" => a.bench = value()?.parse().map_err(|_| "bad --bench".to_string())?,
+            "--scene" => {
+                let v = value()?;
+                let mode = crate::scene::Mode::parse(&v).ok_or(format!("bad --scene {v}"))?;
+                a.scene = Some(crate::scene::Setting { mode, ..a.scene.unwrap_or_default() });
+            }
+            "--motion" => {
+                let m: f32 = value()?.parse().map_err(|_| "bad --motion".to_string())?;
+                a.scene = Some(crate::scene::Setting { motion: (m / 100.0).clamp(0.0, 1.0), ..a.scene.unwrap_or_default() });
+            }
+            "--inks" => {
+                let v = value()?;
+                let inks = crate::scene::Inks::parse(&v).ok_or(format!("bad --inks {v}"))?;
+                a.scene = Some(crate::scene::Setting { inks, ..a.scene.unwrap_or_default() });
+            }
+            "--still" => a.still = true,
+            "--cpu" => a.cpu = true,
             line => {
                 let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad message {line}: {e}"))?;
                 let at = v.as_object_mut().and_then(|o| o.remove("at")).and_then(|t| t.as_f64()).unwrap_or(0.0) as f32;
@@ -82,11 +106,13 @@ pub fn run(args: &[String]) -> i32 {
 
 fn shot(args: &[String]) -> Result<(), String> {
     let a = parse(args)?;
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL));
+    if a.cpu {
+        return cpu_shot(&a);
+    }
+    // WGPU_BACKEND picks the API (vulkan with lavapipe measures the llvmpipe case on any machine).
+    let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::VULKAN | wgpu::Backends::GL);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
     let adapter = adapters.into_iter().min_by_key(tier::rank).ok_or("no adapter")?;
     let tier = if a.full { Tier::Gpu } else { tier::of(&adapter) };
     let info = adapter.get_info();
@@ -156,10 +182,30 @@ fn shot(args: &[String]) -> Result<(), String> {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     };
+    let mut engine = a.scene.map(|s| {
+        let mut e = crate::scene::Engine::new(s, crate::scene::Tones::of(crate::theme::palette()));
+        e.resize(w, h, 1.0);
+        e
+    });
+    let scene_u = |e: &crate::scene::Engine, u: &mut crate::params::Uniforms| {
+        if e.on() {
+            u.scene = [e.grid().pitch as f32, 1.0, if e.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+        }
+    };
+    let mut u = field.uniforms(t, 1.0);
+    if let Some(e) = &mut engine {
+        if a.still {
+            e.still();
+        } else {
+            run_scene(e, a.at);
+        }
+        passes.set_scene(e.grid());
+        scene_u(e, &mut u);
+    }
     if a.heart {
         passes.render_heart_with(&heart.uniforms(heart_t(0), w as f32, h as f32, 1.0), &view, copy);
     } else {
-        passes.render_with(&field.uniforms(t, 1.0), &view, copy);
+        passes.render_with(&u, &view, copy);
     }
     readback.map_async(wgpu::MapMode::Read, .., |r| {
         if let Err(e) = r {
@@ -179,11 +225,21 @@ fn shot(args: &[String]) -> Result<(), String> {
 
     if a.bench > 0 {
         let mut times = Vec::with_capacity(a.bench as usize);
+        let mut scene_ms = Vec::with_capacity(a.bench as usize);
+        let fps = engine.as_ref().map_or(STEP_HZ, |e| e.setting.mode.fps().max(1.0));
         for i in 0..a.bench {
             let at = t + i as f32 * dt;
             let started = Instant::now();
             if a.heart {
                 passes.render_heart(&heart.uniforms(heart_t(i), w as f32, h as f32, 1.0), &view);
+            } else if let Some(e) = &mut engine {
+                let s0 = Instant::now();
+                e.frame(a.at + i as f32 / fps);
+                scene_ms.push(s0.elapsed().as_secs_f64() * 1000.0);
+                passes.set_scene(e.grid());
+                let mut u = field.uniforms(at, 1.0);
+                scene_u(e, &mut u);
+                passes.render(&u, &view);
             } else {
                 passes.render(&field.uniforms(at, 1.0), &view);
             }
@@ -192,12 +248,72 @@ fn shot(args: &[String]) -> Result<(), String> {
         }
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         let min = times.iter().copied().fold(f64::INFINITY, f64::min);
-        let what = match (a.heart, a.outro) {
-            (true, Some(_)) => "heartbeat outro",
-            (true, None) => "heartbeat",
-            _ => "field",
+        let what = match (a.heart, a.outro, &engine) {
+            (true, Some(_), _) => "heartbeat outro".to_string(),
+            (true, None, _) => "heartbeat".to_string(),
+            (_, _, Some(e)) => {
+                let cpu = scene_ms.iter().sum::<f64>() / scene_ms.len().max(1) as f64;
+                format!("scene {} (cells on the CPU {cpu:.2} ms/frame at {} fps)", e.setting.mode.key(), e.setting.mode.fps())
+            }
+            _ => "field".to_string(),
         };
         println!("{what}: {} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms", info.name, info.backend, tier.as_str(), a.bench);
+    }
+    Ok(())
+}
+
+/// Steps a scene from 0 to `at` the way the backdrop does (at the mode's own rate).
+fn run_scene(e: &mut crate::scene::Engine, at: f32) {
+    let fps = e.setting.mode.fps().max(1.0);
+    let n = (at * fps).round() as u32;
+    for i in 0..=n {
+        e.frame(i as f32 / fps);
+    }
+}
+
+/// The still tier's CPU painter, for a scene or the field: a PPM, and with `--bench` the time per
+/// frame (the scene stepped at its rate and painted whole).
+fn cpu_shot(a: &Args) -> Result<(), String> {
+    let (w, h) = a.size;
+    let mut field = Field::new(Tier::Still).with_paper(crate::theme::paper());
+    field.resize(w as f32, h as f32);
+    let mut u = field.uniforms(a.at, 1.0);
+    let mut engine = a.scene.map(|s| {
+        let mut e = crate::scene::Engine::new(s, crate::scene::Tones::of(crate::theme::palette()));
+        e.resize(w, h, 1.0);
+        e
+    });
+    let mut canvas = vec![0u8; (w * h * 4) as usize];
+    let mut paint = |e: Option<&mut crate::scene::Engine>, t: Option<f32>, canvas: &mut [u8]| {
+        if let Some(e) = e {
+            match t {
+                Some(t) => {
+                    e.frame(t);
+                }
+                None if a.still => {
+                    e.still();
+                }
+                None => run_scene(e, a.at),
+            }
+            u.scene = [e.grid().pitch as f32, if e.on() { 1.0 } else { 0.0 }, if e.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+            crate::still::paint(&u, None, Some(e.grid()), canvas, w as usize, h as usize);
+        } else {
+            crate::still::paint(&u, None, None, canvas, w as usize, h as usize);
+        }
+    };
+    paint(engine.as_mut(), None, &mut canvas);
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.extend(canvas.chunks_exact(4).flat_map(|px| [px[2], px[1], px[0]]));
+    std::fs::write(&a.out, ppm).map_err(|e| format!("{}: {e}", a.out))?;
+    if a.bench > 0 {
+        let fps = engine.as_ref().map_or(STEP_HZ, |e| e.setting.mode.fps().max(1.0));
+        let started = Instant::now();
+        for i in 0..a.bench {
+            paint(engine.as_mut(), Some(a.at + i as f32 / fps), &mut canvas);
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0 / a.bench as f64;
+        let what = engine.as_ref().map_or("field".to_string(), |e| format!("scene {}", e.setting.mode.key()));
+        println!("{what}: CPU painter, {w}x{h}: {} frames, mean {ms:.2} ms", a.bench);
     }
     Ok(())
 }

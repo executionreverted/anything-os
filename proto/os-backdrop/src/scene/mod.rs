@@ -1,0 +1,581 @@
+//! The backdrop's dot modes beside the heartbeat field: a drifting dithered gradient and small
+//! scenes (aquarium, jellyfish, a blob, the dotOS mark, a penguin, a turning object), all drawn into
+//! one fixed grid of cells. The grid is device-pixel aligned (`pitch` is whole device px) and every
+//! threshold is fixed in grid space, so nothing shimmers: a still scene gives the same cells in
+//! every frame.
+//!
+//! A scene writes cells; field.wgsl (`scene_dot`) and still.rs (`paint_scene`) draw them as dots, line
+//! glyphs or squares over the desk, under the crop marks and the edge light, which keep working.
+//! Settings (settings.json, re-read on change): `backdrop_mode`, `backdrop_motion` (0..100; 0 holds
+//! still) and `backdrop_palette` (theme | ocean | rose | sunset, the gradient's inks).
+//!
+//! Only Full animates (at `Mode::fps`, at most 30); Lean, the still tier, turbo and reduce motion
+//! draw one frame of the scene (`Engine::still`), as the field does today.
+
+mod aquarium;
+mod blob;
+mod gradient;
+mod jelly;
+mod mark;
+mod spin;
+
+use os_fx::color::{hex, oklab, srgb, Palette};
+
+/// Scene cell pitch in logical px (whole device px after scaling).
+pub const PITCH: f32 = 6.0;
+/// The scene time of the one frame Lean, turbo and reduce motion show.
+pub const STILL_T: f32 = 9.0;
+/// Longest simulation step: a pause (cover, lock) resumes without a jump.
+const MAX_DT: f32 = 0.1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// The light field (params.rs), today's backdrop.
+    #[default]
+    Heartbeat,
+    Gradient,
+    Aquarium,
+    Jellyfish,
+    Blob,
+    Logo,
+    Penguin,
+    Spin,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 8] = [Mode::Heartbeat, Mode::Gradient, Mode::Aquarium, Mode::Jellyfish, Mode::Blob, Mode::Logo, Mode::Penguin, Mode::Spin];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Heartbeat => "heartbeat",
+            Mode::Gradient => "gradient",
+            Mode::Aquarium => "aquarium",
+            Mode::Jellyfish => "jellyfish",
+            Mode::Blob => "blob",
+            Mode::Logo => "logo",
+            Mode::Penguin => "penguin",
+            Mode::Spin => "spin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == s.trim().to_ascii_lowercase())
+    }
+
+    /// The frame rate this mode animates at on Full: the gentle ones slower, the turning object at
+    /// the cap.
+    pub fn fps(self) -> f32 {
+        match self {
+            Mode::Heartbeat => 0.0,
+            Mode::Gradient | Mode::Logo | Mode::Penguin => 10.0,
+            Mode::Blob | Mode::Aquarium | Mode::Jellyfish => 15.0,
+            Mode::Spin => 30.0,
+        }
+    }
+
+    /// The gradient is printed in squares; the scenes in round dots.
+    pub fn squares(self) -> bool {
+        self == Mode::Gradient
+    }
+}
+
+/// The gradient's inks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Inks {
+    /// The colour theme's own: desk to ink.
+    #[default]
+    Theme,
+    Ocean,
+    Rose,
+    Sunset,
+}
+
+impl Inks {
+    pub const ALL: [Inks; 4] = [Inks::Theme, Inks::Ocean, Inks::Rose, Inks::Sunset];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Inks::Theme => "theme",
+            Inks::Ocean => "ocean",
+            Inks::Rose => "rose",
+            Inks::Sunset => "sunset",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == s.trim().to_ascii_lowercase())
+    }
+}
+
+/// The settings.json keys this module reads, and their defaults.
+pub const MODE_KEY: &str = "backdrop_mode";
+pub const MOTION_KEY: &str = "backdrop_motion";
+pub const INKS_KEY: &str = "backdrop_palette";
+pub const MOTION_DEFAULT: f32 = 50.0;
+
+/// What settings.json asks of the backdrop's mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    pub mode: Mode,
+    /// 0..1 (the setting's 0..100): speed and amplitude; 0 holds still.
+    pub motion: f32,
+    pub inks: Inks,
+}
+
+impl Default for Setting {
+    fn default() -> Self {
+        Self { mode: Mode::Heartbeat, motion: MOTION_DEFAULT / 100.0, inks: Inks::Theme }
+    }
+}
+
+impl Setting {
+    pub fn from_settings(v: &serde_json::Value) -> Self {
+        let mode = v.get(MODE_KEY).and_then(|m| m.as_str()).and_then(Mode::parse).unwrap_or_default();
+        let motion = v.get(MOTION_KEY).and_then(|m| m.as_f64()).map_or(MOTION_DEFAULT, |m| m as f32).clamp(0.0, 100.0) / 100.0;
+        let inks = v.get(INKS_KEY).and_then(|m| m.as_str()).and_then(Inks::parse).unwrap_or_default();
+        Self { mode, motion, inks }
+    }
+}
+
+/// The colour theme as the scenes need it: desk, the unlit grid dot, ink (os-ui style tokens, as
+/// heartbeat.rs `Palette::hex`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tones {
+    pub desk: [f32; 3],
+    pub dot: [f32; 3],
+    pub ink: [f32; 3],
+    pub agent: [f32; 3],
+    pub paper: bool,
+}
+
+impl Tones {
+    pub fn of(p: crate::heartbeat::Palette) -> Self {
+        let [desk, dot, ink, agent] = p.hex().map(hex);
+        Self { desk, dot, ink, agent, paper: p == crate::heartbeat::Palette::Paper }
+    }
+
+    /// A scene colour made calm for this theme: in the dark themes its lightness is held to a soft
+    /// 0.62..0.80 and its chroma to 0.11; on paper it is printed darker (0.40..0.55) so it reads as ink.
+    pub fn tint(&self, c: u32) -> [f32; 3] {
+        let [l, a, b] = oklab(hex(c));
+        let chroma = (a * a + b * b).sqrt();
+        let k = if chroma > 0.11 { 0.11 / chroma } else { 1.0 };
+        let l = if self.paper { l.clamp(0.40, 0.55) } else { l.clamp(0.62, 0.80) };
+        srgb([l, a * k, b * k])
+    }
+
+    /// `c` moved `k` of the way toward the desk.
+    pub fn fade(&self, c: [f32; 3], k: f32) -> [f32; 3] {
+        [0, 1, 2].map(|i| c[i] + (self.desk[i] - c[i]) * k.clamp(0.0, 1.0))
+    }
+
+    /// The gradient's palette: the theme's desk to its ink, or a named one (reversed in the dark
+    /// themes, so the desk stays dark).
+    pub fn inks(&self, inks: Inks) -> Palette {
+        let named: Option<[u32; 5]> = match inks {
+            Inks::Theme => None,
+            Inks::Ocean => Some(os_fx::color::named::OCEAN),
+            Inks::Rose => Some(os_fx::color::named::ROSE),
+            Inks::Sunset => Some(os_fx::color::named::SUNSET),
+        };
+        match named {
+            Some(mut stops) => {
+                if !self.paper {
+                    stops.reverse();
+                }
+                // The paper stop is the desk itself: empty cells are the desk, never a second paper.
+                let mut p = Palette::from_hex(&stops);
+                p.stops[0] = oklab(self.desk);
+                p
+            }
+            None => {
+                let to = |c: [f32; 3]| oklab(c);
+                let (d, i) = (to(self.desk), to(self.ink));
+                let mix = |k: f32| [d[0] + (i[0] - d[0]) * k, d[1] + (i[1] - d[1]) * k, d[2] + (i[2] - d[2]) * k];
+                Palette { stops: vec![d, to(self.dot), mix(0.3), mix(0.55), mix(0.8)] }
+            }
+        }
+    }
+}
+
+/// What a cell draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    /// A round dot (a square in the gradient).
+    Dot,
+    /// A fine line through the cell: `|`, `/`, `\`.
+    Bar,
+    Slash,
+    Backslash,
+}
+
+/// The grid of cells a scene writes: colour (sRGB 8-bit) and a fourth byte packing the glyph (top
+/// two bits) and its size (0..63, of the cell).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid {
+    pub cols: u32,
+    pub rows: u32,
+    /// Device px per cell.
+    pub pitch: u32,
+    pub cells: Vec<[u8; 4]>,
+}
+
+pub fn pack(rgb: [f32; 3], size: f32, glyph: Glyph) -> [u8; 4] {
+    let g = match glyph {
+        Glyph::Dot => 0u8,
+        Glyph::Bar => 1,
+        Glyph::Slash => 2,
+        Glyph::Backslash => 3,
+    };
+    let s = (size.clamp(0.0, 1.0) * 63.0).round() as u8;
+    let c = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    [c[0], c[1], c[2], g << 6 | s]
+}
+
+/// The size (0..1) and glyph of a packed cell.
+pub fn unpack(cell: [u8; 4]) -> (f32, Glyph) {
+    let glyph = match cell[3] >> 6 {
+        0 => Glyph::Dot,
+        1 => Glyph::Bar,
+        2 => Glyph::Slash,
+        _ => Glyph::Backslash,
+    };
+    ((cell[3] & 63) as f32 / 63.0, glyph)
+}
+
+impl Grid {
+    pub fn new(w: u32, h: u32, pitch: u32) -> Self {
+        let pitch = pitch.max(3);
+        let (cols, rows) = (w.div_ceil(pitch).max(1), h.div_ceil(pitch).max(1));
+        Self { cols, rows, pitch, cells: vec![[0; 4]; (cols * rows) as usize] }
+    }
+
+    /// Writes a cell if it lies on the grid and is at least as large as what is there.
+    pub fn put(&mut self, x: i32, y: i32, rgb: [f32; 3], size: f32, glyph: Glyph) {
+        if x < 0 || y < 0 || x >= self.cols as i32 || y >= self.rows as i32 {
+            return;
+        }
+        let i = (y as u32 * self.cols + x as u32) as usize;
+        let new = pack(rgb, size, glyph);
+        if (new[3] & 63) >= (self.cells[i][3] & 63) || glyph != Glyph::Dot {
+            self.cells[i] = new;
+        }
+    }
+
+    /// Overwrites a cell (backgrounds).
+    pub fn set(&mut self, x: u32, y: u32, cell: [u8; 4]) {
+        let i = (y * self.cols + x) as usize;
+        self.cells[i] = cell;
+    }
+
+    pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
+        self.cells[(y * self.cols + x) as usize]
+    }
+}
+
+/// A small, fixed-seed generator (xorshift32): scenes are the same on every run.
+#[derive(Clone, Debug)]
+pub struct Rng(u32);
+
+impl Rng {
+    pub fn new(seed: u32) -> Self {
+        Self(seed.max(1))
+    }
+
+    pub fn next(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    pub fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.next()
+    }
+}
+
+/// Value noise on a fixed lattice (smooth, 0..1).
+pub fn noise(x: f32, y: f32) -> f32 {
+    fn hash(x: f32, y: f32) -> f32 {
+        let h = (x as i32 as u32).wrapping_mul(0x27d4_eb2d) ^ (y as i32 as u32).wrapping_mul(0x1656_67b1);
+        let h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+        let h = h ^ (h >> 13);
+        (h & 0xffff) as f32 / 65535.0
+    }
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(ix, iy);
+    let b = hash(ix + 1.0, iy);
+    let c = hash(ix, iy + 1.0);
+    let d = hash(ix + 1.0, iy + 1.0);
+    a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
+}
+
+pub fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One scene's state; each steps in grid units (cells) and seconds.
+enum State {
+    None,
+    Gradient(gradient::Gradient),
+    Aquarium(aquarium::Aquarium),
+    Jelly(jelly::Jellies),
+    Blob(blob::Blob),
+    Mark(mark::Mark),
+    Spin(spin::Spin),
+}
+
+/// The scene engine: owns the grid and the scene, steps and draws it.
+pub struct Engine {
+    pub setting: Setting,
+    pub tones: Tones,
+    grid: Grid,
+    state: State,
+    /// Scene clock: advanced by the wall clock times the motion setting.
+    clock: f32,
+    last: Option<f32>,
+    /// Device size and px per logical px.
+    size: (u32, u32),
+    scale: f32,
+}
+
+impl Engine {
+    pub fn new(setting: Setting, tones: Tones) -> Self {
+        let mut e = Self { setting, tones, grid: Grid::new(1, 1, 6), state: State::None, clock: 0.0, last: None, size: (1920, 1080), scale: 1.0 };
+        e.rebuild();
+        e
+    }
+
+    /// Device px per cell for a scale.
+    pub fn pitch(scale: f32) -> u32 {
+        (PITCH * scale).round().max(3.0) as u32
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32, scale: f32) {
+        if (w, h, scale) != (self.size.0, self.size.1, self.scale) {
+            self.size = (w.max(1), h.max(1));
+            self.scale = scale;
+            self.rebuild();
+        }
+    }
+
+    pub fn set(&mut self, setting: Setting, tones: Tones) {
+        let rebuild = setting.mode != self.setting.mode || tones != self.tones || setting.inks != self.setting.inks;
+        self.setting = setting;
+        self.tones = tones;
+        if rebuild {
+            self.rebuild();
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.grid = Grid::new(self.size.0, self.size.1, Self::pitch(self.scale));
+        let (c, r) = (self.grid.cols as f32, self.grid.rows as f32);
+        self.state = match self.setting.mode {
+            Mode::Heartbeat => State::None,
+            Mode::Gradient => {
+                // A named palette's deep inks are loud on a dark desk: they print only its first stops.
+                let top = if !self.tones.paper && self.setting.inks != Inks::Theme { 0.36 } else { 0.55 };
+                State::Gradient(gradient::Gradient::new(self.tones.inks(self.setting.inks), top))
+            }
+            Mode::Aquarium => State::Aquarium(aquarium::Aquarium::new(c, r)),
+            Mode::Jellyfish => State::Jelly(jelly::Jellies::new(c, r)),
+            Mode::Blob => State::Blob(blob::Blob::new(c, r)),
+            Mode::Logo => State::Mark(mark::Mark::new(mark::Kind::Logo)),
+            Mode::Penguin => State::Mark(mark::Mark::new(mark::Kind::Penguin)),
+            Mode::Spin => State::Spin(spin::Spin::new()),
+        };
+        self.clock = 0.0;
+        self.last = None;
+    }
+
+    /// The mode draws cells (not the light field).
+    pub fn on(&self) -> bool {
+        !matches!(self.state, State::None)
+    }
+
+    /// Frames per second wanted while it moves on Full; 0 when it holds still.
+    pub fn fps(&self) -> f32 {
+        if self.setting.motion <= 0.0 { 0.0 } else { self.setting.mode.fps() }
+    }
+
+    /// Steps the scene to wall time `t` (scene time runs at the motion setting) and draws it.
+    pub fn frame(&mut self, t: f32) -> &Grid {
+        let dt = self.last.map_or(0.0, |l| (t - l).clamp(0.0, MAX_DT));
+        self.last = Some(t);
+        let speed = 0.25 + 1.5 * self.setting.motion;
+        let dt = dt * speed;
+        self.step(dt);
+        self.draw();
+        &self.grid
+    }
+
+    /// The one frame shown when the scene does not move: the scene run to `STILL_T` in fixed steps.
+    pub fn still(&mut self) -> &Grid {
+        self.rebuild();
+        let step = 1.0 / 15.0;
+        let n = (STILL_T / step) as u32;
+        for _ in 0..n {
+            self.step(step);
+        }
+        self.draw();
+        &self.grid
+    }
+
+    fn step(&mut self, dt: f32) {
+        self.clock += dt;
+        let (c, r) = (self.grid.cols as f32, self.grid.rows as f32);
+        match &mut self.state {
+            State::None | State::Gradient(_) | State::Mark(_) | State::Spin(_) | State::Blob(_) => {}
+            State::Aquarium(a) => a.step(dt, c, r),
+            State::Jelly(j) => j.step(dt, c, r),
+        }
+    }
+
+    fn draw(&mut self) {
+        let (t, tones, amp) = (self.clock, self.tones, 0.5 + self.setting.motion);
+        match &mut self.state {
+            State::None => {}
+            State::Gradient(g) => g.draw(&mut self.grid, t, amp),
+            State::Aquarium(a) => a.draw(&mut self.grid, t, &tones),
+            State::Jelly(j) => j.draw(&mut self.grid, t, &tones),
+            State::Blob(b) => b.draw(&mut self.grid, t, &tones),
+            State::Mark(m) => m.draw(&mut self.grid, t, &tones),
+            State::Spin(s) => s.draw(&mut self.grid, t, &tones),
+        }
+    }
+
+    pub fn grid(&self) -> &Grid {
+        &self.grid
+    }
+}
+
+/// Whether a dot mode moves: only on Full (`full`), never in turbo or with reduce motion, and not
+/// at motion 0 (`fps` 0). Everything else shows `Engine::still`, today's behaviour.
+pub fn animates(full: bool, turbo: bool, reduce: bool, on: bool, fps: f32) -> bool {
+    full && !turbo && !reduce && on && fps > 0.0
+}
+
+/// The background shared by the scenes: the theme's unlit dot on every cell, its brightness moved a
+/// little by slow noise (light through water), fixed in grid space.
+pub fn backdrop(grid: &mut Grid, t: f32, tones: &Tones, glow: [f32; 3], amount: f32) {
+    let base = pack(tones.dot, 0.30, Glyph::Dot);
+    for y in 0..grid.rows {
+        for x in 0..grid.cols {
+            let n = noise(x as f32 * 0.045 + t * 0.03, y as f32 * 0.06 - t * 0.02) * 0.65 + noise(x as f32 * 0.11 - t * 0.05, y as f32 * 0.09) * 0.35;
+            let k = smooth(0.55, 0.85, n) * amount;
+            if k <= 0.02 {
+                grid.set(x, y, base);
+            } else {
+                let c = [0, 1, 2].map(|i| tones.dot[i] + (glow[i] - tones.dot[i]) * k);
+                grid.set(x, y, pack(c, 0.30 + 0.12 * k, Glyph::Dot));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heartbeat::Palette as Theme;
+
+    fn engine(mode: Mode) -> Engine {
+        let mut e = Engine::new(Setting { mode, motion: 0.5, inks: Inks::Theme }, Tones::of(Theme::Graphite));
+        e.resize(960, 540, 1.0);
+        e
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        for mode in Mode::ALL {
+            for inks in Inks::ALL {
+                let v = serde_json::json!({ MODE_KEY: mode.key(), MOTION_KEY: 30, INKS_KEY: inks.key() });
+                let s = Setting::from_settings(&v);
+                assert_eq!((s.mode, s.inks), (mode, inks));
+                assert!((s.motion - 0.3).abs() < 1e-6);
+            }
+        }
+        let d = Setting::from_settings(&serde_json::json!({ MODE_KEY: "lava", MOTION_KEY: 400 }));
+        assert_eq!((d.mode, d.motion, d.inks), (Mode::Heartbeat, 1.0, Inks::Theme));
+        assert_eq!(Setting::from_settings(&serde_json::Value::Null), Setting::default());
+    }
+
+    #[test]
+    fn rates_stay_under_the_cap() {
+        for m in Mode::ALL {
+            assert!(m.fps() <= 30.0, "{m:?}");
+        }
+        assert!(Mode::Gradient.fps() <= 15.0 && Mode::Logo.fps() <= 15.0);
+        let held = Engine::new(Setting { mode: Mode::Spin, motion: 0.0, inks: Inks::Theme }, Tones::of(Theme::Paper));
+        assert_eq!(held.fps(), 0.0, "motion 0 holds still");
+    }
+
+    #[test]
+    fn every_scene_draws_on_the_whole_grid_and_is_deterministic() {
+        for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            let mut a = engine(m);
+            let mut b = engine(m);
+            for i in 0..30 {
+                let t = i as f32 / 15.0;
+                assert_eq!(a.frame(t), b.frame(t), "{m:?} frame {i}");
+            }
+            let g = a.grid();
+            assert_eq!((g.cols, g.rows, g.pitch), (160, 90, 6));
+            assert!(g.cells.iter().all(|c| c[3] & 63 > 0), "{m:?}: every cell carries a dot");
+            assert_eq!(a.still(), b.still(), "{m:?} still");
+        }
+    }
+
+    #[test]
+    fn tiers_fall_back_to_a_still_frame() {
+        assert!(animates(true, false, false, true, 15.0), "Full moves");
+        assert!(!animates(false, false, false, true, 15.0), "Lean and the still tier hold one frame");
+        assert!(!animates(true, true, false, true, 15.0), "turbo holds");
+        assert!(!animates(true, false, true, true, 15.0), "reduce motion holds");
+        assert!(!animates(true, false, false, true, 0.0), "motion 0 holds");
+        assert!(!animates(true, false, false, false, 15.0), "the light field is not a scene");
+        // The held frame is one fixed frame: the same on every call, whatever the clock did before.
+        let mut e = engine(Mode::Aquarium);
+        let first = e.still().clone();
+        for i in 0..40 {
+            e.frame(i as f32 * 0.25);
+        }
+        assert_eq!(e.still(), &first);
+    }
+
+    #[test]
+    fn the_grid_follows_whole_device_pixels() {
+        assert_eq!(Engine::pitch(1.0), 6);
+        assert_eq!(Engine::pitch(1.25), 8);
+        assert_eq!(Engine::pitch(2.0), 12);
+        let g = Grid::new(1920, 1080, Engine::pitch(1.5));
+        assert_eq!((g.cols, g.rows), (214, 120));
+    }
+
+    #[test]
+    fn cells_pack_and_unpack() {
+        for glyph in [Glyph::Dot, Glyph::Bar, Glyph::Slash, Glyph::Backslash] {
+            let c = pack([0.2, 0.4, 0.6], 0.5, glyph);
+            let (s, g) = unpack(c);
+            assert_eq!(g, glyph);
+            assert!((s - 0.5).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn tints_stay_calm() {
+        for theme in [Theme::Paper, Theme::Graphite, Theme::Signal] {
+            let t = Tones::of(theme);
+            for c in [0xff00ff, 0x00ff00, 0xff3b4e, 0x2ee6ff] {
+                let [l, a, b] = oklab(t.tint(c));
+                assert!((a * a + b * b).sqrt() <= 0.115, "{theme:?} {c:06x}: chroma");
+                assert!(if t.paper { l <= 0.56 } else { l >= 0.61 }, "{theme:?} {c:06x}: lightness {l}");
+            }
+        }
+    }
+}

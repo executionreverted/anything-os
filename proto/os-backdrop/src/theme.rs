@@ -74,6 +74,20 @@ pub fn photo() -> Option<PathBuf> {
     }
 }
 
+/// The backdrop's mode (scene/mod.rs): `OS_BACKDROP_MODE` wins over settings.json (dev previews).
+pub fn scene() -> crate::scene::Setting {
+    let mut v = settings();
+    if let Ok(m) = std::env::var("OS_BACKDROP_MODE") {
+        match v.as_object_mut() {
+            Some(o) => {
+                o.insert(crate::scene::MODE_KEY.into(), serde_json::json!(m));
+            }
+            None => v = serde_json::json!({ crate::scene::MODE_KEY: m }),
+        }
+    }
+    crate::scene::Setting::from_settings(&v)
+}
+
 fn mtime() -> Option<SystemTime> {
     std::fs::metadata(settings_path()?).and_then(|m| m.modified()).ok()
 }
@@ -85,6 +99,9 @@ pub struct Watch {
     paper: bool,
     photo: Option<PathBuf>,
     turbo: bool,
+    scene: crate::scene::Setting,
+    palette: crate::heartbeat::Palette,
+    reduce: bool,
     /// The watcher runs: look only when it said the file changed (`mark`), never on a timer.
     evented: bool,
     dirty: bool,
@@ -97,11 +114,27 @@ pub struct Change {
     /// The photo setting changed: the new path, or None for no photo.
     pub photo: Option<Option<PathBuf>>,
     pub turbo: Option<bool>,
+    /// The dot mode, its motion or its inks changed.
+    pub scene: Option<crate::scene::Setting>,
+    /// The colour theme changed (the scenes' tones follow it).
+    pub palette: Option<crate::heartbeat::Palette>,
+    pub reduce: Option<bool>,
 }
 
 impl Watch {
     pub fn new(evented: bool) -> Self {
-        Self { checked: Instant::now(), stamp: mtime(), paper: paper(), photo: photo(), turbo: turbo(), evented, dirty: false }
+        Self {
+            checked: Instant::now(),
+            stamp: mtime(),
+            paper: paper(),
+            photo: photo(),
+            turbo: turbo(),
+            scene: scene(),
+            palette: palette(),
+            reduce: reduce_motion(),
+            evented,
+            dirty: false,
+        }
     }
 
     /// The watcher saw settings.json change.
@@ -117,6 +150,21 @@ impl Watch {
     /// The photo set at start.
     pub fn photo(&self) -> Option<PathBuf> {
         self.photo.clone()
+    }
+
+    /// The dot mode as last read.
+    pub fn scene(&self) -> crate::scene::Setting {
+        self.scene
+    }
+
+    /// The colour theme as last read.
+    pub fn palette(&self) -> crate::heartbeat::Palette {
+        self.palette
+    }
+
+    /// Reduce motion as last read (turbo included).
+    pub fn reduce(&self) -> bool {
+        self.reduce
     }
 
     /// Turbo as read at start.
@@ -149,6 +197,19 @@ impl Watch {
         if f != self.photo {
             self.photo = f.clone();
             change.photo = Some(f);
+        }
+        let (sc, pal, red) = (scene(), palette(), reduce_motion());
+        if sc != self.scene {
+            self.scene = sc;
+            change.scene = Some(sc);
+        }
+        if pal != self.palette {
+            self.palette = pal;
+            change.palette = Some(pal);
+        }
+        if red != self.reduce {
+            self.reduce = red;
+            change.reduce = Some(red);
         }
         change
     }

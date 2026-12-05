@@ -29,6 +29,7 @@ impl Settings {
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion"], cx);
+        self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_motion", "backdrop_palette"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
@@ -47,6 +48,30 @@ impl Settings {
             "companion_bubble" if self.prefs.companion == "orb" => Ctl::Off(i18n::t("companion_bubble_orb").to_string()),
             "companion_bubble" => Ctl::Toggle(self.prefs.companion_bubble),
             "performance" => Ctl::Choice(opts(&[("balanced", "perf_balanced"), ("turbo", "perf_turbo")]), self.prefs.performance.clone()),
+            "backdrop_mode" => Ctl::Choice(
+                opts(&[
+                    ("heartbeat", "backdrop_heartbeat"),
+                    ("gradient", "backdrop_gradient"),
+                    ("aquarium", "backdrop_aquarium"),
+                    ("jellyfish", "backdrop_jellyfish"),
+                    ("blob", "backdrop_blob"),
+                    ("logo", "backdrop_logo"),
+                    ("penguin", "backdrop_penguin"),
+                    ("spin", "backdrop_spin"),
+                ]),
+                self.prefs.backdrop_mode.clone(),
+            ),
+            // The light field has no motion setting or inks of its own.
+            "backdrop_motion" | "backdrop_palette" if self.prefs.backdrop_mode == "heartbeat" => Ctl::Off(i18n::t("backdrop_dots_only").to_string()),
+            "backdrop_motion" => {
+                let v = self.prefs.backdrop_motion;
+                Ctl::Level { v: v as f64, min: 0.0, max: 100.0, step: 10.0, text: if v == 0 { i18n::t("backdrop_still").to_string() } else { format!("{v} %") } }
+            }
+            "backdrop_palette" if self.prefs.backdrop_mode != "gradient" => Ctl::Off(i18n::t("backdrop_gradient_only").to_string()),
+            "backdrop_palette" => Ctl::Choice(
+                opts(&[("theme", "backdrop_inks_theme"), ("ocean", "backdrop_inks_ocean"), ("rose", "backdrop_inks_rose"), ("sunset", "backdrop_inks_sunset")]),
+                self.prefs.backdrop_palette.clone(),
+            ),
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
                 let Some((key, step, unit)) = SIZES.iter().find(|(k, _, _)| *k == id) else { return Ctl::Hidden };
@@ -90,6 +115,20 @@ impl Settings {
             ("reduce_motion", Val::Bool(b)) => {
                 self.prefs.reduce_motion = b;
                 self.row_work(id, None, cx, move || prefs::set("reduce_motion", json!(b)), |_, _| os_ui::look::invalidate());
+            }
+            // The backdrop watches settings.json and redraws in its new mode by itself (os-backdrop theme.rs).
+            ("backdrop_mode", Val::Pick(m)) => {
+                self.prefs.backdrop_mode = m.clone();
+                self.row_work(id, None, cx, move || prefs::set("backdrop_mode", json!(m)), |_, _| {});
+            }
+            ("backdrop_motion", Val::Num(n)) => {
+                let v = n.round().clamp(0.0, 100.0) as u64;
+                self.prefs.backdrop_motion = v;
+                self.row_work(id, None, cx, move || prefs::set("backdrop_motion", json!(v)), |_, _| {});
+            }
+            ("backdrop_palette", Val::Pick(p)) => {
+                self.prefs.backdrop_palette = p.clone();
+                self.row_work(id, None, cx, move || prefs::set("backdrop_palette", json!(p)), |_, _| {});
             }
             // The shell reads both keys from settings.json and redraws when it changes (os-ui look `watch`).
             ("companion", Val::Pick(c)) => {

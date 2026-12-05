@@ -23,6 +23,7 @@ mod photo;
 mod render;
 mod saver;
 mod scale;
+mod scene;
 mod shot;
 mod still;
 mod theme;
@@ -130,6 +131,10 @@ struct App {
     opaque_set: bool,
     /// The saver's last outro frame (the outro keeps its own rate).
     last_outro: Option<Instant>,
+    /// The dot modes (scene/mod.rs) beside the light field, and whether its cells must be drawn
+    /// again before the next frame although the scene holds still (a resize, a setting, the theme).
+    scene: scene::Engine,
+    scene_dirty: bool,
 }
 
 /// The Wayland display pointer as a `HasDisplayHandle`, which wgpu's GL backend needs up front.
@@ -244,6 +249,18 @@ impl App {
         }
     }
 
+    /// The dot mode moves: Full only, and not in turbo or with reduce motion.
+    fn scene_moves(&self) -> bool {
+        scene::animates(self.tier == Tier::Gpu, self.turbo, self.theme.reduce(), self.scene.on(), self.scene.fps())
+    }
+
+    /// Tells the pacer what the dot mode wants, and that its cells are owed.
+    fn scene_changed(&mut self, now: Instant) {
+        self.scene_dirty = true;
+        self.pacer.scene_fps = (self.tier == Tier::Gpu && self.scene.on()).then(|| if self.scene_moves() { self.scene.fps() } else { 0.0 });
+        self.pacer.changed(now);
+    }
+
     /// Turbo on or off: the field holds still (no parallax, no breathing edge, no idle frames).
     fn set_turbo(&mut self, on: bool) {
         log::info!("turbo {}", if on { "on" } else { "off" });
@@ -257,6 +274,7 @@ impl App {
         if on {
             self.field.clear_rings();
         }
+        self.scene_changed(Instant::now());
     }
 
     fn lean(&self) -> bool {
@@ -361,6 +379,11 @@ impl App {
             self.field.paper = paper;
             self.pacer.changed(now);
         }
+        if (change.scene.is_some() || change.palette.is_some() || change.reduce.is_some()) && self.role == Role::Backdrop {
+            log::info!("backdrop mode: {}", self.theme.scene().mode.key());
+            self.scene.set(self.theme.scene(), scene::Tones::of(self.theme.palette()));
+            self.scene_changed(now);
+        }
         // The print follows the theme too: its ink is dark on paper, light in the dark themes.
         if (change.photo.is_some() || change.paper.is_some() && self.print.is_some()) && self.size.0 > 0 {
             self.reprint();
@@ -399,7 +422,20 @@ impl App {
         }
         self.last_step = now;
         let t = self.now_s(now);
-        let u = self.field.uniforms(t, self.scale);
+        let mut u = self.field.uniforms(t, self.scale);
+        // The dot mode: its cells for this frame (a moving scene steps; a still one is drawn once).
+        let mut fresh = false;
+        if self.scene.on() && self.heart.is_none() {
+            if self.scene_moves() {
+                self.scene.frame(t);
+                fresh = true;
+            } else if std::mem::take(&mut self.scene_dirty) {
+                self.scene.still();
+                fresh = true;
+            }
+            let g = self.scene.grid();
+            u.scene = [g.pitch as f32, 1.0, if self.scene.setting.mode.squares() { 1.0 } else { 0.0 }, 0.0];
+        }
         let surface = self.layer.wl_surface().clone();
         if self.role == Role::Saver && !self.opaque_set && self.heart.as_ref().is_some_and(|h| h.faded_in(t) && !h.leaving()) {
             // Faded in: nothing under the saver shows any more, so the compositor may skip it.
@@ -417,7 +453,12 @@ impl App {
         let presented = match &mut self.painter {
             Painter::Gpu(gpu) => match &heart {
                 Some(h) => gpu.draw_heart(h, request_frame),
-                None => gpu.draw(&u, request_frame),
+                None => {
+                    if fresh {
+                        gpu.set_scene(self.scene.grid());
+                    }
+                    gpu.draw(&u, request_frame)
+                }
             },
             Painter::Still { shm, pool } => {
                 let (w, h) = (self.size.0 as i32, self.size.1 as i32);
@@ -426,7 +467,7 @@ impl App {
                     Ok((buffer, canvas)) => {
                         match &still_heart {
                             Some(hu) => heartbeat::to_shm(&heartbeat::paint(hu), canvas, w as usize),
-                            None => still::paint(&u, self.print.as_ref(), canvas, w as usize, h as usize),
+                            None => still::paint(&u, self.print.as_ref(), Some(self.scene.grid()), canvas, w as usize, h as usize),
                         }
                         let attached = buffer.attach_to(&surface).is_ok();
                         if attached {
@@ -485,6 +526,9 @@ impl App {
     fn reconfigure(&mut self) {
         let (w, h) = self.size;
         self.field.resize(w as f32, h as f32);
+        let physical = |v: u32| (v as f32 * self.scale).round() as u32;
+        self.scene.resize(physical(w), physical(h), self.scale);
+        self.scene_dirty = true;
         let surface = self.layer.wl_surface();
         match &self.scaler {
             Some(scaler) => scaler.set_destination(w, h),
@@ -725,6 +769,8 @@ fn run(role: Role) -> i32 {
         _seat: seat,
         opaque_set: opaque_from_start,
         last_outro: None,
+        scene: scene::Engine::new(scene::Setting::default(), scene::Tones::of(theme::palette())),
+        scene_dirty: true,
     };
 
     let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
@@ -761,6 +807,10 @@ fn run(role: Role) -> i32 {
         log::warn!("no settings watcher: the theme is checked every few seconds");
     }
     app.theme = theme::Watch::new(evented);
+    if role == Role::Backdrop {
+        app.scene.set(app.theme.scene(), scene::Tones::of(app.theme.palette()));
+        app.scene_changed(Instant::now());
+    }
     if app.theme.turbo() {
         app.set_turbo(true);
     }

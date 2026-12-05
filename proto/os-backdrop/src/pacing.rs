@@ -11,6 +11,8 @@ const BOOST_FPS: f32 = 60.0;
 const BOOST: Duration = Duration::from_secs(2);
 const FULL_COVERED_FPS: f32 = 10.0;
 const FULL_BATTERY_FPS: f32 = 20.0;
+/// A moving dot mode behind windows (only its uncovered edges show).
+const SCENE_COVERED_FPS: f32 = 5.0;
 /// After a frame the surface could not take (Outdated, Lost, Timeout), the next try waits this long.
 const SKIP_RETRY: Duration = Duration::from_millis(50);
 
@@ -23,6 +25,8 @@ pub struct Pacer {
     cover: Cover,
     locked: bool,
     pub on_battery: bool,
+    /// A dot mode is up on Full: its frame rate (0: it holds still), in place of the field's 30.
+    pub scene_fps: Option<f32>,
     /// Something changed that the next frame must show (held while dark).
     dirty: bool,
     /// One more frame is owed after going dark, because something was pending (rings the
@@ -43,6 +47,7 @@ impl Pacer {
             cover: Cover::default(),
             locked: false,
             on_battery: false,
+            scene_fps: None,
             dirty: true,
             final_frame: false,
             boost_until: None,
@@ -105,6 +110,12 @@ impl Pacer {
         match self.tier {
             Tier::Gpu => {
                 let boosted = self.boost_until.is_some_and(|t| now < t);
+                if let Some(scene) = self.scene_fps {
+                    // A dot mode moves at its own rate (≤ 30), slower behind windows, and only
+                    // at the field's Lean steps when it holds still.
+                    let rate = if self.cover.windows { scene.min(SCENE_COVERED_FPS) } else if self.on_battery { scene.min(FULL_BATTERY_FPS) } else { scene };
+                    return if boosted && !self.on_battery && !self.cover.windows { BOOST_FPS } else { rate.max(anim) };
+                }
                 if self.cover.windows {
                     FULL_COVERED_FPS
                 } else if boosted && !self.on_battery {
@@ -253,6 +264,26 @@ mod tests {
         p.set_cover(Cover::default(), false, now);
         p.on_battery = true;
         assert_eq!(p.fps(now + BOOST, 0.0), 20.0);
+    }
+
+    #[test]
+    fn a_dot_mode_paces_full_at_its_own_rate_and_stops_when_hidden() {
+        let now = Instant::now();
+        let mut p = Pacer::new(Tier::Gpu, 0.0);
+        p.scene_fps = Some(15.0);
+        p.drawn(now);
+        assert_eq!(p.fps(now, 0.0), 15.0);
+        p.set_cover(WINDOWS, false, now);
+        assert_eq!(p.fps(now, 0.0), SCENE_COVERED_FPS);
+        p.set_cover(Cover { windows: true, fullscreen: true }, false, now);
+        assert_eq!(p.fps(now, 0.0), 0.0, "a fullscreen app pauses it");
+        p.set_cover(Cover::default(), false, now);
+        p.scene_fps = Some(0.0);
+        assert_eq!(p.fps(now + BOOST, 0.0), 0.0, "a still scene draws only changes");
+        assert_eq!(p.fps(now + BOOST, 4.0), 4.0, "and the edge light's steps");
+        p.scene_fps = Some(30.0);
+        p.turbo = true;
+        assert_eq!(p.fps(now + BOOST, 0.0), 0.0, "turbo holds it");
     }
 
     #[test]

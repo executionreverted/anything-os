@@ -31,6 +31,9 @@ pub struct Passes {
     /// The dithered backdrop photo, one R8 texel per print dot, 255 = ink (photo.rs); 1 × 1 blank
     /// without one.
     photo: wgpu::TextureView,
+    /// The dot mode's cells (scene/mod.rs `Grid`), one Rgba8 texel per cell; 1 × 1 without one.
+    scene: (wgpu::Texture, (u32, u32)),
+    scene_view: wgpu::TextureView,
     /// The heartbeat (heart.wgsl): its uniforms, pipeline and bind group.
     heart_uniforms: wgpu::Buffer,
     heart_pipe: wgpu::RenderPipeline,
@@ -213,6 +216,11 @@ impl Gpu {
         self.passes.set_photo(print);
     }
 
+    /// The dot mode's cells for the next frames.
+    pub fn set_scene(&mut self, grid: &crate::scene::Grid) {
+        self.passes.set_scene(grid);
+    }
+
     /// The surface shows what is under it where the frame is not opaque.
     pub fn translucent(&self) -> bool {
         self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
@@ -311,6 +319,16 @@ impl Passes {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let field_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -329,6 +347,8 @@ impl Passes {
         let field_pipe = pipeline(&device, &module, &field_layout, "field_fs", FIELD_FORMAT);
         let comp_pipe = pipeline(&device, &module, &comp_layout, "composite_fs", target_format);
         let photo = photo_texture(&device, &queue, None);
+        let scene = scene_texture(&device, 1, 1);
+        let scene_view = scene.create_view(&Default::default());
         let heart_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("heart"),
             size: HeartUniforms::SIZE as u64,
@@ -352,6 +372,8 @@ impl Passes {
             sampler,
             field: None,
             photo,
+            scene: (scene, (1, 1)),
+            scene_view,
             heart_uniforms,
             heart_pipe,
             desk_pipe,
@@ -368,6 +390,28 @@ impl Passes {
         }
     }
 
+    /// Uploads the dot mode's cells (a new texture only when the grid's size changes).
+    pub fn set_scene(&mut self, grid: &crate::scene::Grid) {
+        let dims = (grid.cols, grid.rows);
+        if self.scene.1 != dims {
+            let tex = scene_texture(&self.device, dims.0, dims.1);
+            self.scene_view = tex.create_view(&Default::default());
+            self.scene = (tex, dims);
+            if let Some((view, _)) = self.field.take() {
+                let group = self.comp_group(&view);
+                self.field = Some((view, group));
+            }
+        }
+        let data: Vec<u8> = grid.cells.iter().flatten().copied().collect();
+        let size = wgpu::Extent3d { width: dims.0, height: dims.1, depth_or_array_layers: 1 };
+        self.queue.write_texture(
+            self.scene.0.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(dims.0 * 4), rows_per_image: Some(dims.1) },
+            size,
+        );
+    }
+
     fn comp_group(&self, field: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite"),
@@ -377,6 +421,7 @@ impl Passes {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(field) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.photo) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.scene_view) },
             ],
         })
     }
@@ -470,6 +515,19 @@ impl Passes {
     pub fn render_heart(&self, h: &HeartUniforms, target: &wgpu::TextureView) {
         self.render_heart_with(h, target, |_| {});
     }
+}
+
+fn scene_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene"),
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 
 /// The photo's mask as an R8 texture (a blank texel without one).

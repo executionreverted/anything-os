@@ -642,7 +642,7 @@ impl Field {
     }
 }
 
-/// The shader's uniform block: 14 vec4s.
+/// The shader's uniform block: 15 vec4s.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Uniforms {
@@ -667,6 +667,8 @@ pub struct Uniforms {
     pub edge: [f32; 4],
     /// parallax: light layer x, y, then grille and marks x, y (logical px)
     pub shift: [f32; 4],
+    /// a dot mode (scene/mod.rs): cell pitch in device px, on (1) / off (0), squares (1) / dots (0)
+    pub scene: [f32; 4],
 }
 
 impl Uniforms {
@@ -677,7 +679,7 @@ impl Uniforms {
         let floats = self.res.iter().chain(&self.misc).chain(&self.ripple).chain(&self.ring);
         let floats = floats.chain(self.pools.iter().flatten()).chain(&self.alpha);
         let floats = floats.chain(&self.grid).chain(&self.marks).chain(&self.focus);
-        let floats = floats.chain(&self.edge).chain(&self.shift);
+        let floats = floats.chain(&self.edge).chain(&self.shift).chain(&self.scene);
         for (chunk, f) in out.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
             *chunk = f.to_ne_bytes();
         }
@@ -748,8 +750,8 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_fourteen_vec4s() {
-        assert_eq!(Uniforms::SIZE, 14 * 16);
+    fn uniform_block_is_fifteen_vec4s() {
+        assert_eq!(Uniforms::SIZE, 15 * 16);
     }
 
     #[test]
