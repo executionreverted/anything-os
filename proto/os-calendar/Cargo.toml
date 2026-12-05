@@ -1,0 +1,17 @@
+[package]
+name = "os-calendar"
+version = "0.1.0"
+edition = "2021"
+description = "The user's calendars: iCalendar reading and writing, the synced vdirs, CalDAV accounts and their sync"
+
+# Shared by os-shell (the clock's dropdown and the calendar tiles), os-settings (Settings > Calendar) and
+# os-mcp (the calendar_* tools). No GPUI and no network here: vdirsyncer talks to the servers.
+[dependencies]
+serde_json = "1"
+chrono = "0.4"
+
+# The sync helper the user timer runs (/usr/lib/os/bin/os-calendar-sync); vdirsyncer's password.fetch
+# calls it too.
+[[bin]]
+name = "os-calendar-sync"
+path = "src/bin/os-calendar-sync.rs"
