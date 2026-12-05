@@ -498,7 +498,8 @@ impl Shell {
                     }),
             )
             .children(change_rows)
-            .child(div().flex().items_center().gap(px(10.0)).children(keys))
+            // The keys' hover pads stand out by their 4 px: their caps line up under "Allow?".
+            .child(div().ml(px(-4.0)).flex().items_center().gap(px(10.0)).children(keys))
             .into_any_element()
     }
 }
