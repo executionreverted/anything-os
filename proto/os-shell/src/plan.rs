@@ -738,6 +738,16 @@ pub(crate) fn strip_w(cells: usize, vw: f32) -> f32 {
     fit.max(STRIP_MIN_W).min(max).max(CELL_W + 2.0 * PAD_X)
 }
 
+/// A step cell's width in a strip `w` wide: when every cell fits they share the row (no empty end
+/// beside the last one), else the standard width.
+fn cell_w(w: f32, cells: usize, fit: usize) -> f32 {
+    if cells == 0 || cells > fit {
+        return CELL_W;
+    }
+    let n = cells as f32;
+    ((w - 2.0 * PAD_X - (n - 1.0) * CELL_GAP) / n).floor().clamp(CELL_W, 2.0 * CELL_W)
+}
+
 /// The strip's height with `lines` output lines.
 fn strip_h(lines: usize) -> f32 {
     2.0 * PAD_Y + HEAD_H + ROW_GAP + CELL_H + ROW_GAP + lines as f32 * OUT_LINE
@@ -891,8 +901,9 @@ impl Shell {
             .child(stop);
 
         let mut row = div().h(px(CELL_H)).flex().items_center().gap(px(CELL_GAP));
+        let cell_w = cell_w(w, cells.len(), fit);
         for (i, c) in cells.iter().enumerate().skip(start).take(fit) {
-            row = row.child(self.plan_cell(i, c, cur == Some(i), plan.open == Some(i), &cells, now, cx));
+            row = row.child(self.plan_cell(i, c, cur == Some(i), plan.open == Some(i), &cells, now, cell_w, cx));
         }
 
         // The reply reads in the text colour, a step's output muted.
@@ -949,7 +960,7 @@ impl Shell {
 
     /// One step cell (the strip's step count says how many there are when they don't all fit).
     #[allow(clippy::too_many_arguments)]
-    fn plan_cell(&self, i: usize, c: &Cell, current: bool, open: bool, cells: &[Cell], now: Instant, cx: &mut Context<Self>) -> AnyElement {
+    fn plan_cell(&self, i: usize, c: &Cell, current: bool, open: bool, cells: &[Cell], now: Instant, cell_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let status: AnyElement = match c.status {
             Status::Done => div()
                 .flex()
@@ -978,7 +989,7 @@ impl Shell {
             .id(("plan-cell", i))
             .relative()
             .flex_none()
-            .w(px(CELL_W))
+            .w(px(cell_w))
             .h(px(CELL_H))
             .rounded(px(style::RADIUS_KEY))
             .overflow_hidden()
@@ -1015,7 +1026,7 @@ impl Shell {
         if current && c.status == Status::Current {
             let p = c.started.map_or(0.0, |s| progress(now.saturating_duration_since(s), cells));
             // Orange: the step in progress.
-            cell = cell.child(div().absolute().left_0().bottom_0().h(px(2.0)).w(px(CELL_W * p)).bg(style::accent()));
+            cell = cell.child(div().absolute().left_0().bottom_0().h(px(2.0)).w(px(cell_w * p)).bg(style::accent()));
         }
         if c.needs {
             // Red: a permission ask waits for this step.
@@ -1252,6 +1263,17 @@ mod tests {
         assert_eq!(strip_w(6, 1920.0), 6.0 * (CELL_W + CELL_GAP) - CELL_GAP + 2.0 * PAD_X);
         assert_eq!(strip_w(20, 1920.0), STRIP_MAX_W);
         assert_eq!(strip_w(20, 1000.0), 880.0);
+    }
+
+    #[test]
+    fn cells_that_all_fit_share_the_row() {
+        // Four cells in the 640 px column fill it; more than fit keep the standard width.
+        let w = cell_w(640.0, 4, 4);
+        let used = 4.0 * w + 3.0 * CELL_GAP + 2.0 * PAD_X;
+        assert!(used <= 640.0 && used > 636.0, "{used}");
+        assert_eq!(cell_w(640.0, 9, 4), CELL_W);
+        // One step alone does not stretch past twice the standard width.
+        assert_eq!(cell_w(640.0, 1, 4), 2.0 * CELL_W);
     }
 
     #[test]
