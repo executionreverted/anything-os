@@ -134,8 +134,6 @@ struct Snapshot {
     rects: Vec<(f32, f32, f32, f32)>,
     /// The focused window is fullscreen (notifications wait, notices.rs).
     fullscreen: bool,
-    /// A window reaches into the top of a monitor, where the bar's scrim would fall (bar/scrim.rs).
-    top_reached: bool,
     /// The focused window, when it is on a workspace a monitor shows (Gravity, gravity.rs).
     focused: Option<OpenWindow>,
 }
@@ -177,7 +175,7 @@ impl Running {
             };
             if let (Some(clients), Some(monitors)) = (read("clients"), read("monitors")) {
                 let windows = clients.as_array().map(|a| a.iter().filter_map(OpenWindow::from_client).collect()).unwrap_or_default();
-                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients), fullscreen: focused_fullscreen(&clients), top_reached: top_reached(&monitors, &clients, crate::bar::scrim::HEIGHT as f64), focused: focused_window(&monitors, &clients) };
+                let next = Snapshot { windows, covered: covered(&monitors, &clients), rects: rects(&monitors, &clients), fullscreen: focused_fullscreen(&clients), focused: focused_window(&monitors, &clients) };
                 let mut cur = snap.lock().unwrap_or_else(|e| e.into_inner());
                 if *cur != next {
                     *cur = next;
@@ -243,11 +241,6 @@ impl Running {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).focused.clone()
     }
 
-    /// A window reaches into the top `scrim::HEIGHT` px of a monitor (the bar keeps its plain look).
-    pub fn top_reached(&self) -> bool {
-        self.snap.lock().unwrap_or_else(|e| e.into_inner()).top_reached
-    }
-
     /// Windows cover the whole desktop on every monitor (data tiles there need not refresh fast).
     pub fn desktop_covered(&self) -> bool {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).covered
@@ -298,13 +291,6 @@ fn covered(monitors: &serde_json::Value, clients: &serde_json::Value) -> bool {
         !on_ws.is_empty()
             && (0..9).all(|i| (0..6).all(|j| inside(mx + mw * (i as f64 + 0.5) / 9.0, my + mh * (j as f64 + 0.5) / 6.0)))
     })
-}
-
-/// Does a visible window on some monitor's active workspace start within `band` px of its top edge?
-fn top_reached(monitors: &serde_json::Value, clients: &serde_json::Value, band: f64) -> bool {
-    let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
-    let clients = clients.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    monitors.as_array().map_or(false, |ms| ms.iter().any(|m| on_active_workspace(m, clients).iter().any(|c| f(&c["at"][1]) - f(&m["y"]) < band)))
 }
 
 /// The mapped, visible windows on a monitor's active workspace.
@@ -529,7 +515,7 @@ pub(crate) fn instance_rows(windows: &[OpenWindow]) -> Vec<(String, OpenWindow)>
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, top_reached, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot, APPS};
+    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot, APPS};
     use serde_json::json;
 
     #[test]
@@ -576,17 +562,6 @@ mod tests {
         let full = json!([{ "workspace": { "id": 1 }, "at": [100, 100], "size": [10, 10], "fullscreen": 1 }]);
         assert!(covered(&mon, &full));
         assert!(!covered(&json!([]), &both));
-    }
-
-    #[test]
-    fn a_window_near_the_top_keeps_the_bar_plain() {
-        let mon = json!([{ "x": 0, "y": 1080, "width": 1920, "height": 1080, "scale": 1.0, "activeWorkspace": { "id": 1 } }]);
-        let tiled = json!([{ "workspace": { "id": 1 }, "at": [10, 1146], "size": [900, 900] }]);
-        assert!(top_reached(&mon, &tiled, 112.0));
-        let low = json!([{ "workspace": { "id": 1 }, "at": [400, 1600], "size": [600, 300] }]);
-        assert!(!top_reached(&mon, &low, 112.0));
-        let elsewhere = json!([{ "workspace": { "id": 2 }, "at": [0, 1080], "size": [1920, 1080] }]);
-        assert!(!top_reached(&mon, &elsewhere, 112.0));
     }
 
     #[test]
