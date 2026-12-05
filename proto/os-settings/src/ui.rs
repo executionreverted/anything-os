@@ -56,22 +56,12 @@ pub fn narrow() -> bool {
     NARROW.with(|n| n.get())
 }
 
-/// A module: a card one level up from the window, 1 px seam (a lit top bevel on the dark themes).
+/// A module: os-files' raised pane (`kit::pane`: a card one level up from the window, 1 px seam).
 pub fn module() -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .p(px(if narrow() { 14.0 } else { 20.0 }))
-        .rounded(px(style::RADIUS))
-        .bg(style::card())
-        .border_1()
-        .border_color(style::edge())
-        .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
+    os_ui::kit::pane().flex().flex_col().gap(px(14.0)).p(px(if narrow() { 14.0 } else { 20.0 }))
 }
 
-/// TE-style key. `on` = latched / selected (inverted). Press flashes inverted too.
+/// A worded key. `on` = latched / selected: os-files' latched key, a key cap with the lit seam.
 pub fn key(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> Stateful<Div> {
     let id: SharedString = id.into();
     div()
@@ -87,13 +77,14 @@ pub fn key(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> Stat
         .font_family(style::mono())
         .text_size(px(11.0))
         .cursor_pointer()
-        .when(on, |d| d.bg(style::text()).border_color(style::text()).text_color(style::bg()))
+        // These keys rest as caps already, so the latched one is the pressed cap with the lit seam.
+        .when(on, |d| d.bg(style::key_hover()).border_color(style::edge_lit()).text_color(style::text()))
         .when(!on, |d| {
             d.bg(style::key())
                 .border_color(style::cap())
                 .text_color(style::text())
                 .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
-                .active(|s| s.bg(style::text()).text_color(style::bg()))
+                .active(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
         })
         .child(text.as_ref().sentence())
 }
@@ -117,9 +108,9 @@ pub fn key_off(id: impl Into<SharedString>, text: impl AsRef<str>) -> Stateful<D
         .child(text.as_ref().sentence())
 }
 
-/// Segmented control container: keys sit flush in a recessed strip.
+/// Segmented control container: keys sit flush in a recessed strip (the kit's well, wrapping).
 pub fn segmented() -> Div {
-    div().flex().flex_wrap().gap(px(4.0)).p(px(4.0)).rounded(px(12.0)).bg(style::bg()).border_1().border_color(style::edge())
+    os_ui::kit::well().flex_wrap()
 }
 
 /// Segment of a segmented control.
@@ -137,33 +128,20 @@ pub fn segment(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> 
         .font_family(style::mono())
         .text_size(px(11.0))
         .cursor_pointer()
-        .when(on, |d| d.bg(style::text()).text_color(style::bg()))
+        // The picked segment is latched like the kit's keys in a well: a key cap, ink words.
+        .when(on, |d| d.bg(style::key()).text_color(style::text()))
         .when(!on, |d| {
             d.text_color(style::muted())
-                .hover(|s| s.bg(style::key()).text_color(style::text()))
-                .active(|s| s.bg(style::text()).text_color(style::bg()))
+                .hover(|s| s.bg(style::key_hover()).text_color(style::text()))
+                .active(|s| s.bg(style::key()).text_color(style::text()))
         })
         .child(text.as_ref().sentence())
 }
 
-/// An on/off switch: a recessed track with a square-ish knob; on = lit track, knob right.
+/// An on/off switch: the kit's (a recessed track, a square knob; on is the action colour).
 pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     let id: SharedString = id.into();
-    div()
-        .id(id)
-        .w(px(46.0))
-        .h(px(26.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .px(px(3.0))
-        .rounded(px(9.0))
-        .border_1()
-        .cursor_pointer()
-        // On is the action colour (an active control), its knob in the ink that reads on it.
-        .when(on, |d| d.bg(style::accent()).border_color(style::accent()).justify_end())
-        .when(!on, |d| d.bg(style::bg()).border_color(style::cap()).justify_start().hover(|s| s.border_color(style::edge_lit())))
-        .child(div().w(px(18.0)).h(px(18.0)).rounded(px(4.0)).bg(if on { style::accent_ink() } else { style::key_hover() }))
+    os_ui::kit::switch(id, on)
 }
 
 /// Dot-matrix value with a regular-text fallback for unsupported characters.

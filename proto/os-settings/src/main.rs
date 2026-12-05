@@ -47,16 +47,17 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use i18n::Sentence;
-use os_ui::icons::{icon, tip, Icon};
+use os_ui::icons::{icon, Icon};
 use os_ui::input::{self, TextInput, TextInputEvent};
 use os_ui::motion::{Animated, Clock, Preset, RectSpring, Spring};
+use os_ui::kit::{self, Key};
 use os_ui::{chrome, style};
 use sections::picker::Picker;
 use sections::Nav;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-pub const HEADER_H: f32 = 44.0;
+pub const HEADER_H: f32 = os_ui::kit::m::HEADER_H;
 /// Home layout (relative to the area under the header).
 
 pub enum Load<T> {
@@ -959,42 +960,24 @@ impl Settings {
 
     // ----- drawing ---------------------------------------------------------------------------
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// os-files' header: the focus dot, back (in a section), the open section as the document (or
+    /// Settings on the home screen), the window keys.
+    fn header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let in_section = !self.home;
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(14.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(style::edge())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .when(in_section, |d| {
-                        d.child(
-                            div()
-                                .id("back")
-                                .size(px(28.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(8.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(style::key()))
-                                .tooltip(tip(i18n::t("back").sentence()))
-                                .child(icon(Icon::ArrowLeft, 16.0, style::text()))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_home(cx))),
-                        )
-                    })
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t("settings").sentence()))
-                    .when(in_section, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title).sentence()))),
-            )
-            .child(chrome::window_controls())
+        kit::title_strip(focused)
+            .when(in_section, |d| {
+                d.child(Key::new("back", Icon::ArrowLeft, i18n::t("back").sentence()).keys("ESC").el().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_home(cx))))
+            })
+            .map(|d| {
+                if in_section {
+                    let s = &SECTIONS[self.section];
+                    d.child(kit::doc_name(s.icon, i18n::t(s.title).sentence())).child(kit::quiet(i18n::t("settings").sentence()))
+                } else {
+                    d.child(kit::doc_name(Icon::Settings, i18n::t("settings").sentence()))
+                }
+            })
+            .child(kit::spacer())
+            .child(kit::window_keys())
     }
 
     fn search_box(&self) -> impl IntoElement {
@@ -1009,10 +992,11 @@ impl Settings {
             .flex()
             .items_center()
             .gap(px(12.0))
+            // The field being typed in: sunken on the desk (os-files' editing crumb).
             .rounded(px(14.0))
-            .bg(style::card())
+            .bg(style::bg())
             .border_1()
-            .border_color(style::edge_lit())
+            .border_color(style::edge())
             .cursor_text()
             .child(icon(Icon::Search, 18.0, style::muted()))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
@@ -1058,7 +1042,6 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
                     .child(icon(s.icon, if narrow { 18.0 } else { 20.0 }, style::muted()))
                     .child(
                         div()
@@ -1195,8 +1178,9 @@ impl Settings {
         let (x, y, w, h) = rect;
         let (pw, ph) = (self.viewport.0, self.viewport.1 - HEADER_H);
         let body = self.section_body(cx);
-        // From the key's colour to the page's (the desk) as the slab grows.
-        let shade = style::blend(style::tile(), style::bg(), fade);
+        // From the key's colour (a raised card) to the page's, the window body the modules stand on as
+        // raised panes (os-files' tone ladder); at rest the body itself shows through.
+        let shade = style::blend(style::card(), chrome::window_fill(), fade);
         div()
             .absolute()
             .left(px(x))
@@ -1205,7 +1189,7 @@ impl Settings {
             .h(px(h))
             .rounded(px(radius))
             .overflow_hidden()
-            .bg(shade)
+            .when(fade < 1.0, |d| d.bg(shade))
             .when(fade < 1.0, |d| d.border_1().border_color(style::edge()))
             .child(
                 div().absolute().left(px(-x)).top(px(-y)).w(px(pw)).h(px(ph)).opacity(fade).child(
@@ -1319,7 +1303,7 @@ impl Render for Settings {
         let searching = !self.query.is_empty();
         let mut area = div().id("area").relative().flex_1().min_h_0().overflow_hidden();
         if show_home {
-            let home_fade = morph_state.map_or(1.0, |(_, _, f, _)| 1.0 - f * 0.6);
+            let home_fade = morph_state.map_or(1.0, |(_, _, f, _)| 1.0 - f);
             let mut layer = div().absolute().top_0().left_0().size_full().opacity(home_fade).child(self.search_box());
             // While a page is open (or morphing) its rows own the keyboard list.
             if self.home && morph_state.is_none() && searching {
@@ -1356,7 +1340,7 @@ impl Render for Settings {
             .capture_action(cx.listener(|this, _: &input::Down, _w, cx| this.arrow("down", cx)))
             .capture_action(cx.listener(|this, _: &input::Left, _w, cx| this.arrow("left", cx)))
             .capture_action(cx.listener(|this, _: &input::Right, _w, cx| this.arrow("right", cx)))
-            .child(self.header(cx))
+            .child(self.header(window.is_window_active(), cx))
             .child(area)
     }
 }
