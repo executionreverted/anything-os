@@ -398,7 +398,9 @@ case "${1:-}" in
         exec hyprctl dispatch "hl.dsp.exit()" ;;
       reboot) exec systemctl reboot ;;
       poweroff) exec systemctl poweroff ;;
-      *) echo "usage: os-ctl power [lock|suspend|logout|reboot|poweroff]"; exit 1 ;;
+      # What draws power, sampled over a window (os-power report): before/after numbers on a laptop.
+      report) exec /usr/bin/os-power report "${@:3}" ;;
+      *) echo "usage: os-ctl power [lock|suspend|logout|reboot|poweroff|report [--seconds N] [--json]]"; exit 1 ;;
     esac ;;
   keys) send /keys ;;
   # The tile catalog (Super+T): add a designed widget to the desktop without the agent.

@@ -299,7 +299,7 @@ impl App {
         match event {
             Event::Msg(ClientMsg::Ping { id }, reply) => {
                 if let Some(mut reply) = reply {
-                    reply.send(&json!({ "t": "pong", "id": id }));
+                    reply.send(&json!({ "t": "pong", "id": id, "frames": self.pacer.frames }));
                 }
             }
             Event::Msg(ClientMsg::Heartbeat { on }, _) => {

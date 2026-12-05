@@ -1,15 +1,39 @@
 #!/bin/bash
-# os-power: AC/battery state for the session.
-#   os-power           print one line: ac=1 battery=87 charging=0   (battery=none without a system battery)
-#   os-power watch     print a line now and on every change; keep $XDG_RUNTIME_DIR/os/power current
-#   os-power on-battery  exit 0 on battery, 1 otherwise (no output)
+# os-power: AC/battery state for the session, and a power report for measuring.
+#   os-power             print one line: ac=1 battery=87 charging=0 mode=ac   (battery=none without a system battery)
+#   os-power watch       print a line now and on every change; keep $XDG_RUNTIME_DIR/os/power current
+#                        (the fallback writer: os-session starts `os-shell --power-watch`, the UPower watcher
+#                        with hysteresis, and runs this only where UPower is missing)
+#   os-power on-battery  exit 0 on battery, 1 otherwise (no output); the watcher's mode when it runs
+#   os-power mode        print ac, battery or low (the watcher's mode; else from sysfs)
+#   os-power report [--seconds N] [--json]
+#                        sample the machine for N seconds (default 60) and print what draws power: battery
+#                        draw, RAPL energy per zone (root only), GPU runtime state, refresh rates, PSR (root),
+#                        EPP and profiles, the backdrop's frame rate. Read-only.
 # Exit codes: 0 ok, 2 usage error.
 SYS=${OS_POWER_SYSFS:-/sys/class/power_supply}
+SYSROOT=${OS_POWER_SYSROOT:-/sys}
+DEBUGFS=${OS_POWER_DEBUGFS:-/sys/kernel/debug}
 POLL=${OS_POWER_POLL:-30}   # capacity is not reliably evented; AC plug/unplug is
 STATE_FILE=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/os/power
+# LOW: at or below this percent on battery (the watcher adds hysteresis; this fallback has none).
+LOW=20
 
 # A sysfs number, 0 if unreadable (some batteries fail reads while switching state).
-num() { local v; v=$(cat "$1" 2>/dev/null); [[ $v =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
+num() { local v; v=$(cat "$1" 2>/dev/null); [[ $v =~ ^-?[0-9]+$ ]] && echo "${v#-}" || echo 0; }
+
+# The system batteries (peripheral ones, mice and headsets, report scope=Device).
+batteries() {
+  local d t
+  for d in "$SYS"/*; do
+    [ -r "$d/type" ] || continue
+    read -r t < "$d/type"
+    [ "$t" = Battery ] || continue
+    [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue
+    [ "$(cat "$d/present" 2>/dev/null || echo 1)" = 1 ] || continue
+    echo "$d"
+  done
+}
 
 read_state() {
   local ac= mains=0 now=0 full=0 cap_sum=0 cap_n=0 charging=0 discharging=0 d t
@@ -20,21 +44,19 @@ read_state() {
       Mains|USB|USB_C|USB_PD|Wireless)
         mains=1
         [ "$(cat "$d/online" 2>/dev/null)" = 1 ] && ac=1 ;;
-      Battery)
-        # Skip peripheral batteries (mice, headsets): they report scope=Device.
-        [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue
-        [ "$(cat "$d/present" 2>/dev/null || echo 1)" = 1 ] || continue
-        if [ -r "$d/energy_now" ] && [ -r "$d/energy_full" ]; then
-          now=$((now + $(num "$d/energy_now"))); full=$((full + $(num "$d/energy_full")))
-        elif [ -r "$d/charge_now" ] && [ -r "$d/charge_full" ]; then
-          now=$((now + $(num "$d/charge_now"))); full=$((full + $(num "$d/charge_full")))
-        elif [ -r "$d/capacity" ]; then
-          cap_sum=$((cap_sum + $(num "$d/capacity"))); cap_n=$((cap_n + 1))
-        fi
-        case $(cat "$d/status" 2>/dev/null) in
-          Charging) charging=1 ;;
-          Discharging) discharging=1 ;;
-        esac ;;
+    esac
+  done
+  for d in $(batteries); do
+    if [ -r "$d/energy_now" ] && [ -r "$d/energy_full" ]; then
+      now=$((now + $(num "$d/energy_now"))); full=$((full + $(num "$d/energy_full")))
+    elif [ -r "$d/charge_now" ] && [ -r "$d/charge_full" ]; then
+      now=$((now + $(num "$d/charge_now"))); full=$((full + $(num "$d/charge_full")))
+    elif [ -r "$d/capacity" ]; then
+      cap_sum=$((cap_sum + $(num "$d/capacity"))); cap_n=$((cap_n + 1))
+    fi
+    case $(cat "$d/status" 2>/dev/null) in
+      Charging) charging=1 ;;
+      Discharging) discharging=1 ;;
     esac
   done
   local battery=none
@@ -45,7 +67,23 @@ read_state() {
   if [ -z "$ac" ]; then
     if [ "$battery" = none ] || { [ "$mains" = 0 ] && [ "$discharging" = 0 ]; }; then ac=1; else ac=0; fi
   fi
-  echo "ac=$ac battery=$battery charging=$charging"
+  local mode=ac
+  if [ "$ac" = 0 ]; then
+    mode=battery
+    [ "$battery" != none ] && [ "$battery" -le "$LOW" ] && mode=low
+  fi
+  echo "ac=$ac battery=$battery charging=$charging mode=$mode"
+}
+
+# The mode: the watcher's file when it carries one, else sysfs.
+mode() {
+  local line m
+  line=$(cat "$STATE_FILE" 2>/dev/null)
+  m=$(printf '%s\n' "$line" | tr ' ' '\n' | sed -n 's/^mode=//p' | head -1)
+  case $m in
+    ac|battery|low) echo "$m" ;;
+    *) read_state | tr ' ' '\n' | sed -n 's/^mode=//p' ;;
+  esac
 }
 
 publish() {
@@ -75,9 +113,196 @@ watch_state() {
   done
 }
 
+# ---- report ----
+
+# System draw in mW over every system battery: power_now (uW), else current_now (uA) x voltage_now (uV).
+draw_mw() {
+  local d p uw=0
+  for d in $(batteries); do
+    if [ -r "$d/power_now" ]; then
+      p=$(num "$d/power_now")
+    else
+      p=$(( $(num "$d/current_now") * $(num "$d/voltage_now") / 1000000 ))
+    fi
+    uw=$((uw + p))
+  done
+  echo $((uw / 1000))
+}
+
+# "zone name energy_uj max_uj" per RAPL zone; nothing when the tree is missing. energy_uj is root-only on
+# most kernels (CVE-2020-8694): then the energy reads "-".
+rapl_read() {
+  local z name e max
+  for z in "$SYSROOT"/class/powercap/intel-rapl:*; do
+    [ -r "$z/name" ] || continue
+    name=$(cat "$z/name")
+    e=$(cat "$z/energy_uj" 2>/dev/null) || e=-
+    [[ $e =~ ^[0-9]+$ ]] || e=-
+    max=$(num "$z/max_energy_range_uj")
+    echo "${z##*/} $name $e $max"
+  done
+}
+
+# "card vendor:device driver boot_vga runtime_status active_ms" per DRM card (connectors are skipped).
+gpu_read() {
+  local c dev drv
+  for c in "$SYSROOT"/class/drm/card[0-9]*; do
+    [[ ${c##*/} =~ ^card[0-9]+$ ]] || continue
+    dev=$c/device
+    drv=$(readlink "$dev/driver" 2>/dev/null); drv=${drv##*/}
+    printf '%s %s:%s %s %s %s %s\n' "${c##*/}" "$(sed 's/^0x//' "$dev/vendor" 2>/dev/null)" "$(sed 's/^0x//' "$dev/device" 2>/dev/null)" \
+      "${drv:-none}" "$(cat "$dev/boot_vga" 2>/dev/null || echo 0)" "$(cat "$dev/power/runtime_status" 2>/dev/null || echo unknown)" \
+      "$(num "$dev/power/runtime_active_time")"
+  done
+}
+
+# The monitors as hyprctl reports them (OS_POWER_MONITORS: a file with that JSON, for tests).
+monitors_json() {
+  if [ -n "${OS_POWER_MONITORS:-}" ]; then cat "$OS_POWER_MONITORS"
+  elif command -v hyprctl >/dev/null; then hyprctl monitors -j 2>/dev/null
+  fi
+}
+
+# PSR lines from debugfs (root only): i915's status file, amdgpu's per-connector psr_state.
+psr_read() {
+  local f
+  for f in "$DEBUGFS"/dri/*/i915_edp_psr_status; do
+    [ -r "$f" ] || continue
+    echo "i915 $(grep -m1 -E '^(Source PSR status|PSR mode|Sink support)' "$f" | tr -s ' \t' ' ')"
+  done
+  for f in "$DEBUGFS"/dri/*/eDP-*/psr_state; do
+    [ -r "$f" ] || continue
+    echo "amdgpu ${f%/psr_state}: state $(cat "$f")"
+  done
+}
+
+# The backdrop's frame count (its pong), empty when it does not run.
+backdrop_frames() {
+  [ -n "${OS_POWER_NO_BACKDROP:-}" ] && return 0
+  command -v os-backdrop >/dev/null || return 0
+  os-backdrop ctl ping 2>/dev/null | sed -n 's/.*"frames":\([0-9]*\).*/\1/p' | head -1
+}
+
+# mean p50 p95 of numbers on stdin (integers), "- - -" without any.
+stats() {
+  sort -n | awk '{ v[NR] = $1; s += $1 } END {
+    if (NR == 0) { print "- - -"; exit }
+    i50 = int((NR - 1) * 0.50) + 1; i95 = int((NR - 1) * 0.95) + 1
+    printf "%d %d %d\n", s / NR, v[i50], v[i95] }'
+}
+
+# RAPL: zone name watts lines from two reads over SECS seconds ("-" when unreadable).
+rapl_watts() { # before after secs
+  awk -v secs="$3" 'NR == FNR { e[$1] = $3; next }
+    { b = e[$1]
+      if (b == "-" || $3 == "-" || b == "") { print $1, $2, "-"; next }
+      d = $3 - b; if (d < 0) d += $4
+      printf "%s %s %.2f\n", $1, $2, (secs > 0 ? d / secs / 1000000 : 0) }' "$1" "$2"
+}
+
+# GPU lines with the active time over the window: card id driver boot_vga status active_ms_delta.
+gpu_delta() { # before after
+  awk 'NR == FNR { a[$1] = $6; next } { printf "%s %s %s %s %s %d\n", $1, $2, $3, $4, $5, $6 - a[$1] }' "$1" "$2"
+}
+
+report() {
+  local secs=60 json=0 interval=${OS_POWER_INTERVAL:-1}
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --seconds) [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "usage: os-power report [--seconds N] [--json]" >&2; exit 2; }; secs=$2; shift 2 ;;
+      --json) json=1; shift ;;
+      *) echo "usage: os-power report [--seconds N] [--json]" >&2; exit 2 ;;
+    esac
+  done
+  local tmp; tmp=$(mktemp -d)
+  # shellcheck disable=SC2064 # the folder is known now
+  trap "rm -rf '$tmp'" EXIT
+  local start end f0 f1 i=0
+  rapl_read > "$tmp/rapl0"; gpu_read > "$tmp/gpu0"; f0=$(backdrop_frames)
+  start=$(date +%s.%N)
+  : > "$tmp/draw"
+  draw_mw >> "$tmp/draw"
+  while [ "$i" -lt "$secs" ]; do
+    sleep "$interval"
+    draw_mw >> "$tmp/draw"
+    i=$((i + 1))
+  done
+  end=$(date +%s.%N)
+  rapl_read > "$tmp/rapl1"; gpu_read > "$tmp/gpu1"; f1=$(backdrop_frames)
+  local took; took=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.2f", b - a }')
+  local line ac draw fps=-
+  line=$(read_state); ac=$(printf '%s\n' "$line" | tr ' ' '\n' | sed -n 's/^ac=//p')
+  # Draw only means something on battery: plugged in, the battery reports its charge rate or nothing.
+  if [ "$ac" = 1 ]; then draw="- - -"; else draw=$(stats < "$tmp/draw"); fi
+  if [ -n "$f0" ] && [ -n "$f1" ] && awk -v t="$took" 'BEGIN { exit !(t > 0) }'; then
+    fps=$(awk -v a="$f0" -v b="$f1" -v t="$took" 'BEGIN { printf "%.1f", (b - a) / t }')
+  fi
+  rapl_watts "$tmp/rapl0" "$tmp/rapl1" "$took" > "$tmp/rapl"
+  gpu_delta "$tmp/gpu0" "$tmp/gpu1" > "$tmp/gpu"
+  monitors_json > "$tmp/mon" || true
+  psr_read > "$tmp/psr"
+  local epp platform profile
+  epp=$(cat "$SYSROOT/devices/system/cpu/cpu0/cpufreq/energy_performance_preference" 2>/dev/null || echo -)
+  platform=$(cat "$SYSROOT/firmware/acpi/platform_profile" 2>/dev/null || echo -)
+  if [ -n "${OS_POWER_PROFILE:-}" ]; then profile=$OS_POWER_PROFILE
+  else profile=$(powerprofilesctl get 2>/dev/null || echo -); fi
+  local m; m=$(mode)
+
+  if [ "$json" = 1 ]; then
+    local mons='[]'
+    [ -s "$tmp/mon" ] && mons=$(jq -c '[.[] | {name, width, height, refresh: .refreshRate, vrr: (.vrr // false)}]' "$tmp/mon" 2>/dev/null || echo '[]')
+    read -r mean p50 p95 <<< "$draw"
+    jq -n --arg state "$line" --arg mode "$m" --argjson secs "$took" \
+      --arg mean "$mean" --arg p50 "$p50" --arg p95 "$p95" \
+      --rawfile rapl "$tmp/rapl" --rawfile gpu "$tmp/gpu" --rawfile psr "$tmp/psr" --argjson monitors "$mons" \
+      --arg epp "$epp" --arg platform "$platform" --arg profile "$profile" --arg fps "$fps" '
+      def n: if . == "-" or . == "" then null else tonumber end;
+      def rows: split("\n") | map(select(length > 0) | split(" "));
+      { seconds: $secs, state: $state, mode: $mode,
+        draw_mw: { mean: ($mean | n), p50: ($p50 | n), p95: ($p95 | n) },
+        rapl: [$rapl | rows[] | { zone: .[0], name: .[1], watts: (.[2] | n) }],
+        gpus: [$gpu | rows[] | { card: .[0], id: .[1], driver: .[2], boot_vga: (.[3] == "1"), status: .[4], active_ms: (.[5] | tonumber) }],
+        monitors: $monitors,
+        psr: ($psr | split("\n") | map(select(length > 0))),
+        epp: $epp, platform_profile: $platform, profile: $profile,
+        backdrop_fps: ($fps | n) }'
+    return
+  fi
+  echo "Power report over ${took} s"
+  echo "  state     $line"
+  echo "  mode      $m"
+  read -r mean p50 p95 <<< "$draw"
+  if [ "$mean" = - ]; then echo "  draw      - (plugged in or no battery: unplug to measure)"
+  else echo "  draw      mean ${mean} mW, p50 ${p50} mW, p95 ${p95} mW"; fi
+  if [ -s "$tmp/rapl" ]; then
+    while read -r zone name w; do
+      if [ "$w" = - ]; then echo "  rapl      $zone $name: unreadable (run as root)"; else echo "  rapl      $zone $name: $w W"; fi
+    done < "$tmp/rapl"
+  else
+    echo "  rapl      - (no powercap tree)"
+  fi
+  local tag
+  while read -r card id drv vga status active; do
+    if [ "$vga" = 1 ]; then tag=" (boot)"; else tag=""; fi
+    echo "  gpu       $card $id $drv$tag: $status, active ${active} ms in the window"
+  done < "$tmp/gpu"
+  if [ -s "$tmp/mon" ]; then
+    jq -r '.[] | "  display   \(.name) \(.width)x\(.height) @ \(.refreshRate | . * 100 | round / 100) Hz"' "$tmp/mon" 2>/dev/null
+  else
+    echo "  display   - (no hyprctl)"
+  fi
+  if [ -s "$tmp/psr" ]; then sed 's/^/  psr       /' "$tmp/psr"; else echo "  psr       - (needs root and debugfs)"; fi
+  echo "  epp       $epp"
+  echo "  platform  $platform"
+  echo "  profile   $profile"
+  echo "  backdrop  ${fps} fps"
+}
+
 case ${1:-} in
   "") read_state ;;
   watch) watch_state ;;
-  on-battery) [[ $(read_state) == ac=0* ]] ;;
-  *) echo "usage: os-power [watch|on-battery]" >&2; exit 2 ;;
+  on-battery) [ "$(mode)" != ac ] ;;
+  mode) mode ;;
+  report) shift; report "$@" ;;
+  *) echo "usage: os-power [watch|on-battery|mode|report [--seconds N] [--json]]" >&2; exit 2 ;;
 esac

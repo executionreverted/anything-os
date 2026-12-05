@@ -37,6 +37,8 @@ pub struct Pacer {
     last: Option<Instant>,
     /// No frame before this, set when the last one was skipped.
     retry_at: Option<Instant>,
+    /// Frames that reached the screen since start (`os-power report` reads it from the pong).
+    pub frames: u64,
 }
 
 impl Pacer {
@@ -54,6 +56,7 @@ impl Pacer {
             boost_until: None,
             last: None,
             retry_at: None,
+            frames: 0,
         }
     }
 
@@ -157,6 +160,7 @@ impl Pacer {
         self.final_frame = false;
         self.last = Some(now);
         self.retry_at = None;
+        self.frames += 1;
     }
 
     /// The frame was skipped: whatever made it due stays pending and is retried shortly.
