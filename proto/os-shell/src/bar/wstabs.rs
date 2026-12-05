@@ -1104,12 +1104,17 @@ mod tests {
         assert!(s.step_with(1.0 / 60.0, FULL));
         let (a, b) = (s.share(3, true), s.share(2, false));
         assert!(a > 0.0 && a < 1.0 && (a + b - 1.0).abs() < 1e-6, "the plate passes across: {a} {b}");
-        let mut frames = 1;
+        let (mut frames, mut landed) = (1, None);
         while s.step_with(1.0 / 60.0, FULL) {
             frames += 1;
+            if landed.is_none() && s.progress() >= 0.95 {
+                landed = Some(frames);
+            }
+            assert!(frames < 90, "it comes to rest");
         }
-        // About 180 ms.
-        assert!((8..=20).contains(&frames), "{frames} frames");
+        // There in about 180 ms (MORPH's t95), at rest a little later.
+        let landed = landed.unwrap_or(frames);
+        assert!((8..=16).contains(&landed), "{landed} frames to 95%");
         assert_eq!((s.from, s.share(3, true), s.share(2, false)), (None, 1.0, 0.0));
         // To the left.
         s.track(Some(1), &order);
