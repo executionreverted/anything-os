@@ -90,6 +90,8 @@ impl Shell {
             // "/escape": Esc while the shell holds Hyprland's os-esc submap (escape.rs): the innermost
             // open thing closes, whichever window has the keyboard.
             "/escape" => self.escape_pending = true,
+            // "/eyerest skip": os-ctl eyerest skip ends the break at once (eyerest.rs).
+            "/eyerest skip" => self.eyerest.request_skip(),
             // "/osd <what> [value] [muted]": a hardware key changed something (os-ctl volume, mic,
             // brightness, media): the OSD shows it on the Island.
             _ if text.starts_with("/osd ") => self.osd(&text["/osd ".len()..]),

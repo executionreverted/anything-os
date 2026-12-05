@@ -86,6 +86,9 @@ pub(crate) struct Pacing {
 /// (desktop.rs `agent_step`). Captions live on the dock and the clock on the top bar, which have their
 /// own frames.
 pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
+    // A break the last session never finished puts its brightness back; a panic does too.
+    crate::eyerest::recover_in_background();
+    crate::eyerest::install_panic_guard();
     let inbox_polled = !crate::inbox::watch();
     if inbox_polled {
         log::warn!("[wake] no inotify watch on the inbox: it is polled");
@@ -109,6 +112,7 @@ pub(crate) fn start_ticker(cx: &mut Context<Shell>) {
                 let changed = shell.sync_grab(cx) || changed;
                 shell.sync_ambient(cx);
                 shell.sync_cue_layer(cx);
+                let changed = shell.sync_eyerest(cx) || changed;
                 shell.sync_gravity(cx);
                 shell.sync_input_lock(cx);
                 shell.sync_escape(cx);
@@ -291,6 +295,7 @@ impl Shell {
                 self.play_wake(),
                 self.focus_wake(),
                 self.away.saver_wake(),
+                self.eyerest_wake(),
             ]
             .into_iter()
             .flatten(),

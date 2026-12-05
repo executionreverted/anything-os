@@ -17,6 +17,7 @@ mod actions;
 mod apps;
 mod artifacts;
 mod ambient;
+mod eyerest;
 mod notes;
 mod attic;
 mod away;
@@ -470,6 +471,8 @@ pub struct Shell {
     /// Presence, the away card and the lock-screen state (away.rs); the ambient face (ambient.rs).
     away: away::Away,
     ambient: ambient::Ambient,
+    /// The eye-rest break: the screen dims when the eye-rest tile counts out (eyerest.rs).
+    eyerest: eyerest::EyeRest,
     /// The focus session (focus.rs).
     focus_session: focus::Focus,
     /// When the state loop and the single window wake next (surfaces.rs, wake.rs).
@@ -586,6 +589,7 @@ impl Shell {
             onboard: onboardui::Onboard::new(),
             away: away::Away::default(),
             ambient: ambient::Ambient::default(),
+            eyerest: eyerest::EyeRest::default(),
             focus_session: focus::Focus::load(),
             pacing: surfaces::Pacing::default(),
             gravity: rail::Gravity::new(),

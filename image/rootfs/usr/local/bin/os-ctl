@@ -384,6 +384,9 @@ case "${1:-}" in
     esac ;;
   # Esc while the shell has something open (the os-esc submap, binds.lua): the innermost thing closes.
   escape) send "/escape" ;;
+  # The eye-rest tile's break dims the screen for twenty seconds; this ends it at once.
+  eyerest) [[ "${2:-}" == skip ]] || { echo "usage: os-ctl eyerest skip"; exit 1; }
+    send "/eyerest skip" ;;
   # Gravity (Super+G): the desktop becomes a rail of tiles beside the focused window, or the bento again.
   gravity) send /gravity ;;
   # The Tape (what the user did, and the desktop's past): open it, or step its playhead through the

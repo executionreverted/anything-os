@@ -58,6 +58,7 @@ optdepends=(
   'zathura: PDF viewer'
   'zathura-pdf-poppler: PDF support for zathura'
   'poppler: PDF previews in Files'
+  'ddcutil: the eye-rest break dims desktop monitors without a backlight over DDC (otherwise a software dim)'
   'mousepad: text editor'
   'neovim: terminal editor (the theme renders a colorscheme)'
   'btop: system monitor in the terminal'
