@@ -1056,14 +1056,10 @@ impl Shell {
         }
     }
 
-    /// Hands the sentence to the agent: it proposes the workspace (the user accepts it in the shell).
+    /// Hands the sentence to the agent: it asks what it cannot infer, then proposes the complete
+    /// workspace (the user accepts it in the shell).
     fn describe_workspace(&mut self, text: &str) {
-        self.user_prompt(format!(
-            "{}: {text}\n\n[OS: the user described a new workspace in the overview. Propose it with workspace_create: a short \
-             lowercase name, the brief in the user's words and the layout mode that fits (it takes the lowest free workspace \
-             number by itself). The user accepts the proposal in the shell; say in one sentence what you proposed.]",
-            i18n::t("overview_new_prefix")
-        ));
+        self.user_prompt(crate::newws::agent_prompt(i18n::t("overview_new_prefix"), text));
     }
 
     /// The press on a window ends: a drag drops it on the card under the pointer, a click focuses it.

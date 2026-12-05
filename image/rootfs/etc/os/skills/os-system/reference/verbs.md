@@ -33,7 +33,9 @@ schema is what `tools/list` returns; the names:
 - Settings sections for installed apps: `settings_section_add`, `settings_section_list`, `settings_section_remove`
 - Bays (isolated repo copies for coding tasks, [bays.md](bays.md)): `bay_create`, `bay_list`, `bay_status`,
   `bay_diff`, `bay_land`, `bay_discard` (asks)
-- Workspaces: `workspace_update`, `workspace_create` (proposals), `workspace_refresh`
+- Workspaces: `workspace_update`, `workspace_create` (proposals; a new one comes whole: brief, `agent`
+  instructions, catalog `tiles`, `apps` with `columns`, `urls`, after the questions in desktop.md),
+  `workspace_refresh`
 
 "(asks)": the shell asks the user before it runs (the `os_*` permissions in /etc/os/opencode.json).
 Through `os-mcp tool` there is no such prompt: get the user's yes first.

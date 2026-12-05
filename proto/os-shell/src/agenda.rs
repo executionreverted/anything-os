@@ -119,7 +119,8 @@ pub(crate) fn workspace(have: &[String], free: i64) -> Item {
          none of the workspaces below covers (a project they open every day, a study or writing routine, a hobby with \
          its own apps or sites); never one that duplicates or renames an existing workspace, never more than one. To \
          propose it, call workspace_create with index {free}, a short name, a brief in the user's own words saying what \
-         it is for, a fitting mode and hue, and a logo (an icon name, or a simple SVG you draw); it appears as a \
+         it is for, a fitting mode and hue, a logo (an icon name, or a simple SVG you draw), and the catalog tiles, apps \
+         and browser tabs the evidence supports (never an empty workspace); it appears as a \
          suggestion on the + of the workspace bar for the user to accept or dismiss. Do not message the user about \
          it. Usually nothing qualifies: then do nothing."
     );

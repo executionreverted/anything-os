@@ -39,6 +39,9 @@ pub struct WsDef {
     pub brief: String,
     /// The apps it opens on entry (allowlist ids), shown on its cartridge card.
     pub apps: Vec<String>,
+    /// The user's instructions for the agent while this workspace is on screen (the confirmed
+    /// `agent` of its definition; empty: none). Every turn's [OS context] carries them.
+    pub agent: String,
 }
 
 /// A disabled definition: a cartridge on the bar's shelf (`defs.json` `saved`).
@@ -90,6 +93,36 @@ impl WsDef {
     pub fn label(&self) -> &str {
         pick_label(&self.label_en, &self.label_tr, &self.name)
     }
+
+    /// The [OS context] sentence with this workspace's agent instructions ("" without any). The user
+    /// accepted them with the definition (os-ws keeps only the confirmed text), so they are the user's
+    /// words: one line, without control characters or angle brackets, at most 800 characters.
+    pub fn agent_line(&self) -> String {
+        let text: String = self
+            .agent
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| match c {
+                '<' => '‹',
+                '>' => '›',
+                c => c,
+            })
+            .take(800)
+            .collect();
+        if text.is_empty() {
+            return String::new();
+        }
+        format!(
+            " The user's instructions for how you work on workspace {} (set with it; follow them while it is on screen \
+             unless the user asks otherwise in this turn): {text}",
+            self.name
+        )
+    }
 }
 
 /// Reads the workspace list of `defs.json` (as built, section 18.6).
@@ -120,6 +153,7 @@ pub fn parse_defs(v: &Value) -> Vec<WsDef> {
                 compose_hint: t["compose_hint"].as_i64().or_else(|| t["max"].as_i64()).unwrap_or(4),
                 brief: w["brief"].as_str().unwrap_or("").to_string(),
                 apps,
+                agent: w["agent"].as_str().unwrap_or("").chars().take(800).collect(),
             })
         })
         .collect();
@@ -566,6 +600,17 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_workspace_carries_its_agent_instructions() {
+        let d = parse_defs(&json!({ "workspaces": [
+            { "name": "dev", "index": 4, "agent": "Be terse.\nAsk before <push>.", "tiles": { "policy": "fixed" } },
+            { "name": "fun", "index": 5 }
+        ] }));
+        let line = d[0].agent_line();
+        assert!(line.contains("workspace dev") && line.ends_with("Be terse. Ask before ‹push›."), "{line}");
+        assert_eq!(d[1].agent_line(), "", "none: nothing is said");
     }
 
     #[test]

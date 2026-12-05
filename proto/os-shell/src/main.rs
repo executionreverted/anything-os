@@ -870,6 +870,10 @@ impl Shell {
         if !elsewhere.is_empty() {
             out.push_str(&format!(" Other workspaces: {}.", elsewhere.join(", ")));
         }
+        // The workspace on screen may say how the agent works there (its definition's `agent`).
+        if let Some(d) = self.ws.current() {
+            out.push_str(&d.agent_line());
+        }
         if kind == PromptKind::User {
             out.push_str(
                 " Rules: a question or a request for ideas (\"what could we add?\") is answered, not acted on: \

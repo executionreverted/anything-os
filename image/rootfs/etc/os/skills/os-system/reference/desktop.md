@@ -26,19 +26,48 @@ Do not script any of it yourself. Tile rules: the `os-tiles` skill.
 Workspaces 1-9 are intent workspaces defined in TOML: defaults in `/etc/os/workspaces/` (work 1,
 focus 2, fun 3), the user's own and overridden ones in `~/.config/os/workspaces/`. A definition has a
 `brief` (what it is for), `label`, `icon`, `hue` (a plate), `[layout] mode` (tiled, monocle or
-floating), `[[apps]]` from the allowlist `/etc/os/workspaces/apps.toml`, `[browser] urls`, and
-`[tiles]` (policy agent or fixed, `compose_hint`, `show_global`, `web`, `local`, `hints`).
+floating), `[[apps]]` from the allowlist `/etc/os/workspaces/apps.toml`, `[browser] urls`, `agent`
+(how the agent works while the workspace is on screen: every turn there carries it), `open_apps`, and
+`[tiles]` (policy agent or fixed, `compose_hint`, `show_global`, `web`, `local`, `hints`, and
+`[[tiles.seed]]`: catalog tiles placed once when the workspace is accepted).
 
 Each workspace has a `type`: `tiles` (a tile board like Home: on entry its tiles are composed, global
-tiles show when `show_global` says so, no app is launched) or `apps` (its `[[apps]]` open on entry
-and tile into the layout; the desktop shows no tiles and nothing is composed; its own tiles are kept
-hidden). Without the key, policy none plus apps reads as `apps`, anything else as `tiles`. Switching
-type changes only that key. Tile ids of a workspace start with `ws-`; leave them to their workspace.
+tiles show when `show_global` says so, and its `[[apps]]` open only with `open_apps = true`) or `apps`
+(its `[[apps]]` open on entry and tile into the layout; the desktop shows no tiles and nothing is
+composed; its own tiles are kept hidden). Without the key, policy none plus apps reads as `apps`,
+anything else as `tiles`. Switching type changes only that key. Tile ids of a workspace start with
+`ws-`; leave them to their workspace.
 
-The agent never writes these files: `workspace_update` proposes a change (brief, label, type, hints,
-URLs, refresh, enabled, hue) and `workspace_create` proposes a new one on a free number; the user accepts
-or rejects in the shell. Apps, web access and local data are consent settings the user sets in
-Settings > Workspaces. `workspace_refresh` recomposes a workspace on its next visit.
+The agent never writes these files: `workspace_update` proposes a change (brief, agent, label, type,
+hints, URLs, refresh, enabled, hue) and `workspace_create` proposes a new one on a free number; the user
+accepts or rejects in the shell. Apps, web access and local data of an existing workspace are consent
+settings the user sets in Settings > Workspaces; a new one carries them in its proposal, which the user
+accepts. `workspace_refresh` recomposes a workspace on its next visit.
+
+### Building a workspace with the user
+
+"Make me a workspace for X" is a short conversation, never an empty workspace:
+
+1. **Look first.** `memory_search` (their stack, projects, editor, tools, how they like you to work),
+   `timeline_search` over the last few days (apps, files, sites they come back to), `windows`, and the
+   git folders in `~`, `~/code`, `~/src`, `~/projects` (`ls`; the newest commit says what is active).
+2. **Ask once.** Unless the request already says it all, one short message with 3-4 questions, each
+   with the default you inferred, e.g. "Repo: os (Rust)? Editor: Zed and a terminal on the side? Tabs:
+   docs.rs and GitHub? On this workspace I stay terse and ask before pushing: ok?" Cover the main stack
+   and projects, the tools used most (editor, terminal, browser tabs, docs), how you should behave there
+   (terse or explaining, act or ask first, which coding agent and how) and special requests. Put
+   `offer_choices` ["Use these", "Change something"] under it and stop until the reply comes. Skip the
+   questions only when the request is already specific.
+3. **Propose it whole.** One `workspace_create` call: `name`, `label`, `icon`, `hue`, `brief` (their
+   projects and stack in their words), `agent` (their answers about how you behave there), `tiles`
+   from the catalog that fit (`tile_catalog` finds ids; for development: `gh-repo`, `gh-ci`,
+   `gh-issues` or `gh-tracker` with `params: {repo: "owner/name"}`, `gh-my-prs`, `gh-review`,
+   `coding-agents`, `processes`, `load`, `launch`, `notes-recent`, `todo`), `apps` with `columns`
+   (e.g. their editor in `main:0.6`, `os-term` in `side:0.4`) and `urls` for their docs. Accepting it
+   places the tiles and opens the apps when the user goes there.
+4. **Remember.** `memory_save` the answers that last (stack, editor, how they want you to work), not
+   the workspace itself.
+5. Say in one sentence what you proposed; the user accepts it in the shell.
 
 ## Shortcuts
 

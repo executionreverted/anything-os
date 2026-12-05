@@ -1,7 +1,7 @@
 //! A new workspace (the overview's `+` card, the shelf's "new workspace"): first its type, a compact
 //! row of icon keys, then what that type needs.
-//! - Agent builds it: a sentence ("Describe your workspace"); the agent proposes the workspace with
-//!   `workspace_create` and the user accepts it in the shell, as before.
+//! - Agent builds it: a sentence ("Describe your workspace"); the agent asks what it cannot infer, then
+//!   proposes the complete workspace with `workspace_create` (`agent_prompt`) and the user accepts it.
 //! - Empty: a name ("Workspace name"); a plain definition is written on the lowest free number (no
 //!   tiles composed: `compose = "manual"`), os-ws syncs it and the list goes there.
 //! - From a template: offered only when there is one, a saved cartridge or an agent's pending proposal
@@ -197,6 +197,25 @@ pub(crate) fn empty_definition(name: &str, index: i64, label: &str) -> String {
     format!("name = {}\nindex = {index}\nlabel = {{ en = {} }}\ncompose = \"manual\"\n", q(name), q(&label))
 }
 
+/// "Agent builds it": the user's sentence and what the agent does with it. The agent builds the
+/// workspace with the user: what it already knows first, a few questions with its guesses as defaults
+/// (unless the sentence says it all), then one complete proposal (workspace_create) and the lasting
+/// answers kept in memory.
+pub(crate) fn agent_prompt(prefix: &str, text: &str) -> String {
+    format!(
+        "{prefix}: {text}\n\n[OS: the user wants a new workspace, described in the overview. Build it with them, not an empty one. \
+         1) Look first: memory_search for their stack, projects, editor and preferences; timeline_search over the last days; \
+         windows; git folders in ~, ~/code, ~/src, ~/projects. 2) Unless the sentence already names the projects, tools and how \
+         you should behave, ask in ONE short message 3-4 questions, each with the default you inferred: main stack and \
+         projects (which repo), tools used most (editor, terminal, browser tabs, docs), how you should work there (terse or \
+         explaining, act or ask first, coding agent), special requests; offer_choices with \"Use these\" and \"Change \
+         something\" for the reply, then stop until it comes. 3) With the answers call workspace_create once with everything: \
+         name, label, icon, hue, brief, agent (how you behave there), tiles from the catalog that fit (gh-repo/gh-ci with their \
+         repo, coding-agents, processes, notes, launch keys...), apps with columns, browser tabs. 4) memory_save the answers \
+         that last. Then say in one sentence what you proposed; the user accepts it in the shell.]"
+    )
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The focus cue
 
@@ -304,6 +323,17 @@ mod tests {
     use super::*;
 
     const ALL: [Kind; 3] = [Kind::Agent, Kind::Empty, Kind::Template];
+
+    #[test]
+    fn the_agent_interviews_before_it_proposes_a_complete_workspace() {
+        let p = agent_prompt("New workspace", "development");
+        assert!(p.starts_with("New workspace: development\n\n[OS: "), "{p}");
+        // What it knows first, then one message of questions with defaults, then one full proposal.
+        for want in ["memory_search", "timeline_search", "git folders", "ONE short message", "default you inferred", "offer_choices", "how you should work there", "workspace_create once", "agent (how you behave there)", "tiles from the catalog", "apps with columns", "memory_save"] {
+            assert!(p.contains(want), "{want}");
+        }
+        assert!(p.contains("not an empty one"));
+    }
 
     #[test]
     fn the_type_comes_first_and_template_only_when_there_is_one() {
