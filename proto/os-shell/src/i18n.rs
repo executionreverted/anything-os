@@ -983,6 +983,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "keys_none" => ("No matching shortcut", "Eşleşen kısayol yok"),
         // The workspace overview (overview.rs)
         "overview_ws" => ("Workspace {}", "Çalışma alanı {}"),
+        "overview_empty" => ("No windows or tiles", "Pencere ya da kutucuk yok"),
         // A temporary workspace (a Hyprland number without a definition) in the bar (wsui.rs, wsmenu.rs)
         "ws_temp_tip" => ("Temporary: it goes when its last window leaves", "Geçici: son penceresi gidince kapanır"),
         "ws_temp_keep" => ("Keep", "Kalsın"),

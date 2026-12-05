@@ -1403,6 +1403,10 @@ impl Shell {
         let tiles: Vec<(String, (u32, u32))> =
             visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t).map(|v| ((*t).clone(), v.size))).collect();
         let sizes: Vec<(u32, u32)> = tiles.iter().map(|t| t.1).collect();
+        // Nothing on it: one quiet line in the blueprint, not a blank slab.
+        if sizes.is_empty() && wins.is_empty() {
+            body = body.flex().items_center().justify_center().child(mono(10.0, style::faint(), i18n::t("overview_empty").to_string()));
+        }
         let screen = o.snap.screen;
         for ((tile, _), b) in tiles.into_iter().zip(tile_blocks(&sizes, screen)) {
             let (bx, by, bw, bh) = scale_rect(b, screen, (0.0, 0.0, mw, mh));
