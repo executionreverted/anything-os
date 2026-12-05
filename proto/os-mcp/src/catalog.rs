@@ -425,6 +425,17 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
+        id: "disk-use",
+        kit: "diskuse",
+        name: ("Disk use", "Disk kullanımı"),
+        about: ("The root disk as dots and its biggest growth", "Kök disk noktalarla ve en çok büyüyen yer"),
+        category: "system",
+        sizes: &["2x2", "2x1", "1x1"],
+        params: no_params,
+        preview: |_| json!({ "v": 41, "used": "98", "free": "139", "bar": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "grow": { "path": "~/.cache/yay", "text": "+1.2 GB", "delta": 1288490188u64, "at": 1764950000u64 } }),
+        plate: None,
+    },
+    Entry {
         id: "temperature",
         kit: "ring",
         name: ("Temperature", "Sıcaklık"),

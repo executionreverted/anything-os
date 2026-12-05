@@ -39,6 +39,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2", "2x1"], build: month },
     Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2", "2x1"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
+    Kit { id: "diskuse", about: "the root disk's use as dots and its biggest recent growth", params: &[], sizes: &["2x1", "1x1", "2x2"], build: diskuse },
     Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::Links)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
@@ -54,7 +55,7 @@ pub const KITS: &[Kit] = &[
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos"];
+pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -731,6 +732,35 @@ fn load(cx: &Cx) -> Result<Value, String> {
         ]),
     };
     Ok(json!({ "title": cx.t("Load average", "Yük ortalaması"), "spec": spec, "source": { "command": LOAD_CMD, "every": 10 } }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Disk use: the root filesystem's use as a dot meter, and the biggest growth os-disk found between
+// its last two scans (it writes ~/.local/state/os-disk/growth.json: {path, text, delta, at}).
+// ---------------------------------------------------------------------------------------------
+
+/// {v, used, free (GB), bar (twenty columns of two dots, lit up to the use), grow ({path, text, delta,
+/// at} as os-disk wrote it, or null before its first comparison)}.
+const DISKUSE_CMD: &str = r#"f="$HOME/.local/state/os-disk/growth.json"; g=null; if [ -s "$f" ]; then g=$(head -c 4000 "$f" | tr -d '\n\r'); case "$g" in "{"*"}") ;; *) g=null ;; esac; fi; df -P -k / | G="$g" awk 'NR==2{v=$5+0; printf "{\"v\":%d,\"used\":\"%.0f\",\"free\":\"%.0f\",\"bar\":[", v, $3/1048576, $4/1048576; for(c=0;c<20;c++){ on=(v>c*5)?1:0; printf "%s%d,%d", (c?",":""), on, on } printf "],\"grow\":%s}", ENVIRON["G"]}'"#;
+
+fn diskuse(cx: &Cx) -> Result<Value, String> {
+    let meter = el("Heatmap", json!({ "key": "meter", "data": "{{bar}}", "rows": 2, "levels": 1, "max": 1 }));
+    let grow = el("Metric", json!({ "key": "grow", "label": "{{grow.path}}", "value": "{{grow.text}}", "when": "data.grow != null" }));
+    let none = el("Text", json!({ "key": "none", "text": cx.t("Scan in Disk to see growth", "Büyümeyi görmek için Diski tara"), "tone": "muted", "when": "data.grow == null" }));
+    let spec = match (cx.size.as_str(), cx.rows()) {
+        // One glance: the share alone.
+        ("1x1", _) => el("Display", json!({ "key": "used", "label": cx.t("Disk used, %", "Disk dolu, %"), "value": "{{v}}" })),
+        // The share and the growth side by side (one reading: before os-disk has compared two scans
+        // its label says how to get one).
+        (_, 1) => {
+            let scan = cx.t("Scan in Disk to see growth", "Büyümeyi görmek için Diski tara");
+            let grew = el("Metric", json!({ "key": "grow", "label": format!("{{{{= data.grow == null ? '{scan}' : data.grow.path}}}}"), "value": "{{= data.grow == null ? '' : data.grow.text}}" }));
+            row(vec![(5, el("Metric", json!({ "key": "used", "label": cx.t("Used", "Dolu"), "value": "{{v}}", "unit": "%" }))), (7, grew)])
+        }
+        // The share, the dot meter and the growth.
+        _ => col(vec![el("Display", json!({ "key": "used", "label": cx.t("Disk used, %", "Disk dolu, %"), "value": "{{v}}" })), meter, grow, none]),
+    };
+    Ok(json!({ "title": cx.t("Disk use", "Disk kullanımı"), "spec": spec, "source": { "command": DISKUSE_CMD, "every": 60 } }))
 }
 
 // ---------------------------------------------------------------------------------------------
