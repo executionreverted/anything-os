@@ -373,6 +373,10 @@ impl Shell {
                 let text = self.input.read(cx).text().to_string();
                 self.submit(&text, cx);
             }
+            // Nothing has the keyboard (no tile, no field): Enter opens the conversation input.
+            "enter" if !self.desk.edit && self.play.focused.is_none() => {
+                self.open_input();
+            }
             "up" | "pageup" => self.desk.target_scroll -= 300.0,
             "down" | "pagedown" => self.desk.target_scroll += 300.0,
             _ => {
