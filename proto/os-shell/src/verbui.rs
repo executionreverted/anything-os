@@ -1,6 +1,7 @@
-//! The Verb Launcher: the launcher's apps mode, two-handed. On the left a 4 × 3 keypad of pinned
-//! apps, each printed with the letter that starts it (keypad.rs), and a readout of the selected
-//! result; on the right a mono input over the results: an instant answer (answers.rs) when the text is
+//! The Verb Launcher: the launcher's apps mode, two-handed. On the left a compact 4 × 3 keypad of pinned
+//! apps, each printed with the letter that starts it (keypad.rs), a one-line readout (the selected file's
+//! type and size) and the recents (recents.rs: projects, agent sessions, files; Left moves there, Enter
+//! opens one); on the right a mono input over the results: an instant answer (answers.rs) when the text is
 //! a sum, a conversion, a date, a time somewhere or a colour; the DO row in agent blue (what the text
 //! implies: Enter runs it, Tab hands the text to the agent's input to refine); then grouped results
 //! (APPS, WINDOWS, FILES, SETTINGS) that a leading verb narrows (verbs.rs). A footer prints the keys.
@@ -24,7 +25,7 @@ use std::sync::Arc;
 const W: f32 = 1000.0;
 const H: f32 = 620.0;
 const PAD: f32 = 14.0;
-const KEY: f32 = 72.0;
+const KEY: f32 = 56.0;
 const KEY_GAP: f32 = 8.0;
 const LEFT_W: f32 = KEY * 4.0 + KEY_GAP * 3.0;
 const COL_GAP: f32 = 18.0;
@@ -36,6 +37,11 @@ const HEAD_H: f32 = 26.0;
 const DO_H: f32 = 48.0;
 const ANS_H: f32 = 64.0;
 const LIST_GAP: f32 = 8.0;
+/// The readout under the pads: one line.
+const READOUT_H: f32 = 32.0;
+/// A recent's row, and the gap between the left column's parts.
+const REC_H: f32 = 28.0;
+const LEFT_GAP: f32 = 10.0;
 
 /// Rows a group lists at most (a verb that narrows to one group lists more of it).
 fn cap(g: Group, alone: bool) -> usize {
@@ -330,11 +336,36 @@ impl Shell {
     /// Opens the launcher's apps mode: the files index, the pins and the open windows.
     pub(crate) fn verb_open(&mut self) {
         let windows = self.running.switch_list();
+        let recents = crate::recents::load(self.recent_sessions());
         let l = &mut self.island.launcher;
         l.files.refresh();
         l.load_pins();
         l.windows = windows;
+        l.recents = recents;
+        l.recent_sel = None;
         l.view_cache.take();
+    }
+
+    /// How many recents fit under the pads and the readout.
+    fn recents_fit(&self) -> usize {
+        let left_h = self.verb_h() - PAD - FOOT_H;
+        let fixed = LABEL_H * 2.0 + KEY * 3.0 + KEY_GAP * 2.0 + READOUT_H + LEFT_GAP * 4.0;
+        (((left_h - fixed) / REC_H).floor().max(0.0) as usize).min(self.island.launcher.recents.len())
+    }
+
+    /// Enter (or a click) on recent `i`: a project opens in Files, a session loads into the conversation,
+    /// a file opens in its app.
+    fn open_recent(&mut self, i: usize) {
+        let Some(r) = self.island.launcher.recents.get(i).cloned() else { return };
+        self.close_launcher();
+        self.fx(Fx::MenuSelect, None);
+        match r.kind {
+            crate::recents::Kind::Project => apps::spawn(&format!("os-files {}", crate::launcher::quote(&r.target))),
+            crate::recents::Kind::Session => {
+                self.open_session(r.target);
+            }
+            crate::recents::Kind::File => apps::spawn(&format!("xdg-open {}", crate::launcher::quote(&r.target))),
+        }
     }
 
     /// Alt+a pad letter: starts that pad's pin. Plain letters always type, so a query is never
@@ -347,11 +378,35 @@ impl Shell {
 
     /// Keys in the apps mode.
     pub(crate) fn verb_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+        let fit = self.recents_fit();
+        // On the recents: up and down move there, Enter opens, Right goes back to the results; a typed
+        // letter goes back too and types.
+        if let Some(r) = self.island.launcher.recent_sel {
+            let r = r.min(fit.saturating_sub(1));
+            match key {
+                "escape" => return self.close_launcher(),
+                "enter" => return self.open_recent(r),
+                "left" => return,
+                "right" => {
+                    self.island.launcher.recent_sel = None;
+                    return;
+                }
+                k => match crate::recents::step(r, k, fit) {
+                    Some(next) => {
+                        self.island.launcher.recent_sel = Some(next);
+                        return;
+                    }
+                    None => self.island.launcher.recent_sel = None,
+                },
+            }
+        }
         let rows = self.verb_view().len().max(1);
         let l = &mut self.island.launcher;
         let sel = l.sel.min(rows - 1);
         match key {
             "escape" => self.close_launcher(),
+            "left" if fit > 0 => l.recent_sel = Some(0),
+            "left" | "right" => {}
             "enter" => self.verb_activate(sel, cx),
             "tab" => self.verb_refine(cx),
             "up" => l.sel = (sel + rows - 1) % rows,
@@ -443,7 +498,8 @@ impl Shell {
         l.sel = l.sel.min(rows - 1);
         let sel = l.sel;
         // The slab marks result rows; the answer and DO rows mark themselves.
-        let slab_row = matches!(view.rows.get(sel), Some(Row::Item(_))).then_some(sel);
+        let on_recents = l.recent_sel.is_some();
+        let slab_row = (matches!(view.rows.get(sel), Some(Row::Item(_))) && !on_recents).then_some(sel);
         let strip_h = l.strip_h();
         let list_top = INPUT_H + strip_h + LIST_GAP;
         let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, ROW_H));
@@ -464,7 +520,8 @@ impl Shell {
             .child(self.render_verb_input(&view))
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
             .child(div().h(px(LIST_GAP)))
-            .child(self.render_verb_rows(&view, sel, cx));
+            // On the recents no result row is marked.
+            .child(self.render_verb_rows(&view, if on_recents { usize::MAX } else { sel }, cx));
         div()
             .size_full()
             .flex()
@@ -553,8 +610,10 @@ impl Shell {
             .gap(px(12.0))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
-                if *hovered && this.island.launcher.sel != i {
-                    this.island.launcher.sel = i;
+                let l = &mut this.island.launcher;
+                if *hovered && (l.sel != i || l.recent_sel.is_some()) {
+                    l.sel = i;
+                    l.recent_sel = None;
                     cx.notify();
                 }
             }))
@@ -653,25 +712,72 @@ impl Shell {
             }
             grid = grid.child(line);
         }
-        let label = div()
-            .h(px(LABEL_H))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(mono(10.0, style::faint(), i18n::t("verb_pads").to_string()))
-            .child(div().flex_1().h(px(1.0)).bg(style::edge()))
-            .child(mono(10.0, style::faint(), "Q–V".into()));
+        let label = |key: &'static str, keys: &'static str| {
+            div()
+                .h(px(LABEL_H))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(mono(10.0, style::faint(), i18n::t(key).to_string()))
+                .child(div().flex_1().h(px(1.0)).bg(style::edge()))
+                .child(mono(10.0, style::faint(), keys.into()))
+        };
+        let fit = self.recents_fit();
         div()
             .w(px(LEFT_W))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(label)
+            .gap(px(LEFT_GAP))
+            .child(label("verb_pads", "Q–V"))
             .child(grid)
             .child(self.render_readout(view, sel))
+            .when(fit > 0, |d| d.child(label("verb_recent", "←")).child(self.render_recents(fit, cx)))
             .into_any_element()
+    }
+
+    /// The recents: one row each, its dot glyph, its name and where it is. Hovering selects one, a click
+    /// opens it.
+    fn render_recents(&self, fit: usize, cx: &mut Context<Self>) -> AnyElement {
+        let l = &self.island.launcher;
+        let sel = l.recent_sel;
+        let mut list = div().flex().flex_col();
+        for (i, r) in l.recents.iter().take(fit).enumerate() {
+            let on = sel == Some(i);
+            let rows = crate::apps::glyph_rows(r.glyph()).unwrap_or_default();
+            let ink = if on { style::text() } else { style::muted() };
+            list = list.child(
+                div()
+                    .id(("recent", i))
+                    .h(px(REC_H))
+                    .flex_none()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(style::RADIUS_KEY))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(style::key_hover()))
+                    .child(crate::bar::ui::glyph(rows, rows, ink, crate::bar::ui::dim()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(r.name.clone()))
+                    .child(div().flex_none().max_w(px(90.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(r.detail.clone()))
+                    .when(on, |d| d.child(mono(11.0, style::muted(), "⏎".into())))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
+                        if *hovered && this.island.launcher.recent_sel != Some(i) {
+                            this.island.launcher.recent_sel = Some(i);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.open_recent(i);
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            );
+        }
+        list.into_any_element()
     }
 
     fn pad_key(&self, pad: usize, entry: Option<Arc<Entry>>, cx: &mut Context<Self>) -> AnyElement {
@@ -688,8 +794,8 @@ impl Shell {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(5.0))
-            .child(div().absolute().top(px(5.0)).left(px(7.0)).child(mono(10.0, if entry.is_some() { style::text() } else { style::faint() }, letter)))
+            .gap(px(3.0))
+            .child(div().absolute().top(px(4.0)).left(px(6.0)).child(mono(10.0, if entry.is_some() { style::text() } else { style::faint() }, letter)))
             .drag_over::<PinDrag>(|s, _, _, _| s.bg(style::key_hover()).border_color(style::accent()))
             .on_drop(cx.listener(move |this, d: &PinDrag, _w, cx| {
                 let l = &mut this.island.launcher;
@@ -704,7 +810,7 @@ impl Shell {
                     .bg(style::key())
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
-                    .child(app_icon(&e, 28.0))
+                    .child(app_icon(&e, 22.0))
                     .child(div().max_w(px(KEY - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.upper()))
                     .on_click(cx.listener(move |this, _e, _w, cx| {
                         this.launch_pad(pad);
@@ -729,40 +835,59 @@ impl Shell {
         key.into_any_element()
     }
 
-    /// The readout: the answer in a large number, or the selected result's name and where it is.
+    /// The readout: one line, the selected file's type and size (nothing for other rows).
     fn render_readout(&self, view: &View, sel: usize) -> AnyElement {
-        let well = div().flex_1().min_h_0().rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).p(px(14.0)).flex().flex_col().gap(px(6.0)).overflow_hidden();
-        let head = |k: &str| div().flex().items_center().gap(px(8.0)).child(mono(10.0, style::faint(), i18n::t("verb_readout").to_string())).child(div().flex_1()).child(mono(10.0, style::faint(), k.to_string()));
-        let well = well.child(head(&format!("{:02}/{:02}", sel + 1, view.len())));
-        let answer = view.rows.iter().find_map(|r| if let Row::Answer(a) = r { Some(a) } else { None });
-        let body = match (view.rows.get(sel), answer) {
-            (Some(Row::Item(it)), _) => div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(div().font_family(style::sans()).text_size(px(22.0)).text_color(style::text()).line_clamp(2).child(it.name()))
-                .child(div().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).line_clamp(3).child(match it {
-                    Item::App(e) => e.exec.clone(),
-                    Item::File(f) => f.path.to_string_lossy().into_owned(),
-                    Item::Window(w) => format!("{} · {}", w.class, w.workspace),
-                    Item::Setting(s) => format!("os-settings {}", s.id),
-                })),
-            (_, Some(a)) => div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .when_some(a.swatch, |d, c| d.child(div().h(px(64.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).bg(gpui::rgb(c))))
-                .child(div().font_family(style::sans()).font_features(style::tabular()).text_size(px(40.0)).line_height(px(44.0)).text_color(style::text()).child(a.value.clone()))
-                .child(mono(10.0, style::muted(), a.detail.clone())),
-            (Some(Row::Do(d)), None) => div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(mono(10.0, style::agent_text(), d.tag.clone()))
-                .child(div().font_family(style::sans()).text_size(px(18.0)).text_color(style::text()).line_clamp(4).child(d.label.clone())),
-            _ => div(),
+        let line = div().h(px(READOUT_H)).flex_none().px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge());
+        let file = match view.rows.get(sel) {
+            Some(Row::Item(Item::File(f))) if self.island.launcher.recent_sel.is_none() => Some(f),
+            _ => None,
         };
-        well.child(body).into_any_element()
+        let Some(f) = file else { return line.into_any_element() };
+        let size = if f.dir { None } else { std::fs::metadata(&f.path).ok().map(|m| m.len()) };
+        let (kind, size) = readout(&f.path, f.dir, size);
+        line.child(icon(if f.dir { Icon::Folder } else { file_icon(&f.path) }, 14.0, style::muted()))
+            .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::text()).child(kind))
+            .child(div().flex_none().font_family(style::mono()).font_features(style::tabular()).text_size(px(10.0)).text_color(style::muted()).child(size))
+            .into_any_element()
+    }
+}
+
+/// A file's type and size as the readout prints them: "PNG image", "2.4 MB"; a folder is "Folder".
+fn readout(path: &std::path::Path, dir: bool, size: Option<u64>) -> (String, String) {
+    if dir {
+        return (i18n::t("verb_folder").to_string(), String::new());
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_uppercase).filter(|e| !e.is_empty());
+    let kind = match file_icon(path) {
+        Icon::FileImage => "verb_t_image",
+        Icon::FileVideo => "verb_t_video",
+        Icon::FileAudio => "verb_t_audio",
+        Icon::FileArchive => "verb_t_archive",
+        Icon::FileCode => "verb_t_code",
+        _ => "verb_t_file",
+    };
+    let kind = match ext {
+        Some(e) => format!("{e} {}", i18n::t(kind)),
+        None => i18n::t(kind).to_string(),
+    };
+    (kind, size.map(human_size).unwrap_or_default())
+}
+
+/// Bytes in the largest unit that keeps them at least 1: "512 B", "2.4 MB".
+fn human_size(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else if v < 10.0 {
+        format!("{v:.1} {}", UNITS[u])
+    } else {
+        format!("{v:.0} {}", UNITS[u])
     }
 }
 
@@ -824,10 +949,11 @@ fn key_hint(cap: &str, label: &str, lit: bool) -> gpui::Div {
 }
 
 fn render_footer() -> AnyElement {
-    let keys: [(&str, &str); 7] = [
+    let keys: [(&str, &str); 8] = [
         ("⏎", "verb_k_run"),
         ("TAB", "verb_k_refine"),
         ("↑↓", "verb_k_move"),
+        ("← →", "verb_k_recent"),
         ("ALT Q–V", "verb_k_pads"),
         ("⇧", "verb_k_type"),
         ("RMB", "verb_k_pin"),
@@ -887,5 +1013,22 @@ mod tests {
         let p = action_prompt("resize firefox", None);
         assert!(p.starts_with("resize firefox\n\n[Launcher action request"));
         assert_eq!(capitalise("mail deniz"), "Mail deniz");
+    }
+
+    #[test]
+    fn the_readout_is_the_files_type_and_size_only() {
+        use std::path::Path;
+        assert_eq!(readout(Path::new("/h/a.png"), false, Some(2_516_582)), ("PNG image".into(), "2.4 MB".into()));
+        assert_eq!(readout(Path::new("/h/notes"), false, Some(512)), ("file".into(), "512 B".into()));
+        assert_eq!(readout(Path::new("/h/src"), true, None), ("Folder".into(), String::new()));
+        assert_eq!(human_size(30 * 1024), "30 KB");
+    }
+
+    #[test]
+    fn the_left_column_fits_the_pads_the_readout_and_some_recents() {
+        // At the launcher's full height (620) the compact pads leave room for several recent rows.
+        let left_h = H - PAD - FOOT_H;
+        let fixed = LABEL_H * 2.0 + KEY * 3.0 + KEY_GAP * 2.0 + READOUT_H + LEFT_GAP * 4.0;
+        assert!(((left_h - fixed) / REC_H).floor() >= 9.0);
     }
 }

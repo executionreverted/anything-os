@@ -50,6 +50,7 @@ mod fx;
 mod grab;
 mod gravity;
 mod recdot;
+mod recents;
 mod hyprws;
 mod i18n;
 mod inbox;

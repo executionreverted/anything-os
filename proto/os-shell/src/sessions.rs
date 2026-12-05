@@ -445,6 +445,32 @@ impl Shell {
         }
     }
 
+    /// The OS agent's other sessions, newest first, as the list shows them before the harness answers:
+    /// (id, title, last used in ms). The launcher's recents.
+    pub(crate) fn recent_sessions(&self) -> Vec<(String, String, i64)> {
+        let current = self.session_id.clone();
+        merge(None, &Self::session_cwds(), &own_ids(), &read_digests(), &read_names())
+            .into_iter()
+            .filter(|e| Some(&e.id) != current.as_ref())
+            .map(|e| (e.id, e.title, e.at_ms))
+            .collect()
+    }
+
+    /// Opens a session from elsewhere (the launcher's recents): loads it like a pick in the list, or says
+    /// why it cannot. True when it loads.
+    pub(crate) fn open_session(&mut self, id: String) -> bool {
+        if Some(&id) == self.session_id.as_ref() {
+            return true;
+        }
+        if let Some(why) = self.switch_blocked().or_else(|| (!self.can_load).then_some("sessions_no_load")) {
+            self.show_caption(i18n::t(why), "", false, 1.8);
+            self.fx(Fx::Error, None);
+            return false;
+        }
+        self.switch_session(id);
+        true
+    }
+
     /// Loads another session into the shell's: its history replays into the conversation panel.
     fn switch_session(&mut self, id: String) {
         let previous = std::mem::take(&mut self.messages);

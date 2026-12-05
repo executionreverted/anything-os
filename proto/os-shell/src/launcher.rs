@@ -113,6 +113,10 @@ pub(crate) struct Launcher {
     pub windows: Vec<apps::OpenWindow>,
     /// The Verb Launcher's rows for the last query (and what they were built from).
     pub view_cache: RefCell<Option<(String, Rc<crate::verbui::View>)>>,
+    /// The recents under the pads (read when the apps mode opens), and the one the keyboard is on (Left
+    /// moves there, Right back to the results).
+    pub recents: Vec<crate::recents::Recent>,
+    pub recent_sel: Option<usize>,
 }
 
 fn app_dirs() -> Vec<PathBuf> {
@@ -169,6 +173,8 @@ impl Launcher {
             files: findex::Index::default(),
             windows: Vec::new(),
             view_cache: RefCell::default(),
+            recents: Vec::new(),
+            recent_sel: None,
         };
         l.refresh();
         l
