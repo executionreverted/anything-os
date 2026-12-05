@@ -99,10 +99,15 @@ fn parse(buf: &[u8]) -> Vec<(i32, Vec<u8>)> {
     out
 }
 
-/// An event named `name` in `dir` concerns one of the files: the file itself, or a folder on the way to one.
+/// The file name that stands for every entry of its folder (`dir/*`): a file or folder made, removed or
+/// renamed there wakes the watcher.
+pub const ANY: &str = "*";
+
+/// An event named `name` in `dir` concerns one of the files: the file itself, a folder on the way to one,
+/// or any entry of a folder listed as `dir/*`.
 fn touches(dir: &Path, name: &[u8], files: &[PathBuf]) -> bool {
     let path = dir.join(OsStr::from_bytes(name));
-    files.iter().any(|f| *f == path || (!name.is_empty() && f.starts_with(&path)))
+    files.iter().any(|f| *f == path || (!name.is_empty() && f.starts_with(&path)) || (!name.is_empty() && f.file_name() == Some(OsStr::new(ANY)) && f.parent() == Some(dir)))
 }
 
 #[cfg(test)]
@@ -182,5 +187,9 @@ mod tests {
         assert!(!touches(Path::new("/h/.config/os"), b"grants.json", &files));
         assert!(touches(Path::new("/h/.config"), b"os", &files), "the folder appearing");
         assert!(!touches(Path::new("/h/.config"), b"gtk-3.0", &files));
+        let any = [PathBuf::from("/h/themes/*")];
+        assert!(touches(Path::new("/h/themes"), b"new", &any), "any entry of the folder");
+        assert!(!touches(Path::new("/h/themes"), b"", &any) && !touches(Path::new("/h/other"), b"new", &any));
+        assert!(touches(Path::new("/h"), b"themes", &any), "the folder itself appearing");
     }
 }

@@ -432,6 +432,7 @@ impl Settings {
         s.load_network(None, cx);
         s.load_bt(cx);
         s.load_theme(cx);
+        s.watch_themes(cx);
         s.load_input(cx);
         s.load_power(cx);
         s.load_time(cx);

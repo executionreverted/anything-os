@@ -188,6 +188,24 @@ fn watched() -> Vec<PathBuf> {
     files
 }
 
+/// Wakes (a message on the receiver, coalesced) when the list of themes in `dirs` may have changed: a theme
+/// folder made, removed or renamed, or a theme file edited. None without inotify. The watches are armed
+/// when this returns, so a change made right after it is seen.
+#[cfg(target_os = "linux")]
+pub fn theme_list_changes(dirs: crate::theme_file::Dirs) -> Option<async_channel::Receiver<()>> {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    crate::fswatch::spawn_with(move || crate::theme_file::list_watch_files(&dirs), move || {
+        let _ = tx.try_send(());
+    })
+    .ok()?;
+    Some(rx)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn theme_list_changes(_: crate::theme_file::Dirs) -> Option<async_channel::Receiver<()>> {
+    None
+}
+
 /// The name of the theme in use (`OS_THEME`, then settings.json), as resolved (an unknown one is paper).
 pub fn theme_name() -> &'static str {
     look();
@@ -349,6 +367,43 @@ fn resolve(i: &Inputs) -> Look {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_theme_list_wakes_on_a_new_renamed_removed_or_edited_theme() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("os-ui-themelist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let user = root.join("home/themes");
+        let dirs = crate::theme_file::Dirs { shipped: root.join("shipped"), user: Some(user.clone()) };
+        std::fs::create_dir_all(&root).unwrap();
+        // Neither folder exists yet: armed through the nearest parent.
+        let rx = theme_list_changes(dirs).unwrap();
+        let wake = |what: &str| {
+            let start = std::time::Instant::now();
+            while rx.try_recv().is_err() {
+                assert!(start.elapsed() < Duration::from_secs(2), "{what} wakes");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            while rx.try_recv().is_ok() {}
+        };
+        std::fs::create_dir_all(user.join("mine")).unwrap();
+        wake("the themes folder");
+        std::fs::write(user.join("mine/theme.toml"), "name = \"Mine\"\n").unwrap();
+        wake("a theme file");
+        std::fs::create_dir(user.join("other")).unwrap();
+        wake("a new theme folder");
+        std::fs::write(user.join("other/theme.toml"), "name = \"Other\"\n").unwrap();
+        wake("its file");
+        std::fs::rename(user.join("other"), user.join("renamed")).unwrap();
+        wake("a rename");
+        std::fs::write(user.join("mine/theme.toml"), "name = \"Mine 2\"\n").unwrap();
+        wake("an edit");
+        std::fs::remove_dir_all(user.join("renamed")).unwrap();
+        wake("a removal");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn env_wins_over_everything() {

@@ -29,6 +29,23 @@ impl Settings {
         self.bg(cx, theme::cards, |this, c, _| this.themes = c);
     }
 
+    /// Reloads the theme cards when a theme folder or file changes under the themes folders (a theme made,
+    /// removed, renamed or edited by hand), with no timer: it sleeps until inotify says so.
+    pub(crate) fn watch_themes(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = os_ui::look::theme_list_changes(os_ui::theme_file::Dirs::system()) else { return };
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                // A save is a few events; let them settle, then read once.
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                while rx.try_recv().is_ok() {}
+                if this.update(cx, |this, cx| this.bg(cx, theme::cards, |this, c, _| this.themes = c)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
         self.rows(b, None, &["theme_new", "theme_folder"], cx);
@@ -132,6 +149,8 @@ impl Settings {
                     this.row_msg = Some(("theme_new", r.as_ref().map(|(_, p)| format!("{} {}", i18n::t("theme_new_done"), p.display())).map_err(Clone::clone)));
                     if let Ok((name, _)) = r {
                         this.prefs.theme = name;
+                        let raw = crate::sys::read_json(&crate::sys::settings_path()).unwrap_or(serde_json::Value::Null);
+                        prefs::theme_backdrop(&mut this.prefs, &raw, &os_ui::theme_file::Dirs::system());
                     }
                     os_ui::look::invalidate();
                     this.load_theme(cx);
@@ -228,6 +247,9 @@ impl Settings {
     pub(crate) fn set_color_theme(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(name) = self.themes.iter().find(|c| c.name == key).map(|c| c.name.clone()) else { return };
         self.prefs.theme = name.clone();
+        // The Backdrop rows follow the new theme's defaults (unless settings.json sets them).
+        let raw = crate::sys::read_json(&crate::sys::settings_path()).unwrap_or(serde_json::Value::Null);
+        prefs::theme_backdrop(&mut self.prefs, &raw, &os_ui::theme_file::Dirs::system());
         let work = move || theme::use_theme(&name);
         // The new theme shows at once in this window; os-theme's reload follows in the background.
         os_ui::look::invalidate();

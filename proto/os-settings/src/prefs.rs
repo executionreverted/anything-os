@@ -93,7 +93,21 @@ pub struct Prefs {
 }
 
 pub fn load() -> Prefs {
-    from_value(&read_json(&settings_path()).unwrap_or(Value::Null))
+    let raw = read_json(&settings_path()).unwrap_or(Value::Null);
+    let mut p = from_value(&raw);
+    theme_backdrop(&mut p, &raw, &os_ui::theme_file::Dirs::system());
+    p
+}
+
+/// The backdrop rows as drawn: a key settings.json does not set shows the colour theme's `[backdrop]`
+/// default (what os-backdrop draws), then the built-in default. Re-run when the theme changes.
+pub fn theme_backdrop(p: &mut Prefs, raw: &Value, dirs: &os_ui::theme_file::Dirs) {
+    let mut v = raw.clone();
+    if let Some(o) = v.as_object_mut() {
+        os_ui::theme_file::fill_backdrop_defaults(o, &os_ui::theme_file::resolve(&p.theme, dirs));
+    }
+    let eff = from_value(&v);
+    (p.backdrop_mode, p.backdrop_motion, p.backdrop_palette, p.backdrop_tone) = (eff.backdrop_mode, eff.backdrop_motion, eff.backdrop_palette, eff.backdrop_tone);
 }
 
 pub fn from_value(v: &Value) -> Prefs {
@@ -172,6 +186,24 @@ mod tests {
     }
 
     /// The backdrop's keys round-trip, and odd values fall back the way os-backdrop scene/ reads them.
+    #[test]
+    fn backdrop_rows_show_the_themes_defaults_until_settings_sets_them() {
+        let root = std::env::temp_dir().join(format!("os-settings-bd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("user/dusk")).unwrap();
+        std::fs::write(root.join("user/dusk/theme.toml"), "extends = \"graphite\"\n[backdrop]\nmode = \"stars\"\nmotion = 20\ntone = \"dark\"\n").unwrap();
+        let dirs = os_ui::theme_file::Dirs { shipped: root.join("none"), user: Some(root.join("user")) };
+        let raw = json!({"theme": "dusk", "backdrop_motion": 70});
+        let mut p = from_value(&raw);
+        theme_backdrop(&mut p, &raw, &dirs);
+        assert_eq!((p.backdrop_mode.as_str(), p.backdrop_motion, p.backdrop_tone.as_str(), p.backdrop_palette.as_str()), ("stars", 70, "dark", "theme"));
+        let raw = json!({"theme": "paper"});
+        let mut p = from_value(&raw);
+        theme_backdrop(&mut p, &raw, &dirs);
+        assert_eq!((p.backdrop_mode.as_str(), p.backdrop_motion), ("heartbeat", 50), "a theme without defaults changes nothing");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn backdrop_round_trip() {
         let p = from_value(&json!({}));
