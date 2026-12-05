@@ -15,6 +15,7 @@
     "children": [
       {
         "props": {
+          "empty": "No cover",
           "fit": "cover",
           "key": "art",
           "src": "{{art}}",

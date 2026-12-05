@@ -90,10 +90,12 @@ fn budget(cx: &Cx) -> Result<Value, String> {
 
 fn models(cx: &Cx) -> Result<Value, String> {
     let item = |i: usize, en: &'static str, tr: &'static str| kv(cx.t(en, tr), &format!("{{{{rows[{i}].value}}}}"));
-    let tasks = el("KeyValue", json!({ "key": "models", "items": [item(0, "Chat", "Sohbet"), item(1, "Background", "Arka plan"), item(2, "Automation", "Otomasyon")] }));
     if cx.rows() == 1 {
-        return Ok(json!({ "title": cx.t("Agent models", "Ajan modelleri"), "spec": tasks, "source": source("models", 300) }));
+        // Two rows fit a strip: the chat's model and the one background turns use.
+        let two = el("KeyValue", json!({ "key": "models", "items": [item(0, "Chat", "Sohbet"), item(1, "Background", "Arka plan")] }));
+        return Ok(json!({ "title": cx.t("Agent models", "Ajan modelleri"), "spec": two, "source": source("models", 300) }));
     }
+    let tasks = el("KeyValue", json!({ "key": "models", "items": [item(0, "Chat", "Sohbet"), item(1, "Background", "Arka plan"), item(2, "Automation", "Otomasyon")] }));
     let head = el("Heading", json!({ "key": "head", "text": cx.t("Fallback order", "Yedek sırası"), "level": 3 }));
     let chain = el("List", json!({ "key": "chain", "items": "{{chain|take:3}}", "empty": cx.t("No providers on", "Açık sağlayıcı yok") }));
     Ok(json!({ "title": cx.t("Agent models", "Ajan modelleri"), "spec": col(vec![tasks, head, chain]), "source": source("models", 300) }))
@@ -167,7 +169,9 @@ fn ledger(cx: &Cx) -> Result<Value, String> {
 fn sessions(cx: &Cx) -> Result<Value, String> {
     let each = el("KeyValue", json!({ "key": "each", "items": [kv("Claude Code", "{{claude}}"), kv("Codex", "{{codex}}"), kv("OpenCode", "{{opencode}}")] }));
     let body = if cx.rows() == 1 {
-        row(vec![(4, el("Metric", json!({ "key": "total", "label": cx.t("Running", "Çalışan"), "value": "{{total}}" }))), (8, each)])
+        // One figure for each agent: three rows would not fit a strip.
+        let m = |k: &str, label: &str| (4, el("Metric", json!({ "key": k, "label": label, "value": format!("{{{{{k}}}}}"), "delta": cx.t("sessions", "oturum") })));
+        row(vec![m("claude", "Claude Code"), m("codex", "Codex"), m("opencode", "OpenCode")])
     } else {
         col(vec![el("Display", json!({ "key": "total", "label": cx.t("Agents running", "Çalışan ajan"), "value": "{{total}}" })), each])
     };
@@ -180,8 +184,10 @@ fn sessions(cx: &Cx) -> Result<Value, String> {
 
 fn local(cx: &Cx) -> Result<Value, String> {
     let facts = |with_size: bool| {
-        let mut items = vec![kv(cx.t("Model", "Model"), "{{model}}"), kv(cx.t("Vram", "Vram"), "{{vram}}"), kv(cx.t("On GPU", "GPU'da"), "{{gpu}}%")];
+        let mut items = vec![kv(cx.t("Model", "Model"), "{{model}}"), kv(cx.t("Vram", "Vram"), "{{vram}}")];
+        // A strip holds two rows.
         if with_size {
+            items.push(kv(cx.t("On GPU", "GPU'da"), "{{gpu}}%"));
             items.push(kv(cx.t("Loaded", "Yüklü"), "{{count}}"));
         }
         el("KeyValue", json!({ "key": "facts", "items": items }))

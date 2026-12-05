@@ -949,6 +949,8 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
             visual(rows * 26.0 + (rows - 1.0) * 6.0)
         }
         // The time with its keys under it, or beside it in a one-row tile.
+        // A stopwatch with laps lists them under its keys: a square tile's height (genui TIMER_LAPS_MIN).
+        "Timer" if h >= 110.0 && prop(el, "laps").as_bool() == Some(true) && prop(el, "mode").as_str() == Some("stopwatch") => 180.0,
         "Timer" if h < 110.0 => LABEL_LINE + 8.0 + 31.0,
         "Timer" => metric_h(el, w, h - 34.0, "25:00", false) + 34.0,
         "Skeleton" => 48.0,
@@ -977,7 +979,8 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
                 }
             }
             let r = rows(el, "items");
-            r * 20.0 + (r - 1.0).max(0.0) * 8.0
+            // Two facts get more air between them (genui kv_gap).
+            r * 20.0 + (r - 1.0).max(0.0) * if r <= 2.0 { 18.0 } else { 8.0 }
         }
         "Table" => 16.0 + rows(el, "rows") * 24.0,
         "Timeline" | "Steps" => {

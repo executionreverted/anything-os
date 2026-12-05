@@ -564,7 +564,8 @@ fn timer(cx: &Cx) -> Result<Value, String> {
     let label = cx.text_or("label", if mode == "stopwatch" { "Stopwatch" } else { "Timer" }, if mode == "stopwatch" { "Kronometre" } else { "Zamanlayıcı" });
     let mins = int_or_float(minutes);
     let timer = if mode == "stopwatch" {
-        el("Timer", json!({ "key": "watch", "mode": "stopwatch" }))
+        // A tall tile takes laps while it runs and lists them under the keys.
+        el("Timer", json!({ "key": "watch", "mode": "stopwatch", "laps": cx.rows() > 1 }))
     } else {
         // The minutes are the tile's own (a tall tile steps them; the edit sheet sets where they start).
         el("Timer", json!({ "key": "timer", "mode": "countdown", "seconds": format!("{{{{= (state.mins || {}) * 60}}}}", num_text(minutes)),
@@ -659,11 +660,11 @@ fn habits(cx: &Cx) -> Result<Value, String> {
             { "set": { "log": "=filter(state.log, x => x.habit != '~')" } }
         ]),
     };
-    // Two lines' worth: the key and a chip that names the habit with its streak.
+    // A row: the tick key, then the habit's name with its streak in days.
     let habit_row = |i: usize, n: &str| {
-        let key = el("Button", json!({ "key": format!("mark{i}"), "label": n, "icon": format!("{{{{= {} ? 'square-check' : 'square'}}}}", done(n)), "do": press(n) }));
-        let streak = el("Badge", json!({ "key": format!("streak{i}"), "icon": "trending-up", "text": format!("{{{{= '{n} ' + streak(filter({rows}, x => x.habit == '{n}'))}}}}") }));
-        row(vec![(3, key), (9, streak)])
+        let key = el("Button", json!({ "key": format!("mark{i}"), "label": n, "icon": format!("{{{{= {} ? 'square-check' : 'square'}}}}", done(n)), "do": press(n), "align": "start" }));
+        let streak = el("Text", json!({ "key": format!("streak{i}"), "text": format!("{{{{= '{n} · ' + streak(filter({rows}, x => x.habit == '{n}')) + ' {}'}}}}", cx.t("d", "gün")) }));
+        row(vec![(2, key), (10, streak)])
     };
     // A one-row tile holds two habits; a 2x2 three under today's tally, or four on their own.
     let shown = if cx.rows() == 1 { 2 } else { 4 };
@@ -757,34 +758,42 @@ fn kanban(cx: &Cx) -> Result<Value, String> {
     if columns.len() < 2 {
         columns = if cx.tr { vec!["Yapılacak", "Sürüyor", "Bitti"] } else { vec!["To do", "Doing", "Done"] }.into_iter().map(String::from).collect();
     }
-    columns.truncate(5);
+    // A column's name goes into expressions as a quoted word.
+    let mut columns: Vec<String> = columns.into_iter().map(|c| c.replace(['\'', '"', '\\', '{', '}'], "").chars().take(16).collect::<String>()).filter(|c| !c.is_empty()).collect();
+    columns.truncate(3);
+    if columns.len() < 2 {
+        return Err("kit kanban: two or more columns".into());
+    }
     let d = Data::new(cx, "cards");
     let rows = d.rows();
-    let form = json!({ "type": "Form", "props": { "key": "card", "to": d.to(), "submit": cx.t("Save", "Kaydet") }, "children": [
-        el("Input", json!({ "key": "text", "placeholder": cx.t("New card", "Yeni kart") })),
-        el("Segmented", json!({ "key": "status", "options": columns, "value": columns[0] }))
-    ] });
-    let cards = d.records(json!({ "fields": ["text", "status"], "load": "card", "delete": true, "empty": cx.t("No cards yet", "Henüz kart yok") }));
-    let count = el("Metric", json!({ "key": "count", "label": cx.t("Cards", "Kart"), "value": format!("{{{{= len({rows})}}}}") }));
-    // The strip: the cards in each column, as chips.
-    let per_column = || {
-        let chips: Vec<Value> = columns
-            .iter()
-            .take(3)
-            .enumerate()
-            .map(|(i, c)| {
-                let c = c.replace(['\'', '\\'], "");
-                el("Badge", json!({ "key": format!("col{i}"), "text": format!("{{{{= '{c} ' + len(filter({rows}, x => x.status == '{c}'))}}}}") }))
-            })
-            .collect();
-        json!({ "type": "Stack", "props": { "key": "columns", "direction": "vertical", "gap": 4 }, "children": chips })
-    };
-    if cx.rows() == 1 {
-        let fields = json!([{ "name": "text", "type": "text", "required": true }, { "name": "status", "type": "text" }]);
-        return Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": row(vec![(4, count), (8, per_column())]) }), fields));
-    }
-    let spec = if cx.wide() { row(vec![(5, col(vec![form, count])), (7, cards)]) } else { col(vec![form, cards]) };
     let fields = json!([{ "name": "text", "type": "text", "required": true }, { "name": "status", "type": "text" }]);
+    let count = |c: &str| format!("{{{{= len(filter({rows}, x => x.status == '{c}'))}}}}");
+    if cx.rows() == 1 {
+        // The strip: the next two cards of the second column (what is under way), each one key from
+        // the next column, beside how many wait in the first.
+        let (first, doing) = (&columns[0], &columns[1]);
+        let next = d.records(json!({ "fields": ["text"], "where": { "status": doing }, "limit": 2, "move": { "field": "status", "to": columns }, "empty": cx.t("Nothing under way", "Süren iş yok") }));
+        let waiting = el("Metric", json!({ "key": "waiting", "label": first, "value": count(first) }));
+        return Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": row(vec![(8, next), (4, waiting)]) }), fields));
+    }
+    // A new card goes into the first column; its arrow key moves it on, column by column.
+    let form = json!({ "type": "Form", "props": { "key": "card", "to": d.to(), "submit": cx.t("Add", "Ekle"), "values": { "status": columns[0] } }, "children": [
+        el("Input", json!({ "key": "text", "placeholder": cx.t("New card", "Yeni kart") }))
+    ] });
+    // A column: its name and count over its cards.
+    let column = |c: &str| d.records(json!({ "label": c, "fields": ["text"], "where": { "status": c }, "move": { "field": "status", "to": columns }, "load": "card", "delete": true, "empty": cx.t("Empty", "Boş") }));
+    let spec = if cx.wide() {
+        // The board: its columns side by side.
+        let span = 12 / columns.len() as u32;
+        col(vec![form, row(columns.iter().map(|c| (span, column(c))).collect())])
+    } else {
+        // A square board shows one column at a time; the picker says which, with its count.
+        let options: Vec<Value> = columns.iter().map(|c| json!(c)).collect();
+        let pick = el("Segmented", json!({ "key": "view", "options": options, "value": columns[0] }));
+        let first = &columns[0];
+        let cards = d.records(json!({ "fields": ["text"], "where": { "status": format!("{{{{= state.view || '{first}'}}}}") }, "move": { "field": "status", "to": columns }, "load": "card", "delete": true, "empty": cx.t("No cards here", "Burada kart yok") }));
+        col(vec![form, pick, cards])
+    };
     Ok(d.finish(json!({ "title": cx.t("Board", "Pano"), "spec": spec }), fields))
 }
 
@@ -794,12 +803,13 @@ fn reading(cx: &Cx) -> Result<Value, String> {
     let form = json!({ "type": "Form", "props": { "key": "book", "to": d.to(), "submit": cx.t("Add", "Ekle") }, "children": [
         el("Input", json!({ "key": "title", "placeholder": cx.text_or("placeholder", "Title", "Başlık") }))
     ] });
-    let books = d.records(json!({ "fields": ["title", "ts"], "check": "read", "load": "book", "delete": true, "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
+    let books = d.records(json!({ "fields": ["title", "ts"], "check": "read", "load": "book", "delete": true, "reorder": true, "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
     let left = el("Metric", json!({ "key": "left", "label": cx.t("To read", "Okunacak"), "value": format!("{{{{= len({rows}) - sum({rows}, 'read')}}}}") }));
     let spec = if cx.rows() == 1 {
-        // The strip: how many are left and the next two (the larger tile adds and ticks them).
-        let next = el("List", json!({ "key": "next", "items": format!("{{{{= slice(map(filter({rows}, x => !x.read), x => x.title), 0, 2)}}}}"), "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
-        row(vec![(4, left), (8, next)])
+        // The strip: the next two unread, ticked in place, beside how many are left (the larger tile
+        // adds them).
+        let next = d.records(json!({ "fields": ["title"], "check": "read", "where": { "read": false }, "limit": 2, "empty": cx.t("Nothing to read yet", "Henüz okunacak yok") }));
+        row(vec![(8, next), (4, left)])
     } else if cx.wide() { row(vec![(5, col(vec![form, left])), (7, books)]) } else { col(vec![form, books]) };
     let fields = json!([{ "name": "title", "type": "text", "required": true }, { "name": "read", "type": "bool" }]);
     let mut out = json!({ "title": cx.t("Reading", "Okuma listesi"), "spec": spec });
@@ -1115,7 +1125,7 @@ pub(crate) mod tests {
             ("reading", "add(title), clear_done, remove(item), toggle(item)"),
             ("tally", "dec, inc, reset"),
             ("since", "done_now"),
-            ("tick", "toggle(item), untick_all"),
+            ("tick", "add(text), clear_done, remove(item), toggle(item)"),
             ("life", "clear, run, seed, step"),
         ];
         let mut with = Vec::new();
@@ -1216,6 +1226,46 @@ pub(crate) mod tests {
         crate::spec::expr::eval_str(&src, &crate::spec::expr::Env::new(state, &Value::Null, now, today)).unwrap_or_else(|e| panic!("{src}: {e}"))
     }
 
+    /// A board is its columns: each a Records of the cards with its status, moving on to the next
+    /// column; a new card goes into the first. The strip shows what is under way.
+    #[test]
+    fn a_board_lays_out_its_columns_and_adds_to_the_first() {
+        let kit = find("kanban").unwrap();
+        let p = json!({ "columns": ["Next", "Doing", "Done", "Later"] });
+        let wide = expand(kit, Some(&p), "3x2").unwrap();
+        let mut all = Vec::new();
+        walk(&wide.args["spec"], &mut all);
+        let cols: Vec<&Value> = all.iter().filter(|e| e["type"] == "Records").collect();
+        assert_eq!(cols.len(), 3, "three columns at most");
+        assert_eq!(cols[1]["props"]["where"], json!({ "status": "Doing" }));
+        assert_eq!(cols[1]["props"]["label"], json!("Doing"));
+        assert_eq!(cols[0]["props"]["move"]["to"], json!(["Next", "Doing", "Done"]));
+        let form = all.iter().find(|e| e["type"] == "Form").unwrap();
+        assert_eq!(form["props"]["values"], json!({ "status": "Next" }));
+        let strip = expand(kit, Some(&p), "2x1").unwrap();
+        let peek = by_key(&strip.args["spec"], "cards");
+        assert_eq!((peek["props"]["where"].clone(), peek["props"]["limit"].clone()), (json!({ "status": "Doing" }), json!(2)));
+        assert!(expand(kit, Some(&json!({ "columns": ["'", "Solo"] })), "3x2").is_err(), "one column is no board");
+    }
+
+    /// A shopping list is the tile's own: the items seed it, unticked, in the order given; the strip
+    /// ticks the next open ones and the square one clears what is ticked.
+    #[test]
+    fn a_tick_list_seeds_its_items_and_clears_the_ticked() {
+        use crate::spec::ops;
+        let kit = find("tick").unwrap();
+        let e = expand(kit, Some(&json!({ "items": ["Milk", "Bread"] })), "2x2").unwrap();
+        let mut state = e.args["state"].clone();
+        let items = state["items"].as_array().unwrap().clone();
+        assert_eq!(items.iter().map(|i| (i["text"].clone(), i["done"].clone())).collect::<Vec<_>>(), vec![(json!("Bread"), json!(false)), (json!("Milk"), json!(false))]);
+        state["items"][1]["done"] = json!(true);
+        let clear = by_key(&e.args["spec"], "clear");
+        let ops = ops::parse(&clear["props"]["do"]).unwrap();
+        ops::apply(&mut state, &ops, &Value::Null, ops::Clock { now: 0.0, today: 0.0 }).unwrap();
+        assert_eq!(state["items"].as_array().unwrap().len(), 1);
+        assert_eq!(state["items"][0]["text"], json!("Bread"));
+    }
+
     /// The user's categories are the picker's options and the chips of the month; they go into the
     /// expressions cleaned, five at most, and without any the kit's own four are the rows to edit.
     #[test]
@@ -1263,11 +1313,11 @@ pub(crate) mod tests {
         let press = ops::parse(&by_key(spec, "mark0")["props"]["do"]).unwrap();
         let clock = ops::Clock { now: t0, today };
         assert_eq!(shown(&by_key(spec, "mark0"), "icon", &state, t0, today), json!("square"));
-        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 2"), "yesterday's run stands");
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run · 2 d"), "yesterday's run stands");
         ops::apply(&mut state, &press, &Value::Null, clock).unwrap();
         assert_eq!(state["log"].as_array().unwrap().len(), 3);
         assert_eq!(shown(&by_key(spec, "mark0"), "icon", &state, t0, today), json!("square-check"));
-        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 3"));
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run · 3 d"));
         assert_eq!(shown(&by_key(spec, "today"), "value", &state, t0, today), json!(1));
         // The second press takes today's mark back; the days before stay.
         ops::apply(&mut state, &press, &Value::Null, clock).unwrap();
@@ -1277,8 +1327,8 @@ pub(crate) mod tests {
         // Another habit's press leaves Run alone.
         let other = ops::parse(&by_key(spec, "mark1")["props"]["do"]).unwrap();
         ops::apply(&mut state, &other, &Value::Null, clock).unwrap();
-        assert_eq!(shown(&by_key(spec, "streak1"), "text", &state, t0, today), json!("Read 1"));
-        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run 2"));
+        assert_eq!(shown(&by_key(spec, "streak1"), "text", &state, t0, today), json!("Read · 1 d"));
+        assert_eq!(shown(&by_key(spec, "streak0"), "text", &state, t0, today), json!("Run · 2 d"));
     }
 
     #[test]

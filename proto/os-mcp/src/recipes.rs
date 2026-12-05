@@ -716,7 +716,8 @@ fn clock(cx: &Cx) -> Value {
     match (cx.rows, cx.cols) {
         (1, 1) => el("Display", json!({ "key": "time", "label": "{{clock|day}}", "value": "{{clock|time}}" })),
         (1, _) => time(),
-        (_, 2) => col(vec![time(), el("Calendar", json!({ "key": "month" }))]),
+        // The month gets the room it needs to print its numbers (left to itself it shrinks to dots).
+        (_, 2) => col(vec![el("Display", json!({ "key": "time", "label": "{{clock|day}} {{clock|date}}", "value": "{{clock|time}}", "grow": 1 })), el("Calendar", json!({ "key": "month", "min": 132, "grow": 1 }))]),
         _ => row(vec![(7, time()), (5, el("Calendar", json!({ "key": "month" })))]),
     }
 }
@@ -763,7 +764,8 @@ fn media(cx: &Cx) -> Value {
         e["props"]["when"] = json!(cond);
         e
     };
-    let art = el("Image", json!({ "key": "art", "src": "{{art}}", "tone": "color", "fit": "cover" }));
+    // A player that gives no cover: a quiet line in its place, not a blank slab.
+    let art = el("Image", json!({ "key": "art", "src": "{{art}}", "tone": "color", "fit": "cover", "empty": cx.t("No cover", "Kapak yok") }));
     let run = |cmd: &str| {
         let mut argv = vec![json!("playerctl")];
         if !player.is_empty() {
@@ -994,10 +996,11 @@ fn quicknote(cx: &Cx) -> Value {
 /// Tasks the user adds: a form of one field, and the saved tasks with ticks, newest first.
 fn tasks(cx: &Cx) -> Value {
     if cx.rows == 1 {
-        // The strip: how many are open and the next two (the larger tile adds and ticks them).
+        // The strip: the next two open tasks, ticked in place, beside how many are open (the larger
+        // tile adds them).
         let left = el("Metric", json!({ "key": "left", "label": cx.t("Open", "Açık"), "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}" }));
-        let next = el("List", json!({ "key": "next", "items": "{{= slice(map(filter(state.tasks, x => !x.done), x => x.text), 0, 2)}}", "empty": cx.t("Nothing to do", "Yapılacak yok") }));
-        return row(vec![(4, left), (8, next)]);
+        let next = el("Records", json!({ "key": "tasks", "fields": ["text"], "check": "done", "where": { "done": false }, "limit": 2, "empty": cx.t("Nothing to do", "Yapılacak yok") }));
+        return row(vec![(8, next), (4, left)]);
     }
     let placeholder = match cx.word("placeholder") {
         p if p.is_empty() => cx.t("New task", "Yeni görev").to_string(),
@@ -1006,7 +1009,7 @@ fn tasks(cx: &Cx) -> Value {
     let form = json!({ "type": "Form", "props": { "key": "new", "to": "tasks", "submit": cx.t("Add", "Ekle") }, "children": [
         el("Input", json!({ "key": "text", "placeholder": placeholder }))
     ] });
-    let list = el("Records", json!({ "key": "tasks", "fields": ["text"], "check": "done", "load": "new", "delete": true, "empty": cx.t("Nothing to do", "Yapılacak yok") }));
+    let list = el("Records", json!({ "key": "tasks", "fields": ["text"], "check": "done", "load": "new", "delete": true, "reorder": true, "empty": cx.t("Nothing to do", "Yapılacak yok") }));
     let left = el("Metric", json!({ "key": "left", "label": cx.t("Open", "Açık"), "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}" }));
     if cx.wide() {
         row(vec![(5, col(vec![form, left])), (7, list)])

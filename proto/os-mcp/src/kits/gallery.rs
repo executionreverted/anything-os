@@ -454,7 +454,7 @@ const PROCESSES_CMD: &str = r#"LC_ALL=C top -bn2 -d0.5 -w 512 | awk '/^top -/{f+
 
 fn processes(cx: &Cx) -> Result<Value, String> {
     // How many to show (Edit): as many as the tile holds, two on the strip.
-    let most = if cx.rows() == 1 { 3 } else { 5 };
+    let most = if cx.rows() == 1 { 2 } else { 5 };
     let n = cx.num("count").map(|n| n.round().clamp(1.0, most as f64) as usize).unwrap_or(most);
     let list = el("KeyValue", json!({ "key": "busy", "items": format!("{{{{rows|take:{n}}}}}") }));
     if cx.rows() == 1 {
@@ -631,15 +631,37 @@ fn month(cx: &Cx) -> Result<Value, String> {
 /// What a new Tick tile lists (the tile editor shows them as its rows).
 pub(crate) const TICK_ITEMS: &[&str] = &["Milk", "Bread", "Eggs"];
 
+/// The list as the tile keeps it: one record per item, `done` once ticked (the params seed it).
+fn tick_state(items: &[String]) -> Value {
+    let now = chrono::Local::now().timestamp();
+    // Records list newest first: the first item is the newest, so the list reads in the given order.
+    let list: Vec<Value> = items.iter().rev().enumerate().map(|(i, t)| json!({ "text": t, "done": false, "ts": now - i as i64 })).collect();
+    json!({ "items": list })
+}
+
 fn tick(cx: &Cx) -> Result<Value, String> {
-    let mut items = cx.words("items");
+    let mut items: Vec<String> = cx.words("items").into_iter().take(40).collect();
     if items.is_empty() {
         items = TICK_ITEMS.iter().map(|s| s.to_string()).collect();
     }
-    let per = if cx.rows() == 1 { 3 } else { 8 };
-    let lists: Vec<Value> = items.chunks(per).take(1).enumerate().map(|(i, part)| el("Checklist", json!({ "key": format!("t{i}"), "items": part }))).collect();
-    let spec = if lists.len() == 1 { lists.into_iter().next().unwrap_or(Value::Null) } else { row(lists.into_iter().map(|l| (6, l)).collect()) };
-    Ok(json!({ "title": cx.text_or("title", "Groceries", "Market"), "spec": spec, "acts": super::checklist_acts() }))
+    let open = "{{= len(filter(state.items, x => !x.done))}}";
+    let left = el("Metric", json!({ "key": "left", "label": cx.t("Left", "Kalan"), "value": open }));
+    let spec = if cx.rows() == 1 {
+        // The strip: the next two open items, tickable, beside how many are left.
+        let next = el("Records", json!({ "key": "items", "fields": ["text"], "check": "done", "where": { "done": false }, "limit": 2, "empty": cx.t("All done", "Hepsi tamam") }));
+        row(vec![(8, next), (4, left)])
+    } else {
+        // Add in place, tick, delete, move up; one key clears what is ticked.
+        let add = json!({ "type": "Form", "props": { "key": "new", "to": "items", "submit": cx.t("Add", "Ekle"), "values": { "done": false } }, "children": [
+            el("Input", json!({ "key": "text", "placeholder": cx.t("Add an item", "Bir şey ekle") }))
+        ] });
+        let list = el("Records", json!({ "key": "items", "fields": ["text"], "check": "done", "delete": true, "reorder": true, "empty": cx.t("Nothing on the list", "Listede bir şey yok") }));
+        let clear = el("Button", json!({ "key": "clear", "icon": "trash", "label": cx.t("Clear the ticked ones", "İşaretlileri temizle"),
+            "do": { "set": { "items": "=filter(state.items, x => !x.done)" } }, "when": "len(filter(state.items, x => x.done)) > 0" }));
+        let foot = row(vec![(9, el("Text", json!({ "key": "tally", "text": format!("{{{{= len(filter(state.items, x => !x.done)) + ' {}'}}}}", cx.t("left", "kaldı")), "tone": "muted", "size": "sm" }))), (3, clear)]);
+        col(vec![add, list, foot])
+    };
+    Ok(json!({ "title": cx.text_or("title", "Groceries", "Market"), "spec": spec, "state": tick_state(&items), "acts": super::list_acts("items", "text", Some("done"), "item") }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -876,8 +898,11 @@ fn photos(cx: &Cx) -> Result<Value, String> {
     }
     // A new picture every `minutes` (one to a day): the source's interval.
     let minutes = cx.num("minutes").filter(|m| *m > 0.0).unwrap_or(15.0).clamp(1.0, 1440.0);
-    // Edge to edge; with no pictures in the folder (src "") it is an empty frame.
-    Ok(json!({ "title": cx.t("Photos", "Fotoğraflar"), "spec": picture_el(cx, "{{src}}"),
+    // Edge to edge; with no pictures in the folder (src "") the empty state names the folder.
+    let folder = dir.as_deref().unwrap_or(cx.t("Pictures", "Resimler")).to_string();
+    let mut frame = picture_el(cx, "{{src}}");
+    frame["props"]["empty"] = json!(cx.t("No pictures in {}", "{} klasöründe resim yok").replace("{}", &folder));
+    Ok(json!({ "title": cx.t("Photos", "Fotoğraflar"), "spec": frame,
         "source": { "command": photos_command(dir.as_deref()), "every": (minutes * 60.0).round() as u64 } }))
 }
 
@@ -890,11 +915,11 @@ pub(crate) fn picture_ok(f: &str) -> bool {
 
 fn picture(cx: &Cx) -> Result<Value, String> {
     let Some(file) = cx.text("file") else {
-        // No picture yet: the tile asks for one (its key opens the edit sheet at the file).
-        let glyph = el("Glyph", json!({ "bitmap": ["1111111", "1000001", "1000101", "1010001", "1101001", "1000101", "1111111"] }));
-        let text = el("Text", json!({ "key": "pick", "size": "lg", "text": cx.t("Pick a picture", "Bir resim seç") }));
-        let key = el("Button", json!({ "icon": "pencil", "label": cx.t("Pick a picture", "Bir resim seç"), "edit": "file" }));
-        let spec = if cx.rows() == 1 { row(vec![(3, glyph), (9, key)]) } else { row(vec![(3, glyph), (6, text), (3, key)]) };
+        // No picture yet: the empty state in the picture's place, and one key that opens the edit
+        // sheet at the file.
+        let empty = json!({ "type": "Image", "props": { "key": "picture", "src": "", "empty": cx.t("No picture picked yet", "Henüz resim seçilmedi") } });
+        let key = el("Button", json!({ "key": "pick", "icon": "image", "label": cx.t("Pick a picture", "Bir resim seç"), "edit": "file", "align": "center" }));
+        let spec = if cx.rows() == 1 { row(vec![(9, empty), (3, key)]) } else { col(vec![empty, key]) };
         return Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": spec }));
     };
     if !picture_ok(&file) {

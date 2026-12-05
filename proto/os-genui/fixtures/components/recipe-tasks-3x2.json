@@ -47,6 +47,7 @@
           ],
           "key": "tasks",
           "load": "new",
+          "reorder": true,
           "span": 7
         },
         "type": "Records"

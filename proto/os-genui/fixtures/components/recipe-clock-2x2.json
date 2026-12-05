@@ -4,6 +4,7 @@
     "children": [
       {
         "props": {
+          "grow": 1,
           "key": "time",
           "label": "{{clock|day}} {{clock|date}}",
           "value": "{{clock|time}}"
@@ -12,7 +13,9 @@
       },
       {
         "props": {
-          "key": "month"
+          "grow": 1,
+          "key": "month",
+          "min": 132
         },
         "type": "Calendar"
       }

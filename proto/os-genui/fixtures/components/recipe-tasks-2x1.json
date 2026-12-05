@@ -4,21 +4,28 @@
     "children": [
       {
         "props": {
+          "check": "done",
+          "empty": "Nothing to do",
+          "fields": [
+            "text"
+          ],
+          "key": "tasks",
+          "limit": 2,
+          "span": 8,
+          "where": {
+            "done": false
+          }
+        },
+        "type": "Records"
+      },
+      {
+        "props": {
           "key": "left",
           "label": "Open",
           "span": 4,
           "value": "{{= len(state.tasks) - sum(state.tasks, 'done')}}"
         },
         "type": "Metric"
-      },
-      {
-        "props": {
-          "empty": "Nothing to do",
-          "items": "{{= slice(map(filter(state.tasks, x => !x.done), x => x.text), 0, 2)}}",
-          "key": "next",
-          "span": 8
-        },
-        "type": "List"
       }
     ],
     "props": {

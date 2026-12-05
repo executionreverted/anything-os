@@ -34,6 +34,7 @@
         "children": [
           {
             "props": {
+              "empty": "No cover",
               "fit": "cover",
               "key": "art",
               "span": 5,

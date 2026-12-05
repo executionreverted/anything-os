@@ -359,7 +359,12 @@ impl Report {
             "Records" if data_rows(props) => {}
             "Records" => {
                 let key = props.get("key").and_then(Value::as_str).unwrap_or("");
-                self.records.push((path.to_string(), key.to_string()));
+                // A peek (`where` and `limit`: a strip's next open rows) shows a list the tile's larger
+                // sizes fill; the rest must have something that adds to theirs.
+                let peek = props.get("where").is_some_and(Value::is_object) && props.get("limit").is_some_and(Value::is_number);
+                if !peek {
+                    self.records.push((path.to_string(), key.to_string()));
+                }
                 if let Some(load) = props.get("load").and_then(Value::as_str) {
                     self.written.push(load.to_string());
                 }
@@ -1113,6 +1118,17 @@ mod tests {
         assert!(Report::check(&json!({"type": "Icon", "props": {"name": "calendar"}}), "spec").errors.is_empty());
         let bad = Report::check(&json!({"type": "Badge", "props": {"text": "x", "icon": "rocket"}}), "spec").errors;
         assert!(bad.iter().any(|e| e.contains("not an OS icon")), "{bad:?}");
+    }
+
+    /// A strip's peek at the next open rows (`where` and `limit`) shows a list the larger sizes fill;
+    /// a full list with nothing that adds to it is still flagged.
+    #[test]
+    fn a_peek_at_a_list_needs_no_writer_of_its_own() {
+        let lints = |spec: Value| Report::check(&spec, "spec").lints;
+        let peek = json!({"type": "Records", "props": {"key": "tasks", "check": "done", "where": {"done": false}, "limit": 2}});
+        assert!(!lints(peek).iter().any(|l| l.starts_with("RECORDS")));
+        let full = json!({"type": "Records", "props": {"key": "tasks", "check": "done", "where": {"done": false}}});
+        assert!(lints(full).iter().any(|l| l.starts_with("RECORDS")));
     }
 
     #[test]

@@ -28,7 +28,8 @@
             "text"
           ],
           "key": "tasks",
-          "load": "new"
+          "load": "new",
+          "reorder": true
         },
         "type": "Records"
       }
