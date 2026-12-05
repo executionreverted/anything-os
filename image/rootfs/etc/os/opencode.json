@@ -122,6 +122,7 @@
     "os_suspend": "ask",
     "os_open_any": "ask",
     "os_shortcut_set": "ask",
+    "os_media_download": "ask",
     "os_bay_discard": "ask"
   }
 }

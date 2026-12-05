@@ -133,7 +133,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   cage wlr-randr wayland libxkbcommon libxkbcommon-x11 fontconfig noto-fonts ttf-dejavu ttf-jetbrains-mono inter-font \
   firefox xdg-utils nodejs npm git github-cli ripgrep \
   imv mpv zathura zathura-pdf-poppler mousepad wl-clipboard slurp unzip 7zip librsvg \
-  poppler ffmpeg udisks2 \
+  poppler ffmpeg yt-dlp udisks2 \
   zram-generator \
   hyprlock hypridle libnotify fastfetch adw-gtk-theme adwaita-icon-theme adwaita-cursors \
   hyprland grim pipewire pipewire-pulse wireplumber bluez bluez-utils fuzzel playerctl noto-fonts-cjk noto-fonts-emoji \

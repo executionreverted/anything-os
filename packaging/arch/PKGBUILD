@@ -54,6 +54,7 @@ optdepends=(
   'ripgrep: fast search for the agents'
   'imv: image viewer'
   'mpv: video and audio player'
+  'yt-dlp: media_info, media_download and the download tiles (YouTube, SoundCloud and others)'
   'zathura: PDF viewer'
   'zathura-pdf-poppler: PDF support for zathura'
   'poppler: PDF previews in Files'

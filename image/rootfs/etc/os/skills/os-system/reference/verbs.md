@@ -22,6 +22,9 @@ schema is what `tools/list` returns; the names:
 - Machine: `system` (info, volume, mute, brightness, lock), `suspend` (asks), `health`, `see_screen`
   (asks), `clipboard_read` (asks), `clipboard_write`
 - Files: `save` (visible home folders), `save_anywhere` (asks), `discard`, `list_attic`, `restore`
+- Media from the web (yt-dlp: YouTube, SoundCloud and more): `media_info` (reads, downloads nothing),
+  `media_download` (asks; audio or video into ~/Downloads/Media as a background job), `media_jobs`
+  (progress; `cancel` stops one)
 - Look and keys: `theme`, `theme_reset` (asks), `shortcuts`, `shortcut_set` (asks)
 - Memory: `memory_save`, `memory_search`, `memory_update`, `memory_forget`
 - Collections (typed records shared by tiles): `collection_create`, `collection_query`,
