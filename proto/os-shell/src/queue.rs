@@ -758,8 +758,10 @@ impl Shell {
                 .tooltip(tip(i18n::t(label)))
                 .child(icon(glyph, 12.0, style::muted()))
         };
+        // The title stands as far in as the other panels' heads (sessions, artifacts).
         let head = div()
             .h(px(HEAD_H))
+            .pl(px(6.0))
             .flex()
             .items_center()
             .gap(px(10.0))
