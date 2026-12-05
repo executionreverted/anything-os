@@ -2,14 +2,19 @@
 
 Two layers decide how this OS looks:
 
-1. **The colour theme** of the OS's own apps and shell: `paper` (default, light), `graphite` (its
-   dark variant, never black) or `signal` (graphite with acid poster blocks). Settings > Appearance
-   (settings.json `"theme"`). Picking one also writes the matching system colours. "Make it dark"
-   means graphite, not hand-picked greys.
+1. **The colour theme**: `paper` (default, light), `graphite` (its dark variant, never black),
+   `signal` (graphite with acid poster blocks), or a theme of the user's own. Each is a file:
+   `/usr/share/os/themes/<name>/theme.toml` (shipped, read only) and `~/.config/os/themes/<name>/theme.toml`
+   (the user's: overrides a shipped theme of that name, or a new theme with `extends`). The shell, every
+   app and, through os-theme, everything else take their colours from it. Settings > Appearance
+   (settings.json `"theme"`), or the `theme` tool's `use`. "Make it dark" means graphite, not hand-picked
+   greys; "my own colours" means a theme file: `/etc/os/theme/AGENT.md` "Colour themes" has the format
+   and the steps (`theme` tool: `new`, edit the file, `use`).
 2. **The system theme** for everything else (Hyprland borders, gaps and radius, GTK/Qt apps, cursor,
    icons, notifications, lock screen, idle, night light, terminal palette, GRUB, Firefox):
-   `/etc/os/theme/theme.toml` plus the user's overrides in `~/.config/os/theme.toml`, changed only
-   with the `theme` tool or `os-theme set`. Keys, ranges and examples: `/etc/os/theme/AGENT.md`.
+   `/etc/os/theme/theme.toml`, the colour theme's palette, then the user's overrides in
+   `~/.config/os/theme.toml`, changed only with the `theme` tool or `os-theme set`. Keys, ranges and
+   examples: `/etc/os/theme/AGENT.md`.
 
 ## Rules of the aesthetic
 

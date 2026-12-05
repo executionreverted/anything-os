@@ -46,6 +46,7 @@ Claude Code and Codex optional; Settings > Agent).
 | The user wants | Do this | Read |
 |---|---|---|
 | A different look (colours, radius, gaps, fonts, cursor, idle, night light) | `theme` tool or `os-theme set KEY=VALUE`; light/dark is the colour theme in Settings > Appearance | [reference/look.md](reference/look.md) |
+| Colours of their own ("make me a theme") | a theme file in `~/.config/os/themes/<name>/theme.toml` (`theme` tool: `new`, edit, `use`) | `/etc/os/theme/AGENT.md` "Colour themes" |
 | Keyboard shortcuts | `shortcuts`, then `shortcut_set` | [reference/desktop.md](reference/desktop.md) |
 | Workspaces 1-9 (what each is for, apps, tiles) | `workspace_update` / `workspace_create` (proposals the user accepts) | [reference/desktop.md](reference/desktop.md) |
 | A new workspace ("make me a dev workspace") | look first (`memory_search`, `timeline_search`, git folders), ask 3-4 questions with your defaults in ONE message (`offer_choices`), then ONE complete `workspace_create` (brief, agent instructions, catalog tiles, apps, tabs) and `memory_save` the answers; never an empty workspace | [reference/desktop.md](reference/desktop.md) "Building a workspace with the user" |
@@ -68,7 +69,8 @@ Full list with arguments: [reference/verbs.md](reference/verbs.md).
 - `os-mcp tool <name> '<json>'`: any os-mcp tool from a shell (prints the result, exit 1 on error).
 - `os-ctl <verb>`: talk to the running shell (prompt, launcher, settings, keys, overview, shot,
   rec, volume, brightness, media, power, rules run <id>, activity, tile import/export).
-- `os-theme get|set|apply|reset|diff|keys`: the system look.
+- `os-theme get|set|unset|apply|reset|diff|keys`: the system look; `os-settings theme-list|theme NAME|
+  theme-new|theme-resolve`: the colour themes (theme files).
 - `os-settings <section>`: open Settings on a section (agent, appearance, display, input, shortcuts,
   workspaces, permissions, data ...).
 - `hyprctl -j clients|monitors|activeworkspace|workspaces`, `hyprctl configerrors`: read-only.

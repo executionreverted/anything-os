@@ -60,10 +60,15 @@ sheet) · `overview` · `sessions` · `onboarding` · `say <text>` (a prompt to 
 
 ## os-theme (the system look)
 
-`os-theme get [KEY...]`, `set KEY=VALUE ... [--no-apply]`, `apply`, `reset`, `diff`, `keys`. Output is
-`KEY=VALUE` lines; exit 2 means a validation error (the message says which key). Every set, apply and
-reset backs up the previous overrides to `~/attic`. Read `/etc/os/theme/AGENT.md` before the first
-change.
+`os-theme get [KEY...]`, `set KEY=VALUE ... [--no-apply]`, `unset KEY ... [--no-apply]`, `apply`,
+`reset`, `diff`, `keys`. Output is `KEY=VALUE` lines; exit 2 means a validation error (the message says
+which key). Every set, unset, apply and reset backs up the previous overrides to `~/attic`. Read
+`/etc/os/theme/AGENT.md` before the first change.
+
+Colour themes (theme files): `os-settings theme-list`, `os-settings theme NAME` (switch), `os-settings
+theme-new [FROM]` (a documented copy in `~/.config/os/themes`), `os-settings theme-resolve [NAME]
+[--os-theme|--toml]` (a theme with its chain applied). The `theme` tool's `themes`, `use`, `new` and
+`resolve` actions run the same.
 
 ## os-settings
 

@@ -468,6 +468,8 @@ pub(crate) fn classify(title: &str, kind: &str, input: &Value, home: &Path, arti
             let keys: Vec<String> = input["values"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
             (Act::Setting, format!("theme {}", keys.join(", ")).trim().to_string(), Undo::Ask)
         }
+        // A switch to another colour theme (a theme file): undone by switching back.
+        "theme" if s("action") == "use" => (Act::Setting, short(&format!("theme {}", s("name")), 60), Undo::Ask),
         "theme_reset" => (Act::Setting, "theme".into(), Undo::None),
         "shortcut_set" => (Act::Setting, short(&format!("shortcut {}", s("id")), 60), Undo::Ask),
         "system" if !matches!(s("action").as_str(), "" | "info") => {

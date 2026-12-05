@@ -22,7 +22,8 @@ refuses to edit are marked "denied".
 | File | Written by | Hand-editable |
 |---|---|---|
 | `theme.toml` | `os-theme set` / `theme` tool | no |
-| `settings.json` (`theme` paper/graphite/signal, `look` auto/full/lean, `reduce_motion`, `lang` en/tr, `ui_sounds`, `clipboard_history`, `agent_memory` ...) | Settings | no (denied) |
+| `themes/<name>/theme.toml` (colour themes: an override of a shipped one, or a new one with `extends`; shipped ones in `/usr/share/os/themes`) | the user, you, Settings > Appearance > New theme from current | yes: format in `/etc/os/theme/AGENT.md` "Colour themes" |
+| `settings.json` (`theme` paper/graphite/signal or a theme folder's name, `look` auto/full/lean, `reduce_motion`, `lang` en/tr, `ui_sounds`, `clipboard_history`, `agent_memory` ...) | Settings | no (denied) |
 | `keybinds.json` (`{"binds": {"<id>": ["MODS + KEY"] or "none"}, "custom": [...]}`) | Settings > Keyboard shortcuts, `shortcut_set` | no: use the tool |
 | `workspaces/<name>.toml` | Settings > Workspaces; the agent only proposes (`workspace_update`, `workspace_create`) | no (denied) |
 | `rules/<id>.json`, `automations.json` (`daily_agent_runs`) | rule tools, Settings > Automations | no: use the rule tools |

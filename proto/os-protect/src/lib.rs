@@ -24,13 +24,14 @@ const PROTECTED_FILES: [&str; 15] = [
     ".config/os/providers.json", ".config/os/keybinds.json", ".config/os/display.lua", ".config/os/input.lua",
     ".bashrc", ".bash_profile", ".profile", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md",
 ];
-/// The system-wide OS configuration.
-const SYSTEM_DIR: &str = "/etc/os";
+/// The system-wide OS configuration, and the OS's shipped data (the theme files the user's own themes in
+/// ~/.config/os/themes extend; those are the user's and may be written).
+const SYSTEM_DIRS: [&str; 2] = ["/etc/os", "/usr/share/os"];
 
 /// Files the agent must never write through os-mcp: its own config, the OS config, the user's grants and
 /// settings, keys, the shell's state (inbox, reminders) and the memory store (only the memory tools write it).
 pub fn is_protected(path: &Path, home: &Path) -> bool {
-    path.starts_with(SYSTEM_DIR)
+    SYSTEM_DIRS.iter().any(|d| path.starts_with(d))
         || PROTECTED_DIRS.iter().any(|d| path.starts_with(home.join(d)))
         || PROTECTED_FILES.iter().any(|f| path == home.join(f))
 }
@@ -87,7 +88,9 @@ mod tests {
         for p in ["/home/u/.claude/skills/x/SKILL.md", "/home/u/.codex/skills/y", "/home/u/.agents/skills/z/SKILL.md"] {
             assert!(is_protected(Path::new(p), home), "{p}");
         }
-        for p in ["/home/u/Documents/a.md", "/home/u/Documents/opencode.json", "/home/u/.config/os/theme.toml", "/home/u/.sshx", "/etc/hostname"] {
+        // The shipped themes are the system's; a theme of the user's own (or an override) is theirs to write.
+        assert!(is_protected(Path::new("/usr/share/os/themes/paper/theme.toml"), home));
+        for p in ["/home/u/Documents/a.md", "/home/u/Documents/opencode.json", "/home/u/.config/os/theme.toml", "/home/u/.config/os/themes/midnight/theme.toml", "/home/u/.config/os/themes/paper/theme.toml", "/home/u/.sshx", "/etc/hostname"] {
             assert!(!is_protected(Path::new(p), home), "{p}");
         }
     }
