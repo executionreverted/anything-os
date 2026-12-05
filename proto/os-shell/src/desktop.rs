@@ -152,6 +152,10 @@ pub struct Desktop {
     pub(crate) dock_full_w: f32,
     /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
     pub(crate) dock_hover: bool,
+    /// The pointer as the dock last heard of it, with the grace a leave gets (dock.rs `HoverGrace`).
+    pub(crate) dock_pointer: crate::dock::HoverGrace,
+    /// The dock surface's input region as last sent (it is sent again only when it changes).
+    pub(crate) dock_region: Option<Vec<[i32; 4]>>,
     pub(crate) shelf_hover: bool,
     /// The window shelf rising out of the Island and sinking back (dock.rs).
     pub(crate) shelf: os_ui::motion::Presence,
@@ -260,6 +264,8 @@ impl Desktop {
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
             dock_hover: false,
+            dock_pointer: Default::default(),
+            dock_region: None,
             shelf_hover: false,
             shelf: os_ui::motion::Presence::new(os_ui::motion::Preset::Pop),
             fx_queue: Vec::new(),

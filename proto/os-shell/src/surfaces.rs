@@ -343,11 +343,15 @@ impl Shell {
             self.sync_escape(cx);
         }
         if part == Part::Dock {
-            // Only the visible dock parts (and the composer's text menu) take pointer input; the rest clicks through.
-            let mut region: Vec<Bounds<gpui::Pixels>> =
-                self.desk.hit.iter().map(|(x, y, w, h)| Bounds::new(point(px(*x), px(*y)), size(px(*w), px(*h)))).collect();
-            region.extend(self.input.read(cx).menu_bounds());
-            window.set_input_region(Some(&region));
+            // Only the visible dock parts (and the composer's text menu) take pointer input; the rest clicks
+            // through. Sent only when it changed: each send commits the surface (dock.rs `region_changed`).
+            let mut rects = self.desk.hit.clone();
+            rects.extend(self.input.read(cx).menu_bounds().into_iter().map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))));
+            if let Some(now) = crate::dock::region_changed(&self.desk.dock_region, &rects) {
+                let region: Vec<Bounds<gpui::Pixels>> = rects.iter().map(|(x, y, w, h)| Bounds::new(point(px(*x), px(*y)), size(px(*w), px(*h)))).collect();
+                window.set_input_region(Some(&region));
+                self.desk.dock_region = Some(now);
+            }
         }
 
         let mut root = div()
@@ -592,6 +596,8 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         let handle = window.window_handle();
         s.update(cx, |shell, _| {
             shell.dock_window = Some(handle);
+            // A new surface has no region yet: the first frame sends it.
+            shell.desk.dock_region = None;
             shell.input_window = Some(handle);
         });
         cx.new(|_| DockView { shell: s, wake: None, last_frame: Instant::now() })

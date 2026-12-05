@@ -235,6 +235,8 @@ impl Shell {
     pub(crate) fn render_dock_layer(&mut self, vw: f32, vh: f32, t: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         self.desk.hit.clear();
+        // A leave of the pointer counts once its grace is over (`HoverGrace`).
+        self.desk.dock_hover = self.desk.dock_pointer.get(Instant::now());
         // The panels' glass follows the theme's window opacity (Settings > Appearance) at the next frame.
         os_ui::look::refresh();
         let (center, base) = (vw / 2.0, vh - 24.0);
@@ -771,10 +773,12 @@ impl Shell {
 
         let mut dock = div()
             .id("dock")
-            // Hovering the dock reveals the key legends and the window shelf.
+            // Hovering the dock reveals the key legends, the rim keys and the window shelf. A leave holds
+            // for a moment (`HoverGrace`): a flicker of the pointer's hover never unmounts the rim keys.
             .group("dock")
             .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {
-                this.desk.dock_hover = *hovered;
+                this.desk.dock_pointer.set(*hovered, Instant::now());
+                this.desk.dock_hover = this.desk.dock_pointer.get(Instant::now());
                 cx.notify();
             }))
             .absolute()
@@ -900,7 +904,7 @@ impl Shell {
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
         // The strip's late dark step on a waiting ask (island.rs `Strip::alert`).
         let ask = self.permission.as_ref().and_then(|a| [a.since + Duration::from_millis(20_000), a.since + Duration::from_millis(20_300)].into_iter().find(|t| *t > now));
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), ask]
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), ask, self.desk.dock_pointer.wake()]
             .into_iter()
             .flatten()
             .filter(|t| *t > now)
@@ -920,6 +924,54 @@ impl Shell {
             // its own capped pace (`dock_wake`).
             || (!os_ui::look::look().turbo && (self.tool_until.map_or(false, |u| Instant::now() < u) || self.permission.as_ref().map_or(false, |a| a.since.elapsed() < ALERT_STEPS)))
     }
+}
+
+/// How long a pointer leave of the dock waits before it counts.
+const HOVER_GRACE: Duration = Duration::from_millis(180);
+
+/// The dock's hover with a grace on leaving. The rim keys around the orb (conversations, microphone,
+/// artifacts) and the key legends show only while the dock is hovered, so a hover that drops for a
+/// frame unmounts and remounts them: a visible flicker. Hover drops for a frame when the compositor
+/// re-sends the pointer's enter (the surface's input region was committed again, `region_changed`) or
+/// when the pointer crosses between the dock's parts; a leave now counts only once it has lasted
+/// `HOVER_GRACE`, and an enter inside it cancels it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HoverGrace {
+    on: bool,
+    left: Option<Instant>,
+}
+
+impl HoverGrace {
+    pub(crate) fn set(&mut self, hovered: bool, now: Instant) {
+        if hovered {
+            self.on = true;
+            self.left = None;
+        } else if self.on && self.left.is_none() {
+            self.left = Some(now);
+        }
+    }
+
+    /// Hovered as the dock should show it at `now`.
+    pub(crate) fn get(&mut self, now: Instant) -> bool {
+        if self.left.is_some_and(|at| now.saturating_duration_since(at) >= HOVER_GRACE) {
+            self.on = false;
+            self.left = None;
+        }
+        self.on
+    }
+
+    /// When a pending leave counts (a frame then).
+    pub(crate) fn wake(&self) -> Option<Instant> {
+        self.left.map(|at| at + HOVER_GRACE)
+    }
+}
+
+/// The input region in whole px (as the compositor gets it), and whether it differs from the one sent
+/// last. Every send commits the surface, and Hyprland then re-checks the pointer's focus: sent each
+/// frame, it made the dock's hover drop and come back while the pointer sat still on it.
+pub(crate) fn region_changed(last: &Option<Vec<[i32; 4]>>, rects: &[(f32, f32, f32, f32)]) -> Option<Vec<[i32; 4]>> {
+    let now: Vec<[i32; 4]> = rects.iter().map(|(x, y, w, h)| [*x as i32, *y as i32, *w as i32, *h as i32]).collect();
+    (last.as_ref() != Some(&now)).then_some(now)
 }
 
 /// A segment's content layer: `w` wide (and `h` tall unless it measures itself), centered in a
@@ -955,6 +1007,39 @@ fn input_veil(t: f32) -> gpui::Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hover_that_drops_for_a_frame_never_unmounts_the_rim_keys() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut h = HoverGrace::default();
+        assert!(!h.get(t0));
+        h.set(true, t0);
+        assert!(h.get(ms(1)));
+        // The compositor re-sends the pointer's enter: a leave and an enter one frame apart.
+        h.set(false, ms(100));
+        assert!(h.get(ms(116)), "still hovered inside the grace");
+        assert_eq!(h.wake(), Some(ms(100) + HOVER_GRACE));
+        h.set(true, ms(117));
+        assert!(h.get(ms(400)) && h.wake().is_none(), "the enter cancelled the leave");
+        // A real leave counts once the grace is over, and only then.
+        h.set(false, ms(500));
+        h.set(false, ms(600));
+        assert!(h.get(ms(500) + HOVER_GRACE - Duration::from_millis(1)));
+        assert!(!h.get(ms(500) + HOVER_GRACE));
+        assert!(h.wake().is_none());
+    }
+
+    #[test]
+    fn the_input_region_is_sent_only_when_it_changes() {
+        let rects = [(10.4, 20.0, 300.0, 92.6), (0.0, 0.0, 40.0, 40.0)];
+        let first = region_changed(&None, &rects).expect("the first region is sent");
+        let last = Some(first);
+        assert_eq!(region_changed(&last, &rects), None, "the same region is not sent again");
+        // Sub-pixel motion that rounds to the same px is the same region.
+        assert_eq!(region_changed(&last, &[(10.9, 20.2, 300.0, 92.1), (0.0, 0.0, 40.0, 40.0)]), None);
+        assert!(region_changed(&last, &[(10.0, 20.0, 340.0, 92.0)]).is_some());
+    }
 
     #[test]
     fn the_input_light_is_centred_on_the_screen() {
