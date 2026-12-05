@@ -20,6 +20,8 @@ pub(crate) mod agents;
 pub(crate) mod github;
 /// The catalog's download widgets (yt-dlp, media.rs) and its artifacts widget (scrolls.rs).
 pub(crate) mod library;
+/// The second brain's tiles: the notes vault (recent, today's note, the graph).
+pub(crate) mod notes;
 /// Games that run on a Cells grid (every, keys, logic).
 mod games;
 
@@ -139,7 +141,7 @@ pub const KITS: &[Kit] = &[
 
 /// Every kit: the agent's own and the catalog's widgets.
 pub(crate) fn all() -> impl Iterator<Item = &'static Kit> {
-    KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS).chain(library::KITS)
+    KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS).chain(library::KITS).chain(notes::KITS)
 }
 
 pub fn find(id: &str) -> Result<&'static Kit, String> {

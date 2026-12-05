@@ -108,8 +108,8 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          ({{\"paste\": \"clip\"}} puts the clipboard's text in {{{{state.clip}}}} when the key is pressed; the clipboard is \
          never a source), notify, open (https), launch (an app id), focus (a window class), write (a line to a file \
          under ~, asked once), run (an allowed argv), ask (a prompt to you), download (an http(s) link or \
-         \"clipboard\", kind audio|video: yt-dlp into ~/Downloads/Media), cancel_download (a job id) and scroll (opens \
-         an artifact by id); with logic, {{\"key\": \"space\"}} \
+         \"clipboard\", kind audio|video: yt-dlp into ~/Downloads/Media), cancel_download (a job id), scroll (opens \
+         an artifact by id) and note (opens a vault note by its path in the note view); with logic, {{\"key\": \"space\"}} \
          hands a key to its key(state, k), as the keyboard does.\n{}\n{}\n\
          The result lists FIXED (applied for you, AutoFix included) and LINT, and ends with LANG. A refusal says \
          what to change; fix it with tile_patch.",
