@@ -754,7 +754,7 @@ fn open_surface(cx: &mut App, shell: Entity<Shell>) {
     {
         use gpui::layer_shell::{Anchor as Edge, KeyboardInteractivity, Layer as Stack, LayerShellOptions};
         use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
-        let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
+        let screen = crate::surfaces::screen_size(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), screen))),
             kind: WindowKind::LayerShell(LayerShellOptions {

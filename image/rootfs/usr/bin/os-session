@@ -275,7 +275,12 @@ while true; do
     mkdir -p "$HOME/.config/hypr" "$HOME/.config/os"
     [ -f "$HOME/.config/hypr/user.lua" ] || echo "-- Your personal Hyprland additions (Lua)" > "$HOME/.config/hypr/user.lua"
     log "compositor: hyprland"
-    Hyprland --config /etc/os/hypr/hyprland.lua >> "$LOG" 2>&1
+    # start-hyprland (Hyprland >= 0.53) is its watchdog; started without it, Hyprland shows a warning.
+    if command -v start-hyprland >/dev/null; then
+      start-hyprland -- --config /etc/os/hypr/hyprland.lua >> "$LOG" 2>&1
+    else
+      Hyprland --config /etc/os/hypr/hyprland.lua >> "$LOG" 2>&1
+    fi
   else
     log "compositor: cage"
     cage -s -- /usr/bin/os-shell-start >> "$LOG" 2>&1

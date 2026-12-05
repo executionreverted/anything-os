@@ -184,6 +184,25 @@ fn monitors(v: &serde_json::Value) -> Vec<Monitor> {
         .collect()
 }
 
+/// The size the shell's surfaces take: the focused monitor's (the first one's when none is), in
+/// layout pixels; None when there is no usable monitor.
+pub fn screen_of(monitors: &[Monitor]) -> Option<(f32, f32)> {
+    monitors.iter().find(|m| m.focused).or(monitors.first()).map(|m| (m.rect.2, m.rect.3)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0)
+}
+
+/// The focused monitor's size asked from Hyprland now (None without it). Wayland gives GPUI no
+/// primary display, so this is how the shell learns the screen's size before its first frame.
+#[cfg(unix)]
+pub fn screen_now() -> Option<(f32, f32)> {
+    let v = serde_json::from_str::<serde_json::Value>(&request("j/monitors")?).ok()?;
+    screen_of(&monitors(&v))
+}
+
+#[cfg(not(unix))]
+pub fn screen_now() -> Option<(f32, f32)> {
+    None
+}
+
 /// What the event thread shares with the UI.
 #[derive(Default)]
 struct Shared {
@@ -524,7 +543,7 @@ pub fn send_window(w: &Win, ws: i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{change, monitors, parse_event, window_at, window_event, windows, Change, Dots, View};
+    use super::{change, monitors, parse_event, screen_of, Monitor, window_at, window_event, windows, Change, Dots, View};
     use serde_json::json;
 
     #[test]
@@ -596,6 +615,15 @@ mod tests {
         assert_eq!(at(600.0, 400.0).as_deref(), Some("0x3"), "of two floating windows, the one focused last");
         assert_eq!(at(100.0, 20.0), None, "the top bar is no window");
         assert_eq!(window_at(&w, &[3], (100.0, 100.0)), None, "only shown workspaces");
+    }
+
+    #[test]
+    fn the_screen_is_the_focused_monitor() {
+        let m = |id: i64, w: f32, focused: bool| Monitor { id, rect: (0.0, 0.0, w, 768.0), reserved: [0.0; 4], focused, active_ws: 1 };
+        assert_eq!(screen_of(&[m(0, 1920.0, false), m(1, 1024.0, true)]), Some((1024.0, 768.0)));
+        assert_eq!(screen_of(&[m(0, 1280.0, false)]), Some((1280.0, 768.0)), "none focused: the first");
+        assert_eq!(screen_of(&[]), None);
+        assert_eq!(screen_of(&[m(0, 0.0, true)]), None);
     }
 
     #[test]

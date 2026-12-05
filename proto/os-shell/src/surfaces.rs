@@ -18,7 +18,7 @@ use crate::wake::{self, Pace};
 use crate::{style, AgentState, Pending, Shell};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ScrollEvent, SharedString, Window, WindowBounds, WindowOptions,
+    MouseUpEvent, Pixels, ScrollEvent, SharedString, Size, Window, WindowBounds, WindowOptions,
 };
 use os_ui::input;
 use std::time::{Duration, Instant};
@@ -549,6 +549,19 @@ pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     .unwrap();
 }
 
+/// The screen's size for the shell's surfaces: Hyprland's focused monitor (Wayland gives GPUI no
+/// primary display), else GPUI's first display, else 1920x1080.
+pub(crate) fn screen_size(cx: &App) -> Size<Pixels> {
+    if let Some((w, h)) = crate::hyprws::screen_now() {
+        return size(px(w), px(h));
+    }
+    cx.primary_display()
+        .or_else(|| cx.displays().into_iter().next())
+        .map(|d| d.bounds().size)
+        .filter(|s| s.width > px(0.0) && s.height > px(0.0))
+        .unwrap_or(size(px(1920.0), px(1080.0)))
+}
+
 /// Opens the desktop and the dock as layer-shell surfaces (Hyprland / wlroots compositors).
 #[cfg(target_os = "linux")]
 fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
@@ -558,7 +571,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
     if std::env::var("WAYLAND_DISPLAY").is_err() || std::env::var("OS_SINGLE_WINDOW").is_ok() {
         return false;
     }
-    let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.0), px(1080.0)));
+    let screen = crate::surfaces::screen_size(cx);
 
     // The desktop sits on the Bottom layer over os-backdrop (Background): different layers keep that
     // order when either process restarts (inside one layer the newest surface would be on top).
@@ -576,16 +589,13 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         ..Default::default()
     };
     let s = shell.clone();
-    if cx
-        .open_window(desktop, move |window, cx| {
-            window.focus(&s.read(cx).focus.clone(), cx);
-            s
-        })
-        .is_err()
-    {
+    let Ok(desktop) = cx.open_window(desktop, move |window, cx| {
+        window.focus(&s.read(cx).focus.clone(), cx);
+        s
+    }) else {
         log::warn!("layer-shell is not available; falling back to a single window");
         return false;
-    }
+    };
 
     let dock = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(DOCK_H))))),
@@ -601,7 +611,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         ..Default::default()
     };
     let s = shell.clone();
-    let _ = cx.open_window(dock, move |window, cx| {
+    let dock = cx.open_window(dock, move |window, cx| {
         let handle = window.window_handle();
         s.update(cx, |shell, _| {
             shell.dock_window = Some(handle);
@@ -630,11 +640,39 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         ..Default::default()
     };
     let s = shell.clone();
-    let _ = cx.open_window(bar, move |window, cx| {
+    let bar = cx.open_window(bar, move |window, cx| {
         let bar = cx.new(|cx| crate::topbar::Bar::new(s.clone(), true, window, cx));
         s.update(cx, |shell, _| shell.bar = Some(bar.clone()));
         bar
     });
+
+    // The surfaces are as wide as the screen they opened on: when the monitors change (a new
+    // resolution from Settings, a monitor plugged in), they take the new size.
+    let mut surfaces: Vec<(gpui::AnyWindowHandle, Option<f32>)> = vec![(desktop.into(), None)];
+    if let Ok(d) = dock {
+        surfaces.push((d.into(), Some(DOCK_H)));
+    }
+    if let Ok(b) = bar {
+        surfaces.push((b.into(), Some(crate::topbar::SURFACE_H)));
+    }
+    let rx = shell.read(cx).ws.active.watch();
+    let view = shell.read(cx).ws.active.handle();
+    let mut last = (f32::from(screen.width), f32::from(screen.height));
+    cx.spawn(async move |cx| {
+        while rx.recv().await.is_ok() {
+            let Some(now) = crate::hyprws::screen_of(&view.view().monitors) else { continue };
+            if now == last {
+                continue;
+            }
+            last = now;
+            log::info!("[surfaces] screen is {}x{} now", now.0, now.1);
+            for (handle, h) in &surfaces {
+                let to = size(px(now.0), px(h.unwrap_or(now.1)));
+                let _ = handle.update(cx, |_, window, _| window.resize(to));
+            }
+        }
+    })
+    .detach();
     true
 }
 

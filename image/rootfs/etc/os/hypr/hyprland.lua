@@ -401,6 +401,8 @@ hl.window_rule({
     float = true,
     center = true,
     size = { 1100, 760 },
+    -- A small screen (1024x768) keeps it between the bar and the dock.
+    max_size = { "(monitor_w*0.94)", "(monitor_h*0.78)" },
 })
 -- os-snap: the editor and its launcher float centred over the tiled windows; a pinned shot floats on
 -- every workspace; the recording control (only without the shell) floats pinned at the top right.
