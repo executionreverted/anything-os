@@ -207,6 +207,8 @@ icons! {
     Network => "network",
     Gauge => "gauge",
     Swap => "arrow-left-right",
+    // The storage manager (os-disk): the ring view.
+    ChartPie => "chart-pie",
 }
 
 thread_local! {

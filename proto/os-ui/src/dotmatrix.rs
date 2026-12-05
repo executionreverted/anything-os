@@ -340,6 +340,19 @@ pub const MONITOR: [u16; 9] = [
     0b000000000,
 ];
 
+/// A platter on its spindle with the head arm (the storage manager).
+pub const DISK: [u16; 9] = [
+    0b001111100,
+    0b010000010,
+    0b100000001,
+    0b100000001,
+    0b100010001,
+    0b100000101,
+    0b100000011,
+    0b010000010,
+    0b001111100,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
