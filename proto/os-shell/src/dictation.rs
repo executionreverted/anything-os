@@ -16,7 +16,7 @@
 //! language.
 use crate::{apps, childenv, home_dir, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
-use os_stt::{catalog, client, wire};
+use os_stt::{client, wire};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -169,9 +169,9 @@ fn detect() -> Choice {
     if !enabled(settings["dictation"].as_str()) {
         return Choice::Off;
     }
+    // The user's own model file counts as set up too (os-stt's own reading of the settings).
     let home = home_dir();
-    let model = catalog::chosen(settings["dictation_model"].as_str());
-    let model = model.installed(&home).then(|| model.path(&home));
+    let model = os_stt::settings::load(&home).model_path(&home);
     choose(true, which("pw-record").is_some(), which("os-stt"), model)
 }
 
