@@ -479,6 +479,28 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
+        id: "photo-frame",
+        kit: "photos",
+        name: ("Photo frame", "Fotoğraf çerçevesi"),
+        about: ("A random picture from your folder, changing often", "Klasöründen rastgele bir resim, sık sık değişir"),
+        category: "media",
+        sizes: crate::kits::gallery::PHOTO_SIZES,
+        params: no_params,
+        preview: |_| json!({ "src": "", "name": "", "n": 12 }),
+        plate: None,
+    },
+    Entry {
+        id: "picture",
+        kit: "picture",
+        name: ("Picture", "Resim"),
+        about: ("One picture you pick, edge to edge", "Seçtiğin bir resim, kenardan kenara"),
+        category: "media",
+        sizes: crate::kits::gallery::PHOTO_SIZES,
+        params: no_params,
+        preview: none,
+        plate: None,
+    },
+    Entry {
         id: "calendar",
         kit: "month",
         name: ("Month", "Ay takvimi"),
@@ -1223,7 +1245,7 @@ fn merged(e: &Entry, given: Option<&Value>, _tr: bool) -> Result<Value, String> 
 }
 
 /// Params an entry's preview shows a sample of but a new tile asks the user for.
-const ASKS: &[&str] = &["repo"];
+const ASKS: &[&str] = &["repo", "file"];
 
 /// A tile_kit call with `entry` as the kit call it stands for, and what was adjusted.
 pub fn entry_call(call: &Value) -> Result<(Value, Vec<String>), String> {

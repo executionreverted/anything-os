@@ -60,7 +60,8 @@ pub(crate) struct Def {
     pub name: String,
     pub section: Section,
     pub kind: Kind,
-    /// How a text is checked: url, repo, zone, datetime or nothing.
+    /// How a text is checked: url, repo, zone, datetime, image (a picture file), folder (one under ~)
+    /// or nothing.
     pub check: String,
     pub required: bool,
 }
@@ -191,6 +192,48 @@ pub(crate) fn url_ok(u: &str) -> bool {
     let Some(rest) = u.trim().strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     !host.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && !rest.chars().any(char::is_whitespace)
+}
+
+/// A picture file a tile may show: under ~ with a picture's extension (os-mcp's picture_ok).
+pub(crate) fn image_ok(f: &str) -> bool {
+    let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
+    (f.starts_with("~/") || f.starts_with('/')) && !f.contains("/../") && PICTURE_EXTENSIONS.contains(&ext.as_str())
+}
+
+const PICTURE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+
+/// What a picker field offers: the picture files (newest first, as ~/…) for an image field, the
+/// folders of the picture folder (as paths under ~) for a folder field. Three folders deep, nothing
+/// hidden, at most 100.
+pub(crate) fn picture_picks(home: &std::path::Path, check: &str) -> Vec<String> {
+    let root = os_genui::image::pictures_dir(home);
+    let under_home = |p: &std::path::Path| p.strip_prefix(home).ok().map(|r| r.to_string_lossy().into_owned());
+    let (mut files, mut folders): (Vec<(std::time::SystemTime, String)>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut stack = vec![(root.clone(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let (path, Ok(meta)) = (e.path(), e.metadata()) else { continue };
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < 2 {
+                    stack.push((path.clone(), depth + 1));
+                }
+                folders.extend(under_home(&path));
+            } else if path.extension().is_some_and(|x| PICTURE_EXTENSIONS.contains(&x.to_string_lossy().to_lowercase().as_str())) {
+                files.extend(under_home(&path).map(|r| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), format!("~/{r}"))));
+            }
+        }
+    }
+    if check == "folder" {
+        // The picture folder itself first, then its folders by name.
+        folders.sort();
+        return under_home(&root).filter(|_| root.is_dir()).into_iter().chain(folders).take(100).collect();
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    files.into_iter().map(|f| f.1).take(100).collect()
 }
 
 /// owner/name, as gh takes it.
@@ -660,10 +703,11 @@ impl Form {
                     let bad = match d.check.as_str() {
                         "url" => !t.is_empty() && !url_ok(t),
                         "repo" => !t.is_empty() && !repo_ok(t),
+                        "image" => !t.is_empty() && !image_ok(t),
                         _ => false,
                     };
                     if bad {
-                        out.insert(d.key.clone(), if d.check == "url" { "te_err_url" } else { "te_err_repo" });
+                        out.insert(d.key.clone(), match d.check.as_str() { "url" => "te_err_url", "image" => "te_err_image", _ => "te_err_repo" });
                     } else if d.required && t.is_empty() {
                         out.insert(d.key.clone(), "te_err_empty");
                     }
@@ -793,7 +837,7 @@ enum Done {
     /// A preview (its number) or a save: the result, or (field, message).
     Preview(u64, Result<Value, (String, String)>),
     Saved(Result<(), (String, String)>),
-    Repos(Vec<String>),
+    Picks(Vec<String>),
     /// A reminder added or removed for the calendar day.
     Day(Result<(), String>),
 }
@@ -816,7 +860,8 @@ pub(crate) struct Sheet {
     pub saving: bool,
     /// Errors from os-mcp by stop key ("" for the whole tile).
     pub(crate) errors: BTreeMap<String, String>,
-    pub(crate) repos: Vec<String>,
+    /// What a picker field offers: the user's repos, picture files or picture folders.
+    pub(crate) picks: Vec<String>,
     pub(crate) inputs: HashMap<String, Entity<TextInput>>,
     /// The keyboard should go to the surface (a key stop has the focus).
     pub(crate) root_focus: bool,
@@ -926,7 +971,7 @@ impl Shell {
             shown: None,
             saving: false,
             errors: BTreeMap::new(),
-            repos: Vec::new(),
+            picks: Vec::new(),
             inputs: HashMap::new(),
             root_focus: true,
             want: None,
@@ -1008,17 +1053,22 @@ impl Shell {
                     let pinned = self.canvas.keep.is_pinned(&id);
                     let s = self.tile_edit.as_mut().expect("checked above");
                     let form = Form::from_json(&v, sizes, format!("{w}x{h}"), pinned);
-                    let wants_repos = form.defs.iter().any(|d| d.check == "repo");
+                    let pick = form.defs.iter().map(|d| d.check.clone()).find(|c| ["repo", "image", "folder"].contains(&c.as_str()));
                     s.form = Some(form);
                     s.apply_at();
-                    if wants_repos {
-                        spawn(&s.done, || {
+                    match pick.as_deref() {
+                        Some("repo") => spawn(&s.done, || {
                             let out = std::process::Command::new("gh")
                                 .args(["repo", "list", "--limit", "100", "--json", "nameWithOwner", "--jq", ".[].nameWithOwner"])
                                 .stdin(std::process::Stdio::null())
                                 .output();
-                            Done::Repos(out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()).unwrap_or_default())
-                        });
+                            Done::Picks(out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()).unwrap_or_default())
+                        }),
+                        Some(check) => {
+                            let check = check.to_string();
+                            spawn(&s.done, move || Done::Picks(std::env::var_os("HOME").map(|h| picture_picks(std::path::Path::new(&h), &check)).unwrap_or_default()))
+                        }
+                        None => {}
                     }
                 }
                 Done::Form(Err(e)) => s.load_error = Some(e),
@@ -1055,7 +1105,7 @@ impl Shell {
                     }
                     s.focus_moved();
                 }
-                Done::Repos(list) => s.repos = list,
+                Done::Picks(list) => s.picks = list,
                 Done::Day(r) => {
                     if let Some(f) = s.form.as_mut() {
                         if let Some((day, list)) = f.day.as_mut() {
@@ -1359,6 +1409,18 @@ mod tests {
         assert_eq!(p.get("title"), Some(&"te_err_title"));
         assert!(url_ok("https://a.example/x") && !url_ok("http://a.example") && !url_ok("https://"));
         assert!(repo_ok("octo/hello") && !repo_ok("octo") && !repo_ok("a/b/c"));
+        let home = std::env::temp_dir().join(format!("os-shell-picks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for f in ["Pictures/a.jpg", "Pictures/Trips/b.PNG", "Pictures/.hidden/c.jpg", "Pictures/notes.txt"] {
+            std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
+            std::fs::write(home.join(f), b"x").unwrap();
+        }
+        let mut images = picture_picks(&home, "image");
+        images.sort();
+        assert_eq!(images, ["~/Pictures/Trips/b.PNG", "~/Pictures/a.jpg"]);
+        assert_eq!(picture_picks(&home, "folder"), ["Pictures", "Pictures/Trips"]);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(image_ok("~/Pictures/a.JPG") && !image_ok("~/notes.txt") && !image_ok("Pictures/a.jpg") && !image_ok("~/Pictures/../.ssh/a.png"));
     }
 
     #[test]

@@ -523,6 +523,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "te_err_url" => ("An https:// address", "Bir https:// adresi"),
         "te_err_num" => ("A number", "Bir sayı"),
         "te_err_repo" => ("A repo as owner/name", "Depo sahip/ad biçiminde"),
+        "te_err_image" => ("A picture file under ~/Pictures", "~/Pictures altında bir resim dosyası"),
         "te_err_zone" => ("A zone like Europe/London", "Europe/London gibi bir bölge"),
         "te_err_empty" => ("Something here, please", "Burası boş kalamaz"),
         "tp_links" => ("Links", "Bağlantılar"),

@@ -42,6 +42,9 @@ fn check_of(kit: &str, name: &str) -> &'static str {
         (_, "repo") => "repo",
         (_, "zones") => "zone",
         (_, "to") => "datetime",
+        // The sheet offers the picture files (and the photo frame its folders) to pick from.
+        ("picture", "file") => "image",
+        ("photos", "dir") => "folder",
         _ => "",
     }
 }
@@ -234,6 +237,9 @@ fn check_params(form: &Value, params: &Map<String, Value>) -> Result<(), Failed>
             ("text", "url") if v.as_str().is_some_and(|s| !s.is_empty() && !url_ok(s)) => return Err(Failed::at(key, "An https:// address")),
             ("text", "repo") if v.as_str().is_some_and(|s| !s.is_empty() && !crate::spec::action::gh_repo(s)) => {
                 return Err(Failed::at(key, "A repo as owner/name"))
+            }
+            ("text", "image") if v.as_str().is_some_and(|s| !s.is_empty() && !kits::gallery::picture_ok(s)) => {
+                return Err(Failed::at(key, "A picture file under ~/Pictures or ~/Documents"))
             }
             _ => {}
         }

@@ -15,6 +15,8 @@ const METRICS: &[&str] = &["cpu", "memory", "disk", "battery", "temp"];
 const DIRS: &[&str] = &["Downloads", "Documents", "Pictures", "Desktop", "Music"];
 const CHANCES: &[&str] = &["dice", "coin", "decide"];
 const SKIES: &[&str] = &["temperature", "wind", "sun", "uv", "rain"];
+const FITS: &[&str] = &["cover", "contain"];
+const TONES: &[&str] = &["color", "mono"];
 
 pub const KITS: &[Kit] = &[
     Kit { id: "today", about: "big date and the reminders ahead", params: &[], sizes: &["2x2", "4x2"], build: today },
@@ -41,10 +43,18 @@ pub const KITS: &[Kit] = &[
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::Links)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
     Kit { id: "brew", about: "a countdown with a play key; label, minutes", params: &[p("label", P::Text), p("minutes", P::Num)], sizes: &["2x1"], build: brew },
+    Kit {
+        id: "photos",
+        about: "a random picture from the picture folder (or dir under ~), a new one every minutes",
+        params: &[p("dir", P::Text), p("minutes", P::Num), p("fit", P::Choice(FITS)), p("tone", P::Choice(TONES))],
+        sizes: PHOTO_SIZES,
+        build: photos,
+    },
+    Kit { id: "picture", about: "one picture the user picks (file under ~/Pictures or ~/Documents)", params: &[p("file", P::Text), p("fit", P::Choice(FITS)), p("tone", P::Choice(TONES))], sizes: PHOTO_SIZES, build: picture },
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load"];
+pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -758,6 +768,79 @@ fn tally(cx: &Cx) -> Result<Value, String> {
     Ok(json!({ "title": label, "spec": spec, "state": { "n": int_or_float(start) }, "acts": super::count_acts(step, start) }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Photos: a random picture from the picture folder, a new one every few minutes; and a picture the
+// user picks. Both fill the tile edge to edge in colour (or the print look, tone mono).
+// ---------------------------------------------------------------------------------------------
+
+/// A picture's sizes: the default square, a strip, then wider and larger frames.
+pub(crate) const PHOTO_SIZES: &[&str] = &["2x2", "2x1", "3x2", "4x2"];
+/// The picture files the photo frame picks from and the picture tile takes.
+pub(crate) const PICTURE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+
+/// The picture folder (XDG_PICTURES_DIR, else ~/Pictures) or `dir` under ~; one picture file under it
+/// (three folders deep, no hidden ones) picked at random each run: {src, name, n} (n: how many there
+/// are; src "" when there are none). Quotes and backslashes in a name are escaped for the JSON.
+fn photos_command(dir: Option<&str>) -> String {
+    let base = match dir {
+        Some(d) => format!("d=\"$HOME/{d}\""),
+        None => r#"d=$(sed -n 's/^XDG_PICTURES_DIR="\(.*\)"$/\1/p' "$HOME/.config/user-dirs.dirs" 2>/dev/null | sed "s|^\$HOME|$HOME|"); case "$d" in "$HOME"/?*) ;; *) d="$HOME/Pictures";; esac"#.to_string(),
+    };
+    let names: Vec<String> = PICTURE_EXTENSIONS.iter().map(|e| format!("-iname '*.{e}'")).collect();
+    format!(
+        r#"{base}; l=$(find "$d" -maxdepth 3 -type f \( {} \) -not -path '*/.*' 2>/dev/null); n=$(printf '%s' "$l" | awk 'NF{{c++}} END{{print c+0}}'); f=$(printf '%s\n' "$l" | awk 'NF' | shuf -n 1 2>/dev/null); e=$(printf '%s' "$f" | sed 's/\\/\\\\/g; s/"/\\"/g'); printf '{{"src":"%s","name":"%s","n":%d}}' "$e" "$(basename "$e" 2>/dev/null)" "$n""#,
+        names.join(" -o ")
+    )
+}
+
+/// A folder under ~ the photo frame may read: words, spaces, dots and slashes, nothing hidden, no `..`.
+fn dir_ok(d: &str) -> bool {
+    !d.is_empty()
+        && d.len() <= 120
+        && d.chars().all(|c| c.is_alphanumeric() || " _-./".contains(c))
+        && !d.split('/').any(|part| part.starts_with('.'))
+}
+
+/// The picture as the tile draws it: edge to edge, colour or the print look.
+fn picture_el(cx: &Cx, src: &str) -> Value {
+    let tone = cx.text("tone").unwrap_or_else(|| "color".into());
+    el("Image", json!({ "key": "picture", "src": src, "tone": tone, "fit": cx.text("fit").unwrap_or_else(|| "cover".into()) }))
+}
+
+fn photos(cx: &Cx) -> Result<Value, String> {
+    let dir = cx.text("dir").map(|d| d.trim_start_matches("~/").trim_end_matches('/').to_string());
+    if let Some(d) = dir.as_deref().filter(|d| !dir_ok(d)) {
+        return Err(format!("kit photos: dir \"{d}\" is a folder under ~ (Pictures/Trips), nothing hidden"));
+    }
+    // A new picture every `minutes` (one to a day): the source's interval.
+    let minutes = cx.num("minutes").filter(|m| *m > 0.0).unwrap_or(15.0).clamp(1.0, 1440.0);
+    // Edge to edge; with no pictures in the folder (src "") it is an empty frame.
+    Ok(json!({ "title": cx.t("Photos", "Fotoğraflar"), "spec": picture_el(cx, "{{src}}"),
+        "source": { "command": photos_command(dir.as_deref()), "every": (minutes * 60.0).round() as u64 } }))
+}
+
+/// A picture file the user may put on a tile: under ~ (the image source policy says which folders)
+/// with a picture's extension.
+pub(crate) fn picture_ok(f: &str) -> bool {
+    let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
+    (f.starts_with("~/") || f.starts_with('/')) && !f.contains("/../") && PICTURE_EXTENSIONS.contains(&ext.as_str())
+}
+
+fn picture(cx: &Cx) -> Result<Value, String> {
+    let Some(file) = cx.text("file") else {
+        // No picture yet: the tile asks for one (its key opens the edit sheet at the file).
+        let glyph = el("Glyph", json!({ "bitmap": ["1111111", "1000001", "1000101", "1010001", "1101001", "1000101", "1111111"] }));
+        let text = el("Text", json!({ "key": "pick", "size": "lg", "text": cx.t("Pick a picture", "Bir resim seç") }));
+        let key = el("Button", json!({ "icon": "pencil", "label": cx.t("Pick a picture", "Bir resim seç"), "edit": "file" }));
+        let spec = if cx.rows() == 1 { row(vec![(3, glyph), (9, key)]) } else { row(vec![(3, glyph), (6, text), (3, key)]) };
+        return Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": spec }));
+    };
+    if !picture_ok(&file) {
+        return Err(format!("kit picture: file \"{file}\" is a picture (.jpg, .png, .webp, .gif) under ~/Pictures or ~/Documents"));
+    }
+    Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": picture_el(cx, &file) }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{expand_in, find};
@@ -775,6 +858,62 @@ mod tests {
                     expand_in(k, Some(&json!({})), size, tr).unwrap_or_else(|why| panic!("{} {size} tr={tr}: {why}", k.id));
                 }
             }
+        }
+    }
+
+    /// The photo frame shows a new random picture every `minutes` (its source's interval), from the
+    /// picture folder (or a folder under ~), never a hidden one or a file that is not a picture.
+    #[test]
+    fn the_photo_frame_rotates_through_the_picture_folder() {
+        let a = expand("photos", json!({ "minutes": 5 }), "2x2").unwrap();
+        assert_eq!(a["source"]["every"], 300);
+        assert_eq!(expand("photos", json!({ "minutes": 0.1 }), "2x2").unwrap()["source"]["every"], 60, "at most once a minute");
+        assert_eq!(expand("photos", json!({}), "2x2").unwrap()["source"]["every"], 900, "every 15 minutes by default");
+        assert!(expand("photos", json!({ "dir": "../etc" }), "2x2").is_err());
+        assert!(expand("photos", json!({ "dir": "Pictures/.secret" }), "2x2").is_err());
+        assert!(expand("photos", json!({ "dir": "Pictures/x; rm -rf ~" }), "2x2").is_err());
+        assert!(expand("photos", json!({ "dir": "~/Pictures/Trips 2026/" }), "2x2").is_ok());
+        // The command, run in a home of its own: a picture at random, all of them over the runs.
+        let home = std::env::temp_dir().join(format!("os-mcp-photos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for f in ["Bilder/a.jpg", "Bilder/trip/b \"x\".PNG", "Bilder/.hidden/c.jpg", "Bilder/notes.txt", "Pictures/d.jpg"] {
+            let p = home.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        std::fs::write(home.join(".config/user-dirs.dirs"), "XDG_PICTURES_DIR=\"$HOME/Bilder\"\n").unwrap();
+        let cmd = a["source"]["command"].as_str().unwrap();
+        let run = |cmd: &str| -> serde_json::Value {
+            let out = std::process::Command::new("sh").args(["-c", cmd]).env("HOME", &home).output().unwrap();
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..40 {
+            let v = run(cmd);
+            assert_eq!(v["n"], 2, "{v}");
+            seen.insert(v["name"].as_str().unwrap().to_string());
+            assert!(v["src"].as_str().unwrap().starts_with(home.join("Bilder").to_str().unwrap()), "{v}");
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["a.jpg", "b \"x\".PNG"]);
+        // Another folder under ~, and an empty one says so.
+        let trip = expand("photos", json!({ "dir": "Pictures" }), "2x1").unwrap();
+        assert_eq!(run(trip["source"]["command"].as_str().unwrap())["name"], "d.jpg");
+        std::fs::create_dir_all(home.join("Empty")).unwrap();
+        let empty = expand("photos", json!({ "dir": "Empty" }), "2x1").unwrap();
+        assert_eq!(run(empty["source"]["command"].as_str().unwrap()), json!({ "src": "", "name": "", "n": 0 }));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_picture_is_picked_and_checked() {
+        let a = expand("picture", json!({}), "2x2").unwrap();
+        assert!(a["spec"].to_string().contains("\"edit\":\"file\""), "no picture yet: the key opens the edit sheet at the file");
+        let a = expand("picture", json!({ "file": "~/Pictures/cat.JPG", "tone": "mono", "fit": "contain" }), "3x2").unwrap();
+        assert_eq!(a["spec"]["props"]["src"], "~/Pictures/cat.JPG");
+        assert_eq!((a["spec"]["props"]["tone"].as_str(), a["spec"]["props"]["fit"].as_str()), (Some("mono"), Some("contain")));
+        for bad in ["~/notes.txt", "Pictures/cat.jpg", "~/Pictures/../.ssh/id.png"] {
+            assert!(expand("picture", json!({ "file": bad }), "2x2").is_err(), "{bad}");
         }
     }
 

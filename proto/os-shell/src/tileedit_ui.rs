@@ -3,7 +3,7 @@
 //! the alert red for a refused field and a remove key under the pointer.
 use crate::canvas::Palette;
 use crate::i18n::{self, Upper};
-use crate::tileedit::{label_of, num_text, repo_ok, Effect, Form, Kind, Section, Stop};
+use crate::tileedit::{image_ok, label_of, num_text, repo_ok, Effect, Form, Kind, Section, Stop};
 use crate::{style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, AppContext, Context, Entity, MouseButton, SharedString};
 use os_ui::icons::{icon, tip, Icon};
@@ -27,8 +27,8 @@ const SECTION_GAP: f32 = 22.0;
 const LINK_LABEL_W: f32 = 120.0;
 /// Options per segmented row.
 const SEG_PER_ROW: usize = 4;
-/// Repos the picker lists under a repo field.
-const REPO_CHIPS: usize = 8;
+/// What the picker lists under a repo, picture or folder field.
+const PICK_CHIPS: usize = 8;
 
 /// A section's or a field's caption: 10 px mono caps (the Info view's labels).
 fn caption(text: &str, pal: &Palette) -> gpui::Div {
@@ -158,10 +158,16 @@ impl Shell {
                         this.tile_edit_remind();
                     } else if let Some(s) = this.tile_edit.as_mut() {
                         if let Some(f) = s.form.as_mut() {
-                            // A repo field takes the first of the user's repos its words match.
+                            // A picker field takes the first of its picks its words match.
                             let typed = f.text(&k);
-                            if f.defs.iter().any(|d| d.key == k && d.check == "repo") && !repo_ok(&typed) {
-                                if let Some(r) = s.repos.iter().find(|r| r.to_lowercase().contains(&typed.to_lowercase())).cloned() {
+                            let unsettled = f.defs.iter().find(|d| d.key == k).is_some_and(|d| match d.check.as_str() {
+                                "repo" => !repo_ok(&typed),
+                                "image" => !image_ok(&typed),
+                                "folder" => !s.picks.contains(&typed),
+                                _ => false,
+                            });
+                            if unsettled {
+                                if let Some(r) = s.picks.iter().find(|r| r.to_lowercase().contains(&typed.to_lowercase())).cloned() {
                                     f.set_text(&k, &r);
                                     s.refill = true;
                                     s.preview();
@@ -479,15 +485,17 @@ impl Shell {
                         }
                     }
                     let mut col = div().flex().flex_col().gap(px(GAP)).child(ctl);
-                    // The repo picker: the user's repos (gh) the typed words match.
-                    if d.check == "repo" && !s.repos.is_empty() {
+                    // The picker: the user's repos (gh), picture files or picture folders the typed words
+                    // match (a picture by its file name).
+                    if ["repo", "image", "folder"].contains(&d.check.as_str()) && !s.picks.is_empty() {
                         let typed = f.text(&d.key).to_lowercase();
                         let mut chips: Vec<AnyElement> = Vec::new();
-                        for r in s.repos.iter().filter(|r| typed.is_empty() || r.to_lowercase().contains(&typed)).take(REPO_CHIPS) {
+                        for r in s.picks.iter().filter(|r| typed.is_empty() || r.to_lowercase().contains(&typed)).take(PICK_CHIPS) {
                             let (k, value) = (d.key.clone(), r.clone());
+                            let shown = if d.check == "image" { r.rsplit('/').next().unwrap_or(r).to_string() } else { r.clone() };
                             chips.push(
                                 div()
-                                    .id(SharedString::from(format!("te-repo-{r}")))
+                                    .id(SharedString::from(format!("te-pick-{r}")))
                                     .px(px(8.0))
                                     .py(px(3.0))
                                     .rounded(px(6.0))
@@ -497,7 +505,7 @@ impl Shell {
                                     .font_family(style::mono())
                                     .text_size(px(10.0))
                                     .text_color(pal.fg)
-                                    .child(r.clone())
+                                    .child(shown)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _e, _w, cx| {

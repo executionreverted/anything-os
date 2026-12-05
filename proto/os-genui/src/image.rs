@@ -146,7 +146,26 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Applies the source policy: https only; local files only under the allowed roots. `tmp` is
+/// The user's picture folder: XDG_PICTURES_DIR from ~/.config/user-dirs.dirs, else ~/Pictures.
+pub fn pictures_dir(home: &Path) -> PathBuf {
+    std::fs::read_to_string(home.join(".config/user-dirs.dirs"))
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|l| {
+                let v = l.trim().strip_prefix("XDG_PICTURES_DIR=")?.trim_matches('"');
+                Some(match v.strip_prefix("$HOME") {
+                    Some(rest) => home.join(rest.trim_start_matches('/')),
+                    None => PathBuf::from(v),
+                })
+            })
+        })
+        // Only a folder in the home folder (not the home folder itself) is a picture folder.
+        .filter(|p| p.starts_with(home) && p != home)
+        .unwrap_or_else(|| home.join("Pictures"))
+}
+
+/// Applies the source policy: https only; local files only under the allowed roots (the picture folder
+/// is ~/Pictures and XDG_PICTURES_DIR). `tmp` is
 /// [`ART_TMP`] outside tests.
 pub fn resolve(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path) -> Result<Origin, String> {
     let src = src.trim();
@@ -174,7 +193,7 @@ pub fn resolve(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path) -> Resul
     };
     let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     let under = |roots: &[PathBuf]| roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r));
-    if under(&[home.join("Pictures"), home.join("Documents"), artifact_dir.join("assets")]) {
+    if under(&[home.join("Pictures"), pictures_dir(home), home.join("Documents"), artifact_dir.join("assets")]) {
         return Ok(Origin::Local(real));
     }
     if under(&[home.join(".cache"), tmp.to_path_buf()]) {
@@ -469,6 +488,26 @@ mod tests {
         assert!(resolve("ftp://x/y", &art, &home, &tmp).is_err());
         assert!(resolve("", &art, &home, &tmp).is_err());
         assert!(resolve("…", &art, &home, &tmp).is_err());
+    }
+
+    /// The picture folder XDG_PICTURES_DIR names is a picture folder too; one outside the home folder
+    /// (or the home folder itself) is not.
+    #[test]
+    fn the_xdg_picture_folder_is_allowed() {
+        let home = temp("xdg");
+        let (tmp, art) = (home.join("tmp-root"), home.join("artifacts/demo"));
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        std::fs::create_dir_all(home.join("Bilder")).unwrap();
+        std::fs::write(home.join("Bilder/p.jpg"), b"x").unwrap();
+        assert_eq!(pictures_dir(&home), home.join("Pictures"));
+        assert!(resolve("~/Bilder/p.jpg", &art, &home, &tmp).is_err());
+        std::fs::write(home.join(".config/user-dirs.dirs"), "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\n").unwrap();
+        assert_eq!(pictures_dir(&home), home.join("Bilder"));
+        assert!(matches!(resolve("~/Bilder/p.jpg", &art, &home, &tmp), Ok(Origin::Local(_))));
+        for odd in ["XDG_PICTURES_DIR=\"$HOME\"", "XDG_PICTURES_DIR=\"/etc\""] {
+            std::fs::write(home.join(".config/user-dirs.dirs"), odd).unwrap();
+            assert_eq!(pictures_dir(&home), home.join("Pictures"), "{odd}");
+        }
     }
 
     #[test]
