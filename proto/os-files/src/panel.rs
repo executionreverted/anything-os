@@ -1,6 +1,7 @@
 //! Quick look: a right-hand pane that slides in from the window's edge while the view narrows to
-//! make room. One spring drives both (GLIDE in, CLOSE out), so they move as one piece; the content
-//! fades and settles a few px (SNAP) and crossfades when the cursor moves to another item.
+//! make room. One shared reveal drives both (MORPH in, TUCK out), so they move as one piece; the
+//! content comes in from the right edge, and crossfades (SNAP) when the cursor moves to another
+//! item. On Lean the reveal steps a slow frame instead of jumping to the end.
 //! The detail (preview text, folder counts, MIME, default app) is built off the UI thread.
 use crate::fsops::{self, Entry, Kind};
 use crate::highlight::{self, Spans};
@@ -12,7 +13,8 @@ use crate::ui::{label, GAP, PAD};
 use crate::Files;
 use gpui::{div, img, prelude::*, px, AnyElement, ClipboardItem, Context, HighlightStyle, MouseButton, ObjectFit, StyledImage, StyledText};
 use os_ui::icons::{icon, tip, Icon};
-use os_ui::motion::{Animated, Preset, Spring};
+use os_ui::motion::{Animated, Mode, Preset, Spring};
+use os_ui::reveal::{paced, Phase, Reveal, Side};
 use os_ui::{dotmatrix, style};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -148,8 +150,10 @@ pub struct Detail {
 
 pub struct Panel {
     pub open: bool,
-    /// Slide progress: 0 = off the right edge (view at full width), 1 = docked (view narrowed).
-    pub p: Spring,
+    /// The slide: progress 0 = off the right edge (view at full width), 1 = docked (view narrowed).
+    pub reveal: Reveal,
+    /// This frame of the slide.
+    pub phase: Phase,
     /// Content presence (reset when the item changes, so content crossfades in place).
     pub c: Spring,
     pub detail: Option<Detail>,
@@ -168,8 +172,9 @@ impl Panel {
     pub fn new(width: f32) -> Self {
         Self {
             open: false,
-            p: Spring::ratio(Preset::Glide, 0.0),
-            c: Spring::ratio(Preset::Snap, 0.0),
+            reveal: Reveal::new(),
+            phase: Phase::GONE,
+            c: Spring::ratio(Preset::Snap, 1.0),
             detail: None,
             want: None,
             stale: false,
@@ -177,6 +182,41 @@ impl Panel {
             w: Spring::px(Preset::Glide, width),
             grip: None,
         }
+    }
+
+    /// Already docked (the window opens with the pane shown).
+    pub fn shown(&mut self) {
+        self.open = true;
+        self.reveal.snap(true);
+        self.phase = Phase::SHOWN;
+    }
+
+    pub fn show(&mut self) {
+        self.open = true;
+        self.reveal.open();
+    }
+
+    /// The content leaves first, the pane tucks away without a bounce.
+    pub fn hide(&mut self) {
+        self.open = false;
+        self.reveal.close();
+    }
+
+    /// Steps the slide, the crossfade and the width; true while any of them moves.
+    pub fn step(&mut self, dt: f32, m: Mode) -> bool {
+        self.phase = self.reveal.step_with(dt, m);
+        let dt = paced(dt, m);
+        let c = self.c.step(dt, m.reduce);
+        let w = self.w.step(dt, m.reduce);
+        if !self.phase.visible && !self.open {
+            self.detail = None;
+        }
+        self.phase.moving || c || w
+    }
+
+    /// How far the view's right edge has moved in for a pane `width` wide.
+    pub fn shift(&self, width: f32) -> f32 {
+        self.phase.progress.clamp(0.0, 1.05) * (width + GAP)
     }
 }
 
@@ -298,19 +338,11 @@ fn ago(at: SystemTime) -> String {
 
 impl Files {
     pub fn show_panel(&mut self) {
-        if !self.panel.open && self.panel.p.get() < 0.02 {
-            self.panel.c.snap(0.0);
-        }
-        self.panel.open = true;
-        self.panel.p.to_with(1.0, Preset::Glide);
-        self.panel.c.to(1.0);
+        self.panel.show();
     }
 
     pub fn hide_panel(&mut self) {
-        self.panel.open = false;
-        // Content leaves first (SNAP), the pane closes without a bounce (CLOSE).
-        self.panel.p.to_with(0.0, Preset::Close);
-        self.panel.c.to(0.0);
+        self.panel.hide();
     }
 
     /// Keeps the detail in step with the cursor: a new item is built off-thread, then crossfades in.
@@ -373,20 +405,8 @@ impl Files {
         }
     }
 
-    pub fn panel_step(&mut self, dt: f32, reduce: bool) -> bool {
-        let a = self.panel.p.step(dt, reduce);
-        let b = self.panel.c.step(dt, reduce);
-        let w = self.panel.w.step(dt, reduce);
-        if !a && !self.panel.open {
-            self.panel.detail = None;
-        }
-        a || b || w
-    }
-
-    pub fn panel_settle(&mut self) {
-        self.panel.p.settle();
-        self.panel.c.settle();
-        self.panel.w.settle();
+    pub fn panel_step(&mut self, dt: f32, m: Mode) -> bool {
+        self.panel.step(dt, m)
     }
 
     /// The pane's width in a window `vw` wide.
@@ -396,7 +416,7 @@ impl Files {
 
     /// How far the view's right edge has moved in for the pane.
     pub fn panel_shift(&self, vw: f32) -> f32 {
-        self.panel.p.get().clamp(0.0, 1.05) * (self.panel_width(vw) + GAP)
+        self.panel.shift(self.panel_width(vw))
     }
 
     /// A drag on the pane's edge moves it live (no spring: the pane follows the pointer).
@@ -481,8 +501,8 @@ impl Files {
     }
 
     pub fn render_panel(&mut self, vw: f32, body_h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.panel.p.get().clamp(0.0, 1.05);
-        if p < 0.003 && !self.panel.open {
+        let ph = self.panel.phase;
+        if !ph.visible && !self.panel.open {
             return None;
         }
         // Locked one GAP right of the view's right edge, so the pair moves as one piece.
@@ -490,7 +510,8 @@ impl Files {
         let x = vw - PAD - self.panel_shift(vw) + GAP;
         let fh = body_h - PAD * 2.0;
         let c = self.panel.c.get().clamp(0.0, 1.0);
-        let opacity = (c * ((p - 0.4) / 0.6).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let opacity = (c * ph.content).clamp(0.0, 1.0);
+        let (dx, _) = ph.offset(Side::Right);
         let multi = self.selected.len() > 1;
         let content = if multi { self.render_multi(fh, width, cx) } else { self.render_detail(fh, width, cx) };
         let grip = self.render_grip(cx);
@@ -507,10 +528,11 @@ impl Files {
                 .border_1()
                 .border_color(style::edge())
                 .overflow_hidden()
+                .opacity(ph.glass)
                 .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
                 .on_mouse_down(MouseButton::Right, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()))
                 .child(div().absolute().top_0().left(px(style::RADIUS_PANEL)).right(px(style::RADIUS_PANEL)).h(px(1.0)).bg(style::bevel()))
-                .child(div().size_full().opacity(opacity).mt(px((1.0 - c) * 6.0)).children(content))
+                .child(div().size_full().opacity(opacity).ml(px(dx)).mt(px((1.0 - c) * 6.0)).children(content))
                 .child(grip)
                 .into_any_element(),
         )
@@ -816,6 +838,52 @@ mod tests {
         assert_eq!(clamp_width(2000.0, 1000.0), 600.0);
         // A very narrow window keeps the minimum.
         assert_eq!(clamp_width(340.0, 400.0), MIN_W);
+    }
+
+    #[test]
+    fn the_pane_slides_in_on_the_shared_reveal_and_tucks_away() {
+        let full = Mode { lean: false, reduce: false };
+        let mut p = Panel::new(PANEL_W);
+        assert!(!p.step(1.0 / 60.0, full), "closed costs nothing");
+        p.show();
+        assert!(p.step(1.0 / 60.0, full));
+        let first = p.shift(PANEL_W);
+        assert!(first > 0.0 && first < PANEL_W, "the view narrows over frames: {first}");
+        let mut n = 1;
+        while p.step(1.0 / 60.0, full) {
+            n += 1;
+            assert!(n < 120);
+        }
+        assert!(n > 6, "it glides: {n} frames");
+        assert!((p.shift(PANEL_W) - (PANEL_W + GAP)).abs() < 0.5);
+        assert_eq!(p.phase.content, 1.0);
+        p.hide();
+        p.step(1.0 / 60.0, full);
+        assert!(p.phase.visible && p.phase.content < 1.0, "the content leaves first");
+        let mut m = 1;
+        while p.step(1.0 / 60.0, full) {
+            m += 1;
+        }
+        assert!(m < n, "closing is quicker than opening");
+        assert!(!p.phase.visible && p.shift(PANEL_W) == 0.0);
+    }
+
+    #[test]
+    fn the_pane_steps_on_lean_and_lands_at_once_with_reduce_motion() {
+        let mut p = Panel::new(PANEL_W);
+        p.show();
+        // A slow llvmpipe frame is a step, not the whole slide.
+        let mut frames = 0;
+        while p.step(0.25, Mode { lean: true, reduce: false }) {
+            frames += 1;
+            assert!(p.phase.progress < 1.2);
+        }
+        assert!(frames >= 4, "{frames} frames on Lean");
+        let mut q = Panel::new(PANEL_W);
+        q.show();
+        q.step(1.0 / 60.0, Mode { lean: false, reduce: true });
+        assert_eq!(q.shift(PANEL_W), PANEL_W + GAP);
+        assert_eq!(q.phase.content, 1.0);
     }
 
     #[test]

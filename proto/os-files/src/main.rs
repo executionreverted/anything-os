@@ -31,7 +31,7 @@ use gpui::{
 use i18n::{t, tf};
 use menu::{Act, Dialog, Menu};
 use os_ui::input::{TextInput, TextInputEvent};
-use os_ui::motion::{self, Animated, Beat, Clock, Keyframes, Preset, Spring};
+use os_ui::motion::{self, Animated, Clock, Preset, Spring};
 use places::{Drive, Location, Place};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -128,8 +128,6 @@ pub struct Files {
     pub focus: FocusHandle,
     pub panel: panel::Panel,
     clock: Clock,
-    /// The Lean schedule of the running transition.
-    keys: Option<Keyframes>,
     wake_pending: bool,
 }
 
@@ -216,13 +214,10 @@ impl Files {
             focus: cx.focus_handle(),
             panel: panel::Panel::new(preview_w),
             clock: Clock::new(),
-            keys: None,
             wake_pending: false,
         };
         if me.prefs.preview {
-            me.panel.open = true;
-            me.panel.p.snap(1.0);
-            me.panel.c.snap(1.0);
+            me.panel.shown();
         }
         me.enter(Location::Dir(start), cx);
         me.refresh_drives(cx);
@@ -1234,14 +1229,16 @@ impl Files {
         self.prefs.save();
     }
 
-    /// Steps every spring of the window; true while anything still moves.
     /// Steps every spring of the window. Returns when to draw again: `Some(0.0)` at the next
-    /// vsync, `Some(s)` after `s` seconds (Lean draws only at keyframes), `None` at rest.
+    /// vsync, `Some(s)` after `s` seconds (Lean draws a step every `LEAN_DT`), `None` at rest.
+    /// On Lean every step is paced to at most `LEAN_DT`, so a slow frame is one step of the
+    /// motion rather than its end.
     fn animate(&mut self) -> Option<f32> {
         let mode = motion::mode();
         let reduce = mode.reduce;
-        let dt = self.clock.tick();
-        let mut moving = self.panel_step(dt, reduce);
+        let raw = self.clock.tick();
+        let mut moving = self.panel_step(raw, mode);
+        let dt = os_ui::reveal::paced(raw, mode);
         if let Some(m) = self.menu.as_mut() {
             moving |= m.step(dt, reduce);
         }
@@ -1253,36 +1250,9 @@ impl Files {
         }
         if !moving {
             self.clock.rest();
-            self.keys = None;
             return None;
         }
-        if !mode.lean {
-            return Some(0.0);
-        }
-        let keys = self.keys.get_or_insert_with(|| Keyframes::new(Preset::Glide, 4, reduce));
-        match keys.advance(dt) {
-            Beat::In(s) => Some(s.max(0.008)),
-            Beat::Last => {
-                self.settle_all();
-                self.keys = None;
-                self.clock.rest();
-                None
-            }
-        }
-    }
-
-    /// Ends every running transition at its target (the last Lean keyframe).
-    fn settle_all(&mut self) {
-        self.panel_settle();
-        if let Some(m) = self.menu.as_mut() {
-            m.settle();
-        }
-        if let Some(d) = self.dialog.as_mut() {
-            d.pop.settle();
-        }
-        if let Some(j) = self.job.as_mut() {
-            j.bar.settle();
-        }
+        Some(if mode.lean { os_ui::reveal::LEAN_DT } else { 0.0 })
     }
 }
 
