@@ -1478,12 +1478,14 @@ impl Shell {
                             }),
                         )
                 };
+                // Either choice needs the network (a laptop's Wi-Fi is not joined yet on a first boot).
+                let (ic, line) = if onboard::online() { (Icon::Info, "ob_background_free") } else { (Icon::Wifi, "ob_offline") };
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
                     .child(div().flex().gap(px(10.0)).child(card(0, "ob_free_tag", "ob_free_title", "ob_free_text")).child(card(1, "ob_paid_tag", "ob_paid_title", "ob_paid_text")))
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon(Icon::Info, 13.0, style::faint())).child(sans(12.0, style::muted(), i18n::t("ob_background_free")).flex_1().min_w(px(0.0))))
+                    .child(div().flex().items_center().gap(px(8.0)).child(icon(ic, 13.0, style::faint())).child(sans(12.0, style::muted(), i18n::t(line)).flex_1().min_w(px(0.0))))
                     .into_any_element()
             }
             Step::Key => {

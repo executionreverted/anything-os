@@ -1045,6 +1045,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ob_paid_title" => ("Anthropic, OpenAI and more", "Anthropic, OpenAI ve diğerleri"),
         "ob_paid_text" => ("Chat uses your account's models; the provider bills you.", "Sohbet hesabının modelleriyle; ücreti sağlayıcı alır."),
         "ob_background_free" => ("Background work (reviews, workspaces, automations) always uses free models.", "Arka plan işleri (gözden geçirme, çalışma alanları, otomasyonlar) hep ücretsiz modelleri kullanır."),
+        "ob_offline" => ("No network yet: join one from the network menu in the top bar, then the agent can answer.", "Henüz ağ yok: üst çubuktaki ağ menüsünden birine bağlan, sonra ajan yanıt verebilir."),
         "ob_key_title" => ("Paste your key", "Anahtarını yapıştır"),
         "ob_key_text" => ("Pick the provider, then Ctrl+V. Tab moves between providers.", "Sağlayıcıyı seç, sonra Ctrl+V. Tab sağlayıcılar arasında gezer."),
         "ob_key_hint" => ("Ctrl+V pastes the key", "Ctrl+V anahtarı yapıştırır"),

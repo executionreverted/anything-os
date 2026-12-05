@@ -388,6 +388,27 @@ pub(crate) fn current_zone() -> String {
         .unwrap_or_else(|| "UTC".into())
 }
 
+/// The machine has a default route (IPv4 or IPv6): a network the agent can be reached through. Read from
+/// procfs, so the agent step can say that the network comes first (a laptop's Wi-Fi is off until joined).
+pub(crate) fn online() -> bool {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    has_default_route(&read("/proc/net/route"), &read("/proc/net/ipv6_route"))
+}
+
+/// /proc/net/route has a line with Destination 00000000 (and Mask 00000000), or /proc/net/ipv6_route a
+/// ::/0 route on an interface other than lo (the kernel lists an unreachable ::/0 on lo).
+pub(crate) fn has_default_route(v4: &str, v6: &str) -> bool {
+    let v4_default = v4.lines().skip(1).any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() > 7 && f[1] == "00000000" && f[7] == "00000000"
+    });
+    let v6_default = v6.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() == 10 && f[0].bytes().all(|b| b == b'0') && f[1] == "00" && f[9] != "lo"
+    });
+    v4_default || v6_default
+}
+
 /// The entries a search keeps, in their order: every word of the query appears in the label (case and
 /// underscores ignored, so "new york" finds America/New_York and "turk" finds tr Turkish).
 pub(crate) fn search(labels: &[String], query: &str) -> Vec<usize> {
@@ -468,6 +489,19 @@ mod tests {
         assert_eq!(search(&zones, "new york"), vec![1]);
         assert_eq!(search(&zones, "europe ist"), vec![2]);
         assert_eq!(search(&zones, "mars"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_default_route_means_online() {
+        let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+        let v4 = format!("{head}wlan0\t00000000\t0102A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\nwlan0\t0002A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n");
+        let lan_only = format!("{head}eth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n");
+        let v6_lo = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+        let v6_up = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00450003   wlp2s0\n";
+        assert!(has_default_route(&v4, ""));
+        assert!(!has_default_route(&lan_only, v6_lo), "a local network and lo's unreachable route are not online");
+        assert!(has_default_route(head, v6_up), "IPv6 only counts too");
+        assert!(!has_default_route("", ""), "no procfs: offline");
     }
 
     #[test]
