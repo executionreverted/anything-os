@@ -752,7 +752,7 @@ impl Hub {
                             .items_end()
                             .gap(px(8.0))
                             .rounded(px(12.0))
-                            .bg(style::tile())
+                            .bg(style::bg()) // the field being typed in: sunken on the desk
                             .border_1()
                             .border_color(if self.composer_focused(window) { style::edge_lit() } else { style::edge() })
                             .child(div().flex_1().min_w_0().pb(px(6.0)).child(self.composer.input.clone()))

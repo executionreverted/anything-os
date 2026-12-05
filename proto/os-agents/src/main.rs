@@ -35,13 +35,13 @@ use i18n::t;
 use model::*;
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::motion::{Animated, Clock, Preset, Spring};
-use os_ui::{chrome, look, style};
+use os_ui::{kit, look, style};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const HEADER_H: f32 = 44.0;
+pub const HEADER_H: f32 = kit::m::HEADER_H;
 pub const SIDE_W: f32 = 196.0;
 /// The sidebar as an icon rail: a window of a quarter of a screen or less.
 pub const RAIL_W: f32 = 48.0;
@@ -139,15 +139,9 @@ pub struct Hub {
     clock: Clock,
 }
 
-/// A chunky module: card background, 1px edge, 1px lit top bevel.
+/// A module: os-files' raised pane (`kit::pane`).
 pub fn module() -> Div {
-    div()
-        .relative()
-        .rounded(px(style::RADIUS))
-        .bg(style::card())
-        .border_1()
-        .border_color(style::edge())
-        .child(div().absolute().top(px(-1.0)).left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(style::bevel()))
+    kit::pane()
 }
 
 pub fn label(text: impl Into<SharedString>, color: gpui::Rgba) -> Div {
@@ -179,38 +173,31 @@ pub fn keycap(h: Harness, lit: bool) -> Div {
 }
 
 /// An icon-only key with its words as the tooltip. Disabled keys keep their place, faint.
+/// An icon key: the kit's (os-files' header key), its words in the tooltip.
 pub fn icon_key(id: impl Into<SharedString>, ic: Icon, words: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .size(px(30.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .border_1()
-        .border_color(style::edge())
-        .tooltip(tip(words.into()))
-        .child(icon(ic, 16.0, if enabled { style::text() } else { style::faint() }))
-        .when(enabled, |d| d.bg(style::key()).cursor_pointer().hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit())).active(|s| s.bg(style::faint())))
+    kit::Key::new(id.into(), ic, words).enabled(enabled).el()
 }
 
-/// A key with an icon and words (the one primary action of a place, or where the words matter).
+/// A key with an icon and words (the one primary action of a place, or where the words matter): the
+/// kit's worded key, on a key cap; a disabled one keeps only faint words.
 pub fn word_key(id: impl Into<SharedString>, ic: Icon, words: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
+    if enabled {
+        return kit::text_key(id.into(), Some(ic), words, false);
+    }
     div()
         .id(id.into())
         .flex_none()
-        .h(px(30.0))
-        .px(px(10.0))
+        .h(px(kit::m::KEY))
+        .px(px(12.0))
         .flex()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(9.0))
-        .border_1()
-        .border_color(style::edge())
-        .child(icon(ic, 14.0, if enabled { style::text() } else { style::faint() }))
-        .child(div().font_family(style::mono()).text_size(px(10.5)).text_color(if enabled { style::text() } else { style::faint() }).child(words.into()))
-        .when(enabled, |d| d.bg(style::key()).cursor_pointer().hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit())).active(|s| s.bg(style::faint())))
+        .rounded(px(kit::m::KEY_R))
+        .font_family(style::sans())
+        .text_size(px(style::size::SMALL + 1.0))
+        .text_color(style::faint())
+        .child(icon(ic, kit::m::ICON_SMALL, style::faint()))
+        .child(words.into())
 }
 
 /// Day header text for a local day number.
@@ -535,39 +522,16 @@ impl Hub {
             None => label(if self.loaded { String::new() } else { t("scanning").to_string() }, style::faint()),
         };
         let narrow = self.side_w < SIDE_W;
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(if narrow { PAD - 4.0 } else { PAD + 2.0 }))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .border_b_1()
-            .border_color(style::edge())
+        // os-files' header: the focus dot, the app, how many agents are working, a status, the keys
+        // and the window keys.
+        kit::title_strip(focused)
+            .when(!narrow, |d| d.child(kit::doc_name(Icon::Bot, t("agents"))))
+            .when(working > 0, |d| {
+                d.child(div().flex_none().flex().items_center().gap(px(6.0)).child(icon(Icon::Loader, 12.0, style::text())).child(label(format!("{working} {}", t("working")), style::text())))
+            })
+            .child(kit::spacer())
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_none().size(px(6.0)).rounded_full().bg(if focused { style::text() } else { style::faint() }))
-                    .when(!narrow, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(t("agents"))))
-                    .when(working > 0, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(icon(Icon::Loader, 12.0, style::text()))
-                                .child(label(format!("{working} {}", t("working")), style::text())),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                kit::cluster()
                     .child(right.mr(px(6.0)).min_w_0().max_w(px(if narrow { 90.0 } else { 360.0 })).truncate())
                     .child(icon_key("tb-refresh", Icon::Refresh, t("refresh_tip"), true).on_mouse_down(
                         MouseButton::Left,
@@ -593,10 +557,9 @@ impl Hub {
                             cx.stop_propagation();
                             cx.notify();
                         }),
-                    ))
-                    .child(div().w(px(6.0)))
-                    .child(chrome::window_controls()),
+                    )),
             )
+            .child(kit::window_keys())
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -663,7 +626,8 @@ impl Hub {
             .border_r_1()
             .border_color(style::edge())
             // The slab slides between entries (SLAB spring); hover and press stay instant.
-            .child(div().absolute().left(px(INNER)).right(px(INNER)).top(px(self.side_y.get())).h(px(SIDE_ROW_H - 2.0)).rounded(px(9.0)).bg(style::key_hover()).border_1().border_color(style::edge_lit()))
+            // The slab is os-files' latched key: a key cap with the lit seam.
+            .child(div().absolute().left(px(INNER)).right(px(INNER)).top(px(self.side_y.get())).h(px(SIDE_ROW_H - 2.0)).rounded(px(kit::m::KEY_R)).bg(style::key()).border_1().border_color(style::edge_lit()))
             .when(!rail, |d| d.child(div().absolute().left(px(INNER + 10.0)).top(px(side_y(3) - 26.0)).child(label(t("harnesses"), style::faint()))))
             .when(rail, |d| d.child(div().absolute().left(px(INNER + 8.0)).right(px(INNER + 8.0)).top(px(side_y(3) - 18.0)).h(px(1.0)).bg(style::edge())))
             .children(rows)
