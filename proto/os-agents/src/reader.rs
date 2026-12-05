@@ -491,15 +491,12 @@ fn detail_el(detail: &str, error: bool) -> Div {
         .mt(px(4.0))
         .pl(px(10.0))
         .py(px(4.0))
-        .border_l_1()
-        // red: NEEDS-YOU (the output of a failed call)
-        .border_color(if error { style::red() } else { style::edge_lit() })
         .flex()
         .flex_col()
         .font_family(style::mono())
         .text_size(px(10.5))
         .line_height(px(14.0))
-        .text_color(style::muted())
+        .text_color(if error { style::red() } else { style::muted() }) // red: NEEDS-YOU (the output of a failed call)
         .children(detail.lines().map(|l| div().whitespace_nowrap().overflow_hidden().child(if l.is_empty() { " ".to_string() } else { l.to_string() })))
 }
 

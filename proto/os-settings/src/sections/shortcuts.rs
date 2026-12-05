@@ -519,7 +519,6 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(ui::dot(true))
                     .child(ui::status(what).flex_1().min_w_0().truncate())
                     .child(ui::key("sc-undo", i18n::t("sc_undo"), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.undo(cx);

@@ -672,8 +672,7 @@ impl Files {
                     .into_any_element()
             })
             .collect();
-        let slab = m.hl.map(|h| {
-            let danger = m.items[h].danger;
+        let slab = m.hl.map(|_| {
             div()
                 .absolute()
                 .left_0()
@@ -682,7 +681,6 @@ impl Files {
                 .h(px(ITEM_H))
                 .rounded(px(10.0))
                 .bg(style::key_hover())
-                .when(danger, |d| d.child(div().absolute().left_0().top(px(8.0)).bottom(px(8.0)).w(px(2.0)).bg(style::red()))) // red: DESTRUCTIVE (armed row only)
         });
         Some(
             div()

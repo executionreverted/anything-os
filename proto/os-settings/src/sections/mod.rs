@@ -557,7 +557,7 @@ pub(crate) fn loading() -> AnyElement {
 pub(crate) fn failed(title: &str, e: &str) -> AnyElement {
     ui::module()
         .child(ui::head(title))
-        .child(div().flex().items_center().gap(px(12.0)).child(ui::dot(false)).child(ui::status(i18n::t("not_available"))))
+        .child(div().flex().items_center().gap(px(12.0)).child(ui::status(i18n::t("not_available"))))
         .child(ui::error(e))
         .into_any_element()
 }
@@ -566,7 +566,7 @@ pub(crate) fn failed(title: &str, e: &str) -> AnyElement {
 pub(crate) fn missing(title: &str, note: &str, checks: &[(&str, bool)], detail: &str) -> AnyElement {
     ui::module()
         .child(ui::head(title))
-        .child(div().flex().items_center().gap(px(12.0)).child(ui::dot(false)).child(ui::dots("--", 4.0)).child(ui::status(i18n::t("not_available"))))
+        .child(div().flex().items_center().gap(px(12.0)).child(ui::dots("--", 4.0)).child(ui::status(i18n::t("not_available"))))
         .child(ui::note(note.to_string()))
         .child(div().flex().flex_col().children(checks.iter().map(|(name, ok)| {
             div()

@@ -87,7 +87,7 @@ impl Settings {
                 return b.push(
                     ui::module()
                         .child(ui::head(i18n::t("connection")))
-                        .child(div().flex().items_center().gap(px(12.0)).child(ui::dot(false)).child(ui::status(i18n::t("not_available"))))
+                        .child(div().flex().items_center().gap(px(12.0)).child(ui::status(i18n::t("not_available"))))
                         .child(ui::note(i18n::t("nmcli_missing")))
                         .child(ui::error(e)),
                 )
