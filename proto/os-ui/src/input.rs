@@ -242,6 +242,9 @@ pub struct TextInput {
     blur_sub: Option<gpui::Subscription>,
     family: SharedString,
     font_size: f32,
+    /// The words' own colour and weight (a field drawn over a picture), else the theme's ink at normal weight.
+    ink: Option<Hsla>,
+    weight: gpui::FontWeight,
     line_height: f32,
     menu: Option<TextMenu>,
     /// A closed text menu tucking away (it takes no input; dropped once folded).
@@ -277,6 +280,8 @@ impl TextInput {
             blur_sub: None,
             family: SharedString::new_static(style::sans()),
             font_size: FONT_SIZE,
+            ink: None,
+            weight: gpui::FontWeight::NORMAL,
             line_height: LINE_HEIGHT,
             menu: None,
             menu_leaving: None,
@@ -355,6 +360,21 @@ impl TextInput {
         self.font_size = size;
         self.line_height = line_height;
         cx.notify();
+    }
+
+    /// The text style and the words' own ink and weight (`ink` None: the theme's), for a field drawn
+    /// over content (a text edited in place on a picture). Repaints only when something changed.
+    pub fn set_look(&mut self, family: impl Into<SharedString>, size: f32, line_height: f32, ink: Option<gpui::Rgba>, weight: gpui::FontWeight, cx: &mut Context<Self>) {
+        let family = family.into();
+        let ink: Option<Hsla> = ink.map(Into::into);
+        if (&family, size, line_height, ink, weight) != (&self.family, self.font_size, self.line_height, self.ink, self.weight) {
+            self.family = family;
+            self.font_size = size;
+            self.line_height = line_height;
+            self.ink = ink;
+            self.weight = weight;
+            cx.notify();
+        }
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1289,7 +1309,7 @@ impl Element for TextElement {
                 input.max_rows,
                 SharedString::from(input.buffer.text()),
                 input.placeholder.clone(),
-                (input.family.clone(), input.font_size.to_bits(), input.line_height.to_bits()),
+                (input.family.clone(), input.font_size.to_bits(), input.line_height.to_bits(), input.weight.0.to_bits()),
             )
         };
         let measure_input = self.input.clone();
@@ -1512,13 +1532,14 @@ fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout
     let color: Hsla = if placeholder {
         style::faint().into()
     } else {
-        style::text().into()
+        input.ink.unwrap_or_else(|| style::text().into())
     };
     let marked = (!placeholder)
         .then(|| input.marked_range.clone())
         .flatten()
         .map(|range| input.to_display(range.start)..input.to_display(range.end));
-    let runs = text_runs(display.as_ref(), font(family), color, marked);
+    let weight = if placeholder { gpui::FontWeight::NORMAL } else { input.weight };
+    let runs = text_runs(display.as_ref(), Font { weight, ..font(family) }, color, marked);
     let shaped = window
         .text_system()
         .shape_text(display.clone(), font_size, &runs, wrap, None)
@@ -1679,7 +1700,7 @@ fn caret_quad(
     let (row, x) = layout.position_for_index(input.to_display(input.buffer.caret()));
     let row_offset = row as isize - scroll_row as isize;
     let y = bounds.top() + px(row_offset as f32 * layout.lh);
-    let color: Hsla = style::text().into();
+    let color: Hsla = input.ink.unwrap_or_else(|| style::text().into());
     Some(fill(
         Bounds::new(
             point(bounds.left() + x, y),
