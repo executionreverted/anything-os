@@ -117,6 +117,7 @@
     "os_see_screen": "ask",
     "os_clipboard_read": "ask",
     "os_save_anywhere": "ask",
+    "os_notes_write": "ask",
     "os_window_close": "ask",
     "os_theme_reset": "ask",
     "os_suspend": "ask",

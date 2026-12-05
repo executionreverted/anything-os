@@ -14,6 +14,8 @@ os-bento = { path = "../os-bento" }
 os-keybinds = { path = "../os-keybinds" }
 # The agent's memory store (memory.rs); the shell and Settings read and write the same files.
 os-memory = { path = "../os-memory" }
+# The notes vault (notes.rs; the shell and os-note share it).
+os-notes = { path = "../os-notes" }
 # Collections: typed record stores tiles and the agent share (collections.rs).
 os-collections = { path = "../os-collections" }
 # The user's timeline: search for timeline_search (timeline.rs).

@@ -134,6 +134,32 @@ fn memory_tools_round_trip() {
 }
 
 #[test]
+fn notes_tools_stay_in_the_vault() {
+    let vault = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdio-notes.jsonl").join("Notes");
+    let (replies, home) = run_env("notes.jsonl", &[("OS_NOTES_VAULT", vault.to_str().unwrap())], |home| {
+        std::fs::create_dir_all(home.join("Notes")).unwrap();
+    });
+    let text = |id: i64| {
+        let (t, err) = reply(&replies, id);
+        assert!(!err, "request {id}: {t}");
+        t
+    };
+    assert_eq!(text(2), "Created Projects/Garden.md in the vault.");
+    assert!(reply(&replies, 3).1, "an existing note is never replaced");
+    assert_eq!(text(4), "Added 1 line(s) to Frost dates.md.");
+    let hits = text(5);
+    assert!(hits.starts_with("- Projects/Garden.md \"Garden\" [#garden]\n    2: Tomatoes go in"), "{hits}");
+    let links = text(6);
+    assert_eq!(links, "Projects/Garden.md\nLinks to:\n  Frost dates.md\nLinked from:\n  Frost dates.md");
+    assert_eq!(text(7), "Frost dates.md\n   1  Last frost: April 20. Back to [[Garden]].\n");
+    assert!(reply(&replies, 8).1 && reply(&replies, 9).1, "outside the vault and its hidden folder");
+    assert!(text(10).starts_with("Added 1 line(s) to Daily/20"));
+    assert!(!home.join("escape.md").exists());
+    let garden = std::fs::read_to_string(home.join("Notes/Projects/Garden.md")).unwrap();
+    assert_eq!(garden, "# Garden\nTomatoes go in after [[Frost dates]]. #garden\n");
+}
+
+#[test]
 fn memory_off_refuses() {
     let (replies, home) = run_with("memory-off.jsonl", |home| {
         std::fs::create_dir_all(home.join(".config/os")).unwrap();

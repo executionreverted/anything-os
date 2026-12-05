@@ -35,6 +35,7 @@ mod lang;
 mod layout;
 mod media;
 mod memory;
+mod notes;
 mod ostools;
 mod patch;
 mod paths;
