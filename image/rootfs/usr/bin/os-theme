@@ -86,6 +86,7 @@ cursor_size|int|16:64
 idle_dim|int|0:86400
 idle_lock|int|0:86400
 idle_screen_off|int|0:86400
+idle_screen_off_battery|int|0:86400
 idle_suspend|int|0:86400
 idle_ambient|int|0:86400
 night_light|int|0:1
@@ -718,6 +719,7 @@ render_hyprlock() {
 # Locks before any sleep too (lid close on battery, see /etc/systemd/logind.conf.d/10-os.conf).
 render_hypridle() {
   local dim=${T[idle_dim]} lock=${T[idle_lock]} off=${T[idle_screen_off]} sus=${T[idle_suspend]} amb=${T[idle_ambient]:-0}
+  local off_bat=${T[idle_screen_off_battery]:-0}
   local dpms_off="hyprctl dispatch 'hl.dsp.dpms({action = \"off\"})'" dpms_on="hyprctl dispatch 'hl.dsp.dpms({action = \"on\"})'"
   listener() { printf '\nlistener {\n    timeout = %s\n    on-timeout = %s\n' "$1" "$2"; [ -n "${3:-}" ] && printf '    on-resume = %s\n' "$3"; echo "}"; }
   {
@@ -741,6 +743,10 @@ EOF
     [ "$dim" -gt 0 ] && listener "$dim" "brightnessctl -c backlight -s set 10%" "brightnessctl -c backlight -r"
     [ "$lock" -gt 0 ] && listener "$lock" "loginctl lock-session"
     [ "$off" -gt 0 ] && listener "$off" "$dpms_off" "$dpms_on"
+    # On battery the screen goes off sooner (the power mode decides at the moment: plugged in, it waits
+    # for the listener above). Waking turns it on either way.
+    [ "$off_bat" -gt 0 ] && { [ "$off" = 0 ] || [ "$off_bat" -lt "$off" ]; } \
+      && listener "$off_bat" "/usr/bin/os-power on-battery && $dpms_off" "$dpms_on"
     [ "$sus" -gt 0 ] && listener "$sus" "/usr/bin/os-power on-battery && systemctl suspend"
     true
   } | emit "$CFG/hypr/hypridle.conf"
@@ -1972,7 +1978,7 @@ case $cmd in
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
   render)
     load; vars
-    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian|starship|bat|tools ..." 2
+    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian|starship|bat|tools|hypridle ..." 2
     for t in "$@"; do
       case $t in
         btop) render_btop ;;
@@ -1983,7 +1989,8 @@ case $cmd in
         tools) render_tools ;;
         firefox) render_firefox_user ;;
         obsidian) render_obsidian ;;
-        *) die "unknown render target '$t' (btop|firefox|nvim|obsidian|starship|bat|lazygit|tools)" 2 ;;
+        hypridle) render_hypridle ;;
+        *) die "unknown render target '$t' (btop|firefox|nvim|obsidian|starship|bat|lazygit|tools|hypridle)" 2 ;;
       esac
     done
     echo "changed=${#CHANGED[@]}" ;;

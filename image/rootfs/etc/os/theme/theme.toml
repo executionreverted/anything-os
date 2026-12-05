@@ -37,11 +37,13 @@ cursor_theme = "Adwaita"
 cursor_size = 24
 
 # idle, seconds (0 = never): dim, lock, screen off, suspend (on battery only); ambient: the shell's
-# instrument face (clock, next event, activity), only when it comes before the lock and the screen off
+# instrument face (clock, next event, activity), only when it comes before the lock and the screen off;
+# screen off on battery: sooner than plugged in (0 = the same as plugged in)
 idle_dim = 240
 idle_lock = 300
 idle_screen_off = 600
-idle_suspend = 1800
+idle_screen_off_battery = 300
+idle_suspend = 900
 idle_ambient = 180
 
 # night light (hyprsunset): 0 off / 1 on, colour temperature in K, from / to ("sunset", "sunrise" or HH:MM)

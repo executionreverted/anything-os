@@ -373,6 +373,21 @@ bash "$BIN" render tools >/dev/null
 check "bash.sh: sources tools.sh" bash -c "grep -n 'theme/tools.sh' '$BIN' | grep -q 'os/theme/tools.sh'"
 check "bash.sh: own prompt is skipped when starship exists" bash -c "grep -qF 'if ! command -v starship' '$BIN'"
 
+# ---- hypridle: the screen goes off sooner on battery only; suspend is battery-only
+fresh
+run hypridle >/dev/null 2>&1
+HI=$XDG_CONFIG_HOME/hypr/hypridle.conf
+check "hypridle: battery screen off at 300 s, gated by the power mode" \
+  bash -c "grep -A2 'timeout = 300' '$HI' | grep -qF 'on-timeout = /usr/bin/os-power on-battery && hyprctl dispatch'"
+check "hypridle: plugged-in screen off unchanged at 600 s" \
+  bash -c "grep -A1 'timeout = 600' '$HI' | grep -qF 'on-timeout = hyprctl dispatch'"
+check "hypridle: suspend on battery only, at 900 s" \
+  bash -c "grep -A1 'timeout = 900' '$HI' | grep -qF '/usr/bin/os-power on-battery && systemctl suspend'"
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'idle_screen_off_battery = 0\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+run hypridle >/dev/null 2>&1
+check "hypridle: 0 drops the battery listener" bash -c "! grep -q 'on-battery && hyprctl' '$HI'"
+
 # ---- system policies
 fresh
 mkdir -p "$T/root"
