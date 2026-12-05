@@ -120,5 +120,9 @@ root helpers in `/usr/lib/os/bin`, and our app entries in `/usr/share/applicatio
 Machines set up before the move get links from the old `/usr/local/{bin,sbin}` names
 (`image/remote-migrate-prefix.sh`, run by `dev.ps1 deploy` and `dev.ps1 sync`).
 
+- [ ] Before removing the links, fix what home folders copied at build time: `~/.bash_profile`
+  (from `/etc/skel-os`) starts `/usr/local/bin/os-session`, so change it to `/usr/bin/os-session`.
+  Configs that os-theme renders, such as `~/.config/hypr/hypridle.conf`, are rewritten with the new
+  paths at the next login.
 - [ ] One release later, remove the links (`sudo find /usr/local/bin /usr/local/sbin -maxdepth 1 -lname '/usr/*' -name 'os-*' -delete`
   on such machines). Then delete `remote-migrate-prefix.sh` and its exception in `image/check-prefix.sh`.
