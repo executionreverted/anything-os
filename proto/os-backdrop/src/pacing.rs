@@ -25,7 +25,8 @@ pub struct Pacer {
     cover: Cover,
     locked: bool,
     pub on_battery: bool,
-    /// A dot mode is up on Full: its frame rate (0: it holds still), in place of the field's 30.
+    /// A dot mode is up (Full or Lean): its frame rate (0: it holds still), in place of the field's
+    /// 30 on Full, beside the field's steps on Lean.
     pub scene_fps: Option<f32>,
     /// Something changed that the next frame must show (held while dark).
     dirty: bool,
@@ -126,7 +127,12 @@ impl Pacer {
                     self.tier.idle_fps(0.0)
                 }
             }
-            Tier::Cpu => anim.max(self.tier.idle_fps(self.lean_idle_fps)),
+            Tier::Cpu => {
+                // A Lean dot mode's stop-motion, at half its rate on battery (any window over the
+                // output already stops every frame, `dark`).
+                let scene = self.scene_fps.map_or(0.0, |s| if self.on_battery { s * 0.5 } else { s });
+                anim.max(scene).max(self.tier.idle_fps(self.lean_idle_fps))
+            }
             Tier::Still => 0.0,
         }
     }
@@ -284,6 +290,35 @@ mod tests {
         p.scene_fps = Some(30.0);
         p.turbo = true;
         assert_eq!(p.fps(now + BOOST, 0.0), 0.0, "turbo holds it");
+    }
+
+    #[test]
+    fn a_dot_mode_paces_lean_as_stop_motion_and_stops_under_any_window() {
+        let now = Instant::now();
+        let mut p = Pacer::new(Tier::Cpu, 0.0);
+        p.scene_fps = Some(1.0);
+        p.drawn(now);
+        assert_eq!(p.fps(now, 0.0), 1.0);
+        assert_eq!(p.due(now, 0.0), Some(now + Duration::from_secs(1)));
+        assert_eq!(p.fps(now, 5.0), 5.0, "the edge light's keyframes still win while they run");
+        p.on_battery = true;
+        assert_eq!(p.fps(now, 0.0), 0.5, "half on battery");
+        p.on_battery = false;
+        p.changed(now);
+        assert_eq!(p.fps(now, 0.0), 1.0, "Lean never boosts");
+        p.drawn(now);
+        p.set_cover(WINDOWS, false, now);
+        assert_eq!(p.fps(now, 0.0), 0.0, "a window over the output stops it");
+        assert_eq!(p.due(now, 0.0), None);
+        p.set_cover(Cover::default(), false, now);
+        p.turbo = true;
+        assert_eq!(p.fps(now, 0.0), 0.0, "turbo holds it");
+        p.turbo = false;
+        p.scene_fps = Some(0.0);
+        assert_eq!(p.fps(now, 0.0), 0.0, "a held scene draws only changes");
+        let mut still = Pacer::new(Tier::Still, 0.0);
+        still.scene_fps = Some(1.0);
+        assert_eq!(still.fps(now, 0.0), 0.0, "the still tier never moves");
     }
 
     #[test]

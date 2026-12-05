@@ -1,6 +1,12 @@
 //! The wgpu renderer: the field pass into a logical/6 Rgba16Float texture, then the composite
 //! pass onto the layer surface (`Gpu`), or onto a texture for `os-backdrop shot` (`Passes`). Present mode is Mailbox, else Immediate, else AutoNoVsync —
 //! never Fifo, which blocks inside Mesa's Wayland WSI once frame callbacks stop (§3.1).
+//!
+//! Lean (llvmpipe) draws a moving dot mode differently (`Passes::render_lean`): the frame is kept in
+//! a canvas, each frame redraws only the runs of cells that changed with a pipeline specialised to
+//! what is on screen (`LeanKey`), and the canvas is copied onto the surface. Measured with lavapipe
+//! at 1080p (4 threads): a whole frame is ~55 ms of CPU, a Lean scene frame 1-10 ms
+//! (`lean_scenes_stay_in_budget`).
 
 use crate::heartbeat::Uniforms as HeartUniforms;
 use crate::params::{Uniforms, CELL};
@@ -14,6 +20,9 @@ pub struct Gpu {
     view_format: wgpu::TextureFormat,
     passes: Passes,
     pub adapter_name: String,
+    /// Lean: dot modes are drawn through the kept canvas (`Passes::render_lean`); needs a surface
+    /// that can be copied to.
+    pub lean: bool,
 }
 
 /// The two passes, whatever the composite lands on.
@@ -40,7 +49,103 @@ pub struct Passes {
     /// The outro's desk with its hole (heart.wgsl `desk_fs`).
     desk_pipe: wgpu::RenderPipeline,
     heart_group: wgpu::BindGroup,
+    /// Lean dot modes (field.wgsl `lean_fs`): per `LeanKey`, a whole-frame pipeline and one that
+    /// draws a quad per run of changed cells; built when first needed.
+    lean_pipes: Vec<(LeanKey, wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    module: wgpu::ShaderModule,
+    /// The scene's cells as last handed over (`set_scene`), for the Lean diff.
+    cells: Vec<[u8; 4]>,
+    /// The Lean frame kept between frames; built by the first `render_lean`.
+    canvas: Option<Canvas>,
+    target_format: wgpu::TextureFormat,
 }
+
+/// Lean (llvmpipe) draws a dot mode into this texture and copies it to the target: a frame redraws
+/// only the cells that changed since the last, which is what makes a moving scene affordable on a
+/// CPU rasteriser (a whole 1080p frame is ~50 ms of CPU there).
+struct Canvas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+    /// What the canvas shows: the uniforms that touch every pixel (`overlay`) and the cells.
+    overlay: Vec<f32>,
+    cells: Vec<[u8; 4]>,
+    /// Per-instance runs for `cell_vs` (`runs`), grown as needed.
+    instances: wgpu::Buffer,
+    capacity: u64,
+}
+
+/// What a Lean pipeline is specialised for (field.wgsl `LEAN_*` constants): a CPU rasteriser runs
+/// every side of a branch, so what is off is compiled out instead of skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeanKey {
+    pub marks: bool,
+    pub edge: bool,
+    pub shape: u32,
+    pub turned: bool,
+}
+
+impl LeanKey {
+    pub fn of(u: &Uniforms) -> Self {
+        Self {
+            marks: u.marks[0] > 0.0 && u.misc[3] < 0.0,
+            edge: u.edge[..3].iter().any(|c| *c > 0.0),
+            shape: (u.scene[2] + 0.5) as u32,
+            turned: u.scene[3] != 0.0,
+        }
+    }
+
+    fn constants(self) -> [(&'static str, f64); 4] {
+        let b = |v: bool| if v { 1.0 } else { 0.0 };
+        [("LEAN_MARKS", b(self.marks)), ("LEAN_EDGE", b(self.edge)), ("LEAN_SHAPE", f64::from(self.shape)), ("LEAN_TURNED", b(self.turned))]
+    }
+}
+
+/// What a Lean frame drew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeanDraw {
+    /// The whole frame (first frame, a resize, a change beyond the cells, or most cells changed).
+    Whole,
+    /// Only these many cells (in `runs` quads).
+    Cells { cells: u32, runs: u32 },
+}
+
+/// The uniforms that reach every pixel of a Lean dot-mode frame besides the cells: when they change
+/// the whole frame is drawn. The light's drift is left out (a dot mode hides the light; the marks
+/// keep the shade they were drawn with until the next whole frame).
+pub fn overlay(u: &Uniforms) -> Vec<f32> {
+    let mut v = Vec::with_capacity(48);
+    v.extend_from_slice(&u.res);
+    v.extend_from_slice(&u.misc[1..]);
+    v.extend_from_slice(&u.grid);
+    v.extend_from_slice(&u.marks);
+    v.extend_from_slice(&u.focus);
+    v.extend_from_slice(&u.edge);
+    v.extend_from_slice(&u.shift);
+    v.extend_from_slice(&u.scene);
+    v.extend_from_slice(&u.ground);
+    v.extend_from_slice(&[u.ripple[3], u.ring[3]]);
+    v
+}
+
+/// The cells of `now` that differ from `drawn`, as runs along a row: (first column, row, length).
+/// A run is one quad: on a CPU rasteriser every primitive has a setup cost, so a moving shape costs
+/// its outline's rows, not its cells.
+pub fn runs(drawn: &[[u8; 4]], now: &[[u8; 4]], cols: u32) -> Vec<[u32; 3]> {
+    let mut out: Vec<[u32; 3]> = Vec::new();
+    for (i, _) in drawn.iter().zip(now).enumerate().filter(|(_, (a, b))| a != b) {
+        let (x, y) = (i as u32 % cols, i as u32 / cols);
+        match out.last_mut() {
+            Some(r) if r[1] == y && r[0] + r[2] == x => r[2] += 1,
+            _ => out.push([x, y, 1]),
+        }
+    }
+    out
+}
+
+/// Lean draws the whole frame once more than this share of the cells changed: one full-screen pass
+/// then costs less than that many quads.
+pub const WHOLE_SHARE: f32 = 0.6;
 
 #[derive(Debug)]
 pub struct NoPresentMode;
@@ -193,6 +298,11 @@ impl Gpu {
             caps.alpha_modes[0]
         };
         config.desired_maximum_frame_latency = 1;
+        // Lean copies its kept canvas onto the surface (Full's surface stays as it was).
+        let lean = crate::tier::of(&adapter) == crate::tier::Tier::Cpu && caps.usages.contains(wgpu::TextureUsages::COPY_DST);
+        if lean {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
         log::info!("render: {:?} {:?}, view {:?}, alpha {:?}", mode, format, view_format, config.alpha_mode);
         Ok(Self {
             surface,
@@ -200,6 +310,7 @@ impl Gpu {
             view_format,
             passes: Passes::new(device, queue, view_format),
             adapter_name: adapter.get_info().name,
+            lean,
         })
     }
 
@@ -232,15 +343,24 @@ impl Gpu {
         if self.passes.field.is_none() {
             return false;
         }
-        self.present(|passes, target| passes.render(u, target), before_present)
+        if self.lean && u.scene[1] > 0.5 {
+            return self.present(
+                |passes, _, texture| {
+                    let drawn = passes.render_lean(u, texture, |_| {});
+                    log::debug!("lean frame: {drawn:?}");
+                },
+                before_present,
+            );
+        }
+        self.present(|passes, target, _| passes.render(u, target), before_present)
     }
 
     /// Draws one heartbeat frame; as `draw`.
     pub fn draw_heart(&mut self, h: &HeartUniforms, before_present: impl FnOnce()) -> bool {
-        self.present(|passes, target| passes.render_heart(h, target), before_present)
+        self.present(|passes, target, _| passes.render_heart(h, target), before_present)
     }
 
-    fn present(&mut self, render: impl FnOnce(&Passes, &wgpu::TextureView), before_present: impl FnOnce()) -> bool {
+    fn present(&mut self, render: impl FnOnce(&mut Passes, &wgpu::TextureView, &wgpu::Texture), before_present: impl FnOnce()) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -256,7 +376,7 @@ impl Gpu {
             format: Some(self.view_format),
             ..Default::default()
         });
-        render(&self.passes, &target);
+        render(&mut self.passes, &target, &frame.texture);
         before_present();
         self.passes.queue.present(frame);
         true
@@ -378,6 +498,11 @@ impl Passes {
             heart_pipe,
             desk_pipe,
             heart_group,
+            lean_pipes: Vec::new(),
+            module,
+            cells: Vec::new(),
+            canvas: None,
+            target_format,
         }
     }
 
@@ -402,6 +527,7 @@ impl Passes {
                 self.field = Some((view, group));
             }
         }
+        self.cells.clone_from(&grid.cells);
         let data: Vec<u8> = grid.cells.iter().flatten().copied().collect();
         let size = wgpu::Extent3d { width: dims.0, height: dims.1, depth_or_array_layers: 1 };
         self.queue.write_texture(
@@ -512,9 +638,139 @@ impl Passes {
         self.queue.submit(Some(enc.finish()));
     }
 
+    /// A Lean dot-mode frame: the cells that changed since the last frame (or the whole frame, see
+    /// `WHOLE_SHARE` and `overlay`) drawn into the kept canvas, which is then copied onto `target`.
+    /// `extra` as in `render_with`.
+    pub fn render_lean(&mut self, u: &Uniforms, target: &wgpu::Texture, extra: impl FnOnce(&mut wgpu::CommandEncoder)) -> LeanDraw {
+        let Some((field_view, comp_group)) = &self.field else { return LeanDraw::Whole };
+        let size = (target.width(), target.height());
+        let cols = self.scene.1 .0.max(1);
+        if self.canvas.as_ref().is_none_or(|c| c.size != size) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("lean canvas"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let instances = instance_buffer(&self.device, 1024);
+            self.canvas = Some(Canvas { texture, view, size, overlay: Vec::new(), cells: Vec::new(), instances, capacity: 1024 });
+        }
+        let spec = LeanKey::of(u);
+        if !self.lean_pipes.iter().any(|p| p.0 == spec) {
+            let whole = lean_pipeline(&self.device, &self.module, &self.comp_layout, self.target_format, spec, false);
+            let cells = lean_pipeline(&self.device, &self.module, &self.comp_layout, self.target_format, spec, true);
+            self.lean_pipes.push((spec, whole, cells));
+        }
+        let (_, lean_pipe, cell_pipe) = self.lean_pipes.iter().find(|p| p.0 == spec).expect("pipeline");
+        let canvas = self.canvas.as_mut().expect("canvas");
+        let key = overlay(u);
+        // Rings and ripples move the marks every frame; a turned grid's cells are not screen-aligned.
+        let waves = u.ripple[3] > 0.0 || u.ring[3] > 0.0;
+        let same = canvas.overlay == key && canvas.cells.len() == self.cells.len() && !waves && u.scene[3] == 0.0;
+        let runs = if same { runs(&canvas.cells, &self.cells, cols) } else { Vec::new() };
+        let cells: u32 = runs.iter().map(|r| r[2]).sum();
+        let whole = !same || cells as f32 > self.cells.len() as f32 * WHOLE_SHARE;
+        self.queue.write_buffer(&self.uniforms, 0, &u.bytes());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>| {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lean"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime()
+        };
+        let drew = if whole {
+            // The field texture carries the marks' shade and the edge light's falloff.
+            let mut p = pass(&mut enc, field_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            p.set_pipeline(&self.field_pipe);
+            p.set_bind_group(0, &self.field_group, &[]);
+            p.draw(0..3, 0..1);
+            drop(p);
+            let mut p = pass(&mut enc, &canvas.view, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            p.set_pipeline(lean_pipe);
+            p.set_bind_group(0, comp_group, &[]);
+            p.draw(0..3, 0..1);
+            drop(p);
+            canvas.overlay = key;
+            LeanDraw::Whole
+        } else {
+            if !runs.is_empty() {
+                let bytes: Vec<u8> = runs.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+                if bytes.len() as u64 > canvas.capacity {
+                    canvas.capacity = (bytes.len() as u64).next_power_of_two();
+                    canvas.instances = instance_buffer(&self.device, canvas.capacity);
+                }
+                self.queue.write_buffer(&canvas.instances, 0, &bytes);
+                let mut p = pass(&mut enc, &canvas.view, wgpu::LoadOp::Load);
+                p.set_pipeline(cell_pipe);
+                p.set_bind_group(0, comp_group, &[]);
+                p.set_vertex_buffer(0, canvas.instances.slice(..bytes.len() as u64));
+                p.draw(0..6, 0..runs.len() as u32);
+            }
+            LeanDraw::Cells { cells, runs: runs.len() as u32 }
+        };
+        canvas.cells.clone_from(&self.cells);
+        enc.copy_texture_to_texture(
+            canvas.texture.as_image_copy(),
+            target.as_image_copy(),
+            wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        );
+        extra(&mut enc);
+        self.queue.submit(Some(enc.finish()));
+        drew
+    }
+
     pub fn render_heart(&self, h: &HeartUniforms, target: &wgpu::TextureView) {
         self.render_heart_with(h, target, |_| {});
     }
+}
+
+/// A Lean pipeline (`lean_fs` specialised by `key`, no blending): the whole frame (a full-screen
+/// triangle), or with `cells` one quad per run of changed cells (field.wgsl `cell_vs`).
+fn lean_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, key: LeanKey, cells: bool) -> wgpu::RenderPipeline {
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("lean"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    let constants = key.constants();
+    let runs = [Some(wgpu::VertexBufferLayout {
+        array_stride: 12,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x3, offset: 0, shader_location: 0 }],
+    })];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("lean"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(if cells { "cell_vs" } else { "vs" }),
+            compilation_options: Default::default(),
+            buffers: if cells { &runs } else { &[] },
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("lean_fs"),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("cells"), size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
 fn scene_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
@@ -564,6 +820,141 @@ mod tests {
         assert!(src.contains(&format!("const PHOTO_DOT: f32 = {:.1};", crate::photo::DOT)));
         assert!(src.contains(&format!("const PHOTO_INK: vec2f = vec2f({paper:.2}, {dark:.2});")));
         assert!(src.contains(&format!("const PAPER_DOT_INK: f32 = {:.1};", crate::still::PAPER_DOT_INK)), "the grille prints as still.rs does");
+    }
+
+    #[test]
+    fn changed_cells_merge_into_runs_along_a_row() {
+        let (a, b) = ([0u8; 4], [1u8; 4]);
+        // 4 × 2: row 0 changes at 1, 2 and 3; row 1 at 0 and 2.
+        let drawn = vec![a; 8];
+        let now = vec![a, b, b, b, b, a, b, a];
+        assert_eq!(super::runs(&drawn, &now, 4), vec![[1, 0, 3], [0, 1, 1], [2, 1, 1]], "a run never wraps to the next row");
+        assert!(super::runs(&now, &now, 4).is_empty());
+    }
+
+    #[test]
+    fn the_lean_overlay_ignores_the_light_but_not_the_marks_or_the_edge() {
+        let mut u = crate::params::Uniforms::default();
+        let key = super::overlay(&u);
+        u.misc[0] = 3.0;
+        u.pools[1] = [1.0, 2.0, 3.0, 4.0];
+        u.alpha[0] = 0.5;
+        assert_eq!(super::overlay(&u), key, "the light's drift does not redraw the frame");
+        let changes: [fn(&mut crate::params::Uniforms); 4] = [|u| u.edge[0] = 0.2, |u| u.marks[2] = 1.0, |u| u.scene[0] = 12.0, |u| u.ring[3] = 1.0];
+        for f in changes {
+            let mut v = u;
+            f(&mut v);
+            assert_ne!(super::overlay(&v), key);
+        }
+    }
+
+    /// The Lean budget: every dot mode moving at its `Mode::lean_fps` on a CPU rasteriser at
+    /// 1920 × 1080 stays under 1% of one core, counting the process' CPU time on every thread
+    /// (llvmpipe's included): the scene's step, the redrawn cells and the copy to the target, but
+    /// not the compositor's share. Needs lavapipe or llvmpipe:
+    /// `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=4
+    /// cargo test --release -- --ignored lean_scenes_stay_in_budget --nocapture`.
+    #[test]
+    #[ignore]
+    fn lean_scenes_stay_in_budget() {
+        use crate::scene::{pulse::Activity, Engine, Inks, Mode, Setting, Tone, Tones};
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::VULKAN | wgpu::Backends::GL);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        let Some(adapter) = adapters.into_iter().find(|a| crate::tier::of(a) == crate::tier::Tier::Cpu) else {
+            println!("no CPU rasteriser here: nothing measured");
+            return;
+        };
+        println!("{}", adapter.get_info().name);
+        let (w, h) = (1920u32, 1080u32);
+        let (device, queue) = super::Passes::device(&adapter).unwrap();
+        let mut passes = super::Passes::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);
+        passes.resize((w as f32, h as f32));
+        let target = passes.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = passes.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(w * h * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        // The target's pixels (1920 × 4 bytes a row is already copy-aligned).
+        let read = |p: &super::Passes| -> Vec<u8> {
+            let mut enc = p.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) } },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            p.queue.submit(Some(enc.finish()));
+            readback.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            p.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let px = readback.get_mapped_range(..).unwrap().to_vec();
+            readback.unmap();
+            px
+        };
+        let mut field = crate::params::Field::new(crate::tier::Tier::Cpu);
+        field.resize(w as f32, h as f32);
+        // The shell's tile grid, so the crop marks are drawn as on a desktop.
+        let grid = crate::ipc::Grid { x: 93.0, y: 69.0, dx: 222.0, dy: 182.0, cols: 8, top: 60.0, edit: false };
+        assert!(field.apply(&crate::ipc::ClientMsg::Grid(grid), 0.0).redraw);
+        let wait = |p: &super::Passes| p.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut over = Vec::new();
+        for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            for theme in [crate::heartbeat::Palette::Paper, crate::heartbeat::Palette::Graphite] {
+                let mut e = Engine::new(Setting { mode: m, motion: 1.0, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(theme));
+                e.lean = true;
+                e.resize(w, h, 1.0);
+                e.set_agent(Activity::Tool);
+                let fps = e.fps();
+                assert!(fps > 0.0 && fps <= 2.0, "{m:?}: Lean is stop-motion");
+                let frame = |e: &mut Engine, passes: &mut super::Passes, t: f32| {
+                    e.frame(t);
+                    passes.set_scene(e.grid());
+                    let mut u = field.uniforms(t, 1.0);
+                    (u.scene, u.ground) = e.uniforms();
+                    let drawn = passes.render_lean(&u, &target, |_| {});
+                    wait(passes);
+                    drawn
+                };
+                // The first frame is a whole one (as after a mode change); then a minute of frames.
+                frame(&mut e, &mut passes, 0.0);
+                let n = 60;
+                let (mut whole, mut cells) = (0, 0u64);
+                let cpu0 = crate::shot::cpu_secs();
+                for i in 1..=n {
+                    match frame(&mut e, &mut passes, i as f32 / fps) {
+                        super::LeanDraw::Whole => whole += 1,
+                        super::LeanDraw::Cells { cells: c, .. } => cells += u64::from(c),
+                    }
+                }
+                let ms = (crate::shot::cpu_secs() - cpu0) * 1000.0 / n as f64;
+                let share = ms * fps as f64 / 1000.0 * 100.0;
+                // A minute of redrawn cells shows what one whole frame of the same state shows.
+                let kept = read(&passes);
+                passes.canvas = None;
+                let mut u = field.uniforms(n as f32 / fps, 1.0);
+                (u.scene, u.ground) = e.uniforms();
+                assert_eq!(passes.render_lean(&u, &target, |_| {}), super::LeanDraw::Whole);
+                wait(&passes);
+                let fresh = read(&passes);
+                let differ = kept.chunks_exact(4).zip(fresh.chunks_exact(4)).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "{m:?} {theme:?}: the kept canvas differs from a whole frame in {differ} px");
+                println!("{:14} {theme:9?}: {ms:6.2} ms CPU/frame at {fps} fps = {share:.2}% of a core ({whole} whole frames, {:.0} cells/frame)", m.key(), cells as f64 / n as f64);
+                if share >= 1.0 {
+                    over.push(format!("{m:?} {theme:?}: {share:.2}%"));
+                }
+            }
+        }
+        assert!(over.is_empty(), "over 1% of a core: {over:?}");
     }
 
     #[test]

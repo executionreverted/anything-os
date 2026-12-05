@@ -54,6 +54,15 @@ impl Life {
         }
     }
 
+    /// Lean's stop-motion: at most one generation per frame, so each frame shows one.
+    pub fn step_once(&mut self, dt: f32) {
+        self.acc = (self.acc + dt).min(GEN);
+        if self.acc >= GEN {
+            self.acc = 0.0;
+            self.advance();
+        }
+    }
+
     /// One generation, then the stagnation check.
     pub fn advance(&mut self) {
         let (w, h) = (self.w as i32, self.h as i32);
@@ -94,8 +103,9 @@ impl Life {
         self.history = [board_hash(&self.cur), 0, 0];
     }
 
-    pub fn draw(&self, grid: &mut Grid, tones: &Tones) {
-        let f = smooth(0.0, FADE, self.acc / GEN);
+    /// `whole`: show the generation without the cross-fade (Lean's stop-motion).
+    pub fn draw(&self, grid: &mut Grid, tones: &Tones, whole: bool) {
+        let f = if whole { 1.0 } else { smooth(0.0, FADE, self.acc / GEN) };
         let alive = tones.fade(tones.ink, 0.5);
         let base = pack(tones.dot, 0.30, Glyph::Dot);
         // The fade has few distinct steps: pack each level once.
@@ -119,6 +129,17 @@ impl Life {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lean_runs_at_most_one_generation_a_step() {
+        let mut l = Life::new(40.0, 30.0);
+        l.step_once(5.0);
+        assert_eq!(l.generation, 1, "a long frame still shows one generation");
+        l.step_once(GEN * 0.5);
+        assert_eq!(l.generation, 1);
+        l.step_once(GEN * 0.5);
+        assert_eq!(l.generation, 2);
+    }
 
     fn board(w: u32, h: u32, live: &[(u32, u32)]) -> Life {
         let mut l = Life::new(w as f32, h as f32);
@@ -172,13 +193,13 @@ mod tests {
         let mut grid = Grid::new(480, 270, 6);
         l.step(GEN);
         let mut last = {
-            l.draw(&mut grid, &tones);
+            l.draw(&mut grid, &tones, false);
             grid.clone()
         };
         // At 10 fps no cell's size jumps more than a fifth of the cell between frames.
         for _ in 0..40 {
             l.step(0.1);
-            l.draw(&mut grid, &tones);
+            l.draw(&mut grid, &tones, false);
             let jump = grid.cells.iter().zip(&last.cells).map(|(a, b)| ((a[3] & 63) as i32 - (b[3] & 63) as i32).abs()).max().unwrap();
             assert!(jump <= 13, "a cell jumped {jump} sizes");
             last = grid.clone();

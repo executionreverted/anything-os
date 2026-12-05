@@ -250,9 +250,10 @@ impl App {
         }
     }
 
-    /// The dot mode moves: Full only, and not in turbo or with reduce motion.
+    /// The dot mode moves: on Full, and on Lean as stop-motion; not on the still tier, in turbo or
+    /// with reduce motion.
     fn scene_moves(&self) -> bool {
-        scene::animates(self.tier == Tier::Gpu, self.turbo, self.theme.reduce(), self.scene.on(), self.scene.fps())
+        scene::animates(self.tier != Tier::Still, self.turbo, self.theme.reduce(), self.scene.on(), self.scene.fps())
     }
 
     /// Tells the pacer what the dot mode wants, and that its cells are owed.
@@ -260,7 +261,7 @@ impl App {
         self.scene_dirty = true;
         // The agent pulse already shows what the agent does; the edge light would say it twice.
         self.field.quiet_edge = self.scene.on() && self.theme.scene().mode == scene::Mode::Agent;
-        self.pacer.scene_fps = (self.tier == Tier::Gpu && self.scene.on()).then(|| if self.scene_moves() { self.scene.fps() } else { 0.0 });
+        self.pacer.scene_fps = (self.tier != Tier::Still && self.scene.on()).then(|| if self.scene_moves() { self.scene.fps() } else { 0.0 });
         // The oscilloscope hears the output only while it moves on screen.
         let listen = self.scene_moves() && self.role == Role::Backdrop;
         self.scene.listen(listen);
@@ -285,6 +286,11 @@ impl App {
 
     fn lean(&self) -> bool {
         self.tier != Tier::Gpu
+    }
+
+    /// The battery matters to Full's rates, and on Lean to a moving dot mode's.
+    fn polls_battery(&self) -> bool {
+        self.tier == Tier::Gpu || self.tier == Tier::Cpu && self.scene_moves()
     }
 
     fn on_event(&mut self, event: Event) {
@@ -356,7 +362,7 @@ impl App {
             return [Some(Duration::from_secs_f32(left)), frame].into_iter().flatten().min();
         }
         let heart = self.heart.as_ref().and_then(|h| h.next_deadline(t)).map(Duration::from_secs_f32);
-        let battery = (self.tier == Tier::Gpu).then(|| {
+        let battery = self.polls_battery().then(|| {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
         let theme = self.theme.due(now);
@@ -404,7 +410,7 @@ impl App {
             self.reprint();
             self.pacer.changed(now);
         }
-        if self.tier == Tier::Gpu && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
+        if self.polls_battery() && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
             self.battery_checked = Some(now);
             self.pacer.on_battery = pacing::on_battery();
         }
@@ -783,7 +789,11 @@ fn run(role: Role) -> i32 {
         _seat: seat,
         opaque_set: opaque_from_start,
         last_outro: None,
-        scene: scene::Engine::new(scene::Setting::default(), scene::Tones::of(theme::palette())),
+        scene: {
+            let mut e = scene::Engine::new(scene::Setting::default(), scene::Tones::of(theme::palette()));
+            e.lean = tier == Tier::Cpu;
+            e
+        },
         scene_dirty: true,
     };
 

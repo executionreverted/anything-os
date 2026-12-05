@@ -401,7 +401,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "backdrop_tone_light" => ("Light", "Açık"),
         "backdrop_tone_dark" => ("Dark", "Koyu"),
         "l_backdrop_motion" => ("Backdrop motion", "Arka plan hareketi"),
-        "h_backdrop_motion" => ("How fast it moves. Lean, turbo and reduce motion keep it still.", "Ne kadar hızlı hareket ettiği. Sade, turbo ve hareketi azalt onu durağan tutar."),
+        "h_backdrop_motion" => ("How fast it moves. Without a GPU it steps about once a second; turbo and reduce motion keep it still.", "Ne kadar hızlı hareket ettiği. GPU olmadan saniyede bir adım atar; turbo ve hareketi azalt onu durağan tutar."),
         "backdrop_still" => ("Still", "Durağan"),
         "backdrop_dots_only" => ("Only with a dot backdrop", "Yalnızca noktalı bir arka planla"),
         "l_backdrop_palette" => ("Backdrop colours", "Arka plan renkleri"),

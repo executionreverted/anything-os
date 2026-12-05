@@ -112,8 +112,9 @@ impl Aquarium {
         self.bubbles.retain(|b| b.y > -1.0);
     }
 
-    pub fn draw(&self, grid: &mut Grid, t: f32, tones: &Tones) {
-        backdrop(grid, t, tones, tones.tint(0x4FB3BF), 0.45);
+    /// `light`: the time of the light through the water (held on Lean, scene/mod.rs).
+    pub fn draw(&self, grid: &mut Grid, t: f32, light: f32, tones: &Tones) {
+        backdrop(grid, light, tones, tones.tint(0x4FB3BF), 0.45);
         let rows = grid.rows as f32;
         // Weed: a stalk of line glyphs swaying with height.
         for &(bx, h, ph) in &self.weeds {

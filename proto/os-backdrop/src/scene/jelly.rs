@@ -213,7 +213,10 @@ impl Jellies {
         self.list.iter().map(|j| (j.x, j.y)).collect()
     }
 
-    pub fn draw(&self, grid: &mut Grid, t: f32) {
+    /// `light`: the time of the light drifting through the water (held on Lean, scene/mod.rs).
+    /// `lean`: the light a bell spills lies in three bands, so a moving jelly changes their edges,
+    /// not every cell around it.
+    pub fn draw(&self, grid: &mut Grid, t: f32, light: f32, lean: bool) {
         let w = self.water;
         let (cols, rows) = (grid.cols as f32, grid.rows as f32);
         // The water: faint dots everywhere, light drifting through them, more of it toward the top.
@@ -221,7 +224,7 @@ impl Jellies {
             let above = 1.0 - y as f32 / rows;
             for x in 0..grid.cols {
                 let (fx, fy) = (x as f32, y as f32);
-                let n = noise(fx * 0.035 + t * 0.012, fy * 0.05 - t * 0.008) * 0.7 + noise(fx * 0.09 - t * 0.02, fy * 0.07 + 3.0) * 0.3;
+                let n = noise(fx * 0.035 + light * 0.012, fy * 0.05 - light * 0.008) * 0.7 + noise(fx * 0.09 - light * 0.02, fy * 0.07 + 3.0) * 0.3;
                 let k = smooth(0.48, 0.85, n) * (0.35 + 0.75 * above);
                 let c = if k < 0.6 { mix(w.faint, w.lit, k / 0.6) } else { mix(w.lit, w.haze, (k - 0.6) / 0.4 * 0.5) };
                 grid.set(x, y, super::pack(c, 0.16 + 0.12 * k, Glyph::Dot));
@@ -238,7 +241,12 @@ impl Jellies {
                     if d >= 1.0 {
                         continue;
                     }
-                    let k = (1.0 - d).powi(2) * 0.6 * (1.0 - j.depth);
+                    let near = (1.0 - d).powi(2);
+                    let near = if lean { (near * 3.0).round() / 3.0 } else { near };
+                    if near <= 0.0 {
+                        continue;
+                    }
+                    let k = near * 0.6 * (1.0 - j.depth);
                     let (size, _) = super::unpack(grid.get(x, y));
                     let old = grid.get(x, y);
                     let c = mix([old[0], old[1], old[2]].map(|v| v as f32 / 255.0), glow, k);
@@ -409,12 +417,12 @@ mod tests {
         let mut a = Grid::new(cols * 12, rows * 12, 12);
         let mut b = a.clone();
         j.step(1.0 / 15.0, cols as f32, rows as f32);
-        j.draw(&mut a, 4.0);
-        j.draw(&mut b, 4.0);
+        j.draw(&mut a, 4.0, 4.0, false);
+        j.draw(&mut b, 4.0, 4.0, false);
         assert_eq!(a, b, "the same time draws the same cells");
         // One frame on, the water and most of the jellies hold: the change is the motion only.
         j.step(1.0 / 15.0, cols as f32, rows as f32);
-        j.draw(&mut b, 4.0 + 1.0 / 15.0);
+        j.draw(&mut b, 4.0 + 1.0 / 15.0, 4.0 + 1.0 / 15.0, false);
         let changed = a.cells.iter().zip(&b.cells).filter(|(p, q)| p != q).count();
         assert!(changed * 8 < a.cells.len(), "{changed} of {} cells changed in one frame", a.cells.len());
         // Every cell carries a dot or a line; the bright rim is the palette's paper.

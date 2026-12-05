@@ -14,8 +14,10 @@
 //! `backdrop_tone` (auto | light | dark: every mode prints on a white or a black ground; auto
 //! follows the theme, theme.rs resolves it).
 //!
-//! Only Full animates (at `Mode::fps`, at most 30); Lean, the still tier, turbo and reduce motion
-//! draw one frame of the scene (`Engine::still`), as the field does today.
+//! Full animates at `Mode::fps` (at most 30). Lean (a CPU rasteriser) animates as stop-motion at
+//! `Mode::lean_fps` (1-2 fps): each frame a larger, slower step, and the scenes keep their ground
+//! still there (`Engine::lean`), so a frame changes few cells and render.rs redraws only those. The
+//! still tier, turbo and reduce motion draw one frame of the scene (`Engine::still`).
 
 mod aquarium;
 mod blob;
@@ -44,6 +46,10 @@ pub const RING_W: [f32; 2] = [0.05, 0.27];
 pub const STILL_T: f32 = 9.0;
 /// Longest simulation step: a pause (cover, lock) resumes without a jump.
 const MAX_DT: f32 = 0.1;
+/// Lean: the most scene time one frame may cover (in `MAX_DT` steps), and how fast its scene time
+/// runs against Full's: slower, so each stop-motion step stays a small move.
+const LEAN_MAX_DT: f32 = 1.5;
+pub const LEAN_PACE: f32 = 0.7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -123,6 +129,16 @@ impl Mode {
             Mode::Blob | Mode::Aquarium | Mode::Jellyfish | Mode::Agent => 15.0,
             Mode::Oscilloscope => 20.0,
             Mode::Spin => 30.0,
+        }
+    }
+
+    /// The frame rate this mode animates at on Lean (llvmpipe): stop-motion, about one frame a
+    /// second; the turning object and the oscilloscope, whose frames say little alone, at two.
+    pub fn lean_fps(self) -> f32 {
+        match self {
+            Mode::Heartbeat => 0.0,
+            Mode::Spin | Mode::Oscilloscope => 2.0,
+            _ => 1.0,
         }
     }
 
@@ -559,6 +575,8 @@ pub struct Engine {
     drawn_minute: Option<i64>,
     /// The oscilloscope's tap on the output, while it moves on screen.
     tap: Option<crate::audio::Tap>,
+    /// Lean: stop-motion at `Mode::lean_fps`, the ground held still (`Engine` doc in the module).
+    pub lean: bool,
 }
 
 impl Engine {
@@ -580,6 +598,7 @@ impl Engine {
             wall,
             drawn_minute: None,
             tap: None,
+            lean: false,
         };
         e.rebuild();
         e
@@ -662,11 +681,17 @@ impl Engine {
         !matches!(self.state, State::None)
     }
 
-    /// Frames per second wanted while it moves on Full; 0 when it holds still (the agent's pulse
-    /// while the agent is idle, too).
+    /// Frames per second wanted while it moves (on Lean its stop-motion rate); 0 when it holds
+    /// still (the agent's pulse while the agent is idle, too).
     pub fn fps(&self) -> f32 {
         let idle = self.setting.mode == Mode::Agent && self.agent == pulse::Activity::Idle;
-        if self.setting.motion <= 0.0 || idle { 0.0 } else { self.setting.mode.fps() }
+        if self.setting.motion <= 0.0 || idle {
+            0.0
+        } else if self.lean {
+            self.setting.mode.lean_fps()
+        } else {
+            self.setting.mode.fps()
+        }
     }
 
     /// The agent's activity changed: true when the pulse shows it (its cells and rate are owed).
@@ -702,11 +727,23 @@ impl Engine {
 
     /// Steps the scene to wall time `t` (scene time runs at the motion setting) and draws it.
     pub fn frame(&mut self, t: f32) -> &Grid {
-        let dt = self.last.map_or(0.0, |l| (t - l).clamp(0.0, MAX_DT));
+        let max = if self.lean { LEAN_MAX_DT } else { MAX_DT };
+        let dt = self.last.map_or(0.0, |l| (t - l).clamp(0.0, max));
         self.last = Some(t);
-        let speed = 0.25 + 1.5 * self.setting.motion;
-        let dt = dt * speed;
-        self.step(dt);
+        let speed = (0.25 + 1.5 * self.setting.motion) * if self.lean { LEAN_PACE } else { 1.0 };
+        // A Lean frame covers a second or so: stepped in Full's small steps, so the simulations
+        // (steering, the jellies' strokes) behave the same.
+        if self.lean && matches!(self.state, State::Life(_)) {
+            // Lean shows Life one generation a frame: a second one would pass unseen.
+            self.step(dt * speed);
+        } else {
+            let mut left = dt;
+            while left > 0.0 {
+                let d = left.min(MAX_DT);
+                self.step(d * speed);
+                left -= d;
+            }
+        }
         self.draw();
         &self.grid
     }
@@ -741,6 +778,7 @@ impl Engine {
         match &mut self.state {
             State::Aquarium(a) => a.step(dt, c, r),
             State::Jelly(j) => j.step(dt, c, r),
+            State::Life(l) if self.lean => l.step_once(dt),
             State::Life(l) => l.step(dt),
             _ => {}
         }
@@ -748,12 +786,14 @@ impl Engine {
 
     fn draw(&mut self) {
         let (t, tones, amp) = (self.clock, self.tones, 0.5 + self.setting.motion);
+        // The light drifting through the water touches every cell: Lean holds it still.
+        let light = if self.lean { self.setting.mode.still_t() } else { t };
         match &mut self.state {
             State::None => {}
             State::Gradient(g) => g.draw(&mut self.grid, t, amp),
-            State::Jelly(j) => j.draw(&mut self.grid, t),
-            State::Aquarium(a) => a.draw(&mut self.grid, t, &tones),
-            State::Blob(b) => b.draw(&mut self.grid, t, &tones),
+            State::Jelly(j) => j.draw(&mut self.grid, t, light, self.lean),
+            State::Aquarium(a) => a.draw(&mut self.grid, t, light, &tones),
+            State::Blob(b) => b.draw(&mut self.grid, t, &tones, self.lean),
             State::Mark(m) => m.draw(&mut self.grid, t, &tones),
             State::Spin(s) => s.draw(&mut self.grid, t, &tones),
             State::Stars(s) => s.draw(&mut self.grid, t, &tones),
@@ -762,7 +802,8 @@ impl Engine {
                 let sound = self.tap.as_ref().and_then(|tap| tap.sound());
                 s.draw(&mut self.grid, t, &tones, sound.as_ref());
             }
-            State::Life(l) => l.draw(&mut self.grid, &tones),
+            // Lean shows each generation whole: a cross-fade sampled once a second only flickers.
+            State::Life(l) => l.draw(&mut self.grid, &tones, self.lean),
             State::Topo(m) => m.draw(&mut self.grid, t, &tones),
             State::Wave(w) => w.draw(&mut self.grid, t, &tones),
             State::Clock(c) => {
@@ -770,7 +811,7 @@ impl Engine {
                 c.draw(&mut self.grid, wall, &tones);
                 self.drawn_minute = Some((wall / 60.0).floor() as i64);
             }
-            State::Pulse(p) => p.draw(&mut self.grid, t, &tones, self.agent),
+            State::Pulse(p) => p.draw(&mut self.grid, t, &tones, self.agent, self.lean),
         }
     }
 
@@ -779,10 +820,11 @@ impl Engine {
     }
 }
 
-/// Whether a dot mode moves: only on Full (`full`), never in turbo or with reduce motion, and not
-/// at motion 0 (`fps` 0). Everything else shows `Engine::still`, today's behaviour.
-pub fn animates(full: bool, turbo: bool, reduce: bool, on: bool, fps: f32) -> bool {
-    full && !turbo && !reduce && on && fps > 0.0
+/// Whether a dot mode moves: on Full and Lean (`drawn`: wgpu draws frames; the still tier does not),
+/// never in turbo or with reduce motion, and not at motion 0 (`fps` 0). Everything else shows
+/// `Engine::still`.
+pub fn animates(drawn: bool, turbo: bool, reduce: bool, on: bool, fps: f32) -> bool {
+    drawn && !turbo && !reduce && on && fps > 0.0
 }
 
 /// The background shared by the scenes: the theme's unlit dot on every cell, its brightness moved a
@@ -1070,10 +1112,73 @@ mod tests {
         assert!(l(DARK_GROUND) < l(Theme::Graphite.hex()[0]) && l(DARK_GROUND) < l(Theme::Signal.hex()[0]));
     }
 
+    fn lean(mode: Mode) -> Engine {
+        let mut e = engine(mode);
+        e.lean = true;
+        e
+    }
+
+    #[test]
+    fn lean_is_stop_motion_at_about_a_frame_a_second() {
+        for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            let mut e = lean(m);
+            e.set_agent(pulse::Activity::Tool);
+            assert!(e.fps() > 0.0 && e.fps() <= 2.0, "{m:?}: {}", e.fps());
+            assert_eq!(e.fps(), m.lean_fps());
+            e.lean = false;
+            assert_eq!(e.fps(), m.fps(), "{m:?}: Full keeps its rate");
+        }
+        assert_eq!(lean(Mode::Agent).fps(), 0.0, "the idle pulse holds on Lean too");
+        let mut held = Engine::new(Setting { mode: Mode::Stars, motion: 0.0, inks: Inks::Theme, tone: Tone::Auto }, Tones::of(Theme::Paper));
+        held.lean = true;
+        assert_eq!(held.fps(), 0.0, "motion 0 holds still");
+    }
+
+    #[test]
+    fn a_lean_frame_covers_its_second_in_small_steps() {
+        let speed = 0.25 + 1.5 * 0.5;
+        let mut e = lean(Mode::Aquarium);
+        e.frame(0.0);
+        e.frame(1.0);
+        assert!((e.clock - speed * LEAN_PACE).abs() < 1e-4, "{}", e.clock);
+        e.frame(60.0);
+        assert!((e.clock - speed * LEAN_PACE * (1.0 + LEAN_MAX_DT)).abs() < 1e-3, "a pause resumes without a jump: {}", e.clock);
+        let mut full = engine(Mode::Aquarium);
+        full.frame(0.0);
+        full.frame(1.0);
+        assert!((full.clock - speed * MAX_DT).abs() < 1e-4, "Full is unchanged: {}", full.clock);
+        // Deterministic, and every cell still carries a dot.
+        let (mut a, mut b) = (lean(Mode::Jellyfish), lean(Mode::Jellyfish));
+        for i in 0..10 {
+            assert_eq!(a.frame(i as f32), b.frame(i as f32), "frame {i}");
+        }
+        assert!(a.grid().cells.iter().all(|c| c[3] & 63 > 0));
+    }
+
+    #[test]
+    fn lean_frames_change_few_cells() {
+        // The ground holds still on Lean, so a frame redraws what moves (render.rs redraws only
+        // changed cells). Life's first generations out of the soup and the jellies' big cells move most.
+        for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Heartbeat) {
+            let mut e = lean(m);
+            e.set_agent(pulse::Activity::Tool);
+            let mut most = 0;
+            let mut last = e.frame(0.0).cells.clone();
+            for i in 1..20 {
+                let now = e.frame(i as f32 / e.fps()).cells.clone();
+                most = most.max(now.iter().zip(&last).filter(|(a, b)| a != b).count());
+                last = now;
+            }
+            let share = most as f32 / last.len() as f32;
+            let cap = if matches!(m, Mode::Life | Mode::Jellyfish) { 0.40 } else { 0.15 };
+            assert!(share < cap, "{m:?}: {:.0}% of the cells changed in a frame", share * 100.0);
+        }
+    }
+
     #[test]
     fn tiers_fall_back_to_a_still_frame() {
-        assert!(animates(true, false, false, true, 15.0), "Full moves");
-        assert!(!animates(false, false, false, true, 15.0), "Lean and the still tier hold one frame");
+        assert!(animates(true, false, false, true, 15.0), "Full and Lean move");
+        assert!(!animates(false, false, false, true, 15.0), "the still tier holds one frame");
         assert!(!animates(true, true, false, true, 15.0), "turbo holds");
         assert!(!animates(true, false, true, true, 15.0), "reduce motion holds");
         assert!(!animates(true, false, false, true, 0.0), "motion 0 holds");

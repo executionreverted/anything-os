@@ -19,7 +19,10 @@
 //! `--scene MODE [--motion 0..100] [--inks NAME] [--still]` renders a dot mode (scene/mod.rs) instead
 //! of the light field, at scene time `--at` (`--still`: the one frame Lean shows). With `--bench N`
 //! it also prints the scene's CPU cost per frame (stepping and writing the cells) apart from the
-//! GPU passes. `--cpu` paints the frame with the still tier's CPU painter instead of wgpu.
+//! GPU passes. `--cpu` paints the frame with the still tier's CPU painter instead of wgpu. On the cpu
+//! tier (llvmpipe, lavapipe) a scene runs as Lean runs it: stop-motion at `Mode::lean_fps`, drawn
+//! through the kept canvas (render.rs `render_lean`), and the bench says how many cells each frame
+//! redrew.
 
 use crate::ipc::ClientMsg;
 use crate::params::Field;
@@ -164,7 +167,7 @@ fn shot(args: &[String]) -> Result<(), String> {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -197,8 +200,10 @@ fn shot(args: &[String]) -> Result<(), String> {
     let mut engine = a.scene.map(|s| {
         let mut e = crate::scene::Engine::new(s, crate::scene::Tones::of(crate::theme::palette()));
         e.resize(w, h, 1.0);
+        e.lean = tier == Tier::Cpu;
         e
     });
+    let lean = tier == Tier::Cpu && engine.as_ref().is_some_and(|e| e.on());
     let scene_u = |e: &crate::scene::Engine, u: &mut crate::params::Uniforms| {
         if e.on() {
             (u.scene, u.ground) = e.uniforms();
@@ -216,6 +221,8 @@ fn shot(args: &[String]) -> Result<(), String> {
     }
     if a.heart {
         passes.render_heart_with(&heart.uniforms(heart_t(0), w as f32, h as f32, 1.0), &view, copy);
+    } else if lean {
+        passes.render_lean(&u, &texture, copy);
     } else {
         passes.render_with(&u, &view, copy);
     }
@@ -238,7 +245,9 @@ fn shot(args: &[String]) -> Result<(), String> {
     if a.bench > 0 {
         let mut times = Vec::with_capacity(a.bench as usize);
         let mut scene_ms = Vec::with_capacity(a.bench as usize);
-        let fps = engine.as_ref().map_or(STEP_HZ, |e| e.setting.mode.fps().max(1.0));
+        let cpu0 = cpu_secs();
+        let fps = engine.as_ref().map_or(STEP_HZ, |e| e.fps().max(1.0));
+        let mut redrawn = (0u32, 0u64, 0u64);
         for i in 0..a.bench {
             let at = t + i as f32 * dt;
             let started = Instant::now();
@@ -251,32 +260,54 @@ fn shot(args: &[String]) -> Result<(), String> {
                 passes.set_scene(e.grid());
                 let mut u = field.uniforms(at, 1.0);
                 scene_u(e, &mut u);
-                passes.render(&u, &view);
+                if lean {
+                    match passes.render_lean(&u, &texture, |_| {}) {
+                        crate::render::LeanDraw::Whole => redrawn.0 += 1,
+                        crate::render::LeanDraw::Cells { cells, runs } => {
+                            redrawn.1 += u64::from(cells);
+                            redrawn.2 += u64::from(runs);
+                        }
+                    }
+                } else {
+                    passes.render(&u, &view);
+                }
             } else {
                 passes.render(&field.uniforms(at, 1.0), &view);
             }
             passes.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("poll: {e}"))?;
             times.push(started.elapsed().as_secs_f64() * 1000.0);
         }
+        let cpu = (cpu_secs() - cpu0) * 1000.0 / a.bench as f64;
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         let min = times.iter().copied().fold(f64::INFINITY, f64::min);
         let what = match (a.heart, a.outro, &engine) {
             (true, Some(_), _) => "heartbeat outro".to_string(),
             (true, None, _) => "heartbeat".to_string(),
             (_, _, Some(e)) => {
-                let cpu = scene_ms.iter().sum::<f64>() / scene_ms.len().max(1) as f64;
-                format!("scene {} (cells on the CPU {cpu:.2} ms/frame at {} fps)", e.setting.mode.key(), e.setting.mode.fps())
+                let cells = scene_ms.iter().sum::<f64>() / scene_ms.len().max(1) as f64;
+                let parts = f64::from((a.bench - redrawn.0).max(1));
+                let lean = if lean { format!(", lean: {} whole frames, else {:.0} cells in {:.0} runs a frame", redrawn.0, redrawn.1 as f64 / parts, redrawn.2 as f64 / parts) } else { String::new() };
+                format!("scene {} (cells on the CPU {cells:.2} ms/frame at {} fps{lean})", e.setting.mode.key(), e.fps())
             }
             _ => "field".to_string(),
         };
-        println!("{what}: {} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms", info.name, info.backend, tier.as_str(), a.bench);
+        println!("{what}: {} ({:?}), tier {}, {w}x{h}: {} frames, mean {mean:.2} ms, min {min:.2} ms, CPU {cpu:.2} ms/frame (all threads)", info.name, info.backend, tier.as_str(), a.bench);
     }
     Ok(())
 }
 
+/// CPU seconds this process has used, on every thread (the rasteriser's included).
+pub fn cpu_secs() -> f64 {
+    // SAFETY: getrusage fills the zeroed struct it is given.
+    let mut r: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut r) };
+    let tv = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    tv(r.ru_utime) + tv(r.ru_stime)
+}
+
 /// Steps a scene from 0 to `at` the way the backdrop does (at the mode's own rate).
 fn run_scene(e: &mut crate::scene::Engine, at: f32) {
-    let fps = e.setting.mode.fps().max(1.0);
+    let fps = e.fps().max(1.0);
     let n = (at * fps).round() as u32;
     for i in 0..=n {
         e.frame(i as f32 / fps);

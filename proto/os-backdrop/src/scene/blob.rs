@@ -28,7 +28,9 @@ impl Blob {
             .collect()
     }
 
-    pub fn draw(&self, grid: &mut Grid, t: f32, tones: &Tones) {
+    /// `lean`: stop-motion (scene/mod.rs): the colour holds its turn and the halftone grows in
+    /// three steps, so a frame changes the shape's edge and bands, not every cell in it.
+    pub fn draw(&self, grid: &mut Grid, t: f32, tones: &Tones, lean: bool) {
         backdrop(grid, t, tones, tones.dot, 0.0);
         let (cols, rows) = (grid.cols as f32, grid.rows as f32);
         let balls = self.centres(t, cols, rows);
@@ -44,10 +46,13 @@ impl Blob {
                 let f: f32 = balls.iter().map(|&(bx, by, r)| r * r / ((fx - bx).powi(2) + (fy - by).powi(2) + 1.0)).sum();
                 if f >= 1.0 {
                     // Colour runs across the shape, slowly turning.
-                    let k = (0.5 + 0.5 * ((fx - cols * 0.5) * 0.02 + (fy - rows * 0.5) * 0.015 + t * 0.05).sin()).clamp(0.0, 1.0);
+                    let turn = if lean { 0.0 } else { t * 0.05 };
+                    let k = (0.5 + 0.5 * ((fx - cols * 0.5) * 0.02 + (fy - rows * 0.5) * 0.015 + turn).sin()).clamp(0.0, 1.0);
                     let c = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
                     let rim = f < 1.07;
-                    let size = if rim { 0.8 } else { 0.45 + 0.4 * smooth(1.2, 3.0, f) };
+                    let grow = smooth(1.2, 3.0, f);
+                    let grow = if lean { (grow * 3.0).round() / 3.0 } else { grow };
+                    let size = if rim { 0.8 } else { 0.45 + 0.4 * grow };
                     grid.put(x as i32, y as i32, if rim { tones.fade(tones.ink, 0.35) } else { c }, size, Glyph::Dot);
                 } else if f > 0.55 && bayer4(x as i64, y as i64) < smooth(0.55, 1.0, f) * 0.5 {
                     grid.put(x as i32, y as i32, tones.fade(a, 0.45), 0.42, Glyph::Dot);

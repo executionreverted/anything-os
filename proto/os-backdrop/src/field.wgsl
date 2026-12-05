@@ -206,12 +206,18 @@ fn bayer4(c: vec2u) -> f32 {
 // as a fine | / \ through the cell. A grid with an angle is turned about the screen's centre.
 // still.rs `scene_px` is the same.
 fn scene_dot(pix: vec2f, desk_in: vec3f) -> vec3f {
+    return scene_dot_as(pix, desk_in, u32(u.scene.z + 0.5), u.scene.w != 0.0);
+}
+
+// scene_dot with the grid's shape and turn given: Lean passes them as pipeline constants, so the
+// CPU rasteriser, which runs every side of a branch, runs only the one shape.
+fn scene_dot_as(pix: vec2f, desk_in: vec3f, shape: u32, turned: bool) -> vec3f {
     let desk = select(desk_in, u.ground.xyz, u.ground.w > 0.5);
     let pitch = u.scene.x;
     let dims = vec2i(textureDimensions(scene_tex));
     var q = pix;
     let angle = u.scene.w;
-    if (angle != 0.0) {
+    if (turned) {
         let d = pix - u.res.xy * u.res.z * 0.5;
         let cs = cos(angle);
         let sn = sin(angle);
@@ -228,7 +234,6 @@ fn scene_dot(pix: vec2f, desk_in: vec3f) -> vec3f {
     let local = q - (vec2f(ci) + 0.5) * pitch;
     var cover = 0.0;
     if (glyph == 0u) {
-        let shape = u32(u.scene.z + 0.5);
         if (shape == 1u) {
             let r = 0.5 * pitch * size;
             cover = 1.0 - smoothstep(r - 0.5, r + 0.5, max(abs(local.x), abs(local.y)));
@@ -319,5 +324,86 @@ fn composite_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 
     // ±0.5 LSB ordered dither, the same offset on every channel so grey stays grey.
     col += ((bayer4(vec2u(pos.xy)) + 0.5) / 16.0 - 0.5) / 255.0;
+    return vec4f(col, 1.0);
+}
+
+// Lean (llvmpipe) dot modes (render.rs `Canvas`): the frame is kept in a canvas between frames and
+// only the cells that changed are drawn again, a quad over each run of them in a row (`cell_vs`), with
+// `lean_fs`: composite_fs without the light, the photo and the grille, which a dot mode replaces.
+// A whole frame (`vs` + `lean_fs`) and a redrawn cell give the same pixels.
+@vertex
+fn cell_vs(@builtin(vertex_index) vi: u32, @location(0) run: vec3u) -> @builtin(position) vec4f {
+    var corners = array<vec2f, 6>(
+        vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+        vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0),
+    );
+    let px = (vec2f(run.xy) + corners[vi] * vec2f(f32(run.z), 1.0)) * u.scene.x;
+    let size = u.res.xy * u.res.z;
+    return vec4f(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, 0.0, 1.0);
+}
+
+// What a Lean pipeline draws (render.rs `LeanKey`): the crop marks, the edge light, the grid's shape
+// and whether it is turned. Constant per pipeline, so llvmpipe compiles only what is on.
+override LEAN_MARKS: bool = true;
+override LEAN_EDGE: bool = true;
+override LEAN_SHAPE: u32 = 0u;
+override LEAN_TURNED: bool = false;
+
+// The crop marks over a dot mode on Lean: as `marks`, at their rest shade and the focus glow; the
+// light and the waves they would take from the field are under the dot mode, so they are not read.
+fn lean_marks(p: vec2f) -> f32 {
+    let cols = u.marks.x;
+    if (cols <= 0.0 || u.misc.w >= 0.0) {
+        return 0.0;
+    }
+    let idx = floor((p - u.grid.xy) / u.grid.zw + 0.5);
+    let c = floor(u.grid.xy + idx * u.grid.zw + 0.5) + 0.5;
+    if (idx.x < 0.0 || idx.x > cols || idx.y < 0.0 || c.y - 0.5 < u.marks.y) {
+        return 0.0;
+    }
+    let lit = u.marks.w * focus_near(c);
+    let arm = MARK_ARM + select(0.0, 1.0, lit > 0.5);
+    let d = abs(p - c);
+    if (!((d.y < 0.5 && d.x < arm + 0.5) || (d.x < 0.5 && d.y < arm + 0.5))) {
+        return 0.0;
+    }
+    let rest = select(MARK_REST, MARK_EDIT, u.marks.z > 0.5);
+    return min(rest + 0.22 * lit, 0.6);
+}
+
+// bayer4 without the table, which llvmpipe indexes slowly.
+fn bayer4_bits(c: vec2u) -> f32 {
+    let x = c.x & 3u;
+    let y = c.y & 3u;
+    let xy = x ^ y;
+    return f32(((xy & 1u) << 3u) | ((y & 1u) << 2u) | (xy & 2u) | ((y & 2u) >> 1u));
+}
+
+@fragment
+fn lean_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let p = pos.xy / u.res.z;
+    let pg = p - u.shift.zw;
+    let paper = u.edge.w > 0.5;
+    let ty = clamp(p.y / u.res.y, 0.0, 1.0);
+    var col = scene_dot_as(pos.xy, select(mix(TOP, BOTTOM, ty), mix(PAPER_TOP, PAPER_BOTTOM, ty), paper), LEAN_SHAPE, LEAN_TURNED);
+    var m = 0.0;
+    if (LEAN_MARKS) {
+        m = lean_marks(pg) * u.misc.y;
+    }
+    var glow = 0.0;
+    if (LEAN_EDGE) {
+        let span = vec2f(textureDimensions(field_tex)) * CELL;
+        glow = textureSampleLevel(field_tex, field_samp, (p - u.shift.xy) / span, 0.0).w;
+    }
+    if (paper) {
+        col = mix(col, PAPER_INK, clamp(m * 0.9, 0.0, 1.0));
+        let e = u.edge.xyz;
+        let s = max(max(e.x, e.y), e.z);
+        col *= vec3f(1.0) - clamp(glow * (vec3f(s) - e) * 1.4, vec3f(0.0), vec3f(0.6));
+    } else {
+        col += (vec3f(1.0) - col) * m;
+        col += u.edge.xyz * glow;
+    }
+    col += ((bayer4_bits(vec2u(pos.xy)) + 0.5) / 16.0 - 0.5) / 255.0;
     return vec4f(col, 1.0);
 }
