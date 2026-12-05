@@ -477,10 +477,10 @@ impl Viewer {
             })
             .child(
                 kit::cluster()
-                    .child(self.key("v-info", Icon::Info, "info", "I", true).on(self.info).el().on_click(cx.listener(|this, _e, _w, cx| {
+                    .child(self.key("v-info", Icon::Info, "info", "I", has).on(self.info && has).el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| {
                         this.info = !this.info;
                         cx.notify();
-                    })))
+                    }))))
                     .when(wide, |d| d.child(self.key("v-wall", Icon::Wallpaper, "wallpaper", "W", has).el().when(has, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.set_wallpaper(cx))))))
                     .child(self.key("v-edit", Icon::Pen, "edit", "E", can_edit).el().when(can_edit, |d| d.on_click(cx.listener(|this, _e, _w, cx| this.edit_current(cx)))))
                     .child(self.key("v-ask", Icon::Sparkles, "ask", "A", has).agent().el().when(has, |d| d.on_click(cx.listener(|this, _e, w, cx| this.begin_ask(w, cx)))))
