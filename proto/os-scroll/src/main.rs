@@ -10,6 +10,8 @@
 //! (window rule `os-scroll` in /etc/os/hypr/hyprland.lua). Frames are drawn only while a mark fades.
 mod i18n;
 mod sheet;
+#[cfg(test)]
+mod shot;
 
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, ScrollHandle, TitlebarOptions,
@@ -167,7 +169,7 @@ impl Scroll {
             .id("head")
             .on_mouse_down(MouseButton::Left, |_e, window, _cx| window.start_window_move())
             .child(kit::doc_name(Icon::ScrollText, self.meta.title.clone()))
-            .child(kit::quiet(format!("V{}", self.version)))
+            .child(kit::quiet(format!("v{}", self.version)))
             .child(kit::quiet(stamp(self.meta.updated)))
             .child(kit::spacer())
             .child(
@@ -236,7 +238,7 @@ impl gpui::Render for Scroll {
     }
 }
 
-/// "14:05" today, "4 DEC 14:05" before.
+/// "14:05" today, "4 Dec 14:05" before.
 fn stamp(ts: u64) -> String {
     use chrono::{Datelike, Local};
     let Some(d) = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&Local)) else { return String::new() };

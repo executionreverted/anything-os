@@ -159,9 +159,9 @@ pub fn render(blocks: &[Block], marks: &[bool], alpha: f32) -> Div {
         // Tight lists: an item follows the one before it closely.
         let tight = matches!(b, Block::Item { .. }) && n > 0 && matches!(blocks[n - 1], Block::Item { .. });
         let wrap = div().relative().when(tight, |d| d.mt(px(-8.0)));
+        // A soft tint behind the block, even on both sides (no bar on its edge).
         let wrap = if marked {
-            wrap.child(div().absolute().top(px(-3.0)).bottom(px(-3.0)).left(px(-14.0)).right(px(-8.0)).rounded(px(4.0)).bg(mark(alpha * 0.14)))
-                .child(div().absolute().top(px(-3.0)).bottom(px(-3.0)).left(px(-14.0)).w(px(3.0)).rounded(px(1.5)).bg(mark(alpha)))
+            wrap.child(div().absolute().top(px(-3.0)).bottom(px(-3.0)).left(px(-10.0)).right(px(-10.0)).rounded(px(4.0)).bg(mark(alpha * 0.14)))
         } else {
             wrap
         };
