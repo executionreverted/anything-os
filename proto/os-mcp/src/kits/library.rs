@@ -122,7 +122,7 @@ fn artifacts(cx: &Cx) -> Result<Value, String> {
         let list = el("Records", json!({ "items": "{{rows}}", "fields": ["name", "ts"], "limit": 1, "empty": empty }));
         return Ok(json!({ "title": title, "spec": row(vec![(3, glyph), (9, list)]), "source": source }));
     }
-    let search = el("Input", json!({ "key": "q", "placeholder": cx.t("Find", "Bul"), "live": true, "do": { "scroll": format!("={MATCHES}[0].id") } }));
+    let search = el("Input", json!({ "key": "q", "placeholder": cx.t("Find", "Bul"), "live": true, "do": { "scroll": format!("={MATCHES}[0].id") }, "cancel": { "clear": "q" } }));
     let list = el("Records", json!({ "items": format!("{{{{= {MATCHES}}}}}"), "fields": ["name", "ts"], "empty": empty }));
     let count = el("Badge", json!({ "key": "count", "icon": "scroll-text", "text": "{{count}}" }));
     let spec = if cx.wide() {
