@@ -37,8 +37,8 @@ impl fmt::Display for Lint {
 }
 
 /// Does this element ask for the key-datum red (R2)? A `tone` of accent/warn/bad, a Gauge, Progress or
-/// single-value Ring past its `warn`, a highlighted Chart point or Heatmap cell, a Timeline "now", or
-/// an accent Shape item.
+/// single-value Ring past its `warn`, a highlighted Chart point or Heatmap cell, a Timeline "now", an
+/// accent Shape item, or a lit cell of a Cells grid in the action tone (a game's food, its one datum).
 pub fn wants_red(el: &Value) -> bool {
     if props::red_tone(el) {
         return true;
@@ -49,6 +49,7 @@ pub fn wants_red(el: &Value) -> bool {
         "Chart" | "Heatmap" => props::num(el, "highlight").is_some(),
         "Timeline" => props::num(el, "now").is_some(),
         "Shape" => props::items(el, "items").iter().any(|i| i["accent"] == Value::Bool(true)),
+        "Cells" => props::s(el, "toss").is_empty() && crate::cells::grid(el).cells.contains(&crate::cells::Tone::Action),
         _ => false,
     }
 }
@@ -110,6 +111,9 @@ mod tests {
         assert!(wants_red(&json!({ "type": "Ring", "props": { "value": 95, "warn": 90 } })));
         assert!(!wants_red(&json!({ "type": "Ring", "props": { "segments": [{ "value": 95 }], "warn": 90 } })));
         assert!(wants_red(&json!({ "type": "Heatmap", "props": { "data": [1, 2], "highlight": 1 } })));
+        // A grid's action-tone cell is red; an empty layer is not.
+        assert!(wants_red(&json!({ "type": "Cells", "props": { "cols": 4, "rows": 2, "layers": [{ "points": [[1, 1]], "tone": "action" }] } })));
+        assert!(!wants_red(&json!({ "type": "Cells", "props": { "cols": 4, "rows": 2, "points": [[0, 0]], "layers": [{ "points": [], "tone": "action" }] } })));
         // Direction alone is never red: a falling Delta stays ink.
         assert!(!wants_red(&json!({ "type": "Delta", "props": { "value": 3, "previous": 9 } })));
     }

@@ -173,13 +173,15 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
         let g = grid(el);
         let pal = *self.pal();
+        // Past the tile's one red (check.rs red budget) the action tone is ink.
+        let hot = if props::demoted(el) { pal.dot } else { pal.hot() };
         let color = move |t: Tone| -> Rgba {
             match t {
                 Tone::Off => pal.off,
                 Tone::Ink => pal.dot,
                 Tone::Muted => pal.muted,
                 Tone::Faint => pal.faint,
-                Tone::Action => pal.hot(),
+                Tone::Action => hot,
             }
         };
         let blank = !props::flag_or(el, "grid", true);

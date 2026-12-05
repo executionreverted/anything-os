@@ -621,6 +621,8 @@ impl Report {
             "Shape" => {
                 self.accents += p("items").as_array().into_iter().flatten().filter(|i| i["accent"].as_bool() == Some(true)).count();
             }
+            // A grid layer in the action tone (a game's food) is its one red.
+            "Cells" if p("toss").is_null() && p("layers").as_array().into_iter().flatten().any(|l| matches!(l["tone"].as_str(), Some("action" | "accent"))) => self.accents += 1,
             _ => {}
         }
         // Density, in lines.
