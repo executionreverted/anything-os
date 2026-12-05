@@ -299,10 +299,12 @@ pub fn opens_files(default: Option<&str>) -> bool {
 }
 
 /// Opens `path` with its default app, unless none takes its type (blocking: run it off the UI thread).
-pub fn open_checked(path: &Path) -> Result<(), OpenError> {
+/// `default_for` names a type's default desktop id (os-files' apps.rs; fsops.rs is shared by path with
+/// other apps that have no app table).
+pub fn open_checked(path: &Path, default_for: impl Fn(&str) -> Option<String>) -> Result<(), OpenError> {
     if have("xdg-mime") {
         let mime = xdg_filetype(path).unwrap_or_else(|| mime_of(path, false));
-        if !opens_files(crate::apps::default_for(&mime).as_deref()) {
+        if !opens_files(default_for(&mime).as_deref()) {
             log::info!("[open] {}: no app for {mime}", path.display());
             return Err(OpenError::NoApp(mime));
         }

@@ -805,7 +805,7 @@ impl Files {
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         cx.spawn(async move |this, cx| {
-            let r = cx.background_executor().spawn(async move { fsops::open_checked(&path) }).await;
+            let r = cx.background_executor().spawn(async move { fsops::open_checked(&path, crate::apps::default_for) }).await;
             let _ = this.update(cx, |v, cx| {
                 match r {
                     Ok(()) => v.set_status(format!("{} {name}", t("opening")), false, cx),
