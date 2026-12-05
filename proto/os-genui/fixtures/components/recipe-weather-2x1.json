@@ -54,10 +54,18 @@
     "children": [
       {
         "props": {
-          "icon": "{{current.weather_code|weather_icon}}",
+          "key": "sky",
+          "scale": 6,
+          "span": 3,
+          "weather": "{{current.weather_code}}"
+        },
+        "type": "Glyph"
+      },
+      {
+        "props": {
           "key": "temp",
           "label": "{{current.weather_code|weather}}",
-          "span": 5,
+          "span": 4,
           "value": "{{current.temperature_2m|round}}°"
         },
         "type": "Metric"
@@ -66,10 +74,10 @@
         "props": {
           "data": "{{hourly.temperature_2m|take:12}}",
           "key": "hours",
-          "kind": "area",
-          "span": 7
+          "kind": "line",
+          "span": 5
         },
-        "type": "Chart"
+        "type": "Sparkline"
       }
     ],
     "props": {

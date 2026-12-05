@@ -213,9 +213,11 @@
       }
     },
     "Glyph": {
-      "desc": "dot-matrix pictogram you author: rows of 0/1, at most 16x16, at least 8 lit cells",
+      "desc": "dot-matrix pictogram you author: rows of 0/1, at most 16x16, at least 8 lit cells; or the OS's weather glyph of a WMO code (weather)",
       "props": {
-        "bitmap": { "type": "strings", "required": true },
+        "bitmap": { "type": "strings", "desc": "rows of 0/1 (or give weather)" },
+        "weather": { "type": "text", "desc": "a WMO weather code (Open-Meteo weather_code): the OS's sun, cloud, rain, snow, storm or fog glyph" },
+        "day": { "type": "text", "desc": "0 at night (Open-Meteo is_day): the clear sky is the moon" },
         "scale": { "type": "number", "min": 2, "max": 24, "desc": "dot size in px (default: fits the box)" }
       }
     },

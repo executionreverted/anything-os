@@ -231,7 +231,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
         }
         "Pattern" | "Shape" | "Cells" => Est::fixed(props::num(el, "height").map_or(if compact { VISUAL_MIN } else { 200.0 }, |h| h as f32)),
         "Glyph" => {
-            let bitmap = props::strings(el, "bitmap");
+            let bitmap = crate::glyph::rows(el);
             let rows = bitmap.len().clamp(1, MAX_SIDE) as f32;
             let cols = bitmap.iter().map(|r| r.chars().count()).max().unwrap_or(1).clamp(1, MAX_SIDE) as f32;
             let dot = match props::num(el, "scale") {

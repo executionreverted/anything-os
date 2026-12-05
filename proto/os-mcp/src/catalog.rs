@@ -931,7 +931,7 @@ pub fn moon_disc(phase: f64) -> Value {
 
 fn weather_preview() -> Value {
     json!({
-        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "weather_code": 2 },
+        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "weather_code": 2, "is_day": 1 },
         "hourly": { "time": (0..12).map(|h| format!("2026-12-04T{:02}:00", 12 + h % 12)).collect::<Vec<_>>(),
                     "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
         "daily": { "temperature_2m_max": [15.4], "temperature_2m_min": [9.8], "precipitation_probability_max": [20] }
@@ -958,7 +958,7 @@ fn folder_preview(dir: &str) -> Value {
 
 fn sky_preview() -> Value {
     json!({
-        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "wind_gusts_10m": 27.0 },
+        "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "wind_gusts_10m": 27.0, "weather_code": 2, "is_day": 1 },
         "hourly": { "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
         "daily": { "sunrise": ["2026-12-04T07:12"], "sunset": ["2026-12-04T16:51"], "uv_index_max": [1.4], "precipitation_probability_max": [20] }
     })

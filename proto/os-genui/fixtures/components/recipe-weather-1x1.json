@@ -51,11 +51,29 @@
   },
   "size": "1x1",
   "spec": {
+    "children": [
+      {
+        "props": {
+          "key": "sky",
+          "scale": 6,
+          "span": 5,
+          "weather": "{{current.weather_code}}"
+        },
+        "type": "Glyph"
+      },
+      {
+        "props": {
+          "key": "temp",
+          "span": 7,
+          "value": "{{current.temperature_2m|round}}°"
+        },
+        "type": "Metric"
+      }
+    ],
     "props": {
-      "key": "temp",
-      "label": "{{current.weather_code|weather}}",
-      "value": "{{current.temperature_2m|round}}°"
+      "columns": 12,
+      "gap": 16
     },
-    "type": "Display"
+    "type": "Grid"
   }
 }

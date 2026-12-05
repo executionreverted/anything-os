@@ -505,7 +505,12 @@ impl Report {
     }
 
     fn check_glyph(&mut self, props: &Map<String, Value>, path: &str) {
-        let Some(rows) = props.get("bitmap").and_then(Value::as_array) else { return };
+        let Some(rows) = props.get("bitmap").and_then(Value::as_array) else {
+            if props.get("weather").is_none_or(Value::is_null) {
+                self.errors.push(format!("{path}.props: a Glyph needs a bitmap or a weather code"));
+            }
+            return;
+        };
         let rows: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
         let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
         if rows.len() > 16 || width > 16 {
@@ -604,6 +609,8 @@ impl Report {
         // Density, in lines.
         self.units += match ty {
             "Stack" | "Grid" | "Card" | "Divider" | "Skeleton" => 0,
+            // A weather glyph is the sky's mark beside its temperature, an icon's weight.
+            "Glyph" if !p("weather").is_null() => 1,
             "List" | "KeyValue" | "Steps" | "Timeline" | "Agenda" | "Checklist" => count("items"),
             "Table" => count("rows") + 1,
             "Form" => 1,

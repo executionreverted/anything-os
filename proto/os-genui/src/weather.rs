@@ -1,6 +1,7 @@
 //! WMO weather codes (Open-Meteo's `weather_code`) as words and line icons, for the `weather` and
 //! `weather_icon` binding filters: {{current.weather_code|weather}} -> Overcast / Kapalı,
-//! {{current.weather_code|weather_icon}} -> cloud (an Icon name of the OS set).
+//! {{current.weather_code|weather_icon}} -> cloud (an Icon name of the OS set); and the OS's own dot
+//! glyphs for them, which a Glyph draws from its `weather` code (glyph.rs).
 use crate::text::Lang;
 
 /// (first code, last code, English, Turkish, icon) per WMO group.
@@ -35,9 +36,60 @@ pub fn icon(code: f64) -> Option<&'static str> {
     group(code).map(|g| g.4)
 }
 
+/// The weather glyphs: 7 × 7 dots drawn by hand, as the bar's dot glyphs are (os-shell bar/dotlogo.rs).
+/// `#` is a lit dot.
+pub const SUN: [&str; 7] = ["...#...", ".#...#.", "..###..", "#.###.#", "..###..", ".#...#.", "...#..."];
+pub const NIGHT: [&str; 7] = ["..###..", ".###...", "###....", "###....", "###....", ".###...", "..###.."];
+pub const CLOUD: [&str; 7] = [".......", "..##...", ".####..", ".#####.", "#######", ".#####.", "......."];
+/// The sun behind a cloud (mostly clear, partly cloudy).
+pub const SUN_CLOUD: [&str; 7] = ["....#.#", ".....#.", "..##.#.", ".####.#", "#######", ".#####.", "......."];
+/// The moon behind a cloud.
+pub const NIGHT_CLOUD: [&str; 7] = ["....##.", "...##..", "..###..", ".####..", "#######", ".#####.", "......."];
+pub const RAIN: [&str; 7] = ["..##...", ".####..", "#######", ".......", ".#.#.#.", "#.#.#..", "......."];
+pub const SNOW: [&str; 7] = ["..##...", ".####..", "#######", ".......", "#.#.#.#", ".......", ".#.#.#."];
+pub const STORM: [&str; 7] = ["..##...", ".####..", "#######", "...#...", "..##...", "...#...", "..#...."];
+pub const FOG: [&str; 7] = [".......", "#####..", ".......", ".######", ".......", "#####..", "......."];
+
+/// The glyph of a WMO code (`day` false: the night's clear and partly cloudy skies).
+pub fn glyph(code: f64, day: bool) -> Option<[&'static str; 7]> {
+    let c = group(code)?.0;
+    Some(match c {
+        0 if day => SUN,
+        0 => NIGHT,
+        1 | 2 if day => SUN_CLOUD,
+        1 | 2 => NIGHT_CLOUD,
+        3 => CLOUD,
+        45 => FOG,
+        51 | 61 | 66 | 80 => RAIN,
+        71 | 85 => SNOW,
+        _ => STORM,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_code_has_a_glyph_of_seven_by_seven_dots() {
+        for (lo, hi, ..) in CODES {
+            for code in [*lo, *hi] {
+                for day in [true, false] {
+                    let g = glyph(code as f64, day).unwrap_or_else(|| panic!("{code}"));
+                    assert!(g.iter().all(|r| r.chars().count() == 7), "{code}");
+                    assert!(g.iter().map(|r| r.matches('#').count()).sum::<usize>() >= 8, "{code}: at least eight dots");
+                }
+            }
+        }
+        assert_eq!(glyph(0.0, true), Some(SUN));
+        assert_eq!(glyph(0.0, false), Some(NIGHT));
+        assert_eq!(glyph(2.0, false), Some(NIGHT_CLOUD));
+        assert_eq!(glyph(63.0, false), Some(RAIN), "rain is rain by night too");
+        assert_eq!(glyph(75.0, true), Some(SNOW));
+        assert_eq!(glyph(96.0, true), Some(STORM));
+        assert_eq!(glyph(48.0, true), Some(FOG));
+        assert_eq!(glyph(42.0, true), None);
+    }
 
     #[test]
     fn codes_name_conditions_and_icons() {

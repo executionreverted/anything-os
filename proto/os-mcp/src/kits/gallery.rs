@@ -609,10 +609,11 @@ fn sky(cx: &Cx) -> Result<Value, String> {
         return Err("kit sky: lat -90..90, lon -180..180".into());
     }
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m&daily=sunrise,sunset,uv_index_max,precipitation_probability_max&hourly=temperature_2m&forecast_hours=12&forecast_days=1&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,weather_code,is_day&daily=sunrise,sunset,uv_index_max,precipitation_probability_max&hourly=temperature_2m&forecast_hours=12&forecast_days=1&timezone=auto"
     );
     let what = cx.text("what").unwrap_or_else(|| "temperature".into());
     let one = cx.size == "1x1";
+    let sky_glyph = || el("Glyph", json!({ "key": "sky", "weather": "{{current.weather_code}}", "day": "{{current.is_day}}", "scale": 6 }));
     let rise_set = || {
         row(vec![
             (6, el("Metric", json!({ "key": "rise", "label": cx.t("Sunrise", "Gün doğumu"), "value": "{{daily.sunrise[0]|time}}" }))),
@@ -649,18 +650,20 @@ fn sky(cx: &Cx) -> Result<Value, String> {
             ]),
         ),
         "uv" => (cx.t("UV index", "UV indeksi"), el("Display", json!({ "key": "uv", "label": cx.t("UV peak today", "Bugünkü UV zirvesi"), "value": "{{daily.uv_index_max[0]|round}}" }))),
-        _ if one => (cx.t("Temperature", "Sıcaklık"), el("Display", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" }))),
+        // The temperature beside the sky's own dot glyph (os-genui weather.rs).
+        _ if one => (cx.t("Temperature", "Sıcaklık"), row(vec![(5, sky_glyph()), (7, el("Metric", json!({ "key": "temp", "value": "{{current.temperature_2m|round}}°" })))])),
         _ if cx.rows() == 1 => (
             cx.t("Temperature", "Sıcaklık"),
             row(vec![
-                (5, el("Metric", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" }))),
-                (7, el("Sparkline", json!({ "key": "hours", "data": "{{hourly.temperature_2m|take:12}}", "kind": "line" }))),
+                (3, sky_glyph()),
+                (4, el("Metric", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" }))),
+                (5, el("Sparkline", json!({ "key": "hours", "data": "{{hourly.temperature_2m|take:12}}", "kind": "line" }))),
             ]),
         ),
         _ => (
             cx.t("Temperature", "Sıcaklık"),
             col(vec![
-                el("Display", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" })),
+                row(vec![(4, sky_glyph()), (8, el("Display", json!({ "key": "temp", "label": cx.t("Outside", "Dışarısı"), "value": "{{current.temperature_2m|round}}°" })))]),
                 el("Sparkline", json!({ "key": "hours", "data": "{{hourly.temperature_2m|take:12}}", "kind": "line", "label": cx.t("Next 12 hours", "Sonraki 12 saat"), "height": 60 })),
             ]),
         ),

@@ -56,10 +56,18 @@
         "children": [
           {
             "props": {
-              "icon": "{{current.weather_code|weather_icon}}",
+              "key": "sky",
+              "scale": 6,
+              "span": 2,
+              "weather": "{{current.weather_code}}"
+            },
+            "type": "Glyph"
+          },
+          {
+            "props": {
               "key": "temp",
               "label": "{{current.weather_code|weather}}",
-              "span": 4,
+              "span": 3,
               "value": "{{current.temperature_2m|round}}°"
             },
             "type": "Metric"
@@ -81,7 +89,7 @@
                 }
               ],
               "key": "now",
-              "span": 4
+              "span": 3
             },
             "type": "KeyValue"
           },

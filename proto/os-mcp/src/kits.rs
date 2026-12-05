@@ -697,7 +697,7 @@ fn weather(cx: &Cx) -> Result<Value, String> {
         return Err("kit weather: lat -90..90, lon -180..180".into());
     }
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=1&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=1&timezone=auto"
     );
     Ok(json!({ "title": cx.text_or("place", "Weather", "Hava"), "recipe": "weather", "source": { "url": url, "every": 900 } }))
 }

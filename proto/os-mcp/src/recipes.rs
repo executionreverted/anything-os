@@ -56,10 +56,11 @@ pub struct Recipe {
 pub const RECIPES: &[Recipe] = &[
     Recipe {
         name: "weather",
-        about: "current weather, details and the next hours. Open-Meteo needs no fields: url https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=1&timezone=auto",
+        about: "current weather, details and the next hours. Open-Meteo needs no fields: url https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=1&timezone=auto",
         fields: &[
             req("temp", Kind::Num),
             f("code", Kind::Num),
+            f("day", Kind::Num),
             f("condition", Kind::Words),
             f("feels", Kind::Num),
             f("humidity", Kind::Num),
@@ -75,6 +76,7 @@ pub const RECIPES: &[Recipe] = &[
         defaults: &[
             ("temp", "current.temperature_2m"),
             ("code", "current.weather_code"),
+            ("day", "current.is_day"),
             ("feels", "current.apparent_temperature"),
             ("humidity", "current.relative_humidity_2m"),
             ("wind", "current.wind_speed_10m"),
@@ -636,6 +638,44 @@ fn weather(cx: &Cx) -> Value {
             "label": cx.t("Next 12 h", "12 saat"), "unit": "°" }))
     });
     let spark = cx.has("hourly").then(|| el("Chart", json!({ "key": "hours", "kind": "area", "data": cx.v("hourly", "take:12", "") })));
+    // With a code the sky is the OS's own dot glyph (sun, cloud, rain, snow, storm, fog, the moon by
+    // night) beside the temperature, in place of the line icon.
+    if cx.has("code") {
+        let is_day = if cx.has("day") { cx.v("day", "", "") } else { Value::Null };
+        let glyph = el("Glyph", json!({ "key": "sky", "weather": cx.v("code", "", ""), "day": is_day, "scale": 6 }));
+        let hero = el("Metric", json!({ "key": "temp", "label": condition, "value": temp }));
+        let line = cx.has("hourly").then(|| el("Sparkline", json!({ "key": "hours", "kind": "line", "data": cx.v("hourly", "take:12", "") })));
+        return match (cx.rows, cx.cols) {
+            (1, 1) => row(vec![(5, glyph), (7, el("Metric", json!({ "key": "temp", "value": cx.v("temp", "round", "°") })))]),
+            (1, c) => {
+                let mut parts = vec![(if c >= 3 { 2 } else { 3 }, glyph), (if c >= 3 { 3 } else { 4 }, hero)];
+                match (line, now) {
+                    (Some(s), Some(n)) if c >= 3 => parts.extend([(3, n), (4, s)]),
+                    (Some(s), _) => parts.push((5, s)),
+                    (None, Some(n)) => parts.push((if c >= 3 { 3 } else { 5 }, n)),
+                    (None, None) => {}
+                }
+                row(parts)
+            }
+            (_, c) => {
+                let top = if c >= 3 {
+                    let mut parts = vec![(2, glyph), (3, hero)];
+                    parts.extend(now.map(|n| (3, n)));
+                    parts.extend(day.clone().map(|d| (4, d)));
+                    row(parts)
+                } else {
+                    let mut parts = vec![(3, glyph), (4, hero)];
+                    parts.extend(now.clone().map(|n| (5, n)));
+                    row(parts)
+                };
+                match hours {
+                    Some(h) => col(vec![top, h]),
+                    None if c >= 3 => top,
+                    None => one_or_col([Some(top), day].into_iter().flatten().collect()),
+                }
+            }
+        };
+    }
     match (cx.rows, cx.cols) {
         (1, 1) => el("Display", json!({ "key": "temp", "label": condition, "value": cx.v("temp", "round", "°") })),
         (1, c) => {
@@ -1216,7 +1256,7 @@ mod tests {
     fn weather_defaults_follow_the_data() {
         let (e, _) = expanded("weather", "3x2");
         let text = e.spec.to_string();
-        for p in ["current.temperature_2m|round", "current.weather_code|weather_icon", "hourly.time|take:12|time", "daily.temperature_2m_min[0]|round"] {
+        for p in ["current.temperature_2m|round", "\"weather\":\"{{current.weather_code}}\"", "hourly.time|take:12|time", "daily.temperature_2m_min[0]|round"] {
             assert!(text.contains(p), "{p}: {text}");
         }
         assert!(e.notes[0].starts_with("fields from the data: temp = current.temperature_2m"), "{:?}", e.notes);
