@@ -122,6 +122,9 @@ pub(crate) struct Onboard {
     kb_testing: bool,
     /// The layout in use before the step previewed another one (restored if the step is skipped).
     kb_before: Option<String>,
+    /// The theme step's pick, not yet given to os-theme (its palette goes out when the step is left:
+    /// one reload, not one per arrow).
+    theme_picked: Option<Theme>,
     detecting: bool,
     /// The session's first OS prompt, held while setup is open.
     held: Option<Held>,
@@ -172,6 +175,7 @@ impl Onboard {
             kb_test: String::new(),
             kb_testing: false,
             kb_before: None,
+            theme_picked: None,
             detecting: false,
             tx,
             rx,
@@ -419,6 +423,7 @@ impl Shell {
         if let Some(before) = self.onboard.kb_before.take() {
             preview_layout(&before);
         }
+        self.apply_theme_palette();
         onboard::mark_done(&onboard::state_dir());
         self.onboard.open = false;
         self.onboard.key.clear();
@@ -444,6 +449,7 @@ impl Shell {
         if let Some(before) = self.onboard.kb_before.take() {
             preview_layout(&before);
         }
+        self.apply_theme_palette();
         let Some(step) = to else { return self.finish_onboarding(false) };
         let o = &mut self.onboard;
         o.step = step;
@@ -752,9 +758,23 @@ impl Shell {
         let Some(theme) = Theme::ALL.get(i).copied() else { return };
         self.onboard.sel = i;
         match onboard::set_setting("theme", serde_json::json!(theme.key())) {
-            Ok(()) => os_ui::look::invalidate(),
+            Ok(()) => {
+                os_ui::look::invalidate();
+                self.onboard.theme_picked = Some(theme);
+            }
             Err(e) => log::warn!("[onboard] theme: {e}"),
         }
+    }
+
+    /// The theme picked on the theme step, for everything outside the GPUI surfaces (Hyprland's borders,
+    /// the lock screen, the launcher, GTK light or dark): `os-settings theme`, as Settings > Appearance
+    /// does it. Runs when the step is left, whichever way.
+    fn apply_theme_palette(&mut self) {
+        let Some(theme) = self.onboard.theme_picked.take() else { return };
+        let tx = self.onboard.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Region("theme", run_settings(&["theme", theme.key()], None)));
+        });
     }
 
     /// Writes the performance mode the step shows (Enter is the consent; Esc leaves it as it was), then

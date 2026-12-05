@@ -1,12 +1,15 @@
-//! Two commands for the shell's first-run setup, so a key pasted there goes through this app's own
+//! Commands for the shell's first-run setup, so what is picked there goes through this app's own
 //! code (agent.rs writes secrets.env 0600, providers.rs keeps the provider list and runs the test):
 //! - `os-settings key-set <provider>`: the key comes on stdin (never in argv, never echoed); it is
 //!   written as the provider's variable and the provider goes first in the list, on, with a model
-//!   (its saved one, else the first paid model OpenCode's cache lists, else the first). Prints the model.
+//!   (its saved one, else the newest paid model OpenCode's cache lists, else the first; the cache is
+//!   fetched when OpenCode has not written it yet). Prints the model.
 //! - `os-settings key-test <provider>`: the one-request check of Settings' TEST; prints the round trip
 //!   in ms, or the provider's error on stderr.
 //! - `os-settings region keyboard|zone|locale <value>` and `os-settings region detect`: the region steps
 //!   of setup (region.rs).
+//! - `os-settings theme paper|graphite|signal`: the colour theme with its os-theme palette, as
+//!   Settings > Appearance switches it.
 use crate::{agent, providers};
 
 /// Runs a CLI command; None when the arguments are not one (the window opens).
@@ -23,6 +26,20 @@ pub fn run(args: &[String]) -> Option<i32> {
                 1
             }
         });
+    }
+    if let [cmd, key] = args {
+        if cmd == "theme" {
+            return Some(match color_theme(key) {
+                Ok(()) => {
+                    println!("{key}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            });
+        }
     }
     let (cmd, provider) = match args {
         [cmd, p] if cmd == "key-set" || cmd == "key-test" => (cmd.as_str(), p.as_str()),
@@ -42,6 +59,14 @@ pub fn run(args: &[String]) -> Option<i32> {
             1
         }
     })
+}
+
+/// The colour theme as Settings > Appearance switches it: settings.json, then the palette of everything
+/// outside the GPUI apps (Hyprland's borders, the lock screen, the launcher, GTK light or dark).
+fn color_theme(key: &str) -> Result<(), String> {
+    let t = os_ui::look::Theme::parse(key).ok_or_else(|| format!("not a theme: {key}"))?;
+    crate::prefs::set("theme", serde_json::json!(t.key()))?;
+    crate::theme::set_palette(t).map_err(|e| e.text())
 }
 
 fn catalog(provider: &str) -> Result<&'static providers::Provider, String> {
@@ -122,5 +147,6 @@ mod tests {
         assert_eq!(pick_model("", &[], |_| false), None);
         assert!(run(&["open".into()]).is_none(), "a section name opens the window");
         assert!(catalog("ollama").is_err() && catalog("anthropic").is_ok());
+        assert_eq!(run(&["theme".into(), "plaid".into()]), Some(1), "an unknown theme changes nothing");
     }
 }
