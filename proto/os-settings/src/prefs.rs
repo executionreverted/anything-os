@@ -12,8 +12,9 @@
 //! The dock's companion (os-ui mascot): "companion" (nib | oru | orb) and "companion_bubble" (replies in its
 //! speech bubble).
 //! The desktop backdrop (os-backdrop scene/): "backdrop_mode" (heartbeat | gradient | aquarium | jellyfish |
-//! blob | logo | penguin | spin), "backdrop_motion" (0..100) and "backdrop_palette" (theme | ocean | rose |
-//! sunset, the gradient's inks).
+//! blob | logo | penguin | spin), "backdrop_motion" (0..100), "backdrop_palette" (theme | ocean | rose |
+//! sunset, the gradient's inks) and "backdrop_tone" (auto | light | dark: white or black ground; auto
+//! follows the theme).
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -31,6 +32,7 @@ pub const FOCUS_LENGTHS: [&str; 3] = ["25", "50", "90"];
 pub const FOCUS_DEFAULT: &str = "50";
 pub const BACKDROP_MODES: [&str; 8] = ["heartbeat", "gradient", "aquarium", "jellyfish", "blob", "logo", "penguin", "spin"];
 pub const BACKDROP_PALETTES: [&str; 4] = ["theme", "ocean", "rose", "sunset"];
+pub const BACKDROP_TONES: [&str; 3] = ["auto", "light", "dark"];
 pub const BACKDROP_MOTION_DEFAULT: u64 = 50;
 /// The shell's attention cues (os-shell cue.rs `KEY`).
 pub const TRANSITION_FX: &str = "transition_fx";
@@ -61,6 +63,7 @@ pub struct Prefs {
     pub backdrop_mode: String,
     pub backdrop_motion: u64,
     pub backdrop_palette: String,
+    pub backdrop_tone: String,
 }
 
 pub fn load() -> Prefs {
@@ -99,6 +102,7 @@ pub fn from_value(v: &Value) -> Prefs {
         backdrop_mode: pick("backdrop_mode", &BACKDROP_MODES, "heartbeat"),
         backdrop_motion: v["backdrop_motion"].as_f64().map_or(BACKDROP_MOTION_DEFAULT, |m| m.round().clamp(0.0, 100.0) as u64),
         backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
+        backdrop_tone: pick("backdrop_tone", &BACKDROP_TONES, "auto"),
     }
 }
 
@@ -143,8 +147,13 @@ mod tests {
                 assert_eq!((p.backdrop_mode.as_str(), p.backdrop_motion, p.backdrop_palette.as_str()), (m, motion, palette));
             }
         }
-        let odd = from_value(&json!({"backdrop_mode": "lava", "backdrop_motion": 400, "backdrop_palette": "neon"}));
+        let odd = from_value(&json!({"backdrop_mode": "lava", "backdrop_motion": 400, "backdrop_palette": "neon", "backdrop_tone": "grey"}));
         assert_eq!((odd.backdrop_mode.as_str(), odd.backdrop_motion, odd.backdrop_palette.as_str()), ("heartbeat", 100, "theme"));
+        assert_eq!(odd.backdrop_tone, "auto");
+        assert_eq!(p.backdrop_tone, "auto", "the tone follows the theme by default");
+        for tone in BACKDROP_TONES {
+            assert_eq!(from_value(&json!({"backdrop_tone": tone})).backdrop_tone, tone);
+        }
     }
 
     #[test]

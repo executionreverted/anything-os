@@ -29,7 +29,7 @@ impl Settings {
     pub(super) fn appearance(&mut self, b: &mut Body, cx: &mut Context<Self>) {
         self.theme_cards(b, cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion", "transition_fx"], cx);
-        self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_motion", "backdrop_palette"], cx);
+        self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_tone", "backdrop_motion", "backdrop_palette"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
@@ -63,6 +63,10 @@ impl Settings {
                     ("spin", "backdrop_spin"),
                 ]),
                 self.prefs.backdrop_mode.clone(),
+            ),
+            "backdrop_tone" => Ctl::Choice(
+                opts(&[("auto", "backdrop_tone_auto"), ("light", "backdrop_tone_light"), ("dark", "backdrop_tone_dark")]),
+                self.prefs.backdrop_tone.clone(),
             ),
             // The light field has no motion setting or inks of its own.
             "backdrop_motion" | "backdrop_palette" if self.prefs.backdrop_mode == "heartbeat" => Ctl::Off(i18n::t("backdrop_dots_only").to_string()),
@@ -137,6 +141,10 @@ impl Settings {
             ("backdrop_palette", Val::Pick(p)) => {
                 self.prefs.backdrop_palette = p.clone();
                 self.row_work(id, None, cx, move || prefs::set("backdrop_palette", json!(p)), |_, _| {});
+            }
+            ("backdrop_tone", Val::Pick(t)) => {
+                self.prefs.backdrop_tone = t.clone();
+                self.row_work(id, None, cx, move || prefs::set("backdrop_tone", json!(t)), |_, _| {});
             }
             // The shell reads both keys from settings.json and redraws when it changes (os-ui look `watch`).
             ("companion", Val::Pick(c)) => {
