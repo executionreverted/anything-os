@@ -1616,6 +1616,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fend-core"
+version = "1.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bf10938a7681e32b5b7d82ada720a04837f120e671c1e653309053e92c9e1e2"
+
+[[package]]
 name = "filedescriptor"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3918,6 +3924,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-calc"
+version = "0.1.0"
+dependencies = [
+ "fend-core",
+]
+
+[[package]]
 name = "os-genui"
 version = "0.1.0"
 dependencies = [
@@ -3925,6 +3938,7 @@ dependencies = [
  "gpui-pre",
  "image",
  "log",
+ "os-calc",
  "os-ui",
  "serde_json",
  "sha2",

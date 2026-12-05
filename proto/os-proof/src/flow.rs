@@ -294,7 +294,8 @@ fn place(c: &mut Composer, el: &Value, x: f32, y: &mut f32, width: f32, bottom: 
         }
         "Glyph" => {
             // `scale` is the dot diameter; without it the glyph fills the room it has.
-            let rows = el["props"]["bitmap"].as_array().map_or(1, |a| a.len().clamp(1, 16)) as f32;
+            // Its bitmap's rows, or the weather glyph's (os-genui glyph::rows).
+            let rows = os_genui::glyph::rows(el).len().clamp(1, 16) as f32;
             let h = num(el, "scale").map_or(room, |s| rows * s * 1.5 * k).min(room);
             c.glyph(at(0.0, h), el).h
         }
