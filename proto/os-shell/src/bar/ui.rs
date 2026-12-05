@@ -451,7 +451,8 @@ pub fn line(left: impl IntoElement, right: impl IntoElement) -> Div {
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(left))
+        // A left side too long for the row ends in an ellipsis (it was cut mid-letter).
+        .child(div().flex_1().min_w_0().truncate().child(left))
         .child(div().flex_none().flex().items_center().gap(px(8.0)).child(right))
 }
 
