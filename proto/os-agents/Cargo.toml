@@ -20,3 +20,10 @@ log = "0.4"
 async-channel = "2"
 # Bays (os-bay): the bays section of the Live view.
 os-bay = { path = "../os-bay" }
+
+# The offscreen shots (`cargo test shot -- --ignored`): GPUI headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"

@@ -26,6 +26,8 @@ mod sheet;
 mod signin;
 mod usage;
 mod worker;
+#[cfg(test)]
+mod shot;
 
 use gpui::{
     div, prelude::*, px, rgba, size, AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, ScrollStrategy, SharedString,
@@ -533,7 +535,7 @@ impl Hub {
         kit::title_strip(focused)
             .when(!narrow, |d| d.child(kit::doc_name(Icon::Bot, t("agents"))))
             .when(working > 0, |d| {
-                d.child(div().flex_none().flex().items_center().gap(px(6.0)).child(icon(Icon::Loader, 12.0, style::text())).child(label(format!("{working} {}", t("working")), style::text())))
+                d.child(div().flex_none().flex().items_center().gap(px(6.0)).child(icon(Icon::Loader, 12.0, style::text())).child(label(format!("{working} {}", t("working").to_lowercase()), style::text())))
             })
             .child(kit::spacer())
             .child(

@@ -81,7 +81,7 @@ pub fn t(key: &'static str) -> &'static str {
         "yesterday" => ("Yesterday", "Dün"),
         "days_14" => ("Last 14 days", "Son 14 gün"),
         "usage_14" => ("Usage, last 14 days", "Kullanım, son 14 gün"),
-        "tokens" => ("Tokens", "Token"),
+        "tokens" => ("tokens", "token"),
         "no_usage" => ("No usage", "Kullanım yok"),
         "recent" => ("Recent", "Son oturumlar"),
         "context" => ("Context", "Bağlam"),
@@ -94,11 +94,11 @@ pub fn t(key: &'static str) -> &'static str {
         "win_week_opus" => ("Week, opus", "Hafta, opus"),
         "win_week_sonnet" => ("Week, sonnet", "Hafta, sonnet"),
         "resets_in" => ("Resets in", "Sıfırlanmasına"),
-        "unit_d" => ("D", "G"),
-        "unit_h" => ("H", "Sa"),
-        "unit_m" => ("M", "Dk"),
-        "unit_days" => ("Days", "Gün"),
-        "unit_hours" => ("Hours", "Saat"),
+        "unit_d" => ("d", "g"),
+        "unit_h" => ("h", "sa"),
+        "unit_m" => ("m", "dk"),
+        "unit_days" => ("days", "gün"),
+        "unit_hours" => ("hours", "saat"),
         "limits_wait" => ("Plan usage is read when this page is open.", "Plan kullanımı bu sayfa açıkken okunur."),
         "limits_signin" => ("Sign in to see the plan's usage windows.", "Planın kullanım pencerelerini görmek için oturum aç."),
         "limits_expired" => ("The sign-in expired. Run Claude Code once to renew it.", "Oturumun süresi doldu. Yenilemek için Claude Code'u bir kez çalıştır."),
@@ -116,7 +116,7 @@ pub fn t(key: &'static str) -> &'static str {
         "missing_claude" => ("no ~/.claude/projects and no claude on PATH", "~/.claude/projects yok, PATH'te claude yok"),
         "missing_codex" => ("no ~/.codex/sessions and no codex on PATH", "~/.codex/sessions yok, PATH'te codex yok"),
         "missing_opencode" => ("no ~/.local/share/opencode and no opencode on PATH", "~/.local/share/opencode yok, PATH'te opencode yok"),
-        "msgs" => ("Msg", "Mesaj"),
+        "msgs" => ("msg", "mesaj"),
         "os_title" => ("The OS agent's conversation", "OS ajanının konuşması"),
         "open_to_export" => ("Open a session to export it", "Dışa aktarmak için bir oturum aç"),
         // Live
@@ -143,7 +143,7 @@ pub fn t(key: &'static str) -> &'static str {
         "bay_frozen" => ("Frozen", "Donduruldu"),
         "bay_landed" => ("Landed", "Teslim edildi"),
         "bay_closed" => ("Closed", "Kapandı"),
-        "bay_procs" => ("Proc", "Süreç"),
+        "bay_procs" => ("processes", "süreç"),
         "bay_terminal" => ("Terminal in bay", "Bölmede terminal"),
         "bay_diff" => ("Show diff", "Farkı göster"),
         "bay_land" => ("LAND AS BRANCH bay/NAME", "bay/AD DALI OLARAK TESLİM ET"),
@@ -229,7 +229,7 @@ pub fn t(key: &'static str) -> &'static str {
         "run_where" => ("Run", "Çalıştır"),
         "in_this_app" => ("In this app", "Bu uygulamada"),
         "in_terminal" => ("In a terminal", "Terminalde"),
-        "no_acp" => ("No acp agent for this harness, it runs in a terminal", "Bu araç için acp ajanı yok, terminalde çalışır"),
+        "no_acp" => ("No ACP agent for this harness, it runs in a terminal", "Bu araç için ACP ajanı yok, terminalde çalışır"),
         "sheet_keys" => ("TAB next   ENTER start", "TAB sonraki   ENTER başlat"),
         "bad_model" => ("That model name is not safe", "Bu model adı güvenli değil"),
         "terminal_opened" => ("Started in a terminal", "Terminalde başlatıldı"),
@@ -255,20 +255,20 @@ pub fn t(key: &'static str) -> &'static str {
 
 /// Short month name for day headers.
 pub fn month(m: u32) -> &'static str {
-    const EN: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-    const TR: [&str; 12] = ["OCA", "ŞUB", "MAR", "NİS", "MAY", "HAZ", "TEM", "AĞU", "EYL", "EKİ", "KAS", "ARA"];
+    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const TR: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
     let i = (m.clamp(1, 12) - 1) as usize;
     if lang() == Lang::Tr { TR[i] } else { EN[i] }
 }
 
-/// Compact age: "NOW", "5 MIN", "3 H", "2 D" (tr: "ŞİMDİ", "5 DK", "3 SA", "2 G").
+/// Compact age: "now", "5 min", "3 h", "2 d" (tr: "şimdi", "5 dk", "3 sa", "2 g").
 pub fn age(ms: i64) -> String {
     let s = (ms / 1000).max(0);
     let tr = lang() == Lang::Tr;
     match s {
-        0..=59 => (if tr { "ŞİMDİ" } else { "NOW" }).to_string(),
-        60..=3599 => format!("{} {}", s / 60, if tr { "DK" } else { "MIN" }),
-        3600..=86399 => format!("{} {}", s / 3600, if tr { "SA" } else { "H" }),
-        _ => format!("{} {}", s / 86400, if tr { "G" } else { "D" }),
+        0..=59 => (if tr { "şimdi" } else { "now" }).to_string(),
+        60..=3599 => format!("{} {}", s / 60, if tr { "dk" } else { "min" }),
+        3600..=86399 => format!("{} {}", s / 3600, if tr { "sa" } else { "h" }),
+        _ => format!("{} {}", s / 86400, if tr { "g" } else { "d" }),
     }
 }

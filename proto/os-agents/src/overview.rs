@@ -24,7 +24,7 @@ fn shade(h: Harness) -> gpui::Rgba {
     }
 }
 
-/// "2H 10M", "3D 4H", "12M": time until `ms`.
+/// "2h 10m", "3d 4h", "12m": time until `ms`.
 pub fn left(ms: i64) -> String {
     let m = ((ms - now_ms()).max(0) + 59_999) / 60_000;
     let (d, h, mm) = (m / 1440, (m % 1440) / 60, m % 60);
@@ -152,13 +152,22 @@ impl Hub {
                 }),
             )
         });
-        let figure = |k: &'static str, v: String| div().flex().flex_col().gap(px(3.0)).child(label(t(k), style::faint())).child(div().font_family(style::mono()).text_size(px(13.0)).text_color(style::text()).child(v));
+        // Tokens, and the cost under them where there is one, so a narrow card never runs out at the right.
+        let figure = |k: &'static str, c: &usage::Cost| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(label(t(k), style::faint()))
+                .child(div().font_family(style::mono()).text_size(px(13.0)).text_color(style::text()).child(usage::tokens(c.tokens.total())))
+                .when(a.has_cost, |d| d.child(div().font_family(style::mono()).text_size(px(12.0)).text_color(style::muted()).child(usage::money(c.usd, "USD"))))
+        };
         let today = a.today();
         let period = a.period();
         div()
             .id(SharedString::from(format!("acct-{}", h.slug())))
             .w(px(w))
-            .h(px(CARD_H))
+            .min_h(px(CARD_H))
             .flex_none()
             .p(px(16.0))
             .flex()
@@ -188,7 +197,7 @@ impl Hub {
             )
             .child(div().h(px(30.0)).flex().items_center().gap(px(8.0)).child(label(state, if matches!(a.signin, SignIn::Yes | SignIn::ApiKey) && a.installed { style::text() } else { style::muted() })).child(div().flex_1()).children(key))
             .child(div().flex_1().flex().flex_col().gap(px(12.0)).children(body))
-            .child(div().flex().gap(px(20.0)).child(figure("today", amount(a, &today))).child(figure("days_14", amount(a, &period))))
+            .child(div().flex().gap(px(20.0)).child(figure("today", &today)).child(figure("days_14", &period)))
             .into_any_element()
     }
 

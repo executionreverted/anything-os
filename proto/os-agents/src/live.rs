@@ -202,25 +202,18 @@ impl Hub {
 
     pub fn render_live(&self, cx: &mut Context<Self>) -> Div {
         let body: AnyElement = if self.snap.live.is_empty() {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .child(label(if self.loaded { t("none_running") } else { t("scanning") }, style::muted()))
-                .child(label(t("none_running_sub"), style::faint()))
-                .into_any_element()
+            div().flex_1().flex().child(os_ui::kit::empty(os_ui::dotmatrix::AGENT, if self.loaded { t("none_running") } else { t("scanning") }, t("none_running_sub"), None)).into_any_element()
         } else {
             let now = now_ms();
             let cards: Vec<AnyElement> = self.snap.live.iter().enumerate().map(|(i, l)| self.card(i, l, now, cx)).collect();
-            div().id("live-cards").flex_1().min_h_0().overflow_y_scroll().p(px(INNER)).flex().flex_wrap().content_start().gap(px(GAP)).children(cards).into_any_element()
+            // The cards take the room they need, so the bays follow them instead of waiting at the foot.
+            div().id("live-cards").flex_initial().min_h_0().overflow_y_scroll().p(px(INNER)).flex().flex_wrap().content_start().gap(px(GAP)).children(cards).into_any_element()
         };
         let working = self.snap.live.iter().filter(|l| l.activity == Activity::Working).count();
         div().absolute().top(px(PAD)).left(px(PAD)).right(px(PAD)).bottom(px(PAD)).flex().flex_col().child(
             module()
-                .flex_1()
+                .when(self.snap.live.is_empty(), |d| d.flex_1())
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .child(
@@ -235,7 +228,7 @@ impl Hub {
                         .border_color(style::edge())
                         .child(icon(Icon::Sparkles, 14.0, style::muted()))
                         .child(label(t("running_now"), style::muted()))
-                        .child(label(if self.snap.live.is_empty() { String::new() } else { format!("{}  {} {}", self.snap.live.len(), working, t("working")) }, style::faint()))
+                        .child(label(if self.snap.live.is_empty() { String::new() } else { format!("{}  {} {}", self.snap.live.len(), working, t("working").to_lowercase()) }, style::faint()))
                         .child(div().flex_1())
                         .child(label(t("live_keys"), style::faint())),
                 )

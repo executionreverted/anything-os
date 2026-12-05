@@ -455,7 +455,8 @@ impl Hub {
         let search = div()
             .id("search")
             .flex_1()
-            .min_w(px(120.0))
+            .min_w(px(150.0))
+            .overflow_hidden()
             .max_w(px(420.0))
             .h(px(30.0))
             .px(px(10.0))
@@ -469,7 +470,7 @@ impl Hub {
             .cursor_text()
             .child(icon(Icon::Search, 14.0, if self.searching { style::text() } else { style::faint() }))
             .child(if self.filter.is_empty() {
-                label(t("search_ph"), style::faint()).into_any_element()
+                label(t("search_ph"), style::faint()).min_w_0().truncate().into_any_element()
             } else {
                 // The text with its caret (solid, no blink) while searching, and the selection washed.
                 self.filter
@@ -618,18 +619,8 @@ impl Hub {
         self.list_top = PAD + strip_h + 1.0 + BAR_H;
         let bar = self.render_bar(cx);
         let menu = self.project_menu_el(cx);
-        let empty = |big: String, small: Option<&'static str>| {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .child(label(big, style::muted()))
-                .children(small.map(|s| label(s, style::faint())))
-                .into_any_element()
-        };
+        // The kit's empty state: the agent glyph, the line, what to do.
+        let empty = |big: String, small: Option<&'static str>| div().flex_1().flex().child(os_ui::kit::empty(os_ui::dotmatrix::AGENT, big, small.unwrap_or(""), None)).into_any_element();
         let body: AnyElement = if !self.loaded {
             empty(t("scanning").into(), None)
         } else if self.rows.is_empty() {
