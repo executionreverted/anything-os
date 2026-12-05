@@ -14,13 +14,26 @@ pub fn slug_ok(id: &str) -> bool {
 /// Checks an id the agent wants to write to.
 pub fn writable_id(id: &str) -> Result<(), String> {
     if !slug_ok(id) {
-        return Err("id must contain only lowercase letters, digits and dashes (e.g. server-status)".into());
+        return Err(format!("id must contain only lowercase letters, digits and dashes (e.g. server-status); received {id:?}"));
     }
     // ~/artifacts/docs holds the scrolls (os-docs), not a tile.
     if id == os_docs::RESERVED {
         return Err(format!("the id {id} is reserved; pick another"));
     }
     Ok(())
+}
+
+/// What the agent passed as `id`, for an error: the string, another kind of value, or the argument names
+/// when there was no id at all.
+pub fn received_id(args: &Value) -> String {
+    match args.get("id") {
+        Some(Value::String(s)) => format!("{s:?}"),
+        Some(v) if !v.is_null() => format!("{} (not a string)", v.to_string().chars().take(80).collect::<String>()),
+        _ => match args.as_object() {
+            Some(o) if !o.is_empty() => format!("no id (the arguments were: {})", o.keys().cloned().collect::<Vec<_>>().join(", ")),
+            _ => "no id (no arguments)".into(),
+        },
+    }
 }
 
 pub fn dir(id: &str) -> PathBuf {

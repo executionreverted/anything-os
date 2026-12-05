@@ -283,7 +283,7 @@ impl Shell {
                 cx.listener(move |this, _e, _w, cx| {
                     // Data-bound tiles refetch on their own; only plain tiles need the agent.
                     if !this.sources.refresh_now(&id_ref) {
-                        this.user_prompt(format!("Refresh the '{title_ref}' tile (id: {id_ref}) with up-to-date data."));
+                        this.user_prompt(crate::menu::refresh_prompt(&title_ref, &id_ref));
                     }
                     cx.stop_propagation();
                     cx.notify();

@@ -197,6 +197,16 @@ pub fn local_action(id: &str, step: Local) -> Action {
     }
 }
 
+/// The prompt that asks the agent to refresh a plain tile: the id quoted exactly as the tile has it, so
+/// the agent passes that string as render_ui's or tile_patch's `id` (never the title or the file path).
+pub fn refresh_prompt(title: &str, id: &str) -> String {
+    let title = if title.trim().is_empty() { id } else { title.trim() };
+    format!(
+        "Refresh the tile \"{title}\" with up-to-date data. Its id is \"{id}\": pass exactly id: \"{id}\" to \
+         tile_patch or render_ui, keeping its size and place."
+    )
+}
+
 /// Parses agent-defined items (unknown shapes are skipped). On a tile (`tile` = its id) a prompt
 /// references the tile and `refresh` refreshes it; an element's menu has no tile of its own.
 pub fn from_json(v: &Value, tile: Option<&str>) -> Vec<Item> {
@@ -403,7 +413,7 @@ impl Shell {
             Action::Refresh(id) => {
                 if !self.sources.refresh_now(&id) {
                     let title = self.canvas.views.get(&id).map(|v| v.title.clone()).unwrap_or_default();
-                    self.user_prompt(format!("Refresh the '{title}' tile (id: {id}) with up-to-date data."));
+                    self.user_prompt(refresh_prompt(&title, &id));
                 }
             }
             Action::Resize(id) => self.cycle_size(&id),
@@ -819,6 +829,14 @@ fn mix(a: Bounds<gpui::Pixels>, b: Bounds<gpui::Pixels>, t: f32) -> Bounds<gpui:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_prompt_quotes_the_exact_id() {
+        let p = refresh_prompt("Life", "life");
+        assert!(p.contains("id: \"life\""), "{p}");
+        assert!(p.starts_with("Refresh the tile \"Life\""), "{p}");
+        assert!(refresh_prompt("", "ws-dev-notes").contains("tile \"ws-dev-notes\""));
+    }
 
     fn menu(items: Vec<Item>) -> Menu {
         Menu { part: Part::Desktop, x: 0.0, y: 0.0, title: String::new(), items, hover: None, instances: None, edit: None, rect: None, slab: Slab::new(), clock: Clock::new(), opened: Instant::now(), moving: false }

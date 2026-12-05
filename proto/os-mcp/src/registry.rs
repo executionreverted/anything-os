@@ -58,8 +58,15 @@ pub fn list() -> Value {
     json!(tools)
 }
 
+/// Some agents send the arguments as one JSON string; the tools read an object.
+fn unstring(args: &Value) -> Option<Value> {
+    args.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object)
+}
+
 /// Runs a tool. Past the turn's soft budget every result (an error too) ends with the BUDGET nudge.
 pub fn call(name: &str, args: &Value) -> Outcome {
+    let parsed = unstring(args);
+    let args = parsed.as_ref().unwrap_or(args);
     let nudge = crate::turnlog::note_call(name);
     let out = match all().into_iter().find(|t| t.name == name) {
         Some(t) => (t.run)(args),
@@ -88,4 +95,16 @@ pub fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
 /// An object schema with the given properties and required keys.
 pub fn object(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_sent_as_a_string_are_read_as_the_object() {
+        assert_eq!(unstring(&json!("{\"id\": \"life\"}")), Some(json!({ "id": "life" })));
+        assert_eq!(unstring(&json!({ "id": "life" })), None);
+        assert_eq!(unstring(&json!("life")), None);
+    }
 }

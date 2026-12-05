@@ -423,6 +423,12 @@ pub(crate) fn prepare(args: &Value) -> Result<Prepared, String> {
     let args = &owned;
     let (id, id_fixed) = normalize_id(arg(args, "id"));
     let id = id.as_str();
+    if !artifact::slug_ok(id) {
+        return Err(format!(
+            "id must contain only lowercase letters, digits and dashes (e.g. server-status); received {}",
+            artifact::received_id(args)
+        ));
+    }
     writable_id(id)?;
     let (workspace, ws_note) = workspaces::check_render(id, args)?;
     if artifact::kind(id).as_deref() == Some("deck") && opt(args, "replace_kind").and_then(Value::as_bool) != Some(true) {
@@ -1085,6 +1091,26 @@ fn list_ui(args: &Value) -> Outcome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bad_id_error_names_what_the_agent_sent() {
+        let err = |args: Value| prepare(&args).err().unwrap();
+        assert!(err(json!({ "title": "Life", "spec": {} })).contains("received no id (the arguments were: spec, title)"));
+        assert!(err(json!({ "id": "''", "title": "Life" })).contains("received \"''\""));
+        assert!(err(json!({ "id": ["life"], "title": "Life" })).contains("received [\"life\"] (not a string)"));
+        assert!(err(json!({})).contains("received no id (no arguments)"));
+    }
+
+    #[test]
+    fn the_id_under_another_name_is_the_id() {
+        let mut fixes = crate::autofix::Fixes::default();
+        let mut a = json!({ "tile_id": "life", "title": "Life" });
+        crate::autofix::args(&mut a, &mut fixes);
+        assert_eq!(a["id"], "life");
+        let mut a = json!({ "id": 7 });
+        crate::autofix::args(&mut a, &mut fixes);
+        assert_eq!(a["id"], "7");
+    }
 
     #[test]
     fn views_are_checked_at_their_own_size() {

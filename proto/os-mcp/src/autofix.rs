@@ -405,6 +405,17 @@ pub fn items_cap(items: &mut Value, what: &str, fixes: &mut Fixes) {
 
 /// The tile's own arguments: a size, material or salience in the wrong case, `every` as a string.
 pub fn args(args: &mut Value, fixes: &mut Fixes) {
+    // The id under another name, or as a number: the tile's id all the same.
+    if !args.get("id").is_some_and(Value::is_string) {
+        let alias = ["tile_id", "tileId"].into_iter().find_map(|k| args.get(k).and_then(Value::as_str).map(|v| (k, v.to_string())));
+        if let Some((k, v)) = alias {
+            fixes.note(format!("{k}->id"));
+            args["id"] = json!(v);
+        } else if let Some(n) = args.get("id").filter(|v| v.is_number()).map(Value::to_string) {
+            fixes.note(format!("id {n}->\"{n}\""));
+            args["id"] = json!(n);
+        }
+    }
     for (key, allowed) in [("size", crate::tiles::SIZES), ("material", crate::tiles::MATERIALS), ("salience", crate::tiles::SALIENCE)] {
         let Some(s) = args.get(key).and_then(Value::as_str).map(str::to_string) else { continue };
         let folded = s.trim().to_lowercase().replace(['×', '*', ' '], "x");
