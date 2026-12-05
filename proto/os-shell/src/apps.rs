@@ -16,17 +16,32 @@ pub struct App {
     pub class: &'static str,
     /// sh command line that starts it.
     pub cmd: &'static str,
-    pub icon: [u8; 7],
+    /// Its dot glyph's icon name, drawn like the workspace logos (bar/dotlogo.rs: a hand-drawn glyph,
+    /// else the line icon rasterised into the 7x7 grid).
+    pub glyph: &'static str,
+}
+
+/// The dot glyph of an icon name: dotlogo's hand-drawn one (also for names no line icon has, such as
+/// the globe), else the workspace logos' way (the bar's own glyph, the line icon rasterised).
+pub(crate) fn glyph_rows(name: &str) -> Option<crate::bar::ui::Rows> {
+    crate::bar::dotlogo::hand(name).or_else(|| crate::bar::wstabs::logo_rows(name))
+}
+
+impl App {
+    /// The key's 7x7 dot glyph (one dot if the name has none, never on a shipped key: see the tests).
+    pub(crate) fn rows(&self) -> crate::bar::ui::Rows {
+        glyph_rows(self.glyph).unwrap_or([0, 0, 0, 0b0001000, 0, 0, 0])
+    }
 }
 
 pub const APPS: &[App] = &[
     // The app catalog: the launcher grows out of the Island (launcher.rs); pressing the key again closes it.
-    App { id: "catalog", label_key: "app_catalog", key_label: "key_catalog", class: "", cmd: "", icon: [0b1001001, 0b0000000, 0b0000000, 0b1001001, 0b0000000, 0b0000000, 0b1001001] },
-    App { id: "terminal", label_key: "app_terminal", key_label: "key_terminal", class: "os-terminal", cmd: "os-term", icon: [0b0000000, 0b0100000, 0b0010000, 0b0001000, 0b0010000, 0b0100111, 0b0000000] },
-    App { id: "browser", label_key: "app_browser", key_label: "key_browser", class: "firefox", cmd: "firefox", icon: [0b0011100, 0b0101010, 0b1111111, 0b1010101, 0b1111111, 0b0101010, 0b0011100] },
-    App { id: "files", label_key: "app_files", key_label: "key_files", class: "os-files", cmd: "os-files", icon: [0b0000000, 0b1110000, 0b1111111, 0b1000001, 0b1000001, 0b1111111, 0b0000000] },
-    App { id: "settings", label_key: "app_settings", key_label: "key_settings", class: "os-settings", cmd: "os-settings", icon: [0b0010100, 0b0111110, 0b1100011, 0b1101011, 0b1100011, 0b0111110, 0b0010100] },
-    App { id: "agents", label_key: "app_agents", key_label: "key_agents", class: "os-agents", cmd: "os-agents", icon: [0b0111110, 0b1000001, 0b1010101, 0b1000001, 0b0111110, 0b0110000, 0b0100000] },
+    App { id: "catalog", label_key: "app_catalog", key_label: "key_catalog", class: "", cmd: "", glyph: "layout-grid" },
+    App { id: "terminal", label_key: "app_terminal", key_label: "key_terminal", class: "os-terminal", cmd: "os-term", glyph: "terminal" },
+    App { id: "browser", label_key: "app_browser", key_label: "key_browser", class: "firefox", cmd: "firefox", glyph: "globe" },
+    App { id: "files", label_key: "app_files", key_label: "key_files", class: "os-files", cmd: "os-files", glyph: "folder" },
+    App { id: "settings", label_key: "app_settings", key_label: "key_settings", class: "os-settings", cmd: "os-settings", glyph: "settings" },
+    App { id: "agents", label_key: "app_agents", key_label: "key_agents", class: "os-agents", cmd: "os-agents", glyph: "bot" },
 ];
 
 /// Hyprland's minimized windows live on this hidden special workspace (os-ctl minimize / restore).
@@ -317,14 +332,34 @@ pub fn spawn(cmd: &str) {
     }
 }
 
-pub(crate) fn icon(bits: [u8; 7], on: gpui::Rgba) -> gpui::Div {
-    let d = 3.0;
-    div().flex().flex_col().gap(px(1.6)).children(bits.into_iter().map(move |row| {
-        div().flex().gap(px(1.6)).children((0..7).rev().map(move |b| {
-            div().size(px(d)).rounded_full().bg(if row & (1 << b) != 0 { on } else { gpui::rgba(0x00000000) })
-        }))
-    }))
+/// A dock key's glyph: the 7x7 rows in one canvas, 3 px dots on a 5 px pitch (whole pixels, like the
+/// bar's glyphs, so every dot covers the same pixels).
+pub(crate) fn icon(rows: crate::bar::ui::Rows, on: gpui::Rgba) -> impl IntoElement {
+    use gpui::{canvas, fill, point, size, Bounds};
+    const DOT: f32 = 3.0;
+    const STEP: f32 = 5.0;
+    canvas(
+        |_, _, _| {},
+        move |b: Bounds<gpui::Pixels>, _, window, _| {
+            let s = window.scale_factor();
+            let snap = |v: gpui::Pixels| px((f32::from(v) * s).round() / s);
+            let (x0, y0) = (snap(b.origin.x), snap(b.origin.y));
+            for (r, row) in rows.iter().enumerate() {
+                for c in 0..7 {
+                    if row & (1u8 << (6 - c)) != 0 {
+                        let o = point(x0 + px(c as f32 * STEP), y0 + px(r as f32 * STEP));
+                        window.paint_quad(fill(Bounds::new(o, size(px(DOT), px(DOT))), on).corner_radii(px(DOT / 2.0)));
+                    }
+                }
+            }
+        },
+    )
+    .flex_none()
+    .size(px(ICON_SIDE))
 }
+
+/// The side of a dock key's glyph.
+pub(crate) const ICON_SIDE: f32 = 3.0 + 6.0 * 5.0;
 
 /// Key geometry: a 52px face standing on a 3px plinth (pressing moves the face 2px down).
 pub const KEY: f32 = 52.0;
@@ -353,7 +388,7 @@ impl Shell {
             .when(app.id == "catalog" && self.island.launcher.open, |d| d.bg(style::key_hover()))
             // Lit top edge, like the tiles.
             .child(div().absolute().top_0().left(px(12.0)).right(px(12.0)).h(px(1.0)).bg(style::bevel()))
-            .child(icon(app.icon, style::text()))
+            .child(icon(app.rows(), style::text()))
             .when(windows > 0, |d| d.child(led(6.0)))
             .when(windows > 1, |d| d.child(led(13.0)))
             .when(shelved > 0, |d| {
@@ -480,8 +515,23 @@ pub(crate) fn instance_rows(windows: &[OpenWindow]) -> Vec<(String, OpenWindow)>
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot};
+    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot, APPS};
     use serde_json::json;
+
+    #[test]
+    fn every_dock_key_is_a_dot_glyph_like_the_workspace_logos() {
+        for app in APPS {
+            let rows = super::glyph_rows(app.glyph).unwrap_or_else(|| panic!("{}: {} has no dot glyph", app.id, app.glyph));
+            assert_eq!(app.rows(), rows);
+            let lit: u32 = rows.iter().map(|r| r.count_ones()).sum();
+            assert!((6..=40).contains(&lit), "{}: {lit} dots", app.id);
+            let art: Vec<String> = rows.iter().map(|r| (0..7).map(|c| if r & (1 << (6 - c)) != 0 { '#' } else { '.' }).collect()).collect();
+            println!("{}\n{}\n", app.id, art.join("\n"));
+        }
+        // The terminal is the workspace dropdown's `>_`.
+        let term = APPS.iter().find(|a| a.id == "terminal").unwrap();
+        assert_eq!(term.rows(), crate::bar::dotlogo::hand("terminal").unwrap());
+    }
 
     #[test]
     fn windows_over_a_rect_of_the_dock_surface() {

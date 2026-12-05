@@ -36,6 +36,12 @@ const HAND: &[(&str, Rows)] = &[
     ("star", [0b0001000, 0b0011100, 0b1111111, 0b0111110, 0b0011100, 0b0110110, 0b0100010]),
     // An envelope and its flap.
     ("mail", [0b1111111, 0b1100011, 0b1010101, 0b1001001, 0b1000001, 0b1000001, 0b1111111]),
+    // A globe: its rim, the equator and two meridians (the browser's dock key; no line icon has it).
+    ("globe", [0b0011100, 0b0101010, 0b1111111, 0b1010101, 0b1111111, 0b0101010, 0b0011100]),
+    // A gear: teeth round a hub (the rasterised one is a lattice at seven dots).
+    ("settings", [0b0010100, 0b0111110, 0b1100011, 0b1101011, 0b1100011, 0b0111110, 0b0010100]),
+    // A robot's head: the antenna, two eyes, the jaw.
+    ("bot", [0b0001000, 0b0111110, 0b1000001, 0b1010101, 0b1000001, 0b0111110, 0b0100010]),
 ];
 
 /// The hand-drawn glyph of an icon name, if it has one.

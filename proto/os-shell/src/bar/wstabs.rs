@@ -767,7 +767,7 @@ impl Bar {
         let hovered = self.ws_tabs.peek_window.as_deref() == Some(w.address.as_str());
         let mark = |ink: Rgba| -> Option<AnyElement> {
             match app {
-                Some(a) if ww >= GLYPH + 6.0 && hh >= GLYPH + 6.0 => Some(glyph(a.icon, a.icon, ink, dim()).into_any_element()),
+                Some(a) if ww >= GLYPH + 6.0 && hh >= GLYPH + 6.0 => Some(glyph(a.rows(), a.rows(), ink, dim()).into_any_element()),
                 _ if ww >= 10.0 && hh >= 12.0 => Some(
                     div()
                         .font_family(style::mono())

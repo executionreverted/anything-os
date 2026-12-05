@@ -1225,7 +1225,7 @@ impl Shell {
         let (x, y, rw, rh) = r;
         let app = self.overview_app(&w.class);
         let icon = match APPS.iter().find(|a| !a.class.is_empty() && w.class.to_lowercase().contains(a.class)) {
-            Some(a) => mini_icon(a.icon, ink).into_any_element(),
+            Some(a) => mini_icon(a.rows(), ink).into_any_element(),
             None => mono(9.0, ink, app.chars().next().map(|c| c.to_string()).unwrap_or_default().upper()).into_any_element(),
         };
         let title = if w.title.trim().is_empty() { app } else { w.title.clone() };

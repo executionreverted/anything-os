@@ -203,7 +203,7 @@ impl Shell {
         let name = app.as_ref().map_or_else(|| w.class.rsplit('.').next().unwrap_or(&w.class).to_string(), |e| e.name.clone());
         let icon = match (app.and_then(|e| e.icon.clone()), apps::APPS.iter().find(|a| w.of_class(a.class))) {
             (Some(path), _) => img(path).size(px(ICON)).with_fallback(dot).into_any_element(),
-            (None, Some(key)) => apps::icon(key.icon, ink).into_any_element(),
+            (None, Some(key)) => apps::icon(key.rows(), ink).into_any_element(),
             (None, None) => dot(),
         };
         (name, icon)
