@@ -73,7 +73,7 @@ impl Layout {
     }
 
     pub fn bin_link(&self, name: &str) -> PathBuf {
-        self.path("/usr/local/bin").join(name)
+        self.path(&crate::prefix::bin(name))
     }
 
     pub fn bin_target(&self, name: &str) -> PathBuf {

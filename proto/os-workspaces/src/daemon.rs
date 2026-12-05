@@ -72,7 +72,7 @@ fn supervise_loop(paths: &Paths, hypr: &Hypr) -> i32 {
         util::log(paths, "supervisor: no hyprland.lock; exiting");
         return 1;
     };
-    let exe = std::env::current_exe().unwrap_or_else(|_| crate::paths::INSTALLED_EXE.into());
+    let exe = std::env::current_exe().unwrap_or_else(|_| crate::paths::installed_exe().into());
     let mut starts: VecDeque<Instant> = VecDeque::new();
     util::log(paths, &format!("supervisor started (compositor pid {pid})"));
     loop {

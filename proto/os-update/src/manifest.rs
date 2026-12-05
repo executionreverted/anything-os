@@ -156,7 +156,7 @@ impl Manifest {
             }
             // A program and a rootfs script must not both claim /usr/local/bin/<name>.
             let dest = match t {
-                Target::Bin(n) => format!("usr/local/bin/{n}"),
+                Target::Bin(n) => crate::prefix::bin(n).trim_start_matches('/').to_string(),
                 Target::Rootfs(r) => r.to_string(),
             };
             if !dests.insert(dest) {

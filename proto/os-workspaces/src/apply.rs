@@ -18,7 +18,7 @@ pub fn self_exe() -> String {
         .ok()
         .and_then(|p| p.to_str().map(String::from))
         .filter(|p| dsp::exe_ok(p))
-        .unwrap_or_else(|| paths::INSTALLED_EXE.to_string())
+        .unwrap_or_else(paths::installed_exe)
 }
 
 fn relaunch_ok(policy: Relaunch, last: Option<&String>, today: &str) -> bool {

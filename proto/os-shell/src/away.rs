@@ -387,7 +387,7 @@ pub(crate) fn screensaver(settings: &serde_json::Value) -> Screensaver {
 }
 
 fn saver_binary() -> PathBuf {
-    let installed = PathBuf::from("/usr/local/bin/os-backdrop");
+    let installed = PathBuf::from(crate::prefix::bin("os-backdrop"));
     if installed.exists() { installed } else { PathBuf::from("os-backdrop") }
 }
 

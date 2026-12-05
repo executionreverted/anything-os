@@ -189,7 +189,7 @@ pub fn start(_tx: Sender<Msg>) {}
 /// The binary allowed to talk to the socket (`OS_SHELL_CTL_EXE` for a test copy of os-ws).
 #[cfg(unix)]
 fn allowed_exe() -> PathBuf {
-    std::env::var_os("OS_SHELL_CTL_EXE").filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(os_wsfiles::OS_WS))
+    std::env::var_os("OS_SHELL_CTL_EXE").filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(os_wsfiles::os_ws)
 }
 
 /// Peer check right at accept (the sender exits soon after writing): same uid, os-ws binary.

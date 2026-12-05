@@ -39,7 +39,7 @@ fn state_dir() -> PathBuf {
 }
 
 fn os_ws_bin() -> PathBuf {
-    std::env::var_os("OS_WS_BIN").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-ws"))
+    std::env::var_os("OS_WS_BIN").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(crate::prefix::bin("os-ws")))
 }
 
 fn read_defs(path: &Path) -> Value {

@@ -13,7 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const ROOT_HELPER: &str = "/usr/local/sbin/os-update-root";
+pub fn root_helper() -> String {
+    crate::prefix::helper("os-update-root")
+}
 
 pub struct Ctx {
     pub layout: Layout,
@@ -213,7 +215,7 @@ impl Priv {
     }
 
     fn pkexec(args: &[&str]) -> Res<String> {
-        let out = Command::new("pkexec").arg(ROOT_HELPER).args(args).stdin(Stdio::null()).output().map_err(|e| format!("pkexec: {e}"))?;
+        let out = Command::new("pkexec").arg(root_helper()).args(args).stdin(Stdio::null()).output().map_err(|e| format!("pkexec: {e}"))?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }

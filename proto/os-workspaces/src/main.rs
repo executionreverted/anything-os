@@ -4,6 +4,8 @@
 //! launch dwell, compose requests to the shell after the compose dwell, staleness, change detection);
 //! every other subcommand is a short CLI call. See `os-ws help`.
 
+#[path = "../../prefix.rs"]
+mod prefix;
 mod apply;
 mod cli;
 mod ctl;

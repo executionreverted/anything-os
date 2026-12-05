@@ -111,7 +111,7 @@ pub fn sink(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let exe = std::env::current_exe().unwrap_or_else(|_| crate::paths::INSTALLED_EXE.into());
+    let exe = std::env::current_exe().unwrap_or_else(|_| crate::paths::installed_exe().into());
     let append = |file: &Option<String>, text: &str| {
         if let Some(f) = file {
             if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(f) {

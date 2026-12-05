@@ -19,6 +19,8 @@
 //!
 //! `--prefix DIR` runs against a fake root (dry runs and tests: nothing is restarted, no pkexec);
 //! `--health-cmd CMD` (only with --prefix) replaces the session health check.
+#[path = "../../prefix.rs"]
+mod prefix;
 mod bundle;
 mod client;
 mod config;
@@ -195,7 +197,7 @@ fn system_apply() -> Res<String> {
     if !ok {
         return Ok("nothing changed".into());
     }
-    let status = std::process::Command::new("pkexec").args([client::ROOT_HELPER, "system-upgrade"]).status().map_err(|e| format!("pkexec: {e}"))?;
+    let status = std::process::Command::new("pkexec").args([client::root_helper().as_str(), "system-upgrade"]).status().map_err(|e| format!("pkexec: {e}"))?;
     if status.success() {
         Ok("system upgraded".into())
     } else {

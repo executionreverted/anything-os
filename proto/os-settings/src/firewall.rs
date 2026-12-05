@@ -5,7 +5,9 @@
 use crate::sys::{run_for, CmdErr};
 
 pub const STATE: &str = "/var/lib/os/firewall";
-const HELPER: &str = "/usr/local/sbin/os-firewall";
+fn helper() -> String {
+    crate::prefix::helper("os-firewall")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Firewall {
@@ -26,7 +28,7 @@ pub fn parse(line: &str) -> Option<Firewall> {
 }
 
 pub fn set_ssh(on: bool) -> Result<(), CmdErr> {
-    run_for("pkexec", &[HELPER, "ssh", if on { "on" } else { "off" }], 120).map(|_| ())
+    run_for("pkexec", &[helper().as_str(), "ssh", if on { "on" } else { "off" }], 120).map(|_| ())
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@
 //! workspace compose turns (workspaces.rs). Downloads (media.rs): `os-mcp media-start <audio|video> <url>`,
 //! `os-mcp media-cancel <id>` (the shell's download keys), `os-mcp media-jobs` (the download tiles' data)
 //! and `os-mcp media-run <id>` (a job's own runner). `os-mcp artifacts-list` is the artifacts tile's data.
+#[path = "../../prefix.rs"]
+mod prefix;
 mod agentstate;
 mod artifact;
 mod attic;

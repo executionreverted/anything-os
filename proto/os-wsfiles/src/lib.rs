@@ -21,11 +21,16 @@ mod plates;
 /// Workspace logos: the curated icon names and the custom SVG sanitiser.
 pub mod logo;
 
+#[path = "../../prefix.rs"]
+mod prefix;
+
 /// Installed path of the workspace CLI (`OS_WS_BIN` overrides it for tests).
-pub const OS_WS: &str = "/usr/local/bin/os-ws";
+pub fn os_ws() -> PathBuf {
+    PathBuf::from(prefix::bin("os-ws"))
+}
 
 pub fn os_ws_bin() -> PathBuf {
-    env_path("OS_WS_BIN").unwrap_or_else(|| PathBuf::from(OS_WS))
+    env_path("OS_WS_BIN").unwrap_or_else(os_ws)
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 /// Where the image installs the binary. Dispatches use the path of the running binary instead, so a
 /// test copy under /tmp launches itself.
-pub const INSTALLED_EXE: &str = "/usr/local/bin/os-ws";
+pub fn installed_exe() -> String {
+    crate::prefix::bin("os-ws")
+}
 
 /// Loads `OS_WS_*` overrides from `os-ws.env` next to the binary (or `$OS_WS_ENV_FILE`). A test copy in
 /// /tmp/ws-test/bin uses this so that `os-ws spawn`, started by Hyprland with the compositor's
@@ -75,7 +77,7 @@ impl Paths {
             artifacts: env_path("OS_WS_ARTIFACTS")
                 .or_else(|| env_path("OS_ARTIFACTS"))
                 .unwrap_or_else(|| real_home.join("artifacts")),
-            mcp: env_path("OS_WS_MCP").unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-mcp")),
+            mcp: env_path("OS_WS_MCP").unwrap_or_else(|| PathBuf::from(crate::prefix::bin("os-mcp"))),
             applications: env_path("OS_WS_APPLICATIONS").unwrap_or_else(|| PathBuf::from("/usr/share/applications")),
             attic: env_path("OS_WS_ATTIC").unwrap_or_else(|| real_home.join("attic")),
             logos: env_path("OS_WS_LOGOS_DIR").unwrap_or_else(|| real_home.join(".local/share/os/workspaces/logos")),

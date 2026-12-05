@@ -11,6 +11,8 @@
 //!
 //! `os-settings <section id>` (or OS_SETTINGS_SECTION) opens a section directly; any other argument
 //! starts a search with it. `os-settings key-set|key-test <provider>` are commands (cli.rs).
+#[path = "../../prefix.rs"]
+mod prefix;
 mod account;
 mod agent;
 mod apps;

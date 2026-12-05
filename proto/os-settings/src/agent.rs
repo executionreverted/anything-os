@@ -14,7 +14,9 @@ pub const DEFAULT_AGENT_CMD: &str = "opencode acp";
 pub const DEFAULT_HEARTBEAT: u64 = 600;
 /// The root-owned agent policy and the helper that writes it.
 pub const POLICY_PATH: &str = "/etc/os/agent-policy";
-pub const POLICY_HELPER: &str = "/usr/local/sbin/os-agent-policy";
+pub fn policy_helper() -> String {
+    crate::prefix::helper("os-agent-policy")
+}
 /// ACP commands still taken from agent.json (older installs kept the choice there): only known ones.
 const KNOWN_CMDS: [&str; 3] = ["opencode acp", "claude-code-acp", "codex-acp"];
 
@@ -228,7 +230,7 @@ pub fn load_policy() -> Policy {
 
 /// Sets one policy key as root (pkexec; administrators at the screen pass without a prompt).
 fn set_policy(key: &str, value: &str) -> Result<(), String> {
-    crate::sys::run_for("pkexec", &[POLICY_HELPER, key, value], 120).map(|_| ()).map_err(|e| e.text())
+    crate::sys::run_for("pkexec", &[policy_helper().as_str(), key, value], 120).map(|_| ()).map_err(|e| e.text())
 }
 
 pub fn save_cmd(cmd: &str) -> Result<(), String> {

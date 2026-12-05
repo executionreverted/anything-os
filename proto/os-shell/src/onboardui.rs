@@ -176,7 +176,7 @@ fn settings_bin() -> std::path::PathBuf {
     std::env::var_os("OS_SETTINGS_PATH")
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("os-settings")).filter(|p| p.exists()))
-        .unwrap_or_else(|| "/usr/local/bin/os-settings".into())
+        .unwrap_or_else(|| crate::prefix::bin("os-settings").into())
 }
 
 /// Runs `os-settings ARGS` with `input` on stdin: its first stdout line, or its error.

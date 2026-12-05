@@ -8,6 +8,8 @@
 // - Under Hyprland (Wayland): two layer-shell surfaces, os-desktop (background) and os-dock (top);
 //   elsewhere a single normal window.
 // This file holds the shell state and the agent (ACP) session.
+#[path = "../../prefix.rs"]
+mod prefix;
 mod acp;
 mod agentpolicy;
 mod agenda;
@@ -313,7 +315,7 @@ fn os_mcp_path() -> PathBuf {
         let sibling = std::env::current_exe().ok()?.parent()?.join(exe_name);
         sibling.exists().then_some(sibling)
     });
-    path.unwrap_or_else(|| PathBuf::from("/usr/local/bin/os-mcp"))
+    path.unwrap_or_else(|| PathBuf::from(crate::prefix::bin("os-mcp")))
 }
 
 /// MCP servers handed to the agent: the OS's own tools (os-mcp).
