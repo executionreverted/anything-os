@@ -22,6 +22,7 @@ pub enum Keyed {
 }
 
 /// A one-line field driven by forwarded keys.
+#[derive(Clone)]
 pub struct KeyField {
     buffer: EditBuffer,
     policy: Policy,
@@ -33,9 +34,30 @@ impl Default for KeyField {
     }
 }
 
+/// Two fields are equal when they show the same: the text, the caret and the selection.
+impl PartialEq for KeyField {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text() && self.caret() == other.caret() && self.selection() == other.selection()
+    }
+}
+
+impl std::fmt::Debug for KeyField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = if self.policy.masked { "•".repeat(self.text().chars().count()) } else { self.text().to_string() };
+        f.debug_struct("KeyField").field("text", &text).field("caret", &self.caret()).finish()
+    }
+}
+
 impl KeyField {
     pub fn new() -> Self {
         Self { buffer: EditBuffer::new(), policy: Policy { single_line: true, ..Policy::default() } }
+    }
+
+    /// A field holding `text`, the caret at its end.
+    pub fn with_text(text: impl Into<String>) -> Self {
+        let mut field = Self::new();
+        field.set_text(text);
+        field
     }
 
     /// A field that never gives its text away (a key typed during setup).
@@ -121,6 +143,12 @@ impl KeyField {
     /// `caret` stands at the caret when nothing is selected. `text` draws a run of text in the host's
     /// own style; a masked field draws bullets.
     pub fn view(&self, text: impl Fn(String) -> AnyElement, caret: Option<AnyElement>) -> Div {
+        self.view_from(0, text, caret)
+    }
+
+    /// [`KeyField::view`] of the text from byte `from` on (a host draws what comes before it its own
+    /// way, the launcher's verb tag); a caret or selection before `from` is drawn at its start.
+    pub fn view_from(&self, from: usize, text: impl Fn(String) -> AnyElement, caret: Option<AnyElement>) -> Div {
         let shown: String = if self.policy.masked {
             self.buffer.text().chars().map(|_| '•').collect()
         } else {
@@ -133,11 +161,13 @@ impl KeyField {
                 offset
             }
         };
+        let from = to_shown(from.min(self.buffer.text().len()));
         let selection = self.buffer.selection();
-        let (start, end) = (to_shown(selection.start), to_shown(selection.end));
+        let (start, end) = (to_shown(selection.start).max(from) - from, to_shown(selection.end).max(from) - from);
+        let shown = &shown[from..];
         let row = div().flex().items_center().min_w_0().overflow_hidden();
         if start == end {
-            let caret_at = to_shown(self.buffer.caret());
+            let caret_at = to_shown(self.buffer.caret()).max(from) - from;
             let row = row.when(caret_at > 0, |r| r.child(text(shown[..caret_at].to_string())));
             let row = row.children(caret);
             row.when(caret_at < shown.len(), |r| r.child(text(shown[caret_at..].to_string())))

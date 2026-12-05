@@ -17,6 +17,7 @@ use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+#[derive(Clone)]
 struct Snapshot {
     text: String,
     caret: usize,
@@ -35,6 +36,7 @@ enum Group {
 const HISTORY: usize = 500;
 
 /// A text buffer with a caret, a selection anchor and a grouping undo history.
+#[derive(Clone)]
 pub struct EditBuffer {
     text: String,
     caret: usize,
