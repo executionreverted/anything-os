@@ -119,6 +119,8 @@ mod sense;
 mod sessions;
 mod statefile;
 mod settings;
+#[cfg(test)]
+mod shot;
 mod scrub;
 mod sfx;
 mod skills;

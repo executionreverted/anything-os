@@ -62,6 +62,13 @@ os-fx = { path = "../os-fx" }
 # The notification daemon (org.freedesktop.Notifications, notifyd.rs).
 zbus = "5"
 
+# The offscreen shots (`cargo test shot -- --ignored`, shot.rs): GPUI's headless app renders with wgpu.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }
+anyhow = "1"
+
 # Layer surfaces that follow their output's size (stretched axes, a committed resize): a patched
 # copy of the Wayland backend; the patch is described at the top of its wayland/window.rs.
 [patch.crates-io]

@@ -69,6 +69,10 @@ impl Hub {
         let (wake, rx) = async_channel::bounded(1);
         let hub = Self { status: Arc::new(Mutex::new(Status::default())), wake };
         let _ = SHARED.set(hub.clone());
+        // The offscreen shots (shot.rs) set the status each scene shows.
+        if cfg!(test) && std::env::var_os("OS_SHELL_SHOT").is_some() {
+            return (hub, rx);
+        }
         net::start(hub.clone());
         sound::start(hub.clone());
         power::start(hub.clone());

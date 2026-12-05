@@ -27,8 +27,8 @@ const NAME: usize = 14;
 
 pub(crate) struct Switcher {
     pub open: bool,
-    windows: Vec<OpenWindow>,
-    sel: usize,
+    pub(crate) windows: Vec<OpenWindow>,
+    pub(crate) sel: usize,
     /// The highlight's x inside the strip.
     slab: Spring,
 }
