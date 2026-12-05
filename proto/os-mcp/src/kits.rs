@@ -600,6 +600,8 @@ fn expenses(cx: &Cx) -> Result<Value, String> {
     let d = Data::new(cx, "expenses");
     let rows = d.rows();
     let unit = cx.text("currency");
+    // A sum in an expression, with the currency after it when there is one.
+    let suffix = unit.as_deref().map_or(String::new(), |u| format!(" + ' {}'", u.replace(['\'', '"', '\\', '{', '}'], "")));
     let form = json!({ "type": "Form", "props": { "key": "entry", "to": d.to(), "submit": cx.t("Add", "Ekle") }, "children": [
         el("Input", json!({ "key": "amount", "placeholder": cx.t("Amount", "Tutar") })),
         el("Segmented", json!({ "key": "category", "options": cats, "value": cats[0] }))
@@ -625,10 +627,14 @@ fn expenses(cx: &Cx) -> Result<Value, String> {
         // One row: the month beside today (or the budget's use), no form to squeeze in.
         row(vec![(5, month("Metric")), (7, budget.unwrap_or(today))])
     } else if cx.wide() {
-        let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "limit": 5, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
+        // The entry and the sums on the left; on the right the month by category, one row each, over
+        // the latest entries.
+        let ledger = d.records(json!({ "fields": ["amount", "category", "ts"], "load": "entry", "delete": true, "limit": 2, "empty": cx.t("No expenses yet", "Henüz harcama yok") }));
+        let by_cat: Vec<Value> = cats.iter().map(|c| json!({ "key": c, "value": format!("{{{{= sum(filter(month({rows}), x => x.category == '{c}'), 'amount'){suffix}}}}}") })).collect();
+        let cats_kv = el("KeyValue", json!({ "key": "cats", "items": by_cat }));
         let mut left = vec![form, row(vec![(6, month("Metric")), (6, today)])];
         left.extend(budget);
-        row(vec![(6, col(left)), (6, col(vec![chips(3), ledger]))])
+        row(vec![(6, col(left)), (6, col(vec![cats_kv, ledger]))])
     } else {
         // A 2x2: the form, the month beside today (or the budget), the month by category.
         col(vec![form, row(vec![(6, month("Metric")), (6, budget.unwrap_or(today))]), chips(3)])
