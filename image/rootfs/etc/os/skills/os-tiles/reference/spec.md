@@ -74,8 +74,8 @@ icon key inside it**: the right shape for "add an item".
 | `where` | only records whose fields hold these values, `{"status": "Doing"}`; `false` or `null` also matches a missing field; works on state lists and collections |
 | `move` | `{field, to: [steps]}`: an arrow key sends the record to the next step; none on the last (a card to the next column) |
 | `reorder` | a state list only: an up key moves a row one place up |
-| `label` | a head line over the rows with their count (a column's name) |
-| `empty` | the line shown with no rows; with `where` it is one quiet line, not a full empty state |
+| `label` | a head line over the rows with their count (a column's name; on a source's rows, one section of them: `items: "{{= filter(data.rows, r => r.pct)}}"`) |
+| `empty` | the line shown with no rows; with `where` or `label` it is one quiet line, not a full empty state |
 | `limit` | rows drawn (1 to 50) |
 
 Row keys beyond the x (move, up) show while the pointer is on the row. A list with `reorder` needs

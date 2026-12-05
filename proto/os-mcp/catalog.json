@@ -480,7 +480,7 @@
         "limit": { "type": "integer", "min": 1, "max": 50 },
         "where": { "type": "object", "desc": "only the records whose fields hold these values, e.g. {\"status\": \"Doing\"} (a board column); false or null also matches a missing field" },
         "move": { "type": "object", "desc": "{field, to: [steps]}: an arrow key sends the record to the next step (a card to the next column); none on the last" },
-        "label": { "type": "text", "desc": "a head line over the rows with their count (a board column)" },
+        "label": { "type": "text", "desc": "a head line over the rows with their count (a board column, or one section of the source's rows: items \"{{= filter(data.rows, r => r.pct)}}\")" },
         "reorder": { "type": "boolean", "desc": "a state list: an up key (on hover) moves a record one place up" }
       }
     },

@@ -57,13 +57,17 @@ fn downloads(cx: &Cx) -> Result<Value, String> {
     let video = key("film", "Download video", "Videoyu indir", "video");
     let folder = json!({ "icon": "folder-open", "label": cx.t("Open the folder", "Klasörü aç"), "file": "{{dir}}" });
     let spec = if cx.wide() {
-        // The field and its keys on the left with the counts, the jobs beside them.
+        // The field and its keys across the top; under them the jobs under way (percent, x) beside the
+        // finished ones (age, a press opens), each headed with its count. No jobs at all: the one line
+        // that says what to paste.
         let keys = el("Keypad", json!({ "key": "get", "columns": 3, "keys": [audio, video, folder] }));
-        let counts = row(vec![
-            (6, el("Badge", json!({ "key": "active", "icon": "download", "text": "{{active}}" }))),
-            (6, el("Badge", json!({ "key": "done", "icon": "check", "text": "{{done}}" }))),
-        ]);
-        row(vec![(5, col(vec![field, keys, counts])), (7, jobs_list(cx, None))])
+        let getting = el("Records", json!({ "items": "{{= filter(data.rows, r => r.pct)}}", "fields": ["name", "pct"], "label": cx.t("Getting", "İniyor"), "empty": cx.t("Nothing under way", "İnen bir şey yok") }));
+        let done = el("Records", json!({ "items": "{{= filter(data.rows, r => !r.pct)}}", "fields": ["name", "ts"], "label": cx.t("Done", "Bitti"), "empty": cx.t("Nothing yet", "Henüz yok") }));
+        let mut jobs = row(vec![(6, getting), (6, done)]);
+        jobs["props"]["when"] = json!("len(data.rows) > 0");
+        let mut none = jobs_list(cx, None);
+        none["props"]["when"] = json!("len(data.rows) == 0");
+        col(vec![row(vec![(8, field), (4, keys)]), jobs, none])
     } else {
         let keys = el("Keypad", json!({ "key": "get", "columns": 2, "keys": [audio, video] }));
         col(vec![row(vec![(8, field), (4, keys)]), jobs_list(cx, None)])
@@ -146,11 +150,16 @@ fn ago(secs: u64) -> u64 {
 pub fn jobs_preview(_: bool) -> Value {
     let dir = "/home/you/Downloads/Media";
     json!({
-        "active": 1, "done": 2, "dir": dir, "newest": "Blue in Green",
+        "active": 2, "done": 6, "dir": dir, "newest": "Blue in Green",
         "rows": [
             { "id": "m1", "name": "Blue in Green", "pct": "42%", "remove": { "cancel_download": "m1" } },
+            { "id": "m6", "name": "All Blues", "pct": "8%", "remove": { "cancel_download": "m6" } },
             { "id": "m2", "name": "So What (Live at Newport)", "ts": ago(600), "file": format!("{dir}/So What (Live at Newport) [m2].opus") },
-            { "id": "m3", "name": "Flamenco Sketches", "ts": ago(7200), "file": format!("{dir}/Flamenco Sketches [m3].opus") }
+            { "id": "m3", "name": "Flamenco Sketches", "ts": ago(7200), "file": format!("{dir}/Flamenco Sketches [m3].opus") },
+            { "id": "m4", "name": "Freddie Freeloader", "ts": ago(86_400), "file": format!("{dir}/Freddie Freeloader [m4].opus") },
+            { "id": "m5", "name": "Round Midnight", "ts": ago(172_800), "file": format!("{dir}/Round Midnight [m5].opus") },
+            { "id": "m7", "name": "Take Five", "ts": ago(259_200), "file": format!("{dir}/Take Five [m7].opus") },
+            { "id": "m8", "name": "Naima", "ts": ago(345_600), "file": format!("{dir}/Naima [m8].opus") }
         ]
     })
 }

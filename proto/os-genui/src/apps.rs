@@ -436,6 +436,20 @@ impl<H: GenuiHost> Ren<'_, H> {
     fn data_records(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
         let list: Vec<Value> = props::items(el, "items").iter().filter(|r| r.is_object()).cloned().collect();
+        // `label`: a head line over the rows with how many there are (one section of several).
+        let title = props::text(el, "label");
+        if !title.is_empty() {
+            let head = div().flex().items_center().gap(px(6.0)).child(self.label(&title)).child(self.label(&list.len().to_string()).text_color(pal.faint));
+            let mut inner = el.clone();
+            inner["props"]["label"] = Value::Null;
+            let body = if list.is_empty() {
+                // A section with nothing in it: a quiet line, not a full empty state.
+                div().h(px(RECORD_ROW)).flex().items_center().font_family(style::sans()).text_size(px(style::size::SMALL)).text_color(pal.faint).child(props::text(el, "empty")).into_any_element()
+            } else {
+                self.data_records(&inner, path, cx)
+            };
+            return div().flex().flex_col().gap(px(RECORD_GAP)).child(head).child(body).into_any_element();
+        }
         if list.is_empty() {
             let empty = props::text(el, "empty");
             let bh = self.host.body().1.clamp(RECORD_ROW, 160.0);
