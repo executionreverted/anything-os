@@ -429,10 +429,23 @@ impl Shell {
                     .group_hover("dock", |s| s.text_color(style::faint()))
                     .child(i18n::t(app.key_label)),
             )
+            // The press is the key's alone: bubbling on, it reached the surface root's "a click nothing
+            // else took closes the menu", which shut the window list the same press had just opened, so
+            // the list never stayed up and a second press listed again instead of opening a new window.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
                     this.press_app(app);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            // A middle click always opens a new window.
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _e, _w, cx| {
+                    this.new_app_window(app);
+                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
@@ -458,10 +471,7 @@ impl Shell {
         let listed = self.desk.menu.as_ref().is_some_and(|m| m.instances == Some(app.id));
         match key_press(windows.len(), !app.cmd.is_empty(), listed) {
             KeyPress::Launch => spawn(app.cmd),
-            KeyPress::NewWindow => {
-                self.desk.menu = None;
-                spawn(app.cmd);
-            }
+            KeyPress::NewWindow => self.new_app_window(app),
             KeyPress::Raise => {
                 if let Some(w) = windows.iter().find(|w| !w.minimized()).or(windows.first()) {
                     w.raise();
@@ -475,6 +485,28 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+impl Shell {
+    /// A new window of a dock app (a second press on its key, or a middle click); its list closes.
+    pub(crate) fn new_app_window(&mut self, app: &'static App) {
+        let Some(cmd) = new_window_cmd(app) else { return };
+        if self.desk.menu.as_ref().is_some_and(|m| m.instances == Some(app.id)) {
+            self.desk.menu = None;
+        }
+        spawn(cmd);
+    }
+}
+
+/// The command that opens one more window of a dock app: the browser is asked for a new window (a
+/// plain `firefox` may only raise the running one); the others start another process. None for the
+/// catalog key, which has no windows.
+pub(crate) fn new_window_cmd(app: &App) -> Option<&'static str> {
+    match app.id {
+        "browser" => Some("firefox --new-window"),
+        _ if app.cmd.is_empty() => None,
+        _ => Some(app.cmd),
     }
 }
 
@@ -515,7 +547,7 @@ pub(crate) fn instance_rows(windows: &[OpenWindow]) -> Vec<(String, OpenWindow)>
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, rects, KeyPress, OpenWindow, Running, Snapshot, APPS};
+    use super::{covered, focus_dispatch, focused_fullscreen, focused_window, instance_rows, key_press, new_window_cmd, rects, KeyPress, OpenWindow, Running, Snapshot, APPS};
     use serde_json::json;
 
     #[test]
@@ -577,6 +609,37 @@ mod tests {
         assert_eq!(key_press(2, true, false), KeyPress::List);
         assert_eq!(key_press(1, true, true), KeyPress::NewWindow);
         assert_eq!(key_press(1, false, false), KeyPress::Raise);
+    }
+
+    #[test]
+    fn a_second_press_on_a_listed_key_opens_a_new_window() {
+        // The dock's press sequence with windows open: list, then a new window (the list closes), then
+        // the list again. `listed` is what the menu holds after each press.
+        let mut listed = false;
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let press = key_press(2, true, listed);
+            listed = press == KeyPress::List;
+            got.push(press);
+        }
+        assert_eq!(got, vec![KeyPress::List, KeyPress::NewWindow, KeyPress::List]);
+        // The press must not bubble to the surface root, whose "a click nothing else took closes the
+        // menu" shut the list in the same press (it never stayed up for the second one).
+        let src = include_str!("apps.rs");
+        let at = src.find("this.press_app(app);").unwrap();
+        assert!(src[at..at + 120].contains("cx.stop_propagation()"), "the app key keeps its press");
+        assert!(src.contains("MouseButton::Middle"), "a middle click opens a new window");
+    }
+
+    #[test]
+    fn a_new_window_command_for_every_key_that_has_windows() {
+        for app in APPS {
+            match app.id {
+                "catalog" => assert_eq!(new_window_cmd(app), None),
+                "browser" => assert_eq!(new_window_cmd(app), Some("firefox --new-window")),
+                _ => assert_eq!(new_window_cmd(app), Some(app.cmd)),
+            }
+        }
     }
 
     #[test]
