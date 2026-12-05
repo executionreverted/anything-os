@@ -349,6 +349,9 @@ load_if_exists(home .. "/.config/os/input.lua")
 -- transient windows: portal pickers and prompts, polkit and keyring prompts, file dialogs that come
 -- without a parent, picture-in-picture and small utility windows.
 hl.window_rule({ name = "os-float-modal", match = { modal = true }, float = true, center = true })
+-- A floating window never opens bigger than its monitor: an app's own default size (or a fixed size
+-- rule) on a small screen (1024x768) is capped so its title strip and edges stay reachable.
+hl.window_rule({ name = "os-float-fit", match = { float = true }, max_size = { "(monitor_w*0.94)", "(monitor_h*0.86)" } })
 hl.window_rule({
     name = "os-float-prompts",
     match = { class = "^(xdg-desktop-portal-.*|hyprpolkitagent|hyprland-polkit-agent|polkit-gnome-authentication-agent-1|org\\.kde\\.polkit-kde-authentication-agent-1|gcr-prompter|pinentry-.*)$" },
