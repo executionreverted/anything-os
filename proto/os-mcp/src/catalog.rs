@@ -1058,7 +1058,8 @@ fn weather_preview() -> Value {
         "current": { "temperature_2m": 14.2, "apparent_temperature": 12.8, "relative_humidity_2m": 71, "wind_speed_10m": 13.0, "weather_code": 2, "is_day": 1 },
         "hourly": { "time": (0..12).map(|h| format!("2026-12-04T{:02}:00", 12 + h % 12)).collect::<Vec<_>>(),
                     "temperature_2m": [14.2, 14.6, 15.1, 15.0, 14.4, 13.6, 12.9, 12.1, 11.6, 11.2, 10.9, 10.7] },
-        "daily": { "temperature_2m_max": [15.4], "temperature_2m_min": [9.8], "precipitation_probability_max": [20] }
+        "daily": { "time": ["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"], "weather_code": [2, 61, 3, 0, 80],
+                   "temperature_2m_max": [15.4, 12.1, 13.0, 16.2, 11.8], "temperature_2m_min": [9.8, 8.4, 7.9, 9.1, 6.5], "precipitation_probability_max": [20, 85, 30, 5, 60] }
     })
 }
 

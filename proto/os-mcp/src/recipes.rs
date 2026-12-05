@@ -56,7 +56,7 @@ pub struct Recipe {
 pub const RECIPES: &[Recipe] = &[
     Recipe {
         name: "weather",
-        about: "current weather, details and the next hours. Open-Meteo needs no fields: url https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=1&timezone=auto",
+        about: "current weather, details, the next hours and (3x2) the next four days. Open-Meteo needs no fields: url https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_hours=12&forecast_days=5&timezone=auto",
         fields: &[
             req("temp", Kind::Num),
             f("code", Kind::Num),
@@ -70,6 +70,10 @@ pub const RECIPES: &[Recipe] = &[
             f("rain", Kind::Num),
             f("hourly", Kind::Series),
             f("hours", Kind::Labels),
+            f("days", Kind::Labels),
+            f("days_code", Kind::Series),
+            f("days_high", Kind::Series),
+            f("days_low", Kind::Series),
         ],
         sizes: &["1x1", "2x1", "3x1", "2x2", "3x2"],
         default_size: "3x2",
@@ -85,6 +89,10 @@ pub const RECIPES: &[Recipe] = &[
             ("rain", "daily.precipitation_probability_max[0]"),
             ("hourly", "hourly.temperature_2m"),
             ("hours", "hourly.time"),
+            ("days", "daily.time"),
+            ("days_code", "daily.weather_code"),
+            ("days_high", "daily.temperature_2m_max"),
+            ("days_low", "daily.temperature_2m_min"),
         ],
         source: None,
         build: weather,
@@ -414,6 +422,16 @@ impl Cx {
         }
     }
 
+    /// Row `i` of an array field through `filters`, then `suffix`: `{{daily.time[1]|day}}`.
+    fn at(&self, name: &str, i: usize, filters: &str, suffix: &str) -> Value {
+        let pipe = |e: String| if filters.is_empty() { e } else { format!("{e}|{filters}") };
+        match self.get(name) {
+            Some(Val::Path(p)) => Value::String(format!("{{{{{}}}}}{suffix}", pipe(format!("{p}[{i}]")))),
+            Some(Val::Lit(Value::Array(a))) => a.get(i).map_or(Value::Null, |v| lit(v, filters, suffix)),
+            _ => Value::Null,
+        }
+    }
+
     /// A literal number field.
     fn num(&self, name: &str) -> Option<f64> {
         match self.get(name) {
@@ -645,6 +663,16 @@ fn weather(cx: &Cx) -> Value {
         let glyph = el("Glyph", json!({ "key": "sky", "weather": cx.v("code", "", ""), "day": is_day, "scale": 6 }));
         let hero = el("Metric", json!({ "key": "temp", "label": condition, "value": temp }));
         let line = cx.has("hourly").then(|| el("Sparkline", json!({ "key": "hours", "kind": "line", "data": cx.v("hourly", "take:12", "") })));
+        // The next four days (the first row of the daily lists is today): the day, its sky as a line
+        // icon, the high, the low under it.
+        let forecast = ["days", "days_code", "days_high", "days_low"].iter().all(|f| cx.has(f)).then(|| {
+            row((1..=4)
+                .map(|i| {
+                    (3, el("Metric", json!({ "key": format!("day{i}"), "label": cx.at("days", i, "day", ""), "icon": cx.at("days_code", i, "weather_icon", ""),
+                        "value": cx.at("days_high", i, "round", "°"), "delta": cx.at("days_low", i, "round", "°") })))
+                })
+                .collect())
+        });
         return match (cx.rows, cx.cols) {
             (1, 1) => row(vec![(5, glyph), (7, el("Metric", json!({ "key": "temp", "value": cx.v("temp", "round", "°") })))]),
             (1, c) => {
@@ -668,10 +696,12 @@ fn weather(cx: &Cx) -> Value {
                     parts.extend(now.clone().map(|n| (5, n)));
                     row(parts)
                 };
-                match hours {
-                    Some(h) => col(vec![top, h]),
-                    None if c >= 3 => top,
-                    None => one_or_col([Some(top), day].into_iter().flatten().collect()),
+                match (hours, forecast) {
+                    // Wide: the days ahead under today (the square keeps the next hours).
+                    (_, Some(f)) if c >= 3 => col(vec![top, f]),
+                    (Some(h), _) => col(vec![top, h]),
+                    (None, _) if c >= 3 => top,
+                    (None, _) => one_or_col([Some(top), day].into_iter().flatten().collect()),
                 }
             }
         };
