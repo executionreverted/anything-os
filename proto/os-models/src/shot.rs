@@ -82,7 +82,17 @@ fn stage(m: &mut Models) {
     let mut progress = ollama::Progress::default();
     progress.apply(ollama::PullEvent::Layer { digest: "sha256:a".into(), completed: 3_100_000_000, total: 5_200_000_000 }, 0.0);
     progress.speed = 48_000_000.0;
-    m.pulls = vec![Pull { model: "qwen3:8b".into(), progress: Arc::new(Mutex::new(progress)), cancel: Arc::new(AtomicBool::new(false)) }];
+    m.queue = downloads::Queue::default();
+    for (model, size) in [("qwen3:8b", 5_200_000_000), ("gemma3:12b", 8_100_000_000), ("deepseek-r1:14b", 9_000_000_000)] {
+        m.queue.add(model, size);
+    }
+    m.queue.started("qwen3:8b");
+    m.queue.set_progress("qwen3:8b", progress.clone());
+    let mut half = ollama::Progress::default();
+    half.layers.push(("saved".into(), 2_400_000_000, 9_000_000_000));
+    m.queue.pause("deepseek-r1:14b");
+    m.queue.set_progress("deepseek-r1:14b", half);
+    m.jobs = vec![Pull { model: "qwen3:8b".into(), progress: Arc::new(Mutex::new(progress)), cancel: Arc::new(AtomicBool::new(false)) }];
     m.selected = Some("llama3.2:3b".into());
     m.chat_model = Some("llama3.2:3b".into());
     m.messages = vec![
@@ -145,7 +155,8 @@ fn shot() {
     shoot(&mut cx, &out, "models-settings", |m, cx| {
         stage(m);
         m.tab = Tab::Installed;
-        m.pulls.clear();
+        m.queue = downloads::Queue::default();
+        m.jobs.clear();
         let field = |v: &str, cx: &mut Context<Models>| {
             let v = v.to_string();
             cx.new(|cx| single(cx, "default", &v))
@@ -181,7 +192,8 @@ fn shot() {
     shoot_at(&mut cx, &out, "models-server", 1120.0, |m, _| {
         stage(m);
         m.tab = Tab::Server;
-        m.pulls.clear();
+        m.queue = downloads::Queue::default();
+        m.jobs.clear();
     })
     .unwrap();
     shoot(&mut cx, &out, "models-install", |m, _| {
@@ -194,7 +206,8 @@ fn shot() {
     shoot(&mut cx, &out, "models-lan", |m, _| {
         stage(m);
         m.tab = Tab::Server;
-        m.pulls.clear();
+        m.queue = downloads::Queue::default();
+        m.jobs.clear();
         m.confirm = Some(Confirm::Lan);
     })
     .unwrap();

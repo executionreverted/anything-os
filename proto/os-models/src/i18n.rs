@@ -206,6 +206,21 @@ pub fn t(key: &'static str) -> &'static str {
         "fits_only" => ("Fits this machine", "Bu makineye sığanlar"),
         "pull_typed" => ("Download", "İndir"),
         "context" => ("context", "bağlam"),
+        // Download queue
+        "queued" => ("Waiting", "Sırada"),
+        "paused" => ("Paused", "Duraklatıldı"),
+        "starting" => ("Starting", "Başlıyor"),
+        "pause_pull" => ("Pause the download", "İndirmeyi duraklat"),
+        "resume_pull" => ("Resume the download", "İndirmeye devam et"),
+        "remove_pull" => ("Remove from the list", "Listeden kaldır"),
+        "needs" => ("Needs", "Gereken"),
+        "free_on_disk" => ("free on the models disk", "model diskinde boş"),
+        "free_short" => ("free", "boş"),
+        "no_network" => ("No connection to the model registry. Check the network and resume.", "Model deposuna bağlanılamadı. Ağı denetleyip devam edin."),
+        "no_space" => ("The models disk is full", "Model diski dolu"),
+        "no_such_model" => ("No such model or tag in the registry", "Depoda böyle bir model ya da etiket yok"),
+        "quit_ask" => ("A download is running. Close? It stops and stays in the list, paused.", "Bir indirme sürüyor. Kapatılsın mı? Durur ve listede duraklatılmış kalır."),
+        "quit" => ("Close", "Kapat"),
         _ => (key, key),
     };
     match lang() {

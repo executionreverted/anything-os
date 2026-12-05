@@ -26,6 +26,7 @@
 //! Keys: Ctrl+1..5 the tabs, Ctrl+F / search, Ctrl+R refresh, Enter confirm, Esc cancel / close.
 mod agentcfg;
 mod engine;
+mod downloads;
 mod fit;
 mod gpu;
 mod hf;
@@ -143,6 +144,8 @@ enum Confirm {
     Delete(String),
     Lan,
     Install(gpu::Package),
+    /// Closing the window would stop running downloads.
+    Quit,
 }
 
 struct Pull {
@@ -254,7 +257,13 @@ struct Models {
     /// Only models whose smallest size fits this machine.
     fits_only: bool,
     // Downloads.
-    pulls: Vec<Pull>,
+    queue: downloads::Queue,
+    /// The running downloads' threads (one at a time, the queue decides).
+    jobs: Vec<Pull>,
+    /// The download list is kept in its state file (the real window; never the shots).
+    persist: bool,
+    /// Closing was confirmed with downloads running.
+    closing: bool,
     // Installed.
     selected: Option<String>,
     edit: Option<Edit>,
@@ -345,7 +354,10 @@ impl Models {
             detail_loading: false,
             cap_filter: None,
             fits_only: false,
-            pulls: Vec::new(),
+            queue: downloads::Queue::default(),
+            jobs: Vec::new(),
+            persist: false,
+            closing: false,
             selected: None,
             edit: None,
             chat_model: None,
@@ -378,6 +390,9 @@ impl Models {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        // The downloads left from last time, paused (only the real window reads and writes the file).
+        self.persist = true;
+        self.queue = downloads::load(&downloads::state_path());
         self.refresh(true, cx);
         self.run_search(cx);
         cx.spawn(async move |this, cx| loop {
@@ -392,7 +407,7 @@ impl Models {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticks = self.ticks.wrapping_add(1);
-        let streaming = !self.pulls.is_empty() || self.run.is_some();
+        let streaming = !self.jobs.is_empty() || self.run.is_some();
         if streaming {
             self.reap_pulls(cx);
             self.reap_chat(cx);
@@ -415,7 +430,7 @@ impl Models {
         let (root, base) = (self.root.clone(), self.base.clone());
         let log = (self.tab == Tab::Server).then_some(self.engine.scope).flatten();
         let nvidia = self.gpu.vendor == gpu::Vendor::Nvidia;
-        self.work(cx, move || snapshot(&root, &base, with_engine, nvidia, log), |v, s, _cx| {
+        self.work(cx, move || snapshot(&root, &base, with_engine, nvidia, log), |v, s, cx| {
             v.busy = false;
             if let Some(e) = s.engine {
                 v.base = ollama::base_from_host(e.var("OLLAMA_HOST"));
@@ -429,6 +444,10 @@ impl Models {
             v.ram = s.ram;
             if let Some(r) = s.requests {
                 v.requests = r;
+            }
+            // Waiting downloads start once the engine answers.
+            if v.api_up() && v.queue.next_to_start().is_some() {
+                v.pump(cx);
             }
             if v.chat_model.as_ref().is_some_and(|m| !v.installed.iter().any(|i| &i.name == m)) || v.chat_model.is_none() {
                 v.chat_model = v.installed.iter().find(|m| !m.name.contains("embed")).map(|m| m.name.clone());
@@ -560,64 +579,158 @@ impl Models {
 
     // -------------------------------------------------------------- downloads
 
-    fn pull(&mut self, model: String, cx: &mut Context<Self>) {
+    /// Asks for a download: it joins the queue (or a paused one of the same model goes on).
+    /// `size_hint`: the size the library showed (0: unknown), for the disk check before it starts.
+    fn pull(&mut self, model: String, size_hint: u64, cx: &mut Context<Self>) {
         if !self.api_up() {
             self.set_status(t("engine_needed"), true, cx);
             return;
         }
-        if !names::model_ok(&model) || self.pulls.iter().any(|p| p.model == model) {
+        if !names::model_ok(&model) {
             return;
         }
-        let progress = Arc::new(Mutex::new(ollama::Progress::default()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (p, c, base, m) = (progress.clone(), cancel.clone(), self.base.clone(), model.clone());
-        std::thread::spawn(move || {
-            let t0 = Instant::now();
-            let r = ollama::pull(&base, &m, &c, |ev| {
+        if self.queue.add(&model, size_hint) {
+            self.queue_changed(cx);
+        }
+    }
+
+    /// Whether the model is in the download list (waiting, running, paused or failed).
+    fn downloading(&self, model: &str) -> bool {
+        self.queue.contains(model)
+    }
+
+    fn models_dir(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(engine::models_dir(&self.engine))
+    }
+
+    /// "Needs 5.2 GB, 3.1 GB free on /var/lib/ollama".
+    fn no_room(&self, remaining: u64, free: u64) -> String {
+        format!("{} {}, {} {}", t("needs"), size_text(remaining + downloads::MARGIN), size_text(free), t("free_on_disk"))
+    }
+
+    /// Starts the next waiting download when none runs (after a check that it fits on the disk).
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while let Some(model) = self.queue.next_to_start() {
+            let item = self.queue.get(&model).cloned();
+            let remaining = item.as_ref().map_or(0, |i| i.size_hint.saturating_sub(i.progress.completed()));
+            if let Some(free) = downloads::free_bytes(&self.models_dir()).filter(|f| remaining > 0 && !downloads::fits(*f, remaining)) {
+                let why = self.no_room(remaining, free);
+                self.queue.started(&model);
+                self.queue.fail(&model, why);
+                continue;
+            }
+            if !self.api_up() {
+                return;
+            }
+            let progress = Arc::new(Mutex::new(ollama::Progress::default()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (p, c, base, m) = (progress.clone(), cancel.clone(), self.base.clone(), model.clone());
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let r = ollama::pull(&base, &m, &c, |ev| {
+                    if let Ok(mut g) = p.lock() {
+                        g.apply(ev, t0.elapsed().as_secs_f64());
+                    }
+                });
+                // Every way out leaves the progress over: done, or an error (a dropped stream too).
                 if let Ok(mut g) = p.lock() {
-                    g.apply(ev, t0.elapsed().as_secs_f64());
+                    if !g.done && g.error.is_none() {
+                        g.error = Some(r.err().unwrap_or_else(|| "the download stopped".into()));
+                    }
                 }
             });
-            if let (Err(e), Ok(mut g)) = (r, p.lock()) {
-                if g.error.is_none() && !g.done {
-                    g.error = Some(e);
-                }
-            }
-        });
-        self.pulls.push(Pull { model, progress, cancel });
+            self.queue.started(&model);
+            self.jobs.push(Pull { model, progress, cancel });
+        }
         cx.notify();
     }
 
-    /// Whether a pull of the model is under way.
-    fn downloading(&self, model: &str) -> bool {
-        self.pulls.iter().any(|p| p.model == model)
+    /// The list changed: start what can start and keep the state file in step.
+    fn queue_changed(&mut self, cx: &mut Context<Self>) {
+        self.pump(cx);
+        if self.persist {
+            downloads::save(&downloads::state_path(), &self.queue);
+        }
+        cx.notify();
     }
 
-    fn cancel_pull(&mut self, model: &str) {
-        if let Some(p) = self.pulls.iter().find(|p| p.model == model) {
+    fn stop_job(&mut self, model: &str) {
+        if let Some(p) = self.jobs.iter().find(|p| p.model == model) {
             p.cancel.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Finished pulls leave the list with a word in the status line.
-    fn reap_pulls(&mut self, cx: &mut Context<Self>) {
-        let mut finished = Vec::new();
-        self.pulls.retain(|p| {
-            let g = p.progress.lock().map(|g| (g.done, g.error.clone())).unwrap_or((true, None));
-            let over = g.0 || g.1.is_some();
-            if over {
-                finished.push((p.model.clone(), g.1, p.cancel.load(Ordering::Relaxed)));
-            }
-            !over
-        });
-        for (model, err, cancelled) in finished {
-            match (err, cancelled) {
-                (Some(_), true) => self.set_status(format!("{} {model}", t("cancelled")), false, cx),
-                (Some(e), false) => self.set_status(format!("{model}: {e}"), true, cx),
-                (None, _) => self.set_status(format!("{} {model}", t("pulled")), false, cx),
-            }
-            self.refresh(false, cx);
+    fn pause_pull(&mut self, model: &str, cx: &mut Context<Self>) {
+        if self.queue.pause(model) {
+            self.stop_job(model);
         }
+        self.queue_changed(cx);
+    }
+
+    fn resume_pull(&mut self, model: &str, cx: &mut Context<Self>) {
+        if !self.api_up() {
+            self.set_status(t("engine_needed"), true, cx);
+            return;
+        }
+        if self.queue.resume(model) {
+            self.queue_changed(cx);
+        }
+    }
+
+    fn remove_pull(&mut self, model: &str, cx: &mut Context<Self>) {
+        if self.queue.remove(model) {
+            self.stop_job(model);
+        }
+        self.queue_changed(cx);
+    }
+
+    /// Follows the running downloads: progress into the list, the disk check once the size is known,
+    /// and finished ones out with a word in the status line.
+    fn reap_pulls(&mut self, cx: &mut Context<Self>) {
+        let free = (!self.jobs.is_empty()).then(|| downloads::free_bytes(&self.models_dir())).flatten();
+        let mut over = Vec::new();
+        for p in &self.jobs {
+            let g = p.progress.lock().map(|g| g.clone()).unwrap_or_default();
+            if g.done || g.error.is_some() {
+                over.push((p.model.clone(), g.error.clone(), p.cancel.load(Ordering::Relaxed)));
+            }
+            self.queue.set_progress(&p.model, g);
+        }
+        // Ollama has said how big it is: stop it now if the rest does not fit.
+        let mut stop = Vec::new();
+        for i in self.queue.items.iter_mut().filter(|i| i.state == downloads::State::Running && !i.space_checked && i.progress.total() > 0) {
+            i.space_checked = true;
+            let remaining = i.progress.total().saturating_sub(i.progress.completed());
+            if let Some(f) = free.filter(|f| !downloads::fits(*f, remaining)) {
+                stop.push((i.model.clone(), remaining, f));
+            }
+        }
+        for (model, remaining, f) in stop {
+            let why = self.no_room(remaining, f);
+            self.queue.fail(&model, why.clone());
+            self.stop_job(&model);
+            self.set_status(format!("{model}: {why}"), true, cx);
+        }
+        if over.is_empty() {
+            return;
+        }
+        self.jobs.retain(|p| !over.iter().any(|(m, _, _)| m == &p.model));
+        for (model, err, stopped) in over {
+            match (err, stopped) {
+                (Some(_), true) => self.queue.finished(&model, downloads::Outcome::Stopped),
+                (Some(e), false) => {
+                    let shown = downloads::friendly(&e).map(|k| t(k).to_string()).unwrap_or(e);
+                    self.set_status(format!("{model}: {shown}"), true, cx);
+                    self.queue.finished(&model, downloads::Outcome::Failed(shown));
+                }
+                (None, _) => {
+                    self.set_status(format!("{} {model}", t("pulled")), false, cx);
+                    self.queue.finished(&model, downloads::Outcome::Done);
+                }
+            }
+        }
+        self.refresh(false, cx);
+        self.queue_changed(cx);
     }
 
     // -------------------------------------------------------------- installed and loaded
@@ -888,14 +1001,35 @@ impl Models {
         cx.notify();
     }
 
-    fn confirm_yes(&mut self, cx: &mut Context<Self>) {
+    fn confirm_yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.confirm.take() {
             Some(Confirm::Delete(m)) => self.delete(m, cx),
             Some(Confirm::Lan) => self.set_bind(true, cx),
             Some(Confirm::Install(p)) => self.install(p, cx),
+            Some(Confirm::Quit) => {
+                self.closing = true;
+                window.remove_window();
+            }
             None => {}
         }
         cx.notify();
+    }
+
+    /// Whether the window may close now; with downloads running it asks first (they stop, and come
+    /// back paused next time).
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.closing || self.queue.running() == 0 {
+            return true;
+        }
+        self.confirm = Some(Confirm::Quit);
+        cx.notify();
+        false
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(cx) {
+            window.remove_window();
+        }
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,7 +1037,7 @@ impl Models {
         let ctrl = ks.modifiers.control;
         let asking = self.confirm.is_some();
         match ks.key.as_str() {
-            "enter" if asking => self.confirm_yes(cx),
+            "enter" if asking => self.confirm_yes(window, cx),
             "escape" if asking => {
                 self.confirm = None;
                 cx.notify();
@@ -912,7 +1046,7 @@ impl Models {
                 self.edit = None;
                 cx.notify();
             }
-            "escape" => window.remove_window(),
+            "escape" => self.close(window, cx),
             "f" if ctrl => {
                 self.tab = Tab::Library;
                 window.focus(&self.search.focus_handle(cx), cx);
@@ -1136,16 +1270,25 @@ impl Models {
                 }))
                 .into_any_element()
         });
-        let downloads = (!self.pulls.is_empty()).then(|| {
-            panel().child(head(Icon::Download, "downloads")).children(self.pulls.iter().enumerate().map(|(i, p)| {
-                let g = p.progress.lock().map(|g| g.clone()).unwrap_or_default();
-                let model = p.model.clone();
-                let line = if g.total() > 0 {
-                    let eta = g.eta().map(|s| format!("  {}", clock_text(s))).unwrap_or_default();
-                    format!("{:.0}%  {}/s{eta}", g.fraction() * 100.0, size_text(g.speed as u64))
-                } else {
-                    g.status.clone()
+        let free = (!self.queue.items.is_empty()).then(|| downloads::free_bytes(&self.models_dir())).flatten();
+        let downloads = (!self.queue.items.is_empty()).then(|| {
+            let right = free.map(|f| label(format!("{} {}", size_text(f), t("free_short")), style::faint()));
+            panel().child(div().flex().items_center().justify_between().child(head(Icon::Download, "downloads")).children(right)).children(self.queue.items.iter().enumerate().map(|(i, item)| {
+                use downloads::State;
+                let g = &item.progress;
+                let (m1, m2, m3) = (item.model.clone(), item.model.clone(), item.model.clone());
+                let (line, ink) = match &item.state {
+                    State::Running if g.total() > 0 => {
+                        let eta = g.eta().map(|s| format!("  {}", clock_text(s))).unwrap_or_default();
+                        (format!("{:.0}%  {} / {}  {}/s{eta}", g.fraction() * 100.0, size_text(g.completed()), size_text(g.total()), size_text(g.speed as u64)), style::muted())
+                    }
+                    State::Running => (if g.status.is_empty() { t("starting").to_string() } else { g.status.clone() }, style::muted()),
+                    State::Queued => (t("queued").to_string(), style::faint()),
+                    State::Paused if g.total() > 0 => (format!("{}  {:.0}%  {} / {}", t("paused"), g.fraction() * 100.0, size_text(g.completed()), size_text(g.total())), style::faint()),
+                    State::Paused => (t("paused").to_string(), style::faint()),
+                    State::Failed(e) => (e.clone(), style::red()), // red: NEEDS-YOU (the download stopped)
                 };
+                let running = matches!(item.state, State::Running | State::Queued);
                 div()
                     .flex()
                     .flex_col()
@@ -1154,16 +1297,17 @@ impl Models {
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(label(p.model.clone(), style::text()).min_w_0().truncate())
-                            .child(key(("cancel-pull", i), Icon::Close, "cancel_pull", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| {
-                                this.cancel_pull(&model);
-                                cx.notify();
-                            }))),
+                            .gap(px(2.0))
+                            .child(label(item.model.clone(), style::text()).flex_1().min_w_0().truncate())
+                            .child(if running {
+                                key(("pause-pull", i), Icon::Pause, "pause_pull", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.pause_pull(&m1, cx)))
+                            } else {
+                                key(("resume-pull", i), Icon::Play, "resume_pull", style::accent()).on_click(cx.listener(move |this, _e, _w, cx| this.resume_pull(&m2, cx)))
+                            })
+                            .child(key(("remove-pull", i), Icon::Close, "remove_pull", style::muted()).on_click(cx.listener(move |this, _e, _w, cx| this.remove_pull(&m3, cx)))),
                     )
                     .child(meter(g.fraction(), false))
-                    .child(label(line, style::muted()).font_features(style::tabular()))
+                    .child(label(line, ink).font_features(style::tabular()).truncate())
             }))
         });
         div().w(px(SIDE_W)).flex_none().flex().flex_col().gap(px(PAD)).child(engine_box).child(gpu_box).children(downloads).child(loaded_box)
@@ -1270,7 +1414,7 @@ impl Models {
                 .child(if have || pulling {
                     icon(if have { Icon::Check } else { Icon::Loader }, 15.0, style::muted()).into_any_element()
                 } else {
-                    key("pull-typed", Icon::Download, "pull", style::accent()).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), cx))).into_any_element()
+                    key("pull-typed", Icon::Download, "pull", style::accent()).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), 0, cx))).into_any_element()
                 })
         });
         let machine = self.machine();
@@ -1420,7 +1564,7 @@ impl Models {
                     } else if pulling {
                         div().size(px(28.0)).flex().items_center().justify_center().child(icon(Icon::Loader, 15.0, style::muted())).into_any_element()
                     } else {
-                        key(("pull", i), Icon::Download, "pull", if can_pull { style::accent() } else { style::faint() }).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), cx))).into_any_element()
+                        key(("pull", i), Icon::Download, "pull", if can_pull { style::accent() } else { style::faint() }).on_click(cx.listener(move |this, _e, _w, cx| this.pull(n.clone(), size, cx))).into_any_element()
                     }))
                     .into_any_element()
             })
@@ -1958,13 +2102,14 @@ impl Models {
                 Confirm::Delete(m) => (format!("{} {m}?", t("delete_ask")), Icon::Trash, t("delete"), true),
                 Confirm::Lan => (t("lan_ask").to_string(), Icon::Network, t("open_lan"), true),
                 Confirm::Install(p) => (format!("{} {}?", t("install_ask"), p.name()), Icon::Terminal, t("install"), false),
+                Confirm::Quit => (t("quit_ask").to_string(), Icon::Pause, t("quit"), false),
             };
             let ink = if destructive { style::red() } else { style::accent() }; // red: DESTRUCTIVE (delete, open to the network)
             return base
                 .child(icon(Icon::Alert, 14.0, ink))
                 .child(label(text, style::text()).min_w_0().truncate())
                 .child(div().flex_1())
-                .child(plain("c-yes", yes_icon, yes, ink).on_click(cx.listener(|this, _e, _w, cx| this.confirm_yes(cx))))
+                .child(plain("c-yes", yes_icon, yes, ink).on_click(cx.listener(|this, _e, w, cx| this.confirm_yes(w, cx))))
                 .child(plain("c-no", Icon::Close, t("cancel"), style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
                     this.confirm = None;
                     cx.notify();
@@ -2044,8 +2189,12 @@ impl Drop for Models {
             let _ = c.kill();
             let _ = c.wait();
         }
-        for p in &self.pulls {
+        // Running downloads stop with the window; the list comes back paused next time.
+        for p in &self.jobs {
             p.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.persist {
+            downloads::save(&downloads::state_path(), &self.queue);
         }
     }
 }
@@ -2073,6 +2222,9 @@ fn main() {
             let view = cx.new(|cx| Models::new(gpu::Root::system(), window, cx));
             view.update(cx, |m, cx| m.start(cx));
             window.focus(&view.read(cx).focus.clone(), cx);
+            // The compositor's close (the window key, the WM's close bind) asks too.
+            let v = view.downgrade();
+            window.on_window_should_close(cx, move |_w, cx| v.update(cx, |m, cx| m.may_close(cx)).unwrap_or(true));
             view
         })
         .expect("could not open the models window");
