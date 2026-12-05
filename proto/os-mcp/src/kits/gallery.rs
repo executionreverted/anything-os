@@ -99,7 +99,7 @@ fn today(cx: &Cx) -> Result<Value, String> {
     } else {
         col(vec![date, agenda, none])
     };
-    Ok(json!({ "title": cx.t("Today", "Bugün"), "spec": spec, "source": { "command": TODAY_CMD, "every": 60 } }))
+    Ok(json!({ "title": cx.t("Today", "Bugün"), "spec": spec, "source": { "command": TODAY_CMD, "every": 10, "bloom": true } }))
 }
 
 // ---------------------------------------------------------------------------------------------

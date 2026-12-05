@@ -20,6 +20,7 @@ mod notes;
 mod attic;
 mod away;
 mod backdrop_client;
+mod bloom;
 mod bar;
 mod cachecap;
 mod canvas;
@@ -1460,6 +1461,13 @@ impl Shell {
             if let Some(v) = self.canvas.views.get_mut(&id) {
                 v.changed_at = std::time::Instant::now();
                 changed = true;
+            }
+        }
+        // New data on a live tile (a GitHub event, a reminder, an agent's job): one soft bloom.
+        let calm = bloom::calm();
+        for id in std::mem::take(&mut self.sources.updated) {
+            if bloom::wants(sources.get(&id)) {
+                self.desk.blooms.changed(&id, std::time::Instant::now(), calm);
             }
         }
         changed |= self.sync_backdrop();

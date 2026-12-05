@@ -73,6 +73,9 @@ pub struct Sources {
     paths: HashMap<String, PathWatch>,
     path_tx: Sender<String>,
     path_rx: Receiver<String>,
+    /// Tiles whose new data replaced older data at the last tick (not a first load, not a failure):
+    /// the change bloom's trigger (bloom.rs).
+    pub updated: Vec<String>,
 }
 
 /// A url source: its secrets only to the hosts allowed for them (secretgate.rs).
@@ -288,7 +291,7 @@ impl Sources {
     fn with_collections(collections: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
         let (path_tx, path_rx) = channel();
-        Self { states: HashMap::new(), watch: None, collections, tx, rx, next_due: None, waiting_on: None, paths: HashMap::new(), path_tx, path_rx }
+        Self { states: HashMap::new(), watch: None, collections, tx, rx, next_due: None, waiting_on: None, paths: HashMap::new(), path_tx, path_rx, updated: Vec::new() }
     }
 
     /// Re-reads every tile bound to this collection now (a tile wrote it).
@@ -384,6 +387,7 @@ impl Sources {
         self.watch_collections(sources, visible);
         self.watch_paths(sources);
         let mut changed = Vec::new();
+        self.updated.clear();
         while let Ok((id, result)) = self.rx.try_recv() {
             let Some(st) = self.states.get_mut(&id) else { continue };
             st.in_flight = false;
@@ -391,6 +395,9 @@ impl Sources {
                 Ok(data) => {
                     if st.data.as_ref() != Some(&data) {
                         changed.push(id.clone());
+                        if st.data.is_some() {
+                            self.updated.push(id.clone());
+                        }
                     }
                     st.data = Some(data);
                     st.last_ok = Some(Instant::now());
@@ -722,6 +729,28 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).as_deref(), Ok("notes"));
         drop(w);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// New data that replaces older data is an update (the change bloom's trigger); the first load and
+    /// the same data again are not.
+    #[test]
+    fn only_new_data_over_old_is_an_update() {
+        let mut s = Sources::new();
+        // A hidden fast source: nothing is spawned, the reads below are handed in as if they ended.
+        let sources = BTreeMap::from([("gh".to_string(), json!({ "command": "gh-events", "every": 1 }))]);
+        let hidden = HashSet::new();
+        let read = |s: &mut Sources, r: Result<Value, String>| {
+            s.tx.send(("gh".to_string(), r)).unwrap();
+            let changed = s.tick(&sources, &hidden);
+            (changed, s.updated.clone())
+        };
+        let gh = vec!["gh".to_string()];
+        assert_eq!(read(&mut s, Ok(json!({ "n": 1 }))), (gh.clone(), vec![]), "the first load is not an update");
+        assert_eq!(read(&mut s, Ok(json!({ "n": 1 }))), (vec![], vec![]), "the same data again");
+        assert_eq!(read(&mut s, Ok(json!({ "n": 2 }))), (gh.clone(), gh.clone()), "new data over old");
+        assert_eq!(read(&mut s, Err("offline".into())), (gh.clone(), vec![]), "a failure is not an update");
+        assert_eq!(s.tick(&sources, &hidden), Vec::<String>::new());
+        assert!(s.updated.is_empty(), "an update is reported once");
     }
 
     #[test]

@@ -364,6 +364,7 @@ impl Shell {
         let head_top = HEADER_H + grow + SEAM + PAD_TOP;
         let print_cover = d.reveal.map(|r| head_top + (h + 2.0 * grow - head_top) * r.clamp(0.0, 1.0));
         let rise = d.reveal.map_or(0.0, |r| PRINT_RISE * (1.0 - r.clamp(0.0, 1.0)));
+        let bloom = self.desk.blooms.level(id, std::time::Instant::now());
         div()
             .id(gpui::SharedString::from(format!("tile-{id}")))
             .absolute()
@@ -380,6 +381,12 @@ impl Shell {
             .overflow_hidden()
             .cursor_pointer()
             .when(d.opacity < 1.0, |e| e.opacity(d.opacity.max(0.0)))
+            // New live data: a soft agent-blue glow under the tile for a moment (bloom.rs).
+            .when(bloom > 0.0, |e| {
+                let mut c = gpui::Hsla::from(style::agent());
+                c.a = crate::bloom::PEAK * bloom * if style::is_light() { 0.6 } else { 1.0 };
+                e.shadow(vec![gpui::BoxShadow { color: c, offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(28.0), spread_radius: px(2.0), inset: false }])
+            })
             // Hover is instant: the edge lights. The press is a SNAP spring on Full (deskmotion.rs);
             // on Lean it is a single frame: the module travels 2 px while held.
             .when(!self.desk.edit && !selected, |e| e.hover(move |s| s.border_color(pal.edge_lit)))

@@ -167,6 +167,7 @@ pub(crate) fn schema_render_ui() -> Value {
                     "player": { "type": "string", "description": "with media: the player to follow, e.g. spotify (default: the first player)" },
                     "every": { "type": "integer", "description": "seconds between refreshes: url 30-86400 (default 600), command 1-86400 (default 600), media 1-86400 (default 1)" },
                     "headers": { "type": "object" },
+                    "bloom": { "type": "boolean", "description": "true for an event feed (new issues, messages, reminders): the tile glows softly once each time new data replaces old; leave it out for meters that change all the time" },
                     "collection": { "type": "string", "description": "a collection (see COLLECTIONS): its records, count, total and sums; with where, sort, limit" },
                     "where": { "type": "string" },
                     "sort": { "type": "string" },

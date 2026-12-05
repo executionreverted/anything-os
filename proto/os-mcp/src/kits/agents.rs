@@ -19,7 +19,13 @@ pub const KITS: &[Kit] = &[
 pub const IDS: &[&str] = &["agentnow", "agentbudget", "agentmodels", "agentjobs", "agentmemory", "agentledger", "agentsessions"];
 
 fn source(what: &str, every: u64) -> Value {
-    json!({ "command": format!("os-mcp agent-state {what}"), "every": every })
+    let mut s = json!({ "command": format!("os-mcp agent-state {what}"), "every": every });
+    // Event tiles (a job ran, a memory was kept, an action logged, an agent started) bloom softly
+    // when they change in the shell (bloom.rs); the meters (now, budget, models) do not.
+    if ["jobs", "memory", "ledger", "sessions"].contains(&what) {
+        s["bloom"] = json!(true);
+    }
+    s
 }
 
 fn kv(key: &str, value: &str) -> Value {

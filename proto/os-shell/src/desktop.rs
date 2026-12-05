@@ -148,6 +148,8 @@ pub struct Desktop {
     pub agent: crate::presence::Presence,
     /// Tiles that just arrived (print-in).
     pub born: HashMap<String, Instant>,
+    /// Live tiles whose data just changed: the change bloom (bloom.rs).
+    pub(crate) blooms: crate::bloom::Blooms,
     pub(crate) dock_closed_w: f32,
     pub(crate) dock_full_w: f32,
     /// The pointer is over the dock, or over the window shelf above it (the shelf shows while either is).
@@ -261,6 +263,7 @@ impl Desktop {
             awaiting: None,
             agent: Default::default(),
             born: HashMap::new(),
+            blooms: Default::default(),
             dock_closed_w: 0.0,
             dock_full_w: 0.0,
             dock_hover: false,

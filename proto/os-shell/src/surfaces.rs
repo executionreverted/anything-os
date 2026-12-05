@@ -310,7 +310,7 @@ impl Shell {
 
     /// The desktop surface needs another frame: OR of its parts (non-short-circuit, every part steps).
     fn desktop_animating(&mut self, dt: f32) -> bool {
-        self.desk.animating(dt) | self.present.animating(dt) | self.views.animating()
+        self.desk.animating(dt) | self.present.animating(dt) | self.views.animating() | self.desk.blooms.animating(std::time::Instant::now())
     }
 
     /// The dock surface needs another frame: OR of its parts (non-short-circuit, every part steps).

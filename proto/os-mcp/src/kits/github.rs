@@ -43,8 +43,9 @@ fn pick(cx: &Cx, title: &str) -> Value {
     json!({ "title": title, "spec": row(vec![(2, glyph), (7, text), (3, key)]) })
 }
 
-/// How often a gh tile reads (seconds; the shell never goes below two minutes).
-const EVERY: u64 = 300;
+/// How often a gh tile reads (seconds): as often as the shell allows (two minutes), so a new event
+/// shows soon; its tile blooms softly when one does (os-shell bloom.rs).
+const EVERY: u64 = 120;
 
 /// The jq prelude: `ago` is "5m", "3h" or "2d" from an ISO time; `cut(n)` shortens a text to n characters with an ellipsis.
 const PRELUDE: &str = r#"def ago: (now-fromdateiso8601) as $s | if $s<3600 then "\(($s/60|floor))m" elif $s<86400 then "\(($s/3600|floor))h" else "\(($s/86400|floor))d" end; def cut(n): if length>n then .[:n-1]+"…" else . end;"#;
@@ -56,7 +57,7 @@ fn api(path: &str, jq: &str) -> Value {
 
 fn watch(argv: &[&str]) -> Value {
     debug_assert!(is_gh(&argv.iter().map(|a| a.to_string()).collect::<Vec<_>>()));
-    json!({ "watch": argv, "every": EVERY })
+    json!({ "watch": argv, "every": EVERY, "bloom": true })
 }
 
 /// A tile: `body` while the read worked, the one-line failure state otherwise.
