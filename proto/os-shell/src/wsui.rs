@@ -234,12 +234,22 @@ fn key(id: impl Into<SharedString>, glyph: Icon, label: &str, primary: bool) -> 
         .child(icon(glyph, 12.0, if primary { style::accent() } else { style::text() }))
 }
 
-/// Consent rows in the shell's settings panel: (key, i18n label) and each value's i18n key.
-const CONSENT_ROWS: &[(&str, &str)] =
-    &[("enabled", "ws_c_enabled"), ("background", "ws_c_background"), ("browser", "ws_c_browser"), ("learning", "ws_c_learning")];
+/// Consent rows in the shell's settings panel: (key, i18n label, i18n hover text). "learning" is kept
+/// in consent.json but nothing reads it yet, so it has no row.
+const CONSENT_ROWS: &[(&str, &str, &str)] = &[
+    ("enabled", "ws_c_enabled", "ws_c_enabled_tip"),
+    ("background", "ws_c_background", "ws_c_background_tip"),
+    ("browser", "ws_c_browser", "ws_c_browser_tip"),
+];
+
+/// The values a row offers: the browser's "agent" (a browser profile of the agent's own) opens nothing
+/// more than "tabs" yet, so it is not offered.
+fn offered(key: &str, v: &str) -> bool {
+    !(key == "browser" && v == "agent")
+}
 
 fn lookup(key: &str) -> &'static str {
-    CONSENT_ROWS.iter().find(|(k, _)| *k == key).map_or("workspace", |(_, l)| l)
+    CONSENT_ROWS.iter().find(|(k, _, _)| *k == key).map_or("workspace", |(_, l, _)| l)
 }
 
 fn value_label(v: &str) -> &'static str {
@@ -256,10 +266,10 @@ impl Shell {
     /// Workspace consent in the settings panel (section 4.4): only a click here raises a key.
     pub(crate) fn render_ws_consent(&self, cx: &mut Context<Self>) -> AnyElement {
         let held = crate::ctl::consent();
-        let rows = CONSENT_ROWS.iter().map(|(k, label)| {
+        let rows = CONSENT_ROWS.iter().map(|(k, label, hint)| {
             let cur = held.get(*k).cloned().unwrap_or_default();
             let values = os_wsfiles::CONSENT_KEYS.iter().find(|(n, _)| n == k).map(|(_, v)| *v).unwrap_or(&[]);
-            let keys = values.iter().map(|v| {
+            let keys = values.iter().filter(|v| offered(k, v)).map(|v| {
                 let on = *v == cur;
                 let (key_name, value) = (k.to_string(), v.to_string());
                 div()
@@ -274,6 +284,7 @@ impl Shell {
                     .text_size(px(10.0))
                     .text_color(if on { style::bg() } else { style::text() })
                     .cursor_pointer()
+                    .tooltip(tip(i18n::t(hint).to_string()))
                     .child(value_label(v).sentence())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -291,7 +302,15 @@ impl Shell {
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t(label).sentence()))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("consent-{k}")))
+                        .font_family(style::mono())
+                        .text_size(px(11.0))
+                        .text_color(style::muted())
+                        .tooltip(tip(i18n::t(hint).to_string()))
+                        .child(i18n::t(label).sentence()),
+                )
                 .child(div().flex().gap(px(6.0)).children(keys))
         });
         div()

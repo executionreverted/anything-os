@@ -759,6 +759,18 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "ws_c_background" => ("Background refresh", "Arka planda yenileme"),
         "ws_c_browser" => ("Browser tabs", "Tarayıcı sekmeleri"),
         "ws_c_learning" => ("Learn habits", "Alışkanlık öğrenme"),
+        "ws_c_enabled_tip" => (
+            "Workspaces you describe open their own apps, tiles and tabs when you go to them",
+            "Tarif ettiğin çalışma alanları, onlara geçince kendi uygulamalarını, tile'larını ve sekmelerini açar",
+        ),
+        "ws_c_background_tip" => (
+            "Every 10 minutes the agent may refresh one hidden workspace that is out of date, while you are around",
+            "Sen bilgisayar başındayken ajan 10 dakikada bir, güncelliğini yitirmiş gizli bir çalışma alanını yenileyebilir",
+        ),
+        "ws_c_browser_tip" => (
+            "Tabs: going to a workspace with saved links opens them in a new browser window there. Off: never opens the browser",
+            "Sekmeler: kayıtlı bağlantıları olan bir çalışma alanına geçince onlar orada yeni bir tarayıcı penceresinde açılır. Kapalı: tarayıcı hiç açılmaz",
+        ),
         "ws_v_off" => ("off", "kapalı"),
         "ws_v_on" => ("on", "açık"),
         "ws_v_tabs" => ("tabs", "sekmeler"),
