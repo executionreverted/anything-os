@@ -67,10 +67,10 @@ fn graph(cx: &Cx) -> Result<Value, String> {
             "do": { "note": "=data.at[str(state.tap[0]) + ',' + str(state.tap[1])]" }
         }),
     );
-    // The strip's height would draw the graph a few pixels tall: there the counts stand beside it.
+    // A strip draws the graph as tall as the strip on its left, the counts beside it.
     let spec = if cx.rows() == 1 {
         let count = el("Metric", json!({ "key": "count", "label": cx.t("Notes", "Not"), "value": "{{count}}", "delta": format!("{{{{links}}}} {}", cx.t("links", "bağlantı")) }));
-        super::row(vec![(4, count), (8, dots)])
+        super::row(vec![(7, dots), (5, count)])
     } else {
         dots
     };
@@ -100,22 +100,29 @@ pub(crate) fn recent_preview(tr: bool) -> Value {
 }
 
 pub(crate) fn daily_preview(_tr: bool) -> Value {
-    json!({ "rel": "Daily/2026-12-05.md", "date": "2026-12-05", "text": "", "exists": true, "open": 2, "done": 1 })
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    json!({ "rel": format!("Daily/{day}.md"), "date": day, "text": "", "exists": true, "open": 2, "done": 1 })
 }
 
 pub(crate) fn graph_preview(_tr: bool) -> Value {
-    // A small hub with spokes and a pair, as the source draws it.
-    let nodes = json!([[12, 9], [6, 4], [18, 4], [6, 14], [18, 14], [3, 9], [21, 9]]);
+    // Two hubs with their spokes and a bridge between them, spread over the grid as the source lays
+    // a vault out.
+    let nodes: [(i64, i64); 12] = [(9, 8), (22, 7), (3, 3), (4, 13), (13, 2), (14, 14), (2, 8), (17, 11), (28, 2), (29, 13), (25, 14), (30, 8)];
+    let edges: [(usize, usize); 13] = [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11), (1, 4)];
     let mut lines = Vec::new();
-    for (x, y) in [(6, 4), (18, 4), (6, 14), (18, 14)] {
-        let (dx, dy) = ((12 - x) as f32, (9 - y) as f32);
-        for k in 1..5 {
-            let t = k as f32 / 5.0;
-            lines.push(json!([(x as f32 + dx * t).round() as i64, (y as f32 + dy * t).round() as i64]));
+    for (a, b) in edges {
+        let ((x0, y0), (x1, y1)) = (nodes[a], nodes[b]);
+        let steps = (x1 - x0).abs().max((y1 - y0).abs());
+        for k in 1..steps {
+            let t = k as f32 / steps as f32;
+            let p = ((x0 as f32 + (x1 - x0) as f32 * t).round() as i64, (y0 as f32 + (y1 - y0) as f32 * t).round() as i64);
+            if !nodes.contains(&p) {
+                lines.push(json!([p.0, p.1]));
+            }
         }
     }
-    lines.extend([json!([4, 9]), json!([20, 9])]);
-    json!({ "count": 7, "links": 6, "cols": 32, "rows": 16, "nodes": nodes, "lines": lines, "at": { "12,9": "Home.md" } })
+    let nodes: Vec<Value> = nodes.iter().map(|(x, y)| json!([x, y])).collect();
+    json!({ "count": 12, "links": edges.len(), "cols": GRID.0, "rows": GRID.1, "nodes": nodes, "lines": lines, "at": { "9,8": "Home.md", "22,7": "Projects.md" } })
 }
 
 #[cfg(test)]
