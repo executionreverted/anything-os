@@ -954,7 +954,7 @@ impl Shell {
         let result = result.unwrap_or(Value::Null);
         match kind {
             Pending::Initialize => {
-                self.can_load = result.pointer("/agentCapabilities/loadSession").and_then(|v| v.as_bool()).unwrap_or(false);
+                (self.can_load, self.agent_images) = capabilities(&result);
                 let saved = std::fs::read_to_string(session_file()).ok().map(|s| s.trim().to_string());
                 match saved.filter(|s| !s.is_empty()) {
                     Some(sid) if self.can_load => {
@@ -966,7 +966,6 @@ impl Shell {
                             json!({ "sessionId": sid, "cwd": Self::cwd(), "mcpServers": mcp_servers() }),
                             Pending::LoadSession,
                         );
-                self.agent_images = result.pointer("/agentCapabilities/promptCapabilities/image").and_then(|v| v.as_bool()).unwrap_or(false);
                     }
                     _ => self.new_session(),
                 }
@@ -1561,6 +1560,13 @@ fn main() {
     });
 }
 
+/// What the agent's `initialize` answer offers: loading a session, and image blocks in a prompt. Both
+/// are known before the first session opens, whichever way it opens.
+fn capabilities(result: &Value) -> (bool, bool) {
+    let flag = |p: &str| result.pointer(p).and_then(|v| v.as_bool()).unwrap_or(false);
+    (flag("/agentCapabilities/loadSession"), flag("/agentCapabilities/promptCapabilities/image"))
+}
+
 /// A session's history replaying (session/load, `loading`) is not work: the screen shows the agent at
 /// rest through it, not thinking.
 fn shown_state(state: AgentState, loading: bool) -> AgentState {
@@ -1604,6 +1610,16 @@ mod context_tests {
         assert_eq!(tile_extra("counter", &serde_json::Value::Null), "");
         let today = tile_extra("today", &serde_json::Value::Null);
         assert!(today.contains("lists the user's reminders") && today.contains("remind") && today.contains("list_reminders") && today.contains("cancel_reminder"));
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn image_support_is_read_from_the_initialize_answer() {
+        let r = serde_json::json!({ "agentCapabilities": { "loadSession": false, "promptCapabilities": { "image": true } } });
+        assert_eq!(super::capabilities(&r), (false, true));
+        assert_eq!(super::capabilities(&serde_json::Value::Null), (false, false));
     }
 }
 
