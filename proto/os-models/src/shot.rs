@@ -100,7 +100,7 @@ fn stage(m: &mut Models) {
         ("assistant".into(), "Pocket Clack, Ten Key Tide and Pebble. Pocket Clack says what it is; Pebble is the one you would put on the case.".into()),
         ("user".into(), "Shorter, one word each.".into()),
     ];
-    m.run = Some(ChatRun { model: "llama3.2:3b".into(), out: Arc::new(Mutex::new(Stream { text: "Clack. Tide. Pebble.".into(), ..Default::default() })), cancel: Arc::new(AtomicBool::new(false)) });
+    m.run = Some(ChatRun { model: "llama3.2:3b".into(), out: Arc::new(Mutex::new(playground::Stream { text: "Clack. Tide. Pebble.".into(), ..Default::default() })), cancel: Arc::new(AtomicBool::new(false)) });
     m.last_tps = Some(84.6);
     m.requests = vec![
         engine::Request { time: "14:31:02".into(), status: 200, took: "1.92s".into(), client: "127.0.0.1".into(), method: "POST".into(), path: "/v1/chat/completions".into() },

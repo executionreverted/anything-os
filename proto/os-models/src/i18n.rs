@@ -240,6 +240,15 @@ pub fn t(key: &'static str) -> &'static str {
         "ph_new_name" => ("new-name:tag", "yeni-ad:etiket"),
         "copied_as" => ("Copied as", "Kopyalandı:"),
         "renamed_to" => ("Renamed to", "Yeni adı:"),
+        // Playground
+        "options" => ("Options", "Seçenekler"),
+        "reset_options" => ("Back to the model's own", "Modelin kendi ayarlarına dön"),
+        "ph_system" => ("The model's own", "Modelin kendisi"),
+        "ph_seed" => ("Random", "Rastgele"),
+        "seed" => ("Seed", "Tohum"),
+        "bad_seed" => ("Seed: a whole number", "Tohum: bir tam sayı"),
+        "tokens" => ("tokens", "jeton"),
+        "options_note" => ("Sent with each message here only. To keep them, save the model's settings in Installed.", "Yalnız buradaki iletilerle gider. Kalıcı olması için Yüklü'de modelin ayarlarını kaydedin."),
         _ => (key, key),
     };
     match lang() {

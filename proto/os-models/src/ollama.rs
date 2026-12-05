@@ -558,12 +558,9 @@ pub fn pull(base: &str, model: &str, cancel: &AtomicBool, mut each: impl FnMut(P
 }
 
 /// Streams a chat answer; `each` gets every piece.
-pub fn chat(base: &str, model: &str, messages: &[(String, String)], cancel: &AtomicBool, mut each: impl FnMut(ChatChunk)) -> Result<(), String> {
-    if !names::model_ok(model) {
-        return Err(format!("not a model name: {model}"));
-    }
-    let msgs: Vec<Value> = messages.iter().map(|(role, content)| json!({ "role": role, "content": content })).collect();
-    let reader = net::stream(&format!("{base}/api/chat"), &json!({ "model": model, "messages": msgs, "stream": true }), Duration::from_secs(600))?;
+pub fn chat(base: &str, model: &str, messages: &[(String, String)], opts: &crate::playground::Options, cancel: &AtomicBool, mut each: impl FnMut(ChatChunk)) -> Result<(), String> {
+    let body = crate::playground::chat_body(model, messages, opts)?;
+    let reader = net::stream(&format!("{base}/api/chat"), &body, Duration::from_secs(600))?;
     read_lines(reader, cancel, |l| {
         if let Some(c) = parse_chat_line(l) {
             let done = c.done;
@@ -784,7 +781,7 @@ mod tests {
         // A chat streams its pieces and its speed.
         let mut text = String::new();
         let mut eval = None;
-        chat(&m.base, "llama3.2:3b", &[("user".into(), "Hello".into())], &cancel, |c| {
+        chat(&m.base, "llama3.2:3b", &[("user".into(), "Hello".into())], &crate::playground::Options::default(), &cancel, |c| {
             text.push_str(&c.text);
             eval = eval.or(c.eval);
         })

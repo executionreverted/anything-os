@@ -38,6 +38,7 @@ mod mock;
 mod names;
 mod net;
 mod ollama;
+mod playground;
 #[cfg(test)]
 mod shot;
 mod tilestate;
@@ -61,6 +62,8 @@ const ROW_H: f32 = 30.0;
 const SIDE_W: f32 = 272.0;
 /// The installed model's details beside the list.
 const DETAILS_W: f32 = 330.0;
+/// The playground's options beside the transcript.
+const OPTIONS_W: f32 = 250.0;
 /// The UI clock: progress and streams redraw at this pace.
 const TICK: Duration = Duration::from_millis(250);
 /// Readings refresh every this many ticks (2 s); the engine's systemd state every third refresh.
@@ -164,17 +167,25 @@ struct Pull {
     cancel: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
-struct Stream {
-    text: String,
-    done: bool,
-    tps: Option<f64>,
-    error: Option<String>,
+/// The playground's option fields (empty: the model's own).
+struct ChatOpts {
+    system: Entity<TextInput>,
+    temp: Entity<TextInput>,
+    top_p: Entity<TextInput>,
+    ctx: Entity<TextInput>,
+    seed: Entity<TextInput>,
+}
+
+impl ChatOpts {
+    fn read(&self, cx: &App) -> Result<playground::Options, &'static str> {
+        let s = |i: &Entity<TextInput>| i.read(cx).text().to_string();
+        playground::Options::parse(&s(&self.system), &s(&self.temp), &s(&self.top_p), &s(&self.ctx), &s(&self.seed))
+    }
 }
 
 struct ChatRun {
     model: String,
-    out: Arc<Mutex<Stream>>,
+    out: Arc<Mutex<playground::Stream>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -288,6 +299,9 @@ struct Models {
     messages: Vec<(String, String)>,
     run: Option<ChatRun>,
     last_tps: Option<f64>,
+    /// Tokens of the last answer.
+    last_tokens: Option<u64>,
+    chat_opts: ChatOpts,
     // Server.
     origins: Entity<TextInput>,
     requests: Vec<engine::Request>,
@@ -330,6 +344,18 @@ impl Models {
             _ => {}
         })
         .detach();
+        let chat_opts = ChatOpts {
+            system: cx.new(|cx| {
+                let mut i = TextInput::new(cx, t("ph_system"));
+                i.set_max_rows(6, cx);
+                i.set_enter_newline(true, cx);
+                i
+            }),
+            temp: cx.new(|cx| single(cx, "default", "")),
+            top_p: cx.new(|cx| single(cx, "default", "")),
+            ctx: cx.new(|cx| single(cx, "default", "")),
+            seed: cx.new(|cx| single(cx, "ph_seed", "")),
+        };
         let origins = cx.new(|cx| single(cx, "ph_origins", ""));
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let found = llamacpp::find_gguf(&home, 6);
@@ -383,6 +409,8 @@ impl Models {
             messages: Vec::new(),
             run: None,
             last_tps: None,
+            last_tokens: None,
+            chat_opts,
             origins,
             requests: Vec::new(),
             llama,
@@ -953,30 +981,26 @@ impl Models {
         if text.is_empty() || self.run.is_some() {
             return;
         }
+        let opts = match self.chat_opts.read(cx) {
+            Ok(o) => o,
+            Err(k) => {
+                self.set_status(t(k), true, cx);
+                return;
+            }
+        };
         self.chat_input.update(cx, |i, cx| i.replace_text(String::new(), cx));
         self.messages.push(("user".into(), text));
-        let out = Arc::new(Mutex::new(Stream::default()));
+        let out = Arc::new(Mutex::new(playground::Stream::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (o, c, base, m, history) = (out.clone(), cancel.clone(), self.base.clone(), model.clone(), self.messages.clone());
         std::thread::spawn(move || {
-            let r = ollama::chat(&base, &m, &history, &c, |chunk| {
+            let r = ollama::chat(&base, &m, &history, &opts, &c, |chunk| {
                 if let Ok(mut g) = o.lock() {
-                    g.text.push_str(&chunk.text);
-                    if let Some(e) = chunk.eval {
-                        g.tps = Some(ollama::tokens_per_sec(e));
-                    }
-                    if let Some(e) = chunk.error {
-                        g.error = Some(e);
-                    }
+                    g.apply(chunk);
                 }
             });
             if let Ok(mut g) = o.lock() {
-                if let Err(e) = r {
-                    if e != "cancelled" {
-                        g.error.get_or_insert(e);
-                    }
-                }
-                g.done = true;
+                g.finish(r);
             }
         });
         self.run = Some(ChatRun { model, out, cancel });
@@ -985,22 +1009,21 @@ impl Models {
 
     fn reap_chat(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &self.run else { return };
-        let (done, text, tps, err) = match run.out.lock() {
-            Ok(g) => (g.done, g.text.clone(), g.tps, g.error.clone()),
-            Err(_) => (true, String::new(), None, None),
-        };
-        if !done {
+        let s = run.out.lock().map(|g| g.clone()).unwrap_or_else(|_| playground::Stream { done: true, ..Default::default() });
+        if !s.done {
             return;
         }
         let model = run.model.clone();
         self.run = None;
-        if !text.is_empty() {
-            self.messages.push(("assistant".into(), text));
+        if !s.text.is_empty() {
+            self.messages.push(("assistant".into(), s.text));
         }
-        if let Some(tps) = tps {
+        if let Some(tps) = s.tps {
             self.last_tps = Some(tps);
+            self.last_tokens = s.tokens;
             tilestate::save(&model, tps);
         }
+        let err = s.error;
         if let Some(e) = err {
             self.set_status(e, true, cx);
         }
@@ -1939,7 +1962,7 @@ impl Models {
                     .child(field("top_p", &e.top_p, None))
                     .child(field("repeat", &e.repeat, None)),
             )
-            .child(div().flex().flex_col().gap(px(4.0)).child(label(t("system"), style::faint())).child(div().min_h(px(30.0)).px(px(10.0)).py(px(4.0)).rounded(px(style::RADIUS)).bg(style::key()).child(e.system.clone())))
+            .child(div().flex().flex_col().gap(px(4.0)).child(label(t("system"), style::faint())).child(kit::sunken().min_h(px(30.0)).px(px(10.0)).py(px(4.0)).child(e.system.clone())))
             .child(label(t("set_help").replace("<name>", &names::variant_of(&e.model).trim_start_matches("os-").to_string()), style::faint()))
             .when(!e.loaded, |d| d.child(label(t("loading"), style::faint())))
     }
@@ -2073,11 +2096,16 @@ impl Models {
             .items_center()
             .gap(px(8.0))
             .child(if dotmatrix::supports(&tps) { dotmatrix::dot_text(&tps, 2.5, style::text(), style::dot_off_tile()) } else { label(tps.clone(), style::text()).into_any_element() })
-            .child(label(t("tps"), style::faint()));
+            .child(label(t("tps"), style::faint()))
+            .children(self.last_tokens.map(|n| label(format!("{n} {}", t("tokens")), style::faint())));
         let running = self.run.is_some();
-        panel()
+        let talk = div()
             .flex_1()
+            .min_w_0()
             .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
@@ -2102,7 +2130,7 @@ impl Models {
                     .flex()
                     .items_end()
                     .gap(px(8.0))
-                    .child(div().flex_1().min_h(px(34.0)).px(px(10.0)).py(px(6.0)).rounded(px(style::RADIUS)).bg(style::key()).child(self.chat_input.clone()))
+                    .child(kit::sunken().flex_1().min_h(px(34.0)).px(px(10.0)).py(px(6.0)).child(self.chat_input.clone()))
                     .child(if running {
                         key("chat-stop", Icon::Stop, "stop_chat", style::text()).on_click(cx.listener(|this, _e, _w, cx| {
                             this.stop_chat();
@@ -2111,8 +2139,32 @@ impl Models {
                     } else {
                         key("chat-send", Icon::ArrowUp, "send", style::accent()).on_click(cx.listener(|this, _e, _w, cx| this.send_chat(cx)))
                     }),
-            )
-            .into_any_element()
+            );
+        // The options of the next request, beside the transcript.
+        let o = &self.chat_opts;
+        let field = |k: &'static str, input: &Entity<TextInput>| div().flex_1().min_w_0().flex().flex_col().gap(px(4.0)).child(label(t(k), style::faint())).child(input_box(input));
+        let options = div()
+            .w(px(OPTIONS_W))
+            .flex_none()
+            .min_h_0()
+            .pl(px(PAD))
+            .border_l_1()
+            .border_color(style::edge())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(div().flex().items_center().justify_between().child(head(Icon::Sliders, "options")).child(key("opts-reset", Icon::Undo, "reset_options", style::muted()).on_click(cx.listener(|this, _e, _w, cx| {
+                let o = &this.chat_opts;
+                for i in [&o.system, &o.temp, &o.top_p, &o.ctx, &o.seed] {
+                    i.update(cx, |i, cx| i.replace_text(String::new(), cx));
+                }
+                cx.notify();
+            }))))
+            .child(div().flex().flex_col().gap(px(4.0)).child(label(t("system"), style::faint())).child(kit::sunken().min_h(px(64.0)).px(px(10.0)).py(px(6.0)).child(o.system.clone())))
+            .child(div().flex().gap(px(8.0)).child(field("temp", &o.temp)).child(field("top_p", &o.top_p)))
+            .child(div().flex().gap(px(8.0)).child(field("ctx", &o.ctx)).child(field("seed", &o.seed)))
+            .child(label(t("options_note"), style::faint()));
+        panel().flex_1().min_h_0().flex_row().child(talk).child(options).into_any_element()
     }
 
     // ---------------------------------------------------------- server
