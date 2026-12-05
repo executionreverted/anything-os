@@ -47,7 +47,7 @@ fn s(key: &str) -> &'static str {
         "ask" => ("Ask about this day", "Bu günü sor"),
         "today" => ("Today", "Bugün"),
         "empty" => ("Nothing on this day", "Bu gün boş"),
-        "no_source" => ("No calendar connected", "Bağlı takvim yok"),
+        "no_source" => ("Connect a calendar", "Takvim bağla"),
         "all_day" => ("All day", "Tüm gün"),
         "more" => ("+{} more", "+{} daha"),
         "week" => ("Wk", "Hf"),
@@ -723,8 +723,23 @@ impl Bar {
         let reserved = a.rows_reserved(start, 42);
         let total = events.len() + notes.len();
         if total == 0 {
-            let hint = if a.connected || a.range.is_none() { nothing() } else { value(s("no_source"), style::faint()).into_any_element() };
-            r.add(ROW, line(value(s("empty"), style::faint()), hint));
+            if a.connected || a.range.is_none() {
+                r.add(ROW, line(value(s("empty"), style::faint()), nothing()));
+            } else {
+                // No calendar at all: the row is the way to connect one (Settings > Calendar).
+                let connect = div().flex().items_center().gap(px(6.0)).child(value(s("no_source"), style::muted())).child(os_ui::icons::icon(os_ui::icons::Icon::ChevronRight, 11.0, style::muted()));
+                r.add(
+                    ROW,
+                    button_row("cal-connect").child(line(value(s("empty"), style::faint()), connect)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|bar, _e, _w, cx| {
+                            crate::apps::spawn("os-settings calendar");
+                            bar.close(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
         }
         let shown = if total > MAX_AGENDA { MAX_AGENDA - 1 } else { total };
         for n in notes.iter().take(shown) {
