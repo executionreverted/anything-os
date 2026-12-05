@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Disk
+Name[tr]=Disk
+GenericName=Storage Manager
+GenericName[tr]=Depolama Yöneticisi
+Exec=os-disk %f
+Icon=os-disk
+Categories=System;Filesystem;
+Keywords=disk;storage;space;treemap;cleanup;usage;depolama;alan;temizlik;boyut;
+StartupWMClass=os-disk
+Terminal=false
