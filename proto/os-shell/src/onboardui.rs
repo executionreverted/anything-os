@@ -1133,11 +1133,11 @@ impl Shell {
         }
         list.children(hits.iter().enumerate().skip(start).take(LIST_ROWS).map(|(row, &i)| {
             let (code, name) = match o.step {
-                Step::Keyboard => o.layouts.get(i).map(|(c, n)| (c.upper(), n.clone())).unwrap_or_default(),
+                Step::Keyboard => o.layouts.get(i).map(|(c, n)| (c.to_uppercase(), n.clone())).unwrap_or_default(),
                 _ => {
                     let z = o.zones.get(i).cloned().unwrap_or_default();
                     match z.rsplit_once('/') {
-                        Some((area, city)) => (area.replace('_', " ").upper(), city.replace('_', " ")),
+                        Some((area, city)) => (area.replace('_', " ").sentence(), city.replace('_', " ")),
                         None => (String::new(), z),
                     }
                 }
@@ -1311,7 +1311,7 @@ impl Shell {
                     .border_1()
                     .border_color(style::edge())
                     .cursor_pointer()
-                    .child(mono(10.0, style::text(), i18n::t("ob_zone_detect").upper()))
+                    .child(mono(10.0, style::text(), i18n::t("ob_zone_detect").sentence()))
                     .child(mono(10.0, style::faint(), "TAB"))
                     .on_mouse_down(
                         MouseButton::Left,

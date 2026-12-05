@@ -1056,7 +1056,7 @@ mod tests {
 
     fn allow() -> defs::Allowlist {
         let mut allow = defs::Allowlist::default();
-        allow.apps.insert("os-term".into(), defs::AppSpec { argv: vec!["/usr/local/bin/os-term".into()], class: "os-terminal".into() });
+        allow.apps.insert("os-term".into(), defs::AppSpec { argv: vec!["/usr/bin/os-term".into()], class: "os-terminal".into() });
         allow.applications_dir = std::path::PathBuf::from("/nonexistent");
         allow
     }
