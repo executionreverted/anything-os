@@ -15,7 +15,7 @@
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
-#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox), print changed=N
+#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim), print changed=N
 #                                  OS_THEME_DEFAULTS=FILE overrides the shipped palette file
 #
 # Where things go:
@@ -23,6 +23,7 @@
 #                    hypr/hypridle.conf,hypr/hyprsunset.conf (night light)}
 #                    ~/.config/{imv/config,mpv/mpv.conf,zathura/zathurarc}
 #                    ~/.config/btop/themes/os.theme (btop.conf: only its color_theme line, and only when still default)
+#                    ~/.config/nvim/colors/os.lua (a colorscheme of its own; init.lua / init.vim are never touched)
 #                    Firefox profiles (~/.mozilla/firefox, ~/.config/mozilla/firefox; os.default is pre-created when
 #                    there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
 #                    block between ">>> os-theme:generated" and "<<< os-theme:generated" lines, appended at the end;
@@ -978,6 +979,260 @@ render_btop() {
   mv -f "$tmp" "$conf"; CHANGED+=("$conf")
 }
 
+# Neovim: ~/.config/nvim/colors/os.lua, a colorscheme of its own (the user's init.lua / init.vim are never touched;
+# a colors/os.lua without the marker is the user's and is skipped). Greys carry the syntax; colour only where it
+# has a job: agent blue, action orange, alert red (the palette's accent). Backgrounds are transparent unless
+# vim.g.os_transparent = false, so the terminal's own opacity shows through.
+render_nvim() {
+  local sum=$(( 0x${bg:1:2} + 0x${bg:3:2} + 0x${bg:5:2} )) light=false action agent
+  if [ "$sum" -gt 384 ]; then light=true; action=#b23e00; agent=#2a4fe0; else action=#ff6a2b; agent=#6f92ff; fi
+  local sel cur pop add chg del
+  sel=$(mixc "$bg" "$text" 16); cur=$(mixc "$bg" "$text" 6); pop=$tile
+  add=$(mixc "$bg" "$text" 12); chg=$(mixc "$bg" "$action" 18); del=$(mixc "$bg" "$acc" 20)
+  {
+    printf -- '-- %s from %s (do not edit; regenerated on theme change, make your own scheme under another name)\n' "$MARK" "$DEFAULTS"
+    printf 'local light = %s\n' "$light"
+    printf 'local c = {\n'
+    local kv
+    for kv in "bg=$bg" "tile=$tile" "edge=$edge" "lit=$lit" "key=$keyc" "text=$text" "muted=$muted" "faint=$faint" \
+              "alert=$acc" "action=$action" "agent=$agent" "sel=$sel" "cur=$cur" "pop=$pop" "add=$add" "chg=$chg" "del=$del"; do
+      printf '  %s = "%s",\n' "${kv%%=*}" "${kv#*=}"
+    done
+    printf '}\n'
+    cat <<'EOF'
+vim.cmd("highlight clear")
+if vim.fn.exists("syntax_on") == 1 then vim.cmd("syntax reset") end
+vim.o.termguicolors = true
+vim.o.background = light and "light" or "dark"
+vim.g.colors_name = "os"
+
+local clear = vim.g.os_transparent ~= false
+local base = clear and "NONE" or c.bg
+local function hl(group, o) vim.api.nvim_set_hl(0, group, o) end
+local function link(group, to) vim.api.nvim_set_hl(0, group, { link = to }) end
+
+-- editor
+hl("Normal", { fg = c.text, bg = base })
+hl("NormalNC", { fg = c.text, bg = base })
+hl("NormalFloat", { fg = c.text, bg = c.pop })
+hl("FloatBorder", { fg = c.lit, bg = c.pop })
+hl("FloatTitle", { fg = c.text, bg = c.pop, bold = true })
+hl("EndOfBuffer", { fg = base == "NONE" and c.edge or c.bg })
+hl("NonText", { fg = c.edge })
+hl("Whitespace", { fg = c.edge })
+hl("SpecialKey", { fg = c.edge })
+hl("Conceal", { fg = c.faint })
+hl("Cursor", { fg = c.bg, bg = c.text })
+link("lCursor", "Cursor")
+link("CursorIM", "Cursor")
+link("TermCursor", "Cursor")
+hl("CursorLine", { bg = c.cur })
+hl("CursorColumn", { bg = c.cur })
+hl("ColorColumn", { bg = c.cur })
+hl("LineNr", { fg = c.faint })
+hl("LineNrAbove", { fg = c.faint })
+hl("LineNrBelow", { fg = c.faint })
+hl("CursorLineNr", { fg = c.action, bold = true })
+hl("SignColumn", { fg = c.faint, bg = base })
+hl("FoldColumn", { fg = c.faint, bg = base })
+hl("Folded", { fg = c.muted, bg = c.cur })
+hl("VertSplit", { fg = c.edge })
+hl("WinSeparator", { fg = c.edge })
+hl("Visual", { bg = c.sel })
+hl("VisualNOS", { bg = c.sel })
+hl("Search", { fg = c.bg, bg = c.action })
+hl("CurSearch", { fg = c.bg, bg = c.action, bold = true })
+hl("IncSearch", { fg = c.bg, bg = c.action, bold = true })
+hl("Substitute", { fg = c.bg, bg = c.alert })
+hl("MatchParen", { fg = c.text, bg = c.sel, bold = true })
+hl("Directory", { fg = c.text, bold = true })
+hl("Title", { fg = c.text, bold = true })
+hl("Question", { fg = c.agent })
+hl("MoreMsg", { fg = c.agent })
+hl("ModeMsg", { fg = c.text, bold = true })
+hl("ErrorMsg", { fg = c.alert, bold = true })
+hl("WarningMsg", { fg = c.action })
+hl("WildMenu", { fg = c.bg, bg = c.text })
+hl("QuickFixLine", { bg = c.sel })
+hl("SpellBad", { undercurl = true, sp = c.alert })
+hl("SpellCap", { undercurl = true, sp = c.action })
+hl("SpellLocal", { undercurl = true, sp = c.agent })
+hl("SpellRare", { undercurl = true, sp = c.faint })
+
+-- menus, tabs, command line
+hl("Pmenu", { fg = c.text, bg = c.pop })
+hl("PmenuSel", { fg = c.text, bg = c.sel, bold = true })
+hl("PmenuSbar", { bg = c.edge })
+hl("PmenuThumb", { bg = c.lit })
+hl("PmenuKind", { fg = c.muted, bg = c.pop })
+hl("PmenuExtra", { fg = c.faint, bg = c.pop })
+hl("TabLine", { fg = c.faint, bg = c.tile })
+hl("TabLineFill", { bg = c.tile })
+hl("TabLineSel", { fg = c.text, bg = c.bg, bold = true })
+hl("WinBar", { fg = c.text, bold = true })
+hl("WinBarNC", { fg = c.faint })
+
+-- statusline
+hl("StatusLine", { fg = c.text, bg = c.tile })
+hl("StatusLineNC", { fg = c.faint, bg = c.tile })
+hl("StatusLineTerm", { fg = c.text, bg = c.tile })
+hl("StatusLineTermNC", { fg = c.faint, bg = c.tile })
+
+-- syntax: greys and weights, hue only where it means something
+hl("Comment", { fg = c.faint, italic = true })
+hl("Constant", { fg = c.muted })
+hl("String", { fg = c.muted })
+hl("Character", { fg = c.muted })
+hl("Number", { fg = c.muted })
+hl("Boolean", { fg = c.text, bold = true })
+hl("Float", { fg = c.muted })
+hl("Identifier", { fg = c.text })
+hl("Function", { fg = c.text, bold = true })
+hl("Statement", { fg = c.text, bold = true })
+hl("Conditional", { fg = c.text, bold = true })
+hl("Repeat", { fg = c.text, bold = true })
+hl("Label", { fg = c.text, bold = true })
+hl("Operator", { fg = c.muted })
+hl("Keyword", { fg = c.text, bold = true })
+hl("Exception", { fg = c.text, bold = true })
+hl("PreProc", { fg = c.muted, bold = true })
+hl("Include", { fg = c.muted, bold = true })
+hl("Define", { fg = c.muted, bold = true })
+hl("Macro", { fg = c.muted, bold = true })
+hl("PreCondit", { fg = c.muted, bold = true })
+hl("Type", { fg = c.text })
+hl("StorageClass", { fg = c.text, bold = true })
+hl("Structure", { fg = c.text })
+hl("Typedef", { fg = c.text })
+hl("Special", { fg = c.muted })
+hl("SpecialChar", { fg = c.muted })
+hl("Tag", { fg = c.text })
+hl("Delimiter", { fg = c.faint })
+hl("SpecialComment", { fg = c.faint, italic = true, bold = true })
+hl("Debug", { fg = c.action })
+hl("Underlined", { fg = c.agent, underline = true })
+hl("Ignore", { fg = c.faint })
+hl("Error", { fg = c.alert, bold = true })
+hl("Todo", { fg = c.bg, bg = c.action, bold = true })
+
+-- treesitter
+for from, to in pairs({
+  ["@variable"] = "Identifier", ["@variable.builtin"] = "Keyword", ["@variable.parameter"] = "Identifier",
+  ["@variable.member"] = "Identifier", ["@constant"] = "Constant", ["@constant.builtin"] = "Boolean",
+  ["@module"] = "Identifier", ["@label"] = "Label", ["@string"] = "String", ["@string.escape"] = "Special",
+  ["@string.regexp"] = "Special", ["@character"] = "Character", ["@boolean"] = "Boolean", ["@number"] = "Number",
+  ["@number.float"] = "Float", ["@type"] = "Type", ["@type.builtin"] = "Type", ["@attribute"] = "PreProc",
+  ["@property"] = "Identifier", ["@function"] = "Function", ["@function.builtin"] = "Function",
+  ["@function.call"] = "Identifier", ["@function.macro"] = "Macro", ["@constructor"] = "Type",
+  ["@operator"] = "Operator", ["@keyword"] = "Keyword", ["@keyword.function"] = "Keyword",
+  ["@keyword.return"] = "Keyword", ["@keyword.import"] = "Include", ["@keyword.conditional"] = "Conditional",
+  ["@keyword.repeat"] = "Repeat", ["@keyword.exception"] = "Exception", ["@punctuation"] = "Delimiter",
+  ["@punctuation.delimiter"] = "Delimiter", ["@punctuation.bracket"] = "Delimiter",
+  ["@punctuation.special"] = "Special", ["@comment"] = "Comment", ["@comment.documentation"] = "Comment",
+  ["@tag"] = "Tag", ["@tag.attribute"] = "Identifier", ["@tag.delimiter"] = "Delimiter",
+}) do link(from, to) end
+hl("@comment.error", { fg = c.alert, bold = true })
+hl("@comment.warning", { fg = c.action, bold = true })
+hl("@comment.todo", { fg = c.bg, bg = c.action, bold = true })
+hl("@comment.note", { fg = c.agent, bold = true })
+hl("@markup.heading", { fg = c.text, bold = true })
+hl("@markup.strong", { bold = true })
+hl("@markup.italic", { italic = true })
+hl("@markup.strikethrough", { strikethrough = true })
+hl("@markup.underline", { underline = true })
+hl("@markup.link", { fg = c.agent })
+hl("@markup.link.url", { fg = c.agent, underline = true })
+hl("@markup.raw", { fg = c.muted })
+hl("@markup.list", { fg = c.faint })
+
+-- LSP
+link("@lsp.type.comment", "Comment")
+link("@lsp.type.function", "@function")
+link("@lsp.type.method", "@function")
+link("@lsp.type.variable", "@variable")
+link("@lsp.type.parameter", "@variable.parameter")
+link("@lsp.type.property", "@property")
+hl("LspReferenceText", { bg = c.sel })
+hl("LspReferenceRead", { bg = c.sel })
+hl("LspReferenceWrite", { bg = c.sel, underline = true })
+hl("LspSignatureActiveParameter", { fg = c.action, bold = true })
+hl("LspInlayHint", { fg = c.faint, italic = true })
+hl("LspCodeLens", { fg = c.faint })
+
+-- diagnostics
+local diag = { Error = c.alert, Warn = c.action, Info = c.agent, Hint = c.faint, Ok = c.text }
+for kind, col in pairs(diag) do
+  hl("Diagnostic" .. kind, { fg = col })
+  hl("DiagnosticVirtualText" .. kind, { fg = col })
+  hl("DiagnosticFloating" .. kind, { fg = col, bg = c.pop })
+  hl("DiagnosticSign" .. kind, { fg = col })
+  hl("DiagnosticUnderline" .. kind, { undercurl = true, sp = col })
+end
+hl("DiagnosticDeprecated", { strikethrough = true, sp = c.faint })
+hl("DiagnosticUnnecessary", { fg = c.faint })
+
+-- diff and git
+hl("DiffAdd", { bg = c.add })
+hl("DiffChange", { bg = c.chg })
+hl("DiffDelete", { fg = c.alert, bg = c.del })
+hl("DiffText", { bg = c.chg, bold = true })
+hl("Added", { fg = c.text })
+hl("Changed", { fg = c.action })
+hl("Removed", { fg = c.alert })
+hl("GitSignsAdd", { fg = c.text })
+hl("GitSignsChange", { fg = c.action })
+hl("GitSignsDelete", { fg = c.alert })
+
+-- telescope
+hl("TelescopeNormal", { fg = c.text, bg = c.pop })
+hl("TelescopeBorder", { fg = c.lit, bg = c.pop })
+hl("TelescopeTitle", { fg = c.text, bold = true })
+hl("TelescopePromptNormal", { fg = c.text, bg = c.pop })
+hl("TelescopePromptBorder", { fg = c.lit, bg = c.pop })
+hl("TelescopePromptPrefix", { fg = c.action })
+hl("TelescopePromptCounter", { fg = c.faint })
+hl("TelescopeSelection", { fg = c.text, bg = c.sel, bold = true })
+hl("TelescopeSelectionCaret", { fg = c.action, bg = c.sel })
+hl("TelescopeMatching", { fg = c.action, bold = true })
+hl("TelescopeMultiSelection", { fg = c.agent })
+hl("TelescopeResultsComment", { fg = c.faint })
+
+-- lazy and which-key, when installed
+hl("LazyNormal", { fg = c.text, bg = c.pop })
+hl("LazyButton", { fg = c.text, bg = c.sel })
+hl("LazyButtonActive", { fg = c.bg, bg = c.action, bold = true })
+hl("LazyH1", { fg = c.bg, bg = c.action, bold = true })
+hl("LazyH2", { fg = c.text, bold = true })
+hl("LazyComment", { fg = c.faint })
+hl("LazyReasonPlugin", { fg = c.muted })
+hl("LazySpecial", { fg = c.action })
+hl("WhichKey", { fg = c.text, bold = true })
+hl("WhichKeyGroup", { fg = c.muted })
+hl("WhichKeyDesc", { fg = c.text })
+hl("WhichKeySeparator", { fg = c.faint })
+hl("WhichKeyFloat", { bg = c.pop })
+
+-- terminal colours: greys, then the three accents
+vim.g.terminal_color_0 = c.bg
+vim.g.terminal_color_1 = c.alert
+vim.g.terminal_color_2 = c.muted
+vim.g.terminal_color_3 = c.action
+vim.g.terminal_color_4 = c.agent
+vim.g.terminal_color_5 = c.muted
+vim.g.terminal_color_6 = c.muted
+vim.g.terminal_color_7 = c.text
+vim.g.terminal_color_8 = c.lit
+vim.g.terminal_color_9 = c.alert
+vim.g.terminal_color_10 = c.text
+vim.g.terminal_color_11 = c.action
+vim.g.terminal_color_12 = c.agent
+vim.g.terminal_color_13 = c.text
+vim.g.terminal_color_14 = c.text
+vim.g.terminal_color_15 = c.key
+EOF
+  } | emit "$CFG/nvim/colors/os.lua"
+}
+
 # put_block FILE css|js: stdin is the body of the one generated block in FILE. Appended at the end of
 # the file; an existing block is replaced in place; every byte outside it is kept. Writes only on change.
 put_block() {
@@ -1117,7 +1372,7 @@ render_user() {
   render_gtk; render_qt; render_cursor; render_fuzzel; render_viewers; render_sourceview
   render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
-  render_btop; render_firefox_user
+  render_btop; render_nvim; render_firefox_user
 }
 
 # ================================================================ system targets
@@ -1447,12 +1702,13 @@ case $cmd in
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
   render)
     load; vars
-    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox ..." 2
+    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim ..." 2
     for t in "$@"; do
       case $t in
         btop) render_btop ;;
+        nvim) render_nvim ;;
         firefox) render_firefox_user ;;
-        *) die "unknown render target '$t' (btop|firefox)" 2 ;;
+        *) die "unknown render target '$t' (btop|firefox|nvim)" 2 ;;
       esac
     done
     echo "changed=${#CHANGED[@]}" ;;
@@ -1474,7 +1730,7 @@ case $cmd in
       fi
     fi
     # A Firefox profile created since the last theme change gets themed now (writes only on change).
-    vars; render_firefox_user
+    vars; render_firefox_user; render_nvim
     # User app entries (web apps, user flatpaks), same cache.
     command -v os-icons >/dev/null && (os-icons --user >> "$STATE/theme.log" 2>&1 &)
     # Today's sun times for the night light (cheap; rewrites the file only when they moved).

@@ -111,7 +111,7 @@ pacstrap -K "$MNT" \
   pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon \
   satty wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
-  snapper snap-pac ufw btop ttf-jetbrains-mono-nerd qt6ct \
+  snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.

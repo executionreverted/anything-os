@@ -71,6 +71,67 @@ cp "$XDG_CONFIG_HOME/btop/btop.conf" "$T/before"
 run btop >/dev/null
 check "btop: nord left alone" cmp -s "$T/before" "$XDG_CONFIG_HOME/btop/btop.conf"
 
+# ---- nvim: fresh
+lua_ok() { # file: syntax check with whatever Lua is here; 0 ok, 1 bad, 3 no checker
+  if command -v luac >/dev/null; then luac -p "$1"
+  elif command -v luac5.4 >/dev/null; then luac5.4 -p "$1"
+  elif command -v luajit >/dev/null; then luajit -bl "$1" >/dev/null
+  elif command -v lua >/dev/null; then lua -e 'assert(loadfile(arg[1]))' "$1"
+  else return 3; fi
+}
+lua_check() { # name file
+  lua_ok "$2" >/dev/null 2>&1; local r=$?
+  if [ $r = 0 ]; then ok "$1"; elif [ $r = 3 ]; then echo "SKIP: $1 (no luac/luajit/lua here)"; else bad "$1"; fi
+}
+fresh
+out=$(run nvim)
+NV=$XDG_CONFIG_HOME/nvim/colors/os.lua
+check "nvim: render prints changed=1" test "$out" = "changed=1"
+check "nvim: marker on the first line" test "$(head -1 "$NV" | grep -c 'os-theme:generated')" = 1
+check "nvim: dark/light flag set" grep -qx 'local light = true' "$NV"
+for k in bg tile edge lit key text muted faint alert; do
+  check "nvim: palette $k is #rrggbb" grep -qE "^  $k = \"#[0-9a-f]{6}\",$" "$NV"
+done
+check "nvim: bg is the bg value" grep -qx "  bg = \"$(val bg)\"," "$NV"
+check "nvim: alert is the accent value" grep -qx "  alert = \"$(val accent)\"," "$NV"
+for g in Normal Comment String Visual StatusLine @function TelescopeNormal LazyNormal; do
+  check "nvim: group $g" grep -qF "\"$g\"" "$NV"
+done
+check "nvim: diagnostics groups" grep -qF '"Diagnostic" .. kind' "$NV"
+check "nvim: colors_name is os" grep -qF 'vim.g.colors_name = "os"' "$NV"
+lua_check "nvim: valid Lua (light)" "$NV"
+check "nvim: second run changed=0" test "$(run nvim)" = "changed=0"
+# dark palette
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'bg = "#191918"\ntile = "#222221"\ntext = "#ecebe6"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+out=$(run nvim)
+check "nvim: palette change rewrites it" test "$out" = "changed=1"
+check "nvim: dark flag set" grep -qx 'local light = false' "$NV"
+check "nvim: dark bg in file" grep -qx '  bg = "#191918",' "$NV"
+lua_check "nvim: valid Lua (dark)" "$NV"
+check "nvim: dark rerun changed=0" test "$(run nvim)" = "changed=0"
+# the user's own files stay untouched
+fresh
+mkdir -p "$XDG_CONFIG_HOME/nvim/colors"
+printf 'vim.opt.number = false -- mine\n' > "$XDG_CONFIG_HOME/nvim/init.lua"
+printf 'set number\n' > "$XDG_CONFIG_HOME/nvim/init.vim"
+printf '" my own os scheme\n' > "$XDG_CONFIG_HOME/nvim/colors/os.lua"
+cp -r "$XDG_CONFIG_HOME/nvim" "$T/nvim.before"
+out=$(run nvim 2>/dev/null)
+check "nvim: user init.lua, init.vim and their own colors/os.lua untouched" diff -r "$T/nvim.before" "$XDG_CONFIG_HOME/nvim"
+check "nvim: user-owned colors/os.lua reports changed=0" test "$out" = "changed=0"
+rm "$XDG_CONFIG_HOME/nvim/colors/os.lua"; cp "$T/nvim.before/init.lua" "$T/init.lua.keep"
+run nvim >/dev/null
+check "nvim: init.lua byte for byte after a render" cmp -s "$T/init.lua.keep" "$XDG_CONFIG_HOME/nvim/init.lua"
+check "nvim: init.vim byte for byte after a render" cmp -s "$T/nvim.before/init.vim" "$XDG_CONFIG_HOME/nvim/init.vim"
+check "nvim: only colors/os.lua was added" test "$(cd "$XDG_CONFIG_HOME/nvim" && find . -type f | sort | tr '\n' ' ')" = "./colors/os.lua ./init.lua ./init.vim "
+# the shipped defaults
+DEF=$HERE/rootfs/etc/xdg/nvim
+lua_check "nvim: os-defaults.lua is valid Lua" "$DEF/os-defaults.lua"
+check "nvim: defaults set clipboard, mouse, undofile" bash -c "grep -q 'clipboard = \"unnamedplus\"' '$DEF/os-defaults.lua' && grep -q 'mouse = \"a\"' '$DEF/os-defaults.lua' && grep -q 'undofile = true' '$DEF/os-defaults.lua'"
+check "nvim: defaults pick our scheme only without a user config" bash -c "grep -q 'has_own' '$DEF/os-defaults.lua' && grep -q 'colorscheme, \"os\"' '$DEF/os-defaults.lua'"
+check "nvim: sysinit.vim loads the defaults" grep -q 'luafile /etc/xdg/nvim/os-defaults.lua' "$DEF/sysinit.vim"
+
 # ---- firefox: fresh HOME
 fresh
 out=$(run firefox)
