@@ -19,7 +19,7 @@ const FITS: &[&str] = &["cover", "contain"];
 const TONES: &[&str] = &["color", "mono"];
 
 pub const KITS: &[Kit] = &[
-    Kit { id: "today", about: "big date and the reminders ahead", params: &[], sizes: &["2x2", "4x2", "2x1"], build: today },
+    Kit { id: "today", about: "big date and the reminders ahead; count of reminders shown", params: &[p("count", P::Num)], sizes: &["2x2", "4x2", "2x1"], build: today },
     Kit { id: "progress", about: "share of the day|week|month|year gone, as a dot grid", params: &[p("span", P::Choice(SPANS))], sizes: &["2x1", "2x2"], build: progress },
     Kit { id: "moon", about: "the moon's phase in dots", params: &[], sizes: &["2x2", "2x1"], build: moon },
     Kit { id: "ring", about: "cpu|memory|disk|battery as a ring of dots", params: &[p("metric", P::Choice(METRICS))], sizes: &["2x1", "1x1", "2x2"], build: ring },
@@ -86,7 +86,8 @@ fn today(cx: &Cx) -> Result<Value, String> {
     } else {
         el("Display", json!({ "key": "date", "value": "{{clock|date}}", "label": "{{clock|day}}" }))
     };
-    let rows = if cx.rows() == 1 { 1 } else if cx.wide() { 6 } else { 3 };
+    let most = if cx.rows() == 1 { 1 } else if cx.wide() { 6 } else { 3 };
+    let rows = cx.num("count").map_or(most, |n| n.round().clamp(1.0, most as f64) as usize);
     let agenda = el("Agenda", json!({ "key": "next", "items": format!("{{{{items|take:{rows}}}}}"), "when": "len(data.items) > 0" }));
     let none = el("Text", json!({ "key": "none", "text": cx.t("Nothing reminded today", "Bugün hatırlatma yok"), "tone": "muted", "when": "len(data.items) == 0" }));
     let spec = if cx.rows() == 1 {

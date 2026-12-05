@@ -499,6 +499,22 @@ mod tests {
         std::fs::read_dir(artifact::dir(id).join("history")).map_or(0, |d| d.count())
     }
 
+    /// The eye-rest timer's minutes are a number in the edit sheet, and a new number is the timer's.
+    #[test]
+    fn the_eye_rest_minutes_are_edited_in_the_sheet() {
+        let _h = home("eyerest");
+        place_kit("eye-rest", "brew", json!({ "minutes": 20, "label": "Eye rest" }));
+        let f = form("eye-rest").unwrap();
+        let minutes = f["fields"].as_array().unwrap().iter().find(|x| x["name"] == "minutes").cloned().expect("a minutes field");
+        assert_eq!((minutes["kind"].as_str(), minutes["value"].as_f64()), (Some("num"), Some(20.0)));
+        let p = edit(&json!({ "id": "eye-rest", "params": { "minutes": 3, "label": "Eye rest" }, "preview": true })).unwrap();
+        let spec = p["view"]["spec"].to_string();
+        assert!(spec.contains("=now + 180"), "three minutes on the start key: {spec}");
+        assert!(spec.contains(": 3}}"), "three minutes on the face: {spec}");
+        edit(&json!({ "id": "eye-rest", "params": { "minutes": 3, "label": "Eye rest" } })).unwrap();
+        assert_eq!(form("eye-rest").unwrap()["fields"].as_array().unwrap().iter().find(|x| x["name"] == "minutes").unwrap()["value"], 3);
+    }
+
     #[test]
     fn the_sites_list_round_trips_in_one_version() {
         let _h = home("sites");
