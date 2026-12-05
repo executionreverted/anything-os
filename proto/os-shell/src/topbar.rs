@@ -285,7 +285,7 @@ impl Bar {
         .detach();
         let password = cx.new(|cx| {
             let mut input = TextInput::new(cx, bar::ui::t("password"));
-            input.set_max_rows(1, cx);
+            input.set_single_line(cx);
             input.set_masked(true, cx);
             input
         });

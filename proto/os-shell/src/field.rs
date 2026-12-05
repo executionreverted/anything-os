@@ -44,3 +44,43 @@ impl os_ui::edit::Clipboard for TestClipboard {
         self.0 = Some(text);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_are_the_panels_own() {
+        assert!(plain(&Modifiers::default()));
+        for m in [
+            Modifiers { control: true, ..Default::default() },
+            Modifiers { shift: true, ..Default::default() },
+            Modifiers { alt: true, ..Default::default() },
+            Modifiers { platform: true, ..Default::default() },
+        ] {
+            assert!(!plain(&m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_panel_query_edits_like_a_field() {
+        let mut clip = TestClipboard::default();
+        let mut q = KeyField::new();
+        for ch in ["f", "i", "r", "e", "f", "o", "x", " ", "ş"] {
+            assert_eq!(q.key(ch, Some(ch), false, false, false, false, &mut clip), Keyed::Changed);
+        }
+        assert_eq!(q.text(), "firefox ş");
+        // Ctrl+Backspace takes the last word; Ctrl+Z gives it back.
+        assert_eq!(q.key("backspace", None, true, false, false, false, &mut clip), Keyed::Changed);
+        assert_eq!(q.text(), "firefox ");
+        q.key("z", None, true, false, false, false, &mut clip);
+        assert_eq!(q.text(), "firefox ş");
+        // Enter, Escape, Up, Down and Tab stay with the panel.
+        for k in ["enter", "escape", "up", "down", "tab"] {
+            assert_eq!(q.key(k, None, false, false, false, false, &mut clip), Keyed::Ignored, "{k}");
+        }
+        assert_eq!(crate::launcher::key_fx("backspace"), crate::fx::Fx::KeyBack);
+        assert_eq!(crate::launcher::key_fx("space"), crate::fx::Fx::KeySpace);
+        assert_eq!(crate::launcher::key_fx("a"), crate::fx::Fx::Key);
+    }
+}

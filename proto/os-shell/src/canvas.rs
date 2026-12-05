@@ -698,7 +698,7 @@ impl GenuiHost for Shell {
                         let _ = blur_shell.update(cx, |shell, cx| shell.field_blur(&blur_id, text, cx));
                     });
                 } else {
-                    i.set_max_rows(1, cx);
+                    i.set_single_line(cx);
                 }
                 // The text menu's agent item: the selection goes to the composer, the tile as a reference.
                 i.on_ask(crate::i18n::t("m_ask_selection").sentence(), move |text, _window, cx| {
