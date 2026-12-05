@@ -236,7 +236,12 @@ pub fn perform(order: &Order) -> (Vec<PathBuf>, Option<String>) {
         }
         return (done, error);
     }
+    let guard = crate::safety::Guard::system();
     for t in &order.targets {
+        if let Err(no) = guard.check(t) {
+            error.get_or_insert_with(|| format!("{}: {}", crate::fsops::display_path(t), crate::i18n::t(no.key())));
+            continue;
+        }
         let r = if order.forever { trash::delete_forever(t) } else { trash::trash(t).map(|_| ()) };
         match r {
             Ok(()) => done.push(t.clone()),
@@ -339,6 +344,17 @@ mod tests {
         c.cancel();
         assert_eq!(c.confirm(), None, "cancelled: nothing happens");
         assert_eq!(Confirm::trash(Vec::new(), String::new()), Confirm::Idle);
+    }
+
+    #[test]
+    fn a_confirmed_order_still_refuses_protected_paths() {
+        for forever in [false, true] {
+            let order = Order { targets: vec![PathBuf::from("/"), PathBuf::from("/usr/lib"), PathBuf::from("/etc/hostname")], forever, empty_trash: false };
+            let (done, err) = perform(&order);
+            assert!(done.is_empty(), "nothing was done");
+            assert!(err.is_some_and(|e| e.contains(crate::i18n::t("r_root"))), "the first refusal is reported");
+            assert!(Path::new("/usr/lib").exists() && Path::new("/etc").exists());
+        }
     }
 
     /// The one test that sets XDG_DATA_HOME (process-wide): every delete goes to the trash.
