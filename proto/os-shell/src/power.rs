@@ -5,6 +5,22 @@
 use os_ui::powermode::{Mode, Reading};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// On battery the timed heartbeat comes at most this often.
+pub(crate) const BATTERY_HEARTBEAT: Duration = Duration::from_secs(30 * 60);
+
+/// How often the timed heartbeat comes under `mode`; None: not now (on battery while the screen is
+/// locked, on low battery at all; the beat that was due comes when that ends). The /heartbeat command
+/// and the user's own turns never wait.
+pub(crate) fn heartbeat_every(base: Duration, mode: Mode, locked: bool) -> Option<Duration> {
+    match mode {
+        Mode::Ac => Some(base),
+        Mode::Battery if locked => None,
+        Mode::Battery => Some(base.max(BATTERY_HEARTBEAT)),
+        Mode::Low => None,
+    }
+}
 
 type Listener = Box<dyn Fn(&Option<Reading>) + Send>;
 
@@ -76,7 +92,17 @@ pub(crate) fn subscribe(f: impl Fn(&Option<Reading>) + Send + 'static) {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
-    use std::time::Duration;
+
+    #[test]
+    fn the_heartbeat_slows_on_battery_and_waits_while_locked_or_low() {
+        let ten = Duration::from_secs(600);
+        assert_eq!(heartbeat_every(ten, Mode::Ac, false), Some(ten));
+        assert_eq!(heartbeat_every(ten, Mode::Ac, true), Some(ten), "plugged in: as before");
+        assert_eq!(heartbeat_every(ten, Mode::Battery, false), Some(BATTERY_HEARTBEAT));
+        assert_eq!(heartbeat_every(Duration::from_secs(3600), Mode::Battery, false), Some(Duration::from_secs(3600)), "a slower setting stays");
+        assert_eq!(heartbeat_every(ten, Mode::Battery, true), None, "none while locked");
+        assert_eq!(heartbeat_every(ten, Mode::Low, false), None, "none on low battery");
+    }
 
     #[test]
     fn a_reader_follows_the_file() {

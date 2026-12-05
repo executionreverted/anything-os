@@ -14,6 +14,10 @@
 //! - A rule with an agent prompt runs at most once in AGENT_MIN_EVERY minutes, whatever sets it off;
 //!   further firings are `Guarded`. Agent runs share a daily budget (job.rs `Budget`): a run past the
 //!   cap is `Capped` (RUN NOW is counted, never refused). A job's run in its quiet hours is `Quiet`.
+//! - On battery (`on_battery`, the session's power mode) a scheduled agent run that is not chat work (a job
+//!   for the automation or background models, a timed rule's agent prompt) waits for AC: it is `Deferred`
+//!   once, keeps its instant, and runs when the machine is plugged in, or anyway when its catch-up window
+//!   is about to close (DEFER_MARGIN before). RUN NOW and event triggers are never deferred.
 //! - Loop stop: a rule that ran LOOP_RUNS times within LOOP_WINDOW (a rule that feeds its own trigger) is
 //!   turned off (`Stopped`). For a file_created rule only arrivals of the same file count: a hundred new
 //!   PDFs are work, the same file coming back again and again is a loop.
@@ -30,6 +34,8 @@ pub const LOOP_RUNS: usize = 10;
 pub const LOOP_WINDOW: i64 = 600;
 /// A timed run missed by at most this many seconds still happens.
 pub const CATCH_UP: i64 = 1800;
+/// A run deferred on battery still happens this long before its catch-up window closes.
+pub const DEFER_MARGIN: i64 = 15 * 60;
 /// A rule with an agent prompt runs at most once in this many seconds.
 pub const AGENT_EVERY: i64 = AGENT_MIN_EVERY as i64 * 60;
 
@@ -57,6 +63,8 @@ pub enum Outcome {
     Quiet { id: String, cause: String },
     /// The day's budget of agent runs is spent.
     Capped { id: String, cause: String },
+    /// On battery: waits for AC, at most until `until` (unix seconds). Reported once per instant.
+    Deferred { id: String, cause: String, until: i64 },
 }
 
 impl Outcome {
@@ -68,7 +76,8 @@ impl Outcome {
             | Outcome::Stopped { id, .. }
             | Outcome::Missed { id, .. }
             | Outcome::Quiet { id, .. }
-            | Outcome::Capped { id, .. } => id,
+            | Outcome::Capped { id, .. }
+            | Outcome::Deferred { id, .. } => id,
         }
     }
 }
@@ -87,6 +96,10 @@ pub struct Engine {
     day: Option<NaiveDate>,
     /// Agent runs today against the cap (the caller loads and saves it).
     pub budget: Budget,
+    /// The machine runs on battery (the caller sets it before each step).
+    pub on_battery: bool,
+    /// Timed runs waiting for AC: rule id → the latest moment they wait until.
+    deferred: HashMap<String, i64>,
 }
 
 /// The next instant of a timed trigger after `now`.
@@ -150,6 +163,32 @@ fn late_ok<Tz: TimeZone>(r: &Rule, at: i64, now: &DateTime<Tz>) -> bool {
     late <= grace(r) && (r.job.is_none() || matches!(r.trigger, Trigger::Every { .. }) || same_day)
 }
 
+/// Scheduled agent work that may wait for AC: an agent prompt that does not run as chat.
+fn deferrable(r: &Rule) -> bool {
+    r.has_agent() && r.job.as_ref().is_none_or(|j| j.task != "chat")
+}
+
+/// Until when a run due at `at` may wait on battery: DEFER_MARGIN before the last moment it may still
+/// run (`late_ok`); `at` itself when there is no room.
+fn defer_until<Tz: TimeZone>(r: &Rule, at: i64, now: &DateTime<Tz>) -> i64 {
+    let mut last = at + grace(r);
+    if r.job.is_some() && !matches!(r.trigger, Trigger::Every { .. }) {
+        // A job's catch-up past CATCH_UP holds only on the day it was due.
+        let midnight = now
+            .timezone()
+            .timestamp_opt(at, 0)
+            .single()
+            .and_then(|d| d.date_naive().succ_opt())
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .and_then(|d| now.timezone().from_local_datetime(&d).earliest())
+            .map(|d| d.timestamp() - 1);
+        if let Some(m) = midnight {
+            last = last.min(m.max(at + CATCH_UP));
+        }
+    }
+    (last - DEFER_MARGIN).max(at)
+}
+
 /// The first instant of a rule seen for the first time (the shell started): picked up from when the
 /// engine last dealt with it. An instant passed within the grace comes back as due now (one catch-up
 /// run); one passed long ago comes back too, and `step` reports it missed. No anchor: after `now`.
@@ -205,9 +244,10 @@ impl Engine {
         self.rules = rules;
     }
 
-    /// When a timed rule is due next (unix seconds).
+    /// When a timed rule is due next (unix seconds); a deferred one when its wait ends (plugging in
+    /// wakes the caller anyway).
     pub fn next_wake(&self) -> Option<i64> {
-        self.due.values().copied().min()
+        self.due.iter().map(|(id, at)| self.deferred.get(id).copied().unwrap_or(*at)).min()
     }
 
     /// One step: the snapshot as it is now and the events from outside (files, collections, idle).
@@ -224,6 +264,9 @@ impl Engine {
             events.extend(observe(prev, &snap));
         }
         events.extend(external);
+        if !self.on_battery {
+            self.deferred.clear();
+        }
         let mut out = Vec::new();
         for e in &events {
             for i in 0..self.rules.len() {
@@ -241,6 +284,17 @@ impl Engine {
         due.sort_by_key(|(_, at)| *at);
         for (id, at) in due {
             let Some(i) = self.rules.iter().position(|r| r.id == id) else { continue };
+            if self.on_battery && deferrable(&self.rules[i]) {
+                let until = defer_until(&self.rules[i], at, now);
+                if t < until {
+                    if self.deferred.insert(id.clone(), until).is_none() {
+                        let cause = now.timezone().timestamp_opt(at, 0).single().map(|d| d.naive_local().format("%H:%M").to_string()).unwrap_or_default();
+                        out.push(Outcome::Deferred { id, cause, until });
+                    }
+                    continue;
+                }
+            }
+            self.deferred.remove(&id);
             match next_due(&self.rules[i].trigger, now) {
                 Some(n) => self.due.insert(id.clone(), n.timestamp()),
                 None => self.due.remove(&id),
@@ -325,6 +379,7 @@ mod tests {
                 Outcome::Missed { id, .. } => format!("missed {id}"),
                 Outcome::Quiet { id, .. } => format!("quiet {id}"),
                 Outcome::Capped { id, .. } => format!("capped {id}"),
+                Outcome::Deferred { id, .. } => format!("deferred {id}"),
             })
             .collect()
     }
@@ -568,6 +623,49 @@ mod tests {
         nine.last_run = Some(at(2026, 12, 3, 9, 0).timestamp() as u64);
         let mut e = engine(vec![nine], &at(2026, 12, 4, 9, 40));
         assert_eq!(ids(&e.step(Snapshot::default(), vec![], &at(2026, 12, 4, 9, 40))), vec!["missed nine"]);
+    }
+
+    #[test]
+    fn on_battery_scheduled_agent_work_waits_for_power() {
+        let s = || Snapshot::default();
+        let brief = || job(json!({ "type": "time", "at": "08:30" }), json!({ "task": "background" }));
+        let t0 = at(2026, 12, 4, 8, 0);
+        let mut e = engine(vec![brief()], &t0);
+        e.step(s(), vec![], &t0);
+        e.on_battery = true;
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 4, 8, 30))), vec!["deferred brief"]);
+        assert!(e.step(s(), vec![], &at(2026, 12, 4, 8, 40)).is_empty(), "reported once, still waiting");
+        // The wait ends 15 minutes before the 6 h catch-up closes.
+        assert_eq!(e.next_wake(), Some(at(2026, 12, 4, 14, 15).timestamp()));
+        e.on_battery = false;
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 4, 9, 10))), vec!["fire brief (08:30)"], "plugged in: it runs");
+        assert_eq!(e.next_wake(), Some(at(2026, 12, 5, 8, 30).timestamp()), "then the next day as usual");
+        // On battery all day: it runs anyway before its window closes.
+        let mut e = engine(vec![brief()], &t0);
+        e.step(s(), vec![], &t0);
+        e.on_battery = true;
+        e.step(s(), vec![], &at(2026, 12, 4, 8, 30));
+        assert!(e.step(s(), vec![], &at(2026, 12, 4, 14, 14)).is_empty());
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 4, 14, 15))), vec!["fire brief (08:30)"]);
+        // An evening job's window closes at midnight: it waits until 23:44:59 at most.
+        let late = job(json!({ "type": "time", "at": "23:00" }), json!({}));
+        let t0 = at(2026, 12, 4, 22, 0);
+        let mut e = engine(vec![late], &t0);
+        e.step(s(), vec![], &t0);
+        e.on_battery = true;
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 4, 23, 0))), vec!["deferred brief"]);
+        assert_eq!(e.next_wake(), Some(at(2026, 12, 4, 23, 45).timestamp() - 1));
+        // Chat jobs and rules without an agent are never deferred.
+        let chat = job(json!({ "type": "time", "at": "08:30" }), json!({ "task": "chat" }));
+        let mut e = engine(vec![chat], &t0);
+        e.on_battery = true;
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 5, 8, 30))), vec!["fire brief (08:30)"]);
+        let plain = rule(json!({ "name": "Nine", "trigger": { "type": "time", "at": "09:00" }, "actions": [ { "type": "notify", "text": "x" } ] }));
+        let t1 = at(2026, 12, 4, 8, 0);
+        let mut e = engine(vec![plain], &t1);
+        e.on_battery = true;
+        e.step(s(), vec![], &t1);
+        assert_eq!(ids(&e.step(s(), vec![], &at(2026, 12, 4, 9, 0))), vec!["fire nine (09:00)"]);
     }
 
     #[test]

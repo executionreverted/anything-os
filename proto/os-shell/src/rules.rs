@@ -326,6 +326,8 @@ impl Worker {
             self.follow_cap();
             let snap = self.snapshot();
             let now = Local::now();
+            // On battery scheduled agent work waits for AC (os-rules engine.rs: within its catch-up window).
+            self.engine.on_battery = crate::power::mode().on_battery();
             let mut outcomes = self.engine.step(snap.clone(), external, &now);
             outcomes.extend(run_now.iter().filter_map(|id| self.engine.run_now(id, &now)));
             for o in outcomes {
@@ -558,6 +560,11 @@ impl Worker {
             Outcome::Quiet { id, cause } => {
                 log::info!("[rules] {id} skipped ({cause}): quiet hours");
                 (id, Entry { at, cause, result: "skipped: quiet hours".into(), ok: false, ran: false })
+            }
+            Outcome::Deferred { id, cause, until } => {
+                let by = chrono::DateTime::from_timestamp(until, 0).map(|t| t.with_timezone(&Local).format("%H:%M").to_string()).unwrap_or_default();
+                log::info!("[rules] {id} waits for power ({cause}), at most until {by}");
+                (id, Entry { at, cause, result: format!("waiting for power: on battery, it runs when plugged in or by {by}"), ok: true, ran: false })
             }
             Outcome::Capped { id, cause } => {
                 let cap = self.engine.budget.cap;

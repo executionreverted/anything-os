@@ -749,7 +749,7 @@ impl Shell {
             items.push(agenda::notes(&lines));
         }
         let stale = self.stale_tiles();
-        if !stale.is_empty() && (force || self.last_heartbeat.elapsed() >= self.heartbeat_every) {
+        if !stale.is_empty() && (force || self.heartbeat_now().is_some_and(|every| self.last_heartbeat.elapsed() >= every)) {
             items.push(agenda::stale(&stale));
         }
         if std::mem::take(&mut self.new_day) {
@@ -824,6 +824,11 @@ impl Shell {
 
     /// A beat: the agenda becomes one heartbeat turn, or nothing when it is empty. A focus session holds
     /// it (the new day and the marked notes wait for the next beat after it).
+    /// The timed heartbeat's interval now (power.rs: slower on battery); None: no timed beat now.
+    fn heartbeat_now(&self) -> Option<Duration> {
+        power::heartbeat_every(self.heartbeat_every, power::mode(), self.away.presence.locked())
+    }
+
     fn beat(&mut self, force: bool) {
         if self.session_id.is_none() || self.focus_session.holds() || self.queue.iter().any(|(k, _)| *k == PromptKind::Heartbeat) {
             return;
@@ -1406,8 +1411,11 @@ impl Shell {
         if self.session_id.is_some() && day_changed(&chrono::Local::now().format("%Y-%m-%d").to_string()) && !jobs::brief_on() {
             self.new_day = true;
         }
-        if self.new_day || self.last_heartbeat.elapsed() >= self.heartbeat_every {
-            self.beat(false);
+        // On battery the beat slows down and waits while the screen is locked (power.rs).
+        if let Some(every) = self.heartbeat_now() {
+            if self.new_day || self.last_heartbeat.elapsed() >= every {
+                self.beat(false);
+            }
         }
         // A prompt waits while the model changes; before it goes out, the provider list may change the model.
         let ready = self.state == AgentState::Idle && self.session_id.is_some() && !self.pending.values().any(|p| matches!(p, Pending::SetConfig));

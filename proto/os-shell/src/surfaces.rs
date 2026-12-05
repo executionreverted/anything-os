@@ -272,10 +272,8 @@ impl Shell {
 
     /// What changes with time alone, each subsystem's next moment (the state loop's deadlines).
     fn tick_deadlines(&self, now: Instant) -> Vec<Instant> {
-        let mut at = vec![
-            self.last_heartbeat + self.heartbeat_every,
-            self.last_purge + Duration::from_secs(3600),
-        ];
+        let mut at = vec![self.last_purge + Duration::from_secs(3600)];
+        at.extend(self.heartbeat_now().map(|every| self.last_heartbeat + every));
         at.extend(self.desk.born.values().map(|t| *t + Duration::from_secs(1)));
         at.extend(self.pacing.inbox_polled.then(|| now + Duration::from_millis(200)));
         at.extend(

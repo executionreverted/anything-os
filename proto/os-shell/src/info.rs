@@ -376,10 +376,10 @@ impl Shell {
                 Some(format!("{}  {}", i18n::tf("info_every", span(every.as_secs())), i18n::tf("info_next_in", span(left))))
             }
             (Some(src), None) => Some(i18n::tf("info_every", span(crate::datasrc::every(src).as_secs()))),
-            (None, _) if view.workspace.is_none() => {
-                let left = self.heartbeat_every.saturating_sub(self.last_heartbeat.elapsed());
-                Some(i18n::tf("info_next_heartbeat", span(left.max(Duration::from_secs(60)).as_secs())))
-            }
+            (None, _) if view.workspace.is_none() => self.heartbeat_now().map(|every| {
+                let left = every.saturating_sub(self.last_heartbeat.elapsed());
+                i18n::tf("info_next_heartbeat", span(left.max(Duration::from_secs(60)).as_secs()))
+            }),
             (None, _) => None,
         };
         if let Some(next) = next {
