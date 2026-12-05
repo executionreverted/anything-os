@@ -11,8 +11,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-COMPAT='^image/(remote-migrate-prefix\.sh|remote-restart\.sh|check-prefix\.sh):'
-PATTERN='usr/local/(s?bin|lib)([/"'"'"' ]|$)|usr/local/share/(applications/os-|mime)'
+COMPAT='^(image/(remote-migrate-prefix\.sh|remote-restart\.sh|check-prefix\.sh)|RELEASE-CHECKLIST\.md):'
+# Also the escaped form a JavaScript regex uses (polkit rules: \/usr\/local\/sbin\/).
+PATTERN='usr/local/(s?bin|lib)([/"'"'"' ]|$)|usr/local/share/(applications/os-|mime)|usr[\]/local[\]/(s?bin|lib)'
 
 bad=$(git grep -nIE "$PATTERN" -- . ':(exclude)docs' | grep -vE "$COMPAT" | grep -v 'prefix-ok' || true)
 fail=0

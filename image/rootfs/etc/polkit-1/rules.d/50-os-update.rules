@@ -8,7 +8,7 @@ polkit.addRule(function (action, subject) {
         return polkit.Result.NOT_HANDLED;
     }
     var cmd = action.lookup("command_line") || "";
-    if (/^\/usr\/local\/sbin\/os-update-root (install|stage|confirm|rollback)( .*)?$/.test(cmd)) {
+    if (/^\/usr\/lib\/os\/bin\/os-update-root(install|stage|confirm|rollback)( .*)?$/.test(cmd)) {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;
