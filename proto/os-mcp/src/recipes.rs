@@ -821,8 +821,9 @@ fn media(cx: &Cx) -> Value {
         keys] });
     match (cx.rows, cx.cols) {
         (1, _) => now(json!(true)),
-        // The cover large above the track, which then leaves its own small one out.
-        (_, 2) => col(vec![when(art, "data.art != ''"), now(json!("{{= data.art == ''}}"))]),
+        // The cover large above the track, which leaves its own small one out; with no cover the track
+        // takes the tile (its title large, the keys at the foot).
+        (_, 2) => col(vec![when(art, "data.art != ''"), now(json!(false))]),
         _ => col(vec![when(now(json!(true)), "data.status == 'none'"), when(row(vec![(5, art), (7, info)]), "data.status != 'none'")]),
     }
 }

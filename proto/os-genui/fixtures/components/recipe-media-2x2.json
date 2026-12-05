@@ -28,7 +28,7 @@
         "props": {
           "art": "{{art}}",
           "artist": "{{artist}}",
-          "cover": "{{= data.art == ''}}",
+          "cover": false,
           "idle": "{{= data.status == 'none'}}",
           "key": "now",
           "marquee": true,

@@ -23,6 +23,8 @@ pub(crate) const AVATAR: f32 = 36.0;
 /// A NowPlaying card inside a tile, and in the focus view.
 pub(crate) const NOW_PLAYING: f32 = 72.0;
 pub(crate) const NOW_PLAYING_FULL: f32 = 132.0;
+/// The box height from which a NowPlaying without its cover takes the whole box.
+const TALL_MIN: f32 = 140.0;
 /// Space between a NowPlaying's cover art and its text.
 const ART_GAP: f32 = 14.0;
 /// A LinkCard's thumbnail.
@@ -126,10 +128,21 @@ impl<H: GenuiHost> Ren<'_, H> {
     /// Cover art, title, artist, a hairline position and previous / play-pause / next keys that run
     /// playerctl directly (for `player` when given). `idle` (no player) shows the empty state with the
     /// title as its line; `cover: false` leaves the art out (a tile that shows it large); without a
-    /// `time` (a live stream) the position line is left out and the title stays.
+    /// `time` (a live stream) the position line is left out and the title stays. Without its cover in a
+    /// tall tile box (a square tile whose player gives no art) the card takes the box: the title large
+    /// at the top, the position and the keys at the foot.
     pub(crate) fn now_playing(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
-        let h = if self.sc.compact { NOW_PLAYING } else { NOW_PLAYING_FULL };
+        let cover = props::get(el, "cover").map_or(true, crate::expr::truthy);
+        let bh = self.host.body().1;
+        let tall = self.sc.compact && !cover && bh >= TALL_MIN;
+        let h = if tall {
+            bh
+        } else if self.sc.compact {
+            NOW_PLAYING
+        } else {
+            NOW_PLAYING_FULL
+        };
         if props::get(el, "idle").is_some_and(crate::expr::truthy) {
             let bh = self.host.body().1;
             return crate::notice::notice(&pal, crate::Notice::Empty, &props::text(el, "title"), bh < 100.0).h(px(bh.clamp(h, 160.0))).into_any_element();
@@ -142,7 +155,6 @@ impl<H: GenuiHost> Ren<'_, H> {
         } else {
             self.picture(src, Look::of(el), h, h, 10.0)
         };
-        let cover = props::get(el, "cover").map_or(true, crate::expr::truthy);
         let player = props::s(el, "player");
         let lang = self.sc.lang;
         // Icon first: each key is the icon alone, its word the tooltip.
@@ -170,13 +182,14 @@ impl<H: GenuiHost> Ren<'_, H> {
             div().truncate().font_family(style::sans()).text_size(px(size)).line_height(px(size + 3.0)).text_color(ink).child(text)
         };
         // `marquee` scrolls a title too long for its line (inside a tile).
+        let (title_size, artist_size) = if tall { (style::size::TITLE, style::size::BODY) } else { (15.0, 12.0) };
         let title = match marquee_speed(el).filter(|_| self.sc.compact) {
             Some(speed) => {
                 let room = self.host.body().0 - if cover { h + ART_GAP } else { 0.0 };
                 let key = format!("{}~marquee", self.memory_key(el, path));
-                div().line_height(px(18.0)).child(self.marquee(props::text(el, "title"), 15.0, pal.fg, key, speed, room, cx))
+                div().line_height(px(title_size + 3.0)).child(self.marquee(props::text(el, "title"), title_size, pal.fg, key, speed, room, cx))
             }
-            None => line(props::text(el, "title"), 15.0, pal.fg),
+            None => line(props::text(el, "title"), title_size, pal.fg),
         };
         let time = props::text(el, "time");
         let timed = !time.is_empty();
@@ -187,7 +200,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .flex()
             .flex_col()
             .justify_between()
-            .child(div().flex().flex_col().min_w_0().child(title).child(line(props::text(el, "artist"), 12.0, pal.muted)))
+            .child(div().flex().flex_col().gap(px(if tall { 6.0 } else { 0.0 })).min_w_0().child(title).child(line(props::text(el, "artist"), artist_size, pal.muted)))
             .child(
                 div()
                     .flex()
