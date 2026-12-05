@@ -1,7 +1,8 @@
-//! Moving a tile to another workspace: in edit mode, drag a tile up onto a workspace's cartridge in the
-//! top bar and let go. The tile becomes that workspace's (its view.json `workspace` field), keeps its
-//! size and takes the first free cell on that workspace's board; a short notice says where it went and
-//! offers Undo.
+//! Moving a tile to another workspace: drag a tile (in edit mode, or by pressing it and moving past the
+//! drag threshold outside it) up onto a workspace's cartridge in the top bar and let go. The tile becomes that workspace's (its
+//! view.json `workspace` field), keeps its size and takes the first free cell on that workspace's board;
+//! a short notice says where it went and offers Undo. The move is also an event of the tile history of
+//! the workspace it left (tilehist.rs), so Ctrl+Z there undoes it too; either undo settles both.
 //!
 //! The bar is its own layer surface over the desktop's, but the drag never has to cross over to it: the
 //! desktop surface covers the whole screen, bar strip included, and the compositor keeps sending the
@@ -62,6 +63,34 @@ pub(crate) struct Moved {
     /// Its cell on the board it left, and what the board it went to had stored for it before.
     pub from_cell: Option<Cell>,
     pub to_cell: Option<Cell>,
+    /// Where it landed on the board it went to (a redo puts it there again).
+    pub landed: Cell,
+}
+
+impl Moved {
+    pub(crate) fn to_json(&self) -> Value {
+        let cell = |c: &Option<Cell>| c.as_ref().map_or(Value::Null, |c| serde_json::json!(c.encode()));
+        serde_json::json!({
+            "tile": self.tile, "from": self.from, "to": self.to, "field": self.field,
+            "from_cell": cell(&self.from_cell), "to_cell": cell(&self.to_cell), "landed": self.landed.encode(),
+        })
+    }
+
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
+        let cell = |v: &Value| {
+            let nums: Vec<u64> = v.as_array()?.iter().filter_map(Value::as_u64).collect();
+            Cell::decode(&nums)
+        };
+        Some(Moved {
+            tile: v["tile"].as_str()?.to_string(),
+            from: v["from"].as_str()?.to_string(),
+            to: v["to"].as_str()?.to_string(),
+            field: v["field"].as_str().map(String::from),
+            from_cell: cell(&v["from_cell"]),
+            to_cell: cell(&v["to_cell"]),
+            landed: cell(&v["landed"])?,
+        })
+    }
 }
 
 /// The tile's cells after a move from board `from` to board `to`, where it lands on `landed`. Returns
@@ -122,11 +151,27 @@ impl Shell {
         target(&self.ws.defs, index, self.ws.active.id, self.tile_ws(id).as_deref()).map(|d| d.index)
     }
 
-    /// Moves tile `id` to the workspace numbered `index` (see the module comment). False when it is not a
-    /// target or its view.json could not be written (nothing changes then).
+    /// Moves tile `id` from the workspace on screen to the workspace numbered `index` (see the module
+    /// comment). False when it is not a target or its view.json could not be written (nothing changes then).
     pub(crate) fn move_tile_to_ws(&mut self, id: &str, index: i64) -> bool {
+        let (from, key) = (self.ws.active.id, self.ws_key());
+        self.move_tile_from(id, from, key, index)
+    }
+
+    /// The cells key of workspace number `index`: its definition's name ("" for one without, which shows
+    /// the global desktop, as `ws_key`).
+    pub(crate) fn cells_key(&self, index: i64) -> String {
+        self.ws.defs.iter().find(|d| d.index == index).map(|d| d.name.clone()).unwrap_or_default()
+    }
+
+    /// Moves tile `id` off the board of workspace `from` (its number; `from_key` its cells key) to the
+    /// workspace numbered `index`: from the desktop (the workspace on screen) or the overview (any card).
+    pub(crate) fn move_tile_from(&mut self, id: &str, from_ws: Option<i64>, from: String, index: i64) -> bool {
+        if id.starts_with('~') {
+            return false;
+        }
         let owner = self.tile_ws(id);
-        let Some(def) = target(&self.ws.defs, index, self.ws.active.id, owner.as_deref()).cloned() else { return false };
+        let Some(def) = target(&self.ws.defs, index, from_ws, owner.as_deref()).cloned() else { return false };
         let field = self.canvas.views.get(id).and_then(|v| v.workspace.clone());
         if let Err(e) = self.canvas.set_workspace(id, Some(&def.name)) {
             log::warn!("[tilews] {id} to {}: {e}", def.name);
@@ -135,7 +180,6 @@ impl Shell {
         let order = self.canvas.order.clone();
         let shown = self.shown_on(&order, Some(index));
         let landed = landing(self.canvas.cells.get(&def.name), &shown, id, self.canvas.size_of(id));
-        let from = self.ws_key();
         let (from_cell, to_cell) = move_cells(&mut self.canvas.cells, id, &from, &def.name, landed);
         self.canvas.save_layout();
         if self.desk.selected.as_deref() == Some(id) {
@@ -144,21 +188,52 @@ impl Shell {
         if self.desk.last_tile.as_deref() == Some(id) {
             self.desk.last_tile = None;
         }
-        let moved = Moved { tile: id.to_string(), from, to: def.name.clone(), field, from_cell, to_cell };
+        let moved = Moved { tile: id.to_string(), from, to: def.name.clone(), field, from_cell, to_cell, landed };
         log::info!("[tilews] {id} moved to {}", def.name);
+        self.hist_ws_moved(&moved);
         self.ws.notify(NoticeKind::TileMoved(moved), Some(def.name), Some(NOTICE_SECS));
         true
     }
 
-    /// Undo on a move's notice: the tile goes back to the workspace and the cell it came from.
+    /// Undo on a move's notice: the tile goes back to the workspace and the cell it came from, through the
+    /// tile history of the workspace it left when the move is there (so Ctrl+Z does not undo it again).
     pub(crate) fn undo_tile_move(&mut self, notice: u64, m: &Moved) {
         self.ws.dismiss(notice);
-        if let Err(e) = self.canvas.set_workspace(&m.tile, m.field.as_deref()) {
-            log::warn!("[tilews] undo {}: {e}", m.tile);
+        if let Some(seq) = self.hist_ws_event(m) {
+            self.hist_undo(&m.from.clone(), Some(seq));
             return;
         }
+        if let Err(e) = self.unmove_tile(m) {
+            log::warn!("[tilews] undo {}: {e}", m.tile);
+        }
+    }
+
+    /// Puts a moved tile back: its `workspace` field and the cells of both boards as before the move.
+    pub(crate) fn unmove_tile(&mut self, m: &Moved) -> Result<(), String> {
+        self.canvas.set_workspace(&m.tile, m.field.as_deref())?;
         unmove_cells(&mut self.canvas.cells, m);
         self.canvas.save_layout();
+        self.dismiss_tile_moved(&m.tile);
+        Ok(())
+    }
+
+    /// Makes a move again (a redo): the tile is the other workspace's, on the cell it landed on.
+    pub(crate) fn remove_tile_again(&mut self, m: &Moved) -> Result<(), String> {
+        self.canvas.set_workspace(&m.tile, Some(&m.to))?;
+        move_cells(&mut self.canvas.cells, &m.tile, &m.from, &m.to, m.landed);
+        self.canvas.save_layout();
+        if self.desk.selected.as_deref() == Some(m.tile.as_str()) {
+            self.desk.selected = None;
+        }
+        Ok(())
+    }
+
+    /// A move of tile `id` was undone: its notice (and its Undo key) goes.
+    fn dismiss_tile_moved(&mut self, id: &str) {
+        let ids: Vec<u64> = self.ws.notices.iter().filter(|n| matches!(&n.kind, NoticeKind::TileMoved(m) if m.tile == id)).map(|n| n.id).collect();
+        for n in ids {
+            self.ws.dismiss(n);
+        }
     }
 }
 
@@ -254,9 +329,14 @@ mod tests {
         assert!(!cells["work"].contains_key("t"), "off Home's board");
         assert_eq!(cells["work"]["x"], cell(0, 0, (1, 1)), "the others stay");
         assert_eq!(cells["focus"]["t"], cell(2, 0, (2, 1)), "beside y, at its size");
-        let m = Moved { tile: "t".into(), from: "work".into(), to: "focus".into(), field: None, from_cell, to_cell };
+        let m = Moved { tile: "t".into(), from: "work".into(), to: "focus".into(), field: None, from_cell, to_cell, landed };
+        let after = cells.clone();
         unmove_cells(&mut cells, &m);
         assert_eq!(cells, before);
+        // A redo puts it where it landed, and the record survives the journal's JSON.
+        move_cells(&mut cells, "t", &m.from, &m.to, m.landed);
+        assert_eq!(cells, after);
+        assert_eq!(Moved::from_json(&m.to_json()), Some(m));
     }
 
     #[test]

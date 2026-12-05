@@ -13,6 +13,8 @@
 //! - remove: the tile comes back from the attic onto the cell it had; redo sends it to the attic again;
 //! - move / resize (the user's drag, size key, swap, nudge): the cells the change moved go back, and the
 //!   tile's size set by hand; redo puts them where the change left them;
+//! - a move to another workspace (tilews.rs; a layout event of the workspace it left): the tile goes back
+//!   to the workspace and the cell it came from; redo moves it there again;
 //! - edit / restyle (the agent's render_ui, tile_kit, tile_patch on a tile that was there): the tile goes
 //!   back to the version os-mcp pushed into its history (`os-mcp tile-revert`); redo goes back to the
 //!   version that revert pushed in turn.
@@ -105,6 +107,8 @@ pub(crate) enum State {
     Layout { cells: Vec<(String, Option<Cell>, Option<Cell>)>, size: (Option<Size>, Option<Size>) },
     /// Edit / restyle: the tile's history version an undo goes back to, and the one a redo goes back to.
     Version { undo: u64, redo: Option<u64> },
+    /// Moved to another workspace (tilews.rs): what the move changed.
+    Ws(crate::tilews::Moved),
 }
 
 fn cell_json(c: &Option<Cell>) -> Value {
@@ -134,12 +138,16 @@ impl State {
                 "size": [size_json(&size.0), size_json(&size.1)],
             }),
             State::Version { undo, redo } => json!({ "version": undo, "redo": redo }),
+            State::Ws(m) => json!({ "ws_move": m.to_json() }),
         }
     }
 
     fn from_json(v: &Value) -> Option<Self> {
         let s = |k: &str| v[k].as_str().map(str::to_string);
         if let Some(o) = v.as_object() {
+            if let Some(m) = o.get("ws_move") {
+                return crate::tilews::Moved::from_json(m).map(State::Ws);
+            }
             if o.contains_key("added") {
                 return Some(State::Added { attic: s("added") });
             }
@@ -160,7 +168,7 @@ impl State {
     /// Whether an undo can do anything with it.
     fn undoable(&self) -> bool {
         match self {
-            State::Added { .. } | State::Version { .. } => true,
+            State::Added { .. } | State::Version { .. } | State::Ws(_) => true,
             State::Removed { attic, .. } => attic.is_some(),
             State::Layout { cells, size } => !cells.is_empty() || size.0 != size.1,
         }
@@ -337,6 +345,11 @@ impl Journal {
     }
 
     /// The event Ctrl+Z undoes: the newest one that can be undone.
+    /// The newest event with state `state` that is not undone.
+    pub(crate) fn standing(&self, state: &State) -> Option<u64> {
+        self.events.iter().rev().find(|e| !e.undone && e.state == *state).map(|e| e.seq)
+    }
+
     pub(crate) fn next_undo(&self) -> Option<u64> {
         self.events.iter().rev().find(|e| e.can_undo()).map(|e| e.seq)
     }
@@ -646,6 +659,17 @@ impl Shell {
         self.hist.push(&m.ws, Event::new(&m.tile, &title, Kind::Layout, Who::User, state));
     }
 
+    /// The user moved a tile to another workspace (tilews.rs): an event of the workspace it left.
+    pub(crate) fn hist_ws_moved(&mut self, m: &crate::tilews::Moved) {
+        let title = self.hist_title(&m.tile);
+        self.hist.push(&m.from, Event::new(&m.tile, &title, Kind::Layout, Who::User, State::Ws(m.clone())));
+    }
+
+    /// The history event of move `m` while it stands (not undone).
+    pub(crate) fn hist_ws_event(&mut self, m: &crate::tilews::Moved) -> Option<u64> {
+        self.hist.journal(&m.from).standing(&State::Ws(m.clone()))
+    }
+
     /// The user removes a tile (to the attic); returns its attic entry.
     pub(crate) fn hist_remove(&mut self, id: &str) -> Option<PathBuf> {
         let ws = self.hist_ws_of(id);
@@ -807,6 +831,10 @@ impl Shell {
                 crate::ledger::revert_tile(&e.tile, *undo);
                 Done::Ran(Some(State::Version { undo: *undo, redo: Some(next) }))
             }
+            State::Ws(m) => match self.unmove_tile(m) {
+                Ok(()) => Done::Ran(Some(e.state.clone())),
+                Err(err) => Done::Failed(err),
+            },
             State::Removed { attic: None, .. } => Done::Failed(i18n::t("th_gone").to_string()),
         };
         self.hist_finish(ws, &e, outcome, true)
@@ -846,6 +874,10 @@ impl Shell {
                 crate::ledger::revert_tile(&e.tile, *r);
                 Done::Ran(Some(State::Version { undo: next, redo: None }))
             }
+            State::Ws(m) => match self.remove_tile_again(m) {
+                Ok(()) => Done::Ran(Some(e.state.clone())),
+                Err(err) => Done::Failed(err),
+            },
             _ => Done::Failed(i18n::t("th_gone").to_string()),
         };
         self.hist_finish(ws, &e, outcome, false)
@@ -925,6 +957,31 @@ mod tests {
         Cell { col, row, w: 2, h: 1, asked: (2, 1) }
     }
 
+    fn moved() -> crate::tilews::Moved {
+        crate::tilews::Moved { tile: "t".into(), from: "work".into(), to: "focus".into(), field: None, from_cell: Some(cell(1, 2)), to_cell: None, landed: cell(0, 3) }
+    }
+
+    #[test]
+    fn a_move_to_another_workspace_is_the_next_undo_where_it_left() {
+        let dir = tmp("wsmove");
+        let mut j = Journal::open(file_for(&dir, "work"), 1_000);
+        j.push(ev("a", Kind::Layout, State::Layout { cells: vec![("a".into(), Some(cell(0, 0)), Some(cell(2, 0)))], size: (None, None) }));
+        let m = j.push(ev("t", Kind::Layout, State::Ws(moved())));
+        assert!(j.get(m).unwrap().can_undo());
+        assert_eq!(j.next_undo(), Some(m), "Ctrl+Z takes the move first");
+        // The notice's Undo finds the same event, so both undos settle one event.
+        assert_eq!(j.standing(&State::Ws(moved())), Some(m));
+        j.undone(m, State::Ws(moved()));
+        assert_eq!(j.standing(&State::Ws(moved())), None, "undone: the notice's Undo has nothing left to do");
+        assert_eq!(j.next_redo(), Some(m));
+        assert_ne!(j.next_undo(), Some(m));
+        // Read back from the file as it was.
+        let r = Journal::open(file_for(&dir, "work"), 1_000);
+        assert_eq!(r.get(m).unwrap().state, State::Ws(moved()));
+        assert!(r.get(m).unwrap().undone);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn events_append_and_read_back() {
         let dir = tmp("append");
@@ -958,6 +1015,8 @@ mod tests {
             State::Layout { cells: vec![("a".into(), Some(cell(0, 0)), Some(cell(2, 0))), ("n".into(), None, Some(cell(0, 1)))], size: (None, Some((2, 2))) },
             State::Version { undo: 4, redo: None },
             State::Version { undo: 4, redo: Some(9) },
+            State::Ws(moved()),
+            State::Ws(crate::tilews::Moved { field: Some("work".into()), from_cell: None, to_cell: Some(cell(4, 4)), ..moved() }),
         ] {
             assert_eq!(State::from_json(&s.to_json()), Some(s));
         }
