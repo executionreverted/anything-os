@@ -7,7 +7,7 @@ top bar and the Island. Tiles are a layer under the windows: there is no tile co
 region, windows cover tiles and the user sees the tiles when the windows are out of the way. Keep
 tiles glanceable; never try to place a tile "next to" a window.
 
-Windows tile by default (Hyprland dwindle, Omarchy-style keys). Dialogs, portals, polkit and keyring
+Windows tile by default (Hyprland dwindle). Dialogs, portals, polkit and keyring
 prompts, file pickers, Settings and small utilities float centred. Super+V floats or tiles the active
 window, Super+S drops the scratchpad terminal.
 

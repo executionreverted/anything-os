@@ -228,10 +228,10 @@ pub fn cap(key: &str) -> String {
         "up" | "Up" => "↑",
         "down" | "Down" => "↓",
         "Print" => "PRINT",
-        // The two keys right of 0, bound by key code (Omarchy's resize keys); US legends.
+        // The two keys right of 0, bound by key code; US legends.
         "code:20" => "-",
         "code:21" => "=",
-        // The key left of 1 (` on US, " on Turkish Q), by key code like Omarchy's resize keys.
+        // The key left of 1 (` on US, " on Turkish Q), by key code.
         "code:49" => "`",
         "mouse:272" => "LMB",
         "mouse:273" => "RMB",

@@ -297,7 +297,7 @@ if turbo() then
 end
 -- ---- end Turbo ----
 
--- Tiling as in Omarchy: dwindle, a new window splits to the right/bottom of the active one, splits keep
+-- Tiling: dwindle, a new window splits to the right/bottom of the active one, splits keep
 -- their direction (Super+J toggles it); Super+P pseudotiles.
 hl.config({ dwindle = { preserve_split = true, force_split = 2, precise_mouse_move = true } })
 

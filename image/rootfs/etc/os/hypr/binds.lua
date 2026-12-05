@@ -29,7 +29,7 @@ local function osctl(args)
     return exec(OSCTL .. " " .. args)
 end
 
--- Windows tile (Omarchy's bindings are the reference). Keyboard moves nudge a floating window by STEP px
+-- Windows tile. Keyboard moves nudge a floating window by STEP px
 -- and swap a tiled one with its neighbour; Super+minus/equal (the two keys right of 0, by key code so
 -- they sit there on every layout) move the split by SIZE px.
 local STEP = 40
@@ -74,7 +74,7 @@ local function toggle_float()
     hl.dispatch(hl.dsp.window.center())
 end
 
--- Super+O (Omarchy's "pop out"): pins the active window to every workspace; a tiled one floats first, at
+-- Super+O (pop out): pins the active window to every workspace; a tiled one floats first, at
 -- its size, centred (Hyprland pins floating windows only). Again: unpinned, it stays floating.
 local function pin()
     local w = hl.get_active_window()
@@ -87,7 +87,7 @@ local function pin()
     hl.dispatch(hl.dsp.window.pin({ action = "toggle" }))
 end
 
--- Super+S (Omarchy's scratchpad key): a drop-down terminal on the special workspace "scratch". The first press
+-- Super+S (scratchpad): a drop-down terminal on the special workspace "scratch". The first press
 -- starts it; the os-scratch rule in hyprland.lua puts it there, floating under the bar, and the special
 -- workspace animation slides it down. Later presses show or hide it over any workspace.
 local SCRATCH = "os-scratch"

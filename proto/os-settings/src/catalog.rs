@@ -93,7 +93,7 @@ pub const ITEMS: &[Item] = items![
     "sound_preview", "uisounds", "l_sound_preview", "", "test listen dinle dene";
     "theme", "appearance", "l_theme", "h_theme", "colours colors light dark paper graphite signal renk açık koyu kağıt grafit sinyal";
     "theme_new", "appearance", "l_theme_new", "h_theme_new", "new custom own theme colours colors file copy yeni özel kendi tema renk dosya kopya";
-    "theme_folder", "appearance", "l_theme_folder", "h_theme_folder", "themes folder custom own files omarchy temalar klasör özel kendi dosya";
+    "theme_folder", "appearance", "l_theme_folder", "h_theme_folder", "themes folder custom own files temalar klasör özel kendi dosya";
     "performance", "appearance", "l_performance", "h_performance", "turbo fps speed fast old slow computer animation performans hız hızlı eski yavaş bilgisayar animasyon";
     "look", "appearance", "l_look", "h_look", "effects glass blur quality performance efekt cam kalite performans";
     "reduce_motion", "appearance", "l_reduce_motion", "h_reduce_motion", "animation accessibility animasyon erişilebilirlik";

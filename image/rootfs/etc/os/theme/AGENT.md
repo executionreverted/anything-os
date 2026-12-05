@@ -87,7 +87,7 @@ os-theme reset                             # back to the shipped look
 
 ## Colour themes (theme files)
 
-A colour theme is one TOML file per folder, like Omarchy's themes:
+A colour theme is one TOML file per folder:
 
 - shipped (read only): `/usr/share/os/themes/<name>/theme.toml` (`paper`, `graphite`, `signal`)
 - the user's: `~/.config/os/themes/<name>/theme.toml` (you may write here; nowhere under /usr or /etc)

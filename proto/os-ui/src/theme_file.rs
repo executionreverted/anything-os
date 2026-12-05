@@ -1,5 +1,5 @@
 //! Theme files: the colours of a theme come from a file, and a user may override them or make a theme
-//! of their own (like Omarchy's themes).
+//! of their own.
 //!
 //! Where they live, one folder per theme:
 //! - shipped: `/usr/share/os/themes/<name>/theme.toml` (paper, graphite, signal; env `OS_THEMES_DIR`
