@@ -818,7 +818,7 @@ impl Shell {
                         .gap(px(8.0))
                         .child(mono(10.0, style::faint(), i18n::t(g.title_key()).to_string()))
                         .child(div().flex_1().h(px(1.0)).mb(px(4.0)).bg(style::edge()))
-                        .child(mono(10.0, style::faint(), format!("{total:02}"))),
+                        .child(mono(10.0, style::faint(), total.to_string())),
                 );
             }
             let on = i == sel;
@@ -1085,12 +1085,14 @@ impl Shell {
 
     /// The readout: one line, the selected file's type and size (nothing for other rows).
     fn render_readout(&self, view: &View, sel: usize) -> AnyElement {
-        let line = div().h(px(READOUT_H)).flex_none().px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge());
+        let line = div().h(px(READOUT_H)).flex_none().px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY));
         let file = match view.rows.get(sel) {
             Some(Row::Item(Item::File(f))) if self.island.launcher.recent_sel.is_none() => Some(f),
             _ => None,
         };
+        // Nothing to read out: the place stays (the pads don't move), without an empty outline.
         let Some(f) = file else { return line.into_any_element() };
+        let line = line.border_1().border_color(style::edge());
         let size = if f.dir { None } else { std::fs::metadata(&f.path).ok().map(|m| m.len()) };
         let (kind, size) = readout(&f.path, f.dir, size);
         line.child(icon(if f.dir { Icon::Folder } else { file_icon(&f.path) }, 14.0, style::muted()))
