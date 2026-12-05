@@ -169,9 +169,11 @@ fn ledger(cx: &Cx) -> Result<Value, String> {
 fn sessions(cx: &Cx) -> Result<Value, String> {
     let each = el("KeyValue", json!({ "key": "each", "items": [kv("Claude Code", "{{claude}}"), kv("Codex", "{{codex}}"), kv("OpenCode", "{{opencode}}")] }));
     let body = if cx.rows() == 1 {
-        // One figure for each agent: three rows would not fit a strip.
-        let m = |k: &str, label: &str| (4, el("Metric", json!({ "key": k, "label": label, "value": format!("{{{{{k}}}}}"), "delta": cx.t("sessions", "oturum") })));
-        row(vec![m("claude", "Claude Code"), m("codex", "Codex"), m("opencode", "OpenCode")])
+        // The strip: two figures, Claude Code's sessions and the others' (three rows would not fit).
+        row(vec![
+            (6, el("Metric", json!({ "key": "claude", "label": "Claude Code", "value": "{{claude}}" }))),
+            (6, el("Metric", json!({ "key": "others", "label": "Codex, OpenCode", "value": "{{= data.codex + data.opencode}}" }))),
+        ])
     } else {
         col(vec![el("Display", json!({ "key": "total", "label": cx.t("Agents running", "Çalışan ajan"), "value": "{{total}}" })), each])
     };

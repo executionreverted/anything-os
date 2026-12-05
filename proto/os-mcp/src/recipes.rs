@@ -716,8 +716,8 @@ fn clock(cx: &Cx) -> Value {
     match (cx.rows, cx.cols) {
         (1, 1) => el("Display", json!({ "key": "time", "label": "{{clock|day}}", "value": "{{clock|time}}" })),
         (1, _) => time(),
-        // The month gets the room it needs to print its numbers (left to itself it shrinks to dots).
-        (_, 2) => col(vec![el("Display", json!({ "key": "time", "label": "{{clock|day}} {{clock|date}}", "value": "{{clock|time}}", "grow": 1 })), el("Calendar", json!({ "key": "month", "min": 132, "grow": 1 }))]),
+        // The time beside the month: a month under the time only gets room for dots, not day numbers.
+        (_, 2) => row(vec![(5, time()), (7, el("Calendar", json!({ "key": "month" })))]),
         _ => row(vec![(7, time()), (5, el("Calendar", json!({ "key": "month" })))]),
     }
 }

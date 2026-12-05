@@ -4,26 +4,25 @@
     "children": [
       {
         "props": {
-          "grow": 1,
           "key": "time",
           "label": "{{clock|day}} {{clock|date}}",
+          "span": 5,
           "value": "{{clock|time}}"
         },
         "type": "Display"
       },
       {
         "props": {
-          "grow": 1,
           "key": "month",
-          "min": 132
+          "span": 7
         },
         "type": "Calendar"
       }
     ],
     "props": {
-      "direction": "vertical",
+      "columns": 12,
       "gap": 16
     },
-    "type": "Stack"
+    "type": "Grid"
   }
 }

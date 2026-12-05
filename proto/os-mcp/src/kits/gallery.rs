@@ -655,7 +655,8 @@ fn tick(cx: &Cx) -> Result<Value, String> {
         let add = json!({ "type": "Form", "props": { "key": "new", "to": "items", "submit": cx.t("Add", "Ekle"), "values": { "done": false } }, "children": [
             el("Input", json!({ "key": "text", "placeholder": cx.t("Add an item", "Bir şey ekle") }))
         ] });
-        let list = el("Records", json!({ "key": "items", "fields": ["text"], "check": "done", "delete": true, "reorder": true, "empty": cx.t("Nothing on the list", "Listede bir şey yok") }));
+        // Six rows leave room for the tally and the clear key under them.
+        let list = el("Records", json!({ "key": "items", "fields": ["text"], "check": "done", "delete": true, "reorder": true, "limit": 6, "empty": cx.t("Nothing on the list", "Listede bir şey yok") }));
         let clear = el("Button", json!({ "key": "clear", "icon": "trash", "label": cx.t("Clear the ticked ones", "İşaretlileri temizle"),
             "do": { "set": { "items": "=filter(state.items, x => !x.done)" } }, "when": "len(filter(state.items, x => x.done)) > 0" }));
         let foot = row(vec![(9, el("Text", json!({ "key": "tally", "text": format!("{{{{= len(filter(state.items, x => !x.done)) + ' {}'}}}}", cx.t("left", "kaldı")), "tone": "muted", "size": "sm" }))), (3, clear)]);
