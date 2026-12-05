@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs on the development machine after `dev.ps1 deploy` sent the new programs (/tmp/<name>.new), the
-# OS's scripts, root helpers, app entries, polkit actions and shipped theme files (/tmp/os-usr.tar) and the Hyprland config
-# (/tmp/hyprland.lua.new, /tmp/binds.lua.new). Installs them under /usr (bin, lib/os/bin, share) and
-# restarts only what changed.
+# OS's scripts, root helpers, app entries, polkit actions, shipped theme files, the default Neovim config and
+# the login hooks (/tmp/os-usr.tar) and the Hyprland config (/tmp/hyprland.lua.new, /tmp/binds.lua.new).
+# Installs them under /usr (bin, lib/os/bin, share) and /etc/profile.d, and restarts only what changed.
 #
 # Machines set up before the move to /usr keep working: remote-migrate-prefix.sh (step 3) links the old
 # /usr/local/{bin,sbin} names to the new paths.
@@ -30,6 +30,13 @@ if [ -f /tmp/os-usr.tar ]; then
   done
   for f in /tmp/os-usr/usr/share/applications/os-*.desktop /tmp/os-usr/usr/share/mime/packages/os-*.xml \
            /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy /tmp/os-usr/usr/share/os/themes/*/theme.toml; do
+    [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
+  done
+  # The default Neovim config (os-nvim-setup copies it into a home without one) and the login hooks.
+  if [ -d /tmp/os-usr/usr/share/os/nvim ]; then
+    (cd /tmp/os-usr && find usr/share/os/nvim -type f) | while read -r f; do put "/tmp/os-usr/$f" "/$f" 644; done
+  fi
+  for f in /tmp/os-usr/etc/profile.d/os-*.sh; do
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
   done
   rm -rf /tmp/os-usr

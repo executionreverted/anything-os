@@ -134,6 +134,8 @@ mount "$P2" "$MNT/boot/efi"
 echo "== pacstrap (takes a few minutes)"
 # Dist: packages download into the build host's cache (-c), so ~1.5 GB of .pkg.tar.zst files never reach
 # the image (deleting them later would leave their blocks behind, and they do not compress).
+# tree-sitter-cli and gcc: Neovim's LazyVim compiles its treesitter parsers with them (the build below, and a
+# user's new languages later).
 PACSTRAP_OPTS=(-K)
 [ "$DIST" = 1 ] && PACSTRAP_OPTS+=(-c)
 pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
@@ -154,7 +156,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   pipewire-alsa alsa-ucm-conf alsa-utils sof-firmware rtkit brightnessctl pacman-contrib power-profiles-daemon upower \
   wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
-  snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
+  snapper snap-pac ufw btop neovim tree-sitter-cli gcc ttf-jetbrains-mono-nerd qt6ct \
   obsidian gimp \
   fzf zoxide eza fd bat tealdeer starship lazygit mise uv \
   cups cups-pdf \
@@ -273,6 +275,42 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boo
 grub-install --target=i386-pc --boot-directory=/boot $LOOP
 grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
 grep -c menuentry /boot/grub/grub.cfg
+EOF
+
+echo "== Neovim plugins (LazyVim, so the first start needs no download)"
+# The default config (/usr/share/os/nvim) installs its plugins here, in a throwaway home inside the image;
+# they go to /usr/share/os/nvim/lazy and the compiled treesitter parsers to /usr/share/os/nvim/site, which
+# the config copies into a user's data folder on its first start (lua/config/lazy.lua). Best effort: without
+# them the first start downloads the plugins instead.
+arch-chroot "$MNT" /bin/bash <<'EOF' || echo "warning: Neovim plugins not prefetched (the first start downloads them)"
+set -eu
+B=/var/tmp/os-nvim-build
+rm -rf /var/tmp/os-nvim-build /usr/share/os/nvim/lazy /usr/share/os/nvim/site /usr/share/os/nvim/lazy-lock.json
+mkdir -p "$B/config" "$B/data" "$B/state" "$B/cache"
+cp -R /usr/share/os/nvim "$B/config/nvim"
+export HOME=$B XDG_CONFIG_HOME=$B/config XDG_DATA_HOME=$B/data XDG_STATE_HOME=$B/state XDG_CACHE_HOME=$B/cache
+export OS_NVIM_SHARE=/nonexistent OS_THEME_RESOLVE=/nonexistent
+bash /usr/bin/os-theme render nvim >/dev/null
+timeout 1200 nvim --headless "+Lazy! sync" +qa || true
+# The parsers: loading nvim-treesitter starts LazyVim's own install of them; wait until all are there.
+cat > "$B/parsers.lua" <<'LUA'
+require("lazy").load({ plugins = { "nvim-treesitter" } })
+local want = LazyVim.opts("nvim-treesitter").ensure_installed or {}
+local TS = require("nvim-treesitter")
+vim.wait(900000, function()
+  local have = {}
+  for _, lang in ipairs(TS.get_installed()) do have[lang] = true end
+  for _, lang in ipairs(want) do if not have[lang] then return false end end
+  return true
+end, 2000)
+LUA
+timeout 1200 nvim --headless -c "luafile $B/parsers.lua" +qa || true
+test -d "$B/data/nvim/lazy/lazy.nvim/.git" && test -d "$B/data/nvim/lazy/LazyVim/.git"
+mv "$B/data/nvim/lazy" /usr/share/os/nvim/lazy
+if [ -d "$B/data/nvim/site/parser" ]; then mv "$B/data/nvim/site" /usr/share/os/nvim/site; fi
+cp "$B/config/nvim/lazy-lock.json" /usr/share/os/nvim/lazy-lock.json
+rm -rf /var/tmp/os-nvim-build
+echo "plugins: $(ls /usr/share/os/nvim/lazy | wc -l), parsers: $(ls /usr/share/os/nvim/site/parser 2>/dev/null | wc -l), $(du -sh /usr/share/os/nvim | cut -f1)"
 EOF
 
 if [ "$DIST" != 1 ]; then

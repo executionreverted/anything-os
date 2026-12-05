@@ -5,7 +5,8 @@
 #    the backup fails),
 # 2. os-theme renders the OS look for this user (the image does this from /etc/profile.d at every login;
 #    the package does it only here, so other desktops on this machine are left alone),
-# 3. os-session runs Hyprland and the shell.
+# 3. os-nvim-setup gives a user without a Neovim config the OS's (once),
+# 4. os-session runs Hyprland and the shell.
 set -u
 LOG=${XDG_STATE_HOME:-$HOME/.local/state}/os-desktop-session.log
 mkdir -p "$(dirname "$LOG")"
@@ -17,6 +18,7 @@ if ! /usr/bin/os-migrate >> "$LOG" 2>&1; then
   exit 1
 fi
 bash /usr/bin/os-theme auto >> "$LOG" 2>&1 || echo "os-theme auto failed (the session starts anyway)" >> "$LOG"
+bash /usr/bin/os-nvim-setup >> "$LOG" 2>&1 || echo "os-nvim-setup failed (the session starts anyway)" >> "$LOG"
 # A clean compositor exit ends the session (back to the display manager) instead of restarting it.
 export OS_SESSION_LOGOUT=1
 exec /usr/bin/os-session

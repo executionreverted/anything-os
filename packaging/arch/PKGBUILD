@@ -40,6 +40,9 @@ depends=(
   # terminal tools (os-theme renders their colours: starship, bat, lazygit, fzf, eza), the colour picker, and
   # OCR/QR/recording for screenshots
   fzf zoxide eza fd bat tealdeer starship lazygit
+  # the terminal editor: LazyVim in the OS colours (os-nvim-setup; git fetches its plugins, ripgrep and fd
+  # search for its pickers; the agents work in repositories and search with ripgrep too)
+  neovim git ripgrep
   hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar gpu-screen-recorder
   # local models (os-models; Vulkan offload works on most GPUs, ollama-cuda/-rocm are optional)
   ollama ollama-vulkan
@@ -70,9 +73,7 @@ optdepends=(
   'fcitx5-mozc: Japanese input'
   'fcitx5-chinese-addons: Chinese input (pinyin and others)'
   'fcitx5-hangul: Korean input'
-  'git: the agents work in repositories'
   'github-cli: GitHub from the agents'
-  'ripgrep: fast search for the agents'
   'imv: image viewer'
   'gimp: full picture editor (Open in GIMP)'
   'mpv: video and audio player'
@@ -82,7 +83,8 @@ optdepends=(
   'poppler: PDF previews in Files'
   'ddcutil: the eye-rest break dims desktop monitors without a backlight over DDC (otherwise a software dim)'
   'mousepad: text editor'
-  'neovim: terminal editor (the theme renders a colorscheme)'
+  'tree-sitter-cli: Neovim builds treesitter parsers for more languages (with gcc)'
+  'gcc: the C compiler those parsers need'
   'btop: system monitor in the terminal'
   'obsidian: the second-brain vault editor (the OS note tiles and view read the same vault)'
   'fastfetch: system summary in the terminal'
@@ -186,10 +188,12 @@ package() {
   for f in "$root"/usr/share/polkit-1/actions/*.policy; do
     install -Dm644 "$f" "$pkgdir/usr/share/polkit-1/actions/${f##*/}"
   done
-  # Geist, the icon theme and the shipped colour themes (os_ui::theme_file; the user's own themes live in
-  # ~/.config/os/themes and are never packaged).
-  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono usr/share/os/themes -type f) | while read -r f; do
+  # Geist, the icon theme, the shipped colour themes (os_ui::theme_file; the user's own themes live in
+  # ~/.config/os/themes and are never packaged) and the default Neovim config (os-desktop-session hands it to
+  # a user without one; the plugins download on its first start).
+  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono usr/share/os/themes usr/share/os/nvim -type f) | while read -r f; do
     install -Dm644 "$root/$f" "$pkgdir/$f"
   done
   install -Dm644 "$root/usr/share/fonts/geist/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/geist-OFL.txt"
+  install -Dm644 "$root/usr/share/os/nvim/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/lazyvim-starter-Apache-2.0.txt"
 }
