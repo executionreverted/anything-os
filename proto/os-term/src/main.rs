@@ -1,6 +1,6 @@
 //! os-term: the LLM-first OS terminal.
 //! alacritty_terminal does the hard parts (PTY, VT parsing, grid, scrollback, selection); this file is the
-//! GPUI front end in the OS style: window glass over the backdrop, one red accent (the cursor), a numbered mono header, no chrome.
+//! GPUI front end in the OS style: window glass over the backdrop, one red accent (the cursor), os-files' header (the kit's), no other chrome.
 //!
 //! Rendering model: nothing animates. The view redraws only when the PTY reports new content (Wakeup),
 //! on input, or when a one-shot timer (the bell) expires.
@@ -26,7 +26,7 @@ use gpui::{
     MouseUpEvent, Pixels, Rgba, ScrollEvent, StrikethroughStyle, StyledText, TextRun, TitlebarOptions, UnderlineStyle,
     Window, WindowBounds, WindowOptions,
 };
-use os_ui::{chrome, style};
+use os_ui::{chrome, kit, style};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -39,7 +39,7 @@ mod bellwatch;
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 32.0;
-const HEADER_H: f32 = 40.0;
+const HEADER_H: f32 = kit::m::HEADER_H;
 const PAD: f32 = 14.0;
 const BELL_MS: u64 = 400;
 /// Forwards terminal events (wakeups, title, clipboard...) to the UI thread.
@@ -1185,43 +1185,23 @@ impl Render for TermView {
                 .child(mono().text_color(style::faint()).child(format!("{} lines", frame.history)))
         });
 
-        let header = div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD + 2.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(style::edge())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .min_w_0()
-                    .child(
-                        div().w(px(10.0)).flex().justify_center().child(
-                            div()
-                                .size(px(if bell { 10.0 } else { 6.0 }))
-                                .rounded_full()
-                                .bg(if bell { style::red() } else if focused { style::accent() } else { style::faint() }), // red: NEEDS-YOU (the bell)
-                        ),
-                    )
-                    .child(os_ui::icons::icon(os_ui::icons::Icon::Terminal, 14.0, if bell { style::red() } else { style::muted() }))
-                    .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(title)),
-            )
+        // os-files' header: the focus dot, the shell's title as the document (the bell rings beside it
+        // in red), the scrollback and the grid as quiet info, the window keys.
+        let header = kit::title_strip(focused)
+            .when(bell, |d| d.child(os_ui::icons::icon(os_ui::icons::Icon::Bell, kit::m::ICON_SMALL, style::red()))) // red: NEEDS-YOU (the bell)
+            .child(kit::doc_name(os_ui::icons::Icon::Terminal, title))
+            .child(kit::spacer())
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(14.0))
+                    .gap(px(kit::m::STATUS_GAP))
                     .children(scroll_ind)
-                    .when(fs != DEFAULT_FONT_SIZE, |d| d.child(mono().text_color(style::faint()).child(format!("{}PX", fs as u32))))
-                    .child(mono().text_color(style::muted()).child(format!("{cols}×{nrows}")))
-                    .child(chrome::window_controls()),
-            );
+                    .when(fs != DEFAULT_FONT_SIZE, |d| d.child(kit::quiet(format!("{}PX", fs as u32))))
+                    .child(kit::quiet(format!("{cols}×{nrows}"))),
+            )
+            .child(kit::window_keys());
 
         let x = move |col: usize| px(col as f32 * cw);
         let grid = div()
