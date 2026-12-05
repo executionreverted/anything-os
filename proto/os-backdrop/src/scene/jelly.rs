@@ -15,7 +15,7 @@
 //! deeper so they print on the pale water. Units are cells and seconds; everything is fixed in grid
 //! space or in the jelly's own space, so a still frame never shimmers.
 
-use super::{noise, smooth, Glyph, Grid, Rng};
+use super::{hash, noise, smooth, Glyph, Grid, Rng};
 use os_fx::color::{hex, named, Palette};
 use std::f32::consts::TAU;
 
@@ -107,13 +107,6 @@ pub struct Jellies {
 /// `a` moved `k` of the way to `b`.
 fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k.clamp(0.0, 1.0))
-}
-
-/// A fixed hash of a cell in some frame (0..1).
-fn hash(x: i32, y: i32, s: u32) -> f32 {
-    let h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (y as u32).wrapping_mul(0x1656_67b1) ^ s.wrapping_mul(0x9e37_79b9);
-    let h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
-    ((h ^ (h >> 13)) & 0xffff) as f32 / 65535.0
 }
 
 impl Jellies {

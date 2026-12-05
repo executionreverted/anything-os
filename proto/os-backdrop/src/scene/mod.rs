@@ -1,5 +1,7 @@
 //! The backdrop's dot modes beside the heartbeat field: a flowing dithered gradient and small
-//! scenes (aquarium, jellyfish, a blob, the dotOS mark, a penguin, a turning object), all drawn into
+//! scenes (aquarium, jellyfish, a blob, the dotOS mark, a penguin, a turning object, a star field,
+//! constellations, an oscilloscope, Life, a contour map, a wave surface, a clock and the agent's
+//! pulse), all drawn into
 //! one fixed grid of cells. The grid's pitch is whole device px and every threshold is fixed in grid
 //! space, so nothing shimmers: a still scene gives the same cells in every frame. An unturned grid
 //! is anchored at the screen's top left on whole device px; a turned one (the Rose print) is centred.
@@ -17,11 +19,18 @@
 
 mod aquarium;
 mod blob;
+mod clock;
 mod compose;
 mod gradient;
 mod jelly;
+mod life;
 mod mark;
+pub mod pulse;
+pub mod scope;
+mod sky;
 mod spin;
+mod topo;
+mod wave;
 
 use os_fx::color::{hex, oklab, srgb, Palette};
 
@@ -48,10 +57,35 @@ pub enum Mode {
     Logo,
     Penguin,
     Spin,
+    Stars,
+    Constellations,
+    Oscilloscope,
+    Life,
+    Topography,
+    Wave,
+    Clock,
+    Agent,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 8] = [Mode::Heartbeat, Mode::Gradient, Mode::Aquarium, Mode::Jellyfish, Mode::Blob, Mode::Logo, Mode::Penguin, Mode::Spin];
+    pub const ALL: [Mode; 16] = [
+        Mode::Heartbeat,
+        Mode::Gradient,
+        Mode::Aquarium,
+        Mode::Jellyfish,
+        Mode::Blob,
+        Mode::Logo,
+        Mode::Penguin,
+        Mode::Spin,
+        Mode::Stars,
+        Mode::Constellations,
+        Mode::Oscilloscope,
+        Mode::Life,
+        Mode::Topography,
+        Mode::Wave,
+        Mode::Clock,
+        Mode::Agent,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -63,6 +97,14 @@ impl Mode {
             Mode::Logo => "logo",
             Mode::Penguin => "penguin",
             Mode::Spin => "spin",
+            Mode::Stars => "stars",
+            Mode::Constellations => "constellations",
+            Mode::Oscilloscope => "oscilloscope",
+            Mode::Life => "life",
+            Mode::Topography => "topography",
+            Mode::Wave => "wave",
+            Mode::Clock => "clock",
+            Mode::Agent => "agent",
         }
     }
 
@@ -75,8 +117,11 @@ impl Mode {
     pub fn fps(self) -> f32 {
         match self {
             Mode::Heartbeat => 0.0,
-            Mode::Gradient | Mode::Logo | Mode::Penguin => 10.0,
-            Mode::Blob | Mode::Aquarium | Mode::Jellyfish => 15.0,
+            Mode::Topography => 6.0,
+            Mode::Gradient | Mode::Logo | Mode::Penguin | Mode::Stars | Mode::Constellations | Mode::Life | Mode::Clock => 10.0,
+            Mode::Wave => 12.0,
+            Mode::Blob | Mode::Aquarium | Mode::Jellyfish | Mode::Agent => 15.0,
+            Mode::Oscilloscope => 20.0,
             Mode::Spin => 30.0,
         }
     }
@@ -454,6 +499,18 @@ pub fn noise(x: f32, y: f32) -> f32 {
     a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
 }
 
+/// A fixed hash of a cell in some frame (0..1).
+pub fn hash(x: i32, y: i32, s: u32) -> f32 {
+    let h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (y as u32).wrapping_mul(0x1656_67b1) ^ s.wrapping_mul(0x9e37_79b9);
+    let h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+    ((h ^ (h >> 13)) & 0xffff) as f32 / 65535.0
+}
+
+/// `a` moved `k` of the way to `b`.
+pub fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k.clamp(0.0, 1.0))
+}
+
 pub fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -468,7 +525,19 @@ enum State {
     Blob(blob::Blob),
     Mark(mark::Mark),
     Spin(spin::Spin),
+    Stars(sky::Stars),
+    Constellations(sky::Constellations),
+    Scope(scope::Scope),
+    Life(life::Life),
+    Topo(topo::Topo),
+    Wave(wave::Wave),
+    Clock(clock::Clock),
+    Pulse(pulse::Pulse),
 }
+
+/// A fixed wall time for tests (the clock reads it in place of the system's).
+#[cfg(test)]
+pub const TEST_WALL: f64 = 1_800_000_030.0;
 
 /// The scene engine: owns the grid and the scene, steps and draws it.
 pub struct Engine {
@@ -482,11 +551,36 @@ pub struct Engine {
     /// Device size and px per logical px.
     size: (u32, u32),
     scale: f32,
+    /// The agent's activity (the pulse; kept across rebuilds).
+    agent: pulse::Activity,
+    /// Wall time in place of the system's (tests), for the clock.
+    pub wall: Option<f64>,
+    /// The minute the clock last drew, so a held clock is redrawn when it turns.
+    drawn_minute: Option<i64>,
+    /// The oscilloscope's tap on the output, while it moves on screen.
+    tap: Option<crate::audio::Tap>,
 }
 
 impl Engine {
     pub fn new(setting: Setting, tones: Tones) -> Self {
-        let mut e = Self { setting, tones, grid: Grid::new(1, 1, 6), state: State::None, clock: 0.0, last: None, size: (1920, 1080), scale: 1.0 };
+        #[cfg(test)]
+        let wall = Some(TEST_WALL);
+        #[cfg(not(test))]
+        let wall = None;
+        let mut e = Self {
+            setting,
+            tones,
+            grid: Grid::new(1, 1, 6),
+            state: State::None,
+            clock: 0.0,
+            last: None,
+            size: (1920, 1080),
+            scale: 1.0,
+            agent: pulse::Activity::Idle,
+            wall,
+            drawn_minute: None,
+            tap: None,
+        };
         e.rebuild();
         e
     }
@@ -550,6 +644,14 @@ impl Engine {
             Mode::Logo => State::Mark(mark::Mark::new(mark::Kind::Logo)),
             Mode::Penguin => State::Mark(mark::Mark::new(mark::Kind::Penguin)),
             Mode::Spin => State::Spin(spin::Spin::new()),
+            Mode::Stars => State::Stars(sky::Stars::new(c, r)),
+            Mode::Constellations => State::Constellations(sky::Constellations::new(c, r)),
+            Mode::Oscilloscope => State::Scope(scope::Scope),
+            Mode::Life => State::Life(life::Life::new(c, r)),
+            Mode::Topography => State::Topo(topo::Topo::new()),
+            Mode::Wave => State::Wave(wave::Wave),
+            Mode::Clock => State::Clock(clock::Clock),
+            Mode::Agent => State::Pulse(pulse::Pulse::default()),
         };
         self.clock = 0.0;
         self.last = None;
@@ -560,9 +662,42 @@ impl Engine {
         !matches!(self.state, State::None)
     }
 
-    /// Frames per second wanted while it moves on Full; 0 when it holds still.
+    /// Frames per second wanted while it moves on Full; 0 when it holds still (the agent's pulse
+    /// while the agent is idle, too).
     pub fn fps(&self) -> f32 {
-        if self.setting.motion <= 0.0 { 0.0 } else { self.setting.mode.fps() }
+        let idle = self.setting.mode == Mode::Agent && self.agent == pulse::Activity::Idle;
+        if self.setting.motion <= 0.0 || idle { 0.0 } else { self.setting.mode.fps() }
+    }
+
+    /// The agent's activity changed: true when the pulse shows it (its cells and rate are owed).
+    pub fn set_agent(&mut self, act: pulse::Activity) -> bool {
+        let changed = act != self.agent;
+        self.agent = act;
+        changed && self.setting.mode == Mode::Agent
+    }
+
+    /// The oscilloscope listens to the output only while `on` (it moves on screen).
+    pub fn listen(&mut self, on: bool) {
+        let on = on && self.setting.mode == Mode::Oscilloscope;
+        if on && self.tap.is_none() {
+            self.tap = crate::audio::Tap::start();
+        } else if !on {
+            self.tap = None;
+        }
+    }
+
+    fn wall_now(&self) -> f64 {
+        self.wall.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()))
+    }
+
+    /// A held clock shows a minute that has gone: draw it again.
+    pub fn stale(&self) -> bool {
+        self.setting.mode == Mode::Clock && self.drawn_minute != Some((self.wall_now() / 60.0).floor() as i64)
+    }
+
+    /// How long until a held clock must be drawn again (the next minute), for the loop's timer.
+    pub fn refresh_in(&self) -> Option<std::time::Duration> {
+        (self.setting.mode == Mode::Clock).then(|| std::time::Duration::from_secs_f64(60.0 - self.wall_now().rem_euclid(60.0) + 0.05))
     }
 
     /// Steps the scene to wall time `t` (scene time runs at the motion setting) and draws it.
@@ -604,9 +739,10 @@ impl Engine {
         self.clock += dt;
         let (c, r) = (self.grid.cols as f32, self.grid.rows as f32);
         match &mut self.state {
-            State::None | State::Gradient(_) | State::Mark(_) | State::Spin(_) | State::Blob(_) => {}
             State::Aquarium(a) => a.step(dt, c, r),
             State::Jelly(j) => j.step(dt, c, r),
+            State::Life(l) => l.step(dt),
+            _ => {}
         }
     }
 
@@ -620,6 +756,21 @@ impl Engine {
             State::Blob(b) => b.draw(&mut self.grid, t, &tones),
             State::Mark(m) => m.draw(&mut self.grid, t, &tones),
             State::Spin(s) => s.draw(&mut self.grid, t, &tones),
+            State::Stars(s) => s.draw(&mut self.grid, t, &tones),
+            State::Constellations(s) => s.draw(&mut self.grid, t, &tones),
+            State::Scope(s) => {
+                let sound = self.tap.as_ref().and_then(|tap| tap.sound());
+                s.draw(&mut self.grid, t, &tones, sound.as_ref());
+            }
+            State::Life(l) => l.draw(&mut self.grid, &tones),
+            State::Topo(m) => m.draw(&mut self.grid, t, &tones),
+            State::Wave(w) => w.draw(&mut self.grid, t, &tones),
+            State::Clock(c) => {
+                let wall = self.wall.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()));
+                c.draw(&mut self.grid, wall, &tones);
+                self.drawn_minute = Some((wall / 60.0).floor() as i64);
+            }
+            State::Pulse(p) => p.draw(&mut self.grid, t, &tones, self.agent),
         }
     }
 
@@ -761,6 +912,7 @@ mod tests {
             for inks in if m == Mode::Gradient { Inks::ALL.to_vec() } else { vec![Inks::Theme] } {
                 let mut e = Engine::new(Setting { mode: m, motion: 1.0, inks, tone: Tone::Auto }, Tones::of(Theme::Paper));
                 e.resize(1920, 1080, 1.0);
+                e.set_agent(pulse::Activity::Tool);
                 let fps = m.fps();
                 e.frame(0.0);
                 let n = 120;
@@ -800,7 +952,8 @@ mod tests {
     }
 
     /// The least ink-to-ground contrast a mode may print with: the OKLab lightness step between its
-    /// ground and its strongest ink (the 99.5th percentile pixel, so a stray speck does not count).
+    /// ground and its strongest ink (the 99.9th percentile pixel, so a stray speck does not count, yet
+    /// a sparse star field does).
     /// The light field is a quiet grille by design and is held to its own, lower bar.
     const MIN_CONTRAST: f32 = 0.30;
     const MIN_CONTRAST_FIELD: f32 = 0.05;
@@ -814,6 +967,8 @@ mod tests {
         let mut u = field.uniforms(1.0, 1.0);
         let mut e = Engine::new(Setting { mode, motion: 0.5, inks, tone: Tone::Auto }, Tones::of(palette));
         e.resize(w, h, 1.0);
+        // The pulse is measured as it shows work (idle it is a faint glow by design).
+        e.set_agent(pulse::Activity::Tool);
         e.still();
         (u.scene, u.ground) = e.uniforms();
         let mut canvas = vec![0u8; (w * h * 4) as usize];
@@ -835,7 +990,7 @@ mod tests {
         let g = oklab(ground)[0];
         let mut d: Vec<f32> = px.iter().map(|c| (oklab(*c)[0] - g).abs()).collect();
         d.sort_by(f32::total_cmp);
-        d[d.len() * 995 / 1000]
+        d[d.len() * 999 / 1000]
     }
 
     #[test]
@@ -876,6 +1031,29 @@ mod tests {
                 assert_eq!(still_rgb(mode, Inks::Rose, palette).0, still_rgb(mode, Inks::Rose, palette).0, "{mode:?} {palette:?} painted");
             }
         }
+    }
+
+    #[test]
+    fn the_pulse_moves_only_while_the_agent_works() {
+        let mut e = engine(Mode::Agent);
+        assert_eq!(e.fps(), 0.0, "idle holds still");
+        assert!(e.set_agent(pulse::Activity::Working));
+        assert!(e.fps() > 0.0);
+        assert!(!e.set_agent(pulse::Activity::Working), "no change, nothing owed");
+        let mut other = engine(Mode::Stars);
+        assert!(!other.set_agent(pulse::Activity::Tool), "other modes ignore the agent");
+    }
+
+    #[test]
+    fn a_held_clock_asks_to_be_redrawn_when_the_minute_turns() {
+        let mut e = engine(Mode::Clock);
+        e.still();
+        assert!(!e.stale());
+        let left = e.refresh_in().unwrap().as_secs_f64();
+        assert!(left > 0.0 && left <= 60.1, "{left}");
+        e.wall = Some(TEST_WALL + 60.0);
+        assert!(e.stale());
+        assert!(engine(Mode::Stars).refresh_in().is_none());
     }
 
     #[test]

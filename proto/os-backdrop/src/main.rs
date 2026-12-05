@@ -24,6 +24,7 @@ mod render;
 mod saver;
 mod scale;
 mod scene;
+mod audio;
 mod shot;
 mod still;
 mod theme;
@@ -258,6 +259,9 @@ impl App {
     fn scene_changed(&mut self, now: Instant) {
         self.scene_dirty = true;
         self.pacer.scene_fps = (self.tier == Tier::Gpu && self.scene.on()).then(|| if self.scene_moves() { self.scene.fps() } else { 0.0 });
+        // The oscilloscope hears the output only while it moves on screen.
+        let listen = self.scene_moves() && self.role == Role::Backdrop;
+        self.scene.listen(listen);
         self.pacer.changed(now);
     }
 
@@ -314,6 +318,10 @@ impl App {
                     }
                     self.pacer.changed(now);
                 }
+                // The agent's pulse follows the state the shell sent.
+                if self.scene.set_agent(scene::pulse::Activity::of(self.field.mode())) {
+                    self.scene_changed(now);
+                }
             }
             Event::Settings => self.theme.mark(),
             Event::Cover(cover) => {
@@ -350,7 +358,9 @@ impl App {
             self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
         });
         let theme = self.theme.due(now);
-        [field, heart, battery, theme].into_iter().flatten().min()
+        // A held clock wakes when its minute turns.
+        let clock = (self.scene.on() && !self.scene_moves()).then(|| self.scene.refresh_in()).flatten();
+        [field, heart, battery, theme, clock].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
@@ -382,6 +392,9 @@ impl App {
         if (change.scene.is_some() || change.palette.is_some() || change.reduce.is_some()) && self.role == Role::Backdrop {
             log::info!("backdrop mode: {}", self.theme.scene().mode.key());
             self.scene.set(self.theme.scene(), scene::Tones::of(self.theme.palette()));
+            self.scene_changed(now);
+        }
+        if self.scene.on() && !self.scene_moves() && self.scene.stale() {
             self.scene_changed(now);
         }
         // The print follows the theme too: its ink is dark on paper, light in the dark themes.

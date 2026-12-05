@@ -13,7 +13,8 @@
 //! is written as a binary PPM. `--bench N` then renders N more frames and prints the time per frame
 //! (both passes, without the copy to a Wayland buffer).
 //!
-//! `--tone auto|light|dark` prints the shot in that backdrop tone (as `OS_BACKDROP_TONE`).
+//! `--tone auto|light|dark` prints the shot in that backdrop tone (as `OS_BACKDROP_TONE`); `--wall S`
+//! sets the clock's Unix time (with `--cpu`).
 //!
 //! `--scene MODE [--motion 0..100] [--inks NAME] [--still]` renders a dot mode (scene/mod.rs) instead
 //! of the light field, at scene time `--at` (`--still`: the one frame Lean shows). With `--bench N`
@@ -44,12 +45,14 @@ struct Args {
     scene: Option<crate::scene::Setting>,
     still: bool,
     cpu: bool,
+    /// Unix time for the clock (`--wall S`), in place of now.
+    wall: Option<f64>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     let out = it.next().ok_or("usage: os-backdrop shot OUT.ppm [--size WxH] [--at S] [--full] [--heart] [--bench N] [MESSAGE]...")?.clone();
-    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, outro: None, from: None, msgs: Vec::new(), scene: None, still: false, cpu: false };
+    let mut a = Args { out, size: (1920, 1080), at: 1.0, bench: 0, full: false, heart: false, outro: None, from: None, msgs: Vec::new(), scene: None, still: false, cpu: false, wall: None };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -90,6 +93,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 std::env::set_var("OS_BACKDROP_TONE", v.trim());
             }
             "--cpu" => a.cpu = true,
+            "--wall" => a.wall = Some(value()?.parse().map_err(|_| "bad --wall".to_string())?),
             line => {
                 let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad message {line}: {e}"))?;
                 let at = v.as_object_mut().and_then(|o| o.remove("at")).and_then(|t| t.as_f64()).unwrap_or(0.0) as f32;
@@ -285,10 +289,18 @@ fn cpu_shot(a: &Args) -> Result<(), String> {
     let (w, h) = a.size;
     let mut field = Field::new(Tier::Still).with_paper(crate::theme::paper());
     field.resize(w as f32, h as f32);
+    // The messages set the agent's state (the pulse reads it); the CPU still shows no rings.
+    for (_, msg) in &a.msgs {
+        field.apply(msg, 0.0);
+    }
     let mut u = field.uniforms(a.at, 1.0);
     let mut engine = a.scene.map(|s| {
         let mut e = crate::scene::Engine::new(s, crate::scene::Tones::of(crate::theme::palette()));
         e.resize(w, h, 1.0);
+        e.set_agent(crate::scene::pulse::Activity::of(field.mode()));
+        if a.wall.is_some() {
+            e.wall = a.wall;
+        }
         e
     });
     let mut canvas = vec![0u8; (w * h * 4) as usize];

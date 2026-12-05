@@ -301,6 +301,11 @@ impl Field {
         }
     }
 
+    /// The agent state the shell last sent.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// The field printed on paper (the light theme) or lit in the dark.
     pub fn with_paper(mut self, paper: bool) -> Self {
         self.paper = paper;
