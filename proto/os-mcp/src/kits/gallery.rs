@@ -14,7 +14,6 @@ const SPANS: &[&str] = &["day", "week", "month", "year"];
 const METRICS: &[&str] = &["cpu", "memory", "disk", "battery", "temp"];
 const DIRS: &[&str] = &["Downloads", "Documents", "Pictures", "Desktop", "Music"];
 const CHANCES: &[&str] = &["dice", "coin", "decide"];
-const BILLS: &[&str] = &["tip", "split"];
 const SKIES: &[&str] = &["temperature", "wind", "sun", "uv", "rain"];
 
 pub const KITS: &[Kit] = &[
@@ -31,24 +30,21 @@ pub const KITS: &[Kit] = &[
     Kit { id: "processes", about: "the busiest processes right now", params: &[], sizes: &["2x2"], build: processes },
     Kit { id: "brightness", about: "screen brightness with icon keys", params: &[], sizes: &["2x1"], build: brightness },
     Kit { id: "mic", about: "microphone level and mute key", params: &[], sizes: &["2x1"], build: mic },
-    Kit { id: "mediakeys", about: "previous, play or pause, next", params: &[], sizes: &["2x1"], build: mediakeys },
     Kit { id: "folder", about: "files in Downloads|Documents|Pictures|Desktop|Music", params: &[p("dir", P::Choice(DIRS))], sizes: &["2x1", "2x2"], build: folder },
     Kit { id: "chance", about: "roll dice|flip a coin|ask a yes or no", params: &[p("kind", P::Choice(CHANCES))], sizes: &["2x1", "2x2"], build: chance },
     Kit { id: "since", about: "days since something, one key resets", params: &[p("label", P::Text)], sizes: &["2x1", "2x2"], build: since },
     Kit { id: "dateinfo", about: "week number and day of the year", params: &[], sizes: &["2x1", "1x1"], build: dateinfo },
     Kit { id: "month", about: "this month on a calendar", params: &[], sizes: &["2x2"], build: month },
-    Kit { id: "bill", about: "tip|split a bill", params: &[p("mode", P::Choice(BILLS))], sizes: &["2x2"], build: bill },
     Kit { id: "tick", about: "a titled list of things to tick", params: &[p("title", P::Text), p("items", P::List)], sizes: &["2x2"], build: tick },
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
-    Kit { id: "devtime", about: "UTC time and the unix timestamp", params: &[], sizes: &["2x1", "1x1"], build: devtime },
     Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::Links)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
     Kit { id: "brew", about: "a countdown with a play key; label, minutes", params: &[p("label", P::Text), p("minutes", P::Num)], sizes: &["2x1"], build: brew },
 ];
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
-pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "devtime"];
+pub const COMMAND_KITS: &[&str] = &["today", "progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load"];
 
 /// One line for tile_kit's description: the widgets with their params.
 pub fn line() -> String {
@@ -478,19 +474,6 @@ fn mic(cx: &Cx) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Media keys: previous, play or pause, next, for whatever player is running.
-// ---------------------------------------------------------------------------------------------
-
-fn mediakeys(cx: &Cx) -> Result<Value, String> {
-    let keys = keypad("keys", vec![
-        run_key("skip-back", cx.t("Previous", "Önceki"), json!(["playerctl", "previous"])),
-        run_key("play", cx.t("Play or pause", "Çal ya da duraklat"), json!(["playerctl", "play-pause"])),
-        run_key("skip-forward", cx.t("Next", "Sonraki"), json!(["playerctl", "next"])),
-    ]);
-    Ok(json!({ "title": cx.t("Media keys", "Medya tuşları"), "spec": keys }))
-}
-
-// ---------------------------------------------------------------------------------------------
 // Folder: how many files a home folder holds and the newest ones, from ls.
 // ---------------------------------------------------------------------------------------------
 
@@ -599,24 +582,6 @@ fn month(cx: &Cx) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bill: a tip on a bill, or a bill split between people; the numbers are typed in.
-// ---------------------------------------------------------------------------------------------
-
-fn bill(cx: &Cx) -> Result<Value, String> {
-    let mode = cx.text("mode").unwrap_or_else(|| "tip".into());
-    let amount = el("Input", json!({ "key": "bill", "placeholder": cx.t("Bill", "Hesap") }));
-    if mode == "split" {
-        let people = el("Segmented", json!({ "key": "n", "options": ["2", "3", "4", "5", "6"], "value": "2" }));
-        let each = el("Display", json!({ "key": "each", "label": cx.t("Each pays", "Kişi başı"), "value": "{{= fixed(num(state.bill) / num(state.n || '2'), 2)}}" }));
-        return Ok(json!({ "title": cx.t("Split a bill", "Hesabı böl"), "spec": col(vec![row(vec![(6, amount), (6, people)]), each]) }));
-    }
-    let pct = el("Segmented", json!({ "key": "pct", "options": ["10%", "15%", "20%"], "value": "15%" }));
-    let tip = el("Metric", json!({ "key": "tip", "label": cx.t("Tip", "Bahşiş"), "value": "{{= fixed(num(state.bill) * eval(state.pct || '15%'), 2)}}" }));
-    let hero = el("Display", json!({ "key": "total", "label": cx.t("Total", "Toplam"), "value": "{{= fixed(num(state.bill) * (1 + eval(state.pct || '15%')), 2)}}" }));
-    Ok(json!({ "title": cx.t("Tip", "Bahşiş"), "spec": col(vec![row(vec![(6, amount), (6, pct)]), row(vec![(7, hero), (5, tip)])]) }))
-}
-
-// ---------------------------------------------------------------------------------------------
 // Tick: a titled list of things to tick, kept in the tile.
 // ---------------------------------------------------------------------------------------------
 
@@ -721,26 +686,6 @@ fn load(cx: &Cx) -> Result<Value, String> {
         ]),
     };
     Ok(json!({ "title": cx.t("Load average", "Yük ortalaması"), "spec": spec, "source": { "command": LOAD_CMD, "every": 10 } }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Dev time: UTC and the unix timestamp, for logs and timestamps.
-// ---------------------------------------------------------------------------------------------
-
-const DEVTIME_CMD: &str = r#"printf '{"utc":"%s","unix":"%s"}' "$(date -u +%H:%M)" "$(date +%s)""#;
-
-fn devtime(cx: &Cx) -> Result<Value, String> {
-    let spec = if cx.size == "1x1" {
-        el("Display", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))
-    } else {
-        // The ten-digit Unix time is a row of text beside the dot-matrix clock: as a second numeral it
-        // ran into the clock in a one-row tile.
-        row(vec![
-            (6, el("Metric", json!({ "key": "utc", "label": "UTC", "value": "{{utc}}" }))),
-            (6, el("KeyValue", json!({ "key": "unix", "items": [{ "key": cx.t("Unix time", "Unix zamanı"), "value": "{{unix}}" }] }))),
-        ])
-    };
-    Ok(json!({ "title": cx.t("Dev time", "Geliştirici saati"), "spec": spec, "source": { "command": DEVTIME_CMD, "every": 15 } }))
 }
 
 // ---------------------------------------------------------------------------------------------

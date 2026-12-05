@@ -83,17 +83,6 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
-        id: "two-clocks",
-        kit: "zones",
-        name: ("Two clocks", "İki saat"),
-        about: ("Home and one far place side by side", "Evin ve uzaktaki bir yerin saati yan yana"),
-        category: "time",
-        sizes: &["2x1"],
-        params: clocks2_params,
-        preview: clocks2_preview,
-        plate: None,
-    },
-    Entry {
         id: "day-progress",
         kit: "progress",
         name: ("Day progress", "Gün ilerlemesi"),
@@ -534,39 +523,6 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
-        id: "tip",
-        kit: "bill",
-        name: ("Tip", "Bahşiş"),
-        about: ("A tip and a total from the bill you type", "Yazdığın hesaptan bahşiş ve toplam"),
-        category: "money",
-        sizes: &["2x2"],
-        params: |_| json!({ "mode": "tip" }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "split-bill",
-        kit: "bill",
-        name: ("Split a bill", "Hesabı böl"),
-        about: ("What each person pays", "Kişi başı ne düşer"),
-        category: "money",
-        sizes: &["2x2"],
-        params: |_| json!({ "mode": "split" }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "payday",
-        kit: "until",
-        name: ("Payday", "Maaş günü"),
-        about: ("Days and hours to the first of the month", "Ayın birine kalan gün ve saat"),
-        category: "money",
-        sizes: &["2x2"],
-        params: payday_params,
-        preview: none,
-        plate: None,
-    },
-    Entry {
         id: "groceries",
         kit: "tick",
         name: ("Groceries", "Market"),
@@ -596,17 +552,6 @@ pub const ENTRIES: &[Entry] = &[
         category: "home",
         sizes: &["2x1", "2x2"],
         params: |tr| json!({ "label": if tr { "Çiçekler sulandı" } else { "Plants watered" } }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "sheets",
-        kit: "since",
-        name: ("Sheets changed", "Çarşaf değişti"),
-        about: ("Days since the bed had fresh sheets", "Yatak çarşafı değişeli kaç gün oldu"),
-        category: "home",
-        sizes: &["2x1", "2x2"],
-        params: |tr| json!({ "label": if tr { "Çarşaf değişti" } else { "Sheets changed" } }),
         preview: none,
         plate: None,
     },
@@ -652,17 +597,6 @@ pub const ENTRIES: &[Entry] = &[
         sizes: &["1x1"],
         params: |_| json!({ "what": "uv" }),
         preview: |_| sky_preview(),
-        plate: None,
-    },
-    Entry {
-        id: "breathe",
-        kit: "brew",
-        name: ("Breathe", "Nefes"),
-        about: ("Two minutes to slow down", "Yavaşlamak için iki dakika"),
-        category: "health",
-        sizes: &["2x1"],
-        params: |tr| json!({ "minutes": 2, "label": if tr { "Nefes" } else { "Breathe" } }),
-        preview: none,
         plate: None,
     },
     Entry {
@@ -729,50 +663,6 @@ pub const ENTRIES: &[Entry] = &[
         sizes: &["2x1"],
         params: |_| json!({ "dir": "Music" }),
         preview: |_| folder_preview("Music"),
-        plate: None,
-    },
-    Entry {
-        id: "coffee",
-        kit: "tally",
-        name: ("Coffee", "Kahve"),
-        about: ("Cups today, against a goal of four", "Bugünkü fincanlar, hedef dört"),
-        category: "health",
-        sizes: &["2x1"],
-        params: |tr| json!({ "label": if tr { "Kahve" } else { "Coffee" }, "goal": 4 }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "laundry",
-        kit: "brew",
-        name: ("Laundry", "Çamaşır"),
-        about: ("Forty-five minutes until the wash is done", "Yıkama bitene kırk beş dakika"),
-        category: "home",
-        sizes: &["2x1"],
-        params: |tr| json!({ "minutes": 45, "label": if tr { "Çamaşır" } else { "Laundry" } }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "tea",
-        kit: "brew",
-        name: ("Tea", "Çay"),
-        about: ("Four minutes for the tea to steep", "Çayın demlenmesi için dört dakika"),
-        category: "home",
-        sizes: &["2x1"],
-        params: |tr| json!({ "minutes": 4, "label": if tr { "Çay" } else { "Tea" } }),
-        preview: none,
-        plate: None,
-    },
-    Entry {
-        id: "packing",
-        kit: "tick",
-        name: ("Packing list", "Bavul listesi"),
-        about: ("Things to pack, ticked off", "Bavula girecekler, işaretlenir"),
-        category: "home",
-        sizes: &["2x2"],
-        params: |tr| json!({ "title": if tr { "Bavul" } else { "Packing" }, "items": if tr { ["Pasaport", "Şarj aleti", "Diş fırçası", "Ceket", "Kulaklık", "İlaçlar", "Cüzdan", "Gözlük"] } else { ["Passport", "Charger", "Toothbrush", "Jacket", "Headphones", "Medicine", "Wallet", "Glasses"] } }),
-        preview: none,
         plate: None,
     },
     Entry {
@@ -1001,14 +891,7 @@ fn clocks_preview(tr: bool) -> Value {
     json!({ "t0": "17:32", "d0": a, "t1": "14:32", "d1": a, "t2": "09:32", "d2": a, "t3": "23:32", "d3": b })
 }
 
-fn clocks2_params(tr: bool) -> Value {
-    json!({ "zones": ["Europe/Istanbul", "America/New_York"], "labels": if tr { ["İstanbul", "New York"] } else { ["Istanbul", "New York"] } })
-}
 
-fn clocks2_preview(tr: bool) -> Value {
-    let a = if tr { "Per" } else { "Thu" };
-    json!({ "t0": "17:32", "d0": a, "t1": "09:32", "d1": a })
-}
 
 fn progress_preview(n: usize, now: usize, pct: &str, left: u32) -> Value {
     json!({ "pct": pct, "now": now, "left": left, "cells": (0..n).map(|i| u8::from(i < now)).collect::<Vec<_>>() })
@@ -1071,14 +954,6 @@ fn folder_preview(dir: &str) -> Value {
         _ => ["os-notes.pdf", "invoice-12.pdf", "photo.jpg", "setup.tar.zst"],
     };
     json!({ "n": 14, "newest": names[0], "names": names })
-}
-
-/// The next first of the month, local midnight.
-fn payday_params(tr: bool) -> Value {
-    use chrono::Datelike;
-    let now = chrono::Local::now();
-    let (y, m) = if now.month() == 12 { (now.year() + 1, 1) } else { (now.year(), now.month() + 1) };
-    json!({ "to": format!("{y}-{m:02}-01T00:00"), "label": if tr { "Maaş günü" } else { "Payday" } })
 }
 
 fn sky_preview() -> Value {
@@ -1648,7 +1523,7 @@ mod tests {
     /// their preview data has (so a preview shows what the tile will).
     #[test]
     fn local_commands_answer_like_their_previews() {
-        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder", "load", "devtime"].contains(&e.kit)) {
+        for e in ENTRIES.iter().filter(|e| ["progress", "moon", "today", "uptime", "dateinfo", "brightness", "processes", "folder", "load"].contains(&e.kit)) {
             let v = preview(e, e.sizes[0], false).unwrap();
             let cmd = v["source"]["command"].as_str().unwrap_or_else(|| panic!("{}: no command", e.id));
             let out = crate::probe::run_kit_command(cmd).unwrap_or_else(|why| panic!("{}: {why}", e.id));
@@ -1691,10 +1566,10 @@ mod tests {
             ("battery level", "battery"),
             ("İşlemci", "cpu"),
             ("kronometre", "stopwatch"),
-            ("çamaşır", "laundry"),
+            ("ev işleri", "chores"),
             ("dünya saati", "world-clocks"),
             ("world clock", "world-clocks"),
-            ("split the bill", "split-bill"),
+            ("groceries", "groceries"),
             ("yapılacaklar listesi", "todo"),
         ] {
             assert_eq!(top(q), id, "{q}: {:?}", search(q, None, None).iter().take(3).map(|e| e.id).collect::<Vec<_>>());
