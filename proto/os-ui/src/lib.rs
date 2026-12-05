@@ -10,6 +10,7 @@ pub mod fit;
 pub mod fswatch;
 pub mod icons;
 pub mod input;
+pub mod keyfield;
 pub mod kit;
 pub mod look;
 pub mod md;

@@ -53,7 +53,8 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WrappedLine, prelude::*,
 };
 
-use crate::edit::{normalize_newlines, Clipboard, Command, EditBuffer, Motion, Policy};
+use crate::edit::{normalize_newlines, Command, EditBuffer, Motion, Policy};
+use crate::keyfield::AppClipboard;
 use crate::style;
 use crate::textmenu::{Ask, Command as MenuCommand, Row, TextMenu};
 
@@ -1874,19 +1875,6 @@ fn key_context(area: bool, tab: bool, menu: bool) -> String {
         }
     }
     context
-}
-
-/// The system clipboard behind edit.rs's commands.
-struct AppClipboard<'a>(&'a mut App);
-
-impl Clipboard for AppClipboard<'_> {
-    fn read_text(&mut self) -> Option<String> {
-        self.0.read_from_clipboard().and_then(|item| item.text())
-    }
-
-    fn write_text(&mut self, text: String) {
-        self.0.write_to_clipboard(ClipboardItem::new_string(text));
-    }
 }
 
 /// How many presses in a row this one is (1 to 3): a press within `DOUBLE_CLICK_MS` and
