@@ -51,6 +51,12 @@ pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Stepper", "
 /// Tile-app components that keep something in the state under their `key` (Form: a draft, Records: a
 /// list it shows, Timer: its start and elapsed time).
 const KEYED: &[&str] = &["Form", "Records", "Timer"];
+/// A Records of the tile's source: `items` and neither key nor collection (os-genui apps.rs).
+fn data_rows(props: &serde_json::Map<String, Value>) -> bool {
+    let set = |k: &str| props.get(k).is_some_and(|v| !v.is_null() && v != "");
+    set("items") && !set("key") && !set("collection")
+}
+
 /// Keys a Keypad may have.
 const KEYPAD_MAX: usize = 30;
 /// Actions chips per row, agent items per menu and their label lengths; Checklist items that still read
@@ -349,6 +355,8 @@ impl Report {
                     self.errors.push(format!("{path}: a Records has key (a state list) or collection, not both"));
                 }
             }
+            // The source's own rows (items, no key): nothing in the state to fill.
+            "Records" if data_rows(props) => {}
             "Records" => {
                 let key = props.get("key").and_then(Value::as_str).unwrap_or("");
                 self.records.push((path.to_string(), key.to_string()));
@@ -376,7 +384,7 @@ impl Report {
             }
             _ => {}
         }
-        let collection_rows = ty == "Records" && props.get("collection").is_some_and(|c| !c.is_null());
+        let collection_rows = ty == "Records" && (props.get("collection").is_some_and(|c| !c.is_null()) || data_rows(props));
         if (INTERACTIVE.contains(&ty) || KEYED.contains(&ty)) && !collection_rows {
             self.tools += usize::from(ty != "Records");
             match props.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && !k.contains("{{")) {
@@ -444,7 +452,7 @@ impl Report {
             if let Some(i) = icon.filter(|i| !i.contains("{{") && !icon_names().contains(i)) {
                 self.errors.push(format!("{at}.icon: \"{i}\" is not an OS icon"));
             }
-            let given: Vec<&str> = ["do", "run", "prompt", "url", "copy"].into_iter().filter(|x| k.get(*x).is_some_and(|v| !v.is_null())).collect();
+            let given: Vec<&str> = ["do", "run", "prompt", "url", "file", "copy"].into_iter().filter(|x| k.get(*x).is_some_and(|v| !v.is_null())).collect();
             match given.as_slice() {
                 ["do"] => match ops::parse(&k["do"]) {
                     Ok(list) => self.written.extend(ops::written(&list)),
@@ -458,8 +466,12 @@ impl Report {
                 ["url"] if !k["url"].as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")) => {
                     self.errors.push(format!("{at}.url: an http(s) address"))
                 }
-                ["prompt" | "url" | "copy"] => {}
-                _ => self.errors.push(format!("{at}: exactly one of do, run, prompt, url or copy")),
+                // A file or folder (absolute, ~/, or bound to the source's path) opened with its app.
+                ["file"] if !k["file"].as_str().is_some_and(|f| f.starts_with('/') || f.starts_with("~/") || f.starts_with("{{")) => {
+                    self.errors.push(format!("{at}.file: a path (/... or ~/...)"))
+                }
+                ["prompt" | "url" | "file" | "copy"] => {}
+                _ => self.errors.push(format!("{at}: exactly one of do, run, prompt, url, file or copy")),
             }
             if let Some(span) = k.get("span").filter(|s| !s.as_u64().is_some_and(|n| (1..=6).contains(&n))) {
                 self.errors.push(format!("{at}.span: 1 to 6 columns, got {span}"));
@@ -614,7 +626,9 @@ impl Report {
             "List" | "KeyValue" | "Steps" | "Timeline" | "Agenda" | "Checklist" => count("items"),
             "Table" => count("rows") + 1,
             "Form" => 1,
-            "Chart" | "Calendar" | "Image" | "Pattern" | "Glyph" | "Shape" | "Heatmap" | "NowPlaying" | "Keypad" | "Records" => 3,
+            // A Records of one or two rows (its limit) is that many lines.
+            "Records" => p("limit").as_u64().map_or(3, |n| n.clamp(1, 3) as usize),
+            "Chart" | "Calendar" | "Image" | "Pattern" | "Glyph" | "Shape" | "Heatmap" | "NowPlaying" | "Keypad" => 3,
             "Display" | "Gauge" | "Ring" | "LinkCard" | "Timer" => 2,
             _ => 1,
         };

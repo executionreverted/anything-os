@@ -478,6 +478,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "m_new_window" => ("New window", "Yeni pencere"),
         "m_copied" => ("COPIED", "KOPYALANDI"),
         "m_not_saved" => ("NOT SAVED", "KAYDEDİLMEDİ"),
+        "m_not_downloaded" => ("NOT DOWNLOADED", "İNDİRİLMEDİ"),
         "tile_stopped" => ("TILE STOPPED", "KUTUCUK DURDU"),
         "tile_write_ask" => ("Add to {}?", "{} dosyasına eklensin mi?"),
         "tile_write_allow" => ("ALLOW", "İZİN VER"),

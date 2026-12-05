@@ -24,6 +24,11 @@
 //!   {"write": "~/notes/inbox.md", "line": V} appends a line (the user allows it once per tile and file;
 //!   the activity ledger can undo it) · {"run": [argv]} an allowed command (action.rs) · {"ask": V} a
 //!   prompt to the agent
+//! Media and documents (the shell hands them to os-mcp, which checks them again):
+//!   {"download": V, "kind": "audio"} downloads an http(s) link (or "clipboard": the link on the
+//!   clipboard) with yt-dlp as a background job (kind audio or video, V or an expression) ·
+//!   {"cancel_download": V} stops a job by its id · {"scroll": V} opens a document (os-docs id) the way
+//!   the artifacts panel does
 //! Logic (a tile with `logic`, os-logic): {"key": "step"} hands a key to its `key(state, k)` after the
 //! state is saved (an on-tile key that does what a keyboard key does; 1 to 16 of a-z and 0-9)
 //!
@@ -76,6 +81,10 @@ pub enum Op {
     Ask(Arg),
     /// A key for the tile's logic (`key(state, k)`).
     Key(String),
+    /// A link (or "clipboard") to download, audio or video.
+    Download { url: Arg, kind: Arg },
+    CancelDownload(Arg),
+    Scroll(Arg),
 }
 
 /// What the host carries out after the state is saved.
@@ -91,15 +100,66 @@ pub enum Effect {
     Ask(String),
     /// Hand this key to the tile's logic.
     Key(String),
+    /// Download a checked http(s) link (None: the one on the clipboard), "audio" or "video".
+    Download { url: Option<String>, kind: String },
+    /// Stop the download job with this id.
+    CancelDownload(String),
+    /// Open the document (os-docs id) as a scroll.
+    Scroll(String),
     /// A collection write: a new record (`id` None), a change to one (only the given fields), or a
     /// delete (`fields` None).
     Collection { name: String, id: Option<String>, fields: Option<Map<String, Value>> },
 }
 
-const VERBS: [&str; 20] = [
+const VERBS: [&str; 23] = [
     "set", "toggle", "append", "remove", "clear", "submit", "load", "copy", "paste", "notify", "open", "launch", "focus", "write", "run", "ask", "insert",
-    "update", "delete", "key",
+    "update", "delete", "key", "download", "cancel_download", "scroll",
 ];
+
+/// The verbs a row of a source's data may carry (Records rows of `items`): bridges to the OS that
+/// never write a file, run a program or reach the agent, since the data may come from anywhere.
+pub const ROW_VERBS: [&str; 3] = ["copy", "cancel_download", "scroll"];
+
+/// The longest link a download takes.
+pub const URL_MAX: usize = 2048;
+
+/// A link yt-dlp may fetch: http or https, at most [`URL_MAX`] characters, a host, no spaces or
+/// control characters. Returns it trimmed.
+pub fn media_url(u: &str) -> Result<String, String> {
+    let u = u.trim();
+    let lower = u.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    let host = rest.map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
+    if u.chars().count() > URL_MAX {
+        return Err(format!("download: a link of at most {URL_MAX} characters"));
+    }
+    if host.is_none_or(|h| h.is_empty() || h.starts_with('@')) || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("download: an http:// or https:// link".into());
+    }
+    Ok(u.to_string())
+}
+
+/// A download job's id: 1 to 32 of a-z and 0-9.
+pub fn job_id_ok(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// A document's id (os-docs' rule): 1 to 64 of a-z, 0-9 and -, not starting with -.
+pub fn doc_id_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A row's own operations (a source's data): only [`ROW_VERBS`].
+pub fn parse_row(v: &Value) -> Result<Vec<Op>, String> {
+    let items: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        other => vec![other],
+    };
+    if let Some(bad) = items.iter().filter_map(|op| op.as_object()).flat_map(|m| m.keys()).find(|k| VERBS.contains(&k.as_str()) && !ROW_VERBS.contains(&k.as_str())) {
+        return Err(format!("a row of data may only {}, not {bad}", ROW_VERBS.join(", ")));
+    }
+    parse(v)
+}
 
 /// Reads a `do`: one operation or a list of them.
 pub fn parse(v: &Value) -> Result<Vec<Op>, String> {
@@ -130,6 +190,7 @@ fn parse_op(v: &Value) -> Result<Op, String> {
         "insert" => &["value"],
         "update" => &["id", "value"],
         "delete" => &["id"],
+        "download" => &["kind"],
         _ => &[],
     };
     if let Some(extra) = m.keys().find(|k| k.as_str() != *verb && !allowed.contains(&k.as_str())) {
@@ -180,6 +241,19 @@ fn parse_op(v: &Value) -> Result<Op, String> {
         }
         "run" => Op::Run(action::parse(main)?),
         "ask" => Op::Ask(arg(main)?),
+        "download" => {
+            // A literal link is checked now; an expression when it runs.
+            if let Some(u) = main.as_str().filter(|u| !u.trim_start().starts_with('=') && *u != "clipboard") {
+                media_url(u)?;
+            }
+            let kind = m.get("kind").cloned().unwrap_or(Value::from("audio"));
+            if let Some(k) = kind.as_str().filter(|k| !k.trim_start().starts_with('=')) {
+                media_kind(k)?;
+            }
+            Op::Download { url: arg(main)?, kind: arg(&kind)? }
+        }
+        "cancel_download" => Op::CancelDownload(arg(main)?),
+        "scroll" => Op::Scroll(arg(main)?),
         "key" => match main.as_str() {
             Some(k) if logic_key_ok(k) => Op::Key(k.to_string()),
             _ => return Err("key: a key for the tile's logic, 1 to 16 of a-z and 0-9 (\"step\", \"space\")".into()),
@@ -482,10 +556,37 @@ pub fn apply(state: &mut Value, ops: &[Op], data: &Value, clock: Clock) -> Resul
             Op::Run(run) => effects.push(Effect::Run(run.clone())),
             Op::Ask(a) => effects.push(Effect::Ask(words(a)?)),
             Op::Key(k) => effects.push(Effect::Key(k.clone())),
+            Op::Download { url, kind } => {
+                let url = words(url)?;
+                let url = if url.trim() == "clipboard" { None } else { Some(media_url(&url)?) };
+                effects.push(Effect::Download { url, kind: media_kind(&words(kind)?)? });
+            }
+            Op::CancelDownload(id) => {
+                let id = words(id)?;
+                if !job_id_ok(&id) {
+                    return Err(format!("cancel_download: \"{id}\" is not a download's id"));
+                }
+                effects.push(Effect::CancelDownload(id));
+            }
+            Op::Scroll(id) => {
+                let id = words(id)?;
+                if !doc_id_ok(&id) {
+                    return Err(format!("scroll: \"{id}\" is not a document's id"));
+                }
+                effects.push(Effect::Scroll(id));
+            }
         }
     }
     *state = next;
     Ok(effects)
+}
+
+/// "audio" or "video".
+fn media_kind(k: &str) -> Result<String, String> {
+    match k.trim() {
+        k @ ("audio" | "video") => Ok(k.to_string()),
+        other => Err(format!("download: kind is audio or video, got \"{other}\"")),
+    }
 }
 
 /// A record id from a value (text, or a number written as text).
@@ -688,6 +789,51 @@ mod tests {
         assert!(writable_file("~/.config/os/notes.md").is_ok());
         assert!(home_file("~/.config/other/x.json").is_err());
         assert!(home_file("~/Documents/plan.json").is_ok());
+    }
+
+    #[test]
+    fn downloads_and_documents_are_checked_bridges() {
+        let (st, fx) = run(json!({ "url": " https://youtu.be/abc?t=3 ", "kind": "video" }), json!([
+            { "download": "=state.url", "kind": "=state.kind" },
+            { "download": "clipboard" },
+            { "cancel_download": "m18c2a0f3" },
+            { "scroll": "trip-plan" },
+            { "clear": "url" }
+        ]))
+        .unwrap();
+        assert_eq!(fx[0], Effect::Download { url: Some("https://youtu.be/abc?t=3".into()), kind: "video".into() });
+        assert_eq!(fx[1], Effect::Download { url: None, kind: "audio".into() }, "audio by default, the link from the clipboard");
+        assert_eq!(fx[2], Effect::CancelDownload("m18c2a0f3".into()));
+        assert_eq!(fx[3], Effect::Scroll("trip-plan".into()));
+        assert!(st.get("url").is_none());
+        // What the user typed is checked when it runs: nothing happens and the state stays.
+        for (state, why) in [
+            (json!({ "url": "file:///etc/passwd" }), "http"),
+            (json!({ "url": "--exec=rm -rf ~" }), "http"),
+            (json!({ "url": "https://x.org/a b" }), "http"),
+            (json!({ "url": "https:///nohost" }), "http"),
+            (json!({ "url": "" }), "http"),
+            (json!({ "url": format!("https://x.org/{}", "a".repeat(URL_MAX)) }), "at most"),
+        ] {
+            let e = run(state.clone(), json!({ "download": "=state.url" })).unwrap_err();
+            assert!(e.contains(why), "{state}: {e}");
+        }
+        assert!(run(json!({}), json!({ "download": "https://x.org", "kind": "=state.k" })).unwrap_err().contains("audio or video"));
+        assert!(run(json!({}), json!({ "cancel_download": "../x" })).unwrap_err().contains("id"));
+        assert!(run(json!({}), json!({ "scroll": "a/../../b" })).unwrap_err().contains("id"));
+        // A literal is checked when the tile is made.
+        assert!(parse(&json!({ "download": "ftp://x.org/a" })).is_err());
+        assert!(parse(&json!({ "download": "https://x.org", "kind": "music" })).is_err());
+        assert!(parse(&json!({ "download": "https://x.org", "to": "x" })).is_err());
+    }
+
+    #[test]
+    fn a_row_of_data_carries_only_harmless_bridges() {
+        assert!(parse_row(&json!({ "scroll": "trip" })).is_ok());
+        assert!(parse_row(&json!([{ "cancel_download": "m1" }, { "copy": "x" }])).is_ok());
+        for bad in [json!({ "ask": "do it" }), json!({ "run": ["playerctl", "next"] }), json!({ "write": "~/a.md", "line": "x" }), json!({ "download": "https://x.org" }), json!([{ "copy": "x" }, { "set": { "a": 1 } }])] {
+            assert!(parse_row(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //! state is saved: all are checked against their schemas first, and a refused one changes nothing and
 //! says why.
 //! Tiles bound to the collection read it again at once; a delete is a ledger entry the user can undo.
+//! A download key (`download`, `cancel_download`) hands the link to os-mcp (media.rs), which checks it
+//! again and runs yt-dlp as a background job; `scroll` opens a document the way the artifacts panel does.
 use crate::wake::Sender;
 use crate::Shell;
 use gpui::{Context, Window};
@@ -34,6 +36,19 @@ struct Pending {
 
 /// A clipboard read that finished: (artifact, state path, text or why not).
 type Pasted = (String, Vec<String>, Result<String, String>);
+
+/// os-mcp answered a download key: (artifact, what it said or why not).
+type MediaDone = (String, Result<String, String>);
+/// How long `os-mcp media-start` and `media-cancel` may take (they start or stop a job and return).
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `os-mcp media-start <kind> <url>` or `media-cancel <id>`: its one line, or why not.
+fn media_cli(args: &[&str]) -> Result<String, String> {
+    let mut c = Command::new(crate::os_mcp_path());
+    c.args(args);
+    let out = crate::actions::run_with_timeout(c, MEDIA_TIMEOUT)?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
 
 /// A key whose collection writes ran on a thread: what to finish on the UI thread.
 struct Wrote {
@@ -64,6 +79,8 @@ pub(crate) struct TileApps {
     wrote_rx: Receiver<Wrote>,
     /// Tiles whose collection writes are running (their keys wait).
     writing: HashSet<String>,
+    media_tx: Sender<MediaDone>,
+    media_rx: Receiver<MediaDone>,
 }
 
 fn allowed_file() -> PathBuf {
@@ -75,7 +92,8 @@ impl TileApps {
         let allowed = std::fs::read_to_string(allowed_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let (tx, rx) = crate::wake::channel();
         let (wrote_tx, wrote_rx) = crate::wake::channel();
-        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0, counting: false, wrote_tx, wrote_rx, writing: HashSet::new() }
+        let (media_tx, media_rx) = crate::wake::channel();
+        Self { allowed, pending: HashMap::new(), next: 0, tx, rx, resync: HashSet::new(), checked: 0, counting: false, wrote_tx, wrote_rx, writing: HashSet::new(), media_tx, media_rx }
     }
 
     /// The countdowns are looked at on the next tick (a tile's state changed), not at the next second.
@@ -281,6 +299,24 @@ impl Shell {
                     self.actions.fail(key.to_string(), format!("key {k}: the tile has no logic"));
                 }
             }
+            Effect::Download { url, kind } => {
+                let (tx, artifact) = (self.tileapps.media_tx.clone(), artifact.to_string());
+                std::thread::spawn(move || {
+                    // "clipboard": the link the user copied (os-mcp checks whatever it is).
+                    let url = match url {
+                        Some(u) => Ok(u),
+                        None => paste().map(|t| t.trim().to_string()),
+                    };
+                    let _ = tx.send((artifact, url.and_then(|u| media_cli(&["media-start", &kind, &u]))));
+                });
+            }
+            Effect::CancelDownload(id) => {
+                let (tx, artifact) = (self.tileapps.media_tx.clone(), artifact.to_string());
+                std::thread::spawn(move || {
+                    let _ = tx.send((artifact, media_cli(&["media-cancel", &id])));
+                });
+            }
+            Effect::Scroll(id) => self.show_scroll(&id),
             // Written before the state was saved (write_collections).
             Effect::Collection { .. } => {}
         }
@@ -341,6 +377,15 @@ impl Shell {
         let mut changed = false;
         while let Ok(wrote) = self.tileapps.wrote_rx.try_recv() {
             self.ops_done(wrote);
+            changed = true;
+        }
+        while let Ok((artifact, said)) = self.tileapps.media_rx.try_recv() {
+            // The tile reads its jobs again at once (a new row, or one that stopped).
+            self.sources.refresh_now(&artifact);
+            if let Err(why) = said {
+                log::warn!("[tileapps] {artifact}: download: {why}");
+                self.show_caption(crate::i18n::t("m_not_downloaded"), why.lines().next().unwrap_or(""), true, 4.0);
+            }
             changed = true;
         }
         while let Ok((artifact, path, text)) = self.tileapps.rx.try_recv() {

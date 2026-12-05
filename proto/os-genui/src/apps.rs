@@ -17,6 +17,10 @@
 //! lists the records its tile's `collection` source yields (`"items": "{{records}}"`, already sorted);
 //! its keys change and delete those records by id, and a pressed row loads one into the form to edit.
 //!   {"type":"Records","props":{"collection":"expenses","items":"{{records}}","fields":["note","amount"],"load":"entry","delete":true}}
+//! A Records with `items` and neither key nor collection lists the tile's source as it is (newest as the
+//! source orders them); a row with `do` (a few harmless bridges, ops.rs ROW_VERBS) or a `file` or `url`
+//! opens something when pressed, and one with `remove` has a × key:
+//!   {"type":"Records","props":{"items":"{{rows}}","fields":["name","ts"]}}   rows: [{name, ts, do: {"scroll": "trip"}}]
 //! A Timer keeps {start, acc} (unix seconds) under its key: no frames while it is stopped, one a second
 //! while it runs (Lean draws whole minutes until the last one).
 use crate::interact::{Act, CHIP_H, INPUT_H};
@@ -260,6 +264,9 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let key = props::text(el, "key");
         let collection = props::text(el, "collection");
+        if key.is_empty() && collection.is_empty() && props::get(el, "items").is_some() {
+            return self.data_records(el, path, cx);
+        }
         let src = if collection.is_empty() {
             let Ok(list_path) = ops::key_path(&key) else { return div().into_any_element() };
             let list = self.state_at(&key).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -342,6 +349,78 @@ impl<H: GenuiHost> Ren<'_, H> {
                     cx.listener(move |this: &mut H, _e, _w, cx| {
                         cx.stop_propagation();
                         this.on_ops(artifact.clone(), id.clone(), fill.clone(), cx);
+                    }),
+                );
+            }
+            row.into_any_element()
+        });
+        div().flex().flex_col().gap(px(RECORD_GAP)).overflow_hidden().children(rows).into_any_element()
+    }
+
+    /// Records of the tile's source (`items`, no key or collection): read-only rows in the source's
+    /// order. A row that names a step is a key: `do` (only [`ops::ROW_VERBS`], the data may come from
+    /// anywhere) or a local `file`/`url`; a row with `remove` (the same verbs) gets the × key.
+    fn data_records(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let list: Vec<Value> = props::items(el, "items").iter().filter(|r| r.is_object()).cloned().collect();
+        if list.is_empty() {
+            let empty = props::text(el, "empty");
+            let bh = self.host.body().1.clamp(RECORD_ROW, 160.0);
+            return crate::notice::notice(&pal, crate::Notice::Empty, &empty, bh < 2.0 * RECORD_ROW + 40.0).h(px(bh)).into_any_element();
+        }
+        let fields = props::strings(el, "fields");
+        let limit = props::num(el, "limit").map_or(RECORDS_MAX, |n| (n as usize).clamp(1, RECORDS_MAX));
+        let (now, lang) = (unix_now(), self.sc.lang);
+        let artifact = self.sc.artifact.to_string();
+        let rows = list.iter().take(limit).enumerate().map(|(i, rec)| {
+            let field = |name: &str| rec.get(name).map(|v| shown(name, v, now, lang)).unwrap_or_default();
+            let (main, rest) = match fields.split_first() {
+                Some((first, rest)) => (field(first), rest.iter().map(|f| field(f)).filter(|t| !t.is_empty()).collect::<Vec<_>>()),
+                None => (shown("", rec, now, lang), Vec::new()),
+            };
+            let id = format!("rec-{path}-{i}");
+            let mut row = div().id(SharedString::from(id.clone())).h(px(RECORD_ROW)).flex().items_center().gap(px(10.0)).rounded(px(6.0));
+            row = row.child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(main));
+            for t in rest {
+                row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.upper(&t)));
+            }
+            if let Some(remove) = rec.get("remove").and_then(|r| ops::parse_row(r).ok()) {
+                let (artifact, id) = (artifact.clone(), format!("{id}-del"));
+                row = row.child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .flex_none()
+                        .size(px(18.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.key_hover))
+                        .child(icon(Icon::Close, 11.0, pal.muted))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this: &mut H, _e, _w, cx| {
+                                cx.stop_propagation();
+                                this.on_ops(artifact.clone(), id.clone(), remove.clone(), cx);
+                            }),
+                        ),
+                );
+            }
+            let press = match rec.get("do") {
+                Some(d) => ops::parse_row(d).ok().map(Press::Ops),
+                None => crate::interact::Local::of(rec).filter(|l| matches!(l, crate::interact::Local::File(_) | crate::interact::Local::Url(_))).map(Press::Local),
+            };
+            if let Some(press) = press {
+                let artifact = artifact.clone();
+                row = row.cursor_pointer().hover(move |s| s.bg(pal.key)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut H, _e, _w, cx| {
+                        cx.stop_propagation();
+                        match press.clone() {
+                            Press::Ops(ops) => this.on_ops(artifact.clone(), id.clone(), ops, cx),
+                            Press::Local(step) => this.on_local(artifact.clone(), step, cx),
+                        }
                     }),
                 );
             }
@@ -489,6 +568,13 @@ impl<H: GenuiHost> Ren<'_, H> {
 }
 
 /// Where a Records list's rows come from, and the operations its keys make for a row.
+/// What pressing a row of a source's data does.
+#[derive(Clone)]
+enum Press {
+    Ops(Vec<Op>),
+    Local(crate::interact::Local),
+}
+
 enum RecordRows {
     /// A state list, shown newest first.
     State { list: Vec<Value>, order: Vec<usize>, path: ops::Path },

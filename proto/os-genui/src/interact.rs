@@ -669,7 +669,8 @@ impl<H: GenuiHost> Ren<'_, H> {
             placeholder: props::text(el, "placeholder"),
             subject: subject(el),
             agent: tells_agent(el),
-            live: form.is_some(),
+            // A Form's field, or `live`: the state follows each key typed (a search filtering as it goes).
+            live: form.is_some() || props::flag(el, "live"),
             ops: match (form, own) {
                 (Some(f), _) => f.submit,
                 (None, Some(Ok(ops))) => ops,

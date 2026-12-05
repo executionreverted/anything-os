@@ -420,7 +420,8 @@
         "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" },
         "do": { "type": "ops", "desc": "operations run after Enter keeps the text (outside a Form)" },
         "multiline": { "type": "boolean", "desc": "a text area of three lines (it scrolls past them) for notes" },
-        "cancel": { "type": "ops", "desc": "operations run after Escape (close an editor: set writing false)" }
+        "cancel": { "type": "ops", "desc": "operations run after Escape (close an editor: set writing false)" },
+        "live": { "type": "boolean", "desc": "the state follows each key typed (a search that filters as the user types), not only Enter" }
       }
     },
     "Actions": {
@@ -458,11 +459,11 @@
       }
     },
     "Records": {
-      "desc": "the records of a state list, newest first; a press loads one into a Form (`load`), x deletes, `check` ticks a field. For a collection: collection + items:\"{{records}}\" from the tile's collection source",
+      "desc": "the records of a state list, newest first; a press loads one into a Form (`load`), x deletes, `check` ticks a field. For a collection: collection + items:\"{{records}}\" from the tile's collection source. Without key or collection, items are the source's own rows as they come: a row's do (copy, scroll, cancel_download only), file or url acts when it is pressed, its remove gets the x key",
       "props": {
         "key": { "type": "string", "desc": "the state list (not with collection)" },
         "collection": { "type": "string", "desc": "a collection whose records the tile's collection source yields; keys change and delete them" },
-        "items": { "type": "array", "desc": "with collection: \"{{records}}\"" },
+        "items": { "type": "array", "desc": "with collection: \"{{records}}\"; alone: the source's rows (\"{{rows}}\")" },
         "fields": { "type": "strings", "desc": "record fields shown: the first as the row's text, the rest small (ts reads as 5 MIN AGO)" },
         "load": { "type": "string", "desc": "the Form key a pressed row fills, to edit it" },
         "delete": { "type": "boolean" },
@@ -484,7 +485,7 @@
       }
     },
     "Keypad": {
-      "desc": "a grid of keys that fills its box (calculators, dialers, game pads, quick actions); each key {label, icon?, do | run | prompt | url, span?}; a key with an icon shows the icon alone (label = tooltip)",
+      "desc": "a grid of keys that fills its box (calculators, dialers, game pads, quick actions); each key {label, icon?, do | run | prompt | url | file | copy, span?}; a key with an icon shows the icon alone (label = tooltip)",
       "props": {
         "keys": { "type": "array", "required": true, "items": { "label": "text" } },
         "columns": { "type": "integer", "min": 1, "max": 6 }
