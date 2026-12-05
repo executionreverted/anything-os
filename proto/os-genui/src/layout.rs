@@ -407,7 +407,8 @@ pub(crate) fn gauge_beside(body_h: f32) -> bool {
 /// for content that grows into its box (dot numerals, visuals, record lists). Heroes take twice the share.
 fn stretch(el: &Value) -> f32 {
     match ty(el) {
-        "Display" | "Timer" | "Gauge" => 2.0,
+        // A month under figures takes the larger share: its weeks need the height.
+        "Display" | "Timer" | "Gauge" | "Calendar" => 2.0,
         "Metric" | "Delta" | "Records" | "Chart" | "Pattern" | "Cells" | "Image" | "Ring" | "Sparkline" | "Heatmap" => 1.0,
         "Input" if props::flag(el, "page") => 1.0,
         "Stack" | "Grid" | "Card" if children(el).iter().any(|c| stretch(c) > 0.0) => 1.0,

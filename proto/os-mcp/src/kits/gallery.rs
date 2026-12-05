@@ -106,7 +106,7 @@ fn today(cx: &Cx) -> Result<Value, String> {
 
 // ---------------------------------------------------------------------------------------------
 // Progress: how much of the day (week, month, year) is gone: the share as the hero, one dot per slice
-// with the current one lit in the datum colour.
+// with the current one lit in the datum colour (the month: its calendar, the days gone filled).
 // ---------------------------------------------------------------------------------------------
 
 /// awk over `date +'%H %M %j %Y %d %m %u'`: {pct, cells (1 = gone), now (the current cell), left, unit}.
@@ -128,6 +128,19 @@ fn progress(cx: &Cx) -> Result<Value, String> {
     };
     let command = format!("date +'%H %M %j %Y %d %m %u' | awk -v span={span} '{PROGRESS_AWK}'");
     let share = el("Metric", json!({ "key": "pct", "label": cx.t("Gone", "Geçen"), "value": "{{pct}}", "unit": "%" }));
+    if span == "month" {
+        // The month as it is laid out, by weeks: the days gone filled, today ringed.
+        let days: Vec<u32> = (1..=31).collect();
+        let gone = el("Calendar", json!({ "key": "cells", "marked": format!("{{{{= slice({}, 0, data.now)}}}}", serde_json::to_string(&days).unwrap_or_default()) }));
+        let spec = if cx.rows() == 1 {
+            row(vec![(5, share), (7, gone)])
+        } else {
+            // The share and the days left over the month, which takes the width and the rest.
+            let left = el("Metric", json!({ "key": "left", "label": left_unit, "value": "{{left}}" }));
+            col(vec![row(vec![(6, share), (6, left)]), gone])
+        };
+        return Ok(json!({ "title": title, "spec": spec, "source": { "command": command, "every": 60 } }));
+    }
     let grid = el("Heatmap", json!({ "key": "cells", "data": "{{cells}}", "rows": rows, "levels": 1, "max": 1, "highlight": "{{now}}" }));
     let spec = if cx.rows() == 1 {
         row(vec![(5, share), (7, grid)])

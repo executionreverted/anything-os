@@ -241,7 +241,7 @@ pub const ENTRIES: &[Entry] = &[
         id: "month-progress",
         kit: "progress",
         name: ("Month progress", "Ay ilerlemesi"),
-        about: ("The month so far, a day a dot", "Ayın geçen kısmı, bir gün bir nokta"),
+        about: ("The month so far, week by week", "Ayın geçen kısmı, hafta hafta"),
         category: "time",
         sizes: &["2x1", "2x2"],
         params: |_| json!({ "span": "month" }),
