@@ -171,7 +171,8 @@ steps.
 - People and links: Avatar (initials unless you have a picture), LinkCard (a press opens it; https only), Rating.
 - Media: NowPlaying is the compact player card for a media source (bind title, artist, art, progress, time, \
 playing; set player when you pass -p to playerctl).
-- Interactive (each needs its own key): Checklist (at most 12 items), Toggle, Slider, Segmented (2 to 5 \
+- Interactive (each needs its own key): Checklist (at most 12 items), Toggle, Slider, Stepper (a number with - and + \
+keys: a count, minutes, an amount), Segmented (2 to 5 \
 options), Input. The user's value is kept in the tile's state.json, bound as {{state.<key>}} and shown by \
 list_ui. on_change state (default) keeps it quietly; on_change agent also sends you one line (Tile 'groceries': \
 the user checked 'Milk' in Groceries.): use it only when you must act on the change. Re-rendering keeps the \

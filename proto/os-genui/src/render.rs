@@ -183,6 +183,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Checklist" => self.checklist(el, path, cx),
             "Toggle" => self.toggle(el, path, cx),
             "Slider" => self.slider(el, path, cx),
+            "Stepper" => self.stepper(el, path, cx),
             "Segmented" => self.segmented(el, path, cx),
             "Input" => self.input(el, path, cx),
             "Actions" => self.actions(el, path, cx),

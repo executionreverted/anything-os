@@ -239,7 +239,7 @@ fn tile_item(id: &str, v: &Value) -> (Item, Report) {
 /// not measure interactive elements, so their FILL, CHART and NO-HERO findings are not real; a tile smaller
 /// than 3x2 needs no hero. Clean tiles and the measured layout are left out.
 fn terse(r: &mut Review) {
-    const INTERACTIVE: &[&str] = &["Checklist", "Input", "Toggle", "Slider", "Segmented", "Button", "Actions"];
+    const INTERACTIVE: &[&str] = &["Checklist", "Input", "Toggle", "Slider", "Stepper", "Segmented", "Button", "Actions"];
     for it in &mut r.items {
         it.measured = None;
         let Some(v) = it.name.strip_prefix("tile ").and_then(artifact::read_view) else { continue };

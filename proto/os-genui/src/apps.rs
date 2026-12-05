@@ -607,8 +607,8 @@ fn field_defaults(el: &Value, out: &mut Map<String, Value>) {
             "Toggle" if !key.is_empty() => {
                 out.insert(key, Value::Bool(props::flag(c, "value")));
             }
-            "Segmented" | "Slider" if !key.is_empty() => {
-                let v = props::get(c, "value").cloned().or_else(|| (props::ty(c) == "Slider").then(|| Value::from(props::num(c, "min").unwrap_or(0.0))));
+            "Segmented" | "Slider" | "Stepper" if !key.is_empty() => {
+                let v = props::get(c, "value").cloned().or_else(|| (props::ty(c) != "Segmented").then(|| Value::from(props::num(c, "min").unwrap_or(0.0))));
                 if let Some(v) = v.filter(|v| !v.is_null()) {
                     out.insert(key, v);
                 }

@@ -733,8 +733,16 @@ fn tally(cx: &Cx) -> Result<Value, String> {
         key("plus", cx.t("One more", "Bir artır"), json!({ "set": { "n": format!("=(state.n || 0) + {}", num_text(step)) } })),
         key("rotate-ccw", cx.t("Start over", "Sıfırla"), json!({ "set": { "n": int_or_float(start) } })),
     ]);
+    let goal = cx.num("goal").filter(|g| *g > 0.0);
     let spec = if cx.rows() == 1 {
-        row(vec![(5, el("Metric", json!({ "key": "count", "label": cx.t("Today", "Bugün"), "value": value }))), (7, keys)])
+        // One row: the count is a Stepper (it writes the same state.n the keys and actions do), over
+        // the goal's dots when there is one.
+        let label = goal.map_or_else(|| cx.t("Count", "Sayı").to_string(), |g| format!("{} {}", cx.t("Goal", "Hedef"), num_text(g)));
+        let stepper = el("Stepper", json!({ "key": "n", "label": label, "step": int_or_float(step), "min": int_or_float(start.min(0.0)), "value": int_or_float(start) }));
+        match goal {
+            Some(g) => col(vec![stepper, el("Progress", json!({ "key": "goal", "value": format!("{{{{= min(100, round((state.n || 0) * 100 / {}))}}}}", num_text(g)) }))]),
+            None => stepper,
+        }
     } else {
         let mut kids = vec![el("Metric", json!({ "key": "count", "label": cx.t("Today", "Bugün"), "value": value }))];
         if let Some(g) = cx.num("goal").filter(|g| *g > 0.0) {

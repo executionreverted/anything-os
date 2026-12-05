@@ -238,7 +238,7 @@ fn form_fields<'a>(el: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
     for c in el["children"].as_array().into_iter().flatten() {
         let ty = c["type"].as_str().unwrap_or("");
         match c["props"]["key"].as_str() {
-            Some(k) if ["Input", "Segmented", "Toggle", "Slider", "Checklist"].contains(&ty) => out.push((k, c)),
+            Some(k) if ["Input", "Segmented", "Toggle", "Slider", "Stepper", "Checklist"].contains(&ty) => out.push((k, c)),
             _ => form_fields(c, out),
         }
     }

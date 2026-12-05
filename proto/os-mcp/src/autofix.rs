@@ -15,7 +15,7 @@ use crate::spec;
 use serde_json::{json, Map, Value};
 
 /// Interactive or keyed components: they need a `key` (spec.rs INTERACTIVE and KEYED).
-const NEEDS_KEY: &[&str] = &["Checklist", "Toggle", "Slider", "Segmented", "Input", "Form", "Timer"];
+const NEEDS_KEY: &[&str] = &["Checklist", "Toggle", "Slider", "Stepper", "Segmented", "Input", "Form", "Timer"];
 /// Names models reach for that the catalog spells differently.
 const TYPE_ALIASES: &[(&str, &str)] = &[
     ("Column", "Stack"),
@@ -368,7 +368,7 @@ fn cap(props: &mut Map<String, Value>, ty: &str, _path: &str, fixes: &mut Fixes)
     let label_keys: &[&str] = match ty {
         "Badge" => &["text"],
         "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" | "Delta" | "Countdown" | "Ring" | "Sparkline" | "Heatmap" | "Rating" | "Toggle"
-        | "Slider" | "Segmented" | "Input" | "Calendar" | "Icon" | "Timer" => &["label"],
+        | "Slider" | "Stepper" | "Segmented" | "Input" | "Calendar" | "Icon" | "Timer" => &["label"],
         _ => &[],
     };
     for k in label_keys {

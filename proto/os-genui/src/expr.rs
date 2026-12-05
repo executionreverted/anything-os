@@ -11,6 +11,8 @@
 //!                sandboxed and cut off after 250 ms), len, num, str, round(x, n?),
 //!                floor, abs, min, max, sum(list, field?), fixed(x, n), slice(x, start, end?), last,
 //!                join(list, sep?), upper, today(list) (the items, or records by `ts`, of the local day),
+//!                month(list) (the same, of the local month), streak(list) (local days in a row with an
+//!                item, ending today, or yesterday while today has none),
 //!                if(c, a, b) (only the branch taken is evaluated), mod(a, b) (never negative: wraps a
 //!                grid), includes(list or text, x), keys(object), values(object), random() (0..1),
 //!                random(n) (a whole 0..n-1), random(a, b) (a whole a..b; seeded per tick, so a test can
@@ -131,9 +133,11 @@ pub enum Func {
     Random,
     Map,
     Filter,
+    Streak,
+    Month,
 }
 
-const FUNCS: [(&str, Func, usize, usize); 25] = [
+const FUNCS: [(&str, Func, usize, usize); 27] = [
     ("eval", Func::Eval, 1, 1),
     ("calc", Func::Calc, 1, 1),
     ("len", Func::Len, 1, 1),
@@ -159,6 +163,8 @@ const FUNCS: [(&str, Func, usize, usize); 25] = [
     ("random", Func::Random, 0, 2),
     ("map", Func::Map, 2, 2),
     ("filter", Func::Filter, 2, 2),
+    ("streak", Func::Streak, 1, 1),
+    ("month", Func::Month, 1, 1),
 ];
 
 /// The function names, for error messages and the brief.
@@ -800,6 +806,23 @@ fn call(f: Func, args: &[Value], env: &Env) -> Result<Value, String> {
             let end = env.today + 86_400.0;
             Value::Array(list(a, "today")?.iter().filter(|x| moment(x).is_some_and(|t| t >= env.today && t < end)).cloned().collect())
         }
+        Func::Streak => {
+            let days: std::collections::HashSet<i64> = list(a, "streak")?.iter().filter_map(moment).map(|t| ((t - env.today) / 86_400.0).floor() as i64).collect();
+            // Today counts once it is done; until then the run that ended yesterday still stands.
+            let mut d = if days.contains(&0) { 0 } else { -1 };
+            let mut n = 0;
+            while days.contains(&d) {
+                n += 1;
+                d -= 1;
+            }
+            number(n as f64)?
+        }
+        Func::Month => {
+            use chrono::{Datelike, TimeZone};
+            let ym = |t: f64| chrono::Local.timestamp_opt(t as i64, 0).single().map(|d| (d.year(), d.month()));
+            let now = ym(env.now);
+            Value::Array(list(a, "month")?.iter().filter(|x| moment(x).is_some_and(|t| now.is_some() && ym(t) == now)).cloned().collect())
+        }
     })
 }
 
@@ -956,6 +979,38 @@ mod tests {
         assert_eq!(v("state.n * state.s"), json!(21), "numeric text counts in arithmetic");
         assert_eq!(v("state.missing + 1"), json!(1), "null is 0");
         assert_eq!(v("state.missing + 'x'"), json!("x"), "null is empty text");
+    }
+
+    /// Days in a row with a record: today counts once it is done, and until then yesterday's run
+    /// still stands; a missed day ends it.
+    #[test]
+    fn streak_counts_local_days_in_a_row() {
+        let day = 86_400.0;
+        let t0 = 100.0 * day; // the start of today
+        let streak = |ts: &[f64]| {
+            let state = json!({ "log": ts.iter().map(|t| json!({ "habit": "Run", "ts": t })).collect::<Vec<_>>() });
+            eval_str("streak(state.log)", &Env::new(&state, &Value::Null, t0 + 3600.0, t0)).unwrap()
+        };
+        assert_eq!(streak(&[]), json!(0));
+        assert_eq!(streak(&[t0 + 60.0, t0 - day + 5.0, t0 - 2.0 * day + 5.0]), json!(3));
+        assert_eq!(streak(&[t0 + 60.0, t0 + 120.0, t0 - day + 5.0]), json!(2), "two marks in a day are one day");
+        assert_eq!(streak(&[t0 - day + 5.0, t0 - 2.0 * day + 5.0]), json!(2), "not yet today: yesterday's run");
+        assert_eq!(streak(&[t0 + 60.0, t0 - 2.0 * day]), json!(1), "a missed day ends it");
+        assert_eq!(streak(&[t0 - 3.0 * day]), json!(0));
+        // A habit's own streak out of a shared log.
+        let state = json!({ "log": [{ "habit": "Run", "ts": t0 + 1.0 }, { "habit": "Read", "ts": t0 - day }] });
+        let env = Env::new(&state, &Value::Null, t0 + 3600.0, t0);
+        assert_eq!(eval_str("streak(filter(state.log, x => x.habit == 'Read'))", &env).unwrap(), json!(1));
+    }
+
+    #[test]
+    fn month_keeps_the_records_of_this_local_month() {
+        use chrono::TimeZone;
+        let at = |m: u32, d: u32| chrono::Local.with_ymd_and_hms(2026, m, d, 12, 0, 0).unwrap().timestamp() as f64;
+        let state = json!({ "x": [{ "amount": 5, "ts": at(12, 1) }, { "amount": 7, "ts": at(12, 20) }, { "amount": 100, "ts": at(11, 30) }] });
+        let env = Env::new(&state, &Value::Null, at(12, 5), at(12, 5) - 43_200.0);
+        assert_eq!(eval_str("sum(month(state.x), 'amount')", &env).unwrap(), json!(12));
+        assert_eq!(eval_str("len(month(state.missing))", &env).unwrap(), json!(0));
     }
 
     #[test]

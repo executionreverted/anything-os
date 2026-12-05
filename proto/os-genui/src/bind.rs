@@ -9,7 +9,7 @@
 //! and binds on every frame, so a clock binding turns over with the minute.
 //!
 //! The root `state` is the tile's own state (state.json next to view.json): what the user set with
-//! its interactive components (Checklist, Toggle, Slider, Segmented, Input), keyed by their `key`, as
+//! its interactive components (Checklist, Toggle, Slider, Stepper, Segmented, Input), keyed by their `key`, as
 //! `{{state.volume}}`. It is reserved like `clock`.
 //!
 //! `{{= expr }}` computes a value with the tile-app expressions (expr.rs) over `state`, `data` (the

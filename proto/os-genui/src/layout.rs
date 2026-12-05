@@ -304,6 +304,7 @@ pub fn estimate(el: &Value, width: f32, compact: bool, m: &dyn Measure) -> Est {
             }
         }
         "Toggle" => Est::fixed(interact::TOGGLE_H),
+        "Stepper" => Est::fixed(if props::s(el, "label").is_empty() { 0.0 } else { interact::FIELD_LABEL } + interact::STEPPER_H),
         "Slider" => {
             let head = !props::s(el, "label").is_empty() || !props::s(el, "unit").is_empty();
             Est::fixed(if head { interact::FIELD_LABEL } else { 0.0 } + interact::SLIDER_H)

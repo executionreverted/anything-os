@@ -930,6 +930,7 @@ fn est(el: &Value, path: &str, w: f32, h: f32, cuts: &mut Vec<String>) -> f32 {
         "LinkCard" => 62.0,
         "Toggle" => 28.0,
         "Slider" => 44.0,
+        "Stepper" => 28.0 + if s(el, "label").is_empty() { 0.0 } else { 22.0 },
         "Segmented" => 50.0,
         // A note fills its box (os-genui note.rs).
         "Input" if prop(el, "page").as_bool() == Some(true) => visual(54.0),

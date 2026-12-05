@@ -389,6 +389,18 @@
         "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
       }
     },
+    "Stepper": {
+      "desc": "a number with a minus and a plus key (a count, minutes, an amount), kept on each press; needs key",
+      "props": {
+        "label": { "type": "text" },
+        "value": { "type": "number", "desc": "default until the user steps it" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number", "min": 0 },
+        "unit": { "type": "string" },
+        "on_change": { "type": "string", "enum": ["state", "agent"], "desc": "state (default): kept in the tile state as {{state.<key>}}; agent: also sends you one line saying what the user set" }
+      }
+    },
     "Segmented": {
       "desc": "one choice of 2 to 5 options; needs key",
       "props": {
@@ -433,7 +445,7 @@
       }
     },
     "Form": {
-      "desc": "fields (Input, Segmented, Toggle, Slider) kept in a draft under `key`; its save key appends the draft as a record {...fields, ts} to the state list `to`, or saves it into a collection with to:\"@name\" (field keys = the collection's fields)",
+      "desc": "fields (Input, Segmented, Toggle, Slider, Stepper) kept in a draft under `key`; its save key appends the draft as a record {...fields, ts} to the state list `to`, or saves it into a collection with to:\"@name\" (field keys = the collection's fields)",
       "children": true,
       "props": {
         "key": { "type": "string", "required": true, "desc": "the draft's state key; fields write <key>.<field key>" },

@@ -47,7 +47,7 @@ const FILTERS: &[&str] = &[
 ];
 const CONTAINERS_NO_INK: &[&str] = &["Stack", "Grid"];
 /// Components that write the tile's state under their `key` (os-genui INTERACTIVE).
-pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Segmented", "Input"];
+pub const INTERACTIVE: &[&str] = &["Checklist", "Toggle", "Slider", "Stepper", "Segmented", "Input"];
 /// Tile-app components that keep something in the state under their `key` (Form: a draft, Records: a
 /// list it shows, Timer: its start and elapsed time).
 const KEYED: &[&str] = &["Form", "Records", "Timer"];
@@ -650,7 +650,7 @@ impl Report {
         let label_keys: &[&str] = match ty {
             "Badge" => &["text"],
             "Button" | "Metric" | "Display" | "Gauge" | "Progress" | "Chart" | "Delta" | "Countdown" | "Ring" | "Sparkline" | "Heatmap"
-            | "Rating" | "Toggle" | "Slider" | "Segmented" | "Input" | "Calendar" | "Icon" | "Timer" => &["label"],
+            | "Rating" | "Toggle" | "Slider" | "Stepper" | "Segmented" | "Input" | "Calendar" | "Icon" | "Timer" => &["label"],
             "Card" | "Callout" => &["title"],
             _ => &[],
         };
@@ -945,7 +945,7 @@ pub fn state_defaults(el: &Value, out: &mut Map<String, Value>) {
                 Some(Value::Object(done))
             }
             "Toggle" => Some(Value::Bool(p["value"].as_bool().unwrap_or(false))),
-            "Slider" | "Segmented" => Some(p["value"].clone()).filter(|v| !v.is_null() && !is_binding(v)),
+            "Slider" | "Stepper" | "Segmented" => Some(p["value"].clone()).filter(|v| !v.is_null() && !is_binding(v)),
             _ => None,
         };
         if let Some(v) = value {
@@ -1081,8 +1081,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_has_50_components() {
-        assert_eq!(components().len(), 50);
+    fn catalog_has_51_components() {
+        assert_eq!(components().len(), 51);
     }
 
     #[test]

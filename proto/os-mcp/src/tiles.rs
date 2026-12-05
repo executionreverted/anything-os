@@ -100,7 +100,7 @@ fn describe_render_ui_full(dashboard: &str, make: &str) -> String {
          (chips) or \"ask\" (menu)}}; destructive: \"danger\": true with \"confirm\".\n\
          DIRECT ACTIONS: a Button or chip with `run` (an argv array, no shell, no bindings) runs in the OS on \
          click. Allowed: {}.\n\
-         INTERACTIVE: Checklist, Toggle, Slider, Segmented and Input need a key; what the user sets is kept in the \
+         INTERACTIVE: Checklist, Toggle, Slider, Stepper, Segmented and Input need a key; what the user sets is kept in the \
          tile state ({{{{state.<key>}}}}); on_change:\"agent\" also sends you a line about it.\n\
          APPS: a Button's, Keypad key's or chip's `do` is one operation or a list (at most 12) the OS applies to the \
          tile state without you: {{\"set\": {{\"n\": \"=state.n + 1\"}}}} (a string starting with = is an expression), \

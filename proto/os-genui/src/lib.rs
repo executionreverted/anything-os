@@ -51,16 +51,16 @@ use gpui::{AnyElement, Context};
 use serde_json::Value;
 
 /// The components of the render_ui catalog (`Markdown` is an alias of `Text`).
-pub const COMPONENTS: [&str; 50] = [
+pub const COMPONENTS: [&str; 51] = [
     "Stack", "Card", "Heading", "Text", "Badge", "Progress", "List", "KeyValue", "Table", "Divider", "Button", "Metric",
     "Markdown", "Grid", "Chart", "Gauge", "Display", "Image", "Quote", "Code", "Timeline", "Steps", "Callout", "Pattern",
     "Glyph", "Shape", "Sparkline", "Ring", "Heatmap", "Delta", "Countdown", "Agenda", "Calendar", "Rating", "Avatar",
     "NowPlaying", "LinkCard", "Checklist", "Toggle", "Slider", "Segmented", "Input", "Actions", "Skeleton", "Icon",
-    "Form", "Records", "Timer", "Keypad", "Cells",
+    "Form", "Records", "Timer", "Keypad", "Cells", "Stepper",
 ];
 
 /// The components that write the tile's state (state.json) when the user changes them. Each needs a `key`.
-pub const INTERACTIVE: [&str; 5] = ["Checklist", "Toggle", "Slider", "Segmented", "Input"];
+pub const INTERACTIVE: [&str; 6] = ["Checklist", "Toggle", "Slider", "Stepper", "Segmented", "Input"];
 
 /// Rendering tier: Lean is the CPU-rendered path (no GPU render node).
 pub use os_ui::look::Tier;

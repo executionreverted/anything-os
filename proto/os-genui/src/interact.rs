@@ -112,6 +112,8 @@ pub(crate) const CHECK_GAP: f32 = 8.0;
 /// A Toggle row, a Slider track, a Segmented bar, an Input field and an Actions chip row.
 pub(crate) const TOGGLE_H: f32 = 24.0;
 pub(crate) const SLIDER_H: f32 = 16.0;
+/// A Stepper's row: its two square keys and the number between them.
+pub(crate) const STEPPER_H: f32 = 28.0;
 pub(crate) const SEGMENTED_H: f32 = 28.0;
 pub(crate) const INPUT_H: f32 = 34.0;
 /// A multiline Input: three lines of 22 px and the field's padding (it fits a 2x1 tile's body, 74 px).
@@ -179,6 +181,32 @@ pub(crate) fn slider_value((min, max, step): (f64, f64, f64), frac: f32) -> Valu
     } else {
         Value::from((v * 1e6).round() / 1e6)
     }
+}
+
+/// A Stepper's bounds and step: (min, max, step); without bounds 0 to 9999 by 1.
+pub(crate) fn stepper_range(el: &Value) -> (f64, f64, f64) {
+    let min = props::num(el, "min").unwrap_or(0.0);
+    let max = props::num(el, "max").unwrap_or(9999.0).max(min);
+    let step = props::num(el, "step").filter(|s| *s > 0.0).unwrap_or(1.0);
+    (min, max, step)
+}
+
+/// A Stepper's number as JSON: whole steps stay integers.
+pub(crate) fn stepper_value((min, _, step): (f64, f64, f64), v: f64) -> Value {
+    if step.fract() == 0.0 && min.fract() == 0.0 && v.fract() == 0.0 {
+        Value::from(v as i64)
+    } else {
+        Value::from((v * 1e6).round() / 1e6)
+    }
+}
+
+/// The value one step from `v` (`dir` -1 or 1), kept within the bounds; None when `v` is already at
+/// the bound that way (the key does nothing).
+pub(crate) fn stepper_next(range: (f64, f64, f64), v: f64, dir: f64) -> Option<Value> {
+    let (min, max, step) = range;
+    let next = ((v + dir * step) * 1e6).round() / 1e6;
+    let next = next.clamp(min, max);
+    (next != v).then(|| stepper_value(range, next))
 }
 
 /// Segmented options as (value, label).
@@ -523,6 +551,60 @@ impl<H: GenuiHost> Ren<'_, H> {
         col.child(input).into_any_element()
     }
 
+    /// A number with a key on each side: − takes a step off, + adds one, never past `min` or `max`
+    /// (the key at a bound goes quiet). Each press is kept at once (and tells the agent with on_change
+    /// agent); inside a Form it is the draft's field, like a Slider.
+    pub(crate) fn stepper(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
+        let pal = *self.pal();
+        let range = stepper_range(el);
+        let value = self.current(el).and_then(props::as_num).or_else(|| props::num(el, "value")).unwrap_or(range.0).clamp(range.0, range.1);
+        let unit = props::text(el, "unit");
+        let (agent, subject) = (tells_agent(el), subject(el));
+        let key = |dir: f64, icon_: Icon, tip: &'static str, cx: &mut Context<H>| {
+            let next = stepper_next(range, value, dir);
+            let live = next.as_ref().and_then(props::as_num).is_some_and(|n| n != value);
+            let tell = (agent && live).then(|| format!("Tile \"{}\": the user set {subject} to {}.", self.sc.artifact, next.as_ref().map(props::display).unwrap_or_default()));
+            let change = next.filter(|_| live).map(|v| self.change(el, v, tell, true));
+            div()
+                .id(SharedString::from(format!("stp-{path}-{tip}")))
+                .flex_none()
+                .size(px(STEPPER_H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.0))
+                .bg(pal.key)
+                .border_1()
+                .border_color(pal.edge)
+                .tooltip(os_ui::icons::tip(tip.to_string()))
+                .child(icon(icon_, 14.0, if live { pal.fg } else { pal.faint }))
+                .when(live, |d| d.cursor_pointer().hover(move |s| s.bg(pal.key_hover).border_color(pal.faint)).active(move |s| s.bg(pal.faint)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut H, _e, _w, cx| {
+                        cx.stop_propagation();
+                        if let Some(c) = &change {
+                            this.on_change(c.clone(), cx);
+                        }
+                    }),
+                )
+                .into_any_element()
+        };
+        let less = key(-1.0, Icon::Minus, "Less", cx);
+        let more = key(1.0, Icon::Plus, "More", cx);
+        let shown = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .justify_center()
+            .gap(px(4.0))
+            .child(div().truncate().font_family(style::mono()).text_size(px(15.0)).text_color(pal.fg).child(props::display(&stepper_value(range, value))))
+            .when(!unit.is_empty(), |d| d.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.muted).child(self.upper(&unit))));
+        let bar = div().h(px(STEPPER_H)).flex().items_center().gap(px(8.0)).child(less).child(shown).child(more);
+        self.with_label(el, bar.into_any_element())
+    }
+
     /// One choice of a few, as a segmented bar.
     pub(crate) fn segmented(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let pal = *self.pal();
@@ -664,6 +746,22 @@ mod tests {
         assert_eq!(slider_value(r, 2.0), json!(100));
         let fine = slider_range(&json!({ "type": "Slider", "props": { "min": 0, "max": 1, "step": 0.1 } }));
         assert_eq!(slider_value(fine, 0.33), json!(0.3));
+    }
+
+    #[test]
+    fn a_stepper_steps_within_its_bounds() {
+        let r = stepper_range(&json!({ "type": "Stepper", "props": { "min": 1, "max": 60, "step": 5 } }));
+        assert_eq!(stepper_next(r, 10.0, 1.0), Some(json!(15)));
+        assert_eq!(stepper_next(r, 10.0, -1.0), Some(json!(5)));
+        // Near a bound the step lands on it; at the bound the key does nothing.
+        assert_eq!(stepper_next(r, 58.0, 1.0), Some(json!(60)));
+        assert_eq!(stepper_next(r, 60.0, 1.0), None);
+        assert_eq!(stepper_next(r, 1.0, -1.0), None);
+        // Fine steps stay exact; whole ones stay integers.
+        let fine = stepper_range(&json!({ "type": "Stepper", "props": { "min": 0, "max": 1, "step": 0.1 } }));
+        assert_eq!(stepper_next(fine, 0.2, 1.0), Some(json!(0.3)));
+        let open = stepper_range(&json!({ "type": "Stepper", "props": {} }));
+        assert_eq!((open, stepper_next(open, 0.0, -1.0)), ((0.0, 9999.0, 1.0), None));
     }
 
     #[test]
