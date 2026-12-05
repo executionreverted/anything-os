@@ -7,7 +7,7 @@
 //! first prompt is held; when it ends the orb greets once (a System turn, so the System messages model
 //! rule picks its model).
 use crate::fx::Fx;
-use crate::i18n::{self, Lang, Upper};
+use crate::i18n::{self, Lang, Sentence};
 use crate::island::Target;
 use crate::onboard::{self, Progress, Seen, Start, Step, PHASES, TOUR};
 use crate::bar::wstabs::pick_el;
@@ -44,7 +44,7 @@ const BRIEF_AT: u32 = 8 * 60 + 30;
 const BRIEF_STEP: u32 = 15;
 
 /// Providers a key can be pasted for: (OpenCode's provider id, its name).
-pub(crate) const PAID: [(&str, &str); 5] = [("anthropic", "ANTHROPIC"), ("openai", "OPENAI"), ("openrouter", "OPENROUTER"), ("google", "GEMINI"), ("opencode-go", "OPENCODE GO")];
+pub(crate) const PAID: [(&str, &str); 5] = [("anthropic", "Anthropic"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"), ("google", "Gemini"), ("opencode-go", "OpenCode Go")];
 
 /// A line under a step's controls: what is happening or what happened.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -932,7 +932,7 @@ impl Shell {
             .id("ob-skip-all")
             .flex_none()
             .cursor_pointer()
-            .child(mono(10.0, style::faint(), i18n::t("ob_skip_all").upper()))
+            .child(mono(10.0, style::faint(), i18n::t("ob_skip_all").sentence()))
             .hover(|s| s.opacity(0.7))
             .on_mouse_down(
                 MouseButton::Left,
@@ -948,7 +948,7 @@ impl Shell {
             .items_center()
             .gap(px(12.0))
             .child(icon(Icon::Sparkles, 13.0, style::agent()))
-            .child(mono(10.0, style::muted(), i18n::t("ob_setup").upper()))
+            .child(mono(10.0, style::muted(), i18n::t("ob_setup").sentence()))
             .child(segs)
             .child(div().flex_1())
             .child(skip)
@@ -1044,7 +1044,7 @@ impl Shell {
                         .flex_col()
                         .gap(px(8.0))
                         .child(mini)
-                        .child(mono(10.0, style::text(), theme.key().upper()))
+                        .child(mono(10.0, style::text(), theme.key().sentence()))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _e, _w, cx| {
@@ -1065,7 +1065,7 @@ impl Shell {
                         .p(px(14.0))
                         .flex_col()
                         .gap(px(6.0))
-                        .child(mono(10.0, style::muted(), i18n::t(tag).upper()))
+                        .child(mono(10.0, style::muted(), i18n::t(tag).sentence()))
                         .child(sans(15.0, style::text(), i18n::t(title)).font_weight(FontWeight::MEDIUM))
                         .child(sans(12.0, style::muted(), i18n::t(text)))
                         .on_mouse_down(
@@ -1140,7 +1140,7 @@ impl Shell {
                         .p(px(14.0))
                         .flex_col()
                         .gap(px(6.0))
-                        .child(mono(10.0, if i == 0 { style::agent_text() } else { style::muted() }, i18n::t(tag).upper()))
+                        .child(mono(10.0, if i == 0 { style::agent_text() } else { style::muted() }, i18n::t(tag).sentence()))
                         .child(sans(15.0, style::text(), i18n::t(title)).font_weight(FontWeight::MEDIUM))
                         .child(sans(12.0, style::muted(), i18n::t(text)))
                         .on_mouse_down(
@@ -1287,7 +1287,7 @@ impl Shell {
                     .p(px(14.0))
                     .flex_col()
                     .gap(px(6.0))
-                    .child(mono(10.0, style::agent_text(), i18n::t("ob_brief_yes").upper()))
+                    .child(mono(10.0, style::agent_text(), i18n::t("ob_brief_yes").sentence()))
                     .child(
                         div()
                             .flex()
@@ -1315,7 +1315,7 @@ impl Shell {
                     .p(px(14.0))
                     .flex_col()
                     .gap(px(6.0))
-                    .child(mono(10.0, style::muted(), i18n::t("ob_brief_no").upper()))
+                    .child(mono(10.0, style::muted(), i18n::t("ob_brief_no").sentence()))
                     .child(sans(15.0, style::text(), i18n::t("ob_brief_no_title")).font_weight(FontWeight::MEDIUM))
                     .child(sans(12.0, style::muted(), i18n::t("ob_brief_later")))
                     .on_mouse_down(
@@ -1355,9 +1355,9 @@ impl Shell {
                     plus.into_iter().chain([cap])
                 }));
                 let state = if hit {
-                    div().flex().items_center().gap(px(6.0)).child(icon(Icon::Check, 14.0, style::ok())).child(mono(10.0, style::ok(), i18n::t("ob_t_done").upper()))
+                    div().flex().items_center().gap(px(6.0)).child(icon(Icon::Check, 14.0, style::ok())).child(mono(10.0, style::ok(), i18n::t("ob_t_done").sentence()))
                 } else {
-                    div().flex().items_center().gap(px(6.0)).child(mono(10.0, style::faint(), i18n::t("ob_t_press").upper()))
+                    div().flex().items_center().gap(px(6.0)).child(mono(10.0, style::faint(), i18n::t("ob_t_press").sentence()))
                 };
                 div()
                     .flex()
@@ -1412,7 +1412,7 @@ impl Shell {
                 .border_1()
                 .border_color(style::edge())
                 .cursor_pointer()
-                .tooltip(tip(i18n::t("ob_ws_hue").upper()))
+                .tooltip(tip(i18n::t("ob_ws_hue").sentence()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, _w, cx| {
@@ -1438,7 +1438,7 @@ impl Shell {
                 .border_color(style::edge())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::key_hover()))
-                .tooltip(tip(i18n::tf("ob_ws_type", kind.name()).upper()))
+                .tooltip(tip(i18n::tf("ob_ws_type", kind.name()).sentence()))
                 .child(icon(kind.icon(), 12.0, style::text()))
                 .child(mono(10.0, style::muted(), kind.tag()))
                 .on_mouse_down(
@@ -1465,7 +1465,7 @@ impl Shell {
                     .rounded(px(style::RADIUS_KEY))
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
-                    .tooltip(tip(i18n::t("ob_ws_remove").upper()))
+                    .tooltip(tip(i18n::t("ob_ws_remove").sentence()))
                     .child(icon(Icon::Close, 12.0, style::muted()))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1491,7 +1491,7 @@ impl Shell {
                 .cursor_pointer()
                 .child(div().flex_none().size(px(24.0)).flex().items_center().justify_center().rounded(px(style::RADIUS_KEY)).bg(logo_bg).child(pick_el(&d.logo, logo_ink)))
                 .child(name.flex_1().min_w(px(0.0)))
-                .children((d.origin == Origin::Home).then(|| mono(10.0, style::faint(), i18n::t("ob_ws_home_tag").upper())))
+                .children((d.origin == Origin::Home).then(|| mono(10.0, style::faint(), i18n::t("ob_ws_home_tag").sentence())))
                 .child(type_key)
                 .child(hue_key)
                 .children(remove)
@@ -1520,7 +1520,7 @@ impl Shell {
                 .border_1()
                 .border_color(if on { style::text() } else { style::edge() })
                 .cursor_pointer()
-                .tooltip(tip(crate::wsmenu::logo_name(name).upper()))
+                .tooltip(tip(crate::wsmenu::logo_name(name).sentence()))
                 .child(pick_el(name, if on { style::text() } else { style::muted() }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1550,9 +1550,9 @@ impl Shell {
                 .border_1()
                 .border_color(style::edge())
                 .cursor_pointer()
-                .tooltip(tip(format!("{}  CTRL N", i18n::t("ob_ws_add").upper())))
+                .tooltip(tip(format!("{}  CTRL N", i18n::t("ob_ws_add").sentence())))
                 .child(icon(Icon::Plus, 12.0, style::text()))
-                .child(mono(10.0, style::text(), i18n::t("ob_ws_add").upper()))
+                .child(mono(10.0, style::text(), i18n::t("ob_ws_add").sentence()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _e, _w, cx| {
@@ -1592,7 +1592,7 @@ impl Shell {
     fn onboard_foot(&self, cx: &mut Context<Self>) -> gpui::Div {
         let o = &self.onboard;
         let busy = o.key_busy || o.applying;
-        let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").upper(), Some("ALT ←"), false, cx, Shell::onboard_back));
+        let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").sentence(), Some("ALT ←"), false, cx, Shell::onboard_back));
         let primary = match o.step {
             Step::Name if !o.name.trim().is_empty() => Some("ob_save"),
             Step::Password if !o.pw.0 && !o.pw.1 => Some("ob_pw_set"),
@@ -1610,8 +1610,8 @@ impl Shell {
             Step::Tour(_) => "ob_skip_key",
             _ => "ob_skip",
         };
-        let skip = (o.step != Step::Finish && !busy).then(|| self.foot_key("ob-skip", i18n::t(skip_label).upper(), Some("ESC"), false, cx, Shell::onboard_skip));
-        let next = primary.map(|k| self.foot_key("ob-next", i18n::t(k).upper(), Some("↵"), true, cx, Shell::onboard_next));
+        let skip = (o.step != Step::Finish && !busy).then(|| self.foot_key("ob-skip", i18n::t(skip_label).sentence(), Some("ESC"), false, cx, Shell::onboard_skip));
+        let next = primary.map(|k| self.foot_key("ob-next", i18n::t(k).sentence(), Some("↵"), true, cx, Shell::onboard_next));
         div().h(px(FOOT_H)).flex().items_center().gap(px(8.0)).children(back).child(div().flex_1()).children(skip).children(next)
     }
 

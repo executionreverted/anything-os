@@ -562,7 +562,7 @@ impl Shell {
             Some(p) => img(p.clone()).size_full().with_fallback(fallback).into_any_element(),
             None => fallback(),
         };
-        let app = if n.app.is_empty() { i18n::t("notif_system").to_string() } else { i18n::Upper::upper(n.app.as_str()) };
+        let app = if n.app.is_empty() { i18n::t("notif_system").to_string() } else { i18n::Sentence::sentence(n.app.as_str()) };
         let pill = |i: usize, label: String| {
             div()
                 .id(("note-key", i))
@@ -580,7 +580,7 @@ impl Shell {
                 .font_family(style::mono())
                 .text_size(px(10.0))
                 .text_color(style::text())
-                .child(crate::topbar::short(&i18n::Upper::upper(label.as_str()), 14))
+                .child(crate::topbar::short(&i18n::Sentence::sentence(label.as_str()), 14))
         };
         let small = |i: usize, label: String, key: String| {
             pill(i, label).on_mouse_down(

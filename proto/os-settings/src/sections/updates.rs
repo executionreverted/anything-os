@@ -160,7 +160,7 @@ impl Settings {
             "upd_version" => {
                 let v = s(&st["version"]);
                 let text = if st["release"].is_null() { i18n::tf("upd_image", v) } else { v };
-                Ctl::Info(format!("{text} · {}", s(&st["channel"]).to_uppercase()))
+                Ctl::Info(format!("{text} · {}", os_ui::sentence(&s(&st["channel"]))))
             }
             _ if st["key_installed"].as_bool() != Some(true) => {
                 if id == "upd_check" {

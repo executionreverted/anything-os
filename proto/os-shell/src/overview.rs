@@ -33,7 +33,7 @@
 use crate::apps::APPS;
 use crate::bar::ui::{dim, glyph, Rows, DIGITS};
 use crate::desktop::{pixels, BOTTOM_RESERVE, COLS, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::workspaces::visible;
 use crate::{style, Shell};
 use gpui::{
@@ -1141,7 +1141,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(mono(10.0, style::faint(), i18n::t("overview_hint").upper())),
+                .child(mono(10.0, style::faint(), i18n::t("overview_hint").sentence())),
         );
 
         let panel = div()
@@ -1283,7 +1283,7 @@ impl Shell {
                     .items_center()
                     .gap(px(8.0))
                     .child(mark)
-                    .child(div().flex_1().min_w_0().truncate().child(mono(11.0, ink, label.upper())))
+                    .child(div().flex_1().min_w_0().truncate().child(mono(11.0, ink, label.sentence())))
                     .child(crate::bar::ui::count_chips(&[(os_ui::icons::Icon::AppWindow, wins.len())], style::faint())),
             )
             .child(body)
@@ -1328,7 +1328,7 @@ impl Shell {
         let app = self.overview_app(&w.class);
         let icon = match APPS.iter().find(|a| !a.class.is_empty() && w.class.to_lowercase().contains(a.class)) {
             Some(a) => mini_icon(a.rows(), ink).into_any_element(),
-            None => mono(9.0, ink, app.chars().next().map(|c| c.to_string()).unwrap_or_default().upper()).into_any_element(),
+            None => mono(9.0, ink, app.chars().next().map(|c| c.to_string()).unwrap_or_default().sentence()).into_any_element(),
         };
         let title = if w.title.trim().is_empty() { app } else { w.title.clone() };
         let pin_mark = div()
@@ -1404,7 +1404,7 @@ impl Shell {
         let plus: Rows = [0b0001000, 0b0001000, 0b0001000, 0b1111111, 0b0001000, 0b0001000, 0b0001000];
         let caret = || div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text());
         let inner_w = (w - 32.0).max(0.0);
-        let hint = |key: &'static str| mono(10.0, style::faint(), i18n::t(key).upper());
+        let hint = |key: &'static str| mono(10.0, style::faint(), i18n::t(key).sentence());
         let body = match &o.new_ws {
             Some(Step::Pick { at }) => {
                 let n = o.new_kinds.len().max(1) as f32;

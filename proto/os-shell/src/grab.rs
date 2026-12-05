@@ -957,10 +957,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The app's name for a window class (the launcher's entry, else the class's last part), upper case.
+    /// The app's name for a window class (the launcher's entry, else the class's last part).
     fn app_label(&self, class: &str) -> String {
         let name = self.island.launcher.app_for_class(class).map_or_else(|| class.rsplit('.').next().unwrap_or(class).to_string(), |e| e.name.clone());
-        name.to_uppercase()
+        name
     }
 
     /// The bar: modes, SHOT / VIDEO, the audio (VIDEO), ESC and the take key.

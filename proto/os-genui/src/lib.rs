@@ -45,7 +45,7 @@ pub use layout::{estimate, Est, FixedMeasure, Measure};
 pub use notice::{notice, Notice};
 pub use palette::{cell_state, material_for, plate_for, Material, Palette};
 pub use render::{render_spec, Scope, Stage};
-pub use text::{upper, Lang};
+pub use text::{sentence, upper, Lang};
 
 use gpui::{AnyElement, Context};
 use serde_json::Value;

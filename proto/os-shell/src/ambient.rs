@@ -19,7 +19,7 @@
 //! the orb (CLOSE), the content gone by a third of the way, and the surface goes. Lean and reduce
 //! motion: it appears and goes at once.
 use crate::desktop::pixels;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::{dotmatrix, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent, MouseMoveEvent, Window};
 use os_ui::icons::{icon, Icon};
@@ -335,7 +335,7 @@ impl Shell {
         let date = {
             use chrono::Datelike;
             let cal = crate::bar::calendar::month_name(now.month0() as usize);
-            format!("{} · {} {cal}", crate::bar::calendar::weekday_name(now.weekday()).upper(), now.day())
+            format!("{} · {} {cal}", crate::bar::calendar::weekday_name(now.weekday()).sentence(), now.day())
         };
         let row = |label: &'static str, value: AnyElement| {
             div().h(px(30.0)).flex().items_center().gap(px(24.0)).child(mono(11.0, style::faint(), label.to_string()).w(px(120.0)).flex().justify_end()).child(value)
@@ -356,7 +356,7 @@ impl Shell {
             rows.push(row(i18n::t("face_now"), div().flex().items_center().gap(px(10.0)).child(chip).child(mono(15.0, style::text(), line)).into_any_element()));
         }
         if let Some(w) = crate::bar::shared().and_then(|hub| hub.read().weather.clone()) {
-            let place = if w.place.is_empty() { String::new() } else { format!("{} ", w.place.upper()) };
+            let place = if w.place.is_empty() { String::new() } else { format!("{} ", w.place.sentence()) };
             rows.push(row(i18n::t("face_weather"), mono(15.0, style::text(), format!("{place}{:.0}° {}", w.temp, sky_word(w.code))).into_any_element()));
         }
         let since = self.away.presence_since().unwrap_or(u64::MAX);

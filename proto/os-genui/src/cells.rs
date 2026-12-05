@@ -274,7 +274,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             self.host.frame_in(mascot::frame_period(self.host.tier()).as_secs_f32());
         }
         let (cols, rows) = t.size();
-        let word = self.upper(&props::text(el, "word"));
+        let word = self.sentence(&props::text(el, "word"));
         let word = (matches!(t, toss::Toss::Coin(_)) && os_ui::dotmatrix::supports(&word)).then_some(word);
         let h = self.visual_h(el, 200.0);
         const WORD_DOT: f32 = 2.0;

@@ -22,7 +22,7 @@
 //! without opening anything) is the fastest path; the Queue lists the same ask and answers it the same
 //! way. Notification toasts stay too (they are how something new is noticed) but not while the Queue is
 //! open, and neither do the choice chips: both are tickets then.
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::Target;
 use crate::notifyd::Urgency;
 use crate::{style, Shell};
@@ -668,7 +668,7 @@ impl Shell {
                     if let Some(d) = self.island.queue.done.iter().find(|d| d.id == *id).cloned() {
                         self.island.queue.open = false;
                         let text = if d.detail.is_empty() { d.title.clone() } else { d.detail.clone() };
-                        self.show_caption(&d.title.upper(), &text, !d.ok, crate::voice::reading_secs(&text));
+                        self.show_caption(&d.title.sentence(), &text, !d.ok, crate::voice::reading_secs(&text));
                     }
                     self.island.queue.done.retain(|d| d.id != *id);
                 }

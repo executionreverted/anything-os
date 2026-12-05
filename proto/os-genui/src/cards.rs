@@ -108,7 +108,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .font_family(style::mono())
                 .text_size(px(12.0))
                 .text_color(pal.fg)
-                .child(self.upper(&initials(&name)))
+                .child(crate::upper(&initials(&name), self.sc.lang))
                 .into_any_element()
         } else {
             self.picture(src, Look::of(el), AVATAR, AVATAR, AVATAR / 2.0)
@@ -234,7 +234,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .items_center()
                     .gap(px(5.0))
                     .child(icon(Icon::Link, 11.0, pal.muted))
-                    .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(self.upper(&host))),
+                    .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(pal.muted).child(self.sentence(&host))),
             );
         let desc = props::text(el, "text");
         if !desc.is_empty() {

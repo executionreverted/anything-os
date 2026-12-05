@@ -34,22 +34,22 @@ pub struct Harness {
 }
 
 pub const HARNESSES: [Harness; 3] = [
-    Harness { name: "OPENCODE", cli: "opencode", acp: "opencode", cmd: "opencode acp" },
-    Harness { name: "CLAUDE CODE", cli: "claude", acp: "claude-code-acp", cmd: "claude-code-acp" },
-    Harness { name: "CODEX", cli: "codex", acp: "codex-acp", cmd: "codex-acp" },
+    Harness { name: "OpenCode", cli: "opencode", acp: "opencode", cmd: "opencode acp" },
+    Harness { name: "Claude Code", cli: "claude", acp: "claude-code-acp", cmd: "claude-code-acp" },
+    Harness { name: "Codex", cli: "codex", acp: "codex-acp", cmd: "codex-acp" },
 ];
 
 /// (environment variable, provider label)
 pub const PROVIDERS: [(&str, &str); 9] = [
-    ("OPENCODE_API_KEY", "OPENCODE ZEN"),
-    ("ANTHROPIC_API_KEY", "ANTHROPIC"),
-    ("OPENAI_API_KEY", "OPENAI"),
-    ("OPENROUTER_API_KEY", "OPENROUTER"),
-    ("GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE GEMINI"),
-    ("DEEPSEEK_API_KEY", "DEEPSEEK"),
-    ("GROQ_API_KEY", "GROQ"),
-    ("XAI_API_KEY", "XAI"),
-    ("MISTRAL_API_KEY", "MISTRAL"),
+    ("OPENCODE_API_KEY", "OpenCode Zen"),
+    ("ANTHROPIC_API_KEY", "Anthropic"),
+    ("OPENAI_API_KEY", "OpenAI"),
+    ("OPENROUTER_API_KEY", "OpenRouter"),
+    ("GOOGLE_GENERATIVE_AI_API_KEY", "Google Gemini"),
+    ("DEEPSEEK_API_KEY", "DeepSeek"),
+    ("GROQ_API_KEY", "Groq"),
+    ("XAI_API_KEY", "xAI"),
+    ("MISTRAL_API_KEY", "Mistral"),
 ];
 
 #[derive(Clone, Debug, PartialEq)]

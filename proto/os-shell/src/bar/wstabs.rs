@@ -32,7 +32,7 @@ use super::cartridge::{self as cart, CardKey, ROOMY};
 use super::panels::{Rows as PanelRows, HEAD, ROW};
 use super::ui::{count_chips, dim, glyph, icon_key, label, line, value, Rows, BRIEFCASE, DIGITS, GAMEPAD, GLYPH, SPARKLE, TARGET};
 use crate::hyprws::{self, Dots, View, Win};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::topbar::{key_frame, key_text, short, Bar, Module, Snap, KEY_GAP, KEY_H, PAD};
 use crate::wsui::WsTab;
 use crate::{i18n, style};
@@ -720,7 +720,7 @@ impl Bar {
         };
         let hovered = self.ws_tabs.peek_window.clone();
         let footer = match windows.iter().find(|w| Some(&w.address) == hovered.as_ref()) {
-            Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).upper(), style::muted())),
+            Some(w) => line(value(short(&w.title, 40), style::text()), label(short(&w.class, 16).sentence(), style::muted())),
             None => line(div(), div()),
         };
         let lit = windows.iter().min_by_key(|w| w.focus).map(|w| w.address.clone());
@@ -773,7 +773,7 @@ impl Bar {
                         .font_family(style::mono())
                         .text_size(px(10.0))
                         .text_color(ink)
-                        .child(w.class.chars().next().map(|c| c.to_string().upper()).unwrap_or_default())
+                        .child(w.class.chars().next().map(|c| c.to_string().sentence()).unwrap_or_default())
                         .into_any_element(),
                 ),
                 _ => None,
@@ -812,7 +812,7 @@ impl Bar {
                                 .font_family(style::mono())
                                 .text_size(px(8.0))
                                 .text_color(ink)
-                                .child(title.upper()),
+                                .child(title.sentence()),
                         )
                     })
                     .into_any_element()
@@ -904,7 +904,7 @@ fn mini_tile((x, y, w, h): (f32, f32, f32, f32), t: &MiniTile) -> AnyElement {
                     .text_size(px(7.0))
                     .line_height(px(8.0))
                     .text_color(ink)
-                    .child(t.title.upper()),
+                    .child(t.title.sentence()),
             )
         })
         .into_any_element()

@@ -58,16 +58,16 @@ impl Command {
         }
     }
 
-    /// The label, uppercase (Turkish-aware, written out).
+    /// The label, in sentence case (Turkish and English written out).
     fn label(self) -> &'static str {
         let (en, tr) = match self {
-            Command::Undo => ("UNDO", "GERİ AL"),
-            Command::Redo => ("REDO", "YİNELE"),
-            Command::Cut => ("CUT", "KES"),
-            Command::Copy => ("COPY", "KOPYALA"),
-            Command::Paste => ("PASTE", "YAPIŞTIR"),
-            Command::Delete => ("DELETE", "SİL"),
-            Command::SelectAll => ("SELECT ALL", "TÜMÜNÜ SEÇ"),
+            Command::Undo => ("Undo", "Geri al"),
+            Command::Redo => ("Redo", "Yinele"),
+            Command::Cut => ("Cut", "Kes"),
+            Command::Copy => ("Copy", "Kopyala"),
+            Command::Paste => ("Paste", "Yapıştır"),
+            Command::Delete => ("Delete", "Sil"),
+            Command::SelectAll => ("Select all", "Tümünü seç"),
             Command::Ask => ("", ""),
         };
         if turkish() {

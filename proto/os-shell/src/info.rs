@@ -7,7 +7,7 @@
 //! Each version shows when it was made, how (kit, recipe, patch or spec) and in one line how it differs
 //! from the tile as it is now.
 use crate::canvas::Palette;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::{style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, SharedString};
 use os_ui::icons::{icon, tip, Icon};
@@ -174,7 +174,7 @@ pub fn open_file(path: &str) {
 
 /// Section label (left column).
 fn label(text: &str, pal: &Palette) -> gpui::Div {
-    div().flex_none().w(px(LABEL_W)).pt(px(2.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.upper())
+    div().flex_none().w(px(LABEL_W)).pt(px(2.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.sentence())
 }
 
 fn section(name: &str, body: impl IntoElement, pal: &Palette) -> AnyElement {
@@ -207,7 +207,7 @@ pub(crate) fn gen_line(g: &Value) -> Option<String> {
 }
 
 fn sub(text: String, pal: &Palette) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.upper())
+    div().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.sentence())
 }
 
 fn body(text: String, pal: &Palette) -> gpui::Div {
@@ -428,13 +428,13 @@ impl Shell {
             .map(|(n, at, what, how)| {
                 let id_restore = id.to_string();
                 let words = Self::copyable(div().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(pal.fg).child(what.clone()), what, id, cx);
-                let how = div().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(how.upper());
+                let how = div().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(how.sentence());
                 div()
                     .h(px(VERSION_ROW))
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(div().flex_none().w(px(92.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(stamp(at).upper()))
+                    .child(div().flex_none().w(px(92.0)).font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(stamp(at).sentence()))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.0)).child(words).child(how))
                     .child(
                         div()

@@ -2,7 +2,7 @@
 //! prompts that hand the selection to the OS agent. Menus grow from the pointer (POP) and share
 //! one highlight slab that slides between rows (SLAB); dialogs pop over a scrim.
 use crate::fsops::{self, Entry, SortKey};
-use crate::i18n::{t, tf, Upper};
+use crate::i18n::{t, tf, Sentence};
 use crate::places::Location;
 use crate::ui::label;
 use crate::{apps, jobs, Edit, Files};
@@ -324,7 +324,7 @@ impl Files {
             .iter()
             .map(|pl| MenuItem {
                 checked: self.search.is_none() && self.loc == pl.location,
-                text: Text::Raw(t(pl.key).upper()),
+                text: Text::Raw(t(pl.key).sentence()),
                 ..item(pl.icon, "places", None, Act::Navigate(pl.location.clone()))
             })
             .collect();
@@ -338,7 +338,7 @@ impl Files {
                 None => Act::Mount(d.device.clone()),
             };
             let on = d.mount.as_ref().map_or(false, |m| self.search.is_none() && self.loc == Location::Dir(m.clone()));
-            items.push(MenuItem { checked: on, text: Text::Raw(d.label.upper()), ..item(ic, "drives", None, act) });
+            items.push(MenuItem { checked: on, text: Text::Raw(d.label.sentence()), ..item(ic, "drives", None, act) });
         }
         self.menu = Some(Menu::new(x, y, t("places").into(), items));
     }
@@ -732,7 +732,7 @@ impl Files {
                                         .px(px(10.0))
                                         .flex()
                                         .items_center()
-                                        .child(label(m.title.upper(), style::faint()).min_w_0().truncate()),
+                                        .child(label(m.title.sentence(), style::faint()).min_w_0().truncate()),
                                 )
                                 .child(div().relative().flex().flex_col().children(slab).children(rows)),
                         ),

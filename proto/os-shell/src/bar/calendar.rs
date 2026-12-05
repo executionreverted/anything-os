@@ -46,13 +46,13 @@ const MAX_FILES: usize = 20_000;
 
 fn s(key: &str) -> &'static str {
     let (en, tr) = match key {
-        "ask" => ("ASK ABOUT THIS DAY", "BU GÜNÜ SOR"),
-        "today" => ("TODAY", "BUGÜN"),
-        "empty" => ("NOTHING ON THIS DAY", "BU GÜN BOŞ"),
-        "no_source" => ("NO CALENDAR CONNECTED", "BAĞLI TAKVİM YOK"),
-        "all_day" => ("ALL DAY", "TÜM GÜN"),
-        "more" => ("+{} MORE", "+{} DAHA"),
-        "week" => ("WK", "HF"),
+        "ask" => ("Ask about this day", "Bu günü sor"),
+        "today" => ("Today", "Bugün"),
+        "empty" => ("Nothing on this day", "Bu gün boş"),
+        "no_source" => ("No calendar connected", "Bağlı takvim yok"),
+        "all_day" => ("All day", "Tüm gün"),
+        "more" => ("+{} more", "+{} daha"),
+        "week" => ("Wk", "Hf"),
         _ => ("?", "?"),
     };
     if lang() == Lang::Tr {
@@ -63,8 +63,8 @@ fn s(key: &str) -> &'static str {
 }
 
 pub(crate) fn month_name(m0: usize) -> &'static str {
-    const EN: [&str; 12] = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
-    const TR: [&str; 12] = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
     if lang() == Lang::Tr {
         TR[m0]
     } else {
@@ -814,8 +814,8 @@ impl Bar {
 
         r.add(SEP, rule());
         let day_label = match lang() {
-            Lang::Tr => format!("{} {} {}", picked.day(), month_name(picked.month0() as usize), crate::i18n::Upper::upper(weekday_name(picked.weekday()))),
-            Lang::En => format!("{} {} {}", weekday_name(picked.weekday()).to_uppercase(), picked.day(), month_name(picked.month0() as usize)),
+            Lang::Tr => format!("{} {} {}", picked.day(), month_name(picked.month0() as usize), crate::i18n::Sentence::sentence(weekday_name(picked.weekday()))),
+            Lang::En => format!("{} {} {}", weekday_name(picked.weekday()), picked.day(), month_name(picked.month0() as usize)),
         };
         let ask = key("cal-ask", s("ask"), false).on_mouse_down(
             MouseButton::Left,

@@ -31,13 +31,13 @@ pub const LOCAL: &str = "ollama";
 pub const LOCAL_URLS: [&str; 2] = ["http://localhost:11434/v1", "http://localhost:8080/v1"];
 
 pub const CATALOG: [Provider; 7] = [
-    Provider { id: "opencode", name: "OPENCODE ZEN", env: Some("OPENCODE_API_KEY") },
-    Provider { id: "opencode-go", name: "OPENCODE GO", env: Some("OPENCODE_API_KEY") },
-    Provider { id: "openrouter", name: "OPENROUTER", env: Some("OPENROUTER_API_KEY") },
-    Provider { id: "anthropic", name: "ANTHROPIC", env: Some("ANTHROPIC_API_KEY") },
-    Provider { id: "openai", name: "OPENAI", env: Some("OPENAI_API_KEY") },
-    Provider { id: "google", name: "GOOGLE GEMINI", env: Some("GOOGLE_GENERATIVE_AI_API_KEY") },
-    Provider { id: LOCAL, name: "LOCAL", env: None },
+    Provider { id: "opencode", name: "OpenCode Zen", env: Some("OPENCODE_API_KEY") },
+    Provider { id: "opencode-go", name: "OpenCode Go", env: Some("OPENCODE_API_KEY") },
+    Provider { id: "openrouter", name: "OpenRouter", env: Some("OPENROUTER_API_KEY") },
+    Provider { id: "anthropic", name: "Anthropic", env: Some("ANTHROPIC_API_KEY") },
+    Provider { id: "openai", name: "OpenAI", env: Some("OPENAI_API_KEY") },
+    Provider { id: "google", name: "Google Gemini", env: Some("GOOGLE_GENERATIVE_AI_API_KEY") },
+    Provider { id: LOCAL, name: "Local", env: None },
 ];
 
 /// A kind of turn with a model rule (the shell's fallback.rs `Task`): id, i18n name and note keys, and

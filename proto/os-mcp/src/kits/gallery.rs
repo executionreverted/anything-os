@@ -4,7 +4,7 @@
 //! optional.
 //!
 //! A widget is a small instrument in the Paper Instrument language: one hero (a dot-matrix number, a
-//! ring, a dot grid), a label in mono caps, ink only and at most one red datum. Live values come from a
+//! ring, a dot grid), a label in mono, ink only and at most one red datum. Live values come from a
 //! source (a command for local facts, a url for the web); the words the OS writes follow the UI language
 //! (`cx.t(en, tr)`).
 use super::{col, el, int_or_float, num_text, p, row, zone_ok, Cx, Kit, P};
@@ -536,7 +536,7 @@ fn chance(cx: &Cx) -> Result<Value, String> {
     // from then; the key, beside them on a one-row tile, under them on a taller one.
     let toss = |thing: Value, key: Value| if cx.rows() == 1 { row(vec![(9, thing), (3, key)]) } else { col(vec![thing, key]) };
     if kind == "coin" {
-        let (heads, tails, mark) = (cx.t("HEADS", "YAZI"), cx.t("TAILS", "TURA"), cx.t("H", "Y"));
+        let (heads, tails, mark) = (cx.t("Heads", "Yazı"), cx.t("Tails", "Tura"), cx.t("H", "Y"));
         let coin = el("Cells", json!({ "key": "coin", "toss": "coin", "at": "{{state.at}}",
             "face": format!("{{{{= state.c == 'T' ? 'T' : '{mark}'}}}}"),
             "word": format!("{{{{= state.c == 'T' ? '{tails}' : '{heads}'}}}}") }));
@@ -544,8 +544,8 @@ fn chance(cx: &Cx) -> Result<Value, String> {
         return Ok(json!({ "title": cx.t("Coin", "Yazı tura"), "spec": toss(coin, flip), "state": { "c": "H", "at": 0 } }));
     }
     if kind == "decide" {
-        const ANSWERS_EN: [&str; 6] = ["YES", "NO", "MAYBE", "LATER", "SURE", "UNSURE"];
-        const ANSWERS_TR: [&str; 6] = ["EVET", "HAYIR", "BELKI", "SONRA", "KESİN", "EMİN DEĞİL"];
+        const ANSWERS_EN: [&str; 6] = ["Yes", "No", "Maybe", "Later", "Sure", "Unsure"];
+        const ANSWERS_TR: [&str; 6] = ["Evet", "Hayır", "Belki", "Sonra", "Kesin", "Emin değil"];
         let words = if cx.tr { ANSWERS_TR } else { ANSWERS_EN };
         let mut answer = format!("'{}'", words[5]);
         for i in (0..5).rev() {

@@ -179,7 +179,7 @@ impl Hub {
             .child(div().h(px(14.0)).flex_none().flex().items_center().gap(px(8.0)).child(activity_bar(&l.history, color)).child(label(state, color)).when(!where_.is_empty(), |d| d.child(label(where_, style::faint()))))
             .child(
                 div().h(px(20.0)).flex_none().flex().items_center().gap(px(6.0)).when_some(l.tool.clone(), |d, tool| {
-                    d.child(icon(crate::reader::tool_icon(&tool), 12.0, style::muted())).child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::muted()).child(tool.to_ascii_uppercase()))
+                    d.child(icon(crate::reader::tool_icon(&tool), 12.0, style::muted())).child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::muted()).child(os_ui::sentence(&tool)))
                 }),
             )
             .child(div().flex_1())

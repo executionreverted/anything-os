@@ -209,7 +209,7 @@ impl Shell {
                 let path: PathBuf = os_rules::model::expand(p, &home);
                 let when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
                 match append_note(&home, &path, &turn.name, &when, &reply) {
-                    Ok(()) => self.show_caption(&turn.name.to_uppercase(), &i18n::tf("job_saved_note", p), false, 4.0),
+                    Ok(()) => self.show_caption(&turn.name, &i18n::tf("job_saved_note", p), false, 4.0),
                     Err(e) => {
                         log::warn!("[jobs] {}: note {}: {e}", turn.id, path.display());
                         self.file_quiet(i18n::tf("job_note_failed", e));
@@ -228,7 +228,7 @@ impl Shell {
                     }
                     Err(e) => {
                         log::warn!("[jobs] {}: scroll: {e}", turn.id);
-                        self.show_caption(&turn.name.to_uppercase(), reply.trim(), false, 8.0);
+                        self.show_caption(&turn.name, reply.trim(), false, 8.0);
                     }
                 }
                 true

@@ -15,7 +15,7 @@ use crate::island::{slab_el, Target};
 use crate::keypad;
 use crate::launcher::{mono, Entry};
 use crate::verbs::{self, Act, Group, Setting, Verb};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{apps, i18n, style, Shell};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, StyledImage, Window};
 use os_ui::icons::{icon, Icon};
@@ -78,7 +78,7 @@ impl Item {
     fn detail(&self) -> String {
         match self {
             Item::App(e) => e.generic.clone(),
-            Item::Window(w) => w.class.to_uppercase(),
+            Item::Window(w) => w.class.clone(),
             Item::File(f) => crate::mention::display_path(f.path.parent().unwrap_or(&f.path), &crate::home_dir()),
             Item::Setting(_) => i18n::t("verb_settings_app").to_string(),
         }
@@ -551,7 +551,7 @@ impl Shell {
             let mut text = div().flex_1().min_w_0().flex().items_center().gap(px(8.0)).overflow_hidden();
             if let Some(w) = verb_word {
                 text = text.child(
-                    div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(style::accent_text()).child(mono(11.0, style::accent_text(), w.upper())),
+                    div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(style::accent_text()).child(mono(11.0, style::accent_text(), w.sentence())),
                 );
             }
             let shown = rest.trim_start().to_string();
@@ -559,7 +559,7 @@ impl Shell {
             line = line.child(text);
         }
         if let Some(v) = view.verb {
-            line = line.child(mono(9.0, style::faint(), format!("VERB · {}", v.id.upper())));
+            line = line.child(mono(9.0, style::faint(), v.id.sentence()));
         }
         line.into_any_element()
     }
@@ -811,7 +811,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
                     .child(app_icon(&e, 22.0))
-                    .child(div().max_w(px(KEY - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.upper()))
+                    .child(div().max_w(px(KEY - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.sentence()))
                     .on_click(cx.listener(move |this, _e, _w, cx| {
                         this.launch_pad(pad);
                         cx.notify();

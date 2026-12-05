@@ -37,7 +37,7 @@ pub enum CmdErr {
 impl CmdErr {
     pub fn text(&self) -> String {
         match self {
-            CmdErr::Missing(p) => crate::i18n::tf("missing_cmd", p.to_uppercase()),
+            CmdErr::Missing(p) => crate::i18n::tf("missing_cmd", p.to_string()),
             CmdErr::Failed(s) => s.clone(),
         }
     }
@@ -104,7 +104,7 @@ pub fn run_for(prog: &str, args: &[&str], secs: u64) -> Result<String, CmdErr> {
     let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     match status {
         Some(s) => finish(prog, s.success(), s.code(), stdout, stderr),
-        None => Err(CmdErr::Failed(crate::i18n::tf("timed_out", prog.to_uppercase()))),
+        None => Err(CmdErr::Failed(crate::i18n::tf("timed_out", prog.to_string()))),
     }
 }
 

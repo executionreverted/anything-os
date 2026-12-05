@@ -25,9 +25,9 @@ impl Source {
     pub fn tag(self) -> &'static str {
         match self {
             Source::Os => "OS",
-            Source::Claude => "CLAUDE",
-            Source::OpenCode => "OPENCODE",
-            Source::Codex => "CODEX",
+            Source::Claude => "Claude",
+            Source::OpenCode => "OpenCode",
+            Source::Codex => "Codex",
         }
     }
 }

@@ -784,17 +784,17 @@ pub fn labels(id: &str) -> Option<(&'static str, &'static str)> {
     pair(id)
 }
 
-/// A group's title (uppercase in both languages).
+/// A group's title (sentence case in both languages).
 pub fn group_title(group: &str, tr: bool) -> &'static str {
     let (en, tr_) = match group {
-        "apps" => ("APPS", "UYGULAMALAR"),
-        "window" => ("WINDOWS", "PENCERELER"),
-        "workspace" => ("WORKSPACES", "ÇALIŞMA ALANLARI"),
-        "media" => ("MEDIA AND HARDWARE", "MEDYA VE DONANIM"),
-        "capture" => ("CAPTURE", "YAKALAMA"),
-        "system" => ("SYSTEM", "SİSTEM"),
-        "custom" => ("YOUR SHORTCUTS", "SİZİN KISAYOLLARINIZ"),
-        _ => ("OTHER", "DİĞER"),
+        "apps" => ("Apps", "Uygulamalar"),
+        "window" => ("Windows", "Pencereler"),
+        "workspace" => ("Workspaces", "Çalışma alanları"),
+        "media" => ("Media and hardware", "Medya ve donanım"),
+        "capture" => ("Capture", "Yakalama"),
+        "system" => ("System", "Sistem"),
+        "custom" => ("Your shortcuts", "Sizin kısayollarınız"),
+        _ => ("Other", "Diğer"),
     };
     if tr {
         tr_
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(cap("code:20"), "-");
         assert_eq!(cap("code:49"), "`");
         assert_eq!(cap("XF86Calculator"), "CALCULATOR");
-        assert_eq!(group_title("custom", false), "YOUR SHORTCUTS");
+        assert_eq!(group_title("custom", false), "Your shortcuts");
         assert_eq!(verb_label("launcher clipboard", true), "Pano geçmişi");
     }
 }

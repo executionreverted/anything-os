@@ -341,7 +341,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let chip = match self.named_icon(icon, CHIP_ICON, pal.fg) {
             Some(g) if label.is_empty() => chip.w(px(CHIP_H)).px_0().justify_center().child(g),
             Some(g) => chip.w(px(CHIP_H)).px_0().justify_center().tooltip(os_ui::icons::tip(label.to_string())).child(g),
-            None => chip.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.fg).child(self.upper(label))),
+            None => chip.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.fg).child(self.sentence(label))),
         };
         chip.on_mouse_down(
             MouseButton::Left,
@@ -600,7 +600,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .justify_center()
             .gap(px(4.0))
             .child(div().truncate().font_family(style::mono()).text_size(px(15.0)).text_color(pal.fg).child(props::display(&stepper_value(range, value))))
-            .when(!unit.is_empty(), |d| d.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.muted).child(self.upper(&unit))));
+            .when(!unit.is_empty(), |d| d.child(div().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(pal.muted).child(self.sentence(&unit))));
         let bar = div().h(px(STEPPER_H)).flex().items_center().gap(px(8.0)).child(less).child(shown).child(more);
         self.with_label(el, bar.into_any_element())
     }
@@ -626,7 +626,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                 .rounded(px(7.0))
                 .when(on, |s| s.bg(pal.fg))
                 .when(!on, |s| s.cursor_pointer().hover(move |h| h.bg(pal.key_hover)))
-                .child(div().truncate().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(if on { pal.bg } else { pal.muted }).child(self.upper(&label)))
+                .child(div().truncate().font_family(style::mono()).text_size(px(CHIP_TEXT)).text_color(if on { pal.bg } else { pal.muted }).child(self.sentence(&label)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this: &mut H, _e, _w, cx| {
@@ -692,7 +692,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             Some(editor) => editor,
             None => {
                 let last = self.current(el).map(props::display).unwrap_or_default();
-                let (text, ink, mono) = if last.is_empty() { (self.upper(&placeholder), pal.faint, true) } else { (last, pal.fg, false) };
+                let (text, ink, mono) = if last.is_empty() { (self.sentence(&placeholder), pal.faint, true) } else { (last, pal.fg, false) };
                 div()
                     .truncate()
                     .font_family(if mono { style::mono() } else { style::sans() })

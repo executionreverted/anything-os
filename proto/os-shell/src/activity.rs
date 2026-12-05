@@ -18,7 +18,7 @@
 //! builds, downloads, custom) > media; a tie goes to the one ending first, then the newest. A finished
 //! timer or a full progress reads DONE for 15 s and leaves; one nobody updates goes stale (30 min; 4 h
 //! for media and calls). Nothing here asks for frames: a visible clock wakes the dock once a second.
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::{Slot, Target};
 use crate::{dotmatrix, orb, style, AgentState, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
@@ -367,7 +367,7 @@ fn action(v: &Value) -> Result<Action, String> {
     if words.is_empty() || !words.iter().all(safe) {
         return Err(format!("action \"{label}\": run is an os-ctl verb with plain arguments"));
     }
-    Ok(Action { label: label.upper(), run: Run::Ctl(words) })
+    Ok(Action { label: label.sentence(), run: Run::Ctl(words) })
 }
 
 /// Unix seconds from a number, RFC 3339, a local "YYYY-MM-DDTHH:MM[:SS]", or a local "HH:MM" (the next one).
@@ -568,7 +568,7 @@ fn clock(secs: u64) -> String {
 
 /// The first letter of a title, as the orb draws it.
 fn initial(title: &str) -> Option<char> {
-    title.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_string().upper().chars().next()).filter(|c| dotmatrix::body_rows(*c).is_some())
+    title.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_string().sentence().chars().next()).filter(|c| dotmatrix::body_rows(*c).is_some())
 }
 
 /// What the orb's matrix shows for an activity.
@@ -641,7 +641,7 @@ fn reading_text(a: &Activity, now: f64) -> String {
 }
 
 fn title_of(a: &Activity, chars: usize) -> String {
-    let t = a.title.upper();
+    let t = a.title.sentence();
     if t.chars().count() > chars { format!("{}…", t.chars().take(chars - 1).collect::<String>()) } else { t }
 }
 
@@ -841,7 +841,7 @@ impl Shell {
                 .items_center()
                 .gap(px(8.0))
                 .child(plate(a, 16.0))
-                .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(a.title.upper()))
+                .child(div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(a.title.sentence()))
                 .child(mono(10.0, style::text(), reading_text(a, now)))
         });
         root.p(px(OPEN_PAD))
@@ -927,7 +927,7 @@ mod tests {
         );
         assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.ends_at, a.plate), ("tea", Kind::Timer, "Tea", Some(T0 + 300.0), Some(Plate::Mint)));
         assert_eq!(a.glyph, Some(Icon::Clock));
-        assert_eq!(a.actions, vec![Action { label: "+5 MIN".into(), run: Run::Ctl(vec!["activity".into(), "update".into(), "tea".into()]) }]);
+        assert_eq!(a.actions, vec![Action { label: "+5 min".into(), run: Run::Ctl(vec!["activity".into(), "update".into(), "tea".into()]) }]);
         assert_eq!(a.source, Source::Ctl);
         // RFC 3339 and a progress as text.
         let b = start(r#"{"id":"dl","kind":"download","title":"iso","progress":"0.25","ends_at":"2027-01-15T09:00:00+01:00"}"#, T0);

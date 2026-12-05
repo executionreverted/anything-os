@@ -10,7 +10,7 @@
 //! inbox); `/scroll <id>` (the agent's artifact_show) opens one. A scroll counts as read once opened:
 //! the version time each was last opened at is kept in `artifacts-seen.json` in the shell's state.
 use crate::fx::Fx;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::{slab_el, Target};
 use crate::{clipboard, session_file, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
@@ -442,7 +442,7 @@ impl Shell {
                 Some(Edit::Actions { armed, .. }) => self.art_row_keys(&m.id, m.pinned, *armed, cx).into_any_element(),
                 Some(Edit::Rename { .. }) => mono(10.0, style::faint(), "↵".into()).into_any_element(),
                 None => {
-                    let age = clipboard::age(UNIX_EPOCH + Duration::from_secs(m.updated)).upper();
+                    let age = clipboard::age(UNIX_EPOCH + Duration::from_secs(m.updated)).sentence();
                     div()
                         .flex_none()
                         .flex()

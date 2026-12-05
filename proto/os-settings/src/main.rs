@@ -43,7 +43,7 @@ use gpui::{
     div, point, prelude::*, px, size, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
-use i18n::Upper;
+use i18n::Sentence;
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::input::{self, TextInput, TextInputEvent};
 use os_ui::motion::{Animated, Clock, Preset, RectSpring, Spring};
@@ -974,13 +974,13 @@ impl Settings {
                                 .rounded(px(8.0))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(style::key()))
-                                .tooltip(tip(i18n::t("back").upper()))
+                                .tooltip(tip(i18n::t("back").sentence()))
                                 .child(icon(Icon::ArrowLeft, 16.0, style::text()))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_home(cx))),
                         )
                     })
-                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t("settings").upper()))
-                    .when(in_section, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title).upper()))),
+                    .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t("settings").sentence()))
+                    .when(in_section, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::text()).child(i18n::t(SECTIONS[self.section].title).sentence()))),
             )
             .child(chrome::window_controls())
     }
@@ -1030,7 +1030,7 @@ impl Settings {
                     this.open_section(i, cx);
                     cx.notify();
                 }));
-            let summary = self.summary(s.id).upper();
+            let summary = self.summary(s.id).sentence();
             tiles = tiles.child(if g.rows {
                 // An eighth of a screen: one line per section, the title first.
                 key.px(px(12.0))
@@ -1238,7 +1238,7 @@ impl Settings {
                 Load::Ready(Err(_)) => i18n::t("not_available").to_string(),
                 _ => String::new(),
             },
-            "display" => self.monitors.ready().and_then(|l| l.first()).map(|m| format!("{}×{} {:.0} HZ", m.width, m.height, m.refresh)).unwrap_or_default(),
+            "display" => self.monitors.ready().and_then(|l| l.first()).map(|m| format!("{}×{} {:.0} Hz", m.width, m.height, m.refresh)).unwrap_or_default(),
             "sound" => match self.ctl("mute") {
                 Ctl::Toggle(true) => i18n::t("muted").to_string(),
                 _ => ctl_text("volume"),

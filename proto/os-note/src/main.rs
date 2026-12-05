@@ -281,7 +281,7 @@ impl Note {
     }
 
     fn label(text: &str) -> gpui::Div {
-        div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).child(text.to_uppercase())
+        div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(style::muted()).child(text.to_string())
     }
 
     fn block(&self, b: &Block, line: usize, n: usize, cx: &mut Context<Self>) -> gpui::AnyElement {

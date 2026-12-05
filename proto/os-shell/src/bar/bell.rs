@@ -3,7 +3,7 @@
 //! held. The history scrolls inside a fixed height, so the panel's size is known before it is drawn.
 use super::panels::{nothing, Rows, HEAD, ROW, SEP};
 use super::ui::{button_row, dim, glyph, key, label, line, rule, value, BELL, BELL_SLASH};
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::notices::{BellRow, BellView};
 use crate::topbar::{short, Bar, Module};
 use crate::style;
@@ -100,7 +100,7 @@ impl Bar {
                 Some(p) => img(p.clone()).size(px(14.0)).with_fallback(fallback).into_any_element(),
                 None => fallback(),
             };
-            let app = if g.app.is_empty() { i18n::t("notif_system").to_string() } else { g.app.upper() };
+            let app = if g.app.is_empty() { i18n::t("notif_system").to_string() } else { g.app.sentence() };
             list.push(
                 div()
                     .flex_none()
@@ -143,7 +143,7 @@ impl Bar {
             );
         let actions = row.keys.iter().take(2).enumerate().map(|(i, (k, l))| {
             let k = k.clone();
-            key(format!("note-{id}-k{i}"), short(&l.upper(), 12), false)
+            key(format!("note-{id}-k{i}"), short(&l.sentence(), 12), false)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |bar, _, _, cx| {

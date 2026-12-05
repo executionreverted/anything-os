@@ -232,7 +232,7 @@ pub fn icon(icon: Icon, size: f32, color: impl Into<Hsla>) -> Svg {
     svg().data(svg_bytes(icon, size)).flex_none().size(px(size)).text_color(color.into())
 }
 
-/// The tooltip chip behind an icon-only control: the control's words, mono, uppercase by the caller,
+/// The tooltip chip behind an icon-only control: the control's words, mono, sentence case,
 /// and its shortcut keys (if any) beside them in a fainter ink.
 pub struct Tip {
     text: SharedString,

@@ -36,7 +36,7 @@ mod user;
 pub mod workspaces;
 
 use crate::catalog::{self, SECTIONS};
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::{sys, ui, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, Entity, SharedString, Stateful};
 use os_ui::icons::Icon;
@@ -640,7 +640,7 @@ pub(crate) fn fmt_secs(s: i64) -> String {
         0 => i18n::t("never").to_string(),
         s if s % 3600 == 0 => format!("{} {}", s / 3600, i18n::t("hour_short")),
         s if s % 60 == 0 => format!("{} {}", s / 60, i18n::t("min")),
-        s => format!("{s} S"),
+        s => format!("{s} s"),
     }
-    .upper()
+    .sentence()
 }

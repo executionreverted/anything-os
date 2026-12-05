@@ -1482,7 +1482,7 @@ fn shape(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> TextLayout
     // The placeholder is drawn indented (PLACEHOLDER_INDENT), so it wraps in what is left.
     let wrap = if placeholder { wrap.map(|w| (w - px(PLACEHOLDER_INDENT)).max(px(0.0))) } else { wrap };
     let display: SharedString = if placeholder {
-        input.placeholder.as_ref().to_uppercase().into()
+        input.placeholder.as_ref().to_string().into()
     } else {
         input.display().into_owned().into()
     };

@@ -4,8 +4,8 @@
 //! Letters carry room for diacritics: text containing a letter is drawn on a 10-row cell (an
 //! accent row, a gap row, the 7 body rows and a cedilla row), so every word label has the same
 //! height whether or not it has a Ç Ğ İ Ö Ş Ü. Text without letters (numbers, clocks) keeps the
-//! plain 7 rows. Only capitals exist: callers uppercase through their i18n `upper()` first, so
-//! Turkish i/ı become İ/I. `supports` returns false for text with any other character; callers
+//! plain 7 rows. Only capitals exist: lowercase text folds onto them, so callers pass sentence
+//! case as is (Turkish İ keeps its dot; i and ı draw as I). `supports` returns false for text with any other character; callers
 //! then fall back to regular text.
 use gpui::{div, prelude::*, px, AnyElement, Rgba};
 
@@ -45,6 +45,23 @@ const DIAERESIS: u8 = 0b01010;
 const BREVE: u8 = 0b01110;
 
 fn glyph(c: char) -> Option<Glyph> {
+    glyph_caps(fold(c))
+}
+
+/// The font has capitals only, so lowercase text folds onto them (i and ı draw as I; İ keeps its dot).
+fn fold(c: char) -> char {
+    match c {
+        'i' | 'ı' => 'I',
+        'ç' => 'Ç',
+        'ğ' => 'Ğ',
+        'ö' => 'Ö',
+        'ş' => 'Ş',
+        'ü' => 'Ü',
+        c => c.to_ascii_uppercase(),
+    }
+}
+
+fn glyph_caps(c: char) -> Option<Glyph> {
     Some(match c {
         '0' => plain([0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110]),
         '1' => plain([0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
@@ -377,13 +394,16 @@ mod tests {
     }
 
     #[test]
-    fn supports_capitals_but_not_lowercase() {
+    fn supports_sentence_case_by_folding_onto_capitals() {
         assert!(supports("BİLGİ"));
         assert!(supports("ŞUBAT"));
         assert!(supports("~12%"));
         assert!(supports("1 → 2"));
-        assert!(!supports("bilgi"));
-        assert!(!supports("i"));
+        assert!(supports("Bilgi"));
+        assert!(supports("i"));
+        assert_eq!(glyph('b'), glyph('B'));
+        assert_eq!(glyph('ş'), glyph('Ş'));
+        assert!(!supports("é"));
         assert!(!supports(""));
         assert!(!supports("TOO LONG!"));
     }

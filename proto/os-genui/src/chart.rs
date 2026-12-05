@@ -171,8 +171,8 @@ impl<H: GenuiHost> Ren<'_, H> {
                     .font_family(style::mono())
                     .text_size(px(style::size::LABEL))
                     .text_color(pal.faint)
-                    .child(self.upper(&first))
-                    .child(self.upper(&last)),
+                    .child(self.sentence(&first))
+                    .child(self.sentence(&last)),
             );
         }
         d.into_any_element()

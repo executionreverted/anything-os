@@ -416,7 +416,7 @@ impl Hub {
                                         )
                                     }),
                             )
-                            .when(show_project, |d| d.child(label(s.project().to_ascii_uppercase(), style::muted()).flex_none().w(px(120.0)).truncate()))
+                            .when(show_project, |d| d.child(label(s.project().to_string(), style::muted()).flex_none().w(px(120.0)).truncate()))
                             .when(show_msgs, |d| d.child(label(format!("{count} {}", t("msgs")), style::faint()).flex_none().w(px(72.0)).text_right()))
                             // The day header gives the date; the row gives the time of day.
                             .child(label(hhmm(s.updated_ms), style::muted()).flex_none().w(px(44.0)).text_right())
@@ -490,7 +490,7 @@ impl Hub {
             .cursor_pointer()
             .hover(|s| s.bg(style::key_hover()))
             .child(icon(Icon::Folder, 14.0, style::muted()))
-            .child(div().max_w(px(160.0)).truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::text()).child(project_name.to_uppercase()))
+            .child(div().max_w(px(160.0)).truncate().font_family(style::mono()).text_size(px(10.5)).text_color(style::text()).child(project_name.to_string()))
             .child(icon(Icon::ChevronDown, 14.0, style::faint()))
             .on_mouse_down(
                 MouseButton::Left,

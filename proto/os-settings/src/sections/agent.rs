@@ -198,7 +198,7 @@ impl Settings {
                 list_row()
                     .child(ui::dot(current))
                     .child(div().flex_1().min_w_0().flex().flex_col().child(ui::mono(h.name)).child(ui::label(h.cmd).text_color(style::faint())))
-                    .child(div().w(px(90.0)).child(found(inst.cli, &h.cli.to_uppercase())))
+                    .child(div().w(px(90.0)).child(found(inst.cli, h.cli)))
                     .child(div().w(px(70.0)).child(found(inst.acp, "ACP")))
                     .child(pick),
             );

@@ -6,7 +6,7 @@
 //! the os-record submap so the keys reach this window (os_keybinds::recording).
 use super::{list_row, text_box, Body, Ctl, Val};
 use crate::catalog::fold;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::{ui, Field, Settings};
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, Keystroke, SharedString, Stateful};
 use os_keybinds::{Combo, Owner, Problem, Run, Shortcuts, User, GROUPS, VERBS};
@@ -193,7 +193,7 @@ fn ghost_key(id: String, glyph: Icon, words: &str) -> Stateful<Div> {
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .hover(|s| s.bg(style::key()).border_color(style::edge_lit()))
-        .tooltip(tip(words.upper()))
+        .tooltip(tip(words.sentence()))
         .child(os_ui::icons::icon(glyph, 14.0, style::muted()))
 }
 
@@ -211,7 +211,7 @@ fn recording_box(mods_only: bool) -> Div {
         .border_color(style::edge_lit())
         .bg(style::tile_hover())
         .child(div().size(px(6.0)).rounded_full().bg(style::text()))
-        .child(ui::mono(i18n::t(if mods_only { "sc_press_mods" } else { "sc_press" }).upper()))
+        .child(ui::mono(i18n::t(if mods_only { "sc_press_mods" } else { "sc_press" }).sentence()))
         .child(div().flex().items_center().gap(px(4.0)).child(keycap("ESC", false)).child(ui::label(i18n::t("cancel"))))
         .child(div().flex().items_center().gap(px(4.0)).child(keycap("⌫", false)).child(ui::label(i18n::t("sc_clear"))))
 }
@@ -590,7 +590,7 @@ impl Settings {
                 continue;
             }
             let (o, e2) = (owner.clone(), e.clone());
-            keys = keys.child(combo_key(format!("sc-{key}-{n}"), &caps(t, &owner, e)).tooltip(tip(i18n::t("sc_record_tip").upper())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            keys = keys.child(combo_key(format!("sc-{key}-{n}"), &caps(t, &owner, e)).tooltip(tip(i18n::t("sc_record_tip").sentence())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.start_recording(Target::Entry(o.clone(), Some(e2.clone())), cx);
                 cx.notify();
             })));

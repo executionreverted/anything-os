@@ -131,7 +131,7 @@ impl<H: GenuiHost> Ren<'_, H> {
         let pal = *self.pal();
         let taken = Rc::new(Cell::new(false));
         let body = if text.trim().is_empty() {
-            div().font_family(style::mono()).text_size(px(13.0)).text_color(pal.faint).child(self.upper(&placeholder))
+            div().font_family(style::mono()).text_size(px(13.0)).text_color(pal.faint).child(self.sentence(&placeholder))
         } else {
             let source = Source { artifact: artifact.clone(), key: key.clone(), text: text.as_str().into(), taken: taken.clone() };
             self.markdown(&text, path, Some(source), cx)

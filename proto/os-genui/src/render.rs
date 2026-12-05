@@ -112,13 +112,13 @@ impl<H: GenuiHost> Ren<'_, H> {
         &self.sc.pal
     }
 
-    pub(crate) fn upper(&self, s: &str) -> String {
-        crate::upper(s, self.sc.lang)
+    pub(crate) fn sentence(&self, s: &str) -> String {
+        crate::sentence(s, self.sc.lang)
     }
 
-    /// A mono uppercase label in the muted ink.
+    /// A mono sentence-case label in the muted ink.
     pub(crate) fn label(&self, text: &str) -> gpui::Div {
-        div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(self.pal().muted).child(self.upper(text))
+        div().font_family(style::mono()).text_size(px(style::size::LABEL)).text_color(self.pal().muted).child(self.sentence(text))
     }
 
     /// Any element may carry `props.menu`: its items join the tile's context menu when right-clicked.
@@ -373,7 +373,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             // An icon key at rest is the icon alone: its dot lights only while it runs, fails or is the accent.
             .when(!(icon_only && state == RunState::Idle && !accent), |d| d.child(div().size(px(6.0)).rounded_full().bg(dot)))
             .children(glyph)
-            .when(!icon_only, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.upper(&label))))
+            .when(!icon_only, |d| d.child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(self.sentence(&label))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this: &mut H, _e, _w, cx| {

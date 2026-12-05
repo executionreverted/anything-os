@@ -2,7 +2,7 @@
 //! OpenCode example: model (select, ~100 options), effort (thought_level), mode (build/plan).
 //! Selection goes through session/set_config_option. Preferences are stored in
 //! ~/.config/os/agent.json and re-applied to new sessions.
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{home_dir, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 use serde_json::{json, Value};
@@ -90,7 +90,7 @@ fn key_btn(label: String, active: bool) -> gpui::Div {
         .font_family(style::mono())
         .text_size(px(11.0))
         .text_color(if active { style::bg() } else { style::text() })
-        .child(label.upper())
+        .child(label.sentence())
 }
 
 impl Shell {
@@ -167,7 +167,7 @@ impl Shell {
                 .find(|o| o.id == id)
                 .and_then(|o| o.options.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone()))
                 .unwrap_or_else(|| value.to_string());
-            self.show_caption(i18n::t("setting"), &format!("{} → {}", id.upper(), name), false, 3.0);
+            self.show_caption(i18n::t("setting"), &format!("{} → {}", id.sentence(), name), false, 3.0);
         }
     }
 
@@ -195,7 +195,7 @@ impl Shell {
                             .text_color(style::muted())
                             .tooltip(os_ui::icons::tip(i18n::t("agent")))
                             .child(os_ui::icons::icon(os_ui::icons::Icon::Bot, 14.0, style::muted()))
-                            .child(self.agent_cmd.upper()),
+                            .child(self.agent_cmd.sentence()),
                     )
                     .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::faint()).child(i18n::t("esc_close"))),
             );
@@ -203,7 +203,7 @@ impl Shell {
             panel = panel.child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::muted()).child(i18n::t("no_settings")));
         }
         for o in &self.config {
-            let row_label = div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(o.name.upper());
+            let row_label = div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(o.name.sentence());
             if o.options.len() <= 6 {
                 // Few options: keys side by side.
                 let keys = o.options.iter().map(|(val, name)| {
@@ -233,7 +233,7 @@ impl Shell {
                     .take(8)
                     .cloned()
                     .collect();
-                let hint = if filter.is_empty() { i18n::t("type_to_filter").to_string() } else { i18n::tf("filter", self.settings_filter.upper()) };
+                let hint = if filter.is_empty() { i18n::t("type_to_filter").to_string() } else { i18n::tf("filter", self.settings_filter.sentence()) };
                 let list = matches.into_iter().map(|(val, name)| {
                     let id = o.id.clone();
                     let v = val.clone();

@@ -72,7 +72,7 @@ fn code_block(lang: &str, lines: &[String], n: usize) -> impl IntoElement {
                         .children(lines.iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.clone() }))),
                 ),
         )
-        .when(!lang.is_empty(), |d| d.child(div().absolute().top(px(6.0)).right(px(10.0)).child(label(lang.to_uppercase(), ink3()))))
+        .when(!lang.is_empty(), |d| d.child(div().absolute().top(px(6.0)).right(px(10.0)).child(label(lang.to_string(), ink3()))))
 }
 
 fn table(head: &[String], align: &[Align], rows: &[Vec<String>]) -> Div {
@@ -84,7 +84,7 @@ fn table(head: &[String], align: &[Align], rows: &[Vec<String>]) -> Div {
             Align::Right => d.justify_end(),
         };
         if headrow {
-            d.child(label(os_ui::md::inline(s).0.to_uppercase(), ink2()))
+            d.child(label(os_ui::md::inline(s).0, ink2()))
         } else {
             d.child(text(s, 13.5, 20.0, ink(), FontWeight::NORMAL))
         }
@@ -118,7 +118,7 @@ fn block(b: &Block, n: usize) -> gpui::AnyElement {
             .text_size(px(11.0))
             .line_height(px(16.0))
             .text_color(ink2())
-            .child(os_ui::md::inline(t).0.to_uppercase())
+            .child(os_ui::md::inline(t).0)
             .into_any_element(),
         Block::Heading(_, t) => div().pt(px(8.0)).child(text(t, BODY, LEADING, ink(), FontWeight::SEMIBOLD)).into_any_element(),
         Block::Para(t) => text(t, BODY, LEADING, ink(), FontWeight::NORMAL).into_any_element(),

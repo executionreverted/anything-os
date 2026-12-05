@@ -203,7 +203,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             .hover(move |s| s.opacity(0.85))
             .active(move |s| s.opacity(0.7))
             .when(failed, |d| d.child(div().size(px(5.0)).rounded_full().bg(style::red()))) // red: NEEDS-YOU
-            .child(div().font_family(style::mono()).text_size(px(10.0)).text_color(if ink { pal.bg } else { pal.fg }).child(self.upper(&label)))
+            .child(div().font_family(style::mono()).text_size(px(10.0)).text_color(if ink { pal.bg } else { pal.fg }).child(self.sentence(&label)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this: &mut H, _e, _w, cx| {
@@ -315,7 +315,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             let text = div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(if done { pal.muted } else { pal.fg }).child(main);
             row = row.child(if done { text.line_through() } else { text });
             for t in rest {
-                row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.upper(&t)));
+                row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.sentence(&t)));
             }
             if delete {
                 let (artifact, id) = (artifact.clone(), format!("rec-{path}-{i}-del"));
@@ -382,7 +382,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             let mut row = div().id(SharedString::from(id.clone())).h(px(RECORD_ROW)).flex().items_center().gap(px(10.0)).rounded(px(6.0));
             row = row.child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(style::size::BODY)).text_color(pal.fg).child(main));
             for t in rest {
-                row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.upper(&t)));
+                row = row.child(div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(self.sentence(&t)));
             }
             if let Some(remove) = rec.get("remove").and_then(|r| ops::parse_row(r).ok()) {
                 let (artifact, id) = (artifact.clone(), format!("{id}-del"));
@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn record_fields_read_well() {
-        assert_eq!(shown("ts", &json!(1000), 1300.0, crate::Lang::En), "5 MIN AGO");
+        assert_eq!(shown("ts", &json!(1000), 1300.0, crate::Lang::En), "5 min ago");
         assert_eq!(shown("done", &json!(true), 0.0, crate::Lang::En), "✓");
         assert_eq!(shown("note", &json!("5 km"), 0.0, crate::Lang::En), "5 km");
     }

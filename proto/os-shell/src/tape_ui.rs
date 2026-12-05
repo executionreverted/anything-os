@@ -15,7 +15,7 @@
 //! The tracks are bucketed when the span or the data changes, never per frame; nothing animates and
 //! nothing runs while the Tape is closed.
 use crate::fx::Fx;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::island::Target;
 use crate::tape::{self, Span, Tracks, Zoom, COLS};
 use crate::{i18n, style, Shell};
@@ -510,7 +510,7 @@ impl Shell {
         if !tp.open || now - tp.head < NOW_SLACK {
             return None;
         }
-        let text = format!("{} {}", i18n::t("tape_rewind"), stamp_label(tp.head, now)).upper();
+        let text = format!("{} {}", i18n::t("tape_rewind"), stamp_label(tp.head, now)).sentence();
         Some(
             div()
                 .absolute()
@@ -547,12 +547,12 @@ impl Shell {
         let live = now - tp.head < NOW_SLACK;
         let readout = if live { format!("{} · {}", tape::hm(tp.head), i18n::t("tape_now")) } else { format!("{} · {}", tape::hm(tp.head), ago(now - tp.head)) };
         let mid = if tp.query.is_empty() {
-            div().flex_1().min_w_0().flex().items_center().gap(px(14.0)).child(mono(11.0, style::muted(), day_label(tp.head, now).upper())).when_some(tp.sel, |d, (a, b)| {
-                d.child(mono(11.0, style::text(), format!("{} {}–{}", i18n::t("tape_range"), tape::hm(a), tape::hm(b)).upper()))
+            div().flex_1().min_w_0().flex().items_center().gap(px(14.0)).child(mono(11.0, style::muted(), day_label(tp.head, now).sentence())).when_some(tp.sel, |d, (a, b)| {
+                d.child(mono(11.0, style::text(), format!("{} {}–{}", i18n::t("tape_range"), tape::hm(a), tape::hm(b)).sentence()))
             })
             .when_some(snap_label, |d, l| d.child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::faint()).child(l)))
         } else {
-            let found = if tp.hits.is_empty() { i18n::t("launcher_no_match").upper() } else { format!("{}/{}", tp.hit + 1, tp.hits.len()) };
+            let found = if tp.hits.is_empty() { i18n::t("launcher_no_match").sentence() } else { format!("{}/{}", tp.hit + 1, tp.hits.len()) };
             let what = tp.hits.get(tp.hit).map(|h| h.entry.title.clone()).unwrap_or_default();
             div()
                 .flex_1()
@@ -603,7 +603,7 @@ impl Shell {
             .gap(px(14.0))
             .child(div().w(px(LABEL_W - 14.0)).flex().items_center().child(icon(Icon::Clock, 13.0, style::faint())))
             .child(div().flex_none().size(px(8.0)).bg(style::accent()))
-            .child(mono(14.0, style::text(), readout.upper()))
+            .child(mono(14.0, style::text(), readout.sentence()))
             .child(mid)
             .when(tp.paused, |d| d.child(mono(10.0, style::faint(), i18n::t("tl_paused").to_string())))
             .child(mono(9.0, style::faint(), i18n::t("tape_keys").to_string()))
@@ -653,7 +653,7 @@ impl Shell {
                     .w(relative(col_x(r.b - r.a)))
                     .bg(app_shade(&r.key))
                     .overflow_hidden()
-                    .when(w > 44.0, |d| d.pl(px(4.0)).flex().items_center().child(mono(9.0, style::bg(), name.upper()))),
+                    .when(w > 44.0, |d| d.pl(px(4.0)).flex().items_center().child(mono(9.0, style::bg(), name.sentence()))),
             );
         }
         // AGENT: blue diamonds, a count when there are several.
@@ -746,7 +746,7 @@ impl Shell {
         }
         if empty {
             lanes = lanes.child(
-                div().absolute().top(px(RULER_H)).left_0().right_0().h(px(h_all - RULER_H)).flex().items_center().justify_center().child(mono(10.0, style::faint(), i18n::t("tape_empty").upper())),
+                div().absolute().top(px(RULER_H)).left_0().right_0().h(px(h_all - RULER_H)).flex().items_center().justify_center().child(mono(10.0, style::faint(), i18n::t("tape_empty").sentence())),
             );
         }
         if span.contains(tp.head) || tp.head == span.to {

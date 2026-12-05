@@ -5,7 +5,7 @@
 use crate::fit::{fit, Style};
 use crate::page::{Ink, Mark, Page, Paint, Rect, Role};
 use crate::picture::Pictures;
-use os_genui::{chart, glyph, pattern, shape, upper, Lang, Measure};
+use os_genui::{chart, glyph, pattern, sentence, shape, Lang, Measure};
 use os_ui::dotmatrix;
 use serde_json::Value;
 use std::path::Path;
@@ -34,8 +34,8 @@ impl<'a> Composer<'a> {
         Self { m, page, src }
     }
 
-    pub fn upper(&self, s: &str) -> String {
-        upper(s, self.src.lang)
+    pub fn sentence(&self, s: &str) -> String {
+        sentence(s, self.src.lang)
     }
 
     pub fn fault(&mut self, line: String) {
@@ -54,9 +54,9 @@ impl<'a> Composer<'a> {
         used
     }
 
-    /// A mono uppercase label.
+    /// A mono sentence-case label.
     pub fn label(&mut self, area: Rect, text: &str, size: f32, ink: Ink) -> Rect {
-        let text = self.upper(text);
+        let text = self.sentence(text);
         self.text(Role::Label, area, &text, Style::new(size, 400, true, 1), ink)
     }
 

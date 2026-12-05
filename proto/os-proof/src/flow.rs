@@ -267,7 +267,7 @@ fn place(c: &mut Composer, el: &Value, x: f32, y: &mut f32, width: f32, bottom: 
             if let (Some(first), Some(last)) = (labels.first(), labels.last()) {
                 c.label(at(h + 6.0 * k, 16.0 * k), first, size::LABEL * k, Ink::Faint);
                 if labels.len() > 1 {
-                    let lw = c.m.advance(&c.upper(last), size::LABEL * k, 400, true);
+                    let lw = c.m.advance(&c.sentence(last), size::LABEL * k, 400, true);
                     c.label(Rect::new(x + width - lw, *y + h + 6.0 * k, lw + 1.0, 16.0 * k), last, size::LABEL * k, Ink::Faint);
                 }
                 h += foot;

@@ -230,7 +230,7 @@ pub fn why_text(w: Why) -> String {
     }
 }
 
-/// i18n label of a note key; unknown keys (literal commands) are shown in ASCII upper case.
+/// i18n label of a note key; unknown keys (literal commands) are shown in sentence case.
 pub fn note_label(key: &str) -> String {
     const KNOWN: [&str; 21] = [
         "compacted",
@@ -255,7 +255,7 @@ pub fn note_label(key: &str) -> String {
         "needs_signin",
         "chat_failed",
     ];
-    KNOWN.iter().find(|k| **k == key).map(|k| t(k).to_string()).unwrap_or_else(|| key.to_ascii_uppercase())
+    KNOWN.iter().find(|k| **k == key).map(|k| t(k).to_string()).unwrap_or_else(|| os_ui::sentence(key))
 }
 
 /// The line icon of a tool, by its name or ACP kind.
@@ -992,10 +992,10 @@ impl Hub {
             .cursor_pointer()
             .hover(|s| s.bg(style::key()).border_color(style::edge_lit()))
             .active(|s| s.bg(style::key_hover()))
-            .tooltip(tip(name.to_ascii_uppercase()))
+            .tooltip(tip(os_ui::sentence(&name)))
             .child(icon(tool_icon(name), 12.0, ink))
             .when(!arg.is_empty(), |d| d.child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(10.5)).text_color(ink).child(arg.to_string())))
-            .when(arg.is_empty(), |d| d.child(label(name.to_ascii_uppercase(), ink)))
+            .when(arg.is_empty(), |d| d.child(label(os_ui::sentence(&name), ink)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _e, _w, cx| {
@@ -1026,7 +1026,7 @@ impl Hub {
     fn note_el(&self, it: &Item, cx: &mut Context<Self>) -> AnyElement {
         let Item::Note { id, key, arg, detail, error, ts } = it else { return div().into_any_element() };
         let mut text = if key == "command" {
-            arg.to_ascii_uppercase()
+            arg.to_string()
         } else if key == "skipped" {
             format!("{} ×{arg}", note_label(key))
         } else if arg.is_empty() {
@@ -1131,7 +1131,7 @@ impl Hub {
     fn turn_el(&self, turn: &Turn, ix: usize, harness: Harness, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let busy = !turn.done;
         let doing = turn.items.iter().rev().find_map(|i| match i {
-            Item::Tool { name, arg, .. } => Some(if arg.is_empty() { name.to_ascii_uppercase() } else { one_line(arg, 60) }),
+            Item::Tool { name, arg, .. } => Some(if arg.is_empty() { os_ui::sentence(&name) } else { one_line(arg, 60) }),
             _ => None,
         });
         let elapsed = self.chat(&(harness, self.reader.tx_key.as_ref().map(|k| k.1.clone()).unwrap_or_default())).and_then(|c| c.turn_started).map(|s| s.elapsed().as_secs());
@@ -1223,7 +1223,7 @@ impl Hub {
         let mut failed = 0;
         for it in items {
             if let Item::Tool { name, error, .. } = it {
-                let n = name.to_ascii_uppercase();
+                let n = os_ui::sentence(&name);
                 if !names.contains(&n) {
                     names.push(n);
                 }
@@ -1303,13 +1303,13 @@ impl Hub {
         let model = self.reader.transcript.as_ref().and_then(|t| t.model.clone()).or_else(|| s.model.clone());
         let mut meta: Vec<String> = Vec::new();
         if !s.project().is_empty() {
-            meta.push(s.project().to_ascii_uppercase());
+            meta.push(s.project().to_string());
         }
         if let Some(b) = &s.branch {
-            meta.push(b.to_ascii_uppercase());
+            meta.push(b.to_string());
         }
         if let Some(m) = model {
-            meta.push(m.to_ascii_uppercase());
+            meta.push(m.to_string());
         }
         meta.push(format!("{}{} {}", if s.approx { "~" } else { "" }, s.messages, t("msgs")));
         let (_, mo, d, ..) = local(s.updated_ms);
@@ -1512,7 +1512,7 @@ impl Hub {
                                     .items_center()
                                     .gap(px(12.0))
                                     .opacity(row_fade)
-                                    .when(cols.0, |d| d.child(label(s.project().to_ascii_uppercase(), style::muted()).w(px(120.0)).truncate()))
+                                    .when(cols.0, |d| d.child(label(s.project().to_string(), style::muted()).w(px(120.0)).truncate()))
                                     .when(cols.1, |d| d.child(label(format!("{count} {}", t("msgs")), style::faint()).w(px(72.0)).text_right()))
                                     .child(label(hhmm(s.updated_ms), style::muted()).w(px(44.0)).text_right()),
                             )

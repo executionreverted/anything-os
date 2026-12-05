@@ -127,7 +127,7 @@ impl Hub {
             .gap(px(10.0))
             .child(div().w(px(92.0)).flex_none().child(label(state, color)))
             .child(div().min_w_0().truncate().font_family(style::mono()).text_size(px(12.0)).text_color(style::text()).child(b.name.clone()))
-            .child(label(b.repo.to_ascii_uppercase(), style::faint()))
+            .child(label(b.repo.clone(), style::faint()))
             .when(b.procs > 0, |d| d.child(label(format!("{} {}", b.procs, t("bay_procs")), style::faint())))
             .child(div().flex_1())
             .child(label(age(b.created), style::faint()))

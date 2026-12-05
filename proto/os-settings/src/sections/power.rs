@@ -117,6 +117,6 @@ fn profile_label(name: &str) -> String {
         "performance" => i18n::t("profile_performance").to_string(),
         "balanced" => i18n::t("profile_balanced").to_string(),
         "power-saver" => i18n::t("profile_saver").to_string(),
-        other => other.to_uppercase(),
+        other => os_ui::sentence(other),
     }
 }

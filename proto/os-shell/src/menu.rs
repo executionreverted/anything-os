@@ -9,7 +9,7 @@
 //! two steps), its rows sharing one highlight slab that slides to the hovered row (SLAB). A danger
 //! row turns red only while hovered (R3). Dock menus (orb, app keys) are the Island's top segment.
 use crate::fx::Fx;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::island::{slab_el, Slab, Target};
 use crate::{apps, desktop::Part, i18n, style, Shell};
 use gpui::{div, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem, Context, MouseButton};
@@ -652,7 +652,7 @@ impl Shell {
         let hover = m.hover;
         let editing = m.edit.clone();
         let slab_y = m.slab.y();
-        let title = m.title.upper();
+        let title = m.title.sentence();
         let items = m.items.clone();
         let icons = items.iter().any(|it| it.icon.is_some());
         let rows: Vec<AnyElement> = items
@@ -684,7 +684,7 @@ impl Shell {
                         .text_size(px(11.0))
                         .child(div().min_w_0().truncate().child(e.text.clone()))
                         .child(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text())),
-                    None => div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.upper()),
+                    None => div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).child(it.label.sentence()),
                 };
                 div()
                     .id(gpui::SharedString::from(format!("menu-item-{i}")))

@@ -3,7 +3,7 @@
 //! drop (between folders, onto places, out to other apps, and files dropped in from them).
 use crate::config::{FolderView, View};
 use crate::fsops::{self, Entry, SortKey};
-use crate::i18n::{t, tf, Upper};
+use crate::i18n::{t, tf, Sentence};
 use crate::layout::{self, Layout, Sidebar, Toolbar, CELL_GAP, INNER, KIND_W, MODIFIED_W, NAME_LINE, SIZE_W};
 use crate::menu::Act;
 use crate::places::Location;
@@ -144,7 +144,7 @@ impl Files {
                 .border_color(if editing { style::edge_lit() } else { style::edge() })
                 .child(icon(if running { Icon::Loader } else { Icon::Search }, 14.0, style::muted()))
                 .child(div().id("search-field").flex_1().min_w_0().child(self.inputs.search.clone()).on_click(cx.listener(|this, _e, window, cx| this.open_search(window, cx))))
-                .when(self.lay.toolbar >= Toolbar::Medium, |d| d.child(label(format!("{} {}", t("in"), fsops::display_path(&s.root)).upper(), style::faint()).flex_none().max_w(px(220.0)).truncate()))
+                .when(self.lay.toolbar >= Toolbar::Medium, |d| d.child(label(format!("{} {}", t("in"), fsops::display_path(&s.root)).sentence(), style::faint()).flex_none().max_w(px(220.0)).truncate()))
                 .child(
                     self.tool("search-mode", if content { Icon::TextSearch } else { Icon::FileSearch }, if content { "search_content" } else { "search_names" }, true, true)
                         .size(px(24.0))
@@ -999,7 +999,7 @@ impl Files {
                         .border_color(g.edge_lit)
                         .child(div().absolute().top_0().left(px(style::RADIUS)).right(px(style::RADIUS)).h(px(1.0)).bg(g.bevel_l))
                         .child(icon(Icon::Sparkles, 16.0, style::text()))
-                        .child(label(format!("{} {}", t("ask_about"), what).upper(), style::muted()).flex_none().max_w(px(if inset > 0.0 { 200.0 } else { 90.0 })).truncate())
+                        .child(label(format!("{} {}", t("ask_about"), what).sentence(), style::muted()).flex_none().max_w(px(if inset > 0.0 { 200.0 } else { 90.0 })).truncate())
                         .child(div().flex_1().min_w_0().child(self.inputs.ask.clone()))
                         .child(label("ENTER", style::faint())),
                 ),

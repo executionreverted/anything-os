@@ -8,7 +8,7 @@
 use super::panels::{nothing, Rows, HEAD, ROW};
 use super::ui::{label, line, value};
 use super::wstabs::hue_mark;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::tilehist::{Kind, Row, Who};
 use crate::topbar::{Bar, Snap};
 use crate::{i18n, style};
@@ -71,7 +71,7 @@ impl Bar {
             .items_center()
             .gap(px(10.0))
             .child(hue_mark(tab))
-            .child(value(tab.label.upper(), style::text()))
+            .child(value(tab.label.sentence(), style::text()))
             .child(label(i18n::t("th_title"), style::muted()));
         let (wu, wr) = (name.clone(), name.clone());
         let keys = div()

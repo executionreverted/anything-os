@@ -99,7 +99,7 @@ impl Settings {
             },
         };
         match id {
-            "display_mode" => Ctl::Open(format!("{}×{} {:.0} HZ", m.width, m.height, m.refresh)),
+            "display_mode" => Ctl::Open(format!("{}×{} {:.0} Hz", m.width, m.height, m.refresh)),
             "display_scale" => Ctl::Open(format!("{}×", sys::fmt_scale(m.scale))),
             _ => Ctl::Hidden,
         }
@@ -160,7 +160,7 @@ impl Settings {
             let rate_seg = ui::segmented().children(rates.into_iter().map(|r| {
                 let n = name.clone();
                 let on = (r - pick.rate).abs() < 0.05;
-                ui::segment(SharedString::from(format!("rate-{mi}-{r:.2}")), format!("{r:.0} HZ"), on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                ui::segment(SharedString::from(format!("rate-{mi}-{r:.2}")), format!("{r:.0} Hz"), on).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.pick_display(n.clone(), Pick { rate: r, ..pick }, cx);
                     cx.notify();
                 }))
@@ -188,7 +188,7 @@ impl Settings {
                             .items_start()
                             .gap(px(28.0))
                             .child(value_block(i18n::t("resolution"), ui::dots(&format!("{}", m.width), 3.0), format!("{}×{}", m.width, m.height)))
-                            .child(value_block(i18n::t("refresh_rate"), ui::dots(&format!("{:.0}", m.refresh), 3.0), "HZ".into()))
+                            .child(value_block(i18n::t("refresh_rate"), ui::dots(&format!("{:.0}", m.refresh), 3.0), "Hz".into()))
                             .child(value_block(i18n::t("scale"), ui::dots(&sys::fmt_scale(m.scale), 3.0), String::new())),
                     )
                     .child(super::row(i18n::t("resolution"), res_seg))

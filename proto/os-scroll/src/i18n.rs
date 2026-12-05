@@ -28,14 +28,14 @@ pub fn lang() -> Lang {
 
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
-        "close" => ("CLOSE", "KAPAT"),
-        "pin" => ("PIN TO KEEP", "SAKLAMAK İÇİN SABİTLE"),
-        "unpin" => ("UNPIN", "SABİTLEMEYİ KALDIR"),
-        "files" => ("SHOW IN FILES", "DOSYALAR'DA GÖSTER"),
-        "copy" => ("COPY MARKDOWN", "MARKDOWN'I KOPYALA"),
-        "copied" => ("COPIED", "KOPYALANDI"),
-        "updated" => ("UPDATED", "GÜNCELLENDİ"),
-        "today" => ("TODAY", "BUGÜN"),
+        "close" => ("Close", "Kapat"),
+        "pin" => ("PIN to keep", "Saklamak için sabitle"),
+        "unpin" => ("Unpin", "Sabitlemeyi kaldır"),
+        "files" => ("Show in files", "Dosyalar'da göster"),
+        "copy" => ("Copy markdown", "Markdown'ı kopyala"),
+        "copied" => ("Copied", "Kopyalandı"),
+        "updated" => ("Updated", "Güncellendi"),
+        "today" => ("Today", "Bugün"),
         "gone" => ("This document is no longer there.", "Bu belge artık yok."),
         "usage" => ("usage: os-scroll <artifact-id>", "kullanım: os-scroll <artifact-id>"),
         "title" => ("Scroll", "Parşömen"),

@@ -6,7 +6,7 @@
 //! panel). The open input sits on a dark scrim with a soft light spilling from it down to the bottom of
 //! the screen. The dock, open or closed, takes dropped files. Also the caption model.
 use crate::fx::Fx;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::desktop::pixels;
 use crate::island::{self, Placed, Slot, Strip, Target, Top};
 use crate::mention::{display_path, Pick};
@@ -494,7 +494,7 @@ impl Shell {
             } else {
                 name.to_string()
             }
-            .upper();
+            .sentence();
             row_w += width(&text);
             let minimized = w.minimized();
             chips.push(
@@ -649,7 +649,7 @@ impl Shell {
                     .hover(|s| s.bg(style::key_hover()));
                 let row = match pick {
                     Pick::Tile { id, title } => row
-                        .child(mono(12.0, style::text(), format!("@{}", title.upper())).min_w_0().truncate())
+                        .child(mono(12.0, style::text(), format!("@{}", title.sentence())).min_w_0().truncate())
                         .child(mono(10.0, style::faint(), id).flex_none()),
                     Pick::Path(f) => {
                         let parent = f.path.parent().map(|p| display_path(p, &home)).unwrap_or_default();

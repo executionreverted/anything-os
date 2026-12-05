@@ -2,7 +2,7 @@
 //! is drawn (the panel's rect springs toward it).
 use super::ui::{button_row, dim, glyph, key, label, line, rule, segments, t, tf, tokens, value};
 use super::{net, power, sound, weather, Status};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::topbar::{agent_word, short, signal_level, sky_glyph, Bar, Module, Snap, PAD};
 use crate::{dotmatrix, style};
 use gpui::{canvas, div, fill, point, prelude::*, px, relative, size, AnyElement, Bounds, Context, MouseButton, MouseDownEvent};
@@ -312,7 +312,7 @@ impl Bar {
             let keys = p.profiles.iter().enumerate().map(|(i, name)| {
                 let active = p.profile.as_deref() == Some(name.as_str());
                 let shown = match t(name) {
-                    "?" => name.upper(),
+                    "?" => name.sentence(),
                     s => s.to_string(),
                 };
                 let pick = name.clone();
@@ -338,11 +338,11 @@ impl Bar {
                 r.add(ROW, row);
             }
         }
-        r.add(ROW, line(value(t("harness"), style::muted()), value(shell.harness.upper(), style::text())));
+        r.add(ROW, line(value(t("harness"), style::muted()), value(shell.harness.sentence(), style::text())));
         if let Some(effort) = &shell.effort {
             let keys = effort.options.iter().map(|(v, name)| {
                 let (shell_entity, v) = (self.shell.clone(), v.clone());
-                key(format!("ag-effort-{v}"), name.upper(), *v == effort.current).on_mouse_down(
+                key(format!("ag-effort-{v}"), name.sentence(), *v == effort.current).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
@@ -541,7 +541,7 @@ fn sky_word(code: u32) -> &'static str {
 
 fn weather_panel(w: &weather::Weather) -> Rows {
     let mut r = Rows::new();
-    let place = if w.place.is_empty() { t("weather").to_string() } else { w.place.upper() };
+    let place = if w.place.is_empty() { t("weather").to_string() } else { w.place.sentence() };
     r.add(HEAD, line(label(place, style::muted()), label(tf("updated", &w.at), style::faint())));
     let icon = sky_glyph(w.code, w.day);
     r.add(

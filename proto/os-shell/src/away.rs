@@ -25,9 +25,9 @@
 //!
 //! Lock screen. While locked, and while the ambient face is up (ambient.rs), the shell rewrites
 //! `$XDG_RUNTIME_DIR/os/lock-state` once a minute: `key=value` lines (activity, next, away, battery,
-//! net), upper-case and Pango-escaped, which hyprlock's labels read through `os-lock line <key>`. It
+//! net), Pango-escaped, which hyprlock's labels read through `os-lock line <key>`. It
 //! holds counts, never what a notification says. Unlocking removes it.
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::Target;
 use crate::notifyd::Urgency;
 use crate::{style, PromptKind, Shell};
@@ -251,7 +251,7 @@ pub(crate) fn aggregate(items: Vec<Item>, since: u64, until: u64) -> Summary {
     Summary { counts, top: ranked, all }
 }
 
-/// "47 MIN", "2 H 05 MIN".
+/// "47 min", "2 h 05 min".
 pub(crate) fn duration(secs: u64) -> String {
     let m = secs / 60;
     if m < 60 {
@@ -315,7 +315,7 @@ fn ledger_items(entries: &[crate::ledger::Entry], since: u64) -> Vec<Item> {
             Act::Reminder if fired(e) => (Kind::Reminder, i18n::t("away_reminder").to_string(), "/bell"),
             Act::Reminder if fired_texts.contains(&e.target.as_str()) => continue,
             Act::Automation | Act::Collection | Act::RecordSaved | Act::RecordDeleted => continue,
-            act => (Kind::Change, act.label().upper(), "/ledger"),
+            act => (Kind::Change, act.label().sentence(), "/ledger"),
         };
         items.push(Item { at: e.at, kind, title: clip(&e.target), detail, open: Open::Command(open.into()) });
     }
@@ -333,9 +333,9 @@ pub(crate) fn next_up(events: &[(i64, String)], reminders: &[(i64, String)], now
 /// "10:30 STANDUP", "TOMORROW 09:00 DENTIST".
 pub(crate) fn next_line(at: i64, title: &str, now: i64) -> String {
     use chrono::TimeZone;
-    let (Some(t), Some(n)) = (chrono::Local.timestamp_opt(at, 0).single(), chrono::Local.timestamp_opt(now, 0).single()) else { return title.upper() };
+    let (Some(t), Some(n)) = (chrono::Local.timestamp_opt(at, 0).single(), chrono::Local.timestamp_opt(now, 0).single()) else { return title.sentence() };
     let day = if t.date_naive() != n.date_naive() { format!("{} ", i18n::t("away_tomorrow")) } else { String::new() };
-    format!("{day}{} {}", t.format("%H:%M"), title.upper())
+    format!("{day}{} {}", t.format("%H:%M"), title.sentence())
 }
 
 // ----- the shell's side ----------------------------------------------------------------------------
@@ -618,7 +618,7 @@ impl Shell {
                     _ => Kind::Note,
                 },
                 title: clip(&n.summary),
-                detail: n.app.upper(),
+                detail: n.app.sentence(),
                 open: Open::Command("/bell".into()),
             })
             .collect();
@@ -777,8 +777,8 @@ impl Shell {
             Reading::Live => None,
         };
         Some(match reading {
-            Some(r) => format!("{} · {r}", a.title.upper()),
-            None => a.title.upper(),
+            Some(r) => format!("{} · {r}", a.title.sentence()),
+            None => a.title.sentence(),
         })
     }
 
@@ -796,7 +796,7 @@ impl Shell {
         let st = hub.read();
         let bat = st.power.as_ref().map(|p| if p.charging { format!("{} · {}", i18n::tf("away_battery", p.percent), i18n::t("away_charging")) } else { i18n::tf("away_battery", p.percent) });
         let net = st.net.as_ref().map(|n| match &n.link {
-            crate::bar::net::Link::Wifi { ssid, .. } => format!("WI-FI {}", ssid.upper()),
+            crate::bar::net::Link::Wifi { ssid, .. } => format!("Wi-Fi {ssid}"),
             crate::bar::net::Link::Wired(_) => i18n::t("away_wired").to_string(),
             crate::bar::net::Link::None => i18n::t("away_no_net").to_string(),
         });
@@ -968,7 +968,7 @@ impl Shell {
 }
 
 fn clip_detail(d: &str) -> String {
-    let d = d.upper();
+    let d = d.sentence();
     if d.chars().count() > 22 {
         format!("{}…", d.chars().take(21).collect::<String>())
     } else {
@@ -1085,7 +1085,7 @@ mod tests {
     fn counts_line_names_only_what_is_there() {
         let c = Counts { notes: 3, needs_you: 1, agent: 2, ..Counts::default() };
         if i18n::lang() == Lang::En {
-            assert_eq!(c.line(), "NOTIFICATIONS 3 · NEEDS YOU 1 · AGENT 2");
+            assert_eq!(c.line(), "Notifications 3 · Needs you 1 · Agent 2");
         }
         assert_eq!(Counts::default().line(), "");
     }
@@ -1093,8 +1093,8 @@ mod tests {
     #[test]
     fn durations() {
         if i18n::lang() == Lang::En {
-            assert_eq!(duration(47 * 60 + 30), "47 MIN");
-            assert_eq!(duration(125 * 60), "2 H 05 MIN");
+            assert_eq!(duration(47 * 60 + 30), "47 min");
+            assert_eq!(duration(125 * 60), "2 h 05 min");
         }
     }
 

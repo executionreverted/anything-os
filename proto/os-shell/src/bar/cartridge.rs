@@ -16,7 +16,7 @@
 //! The shelf's dropdown and the card's actions (duplicate, accept, dismiss) are the bar's (`impl Bar`).
 use super::panels::{Rows, HEAD, LABEL_H, ROW};
 use super::ui::{button_row, icon_key, label, line, value};
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::topbar::{key_frame, short, Bar, Module, Snap};
 use crate::workspaces::{SavedDef, WsDef};
 use crate::style;
@@ -33,7 +33,7 @@ const SLOTS: std::ops::RangeInclusive<i64> = 1..=9;
 /// A cartridge's label: the workspace's name (no number); none on an inactive cartridge when the bar is
 /// crowded (the logo alone, the name as its tooltip).
 pub(crate) fn sticker(label: &str, compact: bool) -> Option<String> {
-    (!compact).then(|| label.upper())
+    (!compact).then(|| label.sentence())
 }
 
 /// More cartridges than this: the inactive ones show only their logo.
@@ -149,7 +149,7 @@ pub(crate) fn card(d: &WsDef, label: &str, rules: &WsRules, active: bool, free: 
     if free.is_some() {
         keys.push(CardKey::Duplicate);
     }
-    Card { title: label.upper(), brief, pinned: d.pinned.len(), facts, keys }
+    Card { title: label.sentence(), brief, pinned: d.pinned.len(), facts, keys }
 }
 
 /// The lowest number 1-9 no definition (in the bar or on the shelf) and no window uses.
@@ -453,7 +453,7 @@ fn shelf_row(c: &ShelfCart, keys: AnyElement) -> AnyElement {
         .items_center()
         .gap(px(10.0))
         .child(shelf_logo(c))
-        .child(value(c.label.upper(), ink))
+        .child(value(c.label.sentence(), ink))
         .when(!c.brief.trim().is_empty(), |d| d.child(div().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::muted()).child(short(c.brief.trim(), 44))));
     line(left, keys).into_any_element()
 }
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn stickers() {
-        assert_eq!(sticker("Home", false).as_deref(), Some("HOME"), "the name, no number");
+        assert_eq!(sticker("Home", false).as_deref(), Some("Home"), "the name, no number");
         assert_eq!(sticker("Focus", true), None, "crowded: the logo alone");
     }
 
@@ -511,7 +511,7 @@ mod tests {
     fn the_card_shows_intent_rules_apps_and_keys() {
         let r = ws_rules(&rules(), "focus", describe::Lang::En, &|_| None);
         let c = card(&def("Deep work on os-shell.\n  Silence everything."), "Focus", &r, false, Some(5));
-        assert_eq!(c.title, "FOCUS");
+        assert_eq!(c.title, "Focus");
         assert_eq!(c.brief.as_deref(), Some("Deep work on os-shell. Silence everything."), "plain text on one line");
         let labels: Vec<&str> = c.facts.iter().map(|(k, _)| *k).collect();
         assert_eq!(labels, ["card_schedule", "card_dnd", "card_on_entry", "card_apps"]);

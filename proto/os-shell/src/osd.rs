@@ -9,7 +9,7 @@
 //! A workspace switch that did not come from the bar's tabs (keys, a window raised elsewhere) shows the
 //! workspace's glyph on its plate hue, its name, its counts and a chevron on the side it slid in from,
 //! for `HINT` (the tab already says it after a click).
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::Target;
 use crate::{style, Shell};
 use gpui::{div, prelude::*, px, relative, AnyElement};
@@ -236,7 +236,7 @@ impl Shell {
         }
         let tab = self.ws_tabs().into_iter().find(|t| t.index == id);
         let (mark, name) = match &tab {
-            Some(t) => (crate::bar::wstabs::mark_of(&t.icon, &t.name, id), t.label.upper()),
+            Some(t) => (crate::bar::wstabs::mark_of(&t.icon, &t.name, id), t.label.sentence()),
             None => (crate::bar::wstabs::mark_of("", "", id), format!("{} {id}", i18n::t("workspace"))),
         };
         let windows = self.ws.active.view().on(id).len();
@@ -288,7 +288,7 @@ impl Shell {
                 let Some(t) = o.track.as_ref() else { return div().into_any_element() };
                 row.child(icon(if t.playing { Icon::Play } else { Icon::Pause }, 14.0, style::text()))
                     .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t.title.clone()))
-                    .when(!t.artist.is_empty(), |r| r.child(mono(style::muted(), t.artist.upper()).max_w(px(32.0 * MONO_10)).truncate()))
+                    .when(!t.artist.is_empty(), |r| r.child(mono(style::muted(), t.artist.sentence()).max_w(px(32.0 * MONO_10)).truncate()))
                     .into_any_element()
             }
             Kind::Workspace => {

@@ -16,9 +16,9 @@ impl Harness {
     /// Keycap text. Product names stay untranslated.
     pub fn cap(self) -> &'static str {
         match self {
-            Harness::Claude => "CLAUDE",
-            Harness::Codex => "CODEX",
-            Harness::OpenCode => "OPENCODE",
+            Harness::Claude => "Claude",
+            Harness::Codex => "Codex",
+            Harness::OpenCode => "OpenCode",
             Harness::Os => "OS",
         }
     }

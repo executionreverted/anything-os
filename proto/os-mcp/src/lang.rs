@@ -52,20 +52,18 @@ pub fn footer() -> String {
     format!("LANG: {}", ui_lang())
 }
 
-/// Uppercase for labels. Turkish maps i→İ and ı→I first (os_ui's i18n rule; os-mcp links no GPUI).
-pub fn upper(s: &str, lang: &str) -> String {
-    if lang == "tr" {
-        s.chars().map(|c| match c {
-            'i' => 'İ',
-            'ı' => 'I',
-            c => c,
-        }).collect::<String>().to_uppercase()
-    } else {
-        s.to_uppercase()
-    }
+/// Sentence case for labels: the first letter capital. Turkish maps i→İ first (os-mcp links no GPUI).
+pub fn sentence(s: &str, lang: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else { return String::new() };
+    let head = match first {
+        'i' if lang == "tr" => "İ".to_string(),
+        c => c.to_uppercase().to_string(),
+    };
+    head + chars.as_str()
 }
 
-/// The label of a narrative beat (hook, tension, evidence, turn, close) in a deck's language, uppercased.
+/// The label of a narrative beat (hook, tension, evidence, turn, close) in a deck's language, in sentence case.
 /// None for anything that is not a beat.
 pub fn beat_label(beat: &str, lang: &str) -> Option<String> {
     const BEATS: &[(&str, &str, &str)] = &[
@@ -76,7 +74,7 @@ pub fn beat_label(beat: &str, lang: &str) -> Option<String> {
         ("close", "close", "kapanış"),
     ];
     let (_, en, tr) = BEATS.iter().find(|(key, _, _)| *key == beat.trim().to_lowercase())?;
-    Some(upper(if lang == "tr" { tr } else { en }, lang))
+    Some(sentence(if lang == "tr" { tr } else { en }, lang))
 }
 
 #[cfg(test)]
@@ -89,12 +87,12 @@ mod tests {
     }
 
     #[test]
-    fn turkish_uppercase_keeps_the_dots() {
-        assert_eq!(super::upper("bilgi ılık", "tr"), "BİLGİ ILIK");
-        assert_eq!(super::upper("bilgi", "en"), "BILGI");
-        assert_eq!(super::beat_label("Tension", "tr").as_deref(), Some("GERİLİM"));
-        assert_eq!(super::beat_label("evidence", "tr").as_deref(), Some("KANIT"));
-        assert_eq!(super::beat_label("hook", "en").as_deref(), Some("HOOK"));
+    fn sentence_case_keeps_the_turkish_dot() {
+        assert_eq!(super::sentence("iyi ılık", "tr"), "İyi ılık");
+        assert_eq!(super::sentence("bilgi", "en"), "Bilgi");
+        assert_eq!(super::beat_label("Tension", "tr").as_deref(), Some("Gerilim"));
+        assert_eq!(super::beat_label("evidence", "tr").as_deref(), Some("Kanıt"));
+        assert_eq!(super::beat_label("hook", "en").as_deref(), Some("Hook"));
         assert_eq!(super::beat_label("intro", "en"), None);
     }
 }

@@ -661,7 +661,7 @@ pub fn blend(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 /// Type scale (px): 10 / 12 / 14 / 18 / 24 / 40 / 64 / 96. Everything uses one of these roles.
 pub mod size {
-    /// LABEL: mono, uppercase.
+    /// LABEL: mono, sentence case.
     pub const LABEL: f32 = 10.0;
     /// SMALL: secondary lines, captions.
     pub const SMALL: f32 = 12.0;

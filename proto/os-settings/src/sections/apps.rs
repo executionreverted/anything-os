@@ -35,7 +35,7 @@ impl Settings {
         if k.apps.is_empty() {
             return Ctl::Off(i18n::t("no_apps").to_string());
         }
-        Ctl::Choice(k.apps.iter().map(|a| (a.id.clone(), a.name.to_uppercase())).collect(), k.current.clone())
+        Ctl::Choice(k.apps.iter().map(|a| (a.id.clone(), a.name.clone())).collect(), k.current.clone())
     }
 
     pub(super) fn apps_set(&mut self, id: &'static str, v: Val, cx: &mut Context<Self>) {

@@ -7,7 +7,7 @@
 use crate::bind::instant;
 use crate::props;
 use crate::render::Ren;
-use crate::text::{countdown, months, relative, upper, weekday_initials, weekdays, word, Lang, Word};
+use crate::text::{countdown, months, relative, sentence, weekday_initials, weekdays, word, Lang, Word};
 use crate::GenuiHost;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use gpui::{div, prelude::*, px, AnyElement};
@@ -29,7 +29,7 @@ pub(crate) fn countdown_metric(el: &Value, now: NaiveDateTime, lang: Lang) -> Va
         None => ("…".to_string(), String::new(), String::new()),
         Some(s) if s <= 0 => {
             let done = props::text(el, "done");
-            let line = if done.is_empty() { relative(-s, lang) } else { upper(&done, lang) };
+            let line = if done.is_empty() { relative(-s, lang) } else { sentence(&done, lang) };
             ("0:00".to_string(), String::new(), line)
         }
         Some(s) => {
@@ -325,15 +325,15 @@ mod tests {
     fn countdown_turns_into_a_metric() {
         let el = json!({ "type": "Countdown", "props": { "to": "2026-12-03T16:40", "label": "launch" } });
         let m = countdown_metric(&el, at("2026-12-03T14:35"), Lang::En);
-        assert_eq!((m["props"]["value"].as_str(), m["props"]["delta"].as_str()), (Some("2:05"), Some("IN 2 H 05 MIN")));
+        assert_eq!((m["props"]["value"].as_str(), m["props"]["delta"].as_str()), (Some("2:05"), Some("In 2 h 05 min")));
         assert_eq!(m["props"]["readout"], true, "a countdown is a live readout: dot-matrix numerals");
         let tr = countdown_metric(&el, at("2026-12-03T14:35"), Lang::Tr);
-        assert_eq!(tr["props"]["delta"], "2 SA 05 DK SONRA");
+        assert_eq!(tr["props"]["delta"], "2 sa 05 dk sonra");
         let far = countdown_metric(&el, at("2026-11-30T12:00"), Lang::En);
-        assert_eq!((far["props"]["value"].as_str(), far["props"]["unit"].as_str()), (Some("3"), Some("D")));
+        assert_eq!((far["props"]["value"].as_str(), far["props"]["unit"].as_str()), (Some("3"), Some("d")));
         let done = json!({ "type": "Countdown", "props": { "to": "2026-12-03T14:00", "done": "live" } });
         let past = countdown_metric(&done, at("2026-12-03T14:35"), Lang::Tr);
-        assert_eq!((past["props"]["value"].as_str(), past["props"]["delta"].as_str()), (Some("0:00"), Some("LİVE")));
+        assert_eq!((past["props"]["value"].as_str(), past["props"]["delta"].as_str()), (Some("0:00"), Some("Live")));
         let missing = countdown_metric(&json!({ "type": "Countdown", "props": { "to": "…" } }), at("2026-12-03T14:35"), Lang::En);
         assert_eq!(missing["props"]["value"], "…");
     }

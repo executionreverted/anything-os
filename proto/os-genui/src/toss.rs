@@ -1,6 +1,6 @@
 //! A tossed coin and rolled dice, drawn in dots (a Cells element with `toss`, cells.rs).
 //!
-//!   {"type": "Cells", "props": {"toss": "coin", "face": "H", "word": "HEADS", "at": "{{state.at}}"}}
+//!   {"type": "Cells", "props": {"toss": "coin", "face": "H", "word": "Heads", "at": "{{state.at}}"}}
 //!   {"type": "Cells", "props": {"toss": "dice", "face": "{{= [state.a, state.b]}}", "at": "{{state.at}}"}}
 //!
 //! `at` is when the toss happened (unix seconds, the key's `=now`); from then the coin spins edge-on

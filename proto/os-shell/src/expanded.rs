@@ -8,7 +8,7 @@
 //! The same panel shows a tile's Info (info.rs) when `info` is set: the morph, scrim and close are shared.
 use crate::canvas::Palette;
 use crate::desktop::{pixels, Desktop};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
 use os_ui::icons::{icon, tip, Icon};
@@ -321,7 +321,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.fg).child(title.upper()))
+                    .child(div().font_family(style::mono()).text_size(px(12.0)).text_color(pal.fg).child(title.sentence()))
                     .child(keys),
             )
             .child(div().h(px(1.0)).w_full().bg(pal.rule).opacity(content_alpha))

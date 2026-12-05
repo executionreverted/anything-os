@@ -3,7 +3,7 @@
 //! The user's layout (order, sizes and the cells tiles were dropped on) lives in ~/artifacts/.layout.json
 //! and wins over the agent's.
 //! Component rendering itself lives in os-genui; this file supplies what it needs from the shell.
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::menu::{Action, Item};
 use crate::Shell;
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Window};
@@ -691,7 +691,7 @@ impl GenuiHost for Shell {
                     i.set_max_rows(1, cx);
                 }
                 // The text menu's agent item: the selection goes to the composer, the tile as a reference.
-                i.on_ask(crate::i18n::t("m_ask_selection").upper(), move |text, _window, cx| {
+                i.on_ask(crate::i18n::t("m_ask_selection").sentence(), move |text, _window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
                         shell.refer(&artifact);
                         shell.run_action(Action::Ask(format!("\"{}\" ", text.trim())), cx);

@@ -3,7 +3,7 @@
 //! outside · Review, agent proposal · Review, consent mismatch, failures, the composer's closing
 //! sentence, and the host of a workspace tile's link before it opens). Notice actions run off the UI
 //! thread (workspaces.rs).
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::workspaces::{os_ws, Notice, NoticeKind};
 use crate::{apps, i18n, style, Shell};
 use gpui::{div, point, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
@@ -272,14 +272,14 @@ impl Shell {
                     .text_size(px(10.0))
                     .text_color(if on { style::bg() } else { style::text() })
                     .cursor_pointer()
-                    .child(value_label(v).upper())
+                    .child(value_label(v).sentence())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _e, _w, cx| {
                             if let Err(e) = crate::ctl::set_consent(&key_name, &value) {
                                 log::warn!("[ws] consent: {e}");
                             }
-                            this.show_caption(i18n::t("setting"), &format!("{} → {}", i18n::t(lookup(&key_name)).upper(), value_label(&value).upper()), false, 3.0);
+                            this.show_caption(i18n::t("setting"), &format!("{} → {}", i18n::t(lookup(&key_name)).sentence(), value_label(&value).sentence()), false, 3.0);
                             cx.notify();
                         }),
                     )
@@ -289,7 +289,7 @@ impl Shell {
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t(label).upper()))
+                .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t(label).sentence()))
                 .child(div().flex().gap(px(6.0)).children(keys))
         });
         div()
@@ -600,7 +600,7 @@ impl Shell {
                             .child(text),
                     )
                     .children(diff)
-                    .when(l.empty_diff, |d| d.child(div().flex_none().h(px(DIFF_ROW)).font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_no_change").upper())))
+                    .when(l.empty_diff, |d| d.child(div().flex_none().h(px(DIFF_ROW)).font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(i18n::t("ws_no_change").sentence())))
                     .children(error_rows)
                     .when(l.keys, |d| d.child(div().flex_none().h(px(KEY_H)).flex().gap(px(6.0)).children(keys)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|_this, _e, _w, cx| cx.stop_propagation()));

@@ -483,8 +483,8 @@ impl Hub {
                 .border_color(if open { style::edge_lit() } else { style::edge() })
                 .cursor_pointer()
                 .hover(|s| s.bg(style::key()))
-                .tooltip(tip(p.name.to_uppercase()))
-                .child(div().max_w(px(200.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(p.current_name().to_uppercase()))
+                .tooltip(tip(os_ui::sentence(&p.name)))
+                .child(div().max_w(px(200.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::muted()).child(os_ui::sentence(&p.current_name())))
                 .child(icon(Icon::ChevronDown, 12.0, style::faint()))
                 .on_mouse_down(
                     MouseButton::Left,

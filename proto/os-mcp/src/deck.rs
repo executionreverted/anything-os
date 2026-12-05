@@ -213,7 +213,7 @@ fn outline(id: &str, args: &Value) -> Outcome {
     history::push(id, "replaced by create_deck outline")?;
     artifact::write_deck(id, &deck)?;
     write_tile(id, &deck)?;
-    let send = |label: &str, what: &str| json!({ "key": label, "send": format!("{}: {what}", label.replace('_', " ").to_uppercase()) });
+    let send = |label: &str, what: &str| json!({ "key": label, "send": format!("{}: {what}", lang::sentence(&label.replace('_', " "), &deck_lang)) });
     inbox::offer(
         &format!("deck-{id}"),
         title,
@@ -527,8 +527,8 @@ mod tests {
             "arc": ["hook: a", "tension: b", "evidence: c", "turn: d", "close: e"],
             "slides": [{ "title": "Bir" }, { "title": "İki" }, { "title": "Üç" }, { "title": "Dört" }, { "title": "Beş" }] });
         let items = tile_items(&deck);
-        assert_eq!(items, ["KANCA: Bir", "GERİLİM: İki", "KANIT: Üç", "DÖNÜŞ: Dört", "KAPANIŞ: Beş"]);
+        assert_eq!(items, ["Kanca: Bir", "Gerilim: İki", "Kanıt: Üç", "Dönüş: Dört", "Kapanış: Beş"]);
         let en = json!({ "phase": "outline", "lang": "en", "arc": ["hook: a"], "slides": [{ "title": "One" }] });
-        assert_eq!(tile_items(&en), ["HOOK: One"]);
+        assert_eq!(tile_items(&en), ["Hook: One"]);
     }
 }

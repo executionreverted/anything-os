@@ -11,7 +11,7 @@
 //! elsewhere (e.g. Windows during development) everything renders in one window.
 use crate::expanded::Expanded;
 use crate::fx::{Fx, FxEvent};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, ScrollEvent, Window};
 use std::collections::HashMap;
@@ -691,7 +691,7 @@ impl Shell {
         let b = self.desk.building.as_ref();
         let step = self.desk.agent_step().unwrap_or(0) as usize % 14;
         let lit = if step < 8 { step } else { 14 - step };
-        let title = b.and_then(|b| b.title.as_deref()).map(|t| t.upper());
+        let title = b.and_then(|b| b.title.as_deref()).map(|t| t.sentence());
         let body = b.and_then(|b| b.spec.as_ref()).map(|spec| {
             self.desk.body.set(crate::tile::body_box(d.w, d.h));
             let spec = crate::datasrc::bind(spec, None, None);

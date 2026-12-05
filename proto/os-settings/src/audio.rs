@@ -142,7 +142,7 @@ pub fn parse_pw_dump(text: &str) -> Option<Audio> {
     let v: Value = serde_json::from_str(text).ok()?;
     let objs = v.as_array()?;
     let mut defaults: HashMap<String, String> = HashMap::new();
-    let mut server = String::from("PIPEWIRE");
+    let mut server = String::from("PipeWire");
     for o in objs {
         match o["type"].as_str().unwrap_or("") {
             "PipeWire:Interface:Metadata" if o["props"]["metadata.name"].as_str() == Some("default") => {
@@ -154,7 +154,7 @@ pub fn parse_pw_dump(text: &str) -> Option<Audio> {
             }
             "PipeWire:Interface:Core" => {
                 if let Some(ver) = o["info"]["version"].as_str() {
-                    server = format!("PIPEWIRE {ver}");
+                    server = format!("PipeWire {ver}");
                 }
             }
             _ => {}
@@ -210,7 +210,7 @@ fn pulse() -> Result<Audio, CmdErr> {
     let info: Value = serde_json::from_str(&run_for("pactl", &["-f", "json", "info"], SECS)?).map_err(|e| CmdErr::Failed(format!("pactl: {e}")))?;
     let def_sink = info["default_sink_name"].as_str().unwrap_or("").to_string();
     let def_source = info["default_source_name"].as_str().unwrap_or("").to_string();
-    let server = format!("{} {}", info["server_name"].as_str().unwrap_or("pulseaudio"), info["server_version"].as_str().unwrap_or("")).trim().to_uppercase();
+    let server = format!("{} {}", info["server_name"].as_str().unwrap_or("pulseaudio"), info["server_version"].as_str().unwrap_or("")).trim().to_string();
     let mut nodes = Vec::new();
     for (what, kind, default) in
         [("sinks", Kind::Output, def_sink.as_str()), ("sources", Kind::Input, def_source.as_str()), ("sink-inputs", Kind::Playback, ""), ("source-outputs", Kind::Record, "")]
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn pw_dump() {
         let a = parse_pw_dump(PW).unwrap();
-        assert_eq!(a.server, "PIPEWIRE 1.6.12");
+        assert_eq!(a.server, "PipeWire 1.6.12");
         let outs: Vec<_> = a.of(Kind::Output).collect();
         assert_eq!(outs.len(), 2);
         assert_eq!((outs[0].name.as_str(), outs[0].is_default, outs[0].muted, outs[0].volume), ("HDMI", true, true, 100));

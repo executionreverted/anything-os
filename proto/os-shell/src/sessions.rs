@@ -18,7 +18,7 @@
 //! between turns. Right click (or F2, Delete) on a row: rename, delete (two presses, through the
 //! harness's `session delete`; never the current one), open it in the Agents app.
 use crate::fx::Fx;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::{slab_el, Slab, Target};
 use crate::{apps, clipboard, home_dir, session_file, style, AgentState, Pending, Role, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
@@ -722,7 +722,7 @@ impl Shell {
                 Some(Edit::Rename { .. }) => mono(10.0, style::faint(), "↵".into()).into_any_element(),
                 None => {
                     let count = e.digest.as_ref().map(|d| i18n::tf("sessions_msgs", d.n));
-                    let age = (e.at_ms > 0).then(|| clipboard::age(UNIX_EPOCH + Duration::from_millis(e.at_ms as u64)).upper());
+                    let age = (e.at_ms > 0).then(|| clipboard::age(UNIX_EPOCH + Duration::from_millis(e.at_ms as u64)).sentence());
                     div().flex_none().flex().items_center().gap(px(12.0)).children(count.map(|c| mono(10.0, style::faint(), c))).children(age.map(|a| mono(10.0, style::faint(), a))).into_any_element()
                 }
             };

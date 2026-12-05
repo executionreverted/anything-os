@@ -4,7 +4,7 @@
 //! `/switch next`; Tab / Shift+Tab inside it send next / prev, releasing the modifier sends
 //! `/switch commit` (the highlighted window is focused, or restored from the shelf) and Esc
 //! `/switch cancel`. A click on a window commits it and leaves the submap.
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::apps::{self, OpenWindow};
 use crate::island::Target;
 use crate::{style, Shell};
@@ -222,7 +222,7 @@ impl Shell {
             let ink = if selected { style::text() } else { style::muted() };
             let (name, app_icon) = self.window_app(w, ink);
             let name: String = name.chars().take(NAME).collect();
-            let place = if w.minimized() { "—".to_string() } else { w.workspace.upper() };
+            let place = if w.minimized() { "—".to_string() } else { w.workspace.sentence() };
             row = row.child(
                 div()
                     .id(("switch", i))
@@ -239,7 +239,7 @@ impl Shell {
                     .cursor_pointer()
                     .when(w.minimized(), |d| d.opacity(0.5))
                     .child(div().size(px(ICON)).flex().items_center().justify_center().child(app_icon))
-                    .child(mono(9.0, ink, name.upper()).max_w(px(TILE_W - 12.0)).truncate())
+                    .child(mono(9.0, ink, name.sentence()).max_w(px(TILE_W - 12.0)).truncate())
                     .child(div().absolute().top(px(6.0)).right(px(8.0)).child(mono(9.0, style::faint(), place)))
                     .on_mouse_down(
                         MouseButton::Left,

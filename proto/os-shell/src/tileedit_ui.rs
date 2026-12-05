@@ -2,7 +2,7 @@
 //! segmented row, the focus view's 30 px keys, the Info view's mono captions. Functional colour only:
 //! the alert red for a refused field and a remove key under the pointer.
 use crate::canvas::Palette;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::tileedit::{image_ok, label_of, num_text, repo_ok, Effect, Form, Kind, Section, Stop};
 use crate::{style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, AppContext, Context, Entity, MouseButton, SharedString};
@@ -32,12 +32,12 @@ const PICK_CHIPS: usize = 8;
 
 /// A section's or a field's caption: 10 px mono caps (the Info view's labels).
 fn caption(text: &str, pal: &Palette) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.upper())
+    div().font_family(style::mono()).text_size(px(10.0)).text_color(pal.muted).child(text.sentence())
 }
 
 /// A line under a field saying what is wrong, in the alert red.
 fn problem(text: &str) -> gpui::Div {
-    div().font_family(style::mono()).text_size(px(10.0)).text_color(style::red()).child(text.upper()) // red: NEEDS-YOU
+    div().font_family(style::mono()).text_size(px(10.0)).text_color(style::red()).child(text.sentence()) // red: NEEDS-YOU
 }
 
 /// The frame of a text field (genui's Input: 34 px, the key well, its edge; red when refused).
@@ -95,7 +95,7 @@ fn word_key(id: String, glyph: Icon, label: &str, on: bool, pal: &Palette) -> gp
         .hover(move |s| s.bg(pal.key_hover).border_color(pal.faint))
         .active(move |s| s.bg(pal.faint))
         .child(icon(glyph, 14.0, pal.fg))
-        .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(label.upper()))
+        .child(div().font_family(style::mono()).text_size(px(11.0)).text_color(pal.fg).child(label.sentence()))
 }
 
 /// What a segment says: sizes as 2×1, the empty option as DEFAULT.
@@ -257,8 +257,8 @@ impl Shell {
                     .gap(px(10.0))
                     .font_family(style::mono())
                     .text_size(px(12.0))
-                    .child(div().flex_none().text_color(pal.muted).child(i18n::t("te_edit").upper()))
-                    .child(div().min_w_0().truncate().text_color(pal.fg).child(title.upper())),
+                    .child(div().flex_none().text_color(pal.muted).child(i18n::t("te_edit").sentence()))
+                    .child(div().min_w_0().truncate().text_color(pal.fg).child(title.sentence())),
             )
             .child(if saving { key_el("te-saving".into(), Icon::Loader, i18n::t("te_saving"), false, &pal) } else { done });
 
@@ -267,7 +267,7 @@ impl Shell {
             (false, None) => caption(i18n::t("te_loading"), &pal).into_any_element(),
             (true, None) => self.render_tile_edit_form(&pal, cx),
         };
-        let hint = div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.faint).child(i18n::t("te_keys").upper());
+        let hint = div().flex_none().font_family(style::mono()).text_size(px(10.0)).text_color(pal.faint).child(i18n::t("te_keys").sentence());
         let panel = div()
             .id("tile-edit")
             .absolute()
@@ -380,7 +380,7 @@ impl Shell {
                             .rounded(px(7.0))
                             .when(on, |d| d.bg(pal.fg))
                             .when(!on, |d| d.cursor_pointer().hover(move |h| h.bg(pal.key_hover)))
-                            .child(div().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(if on { pal.bg } else { pal.muted }).child(option_label(k, o).upper()))
+                            .child(div().truncate().font_family(style::mono()).text_size(px(10.0)).text_color(if on { pal.bg } else { pal.muted }).child(option_label(k, o).sentence()))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _e, _w, cx| {
@@ -598,7 +598,7 @@ impl Shell {
                     .border_color(if on || hue_focused && on { pal.fg } else { pal.edge })
                     .cursor_pointer()
                     .hover(move |st| st.bg(pal.key_hover))
-                    .tooltip(tip(option_label("hue", &value).upper()))
+                    .tooltip(tip(option_label("hue", &value).sentence()))
                     .child(chip)
                     .on_mouse_down(
                         MouseButton::Left,

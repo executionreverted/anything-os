@@ -204,12 +204,12 @@ fn has_key(name: &str) -> bool {
     std::env::var_os(name).map_or(false, |v| !v.is_empty()) || secret_names().iter().any(|n| n == name)
 }
 
-/// "max" + "default_claude_max_20x" -> "MAX 20X".
+/// "max" + "default_claude_max_20x" -> "Max 20x".
 pub fn claude_plan(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
-    let sub = subscription.filter(|s| !s.is_empty())?.to_ascii_uppercase();
+    let sub = os_ui::sentence(subscription.filter(|s| !s.is_empty())?);
     let mult = tier.and_then(|t| t.rsplit('_').next()).filter(|m| m.ends_with('x') && m[..m.len() - 1].chars().all(|c| c.is_ascii_digit()) && m.len() > 1);
     Some(match mult {
-        Some(m) => format!("{sub} {}", m.to_ascii_uppercase()),
+        Some(m) => format!("{sub} {m}"),
         None => sub,
     })
 }
@@ -321,7 +321,7 @@ fn codex_window(v: &Value, event_ms: i64) -> Option<Window> {
 /// The windows and plan of a token_count event's `rate_limits`.
 pub fn codex_limits(rl: &Value, event_ms: i64) -> (Vec<Window>, Option<String>) {
     let list = ["primary", "secondary"].iter().filter_map(|k| rl.get(*k).and_then(|w| codex_window(w, event_ms))).collect();
-    let plan = rl.get("plan_type").and_then(|p| p.as_str()).filter(|p| !p.is_empty()).map(|p| p.to_ascii_uppercase());
+    let plan = rl.get("plan_type").and_then(|p| p.as_str()).filter(|p| !p.is_empty()).map(os_ui::sentence);
     (list, plan)
 }
 
@@ -352,8 +352,8 @@ mod tests {
 
     #[test]
     fn plan_names() {
-        assert_eq!(claude_plan(Some("max"), Some("default_claude_max_20x")).as_deref(), Some("MAX 20X"));
-        assert_eq!(claude_plan(Some("pro"), Some("default_claude_ai")).as_deref(), Some("PRO"));
+        assert_eq!(claude_plan(Some("max"), Some("default_claude_max_20x")).as_deref(), Some("Max 20x"));
+        assert_eq!(claude_plan(Some("pro"), Some("default_claude_ai")).as_deref(), Some("Pro"));
         assert_eq!(claude_plan(None, Some("x")), None);
     }
 
@@ -373,7 +373,7 @@ mod tests {
     fn codex_rate_limits() {
         let rl = json!({"primary": {"used_percent": 12.5, "window_minutes": 300, "resets_in_seconds": 600}, "secondary": {"used_percent": 3.0, "window_minutes": 10080, "resets_at": 1796300000}, "plan_type": "plus"});
         let (w, plan) = codex_limits(&rl, 1_000_000);
-        assert_eq!(plan.as_deref(), Some("PLUS"));
+        assert_eq!(plan.as_deref(), Some("Plus"));
         assert_eq!(w[0], Window { kind: WinKind::FiveHour, used: 12.5, resets_ms: Some(1_600_000) });
         assert_eq!(w[1].kind, WinKind::Week);
         assert_eq!(w[1].resets_ms, Some(1_796_300_000_000));

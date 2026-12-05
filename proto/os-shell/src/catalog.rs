@@ -33,7 +33,7 @@
 //! added to it. A press on an app workspace never becomes a drag (there is no grid to drop on).
 use crate::island::Target;
 use crate::segments::keycap;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::workspaces::WsDef;
 use crate::{i18n, style, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
@@ -761,7 +761,7 @@ impl Shell {
             } else {
                 i18n::tf("cat_none", self.island.catalog.query.trim())
             };
-            grid = grid.child(div().pt(px(12.0)).child(mono(10.0, style::faint(), line.upper())));
+            grid = grid.child(div().pt(px(12.0)).child(mono(10.0, style::faint(), line.sentence())));
         }
         let choice = self.island.catalog.choice.clone();
         let right = match &choice {
@@ -924,7 +924,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(crate::tile::header_name(&p.title.upper(), w - 58.0, &pal))
+                        .child(crate::tile::header_name(&p.title.sentence(), w - 58.0, &pal))
                         .child(crate::tile::hue_chip(p.plate, &pal)),
                 )
                 .child(div().flex_none().h(px(1.0)).bg(pal.rule))

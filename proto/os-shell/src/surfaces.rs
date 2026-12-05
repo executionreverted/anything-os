@@ -52,7 +52,7 @@ impl FrameStats {
             let fps = self.frames as f64 / elapsed.as_secs_f64();
             let avg = self.sum.as_secs_f64() * 1000.0 / self.frames as f64;
             let max = self.max.as_secs_f64() * 1000.0;
-            self.text = format!("{fps:.0} FPS, AVG {avg:.1} MS, MAX {max:.1} MS").into();
+            self.text = format!("{fps:.0} fps, avg {avg:.1} ms, max {max:.1} ms").into();
             log::debug!("fps: {fps:.1} avg_ms: {avg:.2} max_ms: {max:.2}");
             self.window_start = now;
             self.frames = 0;
@@ -517,7 +517,7 @@ impl Shell {
                     .flex()
                     .gap(px(16.0))
                     .child(self.stats.text.clone())
-                    .child(format!("AGENT {}", self.agent_cmd.to_uppercase())),
+                    .child(format!("{} {}", crate::i18n::t("agent"), self.agent_cmd)),
             );
         }
         root.into_any_element()

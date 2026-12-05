@@ -11,7 +11,7 @@
 use super::panels::{Rows, HEAD, KEYS, LABEL_H, ROW, SEP};
 use super::ui::{dim, glyph, label, line, rule, value, Rows as Glyph};
 use super::{sound, Hub};
-use crate::i18n::{lang, Lang, Upper};
+use crate::i18n::{lang, Lang, Sentence};
 use crate::style;
 use crate::topbar::{short, Bar, Module};
 use gpui::{canvas, div, fill, point, prelude::*, px, size, AnyElement, Bounds, Context, MouseButton};
@@ -45,9 +45,9 @@ const VOLUME_DOTS: usize = 20;
 
 fn s(key: &str) -> &'static str {
     let (en, tr) = match key {
-        "playing" => ("NOW PLAYING", "ŞİMDİ ÇALIYOR"),
-        "paused" => ("PAUSED", "DURAKLATILDI"),
-        "volume" => ("VOLUME", "SES"),
+        "playing" => ("Now playing", "Şimdi çalıyor"),
+        "paused" => ("Paused", "Duraklatıldı"),
+        "volume" => ("Volume", "Ses"),
         _ => ("?", "?"),
     };
     if lang() == Lang::Tr {
@@ -396,7 +396,7 @@ impl Bar {
     pub(super) fn media_panel(&mut self, m: &Media, snd: Option<&sound::Sound>, cx: &mut Context<Self>) -> Rows {
         let mut r = Rows::new();
         let state = if m.playing { s("playing") } else { s("paused") };
-        r.add(HEAD, line(label(state, style::muted()), label(short(&m.player.upper(), 20), style::faint())));
+        r.add(HEAD, line(label(state, style::muted()), label(short(&m.player.sentence(), 20), style::faint())));
 
         let info = div()
             .flex_1()

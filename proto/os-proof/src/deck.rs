@@ -78,7 +78,7 @@ pub fn page(deck: &Value, n: usize, m: &dyn Measure, src: &Source) -> Page {
     let mut c = Composer::new(m, page, src);
 
     // System identity: the kicker (the deck title) and the capsule segments, which also say where the slide is.
-    let kicker = c.upper(deck["title"].as_str().unwrap_or(""));
+    let kicker = c.sentence(deck["title"].as_str().unwrap_or(""));
     if !kicker.is_empty() {
         c.text(Role::Kicker, Rect::new(MARGIN, 72.0, W - 2.0 * MARGIN, 32.0), &kicker, Style::new(22.0, 400, true, 1), Ink::Muted);
     }
@@ -260,7 +260,7 @@ fn chart(c: &mut Composer, s: &Slide) {
     let inner = area.w - 6.0 * K;
     for (i, label) in labels.iter().take(n).enumerate() {
         let at = if bars { (i as f32 + 0.5) * inner / n as f32 } else if n > 1 { i as f32 * inner / (n - 1) as f32 } else { inner / 2.0 };
-        let shown = c.upper(label);
+        let shown = c.sentence(label);
         let w = c.m.advance(&shown, 18.0, 400, true).min(inner / n as f32);
         let x = (area.x + 3.0 * K + at - w / 2.0).clamp(area.x, area.right() - w);
         c.label(Rect::new(x, area.bottom() + 16.0, w + 1.0, 32.0), label, 18.0, Ink::Muted);
@@ -390,7 +390,7 @@ mod tests {
     fn kicker_names_the_deck() {
         let page = &lay(&crate::fixtures::q4())[1];
         let kicker = page.items.iter().find(|i| i.role == Role::Kicker).unwrap();
-        assert_eq!(kicker.plain().unwrap(), "Q4 PLANS");
+        assert_eq!(kicker.plain().unwrap(), "Q4 plans");
     }
 
     #[test]
@@ -405,16 +405,16 @@ mod tests {
 
     #[test]
     fn letters_fall_back_from_the_matrix() {
-        // The matrix has capitals only; lowercase falls back to Inter.
-        let deck = json!({"slides": [{"layout": "number", "title": "Mood", "spec": {"type": "Display", "props": {"value": "good"}}}]});
+        // The matrix folds letters onto its capitals; a character it has no glyph for falls back to Inter.
+        let deck = json!({"slides": [{"layout": "number", "title": "Mood", "spec": {"type": "Display", "props": {"value": "café"}}}]});
         assert!(lay(&deck)[0].faults.iter().any(|f| f.starts_with("DOTS FALLBACK")));
     }
 
     #[test]
-    fn turkish_deck_titles_uppercase_with_dotted_i() {
+    fn turkish_deck_titles_keep_their_dotted_capital() {
         let deck = json!({"lang": "tr", "title": "bilgi", "slides": [{"layout": "statement", "title": "Kısa"}]});
         let page = &lay(&deck)[0];
-        assert!(page.items[0].plain().unwrap().ends_with("BİLGİ"));
+        assert!(page.items[0].plain().unwrap().ends_with("Bilgi"));
     }
 
     #[test]

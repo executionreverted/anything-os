@@ -1152,9 +1152,9 @@ impl Render for TermView {
         let (cw, ch) = self.cell.unwrap_or((8.0, 18.0));
         let fs = self.font_size;
         let title = if !self.title.is_empty() {
-            self.title.to_uppercase()
+            self.title.clone()
         } else {
-            self.fixed_title.as_deref().unwrap_or("SHELL").to_uppercase()
+            self.fixed_title.as_deref().unwrap_or("Shell").to_string()
         };
         let (cols, nrows) = self.grid;
         let bell = self.bell_until.is_some_and(|t| Instant::now() < t);
@@ -1182,7 +1182,7 @@ impl Render for TermView {
                         .bg(style::edge_lit())
                         .child(div().absolute().top_0().left(px((TRACK - thumb) * pos)).w(px(thumb)).h(px(2.0)).bg(style::accent())),
                 )
-                .child(mono().text_color(style::faint()).child(format!("{} LINES", frame.history)))
+                .child(mono().text_color(style::faint()).child(format!("{} lines", frame.history)))
         });
 
         let header = div()

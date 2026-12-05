@@ -7,7 +7,7 @@ use crate::canvas::Palette;
 use crate::deskmotion::{TileDraw, PRINT_RISE};
 use crate::desktop::{pixels, Drag};
 use crate::fx::Fx;
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent};
 use os_ui::icons::{icon, tip, Icon};
@@ -149,7 +149,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(header_name(&view.title.upper(), room, &pal))
+            .child(header_name(&view.title.sentence(), room, &pal))
             .when(pinned, |d| {
                 d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
             })
@@ -636,7 +636,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(header_name(&title.as_ref().upper(), d.w - 2.0 * PAD_X - 18.0, &pal))
+                    .child(header_name(&title.as_ref().sentence(), d.w - 2.0 * PAD_X - 18.0, &pal))
                     .child(hue_chip(hue, &pal)),
             )
             .child(div().flex_none().h(px(SEAM)).bg(pal.rule))

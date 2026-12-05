@@ -26,7 +26,7 @@
 //! the Island's silhouette the whole way, so the seam with the input never opens, and the corners of
 //! the segment under it ease from round to flat as it merges (`seam_r`).
 use crate::island::{Placed, Slot, Top, BUD_W};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{i18n, style, AgentState, PromptKind, Role, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, ScrollEvent, Window};
 use os_ui::icons::{icon, tip, Icon};
@@ -316,7 +316,7 @@ fn row(r: &Row, one_line: bool) -> gpui::Div {
 /// which starts a message quoting it (`tile`: the tile it came from goes along as a reference).
 pub(crate) fn open_copy_menu(menu: &mut CopyMenu, text: String, tile: Option<String>, e: &MouseDownEvent, window: &Window, cx: &mut Context<Shell>) {
     let shell = cx.entity().downgrade();
-    menu.on_ask(i18n::t("m_ask_selection").upper(), move |text, _window, cx| {
+    menu.on_ask(i18n::t("m_ask_selection").sentence(), move |text, _window, cx| {
         let _ = shell.update(cx, |shell, cx| {
             if let Some(id) = &tile {
                 shell.refer(id);

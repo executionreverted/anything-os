@@ -14,7 +14,7 @@
 //! surface draws anyway.
 use crate::desktop::{BOTTOM_RESERVE, GAP, ROW_H, TOP};
 use crate::gravity::{self, FocusCtx, Learn, Primary, Ranked, TileMeta, RAIL_W};
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use crate::{i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, MouseButton, Window};
 use os_ui::icons::{icon, tip, tip_keys, Icon};
@@ -293,7 +293,7 @@ impl Shell {
     /// The rail's header: GRAVITY, what the focused window is about (agent blue: the ranking is the
     /// agent's reading of the work) and the key that turns it off.
     fn rail_header(&self, x: f32, w: f32, cx: &mut Context<Self>) -> AnyElement {
-        let label = self.gravity.ctx.as_ref().map(|c| format!("↔ {}", c.label().upper())).unwrap_or_default();
+        let label = self.gravity.ctx.as_ref().map(|c| format!("↔ {}", c.label().sentence())).unwrap_or_default();
         div()
             .absolute()
             .left(px(x))
@@ -406,7 +406,7 @@ impl Shell {
     /// place; its pin key keeps it at the top.
     fn rail_strip(&self, id: &str, d: &crate::deskmotion::TileDraw, cx: &mut Context<Self>) -> AnyElement {
         let pal = crate::canvas::Palette::tile();
-        let title = self.canvas.views.get(id).map(|v| v.title.upper()).unwrap_or_default();
+        let title = self.canvas.views.get(id).map(|v| v.title.sentence()).unwrap_or_default();
         let value = match gravity::strip_value(&self.bound_spec(id)) {
             Some(Primary::Text(t)) => t,
             Some(Primary::Open(n)) => i18n::tf("gravity_open", n),

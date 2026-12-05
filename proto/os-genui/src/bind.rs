@@ -381,10 +381,10 @@ mod tests {
     #[test]
     fn dates_follow_the_language() {
         let data = json!({ "t": "2026-12-02T14:05:00" });
-        assert_eq!(b(json!("{{t|day}}"), data.clone()), json!("WED"));
-        assert_eq!(b(json!("{{t|date}}"), data.clone()), json!("2 DEC"));
+        assert_eq!(b(json!("{{t|day}}"), data.clone()), json!("Wed"));
+        assert_eq!(b(json!("{{t|date}}"), data.clone()), json!("2 Dec"));
         assert_eq!(b(json!("{{t|time}}"), data.clone()), json!("14:05"));
-        assert_eq!(bind(&json!("{{t|day}} {{t|date}}"), Some(&data), None, Lang::Tr), json!("ÇAR 2 ARA"));
+        assert_eq!(bind(&json!("{{t|day}} {{t|date}}"), Some(&data), None, Lang::Tr), json!("Çar 2 Ara"));
     }
 
     #[test]
@@ -393,9 +393,9 @@ mod tests {
         let spec = json!({ "type": "Display", "props": { "value": "{{clock}}", "label": "{{clock|day}} {{clock|date}}" } });
         let out = bind_at(&spec, None, None, Lang::En, now);
         assert_eq!(out["props"]["value"], json!("09:07"));
-        assert_eq!(out["props"]["label"], json!("THU 3 DEC"));
+        assert_eq!(out["props"]["label"], json!("Thu 3 Dec"));
         assert_eq!(bind_at(&json!("{{clock|time}}"), None, None, Lang::Tr, now), json!("09:07"));
-        assert_eq!(bind_at(&json!("{{clock|day}}, {{clock|date}}"), None, None, Lang::Tr, now), json!("PER, 3 ARA"));
+        assert_eq!(bind_at(&json!("{{clock|day}}, {{clock|date}}"), None, None, Lang::Tr, now), json!("Per, 3 Ara"));
         // The minute turns over on the next bind: nothing is cached.
         assert_eq!(bind_at(&json!("{{clock}}"), None, None, Lang::En, at("2026-12-03T09:08:00")), json!("09:08"));
     }
@@ -424,16 +424,16 @@ mod tests {
         let now = at("2026-12-03T14:30:00");
         let data = json!({ "a": "2026-12-03T14:25:00", "b": "2026-12-03 11:10", "c": "2026-12-01", "d": "2026-12-03T14:29:30", "e": "2026-12-03T16:30" });
         let ago = |p: &str, lang| bind_at(&json!(format!("{{{{{p}|ago}}}}")), Some(&data), None, lang, now);
-        assert_eq!(ago("a", Lang::En), json!("5 MIN AGO"));
-        assert_eq!(ago("a", Lang::Tr), json!("5 DK ÖNCE"));
-        assert_eq!(ago("b", Lang::En), json!("3 H AGO"));
-        assert_eq!(ago("c", Lang::Tr), json!("2 GÜN ÖNCE"));
-        assert_eq!(ago("d", Lang::En), json!("NOW"));
-        assert_eq!(ago("e", Lang::En), json!("IN 2 H"));
-        assert_eq!(ago("e", Lang::Tr), json!("2 SA SONRA"));
+        assert_eq!(ago("a", Lang::En), json!("5 min ago"));
+        assert_eq!(ago("a", Lang::Tr), json!("5 dk önce"));
+        assert_eq!(ago("b", Lang::En), json!("3 h ago"));
+        assert_eq!(ago("c", Lang::Tr), json!("2 gün önce"));
+        assert_eq!(ago("d", Lang::En), json!("Now"));
+        assert_eq!(ago("e", Lang::En), json!("In 2 h"));
+        assert_eq!(ago("e", Lang::Tr), json!("2 sa sonra"));
         let local = chrono::Local::now();
         let unix = json!({ "t": local.timestamp() - 600 });
-        assert_eq!(bind_at(&json!("{{t|ago}}"), Some(&unix), None, Lang::En, local.naive_local()), json!("10 MIN AGO"));
+        assert_eq!(bind_at(&json!("{{t|ago}}"), Some(&unix), None, Lang::En, local.naive_local()), json!("10 min ago"));
     }
 
     #[test]

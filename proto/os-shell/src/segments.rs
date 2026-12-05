@@ -3,7 +3,7 @@
 //! chip tray of the composer and the permission ask with its keys. Each has a target size for the
 //! Island and its content, laid out at that size.
 use crate::fx::Fx;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::{ChoiceAction, Choices, Target, Turn, Whisper};
 use crate::mention::Chip;
 use crate::{dotmatrix, style, AgentState, Shell};
@@ -73,7 +73,7 @@ impl Shell {
             return i18n::t("allow_prompt").to_string();
         }
         match self.caption.as_ref().filter(|c| c.progress && c.visible()) {
-            Some(c) => c.text.upper(),
+            Some(c) => c.text.sentence(),
             None => i18n::t("state_thinking").to_string(),
         }
     }
@@ -216,7 +216,7 @@ impl Shell {
     }
 
     fn choice_text(label: &str) -> String {
-        label.upper()
+        label.sentence()
     }
 
     pub(crate) fn choices_target(&self, vw: f32) -> Option<Target> {
@@ -234,7 +234,7 @@ impl Shell {
         let Some(c) = self.island.choices.as_ref() else { return div().into_any_element() };
         let mut row = div().size_full().px(px(14.0)).flex().items_center().gap(px(6.0));
         if !c.title.is_empty() {
-            row = row.child(mono(10.0, style::muted(), c.title.upper()).max_w(px(28.0 * MONO_10)).truncate().mr(px(6.0)));
+            row = row.child(mono(10.0, style::muted(), c.title.sentence()).max_w(px(28.0 * MONO_10)).truncate().mr(px(6.0)));
         }
         for (i, item) in c.items.iter().enumerate() {
             // The primary chip is the view's one ceramic key.
@@ -315,7 +315,7 @@ impl Shell {
             .child(mono(10.0, style::faint(), n.to_string()));
         for (i, item) in shown.into_iter().enumerate() {
             let label = match &item {
-                Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).upper()),
+                Chip::Tile(id) => format!("@{}", self.canvas.views.get(id).map(|v| v.title.clone()).unwrap_or_else(|| id.clone()).sentence()),
                 Chip::File(path) => self.files.iter().find(|f| &f.path == path).map(|f| f.label()).unwrap_or_default(),
                 Chip::Skill(path) => self.skill_refs.iter().find(|s| &s.path == path).map(|s| format!("${}", s.name)).unwrap_or_default(),
             };

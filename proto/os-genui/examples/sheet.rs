@@ -116,7 +116,7 @@ impl Render for Tile {
             .font_family(style::mono())
             .text_size(px(style::size::LABEL))
             .text_color(pal.muted)
-            .child(os_genui::upper(&self.title, self.lang));
+            .child(os_genui::sentence(&self.title, self.lang));
         div().size_full().bg(style::bg()).p(px(MARGIN)).child(
             div()
                 .w(px(w))

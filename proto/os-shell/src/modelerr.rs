@@ -21,7 +21,7 @@
 //! away, locked, under the screensaver or the ambient face, nor in a focus session). Otherwise, and
 //! after NOT NOW, the failure waits as a NEEDS ticket in the Queue (queue.rs), whose ↗ opens the modal.
 use crate::fallback::Task;
-use crate::i18n::{self, Upper};
+use crate::i18n::{self, Sentence};
 use crate::island::Target;
 use crate::offline::{Cause, Offline};
 use crate::segments::keycap;
@@ -467,7 +467,7 @@ impl Shell {
                 .hover(|s| s.bg(style::key_hover()))
                 .when_some(cap, |d, c| d.child(keycap(c)))
                 .child(icon(glyph, 12.0, style::muted()))
-                .child(mono(10.0, style::muted(), label.upper()))
+                .child(mono(10.0, style::muted(), label.sentence()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _e, _w, cx| {
@@ -504,7 +504,7 @@ impl Shell {
             .rounded(px(8.0))
             .cursor_pointer()
             .hover(|s| s.bg(style::key_hover()))
-            .child(mono(10.0, style::muted(), i18n::t("me_details").upper()))
+            .child(mono(10.0, style::muted(), i18n::t("me_details").sentence()))
             .child(icon(if details { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0, style::muted()))
             .on_mouse_down(
                 MouseButton::Left,
@@ -530,7 +530,7 @@ impl Shell {
                     // The title reads in ink; the orb and the strip carry the red, as for an ask.
                     .child(icon(Icon::Alert, 14.0, style::text()))
                     .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(title))
-                    .child(mono(10.0, style::muted(), affected_text(&e.affected).upper())),
+                    .child(mono(10.0, style::muted(), affected_text(&e.affected).sentence())),
             )
             .child(
                 div()

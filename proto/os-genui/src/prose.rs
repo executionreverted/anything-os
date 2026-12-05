@@ -110,7 +110,7 @@ impl<H: GenuiHost> Ren<'_, H> {
     pub(crate) fn badge(&self, el: &Value, path: &str) -> AnyElement {
         let red = props::red_tone(el) && !props::demoted(el);
         let pal = self.pal();
-        let text = self.upper(&props::text(el, "text"));
+        let text = self.sentence(&props::text(el, "text"));
         let datum = self.pal().datum(props::s(el, "tone"));
         let (ink, plate) = self.pulse(el, path, &text, if red { datum } else { pal.muted });
         div()

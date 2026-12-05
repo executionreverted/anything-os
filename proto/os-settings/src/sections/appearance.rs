@@ -11,13 +11,13 @@ use serde_json::json;
 
 /// (theme key, step, unit).
 const SIZES: [(&str, i64, &str); 8] = [
-    ("font_size", 1, "PT"),
-    ("font_mono_size", 1, "PT"),
-    ("cursor_size", 8, "PX"),
-    ("gaps_in", 2, "PX"),
-    ("gaps_out", 4, "PX"),
-    ("radius", 2, "PX"),
-    ("border", 1, "PX"),
+    ("font_size", 1, "pt"),
+    ("font_mono_size", 1, "pt"),
+    ("cursor_size", 8, "px"),
+    ("gaps_in", 2, "px"),
+    ("gaps_out", 4, "px"),
+    ("radius", 2, "px"),
+    ("border", 1, "px"),
     ("window_opacity", 2, "%"),
 ];
 

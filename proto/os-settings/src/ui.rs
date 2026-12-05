@@ -1,16 +1,16 @@
 //! Building blocks in the OS look: modules (tiles with a lit top bevel), TE keys, segmented controls,
 //! switches, mono labels and dot-matrix values. Hover/press states are instant (no transitions).
 //! Red follows the ledger (design §0.1): errors (NEEDS-YOU) and armed destructive keys only.
-use crate::i18n::Upper;
+use crate::i18n::Sentence;
 use gpui::{div, prelude::*, px, AnyElement, Div, SharedString, Stateful};
 use os_ui::{dotmatrix, style};
 use os_ui::icons::{icon, tip, Icon};
 
 pub const KEY_H: f32 = 32.0;
 
-/// Mono uppercase label (LABEL size).
+/// Mono sentence-case label (LABEL size).
 pub fn label(text: impl AsRef<str>) -> Div {
-    div().font_family(style::mono()).text_size(px(style::size::LABEL + 1.0)).text_color(style::muted()).child(text.as_ref().upper())
+    div().font_family(style::mono()).text_size(px(style::size::LABEL + 1.0)).text_color(style::muted()).child(text.as_ref().sentence())
 }
 
 /// Mono value text (BODY size).
@@ -25,12 +25,12 @@ pub fn note(text: impl Into<SharedString>) -> Div {
 
 /// Inline error: red mono.
 pub fn error(text: impl AsRef<str>) -> Div {
-    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::red()).child(text.as_ref().upper()) // red: NEEDS-YOU
+    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::red()).child(text.as_ref().sentence()) // red: NEEDS-YOU
 }
 
 /// Inline status (success / progress): muted mono.
 pub fn status(text: impl AsRef<str>) -> Div {
-    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(text.as_ref().upper())
+    div().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(text.as_ref().sentence())
 }
 
 /// Status line: Ok = muted, Err = red.
@@ -95,7 +95,7 @@ pub fn key(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> Stat
                 .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
                 .active(|s| s.bg(style::text()).text_color(style::bg()))
         })
-        .child(text.as_ref().upper())
+        .child(text.as_ref().sentence())
 }
 
 /// Disabled-looking key (no handler expected).
@@ -114,7 +114,7 @@ pub fn key_off(id: impl Into<SharedString>, text: impl AsRef<str>) -> Stateful<D
         .font_family(style::mono())
         .text_size(px(11.0))
         .text_color(style::faint())
-        .child(text.as_ref().upper())
+        .child(text.as_ref().sentence())
 }
 
 /// Segmented control container: keys sit flush in a recessed strip.
@@ -143,7 +143,7 @@ pub fn segment(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> 
                 .hover(|s| s.bg(style::key()).text_color(style::text()))
                 .active(|s| s.bg(style::text()).text_color(style::bg()))
         })
-        .child(text.as_ref().upper())
+        .child(text.as_ref().sentence())
 }
 
 /// An on/off switch: a recessed track with a square-ish knob; on = lit track, knob right.
@@ -193,7 +193,7 @@ pub fn dot(on: bool) -> Div {
     div().size(px(6.0)).flex_none().rounded_full().bg(if on { style::text() } else { style::faint() })
 }
 
-/// Module header: an uppercase label on the left, room for keys on the right.
+/// Module header: a sentence-case label on the left, room for keys on the right.
 pub fn head(text: &str) -> Div {
     div().flex().items_center().justify_between().gap(px(12.0)).min_w_0().child(label(text).flex_none())
 }
@@ -214,6 +214,6 @@ pub fn icon_key(id: impl Into<SharedString>, glyph: Icon, words: &str) -> Statef
         .border_color(style::cap())
         .cursor_pointer()
         .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
-        .tooltip(tip(words.upper()))
+        .tooltip(tip(words.sentence()))
         .child(icon(glyph, 15.0, style::text()))
 }

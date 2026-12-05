@@ -621,16 +621,16 @@ pub fn bind(spec: &Value, data: Option<&Value>, state: Option<&Value>) -> Value 
     os_genui::bind::bind(spec, data, state, crate::canvas::genui_lang())
 }
 
-/// Short "time ago" label in whole minutes (5M, 2H); None under a minute. Minutes only, so the
+/// Short "time ago" label in whole minutes (5m, 2h); None under a minute. Minutes only, so the
 /// desktop needs no per-second redraw to keep it true.
 pub fn ago(since: Instant) -> Option<String> {
     let s = since.elapsed().as_secs();
     if s < 60 {
         None
     } else if s < 3600 {
-        Some(format!("{}M", s / 60))
+        Some(format!("{}m", s / 60))
     } else {
-        Some(format!("{}H", s / 3600))
+        Some(format!("{}h", s / 3600))
     }
 }
 

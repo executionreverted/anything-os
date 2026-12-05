@@ -1,5 +1,5 @@
 //! UI string table. Code is English; every user-visible string goes through `t(key)`.
-//! Icon-only controls use their string as the tooltip. Labels are uppercase mono (Turkish-aware);
+//! Icon-only controls use their string as the tooltip. Labels are mono, sentence case;
 //! names and placeholders the user reads as prose stay in sentence case.
 //! Language: OS_LANG env ("en" | "tr") or ~/.config/os/settings.json {"lang": "tr"}; default English.
 use std::sync::OnceLock;
@@ -31,8 +31,8 @@ pub fn lang() -> Lang {
 pub fn t(key: &'static str) -> &'static str {
     let (en, tr) = match key {
         // Places
-        "places" => ("PLACES", "YERLER"),
-        "drives" => ("DRIVES", "SÜRÜCÜLER"),
+        "places" => ("Places", "Yerler"),
+        "drives" => ("Drives", "Sürücüler"),
         "home" => ("Home", "Ev"),
         "desktop" => ("Desktop", "Masaüstü"),
         "documents" => ("Documents", "Belgeler"),
@@ -45,22 +45,22 @@ pub fn t(key: &'static str) -> &'static str {
         "trash" => ("Trash", "Çöp kutusu"),
         "root" => ("Computer", "Bilgisayar"),
         // Toolbar tooltips
-        "back" => ("BACK", "GERİ"),
-        "forward" => ("FORWARD", "İLERİ"),
-        "up" => ("PARENT FOLDER", "ÜST KLASÖR"),
-        "search" => ("SEARCH", "ARA"),
-        "view_list" => ("LIST VIEW", "LİSTE GÖRÜNÜMÜ"),
-        "view_grid" => ("GRID VIEW", "IZGARA GÖRÜNÜMÜ"),
-        "sort" => ("SORT", "SIRALA"),
-        "hidden_files" => ("HIDDEN FILES", "GİZLİ DOSYALAR"),
-        "preview" => ("QUICK LOOK", "HIZLI BAKIŞ"),
-        "key_space" => ("SPACE", "BOŞLUK"),
-        "agent" => ("AGENT", "AJAN"),
-        "more" => ("MORE", "DAHA FAZLA"),
-        "path" => ("PATH", "YOL"),
-        "search_names" => ("SEARCHING NAMES, TAB FOR CONTENTS", "ADLARDA ARANIYOR, İÇERİK İÇİN TAB"),
-        "search_content" => ("SEARCHING CONTENTS, TAB FOR NAMES", "İÇERİKTE ARANIYOR, ADLAR İÇİN TAB"),
-        "close_search" => ("CLOSE SEARCH", "ARAMAYI KAPAT"),
+        "back" => ("Back", "Geri"),
+        "forward" => ("Forward", "İleri"),
+        "up" => ("Parent folder", "Üst klasör"),
+        "search" => ("Search", "Ara"),
+        "view_list" => ("List view", "Liste görünümü"),
+        "view_grid" => ("Grid view", "Izgara görünümü"),
+        "sort" => ("Sort", "Sırala"),
+        "hidden_files" => ("Hidden files", "Gizli dosyalar"),
+        "preview" => ("Quick look", "Hızlı bakış"),
+        "key_space" => ("Space", "Boşluk"),
+        "agent" => ("Agent", "Ajan"),
+        "more" => ("More", "Daha fazla"),
+        "path" => ("Path", "Yol"),
+        "search_names" => ("Searching names, TAB for contents", "Adlarda aranıyor, içerik için TAB"),
+        "search_content" => ("Searching contents, TAB for names", "İçerikte aranıyor, adlar için TAB"),
+        "close_search" => ("Close search", "Aramayı kapat"),
         "in" => ("in", "içinde:"),
         // Placeholders
         "ph_path" => ("Type a path", "Bir yol yazın"),
@@ -68,121 +68,121 @@ pub fn t(key: &'static str) -> &'static str {
         "ph_search" => ("Search names", "Adlarda ara"),
         "ph_ask" => ("Ask the agent", "Ajana sorun"),
         // Columns and details
-        "name" => ("NAME", "AD"),
-        "size" => ("SIZE", "BOYUT"),
-        "modified" => ("MODIFIED", "DEĞİŞTİRİLME"),
-        "mime" => ("MIME TYPE", "MIME TÜRÜ"),
-        "kind" => ("KIND", "TÜR"),
-        "created" => ("CREATED", "OLUŞTURULMA"),
-        "accessed" => ("OPENED", "AÇILMA"),
-        "permissions" => ("PERMISSIONS", "İZİNLER"),
-        "owner" => ("OWNER", "SAHİP"),
-        "opens_with" => ("OPENS WITH", "AÇAN UYGULAMA"),
-        "link_to" => ("LINK TO", "BAĞLANTI"),
-        "selection" => ("SELECTION", "SEÇİM"),
-        "items_word" => ("ITEMS", "ÖĞE"),
-        "empty_file" => ("EMPTY FILE", "BOŞ DOSYA"),
-        "truncated" => ("(TRUNCATED)", "(KISALTILDI)"),
-        "no_access" => ("NO ACCESS", "ERİŞİM YOK"),
-        "dimensions" => ("DIMENSIONS", "ÇÖZÜNÜRLÜK"),
-        "just_now" => ("JUST NOW", "AZ ÖNCE"),
-        "ago_min" => ("{} MIN AGO", "{} DK ÖNCE"),
-        "ago_hour" => ("{} H AGO", "{} SA ÖNCE"),
-        "ago_day" => ("{} D AGO", "{} GÜN ÖNCE"),
+        "name" => ("Name", "Ad"),
+        "size" => ("Size", "Boyut"),
+        "modified" => ("Modified", "Değiştirilme"),
+        "mime" => ("Mime type", "Mıme türü"),
+        "kind" => ("Kind", "Tür"),
+        "created" => ("Created", "Oluşturulma"),
+        "accessed" => ("Opened", "Açılma"),
+        "permissions" => ("Permissions", "İzinler"),
+        "owner" => ("Owner", "Sahip"),
+        "opens_with" => ("Opens with", "Açan uygulama"),
+        "link_to" => ("Link to", "Bağlantı"),
+        "selection" => ("Selection", "Seçim"),
+        "items_word" => ("Items", "Öğe"),
+        "empty_file" => ("Empty file", "Boş dosya"),
+        "truncated" => ("(Truncated)", "(Kısaltıldı)"),
+        "no_access" => ("No access", "Erişim yok"),
+        "dimensions" => ("Dimensions", "Çözünürlük"),
+        "just_now" => ("Just now", "Az önce"),
+        "ago_min" => ("{} min ago", "{} dk önce"),
+        "ago_hour" => ("{} h ago", "{} sa önce"),
+        "ago_day" => ("{} d ago", "{} gün önce"),
         // Counts
-        "n_items" => ("{} ITEMS", "{} ÖĞE"),
-        "n_items_short" => ("{} ITEMS", "{} ÖĞE"),
-        "n_files" => ("{} FILES", "{} DOSYA"),
-        "n_folders" => ("{} FOLDERS", "{} KLASÖR"),
-        "n_entries" => ("{} ENTRIES", "{} GİRDİ"),
-        "n_lines" => ("FIRST {} LINES", "İLK {} SATIR"),
-        "n_of_m_selected" => ("{} SELECTED", "{} SEÇİLİ"),
-        "in_clipboard" => ("{} IN CLIPBOARD", "PANODA {}"),
-        "limit" => ("FIRST {} SHOWN", "İLK {} GÖSTERİLİYOR"),
+        "n_items" => ("{} items", "{} öğe"),
+        "n_items_short" => ("{} items", "{} öğe"),
+        "n_files" => ("{} files", "{} dosya"),
+        "n_folders" => ("{} folders", "{} klasör"),
+        "n_entries" => ("{} entries", "{} girdi"),
+        "n_lines" => ("First {} lines", "İlk {} satır"),
+        "n_of_m_selected" => ("{} selected", "{} seçili"),
+        "in_clipboard" => ("{} in clipboard", "Panoda {}"),
+        "limit" => ("First {} shown", "İlk {} gösteriliyor"),
         // Kinds
-        "k_folder" => ("FOLDER", "KLASÖR"),
-        "k_text" => ("TEXT", "METİN"),
+        "k_folder" => ("Folder", "Klasör"),
+        "k_text" => ("Text", "Metin"),
         "k_pdf" => ("PDF", "PDF"),
-        "k_image" => ("IMAGE", "GÖRSEL"),
-        "k_video" => ("VIDEO", "VİDEO"),
-        "k_audio" => ("AUDIO", "SES"),
-        "k_code" => ("CODE", "KOD"),
-        "k_archive" => ("ARCHIVE", "ARŞİV"),
-        "k_exec" => ("PROGRAM", "PROGRAM"),
-        "k_other" => ("FILE", "DOSYA"),
-        "k_binary" => ("BINARY", "İKİLİ DOSYA"),
+        "k_image" => ("Image", "Görsel"),
+        "k_video" => ("Video", "Video"),
+        "k_audio" => ("Audio", "Ses"),
+        "k_code" => ("Code", "Kod"),
+        "k_archive" => ("Archive", "Arşiv"),
+        "k_exec" => ("Program", "Program"),
+        "k_other" => ("File", "Dosya"),
+        "k_binary" => ("Binary", "İkili dosya"),
         // Menus
-        "m_open" => ("OPEN", "AÇ"),
-        "m_open_with" => ("OPEN WITH", "BİRLİKTE AÇ"),
-        "m_reveal" => ("SHOW IN FOLDER", "KLASÖRDE GÖSTER"),
-        "m_terminal" => ("OPEN TERMINAL HERE", "BURADA TERMİNAL AÇ"),
-        "m_copy" => ("COPY", "KOPYALA"),
-        "m_cut" => ("CUT", "KES"),
-        "m_paste" => ("PASTE", "YAPIŞTIR"),
-        "m_copy_path" => ("COPY PATH", "YOLU KOPYALA"),
-        "m_rename" => ("RENAME", "YENİDEN ADLANDIR"),
-        "m_new_folder" => ("NEW FOLDER", "YENİ KLASÖR"),
-        "m_new_file" => ("NEW FILE", "YENİ DOSYA"),
-        "m_trash" => ("MOVE TO TRASH", "ÇÖPE TAŞI"),
-        "m_restore" => ("RESTORE", "GERİ YÜKLE"),
-        "m_delete_forever" => ("DELETE FOREVER", "KALICI OLARAK SİL"),
-        "m_empty_trash" => ("EMPTY TRASH", "ÇÖPÜ BOŞALT"),
-        "m_hidden" => ("SHOW HIDDEN FILES", "GİZLİ DOSYALARI GÖSTER"),
-        "m_undo" => ("UNDO", "GERİ AL"),
-        "m_attach" => ("ADD TO ORB", "ORB'A EKLE"),
-        "m_ask" => ("ASK ABOUT THIS", "BUNU SOR"),
-        "m_summarize" => ("SUMMARIZE", "ÖZETLE"),
-        "m_organize" => ("ORGANIZE THIS FOLDER", "BU KLASÖRÜ DÜZENLE"),
-        "m_ai_rename" => ("RENAME WITH AI", "YZ İLE ADLANDIR"),
-        "no_apps" => ("NO OTHER APP, OPEN", "BAŞKA UYGULAMA YOK, AÇ"),
+        "m_open" => ("Open", "Aç"),
+        "m_open_with" => ("Open with", "Birlikte aç"),
+        "m_reveal" => ("Show in folder", "Klasörde göster"),
+        "m_terminal" => ("Open terminal here", "Burada terminal aç"),
+        "m_copy" => ("Copy", "Kopyala"),
+        "m_cut" => ("Cut", "Kes"),
+        "m_paste" => ("Paste", "Yapıştır"),
+        "m_copy_path" => ("Copy path", "Yolu kopyala"),
+        "m_rename" => ("Rename", "Yeniden adlandır"),
+        "m_new_folder" => ("New folder", "Yeni klasör"),
+        "m_new_file" => ("New file", "Yeni dosya"),
+        "m_trash" => ("Move to trash", "Çöpe taşı"),
+        "m_restore" => ("Restore", "Geri yükle"),
+        "m_delete_forever" => ("Delete forever", "Kalıcı olarak sil"),
+        "m_empty_trash" => ("Empty trash", "Çöpü boşalt"),
+        "m_hidden" => ("Show hidden files", "Gizli dosyaları göster"),
+        "m_undo" => ("Undo", "Geri al"),
+        "m_attach" => ("Add to orb", "Orb'a ekle"),
+        "m_ask" => ("Ask about this", "Bunu sor"),
+        "m_summarize" => ("Summarize", "Özetle"),
+        "m_organize" => ("Organize this folder", "Bu klasörü düzenle"),
+        "m_ai_rename" => ("Rename with AI", "Yz ile adlandır"),
+        "no_apps" => ("No other app, open", "Başka uygulama yok, aç"),
         // Dialogs
-        "confirm_delete" => ("DELETE FOREVER? THIS CAN'T BE UNDONE", "KALICI OLARAK SİLİNSİN Mİ? GERİ ALINAMAZ"),
-        "confirm_empty" => ("EMPTY THE TRASH?", "ÇÖP KUTUSU BOŞALTILSIN MI?"),
+        "confirm_delete" => ("Delete forever? This can't be undone", "Kalıcı olarak silinsin mi? Geri alınamaz"),
+        "confirm_empty" => ("Empty the trash?", "Çöp kutusu boşaltılsın mı?"),
         "cant_undo" => ("Everything in the trash is deleted for good.", "Çöp kutusundaki her şey kalıcı olarak silinir."),
-        "delete" => ("DELETE", "SİL"),
-        "cancel" => ("CANCEL", "VAZGEÇ"),
-        "conflict" => ("ALREADY THERE", "ZATEN VAR"),
-        "skip" => ("SKIP", "ATLA"),
-        "replace" => ("REPLACE", "DEĞİŞTİR"),
-        "keep_both" => ("KEEP BOTH", "İKİSİNİ DE TUT"),
-        "ask_about" => ("ASK ABOUT", "SOR"),
+        "delete" => ("Delete", "Sil"),
+        "cancel" => ("Cancel", "Vazgeç"),
+        "conflict" => ("Already there", "Zaten var"),
+        "skip" => ("Skip", "Atla"),
+        "replace" => ("Replace", "Değiştir"),
+        "keep_both" => ("Keep both", "İkisini de tut"),
+        "ask_about" => ("Ask about", "Sor"),
         // Empty states
-        "empty" => ("EMPTY FOLDER", "BOŞ KLASÖR"),
-        "no_match" => ("NOTHING MATCHES", "EŞLEŞEN YOK"),
-        "trash_empty" => ("THE TRASH IS EMPTY", "ÇÖP KUTUSU BOŞ"),
-        "cant_read" => ("CAN'T READ THIS FOLDER", "BU KLASÖR OKUNAMIYOR"),
-        "loading" => ("READING", "OKUNUYOR"),
-        "search_hint" => ("TYPE TO SEARCH THIS FOLDER AND BELOW", "BU KLASÖRDE VE ALTINDA ARAMAK İÇİN YAZIN"),
-        "searching" => ("SEARCHING", "ARANIYOR"),
-        "no_results" => ("NO RESULTS", "SONUÇ YOK"),
+        "empty" => ("Empty folder", "Boş klasör"),
+        "no_match" => ("Nothing matches", "Eşleşen yok"),
+        "trash_empty" => ("The trash is empty", "Çöp kutusu boş"),
+        "cant_read" => ("Can't read this folder", "Bu klasör okunamıyor"),
+        "loading" => ("Reading", "Okunuyor"),
+        "search_hint" => ("Type to search this folder and below", "Bu klasörde ve altında aramak için yazın"),
+        "searching" => ("Searching", "Aranıyor"),
+        "no_results" => ("No results", "Sonuç yok"),
         // Status
-        "opening" => ("OPENING", "AÇILIYOR"),
-        "opening_n" => ("OPENING {} FILES", "{} DOSYA AÇILIYOR"),
-        "copied_n" => ("{} COPIED, CTRL V TO PASTE", "{} KOPYALANDI, YAPIŞTIRMAK İÇİN CTRL V"),
-        "cut_n" => ("{} CUT, CTRL V TO MOVE", "{} KESİLDİ, TAŞIMAK İÇİN CTRL V"),
-        "copied_path" => ("PATH COPIED", "YOL KOPYALANDI"),
-        "copied_done" => ("{} COPIED", "{} KOPYALANDI"),
-        "moved_done" => ("{} MOVED", "{} TAŞINDI"),
-        "copying_n" => ("COPYING {}", "{} KOPYALANIYOR"),
-        "moving_n" => ("MOVING {}", "{} TAŞINIYOR"),
-        "trashed_n" => ("{} MOVED TO TRASH, CTRL Z UNDOES", "{} ÇÖPE TAŞINDI, CTRL Z GERİ ALIR"),
-        "restored_n" => ("{} RESTORED", "{} GERİ YÜKLENDİ"),
-        "deleted_n" => ("{} DELETED", "{} SİLİNDİ"),
-        "trash_emptied" => ("TRASH EMPTIED", "ÇÖP BOŞALTILDI"),
-        "undone" => ("UNDONE", "GERİ ALINDI"),
-        "nothing_to_undo" => ("NOTHING TO UNDO", "GERİ ALINACAK BİR ŞEY YOK"),
-        "canceled" => ("CANCELED", "İPTAL EDİLDİ"),
-        "busy" => ("WAIT FOR THE CURRENT COPY", "SÜREN KOPYALAMAYI BEKLEYİN"),
+        "opening" => ("Opening", "Açılıyor"),
+        "opening_n" => ("Opening {} files", "{} dosya açılıyor"),
+        "copied_n" => ("{} copied, CTRL v to paste", "{} kopyalandı, yapıştırmak için CTRL v"),
+        "cut_n" => ("{} cut, CTRL v to move", "{} kesildi, taşımak için CTRL v"),
+        "copied_path" => ("Path copied", "Yol kopyalandı"),
+        "copied_done" => ("{} copied", "{} kopyalandı"),
+        "moved_done" => ("{} moved", "{} taşındı"),
+        "copying_n" => ("Copying {}", "{} kopyalanıyor"),
+        "moving_n" => ("Moving {}", "{} taşınıyor"),
+        "trashed_n" => ("{} moved to trash, CTRL z undoes", "{} çöpe taşındı, CTRL z geri alır"),
+        "restored_n" => ("{} restored", "{} geri yüklendi"),
+        "deleted_n" => ("{} deleted", "{} silindi"),
+        "trash_emptied" => ("Trash emptied", "Çöp boşaltıldı"),
+        "undone" => ("Undone", "Geri alındı"),
+        "nothing_to_undo" => ("Nothing to undo", "Geri alınacak bir şey yok"),
+        "canceled" => ("Canceled", "İptal edildi"),
+        "busy" => ("Wait for the current copy", "Süren kopyalamayı bekleyin"),
         "into_itself" => ("can't go inside itself", "kendi içine taşınamaz"),
-        "restore_first" => ("RESTORE IT FIRST", "ÖNCE GERİ YÜKLEYİN"),
-        "sent_agent" => ("SENT TO THE AGENT", "AJANA GÖNDERİLDİ"),
-        "attached_n" => ("{} ADDED TO THE ORB", "{} ORB'A EKLENDİ"),
-        "renamed" => ("RENAMED", "YENİDEN ADLANDIRILDI"),
-        "error" => ("ERROR", "HATA"),
-        "exists" => ("NAME ALREADY EXISTS", "BU AD ZATEN VAR"),
-        "bad_name" => ("INVALID NAME", "GEÇERSİZ AD"),
-        "no_such" => ("NOT FOUND", "BULUNAMADI"),
-        "no_udisks" => ("MOUNTING NEEDS UDISKS2", "BAĞLAMAK İÇİN UDISKS2 GEREKLİ"),
+        "restore_first" => ("Restore it first", "Önce geri yükleyin"),
+        "sent_agent" => ("Sent to the agent", "Ajana gönderildi"),
+        "attached_n" => ("{} added to the orb", "{} orb'a eklendi"),
+        "renamed" => ("Renamed", "Yeniden adlandırıldı"),
+        "error" => ("Error", "Hata"),
+        "exists" => ("Name already exists", "Bu ad zaten var"),
+        "bad_name" => ("Invalid name", "Geçersiz ad"),
+        "no_such" => ("Not found", "Bulunamadı"),
+        "no_udisks" => ("Mounting needs udisks2", "Bağlamak için udısks2 gerekli"),
         "new_folder_name" => ("New folder", "Yeni klasör"),
         "new_file_name" => ("New file.txt", "Yeni dosya.txt"),
         _ => (key, key),
@@ -206,40 +206,37 @@ pub fn tf(key: &'static str, arg: impl std::fmt::Display) -> String {
 
 fn singular(key: &str) -> Option<&'static str> {
     Some(match key {
-        "n_items" | "n_items_short" => "{} ITEM",
-        "n_files" => "{} FILE",
-        "n_folders" => "{} FOLDER",
-        "n_entries" => "{} ENTRY",
+        "n_items" | "n_items_short" => "{} item",
+        "n_files" => "{} file",
+        "n_folders" => "{} folder",
+        "n_entries" => "{} entry",
         _ => return None,
     })
 }
 
-/// The word after a big count: ITEM for one, ITEMS otherwise.
+/// The word after a big count: Item for one, Items otherwise.
 pub fn items_word(n: usize) -> &'static str {
     match (n, lang()) {
-        (1, Lang::En) => "ITEM",
+        (1, Lang::En) => "Item",
         _ => t("items_word"),
     }
 }
 
-/// Uppercase that respects the UI language (Turkish: i -> İ, ı -> I).
-pub trait Upper {
-    fn upper(&self) -> String;
+/// Sentence case for display: the first letter capital (Turkish: i -> İ, ı -> I), the rest as written.
+pub trait Sentence {
+    fn sentence(&self) -> String;
 }
 
-impl Upper for str {
-    fn upper(&self) -> String {
-        if lang() == Lang::Tr {
-            self.chars()
-                .map(|c| match c {
-                    'i' => "İ".to_string(),
-                    'ı' => "I".to_string(),
-                    c => c.to_uppercase().to_string(),
-                })
-                .collect()
-        } else {
-            self.to_uppercase()
-        }
+impl Sentence for str {
+    fn sentence(&self) -> String {
+        let mut chars = self.chars();
+        let Some(first) = chars.next() else { return String::new() };
+        let head = match first {
+            'i' if lang() == Lang::Tr => "İ".to_string(),
+            'ı' => "I".to_string(),
+            c => c.to_uppercase().to_string(),
+        };
+        head + chars.as_str()
     }
 }
 
@@ -275,12 +272,12 @@ mod tests {
         if super::lang() != super::Lang::En {
             return;
         }
-        assert_eq!(super::tf("n_items", 1), "1 ITEM");
-        assert_eq!(super::tf("n_items", 2), "2 ITEMS");
-        assert_eq!(super::tf("n_files", 1), "1 FILE");
-        assert_eq!(super::tf("n_folders", 0), "0 FOLDERS");
-        assert_eq!(super::tf("n_entries", 1), "1 ENTRY");
-        assert_eq!(super::items_word(1), "ITEM");
-        assert_eq!(super::items_word(3), "ITEMS");
+        assert_eq!(super::tf("n_items", 1), "1 item");
+        assert_eq!(super::tf("n_items", 2), "2 items");
+        assert_eq!(super::tf("n_files", 1), "1 file");
+        assert_eq!(super::tf("n_folders", 0), "0 folders");
+        assert_eq!(super::tf("n_entries", 1), "1 entry");
+        assert_eq!(super::items_word(1), "Item");
+        assert_eq!(super::items_word(3), "Items");
     }
 }
