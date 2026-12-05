@@ -1149,6 +1149,10 @@ impl Shell {
         let text = u.pointer("/content/text").and_then(|t| t.as_str()).unwrap_or("");
         if !self.loading {
             self.live.on_update(u);
+            // A sign of life: a refusal in the harness log before it was overcome (offline.rs).
+            if in_turn && kind != "usage_update" {
+                self.watch.heard();
+            }
         }
         if kind.starts_with("tool_call") && !self.loading {
             // What a tool call works on glows (presence.rs); a tile it builds grows in place (live.rs).

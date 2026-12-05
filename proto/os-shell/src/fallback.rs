@@ -509,22 +509,16 @@ impl Shell {
         let next = (!current.is_empty()).then(|| self.chain_model(&current, text.as_deref(), free_only)).flatten();
         match (next, self.last_prompt.clone()) {
             (Some(next), Some((kind, text))) => {
-                log::warn!("[fallback] {current} refused ({:?}: {}), switching to {next}", off.cause, off.detail);
+                // A turn that ran tools may have changed things: the same prompt again would do them
+                // twice, so the next model only takes the next prompt and the user is told.
+                let resend = !self.live.acted;
+                log::warn!("[fallback] {current} refused ({:?}: {}), switching to {next}{}", off.cause, off.detail, if resend { "" } else { "; the turn had run tools, not sent again" });
                 self.end_refused_turn();
                 self.set_config("model", &next, false);
-                if !self.queue.iter().any(|(_, t)| *t == text) {
+                if resend && !self.queue.iter().any(|(_, t)| *t == text) {
                     self.queue.push_front((kind, text));
                 }
-                let verb = i18n::t(match off.cause {
-                    Cause::Quota => "fallback_quota",
-                    Cause::RateLimit => "fallback_rate",
-                    Cause::Balance => "fallback_balance",
-                    Cause::Auth => "fallback_auth",
-                    Cause::NotFound => "fallback_not_found",
-                    Cause::Network => "fallback_network",
-                    Cause::Server => "fallback_server",
-                });
-                let line = verb.replacen("{}", &self.model_display(&next), 1).replacen("{}", &self.model_display(&current), 1);
+                let line = refusal_line(off.cause, &self.model_display(&next), &self.model_display(&current), !resend);
                 self.quiet_notice(&line);
             }
             // Work other than the user's that found no model ends quietly: the user's model may still work.
@@ -570,6 +564,22 @@ impl Shell {
         self.abandon_turn();
         self.state = crate::AgentState::Idle;
     }
+}
+
+/// The notice of a refused turn: the model it switched to and why; `partway`: the turn had run tools
+/// and is not sent again.
+fn refusal_line(cause: Cause, next: &str, current: &str, partway: bool) -> String {
+    let verb = i18n::t(match cause {
+        Cause::Quota => "fallback_quota",
+        Cause::RateLimit => "fallback_rate",
+        Cause::Balance => "fallback_balance",
+        Cause::Auth => "fallback_auth",
+        Cause::NotFound => "fallback_not_found",
+        Cause::Network => "fallback_network",
+        Cause::Server => "fallback_server",
+    });
+    let line = verb.replacen("{}", next, 1).replacen("{}", current, 1);
+    if partway { format!("{line}. {}", i18n::t("fallback_partway")) } else { line }
 }
 
 #[cfg(test)]
@@ -657,6 +667,14 @@ mod tests {
         // A refused free-only turn falls back through free models only.
         assert_eq!(pick(&chain.free_only(), &offered, "opencode/big-pickle", &|p| p == "opencode"), Some("ollama/d".into()));
         assert_eq!(pick(&chain.free_only(), &offered, "ollama/d", &|p| p == "ollama" || p == "opencode"), None);
+    }
+
+    #[test]
+    fn a_refusal_after_tools_says_the_turn_stopped_partway() {
+        let resent = refusal_line(Cause::Quota, "B", "A", false);
+        assert_eq!(resent, i18n::t("fallback_quota").replacen("{}", "B", 1).replacen("{}", "A", 1));
+        let partway = refusal_line(Cause::Quota, "B", "A", true);
+        assert!(partway.starts_with(&resent) && partway.ends_with(i18n::t("fallback_partway")), "{partway}");
     }
 
     #[test]

@@ -304,6 +304,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "fallback_not_found" => ("Switched to {} ({} is not available)", "{} modeline geçildi ({} kullanılamıyor)"),
         "fallback_network" => ("Switched to {} ({} could not be reached)", "{} modeline geçildi ({} ulaşılamadı)"),
         "fallback_back" => ("Back to {}", "Yeniden {}"),
+        "fallback_partway" => ("The turn stopped partway; ask again to go on", "Tur yarıda kaldı; devam etmesi için yeniden iste"),
         // A turn other than the user's skipped for want of a free model (fallback.rs, filed in the history).
         "task_name_chat" => ("Conversation", "Sohbet"),
         "task_name_system" => ("System message", "Sistem mesajı"),

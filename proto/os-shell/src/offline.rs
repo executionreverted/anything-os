@@ -21,6 +21,8 @@ pub(crate) const SILENT: Duration = Duration::from_secs(12);
 pub(crate) const RECHECK: Duration = Duration::from_secs(5);
 /// The log is read from where it ended when the turn started, at most this much.
 const LOG_MAX: u64 = 2 << 20;
+/// While the turn is heard from, where the log ends is looked up at most this often.
+const MARK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Cause {
@@ -225,20 +227,46 @@ fn read_log(from: u64) -> Option<String> {
     Some(text)
 }
 
-/// The turn's view of the harness log: where it ended when the turn started, and the last check.
+/// The turn's view of the harness log: where it ended when the turn was last heard from, and the last
+/// check. A refusal written before the turn went on (words, a tool call) was overcome by the harness's
+/// own retry: only what comes after the last sign of life counts.
 pub(crate) struct Watch {
     pub from: u64,
     checked: Option<Instant>,
+    /// The turn was heard from since the mark was last moved.
+    heard: bool,
+    marked: Option<Instant>,
 }
 
 impl Watch {
     pub fn new() -> Self {
-        Self { from: 0, checked: None }
+        Self { from: 0, checked: None, heard: false, marked: None }
     }
 
     pub fn start(&mut self) {
         self.from = log_mark();
         self.checked = None;
+        self.heard = false;
+        self.marked = Some(Instant::now());
+    }
+
+    /// The running turn sent something.
+    pub fn heard(&mut self) {
+        self.heard = true;
+    }
+
+    /// Moves the mark to where the log ends now when the turn was heard from (at most every MARK_EVERY).
+    pub fn follow(&mut self, now: Instant) {
+        self.follow_with(now, log_mark);
+    }
+
+    fn follow_with(&mut self, now: Instant, mark: impl FnOnce() -> u64) {
+        if !self.heard || self.marked.is_some_and(|m| now.saturating_duration_since(m) < MARK_EVERY) {
+            return;
+        }
+        self.from = mark();
+        self.marked = Some(now);
+        self.heard = false;
     }
 }
 
@@ -270,9 +298,11 @@ impl Shell {
         scan(&read_log(self.watch.from)?, &sid)
     }
 
-    /// The running turn has been silent for SILENT: if the provider refused it, it ends now.
+    /// The running turn has been silent for SILENT: if the provider refused it, it ends now. A running
+    /// tool call is silent by itself and is not the provider (liveturn.rs).
     pub(crate) fn check_silent_turn(&mut self) -> bool {
-        if self.state != AgentState::Thinking || self.last_activity.elapsed() < SILENT {
+        self.watch.follow(Instant::now());
+        if self.state != AgentState::Thinking || self.last_activity.elapsed() < SILENT || self.live.tool_running() {
             return false;
         }
         match self.refusal_in_log() {
@@ -284,8 +314,11 @@ impl Shell {
         }
     }
 
-    /// A turn ended with no words: was it refused?
+    /// A turn ended with no words: was it refused? One that ran tools did its work in them.
     pub(crate) fn check_empty_turn(&mut self) {
+        if self.live.acted {
+            return;
+        }
         self.watch.checked = None;
         if let Some(off) = self.refusal_in_log() {
             self.refused(off);
@@ -383,6 +416,27 @@ mod tests {
         let later = (chrono::Utc::now() + chrono::Duration::minutes(90)).format("%Y-%m-%dT%H:%M:%SZ").to_string().to_lowercase();
         let secs = r(&format!("your quota resets at {later}.")).unwrap();
         assert!((5390..=5400).contains(&secs), "{secs}");
+    }
+
+    #[test]
+    fn the_log_mark_follows_the_turn() {
+        let t0 = Instant::now();
+        let mut w = Watch::new();
+        w.marked = Some(t0);
+        w.from = 100;
+        // Nothing heard: the mark stays where the turn started.
+        w.follow_with(t0 + Duration::from_secs(5), || 900);
+        assert_eq!(w.from, 100);
+        // Heard from: a refusal before this point was retried away, so the log is read from here.
+        w.heard();
+        w.follow_with(t0 + Duration::from_secs(5), || 900);
+        assert_eq!(w.from, 900);
+        // Heard again within a second: looked up once that second is over.
+        w.heard();
+        w.follow_with(t0 + Duration::from_millis(5500), || 950);
+        assert_eq!(w.from, 900);
+        w.follow_with(t0 + Duration::from_secs(6), || 960);
+        assert_eq!(w.from, 960);
     }
 
     #[test]
