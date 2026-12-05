@@ -242,7 +242,7 @@ impl Act {
         }
     }
 
-    /// The number key, printed under the key.
+    /// The number key that presses it (1 to 4, whichever keys a row shows).
     fn digit(self) -> usize {
         ACTS.iter().position(|a| *a == self).unwrap_or(0) + 1
     }
@@ -849,7 +849,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// One row: the ticket's text and its four keys (the selected row on the slab).
+    /// One row: the ticket's text and the keys it offers (the selected row on the slab).
     fn queue_row(&self, index: usize, item: &Item, selected: bool, home: &str, cx: &mut Context<Self>) -> AnyElement {
         // Only the keys this ticket offers: a plain notification has ↗ and ✕, not four keys.
         let keys = ACTS.into_iter().filter(|act| offers(item, *act)).map(|act| {
@@ -858,9 +858,7 @@ impl Shell {
                 .flex_none()
                 .w(px(KEY_W))
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(px(1.0))
                 .child(
                     div()
                         .id(("queue-key", index * 4 + act.digit()))
@@ -886,7 +884,6 @@ impl Shell {
                         // Orange: the key that answers yes acts for the user.
                         .child(icon(act.icon(), 12.0, if act == Act::Yes { style::accent() } else { style::text() })),
                 )
-                .child(div().font_family(style::mono()).text_size(px(8.0)).text_color(style::faint()).child(act.digit().to_string()))
         });
         div()
             .id(("queue-row", index))
