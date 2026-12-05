@@ -201,7 +201,8 @@
         "fit": { "type": "string", "enum": ["cover", "contain"] },
         "dither": { "type": "boolean", "desc": "Bayer-dithered print look for tone mono (default true)" },
         "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" },
-        "empty": { "type": "text", "desc": "shown in place of the picture while src is empty (no picture yet)" }
+        "empty": { "type": "text", "desc": "shown in place of the picture while src is empty (no picture yet)" },
+        "edit": { "type": "string", "desc": "a param of the tile (\"file\"): the empty and the failed state carry an icon key that opens the tile's edit sheet at it" }
       }
     },
     "Pattern": {

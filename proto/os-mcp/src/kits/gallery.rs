@@ -939,17 +939,18 @@ pub(crate) fn picture_ok(f: &str) -> bool {
 
 fn picture(cx: &Cx) -> Result<Value, String> {
     let Some(file) = cx.text("file") else {
-        // No picture yet: the empty state in the picture's place, and one key that opens the edit
-        // sheet at the file.
-        let empty = json!({ "type": "Image", "props": { "key": "picture", "src": "", "empty": cx.t("No picture picked yet", "Henüz resim seçilmedi") } });
-        let key = el("Button", json!({ "key": "pick", "icon": "image", "label": cx.t("Pick a picture", "Bir resim seç"), "edit": "file", "align": "center" }));
-        let spec = if cx.rows() == 1 { row(vec![(9, empty), (3, key)]) } else { col(vec![empty, key]) };
-        return Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": spec }));
+        // No picture yet: the empty state in the picture's place, its key (which opens the edit sheet
+        // at the file) with its line.
+        let empty = json!({ "type": "Image", "props": { "key": "picture", "src": "", "edit": "file", "empty": cx.t("No picture picked yet", "Henüz resim seçilmedi") } });
+        return Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": empty }));
     };
     if !picture_ok(&file) {
         return Err(format!("kit picture: file \"{file}\" is a picture (.jpg, .png, .webp, .gif) under ~/Pictures or ~/Documents"));
     }
-    Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": picture_el(cx, &file) }))
+    // A picture that cannot be opened offers the key that picks another.
+    let mut frame = picture_el(cx, &file);
+    frame["props"]["edit"] = json!("file");
+    Ok(json!({ "title": cx.t("Picture", "Resim"), "spec": frame }))
 }
 
 #[cfg(test)]

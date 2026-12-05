@@ -164,7 +164,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Timeline" => self.timeline(el),
             "Steps" => self.steps(el),
             "Chart" => self.chart(el),
-            "Image" => self.image(el),
+            "Image" => self.image(el, path, cx),
             "Pattern" => self.pattern(el),
             "Cells" => self.cells(el, path, cx),
             "Glyph" => self.glyph(el),

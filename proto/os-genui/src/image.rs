@@ -19,7 +19,7 @@ use crate::check::Lint;
 use crate::props;
 use crate::render::Ren;
 use crate::GenuiHost;
-use gpui::{div, img, prelude::*, px, AnyElement, ObjectFit, StyledImage};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, ObjectFit, StyledImage};
 use image::{imageops, DynamicImage, GrayImage, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -405,7 +405,7 @@ fn cache_key(origin: &Origin, look: Look) -> String {
 }
 
 impl<H: GenuiHost> Ren<'_, H> {
-    pub(crate) fn image(&self, el: &Value) -> AnyElement {
+    pub(crate) fn image(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let src = props::s(el, "src");
         // Printed in the surface's ink; the tile (or its plate) is the second tone.
         let look = Look::of(el).inked(self.pal().fg, self.pal().bg);
@@ -415,8 +415,18 @@ impl<H: GenuiHost> Ren<'_, H> {
         let frame = || div().w_full().h(px(h)).rounded(px(10.0)).bg(pal.key);
         // `empty`: what a tile with no picture says (a folder with none, a picture not picked yet).
         let empty = props::text(el, "empty");
+        // `edit`: the empty and the failed state carry one icon key that opens the tile's edit sheet at
+        // that field, beside or under their line (a tile that asks the user for its picture).
+        let field = props::s(el, "edit").trim().to_string();
+        let mut pick = |d: gpui::Div| {
+            if field.is_empty() {
+                return d;
+            }
+            let act = crate::interact::Act::Local(crate::interact::Local::Edit(field.clone()));
+            d.child(self.chip(format!("pick-{path}"), crate::text::word(crate::text::Word::Choose, self.sc.lang), "image", act, cx))
+        };
         let picture = if is_blank(src) && !empty.is_empty() && !self.in_skeleton() {
-            crate::notice::notice(pal, crate::Notice::Empty, &empty, h < 120.0).h(px(h)).into_any_element()
+            pick(crate::notice::notice(pal, crate::Notice::Empty, &empty, h < 120.0)).h(px(h)).into_any_element()
         } else if is_blank(src) || self.in_skeleton() {
             frame().into_any_element()
         } else {
@@ -434,7 +444,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                     // The error state: the picture's file name, so the user knows which one.
                     let name = src.rsplit('/').next().unwrap_or(src);
                     let line = format!("{}: {name}", crate::text::word(crate::text::Word::CantOpen, self.sc.lang));
-                    crate::notice::notice(pal, crate::Notice::Error, &line, h < 120.0).h(px(h)).into_any_element()
+                    pick(crate::notice::notice(pal, crate::Notice::Error, &line, h < 120.0)).h(px(h)).into_any_element()
                 }
             }
         };
