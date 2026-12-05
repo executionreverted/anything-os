@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=System
+Name[tr]=Sistem
+GenericName=System Monitor
+GenericName[tr]=Sistem İzleyici
+Exec=os-monitor
+Icon=os-monitor
+Categories=System;Monitor;
+Keywords=monitor;cpu;memory;process;task;temperature;battery;sistem;işlem;bellek;görev;
+StartupWMClass=os-monitor
+Terminal=false
