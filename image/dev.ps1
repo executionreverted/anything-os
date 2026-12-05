@@ -70,10 +70,10 @@ switch ($Action) {
     foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor", "os-disk", "os-snap", "os-models", "os-cut") {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
-    # The OS's scripts, root helpers, app entries and polkit actions (remote-restart.sh installs them
+    # The OS's scripts, root helpers, app entries, polkit actions and shipped theme files (remote-restart.sh installs them
     # under /usr first, then links the old /usr/local/{bin,sbin} names to them; see its header).
     $usrTar = Join-Path $env:TEMP 'os-usr.tar'
-    tar -cf $usrTar -C "$Hereootfs" usr/bin usr/lib/os/bin usr/share/applications usr/share/mime usr/share/polkit-1
+    tar -cf $usrTar -C "$Here\rootfs" usr/bin usr/lib/os/bin usr/share/applications usr/share/mime usr/share/polkit-1 usr/share/os
     & $Scp @Opts $usrTar "cnr@${HostName}:/tmp/os-usr.tar"
     Remove-Item $usrTar
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"

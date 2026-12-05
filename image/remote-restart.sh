@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs on the development machine after `dev.ps1 deploy` sent the new programs (/tmp/<name>.new), the
-# OS's scripts, root helpers, app entries and polkit actions (/tmp/os-usr.tar) and the Hyprland config
+# OS's scripts, root helpers, app entries, polkit actions and shipped theme files (/tmp/os-usr.tar) and the Hyprland config
 # (/tmp/hyprland.lua.new, /tmp/binds.lua.new). Installs them under /usr (bin, lib/os/bin, share) and
 # restarts only what changed.
 #
@@ -29,7 +29,7 @@ if [ -f /tmp/os-usr.tar ]; then
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 755
   done
   for f in /tmp/os-usr/usr/share/applications/os-*.desktop /tmp/os-usr/usr/share/mime/packages/os-*.xml \
-           /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy; do
+           /tmp/os-usr/usr/share/polkit-1/actions/org.os.*.policy /tmp/os-usr/usr/share/os/themes/*/theme.toml; do
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
   done
   rm -rf /tmp/os-usr

@@ -186,7 +186,9 @@ package() {
   for f in "$root"/usr/share/polkit-1/actions/*.policy; do
     install -Dm644 "$f" "$pkgdir/usr/share/polkit-1/actions/${f##*/}"
   done
-  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono -type f) | while read -r f; do
+  # Geist, the icon theme and the shipped colour themes (os_ui::theme_file; the user's own themes live in
+  # ~/.config/os/themes and are never packaged).
+  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono usr/share/os/themes -type f) | while read -r f; do
     install -Dm644 "$root/$f" "$pkgdir/$f"
   done
   install -Dm644 "$root/usr/share/fonts/geist/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/geist-OFL.txt"

@@ -192,6 +192,9 @@ cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
 ( cd "$SCRIPT_DIR/rootfs" && find . -type f ) | while read -r f; do chmod 644 "$MNT/$f"; done
 # Only the OS's own programs: never a blanket chmod over /usr/bin (it would strip sudo's and su's setuid bits).
 for f in "$SCRIPT_DIR"/rootfs/usr/bin/* "$SCRIPT_DIR"/rootfs/usr/lib/os/bin/*; do chmod 755 "$MNT/${f#"$SCRIPT_DIR"/rootfs/}"; done
+# The shipped colour themes came with the rootfs (/usr/share/os/themes: Settings lists them, os-theme and
+# every app read them; the user's own go in ~/.config/os/themes).
+for t in paper graphite signal; do test -f "$MNT/usr/share/os/themes/$t/theme.toml"; done
 # tty1 logs this image's user in (the rootfs file names the dev user).
 sed -i "s/--autologin cnr /--autologin $USERNAME /" "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
 grep -q -- "--autologin $USERNAME " "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
