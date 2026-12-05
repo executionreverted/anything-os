@@ -13,6 +13,8 @@ log = "0.4"
 chrono = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 sha2 = "0.10"
+# The calculator engine behind the tile expression calc() (expr.rs).
+os-calc = { path = "../os-calc" }
 ureq = "2"
 
 # The `sheet` example renders every component fixture offscreen (no display needed).

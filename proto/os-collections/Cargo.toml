@@ -6,4 +6,6 @@ description = "Collections: named, typed record stores shared by tiles, the agen
 
 [dependencies]
 serde_json = "1"
+# calc() in expressions (os-genui expr.rs, included by path).
+os-calc = { path = "../os-calc" }
 chrono = "0.4"

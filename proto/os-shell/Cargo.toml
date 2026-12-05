@@ -46,6 +46,8 @@ os-bell = { path = "../os-bell" }
 # Dictation (dictation.rs): the model catalog and the os-stt client; the library only, not whisper.cpp.
 os-stt = { path = "../os-stt", default-features = false }
 libc = "0.2"
+# The calculator engine behind the launcher's instant answers (answers.rs): fend-core, sandboxed.
+os-calc = { path = "../os-calc" }
 # The timeline: the collector writes its journal (timeline.rs), the Island segment searches it (timeline_ui.rs).
 os-timeline = { path = "../os-timeline" }
 # The scrolls the agent writes (artifacts.rs: the panel and the orb's artifacts key).

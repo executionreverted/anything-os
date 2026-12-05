@@ -124,7 +124,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "links", about: "keys opening [{label,url}] or urls", params: &[req("links", P::Links)], sizes: &["2x1", "3x1", "2x2"], build: links },
     Kit { id: "kanban", about: "cards with a status", params: &[p("columns", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: kanban },
     Kit { id: "reading", about: "titles, ticked when read", params: &[p("placeholder", P::Text), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: reading },
-    Kit { id: "calculator", about: "keys and result", params: &[], sizes: &[], build: calculator },
+    Kit { id: "calculator", about: "keys, result and history; units and conversions (wide: a field for typed questions)", params: &[], sizes: &[], build: calculator },
     Kit { id: "converter", about: "pair km-mi|kg-lb|c-f|m-ft|cm-in|l-gal or reversed for one fixed pair; without pair the user picks the units", params: &[p("pair", P::Choice(PAIR_IDS))], sizes: &["2x1", "3x1", "2x2"], build: converter },
     Kit { id: "worldclock", about: "IANA zones (Europe/London)", params: &[req("zones", P::List), p("labels", P::List)], sizes: &["2x1", "3x1", "2x2"], build: worldclock },
     Kit { id: "nowplaying", about: "track and controls", params: &[p("player", P::Text)], sizes: &[], build: nowplaying },

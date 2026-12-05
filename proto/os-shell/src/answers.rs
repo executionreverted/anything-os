@@ -43,7 +43,16 @@ pub(crate) fn answer(query: &str, now: DateTime<FixedOffset>) -> Option<Answer> 
         return None;
     }
     let l = q.to_lowercase();
-    colour(&l).or_else(|| percent(&l)).or_else(|| unit(&l)).or_else(|| zone(&l, now)).or_else(|| date(&l, now.naive_local().date())).or_else(|| math(&l))
+    colour(&l).or_else(|| percent(&l)).or_else(|| unit(&l)).or_else(|| zone(&l, now)).or_else(|| date(&l, now.naive_local().date())).or_else(|| math(&l)).or_else(|| calc(q))
+}
+
+/// The calculator engine's answer (os-calc: fend-core, sandboxed, cut off after 40 ms), when the quick
+/// forms above had none: "1 GiB to MiB", "5 ft to cm", "0x1f + 1", "5!".
+fn calc(q: &str) -> Option<Answer> {
+    let v = os_calc::instant(q)?;
+    let unit = v.text.split_whitespace().nth(1).is_some_and(|u| u.starts_with(|c: char| c.is_alphabetic()));
+    let value = if v.approx { format!("≈ {}", v.text) } else { v.text.clone() };
+    Some(Answer::new(if unit { Kind::Unit } else { Kind::Math }, value, format!("{q} ="), os_calc::number_part(&v.text).to_string()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -991,6 +1000,19 @@ mod tests {
         assert_eq!(copy("555-1234-99"), None);
         assert_eq!(kind("2026-12-25"), Some(Kind::Date));
         assert_eq!(copy("open files"), None);
+    }
+
+    #[test]
+    fn the_calculator_engine_answers_the_rest() {
+        let a = answer("100 W * 3 h to kWh", now()).unwrap();
+        assert_eq!((a.kind, a.value.as_str(), a.copy.as_str()), (Kind::Unit, "0.3 kWh", "0.3"), "{a:?}");
+        assert_eq!(a.detail, "100 W * 3 h to kWh =");        assert_eq!(copy("0x1f + 1").as_deref(), Some("0x20"));
+        assert_eq!(copy("5!").as_deref(), Some("120"));
+        // A runaway query is cut off instead of freezing the launcher.
+        let start = std::time::Instant::now();
+        assert_eq!(copy("200000!"), None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(copy("gimp 2"), None);
     }
 
     #[test]

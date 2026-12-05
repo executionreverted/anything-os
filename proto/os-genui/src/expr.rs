@@ -6,7 +6,9 @@
 //!   references   state.a.b  state.list[0]  state['my-key']  data.current.temp  now (unix seconds)
 //!   operators    + - * / %  (+ joins text when either side is text)  == != < <= > >=  && || !
 //!                cond ? a : b  (parentheses group)
-//!   functions    eval(text) (arithmetic in a string: 12×(3+4)/2, 50% = 0.5), len, num, str, round(x, n?),
+//!   functions    eval(text) (arithmetic in a string: 12×(3+4)/2, 50% = 0.5), calc(text) (the calculator
+//!                engine, os-calc: units and conversions too, '5 km to mi' → '3.1068559611 mi'; text out,
+//!                sandboxed and cut off after 250 ms), len, num, str, round(x, n?),
 //!                floor, abs, min, max, sum(list, field?), fixed(x, n), slice(x, start, end?), last,
 //!                join(list, sep?), upper, today(list) (the items, or records by `ts`, of the local day),
 //!                if(c, a, b) (only the branch taken is evaluated), mod(a, b) (never negative: wraps a
@@ -105,6 +107,7 @@ pub enum Bin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Func {
     Eval,
+    Calc,
     Len,
     Num,
     Str,
@@ -130,8 +133,9 @@ pub enum Func {
     Filter,
 }
 
-const FUNCS: [(&str, Func, usize, usize); 24] = [
+const FUNCS: [(&str, Func, usize, usize); 25] = [
     ("eval", Func::Eval, 1, 1),
+    ("calc", Func::Calc, 1, 1),
     ("len", Func::Len, 1, 1),
     ("num", Func::Num, 1, 1),
     ("str", Func::Str, 1, 1),
@@ -706,6 +710,11 @@ fn call(f: Func, args: &[Value], env: &Env) -> Result<Value, String> {
             Value::String(s) if s.trim().is_empty() => Value::Null,
             other => number(arithmetic(&text(other))?)?,
         },
+        Func::Calc => match a {
+            Value::Null => Value::Null,
+            Value::String(s) if s.trim().is_empty() => Value::Null,
+            other => Value::String(calc(&text(other))?),
+        },
         Func::Len => Value::from(match a {
             Value::Null => 0,
             Value::String(s) => s.chars().count(),
@@ -792,6 +801,24 @@ fn call(f: Func, args: &[Value], env: &Env) -> Result<Value, String> {
             Value::Array(list(a, "today")?.iter().filter(|x| moment(x).is_some_and(|t| t >= env.today && t < end)).cloned().collect())
         }
     })
+}
+
+/// `calc`: the calculator engine (os-calc, fend-core in a sandbox) on what a calculator's keys or
+/// field typed; the keypad's × ÷ − read as * / -. The result is text ("84", "3.1068559611 mi").
+pub fn calc(src: &str) -> Result<String, String> {
+    let norm: String = src.chars().map(|c| match c {
+        '×' => '*',
+        '÷' => '/',
+        '−' => '-',
+        c => c,
+    }).collect();
+    match os_calc::eval(&norm, os_calc::TILE_BUDGET) {
+        Ok(v) => Ok(v.text),
+        Err(os_calc::Error::Timeout) => Err("calc: took too long".into()),
+        Err(os_calc::Error::Input) => Err(format!("calc: empty or longer than {} characters", os_calc::MAX_INPUT)),
+        Err(os_calc::Error::TooLong) => Err("calc: the result is too long".into()),
+        Err(os_calc::Error::Invalid(e)) => Err(format!("calc: {e}")),
+    }
 }
 
 /// `eval`: arithmetic in a string (what a calculator's keys typed). Numbers, + - * / and × ÷ −,
@@ -929,6 +956,16 @@ mod tests {
         assert_eq!(v("state.n * state.s"), json!(21), "numeric text counts in arithmetic");
         assert_eq!(v("state.missing + 1"), json!(1), "null is 0");
         assert_eq!(v("state.missing + 'x'"), json!("x"), "null is empty text");
+    }
+
+    #[test]
+    fn calc_runs_the_calculator_engine() {
+        assert_eq!(v("calc('12×7')"), json!("84"));
+        assert_eq!(v("calc('20% of 340')"), json!("68"));
+        assert!(v("calc('5 km to mi')").as_str().unwrap().ends_with(" mi"));
+        assert_eq!(v("calc(state.missing)"), Value::Null);
+        assert!(run("calc('firefox')", json!({})).is_err());
+        assert!(run("calc('200000!')", json!({})).unwrap_err().contains("too long"));
     }
 
     #[test]

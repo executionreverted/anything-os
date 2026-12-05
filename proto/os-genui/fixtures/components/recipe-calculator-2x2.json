@@ -167,13 +167,21 @@
               "label": "."
             },
             {
-              "do": {
-                "set": {
-                  "expr": null,
-                  "last": "=state.expr || state.last",
-                  "res": "=state.expr ? eval(state.expr) : state.res"
+              "do": [
+                {
+                  "append": "hist",
+                  "value": "=(state.expr || state.last || '0') + ' = ' + calc(state.expr || state.last || '0')"
+                },
+                {
+                  "set": {
+                    "last": "=state.expr || state.last || '0'",
+                    "res": "=calc(state.expr || state.last || '0')"
+                  }
+                },
+                {
+                  "clear": "expr"
                 }
-              },
+              ],
               "label": "="
             }
           ]

@@ -873,8 +873,10 @@ fn feed(cx: &Cx) -> Value {
     el("List", list)
 }
 
-/// The calculator's keys: what each appends to the expression, or does.
-fn calculator(_: &Cx) -> Value {
+/// The calculator: keys that build the expression, a screen, and the history of what was worked out
+/// (`state.hist`, "12×7 = 84"). `=` runs the calculator engine (calc(), os-calc), so a result can be
+/// a unit; a wide tile adds a field for typed questions ("5 km to mi") and shows more history.
+fn calculator(cx: &Cx) -> Value {
     let put = |label: &str, text: &str| json!({ "label": label, "do": { "set": { "expr": format!("=state.expr + '{text}'") } } });
     // An operator continues from the last result when nothing is typed.
     let op = |label: &str, text: &str| json!({ "label": label, "do": { "set": { "expr": format!("=(state.expr || str(state.res)) + '{text}'") } } });
@@ -893,18 +895,30 @@ fn calculator(_: &Cx) -> Value {
     keys.extend([
         zero,
         put(".", "."),
-        json!({ "label": "=", "do": { "set": {
-            "res": "=state.expr ? eval(state.expr) : state.res",
-            "last": "=state.expr || state.last",
-            "expr": null
-        } } }),
+        json!({ "label": "=", "do": solve("state.expr || state.last || '0'", "expr") }),
     ]);
     let screen = el("Metric", json!({
         "key": "screen",
         "label": "{{= state.last ? state.last + ' =' : ''}}",
         "value": "{{= state.expr || str(state.res) || '0'}}"
     }));
-    json!({ "type": "Stack", "props": { "gap": 12 }, "children": [screen, el("Keypad", json!({ "key": "keys", "columns": 4, "keys": keys }))] })
+    let keypad = el("Keypad", json!({ "key": "keys", "columns": 4, "keys": keys }));
+    if !cx.wide() {
+        return json!({ "type": "Stack", "props": { "gap": 12 }, "children": [screen, keypad] });
+    }
+    let field = el("Input", json!({ "key": "typed", "placeholder": cx.t("5 km to mi", "5 km to mi"), "do": solve("state.typed", "typed") }));
+    let history = el("List", json!({ "key": "history", "icon": "clock", "items": "{{state.hist|tail:6}}" }));
+    row(vec![(7, json!({ "type": "Stack", "props": { "gap": 12 }, "children": [screen, keypad] })), (5, col(vec![field, history]))])
+}
+
+/// Works out `source` with the calculator engine: the result on the screen, the line in the history,
+/// and `input` (the keys' expression or the field) cleared.
+fn solve(source: &str, input: &str) -> Value {
+    json!([
+        { "append": "hist", "value": format!("=({source}) + ' = ' + calc({source})") },
+        { "set": { "res": format!("=calc({source})"), "last": format!("={source}") } },
+        { "clear": input }
+    ])
 }
 
 const NOTES_FILE: &str = "~/Notes/inbox.md";

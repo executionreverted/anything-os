@@ -8,6 +8,8 @@ edition = "2021"
 [dependencies]
 regex = "1"
 serde_json = "1"
+# calc() in tile expressions (os-genui expr.rs, included by path).
+os-calc = { path = "../os-calc" }
 os-bento = { path = "../os-bento" }
 os-keybinds = { path = "../os-keybinds" }
 # The agent's memory store (memory.rs); the shell and Settings read and write the same files.
