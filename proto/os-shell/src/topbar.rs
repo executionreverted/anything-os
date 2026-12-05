@@ -67,6 +67,18 @@ pub enum Module {
     History(i64),
     /// The shelf of saved and suggested cartridges, grown from the `+` slot (bar/cartridge.rs).
     Shelf,
+    /// Bluetooth's radio and paired devices (bar/bt.rs).
+    Bluetooth,
+    /// Processor, memory, temperature and the busiest processes (bar/meter.rs).
+    Meter,
+    /// The keyboard layouts; the key's click switches to the next (bar/more.rs).
+    Layout,
+    /// What is using the microphone, the camera or the screen (bar/more.rs).
+    Privacy,
+    /// Screenshot and recording modes; the key's click opens os-snap (bar/more.rs).
+    Capture,
+    /// A ready OS release: Update now or Later (bar/more.rs).
+    Updates,
 }
 
 /// What the agent dropdown opens on when the shell asks for it.
@@ -172,6 +184,8 @@ pub(crate) struct Snap {
     pub(crate) tools: usize,
     /// A focus session's time left and progress (focus.rs, bar/focus.rs).
     pub(crate) focus: Option<crate::focus::View>,
+    /// A ready OS release waiting in the Queue (the updates key).
+    pub(crate) update: Option<crate::queue::UpdateOffer>,
 }
 
 pub struct Bar {
@@ -218,7 +232,7 @@ pub struct Bar {
 fn snap(shell: &Shell) -> Snap {
     let harness = shell.agent_cmd.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
     let option = |id: &str| shell.config.iter().find(|o| o.id == id && !o.options.is_empty()).cloned();
-    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view() }
+    Snap { state: shell.state, edit: shell.desk.edit, usage: shell.usage.clone(), model: model_name(shell), harness, models: option("model"), effort: option("effort"), workspaces: shell.ws_tabs(), recording: shell.capture.recording, bell: shell.bell_view(), ledger: shell.ledger.rows(), offline: shell.offline.clone(), hist_rev: shell.hist.rev, tools: shell.desk.orb.tools(), focus: shell.focus_view(), update: shell.island.queue.update.clone() }
 }
 
 /// The harness's current model, by its display name.
@@ -522,7 +536,7 @@ impl Bar {
     }
 
     /// `module` before it is type-erased (the agent key adds its tooltip).
-    fn module_key(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn module_key(&self, m: Module, icon: AnyElement, text: Option<(String, gpui::Rgba)>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let active = self.panel.as_ref().map_or(false, |p| p.module == m && p.closing.is_none());
         let rects = self.rects.clone();
         key_frame(gpui::ElementId::Name(format!("bar-{m:?}").into()), active)
@@ -533,19 +547,13 @@ impl Bar {
                 MouseButton::Left,
                 cx.listener(move |bar, _, window, cx| {
                     cx.stop_propagation();
-                    // The bell opens the Queue above the dock (queue.rs); its right click, the history.
-                    if m == Module::Bell {
-                        bar.close(cx);
-                        bar.shell.update(cx, |shell, cx| {
-                            shell.toggle_queue();
-                            cx.notify();
-                        });
-                        return;
+                    if !bar.press_module(m, cx) {
+                        bar.toggle(m, window, cx);
                     }
-                    bar.toggle(m, window, cx);
                 }),
             )
-            .when(m == Module::Bell, |d| {
+            // A key whose click does something else opens its dropdown on a right click.
+            .when(has_press(m), |d| {
                 d.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |bar, _, window, cx| {
@@ -554,6 +562,25 @@ impl Bar {
                     }),
                 )
             })
+    }
+
+    /// A key's own click, for the keys whose dropdown is on the right click: the bell opens the Queue
+    /// above the dock (queue.rs), the layout key switches to the next layout, the capture key opens
+    /// os-snap. False: the click opens the dropdown.
+    fn press_module(&mut self, m: Module, cx: &mut Context<Self>) -> bool {
+        match m {
+            Module::Bell => {
+                self.close(cx);
+                self.shell.update(cx, |shell, cx| {
+                    shell.toggle_queue();
+                    cx.notify();
+                });
+            }
+            Module::Layout => bar::context::next_layout(),
+            Module::Capture => self.launch("os-snap", cx),
+            _ => return false,
+        }
+        true
     }
 
     /// The agent key: the agent's dial at frame `n` (bar/agentkey.rs), the token count or the offline
@@ -572,6 +599,7 @@ impl Bar {
 
     fn render_right(&self, shell: &Snap, st: &Status, agent_frame: usize, cx: &mut Context<Self>) -> AnyElement {
         use bar::ui::{bars, dim, glyph, or, t, Rows, CHECK, PENCIL};
+        use os_ui::barmods::BarModule;
         let on = style::text();
         let g = |lit: Rows, shape: Rows, c: gpui::Rgba| glyph(lit, shape, c, dim()).into_any_element();
         let mut row = div().flex().items_center().gap(px(KEY_GAP));
@@ -582,8 +610,27 @@ impl Bar {
         if let Some(m) = &st.media {
             row = row.child(self.media_module(m, cx));
         }
-        // Mic, camera, screen share, keyboard layout, keep awake: only while in use (bar/context.rs).
-        row = row.children(self.context_modules(st, shell.recording.is_some(), cx));
+        // The optional modules (Settings › Appearance › Top bar, bar/more.rs).
+        let prefs = bar::more::prefs();
+        let open = self.open_module();
+        bar::meter::set_visible(prefs.on(BarModule::Meter), open == Some(Module::Meter));
+        // Privacy (mic, camera, screen share), keyboard layout, keep awake: only while in use (bar/context.rs).
+        row = row.children(self.context_modules(st, shell.recording.is_some(), &prefs, cx));
+        if let Some(u) = shell.update.as_ref().filter(|_| prefs.on(BarModule::Updates)) {
+            row = row.child(self.updates_module(u, cx));
+        }
+        if prefs.on(BarModule::Capture) {
+            row = row.child(self.capture_module(cx));
+        }
+        if prefs.on(BarModule::Clipboard) {
+            row = row.child(self.clipboard_key());
+        }
+        if prefs.on(BarModule::Meter) {
+            row = row.child(self.meter_module(st.meter.as_ref(), cx));
+        }
+        if let Some(b) = st.bt.as_ref().filter(|_| prefs.on(BarModule::Bluetooth)) {
+            row = row.child(self.bt_module(b, cx));
+        }
         if let Some(n) = &st.net {
             let (icon, text) = match &n.link {
                 net::Link::Wifi { ssid, signal } => {
@@ -796,6 +843,11 @@ impl Bar {
         self.track.set(None);
         false
     }
+}
+
+/// The keys whose click does something of its own; their dropdown opens on a right click.
+fn has_press(m: Module) -> bool {
+    matches!(m, Module::Bell | Module::Layout | Module::Capture)
 }
 
 /// Inner padding of a panel.

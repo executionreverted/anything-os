@@ -4,6 +4,7 @@
 //! only the bar redraws. Nothing here runs on the UI thread.
 pub mod agentkey;
 pub mod bell;
+pub mod bt;
 pub mod cartridge;
 pub mod dotlogo;
 pub mod calendar;
@@ -12,6 +13,8 @@ pub mod focus;
 pub mod history;
 pub mod ledger;
 pub mod media;
+pub mod meter;
+pub mod more;
 pub mod net;
 pub mod panels;
 pub mod power;
@@ -38,6 +41,10 @@ pub struct Status {
     pub calendar: calendar::Agenda,
     /// Mic, camera, screen share, keyboard layout, keep awake (bar/context.rs).
     pub signals: context::Signals,
+    /// Bluetooth; None without an adapter (bar/bt.rs).
+    pub bt: Option<bt::Bt>,
+    /// CPU and memory, read only while the meter is shown (bar/meter.rs).
+    pub meter: Option<meter::Meter>,
 }
 
 /// The bar's status for readers off the UI thread (the rules engine reads the network from it).
@@ -67,6 +74,8 @@ impl Hub {
         weather::start(hub.clone());
         media::start(hub.clone());
         context::start(hub.clone());
+        bt::start(hub.clone());
+        meter::start(hub.clone());
         (hub, rx)
     }
 

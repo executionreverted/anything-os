@@ -102,6 +102,13 @@ pub const ITEMS: &[Item] = items![
     "backdrop_palette", "appearance", "l_backdrop_palette", "h_backdrop_palette", "backdrop colours colors palette ocean rose sunset arka plan renk palet okyanus gül gün batımı";
     "companion", "appearance", "l_companion", "h_companion", "mascot character agent orb nib oru dock maskot karakter ajan";
     "companion_bubble", "appearance", "l_companion_bubble", "h_companion_bubble", "speech bubble reply balloon konuşma balonu yanıt";
+    "bar_bluetooth", "appearance", "l_bar_bluetooth", "h_bar_bluetooth", "top bar module bluetooth headphones üst çubuk modül kulaklık";
+    "bar_layout", "appearance", "l_bar_layout", "h_bar_layout", "top bar keyboard layout language üst çubuk klavye düzeni dil";
+    "bar_privacy", "appearance", "l_bar_privacy", "h_bar_privacy", "top bar privacy microphone camera screen share indicator üst çubuk gizlilik mikrofon kamera ekran paylaşımı gösterge";
+    "bar_updates", "appearance", "l_bar_updates", "h_bar_updates", "top bar updates release üst çubuk güncelleme sürüm";
+    "bar_meter", "appearance", "l_bar_meter", "h_bar_meter", "top bar cpu ram memory system monitor usage üst çubuk işlemci bellek sistem izleyici kullanım";
+    "bar_clipboard", "appearance", "l_bar_clipboard", "h_bar_clipboard", "top bar clipboard history paste üst çubuk pano geçmişi yapıştır";
+    "bar_capture", "appearance", "l_bar_capture", "h_bar_capture", "top bar screenshot recording capture üst çubuk ekran görüntüsü kayıt yakala";
     "font_size", "appearance", "l_font_size", "h_font_size", "text size font yazı boyutu";
     "font_mono_size", "appearance", "l_font_mono_size", "", "monospace code terminal kod";
     "cursor_size", "appearance", "l_cursor_size", "", "pointer mouse işaretçi fare";

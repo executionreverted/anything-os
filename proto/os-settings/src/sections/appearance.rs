@@ -31,6 +31,7 @@ impl Settings {
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion", "transition_fx"], cx);
         self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_tone", "backdrop_motion", "backdrop_palette"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
+        self.rows(b, Some(i18n::t("grp_bar")), &["bar_bluetooth", "bar_layout", "bar_privacy", "bar_updates", "bar_meter", "bar_clipboard", "bar_capture"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
         self.rows(b, Some(i18n::t("grp_windows")), &["window_opacity", "gaps_in", "gaps_out", "radius", "border", "theme_reset"], cx);
     }
@@ -87,6 +88,8 @@ impl Settings {
                 opts(&[("theme", "backdrop_inks_theme"), ("ocean", "backdrop_inks_ocean"), ("rose", "backdrop_inks_rose"), ("sunset", "backdrop_inks_sunset")]),
                 self.prefs.backdrop_palette.clone(),
             ),
+            // The top bar's optional modules (os_ui::barmods).
+            _ if os_ui::barmods::BarModule::from_key(id).is_some() => Ctl::Toggle(os_ui::barmods::BarModule::from_key(id).map_or(false, |m| self.prefs.bar.on(m))),
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
                 let Some((key, step, unit)) = SIZES.iter().find(|(k, _, _)| *k == id) else { return Ctl::Hidden };
@@ -162,6 +165,13 @@ impl Settings {
             ("companion_bubble", Val::Bool(b)) => {
                 self.prefs.companion_bubble = b;
                 self.row_work(id, None, cx, move || prefs::set(os_ui::mascot::BUBBLE_KEY, json!(b)), |_, _| {});
+            }
+            // The bar reads settings.json again when it changes and redraws (os-ui look `watch`).
+            (key, Val::Bool(on)) if os_ui::barmods::BarModule::from_key(key).is_some() => {
+                if let Some(m) = os_ui::barmods::BarModule::from_key(key) {
+                    self.prefs.bar.set(m, on);
+                }
+                self.row_work(id, None, cx, move || prefs::set(key, json!(on)), |_, _| {});
             }
             ("theme_reset", Val::Press) => {
                 self.theme = Load::Loading;

@@ -10,6 +10,13 @@
 // This file holds the shell state and the agent (ACP) session.
 #[path = "../../prefix.rs"]
 mod prefix;
+// os-monitor's readers (/proc, /sys), for the bar's system meter (bar/meter.rs).
+#[path = "../../os-monitor/src/collect.rs"]
+#[allow(dead_code)]
+mod collect;
+#[path = "../../os-monitor/src/procs.rs"]
+#[allow(dead_code)]
+mod procs;
 mod acp;
 mod agentpolicy;
 mod agenda;

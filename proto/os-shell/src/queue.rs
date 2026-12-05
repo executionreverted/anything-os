@@ -421,6 +421,16 @@ impl UpdateOffer {
     }
 }
 
+impl Shell {
+    /// The update ticket answered (in the Queue or the top bar's updates key): `now` installs, else
+    /// "later" only lets the ticket go.
+    pub(crate) fn answer_update(&mut self, now: bool) {
+        if self.island.queue.update.take().is_some() && now {
+            run_update();
+        }
+    }
+}
+
 /// "Update now": os-update installs in its own session (installing may restart the shell) and says how
 /// it went in a notification. "Later" only lets the ticket go; the release stays in Settings › Updates.
 fn run_update() {
@@ -692,11 +702,7 @@ impl Shell {
                     self.island.queue.open = false;
                     crate::apps::spawn("os-settings updates");
                 }
-                (Source::Update, act) => {
-                    if self.island.queue.update.take().is_some() && act == Act::Yes {
-                        run_update();
-                    }
-                }
+                (Source::Update, act) => self.answer_update(act == Act::Yes),
                 (Source::Suggest(id), act) => {
                     let s = self.island.queue.suggestions.iter().position(|s| s.id == *id).map(|i| self.island.queue.suggestions.remove(i));
                     if let (Some(s), Act::Yes) = (s, act) {

@@ -16,6 +16,8 @@
 //! agent), "backdrop_motion" (0..100), "backdrop_palette" (theme | ocean | rose |
 //! sunset, the gradient's inks) and "backdrop_tone" (auto | light | dark: white or black ground; auto
 //! follows the theme).
+//! The top bar's optional modules (os-shell bar/more.rs): "bar_bluetooth", "bar_layout", "bar_privacy",
+//! "bar_updates", "bar_meter", "bar_clipboard", "bar_capture" (os_ui::barmods).
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -82,6 +84,8 @@ pub struct Prefs {
     pub backdrop_motion: u64,
     pub backdrop_palette: String,
     pub backdrop_tone: String,
+    /// The top bar's optional modules.
+    pub bar: os_ui::barmods::BarPrefs,
 }
 
 pub fn load() -> Prefs {
@@ -121,6 +125,7 @@ pub fn from_value(v: &Value) -> Prefs {
         backdrop_motion: v["backdrop_motion"].as_f64().map_or(BACKDROP_MOTION_DEFAULT, |m| m.round().clamp(0.0, 100.0) as u64),
         backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
         backdrop_tone: pick("backdrop_tone", &BACKDROP_TONES, "auto"),
+        bar: os_ui::barmods::BarPrefs::from_value(v),
     }
 }
 
@@ -224,6 +229,22 @@ mod tests {
             assert_eq!(read.language("tr"), code);
             assert!(read.is_custom());
             assert_eq!(read.custom.as_deref().and_then(|c| c.to_str()), Some(p.dictation_custom.as_str()));
+        }
+    }
+
+    /// What Settings › Appearance › Top bar writes is what the shell's bar reads back.
+    #[test]
+    fn bar_modules_round_trip() {
+        use os_ui::barmods::{BarModule, BarPrefs};
+        assert_eq!(from_value(&json!({})).bar, BarPrefs::default());
+        for m in BarModule::ALL {
+            let mut v = Map::new();
+            v.insert(m.key().into(), json!(!m.default_on()));
+            let v = Value::Object(v);
+            let p = from_value(&v);
+            assert_eq!(p.bar.on(m), !m.default_on(), "{m:?}");
+            assert_eq!(p.bar, BarPrefs::from_value(&v));
+            assert!(crate::catalog::item(m.key()).is_some(), "{m:?} has a row");
         }
     }
 

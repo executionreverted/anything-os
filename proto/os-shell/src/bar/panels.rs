@@ -59,6 +59,12 @@ impl Bar {
             Module::Peek(ws) => (self.peek_panel(ws, shell, cx)?, super::wstabs::PEEK_W),
             Module::History(ws) => (self.history_panel(ws, shell, cx)?, super::history::PANEL_W),
             Module::Shelf => (self.shelf_panel(shell, cx), super::cartridge::SHELF_W),
+            Module::Bluetooth => (self.bt_panel(st.bt.as_ref()?, cx), 300.0),
+            Module::Meter => (self.meter_panel(st.meter.as_ref(), cx), 300.0),
+            Module::Layout => (self.layout_panel(st.signals.layout.as_ref()?, cx), 300.0),
+            Module::Privacy => (self.privacy_panel(st, shell.recording.is_some(), cx)?, 300.0),
+            Module::Capture => (self.capture_panel(cx), 240.0),
+            Module::Updates => (self.updates_panel(shell.update.as_ref()?, cx), 320.0),
         };
         Some((rows.items, w, rows.h))
     }
@@ -519,7 +525,7 @@ impl Bar {
 }
 
 /// "NETWORK SETTINGS →": opens os-settings on that page.
-fn settings_row(id: &'static str, text: &'static str, cmd: &'static str, cx: &mut Context<Bar>) -> AnyElement {
+pub(super) fn settings_row(id: &'static str, text: &'static str, cmd: &'static str, cx: &mut Context<Bar>) -> AnyElement {
     button_row(id)
         .child(line(value(text, style::text()), value("→", style::muted())))
         .on_mouse_down(MouseButton::Left, cx.listener(move |bar, _, _, cx| bar.launch(cmd, cx)))

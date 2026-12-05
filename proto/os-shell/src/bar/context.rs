@@ -7,15 +7,18 @@
 //! - **Screen or window shared**: Hyprland's `screencast>>` event (a recording made with os-ctl rec has
 //!   its own key and is not shown twice).
 //! - **Keyboard layout**: only with more than one layout configured; `activelayout>>` and
-//!   `configreloaded` re-read `j/devices`. A click switches to the next layout.
+//!   `configreloaded` re-read `j/devices`. A click switches to the next layout, a right click lists
+//!   them (bar/more.rs); their names come from the xkb rules list.
 //! - **Keep awake**: a `systemd-inhibit --what=idle` lock that hypridle honours, switched in the power
 //!   dropdown. Its child reads our pipe, so the lock ends when the shell does.
+//!
+//! Mic, camera and screen share are one privacy key (bar/more.rs), in the action colour.
 //!
 //! Every source waits on an event; nothing runs while nothing is in use.
 use super::panels::nothing;
 use super::ui::{dim, glyph, key, Rows};
 use super::{follow, has, run, Hub, Status};
-use crate::topbar::{Bar, Module};
+use crate::topbar::Bar;
 use crate::{hyprws, i18n, style};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 use os_ui::icons::tip;
@@ -33,7 +36,7 @@ use std::time::Duration;
 /// . # . . . # .
 /// . . # # # . .
 /// . . . # . . .
-const MIC: Rows = [0b0011100, 0b0011100, 0b1011101, 0b1011101, 0b0100010, 0b0011100, 0b0001000];
+pub(super) const MIC: Rows = [0b0011100, 0b0011100, 0b1011101, 0b1011101, 0b0100010, 0b0011100, 0b0001000];
 /// Camera: a body and a lens hood.
 ///
 /// . . . . . . .
@@ -43,7 +46,7 @@ const MIC: Rows = [0b0011100, 0b0011100, 0b1011101, 0b1011101, 0b0100010, 0b0011
 /// # # # # . # #
 /// # # # # . . .
 /// . . . . . . .
-const CAMERA: Rows = [0b0000000, 0b1111000, 0b1111011, 0b1111111, 0b1111011, 0b1111000, 0b0000000];
+pub(super) const CAMERA: Rows = [0b0000000, 0b1111000, 0b1111011, 0b1111111, 0b1111011, 0b1111000, 0b0000000];
 /// Shared screen: a display with an arrow going up out of it.
 ///
 /// # # # # # # #
@@ -53,7 +56,7 @@ const CAMERA: Rows = [0b0000000, 0b1111000, 0b1111011, 0b1111111, 0b1111011, 0b1
 /// # # # # # # #
 /// . . . # . . .
 /// . . # # # . .
-const SCREEN: Rows = [0b1111111, 0b1001001, 0b1011101, 0b1001001, 0b1111111, 0b0001000, 0b0011100];
+pub(super) const SCREEN: Rows = [0b1111111, 0b1001001, 0b1011101, 0b1001001, 0b1111111, 0b0001000, 0b0011100];
 /// Keyboard: a row of keys over a space bar.
 ///
 /// . . . . . . .
@@ -63,7 +66,7 @@ const SCREEN: Rows = [0b1111111, 0b1001001, 0b1011101, 0b1001001, 0b1111111, 0b0
 /// # . # # # . #
 /// # # # # # # #
 /// . . . . . . .
-const KEYBOARD: Rows = [0b0000000, 0b1111111, 0b1010101, 0b1000001, 0b1011101, 0b1111111, 0b0000000];
+pub(super) const KEYBOARD: Rows = [0b0000000, 0b1111111, 0b1010101, 0b1000001, 0b1011101, 0b1111111, 0b0000000];
 /// Keep awake: a cup with steam.
 ///
 /// . # . # . . .
@@ -89,8 +92,8 @@ pub struct Signals {
     /// Processes holding a camera.
     pub camera: Vec<String>,
     pub cast: Option<Cast>,
-    /// The active keyboard layout ("TR"), only with more than one configured.
-    pub layout: Option<String>,
+    /// The keyboard layouts, only with more than one configured.
+    pub layout: Option<Layouts>,
     /// The keep-awake lock is held.
     pub awake: bool,
 }
@@ -251,20 +254,106 @@ fn cast_event(line: &str) -> Option<Option<Cast>> {
     Some(on.then(|| if owner == Some("1") { Cast::Window } else { Cast::Screen }))
 }
 
-/// The main keyboard's active layout, when it has more than one ("tr,us" → "TR" or "US").
-fn active_layout(devices: &Value) -> Option<String> {
+/// The configured keyboard layouts and the active one (only with more than one).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layouts {
+    /// Layout codes ("tr", "us") and their variants ("" for the base one), in Hyprland's order.
+    pub codes: Vec<String>,
+    pub variants: Vec<String>,
+    /// Their names from the xkb rules ("Turkish", "Turkish (F)"); the code when unknown.
+    pub names: Vec<String>,
+    pub active: usize,
+}
+
+impl Layouts {
+    /// The active layout's code, as the key shows it.
+    pub fn code(&self) -> &str {
+        self.codes.get(self.active).map_or("", String::as_str)
+    }
+}
+
+/// Layout and variant names from an xkb rules list (`evdev.lst`): the `! layout` and `! variant`
+/// sections ("  tr   Turkish", "  f   tr: Turkish (F)").
+#[derive(Default)]
+pub struct XkbNames {
+    layouts: std::collections::HashMap<String, String>,
+    variants: std::collections::HashMap<(String, String), String>,
+}
+
+impl XkbNames {
+    pub fn parse(text: &str) -> XkbNames {
+        let mut out = XkbNames::default();
+        let mut section = "";
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("! ") {
+                section = match name.trim() {
+                    "layout" => "layout",
+                    "variant" => "variant",
+                    _ => "",
+                };
+                continue;
+            }
+            let Some((code, desc)) = line.trim().split_once(char::is_whitespace) else { continue };
+            let desc = desc.trim();
+            match section {
+                "layout" => {
+                    out.layouts.insert(code.to_string(), desc.to_string());
+                }
+                "variant" => {
+                    if let Some((layout, name)) = desc.split_once(": ") {
+                        out.variants.insert((layout.to_string(), code.to_string()), name.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The system's list, read once.
+    fn system() -> &'static XkbNames {
+        static NAMES: std::sync::OnceLock<XkbNames> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/X11/xkb/rules/base.lst"]
+                .iter()
+                .find_map(|p| std::fs::read_to_string(p).ok())
+                .map_or_else(XkbNames::default, |t| XkbNames::parse(&t))
+        })
+    }
+
+    fn name(&self, code: &str, variant: &str) -> Option<&str> {
+        if variant.is_empty() {
+            self.layouts.get(code).map(String::as_str)
+        } else {
+            self.variants.get(&(code.to_string(), variant.to_string())).map(String::as_str)
+        }
+    }
+}
+
+/// The main keyboard's layouts, when it has more than one. The active one is Hyprland's
+/// `active_layout_index` when it reports one, else the layout whose name is its `active_keymap`.
+fn read_layouts(devices: &Value, names: &XkbNames) -> Option<Layouts> {
     let keyboards = devices["keyboards"].as_array()?;
     let kb = keyboards.iter().find(|k| k["main"].as_bool() == Some(true)).or(keyboards.first())?;
-    let layouts: Vec<&str> = kb["layout"].as_str()?.split(',').map(str::trim).filter(|l| !l.is_empty()).collect();
-    if layouts.len() < 2 {
+    let codes: Vec<String> = kb["layout"].as_str()?.split(',').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    if codes.len() < 2 {
         return None;
     }
-    let i = kb["active_layout_index"].as_u64().map(|i| i as usize).filter(|i| *i < layouts.len()).unwrap_or(0);
-    Some(layouts[i].to_uppercase())
+    let given: Vec<&str> = kb["variant"].as_str().unwrap_or("").split(',').map(str::trim).collect();
+    let variants: Vec<String> = (0..codes.len()).map(|i| given.get(i).copied().unwrap_or("").to_string()).collect();
+    let shown: Vec<String> = codes.iter().zip(&variants).map(|(c, v)| names.name(c, v).unwrap_or(c).to_string()).collect();
+    let keymap = kb["active_keymap"].as_str().unwrap_or("");
+    let active = kb["active_layout_index"]
+        .as_u64()
+        .map(|i| i as usize)
+        .filter(|i| *i < codes.len())
+        .or_else(|| shown.iter().position(|n| n == keymap))
+        .unwrap_or(0);
+    Some(Layouts { codes, variants, names: shown, active })
 }
 
 fn read_layout(hub: &Hub) {
-    let layout = hyprws::request("j/devices").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| active_layout(&v));
+    let layout = hyprws::request("j/devices").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| read_layouts(&v, XkbNames::system()));
     hub.update(|s| std::mem::replace(&mut s.signals.layout, layout.clone()) != layout);
 }
 
@@ -292,9 +381,14 @@ fn start_hyprland(hub: Hub) {
 fn start_hyprland(_hub: Hub) {}
 
 /// Switches every keyboard to its next layout (Hyprland answers with `activelayout>>`).
-fn next_layout() {
-    std::thread::spawn(|| {
-        if hyprws::request("switchxkblayout all next").map(|r| r.trim() == "ok") != Some(true) {
+pub(crate) fn next_layout() {
+    switch_layout("next".into());
+}
+
+/// Switches every keyboard to a layout: "next" or its index.
+pub(crate) fn switch_layout(to: String) {
+    std::thread::spawn(move || {
+        if hyprws::request(&format!("switchxkblayout all {to}")).map(|r| r.trim() == "ok") != Some(true) {
             log::warn!("[bar] switching the keyboard layout failed");
         }
     });
@@ -348,40 +442,17 @@ pub fn set_awake(hub: &Hub, on: bool) {
 // ----- the keys --------------------------------------------------------------------------------------
 
 impl Bar {
-    /// The contextual modules that have something to say now. `recording`: os-ctl rec runs (its own key
-    /// shows it, so a share is not shown twice).
-    pub(crate) fn context_modules(&self, st: &Status, recording: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The contextual modules that have something to say now: privacy (mic, camera, screen share),
+    /// the keyboard layout (bar/more.rs) and keep awake. `recording`: os-ctl rec runs (its own key shows
+    /// it, so a share is not shown twice).
+    pub(crate) fn context_modules(&self, st: &Status, recording: bool, prefs: &os_ui::barmods::BarPrefs, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = &st.signals;
-        let named = |key: &'static str, who: &[String]| if who.is_empty() { i18n::t(key).to_string() } else { format!("{}: {}", i18n::t(key), who.join(", ")) };
         let mut out = Vec::new();
-        if let Some(cast) = s.cast.filter(|_| !recording) {
-            let what = if cast == Cast::Window { "ctx_window" } else { "ctx_screen" };
-            out.push(signal_key("ctx-cast", SCREEN, None, i18n::t(what).to_string()).into_any_element());
+        if super::more::privacy_shown(prefs, s, recording) {
+            out.push(self.privacy_module(s, recording, cx));
         }
-        if !s.mic.is_empty() {
-            out.push(
-                signal_key("ctx-mic", MIC, None, named("ctx_mic", &s.mic))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|bar, _, window, cx| {
-                        cx.stop_propagation();
-                        bar.toggle(Module::Sound, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if !s.camera.is_empty() {
-            out.push(signal_key("ctx-camera", CAMERA, None, named("ctx_camera", &s.camera)).into_any_element());
-        }
-        if let Some(layout) = &s.layout {
-            out.push(
-                signal_key("ctx-layout", KEYBOARD, Some(layout.clone()), i18n::t("ctx_layout").to_string())
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                        next_layout();
-                    })
-                    .into_any_element(),
-            );
+        if let Some(l) = s.layout.as_ref().filter(|_| super::more::layout_shown(prefs, s)) {
+            out.push(self.layout_module(l, cx));
         }
         if s.awake {
             out.push(
@@ -461,20 +532,41 @@ mod tests {
         assert_eq!(cast_event("activelayout>>kb,Turkish"), None);
     }
 
+    const LST: &str = "! model\n  pc105           Generic 105-key PC\n\n! layout\n  us              English (US)\n  tr              Turkish\n  de              German\n\n! variant\n  f               tr: Turkish (F)\n  intl            us: English (US, intl., with dead keys)\n\n! option\n  grp             Switching to another layout\n";
+
+    fn kb(layout: &str, extra: Value) -> Value {
+        let mut k = json!({ "name": "at-translated-set-2-keyboard", "layout": layout, "variant": "", "active_keymap": "Turkish", "main": true });
+        if let (Some(k), Some(e)) = (k.as_object_mut(), extra.as_object()) {
+            k.extend(e.clone());
+        }
+        json!({ "keyboards": [ { "name": "power-button", "layout": "us", "main": false }, k ] })
+    }
+
     #[test]
-    fn layout_only_with_several() {
-        let kb = |layout: &str, extra: Value| {
-            let mut k = json!({ "name": "at-translated-set-2-keyboard", "layout": layout, "active_keymap": "Turkish", "main": true });
-            if let (Some(k), Some(e)) = (k.as_object_mut(), extra.as_object()) {
-                k.extend(e.clone());
-            }
-            json!({ "keyboards": [ { "name": "power-button", "layout": "us", "main": false }, k ] })
-        };
-        assert_eq!(active_layout(&kb("tr", json!({}))), None);
-        assert_eq!(active_layout(&kb("tr,us", json!({}))), Some("TR".into()));
-        assert_eq!(active_layout(&kb("tr,us", json!({ "active_layout_index": 1 }))), Some("US".into()));
-        assert_eq!(active_layout(&kb("us, de", json!({ "active_layout_index": 9 }))), Some("US".into()), "an index out of range reads as the first");
-        assert_eq!(active_layout(&json!({})), None);
+    fn layouts_only_with_several() {
+        let names = XkbNames::parse(LST);
+        let code = |v: &Value| read_layouts(v, &names).map(|l| l.code().to_string());
+        assert_eq!(code(&kb("tr", json!({}))), None);
+        assert_eq!(code(&kb("tr,us", json!({}))), Some("tr".into()), "the active keymap's name finds it");
+        assert_eq!(code(&kb("us,tr", json!({}))), Some("tr".into()));
+        assert_eq!(code(&kb("tr,us", json!({ "active_layout_index": 1 }))), Some("us".into()));
+        assert_eq!(code(&kb("us, de", json!({ "active_layout_index": 9, "active_keymap": "x" }))), Some("us".into()), "an index out of range reads as the first");
+        assert_eq!(code(&json!({})), None);
+    }
+
+    /// A fixture of `hyprctl devices -j` (keyboards only) with a variant.
+    #[test]
+    fn layouts_from_hyprctl_devices() {
+        let devices = json!({ "mice": [], "keyboards": [
+            { "address": "0x5", "name": "power-button", "rules": "", "model": "", "layout": "us", "variant": "", "options": "", "active_keymap": "English (US)", "capsLock": false, "numLock": false, "main": false },
+            { "address": "0x6", "name": "at-translated-set-2-keyboard", "rules": "", "model": "", "layout": "us,tr", "variant": "intl,f", "options": "grp:alt_shift_toggle", "active_keymap": "Turkish (F)", "capsLock": false, "numLock": true, "main": true }
+        ]});
+        let l = read_layouts(&devices, &XkbNames::parse(LST)).unwrap();
+        assert_eq!(l.codes, ["us", "tr"]);
+        assert_eq!(l.names, ["English (US, intl., with dead keys)", "Turkish (F)"]);
+        assert_eq!((l.active, l.code()), (1, "tr"));
+        let unknown = read_layouts(&devices, &XkbNames::default()).unwrap();
+        assert_eq!((unknown.names[1].as_str(), unknown.active), ("tr", 0), "without the rules list the names are the codes");
     }
 
     #[test]
