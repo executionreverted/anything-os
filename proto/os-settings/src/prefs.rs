@@ -18,6 +18,7 @@
 //! follows the theme).
 //! The top bar's optional modules (os-shell bar/more.rs): "bar_bluetooth", "bar_layout", "bar_privacy",
 //! "bar_updates", "bar_meter", "bar_clipboard", "bar_capture" (os_ui::barmods).
+//! Power: "battery_60hz" (the built-in panel at 60 Hz on battery, os-shell poweractions.rs; off when absent).
 //! Writes merge one key and keep every other one.
 use crate::sys::{merge_json, read_json, settings_path};
 use serde_json::{Map, Value};
@@ -86,6 +87,7 @@ pub struct Prefs {
     pub backdrop_tone: String,
     /// The top bar's optional modules.
     pub bar: os_ui::barmods::BarPrefs,
+    pub battery_60hz: bool,
 }
 
 pub fn load() -> Prefs {
@@ -126,6 +128,7 @@ pub fn from_value(v: &Value) -> Prefs {
         backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
         backdrop_tone: pick("backdrop_tone", &BACKDROP_TONES, "auto"),
         bar: os_ui::barmods::BarPrefs::from_value(v),
+        battery_60hz: v["battery_60hz"].as_bool().unwrap_or(false),
     }
 }
 
@@ -185,6 +188,8 @@ mod tests {
         assert_eq!((p.look.as_str(), p.ui_sounds.as_str(), p.ui_sound_level, p.key_clicks, p.reduce_motion), ("auto", "quiet", 0.6, false, false));
         assert_eq!(p.performance, "balanced");
         assert!(p.transition_fx, "transition effects are on by default");
+        assert!(!p.battery_60hz, "60 Hz on battery is opt-in");
+        assert!(from_value(&json!({"battery_60hz": true})).battery_60hz);
         assert!(!from_value(&json!({TRANSITION_FX: false})).transition_fx);
         assert_eq!(from_value(&json!({"performance": "turbo"})).performance, "turbo");
         assert_eq!(from_value(&json!({"performance": "warp"})).performance, "balanced");

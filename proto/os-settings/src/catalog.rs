@@ -133,9 +133,12 @@ pub const ITEMS: &[Item] = items![
     "battery", "power", "l_battery", "", "charge charging şarj";
     "brightness", "power", "l_brightness", "", "screen backlight display dim bright ekran parlaklık arka ışık karart";
     "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
+    "charge_limit", "power", "l_charge_limit", "h_charge_limit", "battery health charge limit threshold 80 pil sağlık şarj sınır eşik";
+    "battery_60hz", "power", "l_battery_60hz", "h_battery_60hz", "refresh rate hz screen battery yenileme hızı ekran pil";
     "idle_dim", "power", "l_idle_dim", "", "dim brightness backlight karart parlaklık";
     "idle_lock", "power", "l_idle_lock", "", "lock screen timeout kilit ekran süre";
     "idle_screen_off", "power", "l_idle_screen_off", "", "display sleep blank ekran uyku kapan";
+    "idle_screen_off_battery", "power", "l_idle_screen_off_battery", "h_idle_screen_off_battery", "display sleep blank battery ekran uyku kapan pil";
     "idle_suspend", "power", "l_idle_suspend", "h_idle_suspend", "sleep suspend battery lid uyku askıya al pil kapak";
     "lock_now", "power", "l_lock_now", "", "lock screen kilitle";
     "dnd", "notifications", "l_dnd", "h_dnd", "do not disturb quiet focus rahatsız etme sessiz odak";
