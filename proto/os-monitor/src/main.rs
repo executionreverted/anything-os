@@ -463,7 +463,7 @@ impl Monitor {
     }
 
     fn pair(a: (&'static str, String), b: (&'static str, String)) -> gpui::Div {
-        let cell = |(k, v): (&'static str, String)| div().flex().flex_col().gap(px(2.0)).child(label(t(k), style::faint())).child(div().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).font_features(style::tabular()).child(v));
+        let cell = |(k, v): (&'static str, String)| div().flex().flex_col().gap(px(2.0)).child(label(t(k), style::faint())).child(div().font_family(style::mono()).text_size(px(14.0)).text_color(style::text()).font_features(style::tabular()).child(v));
         div().flex().gap(px(24.0)).child(cell(a)).child(cell(b))
     }
 
@@ -628,7 +628,7 @@ impl Monitor {
             .items_center()
             .px(px(6.0))
             .child(self.column("c-name", SortKey::Name, "col_name", None, false, cx))
-            .child(div().w(px(96.0)).flex_none().px(px(12.0)).child(label(t("col_user"), style::faint())))
+            .child(div().w(px(96.0)).flex_none().px(px(6.0)).child(label(t("col_user"), style::faint())))
             .child(self.column("c-pid", SortKey::Pid, "col_pid", Some(72.0), true, cx))
             .child(self.column("c-cpu", SortKey::Cpu, "col_cpu", Some(72.0), true, cx))
             .child(self.column("c-mem", SortKey::Mem, "col_mem", Some(88.0), true, cx))
@@ -649,7 +649,11 @@ impl Monitor {
             })
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The status bar, only when it has something to say (a confirm, a result, paused).
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if matches!(self.kill, Kill::Idle) && self.status.is_none() && !self.paused {
+            return None;
+        }
         let base = kit::status_bar();
         if let Kill::Asking { pid, name, force } = &self.kill {
             // A small worded key on the status bar (the kit's small key's height and corner).
@@ -677,16 +681,14 @@ impl Monitor {
                     this.kill.cancel();
                     cx.notify();
                 })))
-                .into_any_element();
+                .into_any_element()
+                .into();
         }
         let status = self.status.as_ref().map(|s| {
             let ink = if s.bad { style::red() } else { style::text() }; // red: NEEDS-YOU (an operation failed)
             div().flex().items_center().gap(px(6.0)).child(icon(if s.bad { Icon::Info } else { Icon::Check }, 14.0, ink)).child(label(s.text.clone(), ink))
         });
-        base.when(self.paused, |d| d.child(icon(Icon::Pause, 14.0, style::faint())).child(label(t("pause"), style::faint())))
-            .child(div().flex_1())
-            .children(status)
-            .into_any_element()
+        Some(base.when(self.paused, |d| d.child(icon(Icon::Pause, 14.0, style::faint())).child(label(t("pause"), style::faint()))).child(div().flex_1()).children(status).into_any_element())
     }
 }
 
@@ -704,7 +706,7 @@ impl Render for Monitor {
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
             .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().flex_col().gap(px(PAD)).child(self.render_modules()).child(self.render_procs(cx)))
-            .child(self.render_status(cx))
+            .children(self.render_status(cx))
     }
 }
 
