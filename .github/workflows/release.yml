@@ -103,17 +103,22 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$VERSION" --notes-file changelog.txt $PRE \
             dist/manifest.json dist/manifest.json.minisig "dist/os-$VERSION.tar.gz"
 
-  # DRAFT: the bootable dist image (image/build-image.sh --dist), split into parts under GitHub's 2 GiB
-  # per-asset limit (image/package-dist.sh), kept as a workflow artifact and attached to the release.
+  # DRAFT: the bootable dist image (image/build-image.sh --dist), compressed whole (image/package-dist.sh),
+  # its SHA256SUMS signed with the update key, and all three uploaded to Cloudflare R2 (image/upload-r2.sh,
+  # S3-compatible API). GitHub Releases keep only the small signed update payloads (the release job) and
+  # the image's SHA256SUMS and signature; the image itself is never a GitHub asset.
   #
-  # Off until the owner turns it on: set the repository VARIABLE (not a secret) DIST_IMAGE=1 and register
+  # Off until the owner turns it on: set the repository VARIABLE (not a secret) DIST_IMAGE=1, the
+  # repository secrets R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ACCOUNT_ID and R2_BUCKET (an R2 API token
+  # with Object Read & Write on that bucket only), optionally the variable R2_PUBLIC_URL (the bucket's
+  # public base URL, e.g. https://downloads.example.org, for the links in the job summary), and register
   # a self-hosted runner with the labels below. Why self-hosted: the build needs root, loop devices with
   # partition nodes (losetup -P -> /dev/loopNp1..p4), btrfs and pacstrap. GitHub's hosted runners give
   # root, but inside a container (needed for Arch's pacstrap) the loop partition nodes do not appear
   # without udev, so this job runs on an Arch Linux machine directly.
   # The runner machine needs: arch-install-scripts, btrfs-progs, dosfstools, gptfdisk, util-linux, xz,
-  # the Rust toolchain and the build libraries of the release job, ~25 GB free, and passwordless sudo
-  # for the runner's account (only build-image.sh and the cleanup run as root).
+  # minisign, rclone (or aws-cli), the Rust toolchain and the build libraries of the release job, ~25 GB
+  # free, and passwordless sudo for the runner's account (only build-image.sh and the cleanup run as root).
   # Security: a self-hosted runner on a public repository must never run workflows from pull requests
   # or forks. This job runs only for v* tags pushed to this repository; put the runner in a runner
   # group limited to this workflow (Settings > Actions > Runner groups).
@@ -146,20 +151,50 @@ jobs:
           sudo env OS_WORK="$RUNNER_TEMP/os-build" OS_BIN_DIR="$RUNNER_TEMP/target/release" \
             bash image/build-image.sh --dist
 
-      - name: Compress and split
+      - name: Compress
         run: bash image/package-dist.sh "$RUNNER_TEMP/os-build/out/os-dist.img" dist-image "$VERSION"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: os-${{ env.VERSION }}-image
-          path: dist-image/
-          retention-days: 7
-          compression-level: 0
+      - name: Sign SHA256SUMS, then verify with the committed public key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          test -n "$MINISIGN_SECRET_KEY" || { echo "repository secret MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
+          umask 077
+          KEY="$RUNNER_TEMP/update.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY"
+          minisign -S -s "$KEY" -m dist-image/SHA256SUMS -t "llm-first-os $VERSION image" < /dev/null
+          rm -f "$KEY"
+          minisign -V -p image/rootfs/etc/os/update.pub -m dist-image/SHA256SUMS
+          (cd dist-image && sha256sum -c SHA256SUMS)
 
-      - name: Attach to the release
+      - name: Upload to Cloudflare R2
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: bash image/upload-r2.sh dist-image "$VERSION"
+
+      - name: Attach the checksums and their signature to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist-image/* --clobber
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+        run: |
+          cp dist-image/SHA256SUMS dist-image/image-SHA256SUMS
+          cp dist-image/SHA256SUMS.minisig dist-image/image-SHA256SUMS.minisig
+          gh release upload "$GITHUB_REF_NAME" dist-image/image-SHA256SUMS dist-image/image-SHA256SUMS.minisig --clobber
+          {
+            echo "### Image os-$VERSION.img.xz"
+            if [ -n "$R2_PUBLIC_URL" ]; then
+              for f in "os-$VERSION.img.xz" SHA256SUMS SHA256SUMS.minisig; do echo "- ${R2_PUBLIC_URL%/}/os/$VERSION/$f"; done
+            else
+              echo "Uploaded to R2 under os/$VERSION/ (set the repository variable R2_PUBLIC_URL to list the links here)."
+            fi
+            echo
+            echo '```'
+            cat dist-image/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove the raw image and the build output
         if: always()
