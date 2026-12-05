@@ -28,14 +28,13 @@ use gpui::{
 use i18n::t;
 use os_ui::icons::{icon, tip_keys, Icon};
 use os_ui::input::{TextInput, TextInputEvent};
+use os_ui::kit::{self, Key};
 use os_ui::{chrome, dotmatrix, style};
 use procs::{Kill, Proc, Refusal, Sampler, SortKey};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-const HEADER_H: f32 = 48.0;
-const STATUS_H: f32 = 30.0;
-const PAD: f32 = 12.0;
+const PAD: f32 = kit::m::BODY_PAD;
 const ROW_H: f32 = 26.0;
 /// How often the readings refresh.
 const EVERY: Duration = Duration::from_millis(1500);
@@ -396,57 +395,36 @@ impl Monitor {
 
     // ------------------------------------------------------------------ drawing
 
-    fn key(&self, id: &'static str, ic: Icon, tip_key: &'static str, keys: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(30.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(9.0))
-            .cursor_pointer()
-            .when(on, |d| d.bg(style::key()))
-            .hover(|s| s.bg(style::key_hover()))
-            .tooltip(tip_keys(t(tip_key), keys))
-            .child(icon(ic, 16.0, if on { style::text() } else { style::muted() }))
+    /// os-files' header: the focus dot, the machine as the document, pause (latched while paused),
+    /// the agent's ask, the window keys.
+    fn render_header(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let pause_words = if self.paused { "resume" } else { "pause" };
+        kit::title_strip(focused)
+            .child(kit::doc_name(Icon::Activity, t("title")).flex_none())
+            .child(kit::quiet(self.cpu_name.clone()).flex_shrink(1.0).min_w_0().truncate())
+            .child(kit::spacer())
+            .child(
+                kit::cluster()
+                    .child(Key::new("m-pause", if self.paused { Icon::Play } else { Icon::Pause }, t(pause_words)).keys("SPACE").on(self.paused).el().on_click(cx.listener(|this, _e, _w, cx| {
+                        this.paused = !this.paused;
+                        cx.notify();
+                    })))
+                    .child(Key::new("m-ask", Icon::Sparkles, t("ask")).agent().el().on_click(cx.listener(|this, _e, _w, cx| this.ask_agent(cx)))),
+            )
+            .child(kit::window_keys())
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .px(px(PAD + 4.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .border_b_1()
-            .border_color(style::edge())
-            .child(dotmatrix::dot_icon(dotmatrix::MONITOR, 2.0, style::text(), style::dot_off()))
-            .child(div().font_family(style::sans()).text_size(px(13.0)).text_color(style::text()).child(t("title")))
-            .child(label(self.cpu_name.clone(), style::faint()).min_w_0().truncate())
-            .child(div().flex_1())
-            .child(self.key("m-pause", if self.paused { Icon::Play } else { Icon::Pause }, if self.paused { "resume" } else { "pause" }, "SPACE", self.paused).on_click(cx.listener(|this, _e, _w, cx| {
-                this.paused = !this.paused;
-                cx.notify();
-            })))
-            .child(self.key("m-ask", Icon::Sparkles, "ask", "", false).on_click(cx.listener(|this, _e, _w, cx| this.ask_agent(cx))))
-            .child(div().flex_none().w(px(6.0)))
-            .child(chrome::window_controls())
-    }
-
+    /// A module: os-files' raised pane, padded like an inspector section.
     fn module(ic: Icon, title: &'static str, grow: f32) -> gpui::Div {
-        div()
+        kit::pane()
             .flex_grow(grow)
             .flex_basis(px(220.0 * grow))
             .min_w(px(200.0))
-            .p(px(14.0))
+            .p(px(kit::m::SECTION_PAD))
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::tile())
-            .child(div().flex().items_center().gap(px(6.0)).child(icon(ic, 14.0, style::muted())).child(label(t(title), style::muted())))
+            .child(div().flex().items_center().gap(px(6.0)).child(icon(ic, kit::m::ICON_SMALL, style::muted())).child(label(t(title), style::muted())))
     }
 
     fn readout(text: &str) -> gpui::AnyElement {
@@ -583,7 +561,10 @@ impl Monitor {
                     .items_center()
                     .px(px(6.0))
                     .rounded(px(6.0))
-                    .when(sel, |d| d.bg(style::key()))
+                    // The selected row is latched like os-files' keys: a key cap with the lit seam.
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(sel, |d| d.bg(style::key()).border_color(style::edge_lit()))
                     .when(!sel, |d| d.hover(|s| s.bg(style::key_hover())))
                     .on_click(cx.listener(move |this, _e, _w, cx| {
                         this.selected = Some(pid);
@@ -623,17 +604,16 @@ impl Monitor {
             .flex()
             .items_center()
             .gap(px(8.0))
+            // The filter: a field sunken on the desk (os-files' search).
             .child(
-                div()
+                kit::sunken()
                     .w(px(260.0))
-                    .h(px(30.0))
+                    .h(px(kit::m::FIELD_H))
                     .px(px(10.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .rounded(px(style::RADIUS))
-                    .bg(style::key())
-                    .child(icon(Icon::Search, 14.0, style::faint()))
+                    .child(icon(Icon::Search, kit::m::ICON_SMALL, style::faint()))
                     .child(div().flex_1().min_w_0().child(self.filter.clone())),
             )
             .child(div().flex_1())
@@ -649,36 +629,35 @@ impl Monitor {
             .child(self.column("c-cpu", SortKey::Cpu, "col_cpu", Some(72.0), true, cx))
             .child(self.column("c-mem", SortKey::Mem, "col_mem", Some(88.0), true, cx))
             .child(div().w(px(28.0)).flex_none());
-        div()
+        kit::pane()
             .flex_1()
             .min_h_0()
-            .p(px(14.0))
+            .p(px(kit::m::SECTION_PAD))
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .rounded(px(style::RADIUS_PANEL))
-            .bg(style::tile())
             .child(head)
             .child(columns)
             .child(if count == 0 {
-                div().flex_1().flex().items_center().justify_center().child(label(t("no_match"), style::faint())).into_any_element()
+                div().flex_1().child(kit::empty(dotmatrix::MONITOR, t("no_match"), "", None)).into_any_element()
             } else {
                 div().id("procs").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
             })
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div().h(px(STATUS_H)).flex_none().px(px(PAD + 4.0)).flex().items_center().gap(px(12.0)).border_t_1().border_color(style::edge());
+        let base = kit::status_bar();
         if let Kill::Asking { pid, name, force } = &self.kill {
+            // A small worded key on the status bar (the kit's small key's height and corner).
             let action = |id: &'static str, ic: Icon, text: &'static str, ink: Rgba| {
                 div()
                     .id(id)
-                    .h(px(22.0))
+                    .h(px(kit::m::KEY_SMALL - 2.0))
                     .px(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .rounded(px(6.0))
+                    .rounded(px(kit::m::WELL_KEY_R - 2.0))
                     .bg(style::key())
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
@@ -686,7 +665,7 @@ impl Monitor {
                     .child(label(t(text), ink))
             };
             return base
-                .child(icon(Icon::Alert, 14.0, style::red())) // red: NEEDS-YOU (a confirm)
+                .child(icon(Icon::Alert, kit::m::ICON_SMALL, style::red())) // red: NEEDS-YOU (a confirm)
                 .child(label(format!("{} {name} ({pid})?", t(if *force { "ask_force" } else { "ask_end" })), style::text()))
                 .child(div().flex_1())
                 .child(action("k-yes", Icon::Stop, if *force { "force_short" } else { "end_short" }, style::red()).on_click(cx.listener(|this, _e, _w, cx| this.confirm_end(cx)))) // red: DESTRUCTIVE
@@ -708,7 +687,7 @@ impl Monitor {
 }
 
 impl Render for Monitor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.last_drawn = Instant::now();
         div()
             .id("os-monitor")
@@ -719,7 +698,7 @@ impl Render for Monitor {
             .bg(chrome::window_fill())
             .text_color(style::text())
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)))
-            .child(self.render_header(cx))
+            .child(self.render_header(window.is_window_active(), cx))
             .child(div().flex_1().min_h_0().p(px(PAD)).flex().flex_col().gap(px(PAD)).child(self.render_modules()).child(self.render_procs(cx)))
             .child(self.render_status(cx))
     }
