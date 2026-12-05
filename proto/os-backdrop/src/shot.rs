@@ -128,7 +128,7 @@ fn shot(args: &[String]) -> Result<(), String> {
     let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::VULKAN | wgpu::Backends::GL);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let adapters = pollster::block_on(instance.enumerate_adapters(backends));
-    let adapter = adapters.into_iter().min_by_key(tier::rank).ok_or("no adapter")?;
+    let adapter = adapters.into_iter().min_by_key(|a| tier::rank(&a.get_info(), None, false)).ok_or("no adapter")?;
     let tier = if a.full { Tier::Gpu } else { tier::of(&adapter) };
     let info = adapter.get_info();
     let (device, queue) = Passes::device(&adapter)?;

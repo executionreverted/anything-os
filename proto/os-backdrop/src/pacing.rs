@@ -3,6 +3,7 @@
 //! or `None` when the field holds and the process should sleep.
 
 use crate::hypr_events::Cover;
+use crate::powermode::Mode;
 use crate::tier::Tier;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,11 @@ const FULL_COVERED_FPS: f32 = 10.0;
 const FULL_BATTERY_FPS: f32 = 20.0;
 /// A moving dot mode behind windows (only its uncovered edges show).
 const SCENE_COVERED_FPS: f32 = 5.0;
+/// On battery the field breathes this long after the last input or change, then holds still until the
+/// next one (a still screen lets the compositor skip the blur pass and the panel self-refresh).
+pub const REST: Duration = Duration::from_secs(30);
+/// What moves on its own on battery (the heartbeat, the saver) moves at most this fast.
+const BATTERY_ANIM_FPS: f32 = 15.0;
 /// After a frame the surface could not take (Outdated, Lost, Timeout), the next try waits this long.
 const SKIP_RETRY: Duration = Duration::from_millis(50);
 
@@ -24,7 +30,11 @@ pub struct Pacer {
     pub turbo: bool,
     cover: Cover,
     locked: bool,
-    pub on_battery: bool,
+    /// The session's power mode (os_ui powermode, the power file): battery and low hold still behind
+    /// windows and rest after REST without input; low rests at once.
+    pub power: Mode,
+    /// The last input (a message from the shell: pointer, state, ring) or change.
+    last_input: Instant,
     /// A dot mode is up (Full or Lean): its frame rate (0: it holds still), in place of the field's
     /// 30 on Full, beside the field's steps on Lean.
     pub scene_fps: Option<f32>,
@@ -49,7 +59,8 @@ impl Pacer {
             turbo: false,
             cover: Cover::default(),
             locked: false,
-            on_battery: false,
+            power: Mode::Ac,
+            last_input: Instant::now(),
             scene_fps: None,
             dirty: true,
             final_frame: false,
@@ -60,9 +71,25 @@ impl Pacer {
         }
     }
 
+    /// Input from the shell (the pointer, the agent's state, a ring): on battery the field breathes
+    /// again for REST.
+    pub fn input(&mut self, now: Instant) {
+        self.last_input = self.last_input.max(now);
+    }
+
+    /// On battery with nothing new for REST (at once on low): only changes are drawn.
+    fn resting(&self, now: Instant) -> bool {
+        match self.power {
+            Mode::Ac => false,
+            Mode::Battery => now >= self.last_input + REST,
+            Mode::Low => true,
+        }
+    }
+
     /// Marks the look as changed; Full also boosts for a moment.
     pub fn changed(&mut self, now: Instant) {
         self.dirty = true;
+        self.input(now);
         if self.tier == Tier::Gpu && !self.turbo {
             self.boost_until = Some(now + BOOST);
         }
@@ -111,29 +138,42 @@ impl Pacer {
         if self.dark() || self.turbo {
             return 0.0;
         }
+        let on_battery = self.power.on_battery();
         match self.tier {
+            Tier::Gpu if on_battery => {
+                // Behind windows and at rest the field holds still; what moves on its own (the
+                // heartbeat, rings in flight) keeps a slower step.
+                let anim = anim.min(BATTERY_ANIM_FPS);
+                if self.cover.windows || self.resting(now) {
+                    return anim;
+                }
+                self.scene_fps.map_or(FULL_BATTERY_FPS, |s| s.min(FULL_BATTERY_FPS)).max(anim)
+            }
             Tier::Gpu => {
                 let boosted = self.boost_until.is_some_and(|t| now < t);
                 if let Some(scene) = self.scene_fps {
                     // A dot mode moves at its own rate (≤ 30), slower behind windows, and only
                     // at the field's Lean steps when it holds still.
-                    let rate = if self.cover.windows { scene.min(SCENE_COVERED_FPS) } else if self.on_battery { scene.min(FULL_BATTERY_FPS) } else { scene };
-                    return if boosted && !self.on_battery && !self.cover.windows { BOOST_FPS } else { rate.max(anim) };
+                    let rate = if self.cover.windows { scene.min(SCENE_COVERED_FPS) } else { scene };
+                    return if boosted && !self.cover.windows { BOOST_FPS } else { rate.max(anim) };
                 }
                 if self.cover.windows {
                     FULL_COVERED_FPS
-                } else if boosted && !self.on_battery {
+                } else if boosted {
                     BOOST_FPS
-                } else if self.on_battery {
-                    FULL_BATTERY_FPS
                 } else {
                     self.tier.idle_fps(0.0)
                 }
             }
             Tier::Cpu => {
-                // A Lean dot mode's stop-motion, at half its rate on battery (any window over the
-                // output already stops every frame, `dark`).
-                let scene = self.scene_fps.map_or(0.0, |s| if self.on_battery { s * 0.5 } else { s });
+                // A Lean dot mode's stop-motion, at half its rate on battery and held once it rests
+                // (any window over the output already stops every frame, `dark`).
+                let scene = match self.scene_fps {
+                    _ if self.resting(now) => 0.0,
+                    Some(s) if on_battery => s * 0.5,
+                    Some(s) => s,
+                    None => 0.0,
+                };
                 anim.max(scene).max(self.tier.idle_fps(self.lean_idle_fps))
             }
             Tier::Still => 0.0,
@@ -167,22 +207,6 @@ impl Pacer {
     pub fn skipped(&mut self, now: Instant) {
         self.retry_at = Some(now + SKIP_RETRY);
     }
-}
-
-/// True when every battery reports discharging (Full drops to 20 fps then).
-pub fn on_battery() -> bool {
-    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
-    let mut any = false;
-    for entry in dir.flatten() {
-        let p = entry.path();
-        if std::fs::read_to_string(p.join("type")).is_ok_and(|t| t.trim() == "Battery") {
-            any = true;
-            if std::fs::read_to_string(p.join("status")).map_or(true, |s| s.trim() != "Discharging") {
-                return false;
-            }
-        }
-    }
-    any
 }
 
 #[cfg(test)]
@@ -272,8 +296,51 @@ mod tests {
         p.set_cover(Cover { windows: true, fullscreen: true }, false, now);
         assert_eq!(p.fps(now, 0.0), 0.0);
         p.set_cover(Cover::default(), false, now);
-        p.on_battery = true;
+        p.power = Mode::Battery;
         assert_eq!(p.fps(now + BOOST, 0.0), 20.0);
+    }
+
+    #[test]
+    fn on_battery_full_rests_after_the_last_input_and_holds_still_behind_windows() {
+        let mut p = Pacer::new(Tier::Gpu, 0.0);
+        let now = Instant::now();
+        p.power = Mode::Battery;
+        p.changed(now);
+        assert_eq!(p.fps(now, 0.0), 20.0, "no boost on battery");
+        p.drawn(now);
+        assert_eq!(p.fps(now + REST - Duration::from_secs(1), 0.0), 20.0, "breathing after the change");
+        let later = now + REST;
+        assert_eq!(p.fps(later, 0.0), 0.0, "then still");
+        assert_eq!(p.due(later, 0.0), None, "and the loop sleeps");
+        p.input(later);
+        assert_eq!(p.fps(later, 0.0), 20.0, "input wakes it");
+        p.set_cover(WINDOWS, false, later);
+        assert_eq!(p.fps(later, 0.0), 0.0, "behind windows it holds still at once");
+        assert_eq!(p.fps(later, 4.0), 4.0, "what is in flight keeps its steps");
+        p.set_cover(Cover::default(), false, later);
+        p.scene_fps = Some(30.0);
+        assert_eq!(p.fps(later, 0.0), 20.0, "a dot mode at most at the battery rate");
+        assert_eq!(p.fps(later, 30.0), 20.0, "the heartbeat at most 15, under the breathing");
+        assert_eq!(p.fps(later + REST, 30.0), 15.0, "and 15 once the field rests");
+        p.power = Mode::Low;
+        assert_eq!(p.fps(later, 0.0), 0.0, "low rests at once");
+        p.power = Mode::Ac;
+        assert_eq!(p.fps(later + REST * 4, 0.0), 30.0, "plugged in: as before");
+    }
+
+    #[test]
+    fn on_battery_a_lean_dot_mode_rests_too() {
+        let mut p = Pacer::new(Tier::Cpu, 0.0);
+        let now = Instant::now();
+        p.scene_fps = Some(2.0);
+        p.power = Mode::Battery;
+        p.changed(now);
+        p.drawn(now);
+        assert_eq!(p.fps(now, 0.0), 1.0, "half rate");
+        assert_eq!(p.fps(now + REST, 0.0), 0.0, "held once it rests");
+        assert_eq!(p.fps(now + REST, 5.0), 5.0, "the edge light's keyframes still run");
+        p.power = Mode::Ac;
+        assert_eq!(p.fps(now + REST, 0.0), 2.0, "plugged in the stop-motion never rests");
     }
 
     #[test]
@@ -305,9 +372,9 @@ mod tests {
         assert_eq!(p.fps(now, 0.0), 1.0);
         assert_eq!(p.due(now, 0.0), Some(now + Duration::from_secs(1)));
         assert_eq!(p.fps(now, 5.0), 5.0, "the edge light's keyframes still win while they run");
-        p.on_battery = true;
+        p.power = Mode::Battery;
         assert_eq!(p.fps(now, 0.0), 0.5, "half on battery");
-        p.on_battery = false;
+        p.power = Mode::Ac;
         p.changed(now);
         assert_eq!(p.fps(now, 0.0), 1.0, "Lean never boosts");
         p.drawn(now);

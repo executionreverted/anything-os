@@ -18,6 +18,9 @@ mod heartbeat;
 mod hypr_events;
 mod ipc;
 mod pacing;
+#[path = "../../os-ui/src/powermode.rs"]
+#[allow(dead_code)]
+mod powermode;
 mod params;
 mod photo;
 mod render;
@@ -75,6 +78,8 @@ pub enum Event {
     Cover(Cover),
     /// settings.json changed (fswatch.rs): the theme or the photo may have.
     Settings,
+    /// The power file changed (os_ui powermode): its mode.
+    Power(powermode::Mode),
 }
 
 /// Which surface this process is: the light field under the desktop, or the screensaver over it.
@@ -83,9 +88,6 @@ pub enum Role {
     Backdrop,
     Saver,
 }
-
-/// How often Full re-reads the battery state.
-const BATTERY_POLL: Duration = Duration::from_secs(60);
 
 enum Painter {
     Gpu(Gpu),
@@ -104,7 +106,7 @@ struct App {
     pacer: Pacer,
     start: Instant,
     last_step: Instant,
-    battery_checked: Option<Instant>,
+
     /// The colour theme (settings.json), re-read when the file changes.
     theme: theme::Watch,
     /// The backdrop photo printed for the current size (photo.rs); remade when the setting or the
@@ -288,15 +290,22 @@ impl App {
         self.tier != Tier::Gpu
     }
 
-    /// The battery matters to Full's rates, and on Lean to a moving dot mode's.
-    fn polls_battery(&self) -> bool {
-        self.tier == Tier::Gpu || self.tier == Tier::Cpu && self.scene_moves()
-    }
-
     fn on_event(&mut self, event: Event) {
         let now = Instant::now();
         let t = self.now_s(now);
+        // Anything the shell says (the pointer, the agent's state, a ring) wakes a resting field.
+        if matches!(event, Event::Msg(..)) {
+            self.pacer.input(now);
+        }
         match event {
+            Event::Power(mode) => {
+                if mode != self.pacer.power {
+                    log::info!("power: {}", mode.key());
+                    self.pacer.power = mode;
+                    // Plugged in: the field breathes again at once (and shows what it held).
+                    self.pacer.changed(now);
+                }
+            }
             Event::Msg(ClientMsg::Ping { id }, reply) => {
                 if let Some(mut reply) = reply {
                     reply.send(&json!({ "t": "pong", "id": id, "frames": self.pacer.frames }));
@@ -334,6 +343,9 @@ impl App {
             Event::Settings => self.theme.mark(),
             Event::Cover(cover) => {
                 log::debug!("cover: {cover:?}");
+                if !cover.windows {
+                    self.pacer.input(now);
+                }
                 self.field.in_front = !cover.windows;
                 if self.pacer.set_cover(cover, self.field.rings_active(), now) {
                     self.field.clear_rings();
@@ -362,13 +374,10 @@ impl App {
             return [Some(Duration::from_secs_f32(left)), frame].into_iter().flatten().min();
         }
         let heart = self.heart.as_ref().and_then(|h| h.next_deadline(t)).map(Duration::from_secs_f32);
-        let battery = self.polls_battery().then(|| {
-            self.battery_checked.map_or(Duration::ZERO, |c| (c + BATTERY_POLL).saturating_duration_since(now))
-        });
         let theme = self.theme.due(now);
         // A held clock wakes when its minute turns.
         let clock = (self.scene.on() && !self.scene_moves()).then(|| self.scene.refresh_in()).flatten();
-        [field, heart, battery, theme, clock].into_iter().flatten().min()
+        [field, heart, theme, clock].into_iter().flatten().min()
     }
 
     /// Housekeeping and, when a frame is due and allowed, drawing.
@@ -410,10 +419,7 @@ impl App {
             self.reprint();
             self.pacer.changed(now);
         }
-        if self.polls_battery() && self.battery_checked.is_none_or(|c| now - c >= BATTERY_POLL) {
-            self.battery_checked = Some(now);
-            self.pacer.on_battery = pacing::on_battery();
-        }
+
         if self.heart.as_ref().is_some_and(|h| h.leaving()) {
             if self.heart.as_ref().is_some_and(|h| h.left(t)) {
                 log::info!("saver: outro over");
@@ -773,7 +779,7 @@ fn run(role: Role) -> i32 {
         pacer: Pacer::new(tier, lean_idle_fps),
         start,
         last_step: start,
-        battery_checked: None,
+
         theme: theme::Watch::new(false),
         print: None,
         size: (0, 0),
@@ -829,6 +835,17 @@ fn run(role: Role) -> i32 {
     });
     if !evented {
         log::warn!("no settings watcher: the theme is checked every few seconds");
+    }
+    // The power mode follows the power file (os-shell --power-watch keeps it): read now, then on change.
+    app.pacer.power = powermode::current();
+    if let Some(p) = powermode::path() {
+        let woke = tx.clone();
+        let watched = fswatch::spawn(vec![p], move || {
+            let _ = woke.send(Event::Power(powermode::current()));
+        });
+        if let Err(e) = watched {
+            log::warn!("no power watcher: {e}");
+        }
     }
     app.theme = theme::Watch::new(evented);
     if role == Role::Backdrop {
