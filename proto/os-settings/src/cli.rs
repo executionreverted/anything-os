@@ -48,13 +48,14 @@ fn catalog(provider: &str) -> Result<&'static providers::Provider, String> {
     providers::CATALOG.iter().find(|p| p.id == provider && p.env.is_some()).ok_or_else(|| format!("{provider}: not a provider with a key"))
 }
 
-/// The model a provider gets when its key arrives: the one it has, else a paid one (the user brought a
-/// key for the stronger models), else any.
-fn pick_model(saved: &str, listed: &[(String, String)], free: impl Fn(&str) -> bool) -> Option<String> {
+/// The model a provider gets when its key arrives: the one it has, else the newest paid one (the user
+/// brought a key for the stronger models; the oldest ones are often retired), else any.
+/// `listed`: newest first (providers::newest_first).
+fn pick_model(saved: &str, listed: &[String], free: impl Fn(&str) -> bool) -> Option<String> {
     if !saved.is_empty() {
         return Some(saved.to_string());
     }
-    listed.iter().map(|(id, _)| id).find(|id| !free(id)).or_else(|| listed.first().map(|(id, _)| id)).cloned()
+    listed.iter().find(|id| !free(id)).or_else(|| listed.first()).cloned()
 }
 
 fn key_set(provider: &str) -> Result<String, String> {
@@ -62,25 +63,47 @@ fn key_set(provider: &str) -> Result<String, String> {
     let mut key = String::new();
     std::io::stdin().read_line(&mut key).map_err(|e| e.to_string())?;
     agent::write_key(info.env.expect("a key provider"), Some(key))?;
+    match assign_model(provider)? {
+        Ok(value) => Ok(value),
+        // The key is saved; the test (or Settings > Agent) picks the model once the list is there.
+        Err(_) => Ok(String::new()),
+    }
+}
+
+/// Puts the provider first in the list, on, with a model (pick_model). The inner Err: no model to give
+/// it, with why (OpenCode has not cached the model list and fetching it failed: offline).
+fn assign_model(provider: &str) -> Result<Result<String, String>, String> {
     let p = providers::load();
     let mut entries = p.entries.clone();
     let i = entries.iter().position(|e| e.info().id == provider).expect("every catalog provider has an entry");
-    let listed = providers::models(provider).unwrap_or_default();
-    let cache = providers::cache();
+    let mut cache = providers::cache();
+    let mut why = crate::i18n::t("test_no_route").to_string();
+    if providers::newest_first(&cache, provider).is_empty() {
+        // OpenCode has not cached the model list yet (it was offline when it started): fetch it now.
+        match providers::refresh_cache() {
+            Ok(v) => cache = v,
+            Err(e) => why = e,
+        }
+    }
+    let listed = providers::newest_first(&cache, provider);
     let Some(model) = pick_model(&entries[i].model, &listed, |m| providers::is_free(&cache, provider, m)) else {
-        // The key is saved; Settings > Agent picks the model once OpenCode has listed the provider's.
-        return Ok(String::new());
+        return Ok(Err(why));
     };
     let mut e = entries.remove(i);
     e.model = model.clone();
     e.on = true;
     entries.insert(0, e);
     providers::save(&entries, &p.local_url, &p.tasks)?;
-    Ok(format!("{provider}/{model}"))
+    Ok(Ok(format!("{provider}/{model}")))
 }
 
 fn key_test(provider: &str) -> Result<String, String> {
     catalog(provider)?;
+    let has_model = |p: &providers::Providers| p.entries.iter().any(|e| e.info().id == provider && !e.model.is_empty());
+    if !has_model(&providers::load()) {
+        // The key came while the model list was missing: try once more (the network may be up now).
+        assign_model(provider)??;
+    }
     let p = providers::load();
     let e = p.entries.iter().find(|e| e.info().id == provider && !e.model.is_empty()).ok_or_else(|| crate::i18n::t("test_no_route").to_string())?;
     providers::test(e, &p.local_url).map(|ms| ms.to_string())
@@ -92,7 +115,7 @@ mod tests {
 
     #[test]
     fn a_new_key_gets_a_paid_model() {
-        let listed = vec![("a-free".to_string(), String::new()), ("big".to_string(), String::new()), ("bigger".to_string(), String::new())];
+        let listed = vec!["a-free".to_string(), "big".to_string(), "bigger".to_string()];
         assert_eq!(pick_model("", &listed, |m| m.ends_with("-free")).as_deref(), Some("big"));
         assert_eq!(pick_model("mine", &listed, |_| false).as_deref(), Some("mine"));
         assert_eq!(pick_model("", &listed[..1], |m| m.ends_with("-free")).as_deref(), Some("a-free"));

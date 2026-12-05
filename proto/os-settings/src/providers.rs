@@ -282,6 +282,41 @@ pub fn models_of(v: &Value, provider: &str) -> Vec<(String, String)> {
     out.into_iter().map(|(_, id, label)| (id, label)).collect()
 }
 
+/// A provider's models that can drive the agent, newest first (models.dev `release_date`), without the
+/// deprecated ones: the order a new key picks its model in.
+pub fn newest_first(v: &Value, provider: &str) -> Vec<String> {
+    let mut out: Vec<(String, String)> = v[provider]["models"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, m)| m["tool_call"].as_bool().unwrap_or(false))
+        .filter(|(_, m)| m["modalities"]["output"].as_array().map_or(true, |o| o.iter().any(|x| x == "text")))
+        .filter(|(_, m)| m["status"].as_str() != Some("deprecated"))
+        .map(|(id, m)| (m["release_date"].as_str().unwrap_or("").to_string(), id.clone()))
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Where OpenCode's model list comes from.
+pub const MODELS_URL: &str = "https://models.dev/api.json";
+
+/// Fetches the model list OpenCode caches and writes it where OpenCode keeps it (an atomic replace, the
+/// same file OpenCode's own refresh writes). For a key pasted before OpenCode ever reached the network
+/// (first-run setup right after connecting): without the list the key would get no model.
+pub fn refresh_cache() -> Result<Value, String> {
+    let v: Value = agent().get(MODELS_URL).timeout(Duration::from_secs(15)).call().map_err(short_err)?.into_json().map_err(|e| e.to_string())?;
+    if !v.as_object().is_some_and(|m| m.values().any(|p| p["models"].is_object())) {
+        return Err(format!("{MODELS_URL}: unexpected answer"));
+    }
+    let path = cache_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    write_atomic(&path, &v.to_string())?;
+    Ok(v)
+}
+
 /// The value of `name` in secrets.env (sh quoting undone), else in this process's environment.
 fn key_value(text: &str, name: &str) -> Option<String> {
     let line = text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(|l| {
@@ -431,6 +466,21 @@ mod tests {
         assert_eq!(route(&Value::Null, "opencode-go", "g"), None);
         assert!(is_free(&cache, "opencode", "b-free") && !is_free(&cache, "opencode", "a-paid"));
         assert!(is_free(&Value::Null, LOCAL, "llama3.2") && is_free(&Value::Null, "openrouter", "x/y:free") && !is_free(&Value::Null, "openai", "gpt"));
+    }
+
+    #[test]
+    fn a_new_key_starts_on_a_current_model() {
+        let cache: Value = serde_json::from_str(
+            r#"{"anthropic":{"models":{
+                "claude-3-haiku":{"tool_call":true,"release_date":"2024-03-07","status":"deprecated"},
+                "claude-a":{"tool_call":true,"release_date":"2025-05-22"},
+                "claude-b":{"tool_call":true,"release_date":"2026-02-01"},
+                "embed":{"tool_call":false,"release_date":"2026-06-01"},
+                "undated":{"tool_call":true}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(newest_first(&cache, "anthropic"), vec!["claude-b", "claude-a", "undated"], "newest first, no retired or toolless model");
+        assert!(newest_first(&Value::Null, "anthropic").is_empty(), "no cache, no models");
     }
 
     #[test]
