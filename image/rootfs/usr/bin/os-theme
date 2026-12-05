@@ -1334,8 +1334,10 @@ hl("Cursor", { fg = c.bg, bg = c.text })
 link("lCursor", "Cursor")
 link("CursorIM", "Cursor")
 link("TermCursor", "Cursor")
-hl("CursorLine", { bg = c.cur })
-hl("CursorColumn", { bg = c.cur })
+-- On the terminal's glass (transparent) the current line is marked by its number only: a solid band there
+-- would read as a bar. Solid editor: a hair off the background.
+hl("CursorLine", { bg = clear and "NONE" or c.cur })
+hl("CursorColumn", { bg = clear and "NONE" or c.cur })
 hl("ColorColumn", { bg = c.cur })
 ui("LineNr", { fg = c.nr })
 ui("LineNrAbove", { fg = c.nr })

@@ -158,7 +158,7 @@ file == 1 && /^(hl|ui|deco)\("/ {
   cls = substr($0, 1, index($0, "(") - 1); g = $0; sub(/^[a-z]+\("/, "", g); sub(/".*/, "", g)
   fg = ""; bg = ""
   if (match($0, /fg = c\.[a-z_0-9]+/)) fg = c[substr($0, RSTART + 7, RLENGTH - 7)]
-  if (match($0, /bg = c\.[a-z_0-9]+/)) bg = c[substr($0, RSTART + 7, RLENGTH - 7)]
+  if (match($0, /bg = (clear and "NONE" or )?c\.[a-z_0-9]+/)) { b = substr($0, RSTART, RLENGTH); sub(/.*c\./, "", b); bg = c[b] }
   if ($0 ~ /bg = base/) bg = c["bg"]
   if (fg != "" && bg != "") check(cls, g, fg, bg)
   else if (fg != "") { check(cls, g, fg, c["bg"]); check(cls, g " (current line)", fg, c["cur"]); check(cls, g " (float)", fg, c["pop"]) }
