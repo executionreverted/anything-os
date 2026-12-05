@@ -233,8 +233,9 @@ fn ring(cx: &Cx) -> Result<Value, String> {
     }
     let mut kids = vec![el("Ring", ring)];
     if cx.rows() > 1 && metric == "cpu" {
-        // One reading is no history yet: its single bar would fill the width.
-        kids.push(el("Sparkline", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "height": 40, "min": 0, "max": 100, "when": "len(data.history) > 1" })));
+        // The last minutes as bars under the ring, taking the height the ring leaves (a chart needs
+        // three readings: before them the ring has the tile).
+        kids.push(el("Chart", json!({ "key": "history", "data": "{{history}}", "kind": "bar", "label": cx.t("Last minutes", "Son dakikalar"), "unit": "%", "min": 0, "max": 100, "when": "len(data.history) > 2" })));
     }
     if cx.rows() > 1 && (metric == "memory" || metric == "disk") {
         let (used, free) = if metric == "memory" { (cx.t("Used", "Kullanılan"), cx.t("Available", "Kullanılabilir")) } else { (cx.t("Used", "Kullanılan"), cx.t("Free", "Boş")) };
@@ -1147,8 +1148,9 @@ mod tests {
     fn the_cpu_history_waits_for_a_second_reading() {
         let a = expand("ring", json!({ "metric": "cpu" }), "2x2").unwrap();
         let chart = find_key(&a["spec"], "history").unwrap();
-        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9] })), json!(false));
-        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9, 12] })), json!(true));
+        assert_eq!(chart["type"], "Chart", "the minutes take the height the ring leaves");
+        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9, 12] })), json!(false));
+        assert_eq!(shown(chart, "when", json!({ "v": 9, "history": [9, 12, 30] })), json!(true));
     }
 
     #[test]
