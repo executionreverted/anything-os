@@ -4,7 +4,8 @@
 //!   notesrecent  the newest notes, a search field (the bigger sizes) and a press opens one in the note
 //!                view (`{"note": path}`)
 //!   notesdaily   today's Daily/YYYY-MM-DD.md as a page: the shell keeps state.note and the file in step
-//!                (its task boxes tick the file, one character), and a field adds a line to it
+//!                (its task boxes tick the file, one character), and a field adds a line to it (the
+//!                strip is the page alone)
 //!   notesgraph   the vault's link graph in dots; a press on a note's dot opens it
 use super::{col, el, Cx, Kit};
 use serde_json::{json, Value};
@@ -41,12 +42,9 @@ fn append_line() -> Value {
 
 fn daily(cx: &Cx) -> Result<Value, String> {
     let add = el("Input", json!({ "key": "add", "placeholder": cx.t("Add to today", "Bugüne ekle"), "do": append_line() }));
-    let spec = if cx.rows() == 1 {
-        add
-    } else {
-        let page = el("Input", json!({ "key": "note", "multiline": true, "markdown": true, "page": true, "autosave": true, "placeholder": cx.t("Nothing written today", "Bugün henüz bir şey yok") }));
-        col(vec![page, add])
-    };
+    let page = el("Input", json!({ "key": "note", "multiline": true, "markdown": true, "page": true, "autosave": true, "placeholder": cx.t("Nothing written today", "Bugün henüz bir şey yok") }));
+    // The strip is the page itself, written and ticked in place; a taller tile adds the line field.
+    let spec = if cx.rows() == 1 { page } else { col(vec![page, add]) };
     Ok(json!({ "title": cx.t("Today's note", "Günün notu"), "spec": spec, "source": { "notes": "daily", "every": 5 }, "state": { "note": "", "add": "" }, "user_text": ["note"] }))
 }
 
@@ -69,7 +67,14 @@ fn graph(cx: &Cx) -> Result<Value, String> {
             "do": { "note": "=data.at[str(state.tap[0]) + ',' + str(state.tap[1])]" }
         }),
     );
-    Ok(json!({ "title": cx.t("Note graph", "Not grafiği"), "spec": dots, "source": { "notes": "graph", "cols": cols, "rows": rows, "every": 120 } }))
+    // The strip's height would draw the graph a few pixels tall: there the counts stand beside it.
+    let spec = if cx.rows() == 1 {
+        let count = el("Metric", json!({ "key": "count", "label": cx.t("Notes", "Not"), "value": "{{count}}", "delta": format!("{{{{links}}}} {}", cx.t("links", "bağlantı")) }));
+        super::row(vec![(4, count), (8, dots)])
+    } else {
+        dots
+    };
+    Ok(json!({ "title": cx.t("Note graph", "Not grafiği"), "spec": spec, "source": { "notes": "graph", "cols": cols, "rows": rows, "every": 120 } }))
 }
 
 // ---------------------------------------------------------------------------------------------

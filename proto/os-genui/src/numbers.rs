@@ -149,6 +149,11 @@ impl<H: GenuiHost> Ren<'_, H> {
         // The delta line under the value takes its share of the box first.
         let line = if props::s(el, "delta").is_empty() && props::s(el, "trend").is_empty() { 0.0 } else { 22.0 };
         let room = bw - 4.0 - unit_w;
+        let max = if self.sc.compact { HERO_MAX } else { HERO_MAX_OPEN };
+        // A tile box too short for the label, the figure and the delta line leaves the line out, so
+        // nothing is cut at the foot (the figure is the reading).
+        let short = self.sc.compact && line > 0.0 && !props::flag(el, "readout") && figure_size(chars, room, bh - 40.0 - line, max).is_none() && figure_size(chars, room - SIDE_W - SIDE_GAP, bh - 4.0, max).is_none();
+        let line = if short { 0.0 } else { line };
         let color = self.value_ink(el, props::red_tone(el));
         let muted = self.pal().muted;
         let trend = match props::s(el, "trend") {
@@ -158,12 +163,11 @@ impl<H: GenuiHost> Ren<'_, H> {
             _ => None,
         };
         let delta = props::text(el, "delta");
-        let delta_line = (!delta.is_empty() || trend.is_some()).then(|| {
+        let delta_line = (!short && (!delta.is_empty() || trend.is_some())).then(|| {
             div().flex().items_center().gap(px(4.0)).font_family(style::mono()).text_size(px(11.0)).text_color(muted).children(trend.map(|t| icon(t, 12.0, muted))).child(delta)
         });
         let head = div().flex().items_center().gap(px(6.0)).children(self.prop_icon(el, 14.0, muted)).child(self.label(&props::text(el, "label")));
         let readout = props::flag(el, "readout");
-        let max = if self.sc.compact { HERO_MAX } else { HERO_MAX_OPEN };
         let stacked = figure_size(chars, room, bh - 40.0 - line, max);
         let beside = figure_size(chars, room - SIDE_W - SIDE_GAP, bh - 4.0, max);
         if let Some(size) = beside.filter(|b| !readout && stacked.is_none_or(|s| *b > s)) {
