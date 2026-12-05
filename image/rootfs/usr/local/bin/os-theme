@@ -15,7 +15,7 @@
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
-#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim), print changed=N
+#   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian), print changed=N
 #                                  OS_THEME_DEFAULTS=FILE overrides the shipped palette file
 #
 # Where things go:
@@ -28,6 +28,10 @@
 #                    there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
 #                    block between ">>> os-theme:generated" and "<<< os-theme:generated" lines, appended at the end;
 #                    everything outside the block is the user's and is never touched
+#                    Obsidian vault ($OS_NOTES_VAULT, else the open vault in ~/.config/obsidian/obsidian.json, else ~/Notes;
+#                    ~/Notes with a Welcome.md and an obsidian.json entry is created once): .obsidian/snippets/os.css (one
+#                    marked block) and .obsidian/appearance.json (only its "theme" value, and only while it is still the one
+#                    we wrote; created with the os snippet enabled when absent)
 #                    ~/.config/os/theme/{bash.sh,dircolors}, ~/.local/share/icons/default
 #                    ~/.local/share/gtksourceview-4/styles/os-mono.xml (the text editor's colours)
 #                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
@@ -1367,12 +1371,116 @@ EOF
   done
 }
 
+# Obsidian vault: the same resolution as the notes view (proto/os-notes): $OS_NOTES_VAULT, else the open (or newest)
+# vault in Obsidian's own obsidian.json, else ~/Notes. Only the default ~/Notes is ever created, once (a stamp keeps
+# it from coming back after the user deletes it). Writes .obsidian/snippets/os.css (one marked block) and, only
+# while the file is absent or still carries the theme we wrote, appearance.json.
+obsidian_vault() { # -> vault path on stdout
+  local v=${OS_NOTES_VAULT:-} cfg=$CFG/obsidian/obsidian.json op ts p
+  if [ -n "$v" ]; then echo "$v"; return 0; fi
+  if [ -r "$cfg" ]; then
+    v=$(tr -d '\r\n' < "$cfg" | awk 'BEGIN { RS = "}" } {
+        if (match($0, /"path" *: *"[^"]*"/)) {
+          p = substr($0, RSTART, RLENGTH); sub(/^"path" *: *"/, "", p); sub(/"$/, "", p)
+          t = 0
+          if (match($0, /"ts" *: *[0-9]+/)) { t = substr($0, RSTART, RLENGTH); sub(/^"ts" *: */, "", t) }
+          printf "%d\t%s\t%s\n", ($0 ~ /"open" *: *true/) ? 1 : 0, t, p
+        } }' 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2nr | while IFS=$'\t' read -r op ts p; do
+      if [ -n "$p" ] && [ -d "$p" ]; then echo "$p"; break; fi
+    done | head -1)
+    if [ -n "$v" ]; then echo "$v"; return 0; fi
+  fi
+  echo "$HOME/Notes"
+}
+
+render_obsidian() {
+  local vault; vault=$(obsidian_vault)
+  [ -n "$vault" ] || return 0
+  local created=0 stamp=$STATE/notes-vault
+  if [ ! -d "$vault" ] && [ ! -e "$stamp" ] && [ -z "${OS_NOTES_VAULT:-}" ] && [ "$vault" = "$HOME/Notes" ]; then
+    mkdir -p "$vault" && printf '%s\n' '# Welcome' '' \
+      'This folder is your notes vault. Obsidian, the OS note view and the note tiles all read the same plain Markdown files.' '' \
+      'Daily notes live in Daily/YYYY-MM-DD.md. Link notes together with [[wikilinks]], for example [[Daily]].' \
+      'Tag a note with #inbox to find it later.' '' \
+      '- [ ] Write your first note' > "$vault/Welcome.md" && created=1
+    mkdir -p "$STATE" && : > "$stamp"
+  fi
+  [ -d "$vault" ] || return 0
+  if [ "$created" = 1 ] && [ ! -e "$CFG/obsidian/obsidian.json" ]; then
+    # Register the vault so Obsidian opens it instead of its vault picker.
+    local id; id=$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    mkdir -p "$CFG/obsidian" && printf '{"vaults":{"%s":{"path":"%s","ts":%s000,"open":true}}}\n' "$id" "$vault" "$(date +%s)" \
+      > "$CFG/obsidian/obsidian.json"
+  fi
+  local sum=$(( 0x${bg:1:2} + 0x${bg:3:2} + 0x${bg:5:2} )) theme=obsidian
+  [ "$sum" -gt 384 ] && theme=moonstone
+  local mix; mix=$(mixc "$keyc" "$text" 8)
+  put_block "$vault/.obsidian/snippets/os.css" css <<EOF
+.theme-dark, .theme-light {
+  --background-primary: $bg;
+  --background-primary-alt: $tile;
+  --background-secondary: $tile;
+  --background-secondary-alt: $keyc;
+  --background-modifier-border: $edge;
+  --background-modifier-border-hover: $lit;
+  --background-modifier-hover: $keyc;
+  --background-modifier-error: $acc;
+  --text-normal: $text;
+  --text-muted: $muted;
+  --text-faint: $faint;
+  --text-accent: $text;
+  --text-accent-hover: $text;
+  --text-error: $acc;
+  --interactive-normal: $keyc;
+  --interactive-hover: $mix;
+  --interactive-accent: $text;
+  --interactive-accent-hover: $muted;
+  --text-on-accent: $bg;
+  --checkbox-color: $text;
+  --checkbox-marker-color: $bg;
+  --link-color: $text;
+  --link-external-color: $text;
+  --tag-color: $muted;
+  --tag-background: transparent;
+  --tag-border-width: 0;
+  --font-text-theme: "$sans";
+  --font-interface-theme: "$sans";
+  --font-monospace-theme: "$mono";
+  --radius-s: ${radius}px;
+  --radius-m: ${radius}px;
+  --blockquote-border-color: $faint;
+  --code-background: $keyc;
+  --graph-node: $muted;
+  --graph-node-focused: $text;
+  --graph-line: $edge;
+  --shadow-s: none;
+  --shadow-l: none;
+}
+EOF
+  local ap=$vault/.obsidian/appearance.json last cur tmp
+  last=$(cat "$STATE/obsidian-theme" 2>/dev/null)
+  if [ ! -e "$ap" ]; then
+    mkdir -p "$(dirname "$ap")" || return 0
+    printf '{\n  "theme": "%s",\n  "cssTheme": "",\n  "enabledCssSnippets": ["os"]\n}\n' "$theme" | emit "$ap"
+    mkdir -p "$STATE" && printf '%s\n' "$theme" > "$STATE/obsidian-theme"
+    return 0
+  fi
+  cur=$(grep -o -m1 '"theme"[[:space:]]*:[[:space:]]*"[^"]*"' "$ap" | sed 's/.*:[[:space:]]*"\(.*\)"$/\1/')
+  [ -n "$cur" ] && [ "$cur" = "$last" ] && [ "$cur" != "$theme" ] || return 0
+  tmp=$(mktemp "$(dirname "$ap")/.os-theme.XXXXXX") || return 0
+  sed -E '0,/"theme"[[:space:]]*:[[:space:]]*"[^"]*"/s//"theme": "'"$theme"'"/' "$ap" > "$tmp"
+  if cmp -s "$tmp" "$ap"; then rm -f "$tmp"; return 0; fi
+  chmod --reference="$ap" "$tmp" 2>/dev/null
+  mv -f "$tmp" "$ap"; CHANGED+=("$ap")
+  printf '%s\n' "$theme" > "$STATE/obsidian-theme"
+}
+
 render_user() {
   vars
   render_gtk; render_qt; render_cursor; render_fuzzel; render_viewers; render_sourceview
   render_hyprlock; render_hypridle; render_hyprsunset
   render_shell; render_fastfetch; render_gsettings
-  render_btop; render_nvim; render_firefox_user
+  render_btop; render_nvim; render_firefox_user; render_obsidian
 }
 
 # ================================================================ system targets
@@ -1702,13 +1810,14 @@ case $cmd in
     for f in "${CHANGED[@]}"; do echo "file=$f"; done ;;
   render)
     load; vars
-    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim ..." 2
+    [ $# -gt 0 ] || die "usage: os-theme render btop|firefox|nvim|obsidian ..." 2
     for t in "$@"; do
       case $t in
         btop) render_btop ;;
         nvim) render_nvim ;;
         firefox) render_firefox_user ;;
-        *) die "unknown render target '$t' (btop|firefox|nvim)" 2 ;;
+        obsidian) render_obsidian ;;
+        *) die "unknown render target '$t' (btop|firefox|nvim|obsidian)" 2 ;;
       esac
     done
     echo "changed=${#CHANGED[@]}" ;;
@@ -1730,7 +1839,7 @@ case $cmd in
       fi
     fi
     # A Firefox profile created since the last theme change gets themed now (writes only on change).
-    vars; render_firefox_user; render_nvim
+    vars; render_firefox_user; render_nvim; render_obsidian
     # User app entries (web apps, user flatpaks), same cache.
     command -v os-icons >/dev/null && (os-icons --user >> "$STATE/theme.log" 2>&1 &)
     # Today's sun times for the night light (cheap; rewrites the file only when they moved).

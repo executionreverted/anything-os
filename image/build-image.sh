@@ -141,6 +141,7 @@ pacstrap "${PACSTRAP_OPTS[@]}" "$MNT" \
   satty wf-recorder wtype xdg-user-dirs \
   xdg-desktop-portal-hyprland xdg-desktop-portal-gtk hyprpolkitagent gnome-keyring hyprsunset \
   snapper snap-pac ufw btop neovim ttf-jetbrains-mono-nerd qt6ct \
+  obsidian \
   >/dev/null
 
 # genfstab writes /dev/loopXpY instead of UUIDs because WSL has no udev; write fstab by hand with UUIDs.

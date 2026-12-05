@@ -203,6 +203,90 @@ run firefox >/dev/null
 check "firefox: XDG profile themed" test -s "$XDG_CONFIG_HOME/mozilla/firefox/x.def/chrome/userChrome.css"
 check "firefox: no ~/.mozilla profiles.ini invented when XDG one exists" test ! -e "$HOME/.mozilla/firefox/profiles.ini"
 
+# ---- obsidian: fresh HOME creates ~/Notes, registers it, themes it
+unset OS_NOTES_VAULT
+fresh
+run obsidian >/dev/null
+V=$HOME/Notes
+OBS=$XDG_CONFIG_HOME/obsidian/obsidian.json
+check "obsidian: Welcome.md created" test -s "$V/Welcome.md"
+check "obsidian: Welcome.md has a wikilink, a tag and a task" bash -c "grep -q '\[\[' '$V/Welcome.md' && grep -q '#inbox' '$V/Welcome.md' && grep -q -- '- \[ \]' '$V/Welcome.md'"
+check "obsidian: shipped palette is light, theme moonstone" grep -q '"theme": "moonstone"' "$V/.obsidian/appearance.json"
+check "obsidian: os snippet enabled" grep -q '"enabledCssSnippets": \["os"\]' "$V/.obsidian/appearance.json"
+check "obsidian: os.css markers" bash -c "grep -qxF '$BEGIN_CSS' '$V/.obsidian/snippets/os.css' && grep -qxF '$END_CSS' '$V/.obsidian/snippets/os.css'"
+check "obsidian: os.css has the bg value" grep -q -- "--background-primary: $(val bg);" "$V/.obsidian/snippets/os.css"
+check "obsidian: os.css has no shadow" grep -q -- '--shadow-l: none;' "$V/.obsidian/snippets/os.css"
+check "obsidian: obsidian.json registers the vault" grep -qE "^\{\"vaults\":\{\"[0-9a-f]{16}\":\{\"path\":\"$V\",\"ts\":[0-9]+,\"open\":true\}\}\}$" "$OBS"
+check "obsidian: second run changed=0" test "$(run obsidian)" = "changed=0"
+# deleting the vault later does not bring it back
+rm -rf "$T/home/Notes"
+run obsidian >/dev/null
+check "obsidian: deleted vault is not recreated" test ! -e "$T/home/Notes"
+
+# ---- obsidian: an existing Obsidian vault wins; nothing is created elsewhere
+fresh
+mkdir -p "$T/MyVault" "$T/Old"
+mkdir -p "$XDG_CONFIG_HOME/obsidian"
+printf '{\n  "vaults": {\n    "aaaaaaaaaaaaaaaa": {\n      "path": "%s",\n      "ts": 1700000000999\n    },\n    "bbbbbbbbbbbbbbbb": {\n      "path": "%s",\n      "ts": 1600000000000,\n      "open": true\n    }\n  }\n}\n' "$T/Old" "$T/MyVault" > "$XDG_CONFIG_HOME/obsidian/obsidian.json"
+run obsidian >/dev/null
+check "obsidian: snippet goes into the open vault" test -s "$T/MyVault/.obsidian/snippets/os.css"
+check "obsidian: other vault untouched" test ! -e "$T/Old/.obsidian"
+check "obsidian: ~/Notes not created" test ! -e "$HOME/Notes"
+check "obsidian: no Welcome.md in a user vault" test ! -e "$T/MyVault/Welcome.md"
+# no open vault: the newest existing one
+sed -i '/"open"/d; s/"ts": 1600000000000,/"ts": 1600000000000/' "$XDG_CONFIG_HOME/obsidian/obsidian.json"
+run obsidian >/dev/null
+check "obsidian: newest vault when none is open" test -s "$T/Old/.obsidian/snippets/os.css"
+# a missing path is never created
+printf '{"vaults":{"cccccccccccccccc":{"path":"%s/Nope","ts":1,"open":true}}}' "$T" > "$XDG_CONFIG_HOME/obsidian/obsidian.json"
+rm -rf "$T/home/Notes" "$T/home/.local/state" 2>/dev/null
+run obsidian >/dev/null
+check "obsidian: a missing registered vault is not created" test ! -e "$T/Nope"
+# OS_NOTES_VAULT wins over everything
+mkdir -p "$T/Env"
+OS_NOTES_VAULT=$T/Env run obsidian >/dev/null
+check "obsidian: OS_NOTES_VAULT wins" test -s "$T/Env/.obsidian/snippets/os.css"
+
+# ---- obsidian: the user's CSS around the block survives
+fresh
+mkdir -p "$HOME/Notes/.obsidian/snippets"
+printf '.mine { color: red; }\n\n' > "$HOME/Notes/.obsidian/snippets/os.css"
+run obsidian >/dev/null
+printf '\n.after { margin: 0; }' >> "$HOME/Notes/.obsidian/snippets/os.css"
+cp "$HOME/Notes/.obsidian/snippets/os.css" "$T/css.before"
+run obsidian >/dev/null
+check "obsidian: user css before and after the block kept byte for byte" cmp -s "$T/css.before" "$HOME/Notes/.obsidian/snippets/os.css"
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'bg = "#191918"\ntile = "#222221"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+run obsidian >/dev/null
+CSS=$HOME/Notes/.obsidian/snippets/os.css
+check "obsidian: palette change updates the block" grep -q -- '--background-primary: #191918;' "$CSS"
+check "obsidian: user css survives a palette change" bash -c "head -1 '$CSS' | grep -qx '.mine { color: red; }' && tail -1 '$CSS' | grep -qx '.after { margin: 0; }'"
+
+# ---- obsidian: appearance.json belongs to the user once they change the theme
+fresh
+mkdir -p "$HOME/Notes/.obsidian"
+printf '{"theme":"obsidian","baseFontSize":18,"cssTheme":"Minimal"}\n' > "$HOME/Notes/.obsidian/appearance.json"
+cp "$HOME/Notes/.obsidian/appearance.json" "$T/ap.before"
+run obsidian >/dev/null
+check "obsidian: a theme we never wrote is left byte for byte" cmp -s "$T/ap.before" "$HOME/Notes/.obsidian/appearance.json"
+fresh
+run obsidian >/dev/null          # we write moonstone
+AP=$HOME/Notes/.obsidian/appearance.json
+sed -i 's/"cssTheme": ""/"cssTheme": "", "baseFontSize": 17/' "$AP"
+mkdir -p "$XDG_CONFIG_HOME/os"
+printf 'bg = "#191918"\ntile = "#222221"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+run obsidian >/dev/null
+check "obsidian: our own theme value follows a dark palette" grep -q '"theme": "obsidian"' "$AP"
+check "obsidian: other keys stay" grep -q '"baseFontSize": 17' "$AP"
+check "obsidian: snippets list stays" grep -q '"enabledCssSnippets": \["os"\]' "$AP"
+printf 'bg = "#e3e1db"\ntile = "#eceae4"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+sed -i 's/"theme": "obsidian"/"theme": "moonstone"/' "$AP"     # the user picks moonstone by hand
+printf 'bg = "#191918"\ntile = "#222221"\n' > "$XDG_CONFIG_HOME/os/theme.toml"
+cp "$AP" "$T/ap.user"
+run obsidian >/dev/null
+check "obsidian: a user-chosen theme survives a palette change" cmp -s "$T/ap.user" "$AP"
+
 # ---- system policies
 fresh
 mkdir -p "$T/root"

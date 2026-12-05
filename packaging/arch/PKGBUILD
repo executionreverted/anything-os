@@ -61,6 +61,7 @@ optdepends=(
   'mousepad: text editor'
   'neovim: terminal editor (the theme renders a colorscheme)'
   'btop: system monitor in the terminal'
+  'obsidian: the second-brain vault editor (the OS note tiles and view read the same vault)'
   'fastfetch: system summary in the terminal'
   'fuzzel: fallback launcher'
   'noto-fonts-cjk: Chinese, Japanese and Korean text'
