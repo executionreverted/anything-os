@@ -1093,7 +1093,8 @@ impl Shell {
             Step::Intents => 146.0,
             Step::Workspaces => {
                 let n = self.onboard.drafts.len().max(1) as f32;
-                n * WS_ROW + (n - 1.0) * WS_GAP + 10.0 + LOGO_CELL + 10.0 + 36.0
+                // The keys line under the logo grid wraps to three lines in Turkish.
+                n * WS_ROW + (n - 1.0) * WS_GAP + 10.0 + LOGO_CELL + 10.0 + 58.0
             }
             Step::Brief => 146.0,
             Step::Tour(_) => 74.0,
@@ -1638,7 +1639,7 @@ impl Shell {
                     );
                 let no = option(o.sel == 1)
                     .id(("ob-brief", 1usize))
-                    .w(px(170.0))
+                    .w(px(190.0))
                     .h(px(116.0))
                     .p(px(14.0))
                     .flex_col()
