@@ -125,6 +125,11 @@ pub enum Field {
     SttPath,
 }
 
+/// Fields that take several lines.
+fn multi_line(f: Field) -> bool {
+    matches!(f, Field::Job(sections::jobs::JobText::Prompt) | Field::Ws(sections::workspaces::WsText::Brief) | Field::MemEdit | Field::KeyText)
+}
+
 const FIELDS: [Field; 23] = {
     use sections::jobs::JobText;
     use sections::workspaces::WsText;
@@ -314,8 +319,11 @@ impl Settings {
         for f in FIELDS {
             let input = cx.new(|cx| {
                 let mut i = TextInput::new(cx, if f == Field::SttPath { "/path/to/ggml-small.bin" } else { "" });
-                // The job's prompt takes several lines.
-                if f != Field::Job(sections::jobs::JobText::Prompt) {
+                // Text people write more than a line of (a job's prompt, a workspace's brief, a memory, a
+                // shortcut's prompt) wraps and grows to four rows; Enter still saves, Shift+Enter breaks the line.
+                if multi_line(f) {
+                    i.set_max_rows(4, cx);
+                } else {
                     i.set_single_line(cx);
                 }
                 match f {

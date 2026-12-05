@@ -621,7 +621,9 @@ pub(crate) fn signal_bars(signal: u32) -> Div {
 pub(crate) fn text_box(id: impl Into<SharedString>, input: Entity<TextInput>, editing: bool) -> Stateful<Div> {
     div()
         .id(id.into())
-        .h(px(38.0))
+        // One row at 38 px; a field of several rows grows the box with it.
+        .min_h(px(38.0))
+        .py(px(10.0))
         .px(px(12.0))
         .flex()
         .items_center()
