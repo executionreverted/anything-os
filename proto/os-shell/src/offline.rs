@@ -339,7 +339,7 @@ impl Shell {
     }
 
     /// Back online for another try: the next queued message goes out.
-    fn back_online(&mut self) -> bool {
+    pub(crate) fn back_online(&mut self) -> bool {
         if self.offline.take().is_none() {
             return false;
         }

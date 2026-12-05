@@ -185,7 +185,7 @@ pub(crate) enum Pending {
     Abandoned(Instant),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PromptKind {
     User,
     Os,

@@ -78,6 +78,9 @@ pub(crate) struct ModelError {
     pub also: Option<String>,
     /// Other models to offer: (value, display name).
     pub models: Vec<(String, String)>,
+    /// The prompt of the turn that failed (RETRY sends it, not whatever went out since); None for a
+    /// workspace compose (RETRY composes again).
+    pub prompt: Option<(crate::PromptKind, String)>,
 }
 
 /// A key of the modal.
@@ -289,6 +292,7 @@ impl Shell {
             .take(MODELS_MAX)
             .map(|m| (m.clone(), self.model_display(m)))
             .collect();
+        let ws_name = ws.as_ref().map(|(n, _)| n.clone());
         let affected = match (&ws, task) {
             (Some((_, label)), _) => Affected::Workspace(label.clone()),
             (None, Task::Chat) => Affected::Message,
@@ -304,9 +308,11 @@ impl Shell {
             cause: off.cause,
             detail: redact(&off.detail),
             affected,
-            ws: ws.map(|(n, _)| n),
+            ws: ws_name.clone(),
             also,
             models,
+            // The turn that failed is the last one that went out (a compose has its own).
+            prompt: if ws_name.is_some() { None } else { self.last_prompt.clone() },
         };
         let modal = self.model_err.pop(task, off.cause, self.user_present(), Instant::now());
         log::info!("[model-error] {:?} on {model}: {:?} ({})", task, off.cause, if modal { "modal" } else { "queue" });
@@ -420,21 +426,15 @@ impl Shell {
             self.refresh_workspace(ws);
             return;
         }
+        // RETRY gives every provider a new chance; a model pick keeps the rests.
         if fresh {
-            // The conversation offline: /retry sends the last prompt again with every provider back.
-            if self.offline.is_some() {
-                self.retry();
-                return;
-            }
             self.fallback.new_chance();
-        } else {
-            self.offline = None;
-            if self.state == crate::AgentState::Offline && self.agent.is_some() {
-                self.state = crate::AgentState::Idle;
-            }
-            self.caption = None;
         }
-        if let Some((kind, text)) = self.last_prompt.clone() {
+        // The failure may be the one that left the conversation offline.
+        self.back_online();
+        // That turn's own prompt: a ticket retried later must not send whatever went out since (the
+        // user's last message again).
+        if let Some((kind, text)) = e.prompt.clone() {
             if !self.queue.iter().any(|(_, t)| *t == text) {
                 self.queue.push_front((kind, text));
             }
@@ -642,6 +642,7 @@ mod tests {
             ws: None,
             also: None,
             models: Vec::new(),
+            prompt: Some((crate::PromptKind::Heartbeat, "[OS heartbeat] review".into())),
         };
         let id = me.add(e.clone(), true);
         assert_eq!(me.shown().map(|e| e.id), Some(id));
@@ -651,8 +652,14 @@ mod tests {
         assert!(!me.pop(Task::Background, Cause::Server, true, later + Duration::from_secs(60)));
         // A newer failure of the same kind of turn replaces the older one (one ticket per role).
         me.add(e.clone(), false);
-        me.add(e, false);
+        me.add(e.clone(), false);
         assert_eq!(me.list.len(), 1);
+        // Each ticket keeps the prompt of its own turn: a RETRY later sends that one, not the user's
+        // latest message.
+        let chat = ModelError { task: Task::Chat, affected: Affected::Message, prompt: Some((crate::PromptKind::User, "hello".into())), ..e };
+        me.add(chat, false);
+        let prompts: Vec<_> = me.list.iter().map(|e| e.prompt.as_ref().map(|(_, t)| t.as_str())).collect();
+        assert_eq!(prompts, vec![Some("[OS heartbeat] review"), Some("hello")]);
     }
 
     #[test]
