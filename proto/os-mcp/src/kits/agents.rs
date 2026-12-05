@@ -13,10 +13,11 @@ pub const KITS: &[Kit] = &[
     Kit { id: "agentmemory", about: "what the agent remembers, the newest", params: &[], sizes: &["2x2", "2x1"], build: memory },
     Kit { id: "agentledger", about: "what the agent did today, and what can be undone", params: &[], sizes: &["2x2", "2x1"], build: ledger },
     Kit { id: "agentsessions", about: "Claude Code, Codex and OpenCode running now", params: &[], sizes: &["2x2", "2x1"], build: sessions },
+    Kit { id: "localmodel", about: "the local model in memory, its VRAM and speed", params: &[], sizes: &["2x1", "2x2"], build: local },
 ];
 
 /// The widgets whose source is the `os-mcp agent-state` command.
-pub const IDS: &[&str] = &["agentnow", "agentbudget", "agentmodels", "agentjobs", "agentmemory", "agentledger", "agentsessions"];
+pub const IDS: &[&str] = &["agentnow", "agentbudget", "agentmodels", "agentjobs", "agentmemory", "agentledger", "agentsessions", "localmodel"];
 
 fn source(what: &str, every: u64) -> Value {
     let mut s = json!({ "command": format!("os-mcp agent-state {what}"), "every": every });
@@ -174,6 +175,26 @@ fn sessions(cx: &Cx) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The local model (os-models' engine)
+// ---------------------------------------------------------------------------------------------
+
+fn local(cx: &Cx) -> Result<Value, String> {
+    let facts = |with_size: bool| {
+        let mut items = vec![kv(cx.t("Model", "Model"), "{{model}}"), kv(cx.t("Vram", "Vram"), "{{vram}}"), kv(cx.t("On GPU", "GPU'da"), "{{gpu}}%")];
+        if with_size {
+            items.push(kv(cx.t("Loaded", "Yüklü"), "{{count}}"));
+        }
+        el("KeyValue", json!({ "key": "facts", "items": items }))
+    };
+    let body = if cx.rows() == 1 {
+        row(vec![(4, metric("tps", cx.t("Tokens/s", "Jeton/sn"), "{{tps}}")), (8, facts(false))])
+    } else {
+        col(vec![el("Display", json!({ "key": "tps", "label": cx.t("Tokens per second", "Saniyede jeton"), "value": "{{tps}}" })), facts(true)])
+    };
+    Ok(json!({ "title": cx.t("Local model", "Yerel model"), "spec": body, "source": source("local", 15) }))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Previews: what `os-mcp agent-state` answers, for the catalog.
 // ---------------------------------------------------------------------------------------------
 
@@ -222,6 +243,10 @@ pub fn ledger_preview(tr: bool) -> Value {
 
 pub fn sessions_preview(_: bool) -> Value {
     json!({ "claude": 2, "codex": 0, "opencode": 1, "total": 3 })
+}
+
+pub fn local_preview(_: bool) -> Value {
+    json!({ "on": true, "count": 1, "model": "llama3.2:3b", "size": "3.5 GB", "vram": "3.5 GB", "gpu": 100, "tps": "84.6" })
 }
 
 #[cfg(test)]

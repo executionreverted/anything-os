@@ -931,6 +931,17 @@ pub const ENTRIES: &[Entry] = &[
         plate: None,
     },
     Entry {
+        id: "local-model",
+        kit: "localmodel",
+        name: ("Local model", "Yerel model"),
+        about: ("The model in memory, its VRAM and tokens per second", "Bellekteki model, Vram'i ve saniyede jetonu"),
+        category: "agents",
+        sizes: &["2x1", "2x2"],
+        params: no_params,
+        preview: kits::agents::local_preview,
+        plate: None,
+    },
+    Entry {
         id: "download-queue",
         kit: "downloads",
         name: ("Downloads queue", "İndirme sırası"),

@@ -9,12 +9,14 @@
 //!   ledger    what the agent did today: {count, undoable, items}
 //!   sessions  Claude Code, Codex and OpenCode processes running: {claude, codex, opencode, total}
 //!   models    the model each kind of turn uses: {rows: [{key, value}], first, chain: ["1  model", ...]}
+//!   local     the local model engine (Ollama's /api/ps on the loopback address, and the last
+//!             quick-chat speed os-models keeps): {on, count, model, size, vram, gpu, tps}
 //! The words follow the UI language (OS_LANG, else Settings).
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde_json::{json, Value};
 use std::path::Path;
 
-pub const KINDS: &[&str] = &["now", "budget", "jobs", "memory", "ledger", "sessions", "models"];
+pub const KINDS: &[&str] = &["now", "budget", "jobs", "memory", "ledger", "sessions", "models", "local"];
 
 /// The usage file is this fresh while the agent works (it is rewritten as turns run).
 const WORKING_SECS: u64 = 90;
@@ -32,6 +34,7 @@ pub fn run(kind: &str) -> Result<Value, String> {
         "ledger" => ledger(&activity_dir(), &local.format("%Y-%m-%d").to_string(), tr),
         "sessions" => sessions(&proc_names()),
         "models" => models(&home, tr),
+        "local" => local_engine(ollama_ps().as_ref(), &read_json(&local_state_path(&home)), tr),
         _ => return Err(format!("agent-state: one of {}", KINDS.join(", "))),
     })
 }
@@ -261,9 +264,72 @@ pub fn models(home: &Path, tr: bool) -> Value {
     json!({ "rows": rows, "first": first.unwrap_or_default(), "chain": chain })
 }
 
+/// os-models' state file: the last quick-chat speed.
+fn local_state_path(home: &Path) -> std::path::PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/state")).join("os/models.json")
+}
+
+/// Ollama's /api/ps on 127.0.0.1:11434 (plain HTTP/1.0, a short timeout); None when it is not running.
+fn ollama_ps() -> Option<Value> {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 11434));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.write_all(b"GET /api/ps HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
+    let mut buf = Vec::new();
+    s.take(1 << 20).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.").then_some(())?;
+    serde_json::from_str(body).ok()
+}
+
+/// "4.9 GB" (decimal, as Ollama prints sizes).
+fn gb(b: u64) -> String {
+    if b >= 1_000_000_000 {
+        format!("{:.1} GB", b as f64 / 1e9)
+    } else {
+        format!("{} MB", b / 1_000_000)
+    }
+}
+
+/// The local engine: what is loaded (the first model, all of them in memory and in VRAM, the GPU's
+/// share) and the last tokens per second os-models measured.
+pub fn local_engine(ps: Option<&Value>, state: &Value, tr: bool) -> Value {
+    let models: Vec<&Value> = ps.and_then(|v| v["models"].as_array()).into_iter().flatten().collect();
+    let size: u64 = models.iter().filter_map(|m| m["size"].as_u64()).sum();
+    let vram: u64 = models.iter().filter_map(|m| m["size_vram"].as_u64()).sum();
+    let first = models.first().and_then(|m| m["name"].as_str().or(m["model"].as_str())).map(|n| short(n, 22));
+    let none = if ps.is_none() { if tr { "Motor kapalı" } else { "Engine off" } } else if tr { "Boşta" } else { "Idle" };
+    let tps = state["tps"].as_f64().filter(|t| *t > 0.0).map(|t| format!("{t:.1}"));
+    json!({
+        "on": ps.is_some(),
+        "count": models.len(),
+        "model": first.unwrap_or_else(|| none.to_string()),
+        "size": if models.is_empty() { "-".to_string() } else { gb(size) },
+        "vram": if models.is_empty() { "-".to_string() } else { gb(vram) },
+        "gpu": if size == 0 { 0 } else { (vram * 100 / size) as u32 },
+        "tps": tps.unwrap_or_else(|| "-".into()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_engine_reads_ps_and_the_last_speed() {
+        let ps = json!({ "models": [
+            { "name": "llama3.2:3b", "size": 3_528_068_096u64, "size_vram": 3_528_068_096u64 },
+            { "name": "qwen2.5-coder:14b", "size": 11_200_000_000u64, "size_vram": 5_600_000_000u64 }
+        ] });
+        let v = local_engine(Some(&ps), &json!({ "model": "llama3.2:3b", "tps": 84.62, "at": 1 }), false);
+        assert_eq!(v, json!({ "on": true, "count": 2, "model": "llama3.2:3b", "size": "14.7 GB", "vram": "9.1 GB", "gpu": 61, "tps": "84.6" }));
+        let idle = local_engine(Some(&json!({ "models": [] })), &Value::Null, false);
+        assert_eq!((idle["model"].as_str(), idle["vram"].as_str(), idle["tps"].as_str()), (Some("Idle"), Some("-"), Some("-")));
+        assert_eq!(local_engine(None, &Value::Null, true)["model"], "Motor kapalı");
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("os-agentstate-{name}-{}", std::process::id()));
