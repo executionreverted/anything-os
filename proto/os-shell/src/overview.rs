@@ -13,7 +13,8 @@
 //!   submap (escape.rs) stays out of the way. Describing a new workspace leaves the submap (the keys type).
 //! - A click on a window focuses it; a click on a card goes to that workspace; dragging a window onto
 //!   another card moves it there (it stays where you are); a right click opens its menu (pin to every
-//!   workspace, close).
+//!   workspace, close). Dragging a tile's block onto another card moves the tile to that workspace
+//!   (tilews.rs, with its notice and its Undo); a click on a block goes to its workspace.
 //! - The last card, "New workspace", asks its type first (newws.rs): the agent builds it from a sentence
 //!   (proposed with `workspace_create`, accepted in the shell as usual), an empty one from a name, or one
 //!   from a template (a saved cartridge or a pending proposal) when there is one.
@@ -299,8 +300,8 @@ pub(crate) enum Sel {
     New,
 }
 
-/// A window being dragged: its address and workspace, where the press was, where the pointer is, and its
-/// blueprint rect when the press began.
+/// A window or a tile being dragged: its address (a tile's id) and workspace, where the press was, where
+/// the pointer is, and its blueprint rect when the press began.
 struct Drag {
     address: String,
     from: i64,
@@ -308,6 +309,8 @@ struct Drag {
     at: (f32, f32),
     moved: bool,
     rect: Rect,
+    /// A tile's block, not a window.
+    tile: bool,
 }
 
 /// Where the overview is drawn: its own layer surface, or inside the single dev window (no layer-shell).
@@ -1210,6 +1213,10 @@ impl Shell {
     /// The press on a window ends: a drag drops it on the card under the pointer, a click focuses it.
     fn overview_release(&mut self) -> bool {
         let Some(d) = self.overview.drag.take() else { return false };
+        if !d.moved && d.tile {
+            self.overview_go(d.from);
+            return true;
+        }
         if !d.moved {
             self.close_overview();
             crate::navigate::go(&d.address);
@@ -1219,9 +1226,16 @@ impl Shell {
         let defined: Vec<i64> = self.ws.defs.iter().map(|d| d.index).collect();
         let ids = card_ids(&defined, &o.snap, self.ws.active.id);
         let lay = o.layout(ids.len());
-        let (x, y) = d.at;
-        let hit = lay.cards.iter().position(|&(cx, cy, cw, ch)| x >= cx && x < cx + cw && y >= cy && y < cy + ch);
-        if let Some(to) = hit.and_then(|i| ids.get(i).copied()).filter(|to| *to != d.from) {
+        let hit = crate::tilews::card_at(&lay.cards, &ids, d.at, d.from);
+        if d.tile {
+            // A tile's block onto another card: the tile becomes that workspace's (tilews.rs).
+            if let Some(to) = hit {
+                let key = self.cells_key(d.from);
+                self.move_tile_from(&d.address, Some(d.from), key, to);
+            }
+            return true;
+        }
+        if let Some(to) = hit {
             if let Some(e) = move_window(&d.address, to) {
                 let o = &mut self.overview;
                 // Moved here at once; the read after the dispatch puts it where Hyprland laid it out.
@@ -1386,15 +1400,43 @@ impl Shell {
         let mut body = div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).rounded(px(8.0)).bg(style::bg()).overflow_hidden();
         // The workspace's tiles as faint blocks where they sit on the desktop.
         let order: Vec<String> = self.canvas.order.iter().filter(|t| self.canvas.views.contains_key(*t)).cloned().collect();
-        let sizes: Vec<(u32, u32)> = visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t)).map(|v| v.size).collect();
+        let tiles: Vec<(String, (u32, u32))> =
+            visible(&order, |t| self.tile_ws(t), Some(id), &self.ws.defs).iter().filter_map(|t| self.canvas.views.get(*t).map(|v| ((*t).clone(), v.size))).collect();
+        let sizes: Vec<(u32, u32)> = tiles.iter().map(|t| t.1).collect();
         let screen = o.snap.screen;
-        for b in tile_blocks(&sizes, screen) {
+        for ((tile, _), b) in tiles.into_iter().zip(tile_blocks(&sizes, screen)) {
             let (bx, by, bw, bh) = scale_rect(b, screen, (0.0, 0.0, mw, mh));
-            body = body.child(div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh)).rounded(px(2.0)).bg(style::tile()).border_1().border_color(style::edge()));
+            let dragging = o.drag.as_ref().is_some_and(|d| d.moved && d.tile && d.address == tile);
+            let abs = (mini.0 + bx, mini.1 + by, bw, bh);
+            body = body.child(
+                div()
+                    .id(gpui::SharedString::from(format!("ov-tile-{id}-{tile}")))
+                    .absolute()
+                    .left(px(bx))
+                    .top(px(by))
+                    .w(px(bw))
+                    .h(px(bh))
+                    .rounded(px(2.0))
+                    .bg(style::tile())
+                    .border_1()
+                    .border_color(style::edge())
+                    .when(dragging, |d| d.opacity(0.3))
+                    // A press may drag the block to another card (overview_release); a click goes to the workspace.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        if this.overview.menu.close() {
+                            cx.notify();
+                            return;
+                        }
+                        let at = (pixels(e.position.x), pixels(e.position.y));
+                        this.overview.drag = Some(Drag { address: tile.clone(), from: id, start: at, at, moved: false, rect: abs, tile: true });
+                        cx.notify();
+                    })),
+            );
         }
         for w in &wins {
             let r = scale_rect(w.rect, screen, (0.0, 0.0, mw, mh));
-            let dragging = o.drag.as_ref().is_some_and(|d| d.moved && d.address == w.address);
+            let dragging = o.drag.as_ref().is_some_and(|d| d.moved && !d.tile && d.address == w.address);
             body = body.child(self.overview_window(w, r, (mini.0, mini.1), dragging, cx));
         }
 
@@ -1519,7 +1561,7 @@ impl Shell {
                     return;
                 }
                 let at = (pixels(e.position.x), pixels(e.position.y));
-                this.overview.drag = Some(Drag { address: address.clone(), from, start: at, at, moved: false, rect: abs });
+                this.overview.drag = Some(Drag { address: address.clone(), from, start: at, at, moved: false, rect: abs, tile: false });
                 this.overview.sel = Sel::Win(address.clone());
                 cx.notify();
             }))

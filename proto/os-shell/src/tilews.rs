@@ -1,5 +1,6 @@
 //! Moving a tile to another workspace: drag a tile (in edit mode, or by pressing it and moving past the
-//! drag threshold outside it) up onto a workspace's cartridge in the top bar and let go. The tile becomes that workspace's (its
+//! drag threshold outside it) up onto a workspace's cartridge in the top bar and let go, or drag its
+//! block in the workspace overview onto another workspace's card. The tile becomes that workspace's (its
 //! view.json `workspace` field), keeps its size and takes the first free cell on that workspace's board;
 //! a short notice says where it went and offers Undo. The move is also an event of the tile history of
 //! the workspace it left (tilehist.rs), so Ctrl+Z there undoes it too; either undo settles both.
@@ -139,6 +140,14 @@ pub(crate) fn write_field(dir: &Path, ws: Option<&str>) -> Result<(), String> {
     }
     let out = with_field(view, ws);
     crate::statefile::write_atomic(&path, out.to_string().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The card under `at` among the overview's `cards` (one per workspace number in `ids`, in order) that
+/// a block dragged from card `from` would drop on: none over the card it came from or between cards.
+pub(crate) fn card_at(cards: &[(f32, f32, f32, f32)], ids: &[i64], at: (f32, f32), from: i64) -> Option<i64> {
+    let (x, y) = at;
+    let i = cards.iter().position(|&(cx, cy, cw, ch)| x >= cx && x < cx + cw && y >= cy && y < cy + ch)?;
+    ids.get(i).copied().filter(|to| *to != from)
 }
 
 impl Shell {
@@ -337,6 +346,17 @@ mod tests {
         move_cells(&mut cells, "t", &m.from, &m.to, m.landed);
         assert_eq!(cells, after);
         assert_eq!(Moved::from_json(&m.to_json()), Some(m));
+    }
+
+    #[test]
+    fn a_block_dropped_in_the_overview_goes_to_the_card_under_it() {
+        let cards = [(0.0, 0.0, 100.0, 80.0), (116.0, 0.0, 100.0, 80.0), (232.0, 0.0, 100.0, 80.0)];
+        let ids = [1, 2, 5];
+        assert_eq!(card_at(&cards, &ids, (150.0, 40.0), 1), Some(2));
+        assert_eq!(card_at(&cards, &ids, (300.0, 79.0), 1), Some(5));
+        assert_eq!(card_at(&cards, &ids, (50.0, 40.0), 1), None, "its own card");
+        assert_eq!(card_at(&cards, &ids, (108.0, 40.0), 1), None, "between cards");
+        assert_eq!(card_at(&cards, &ids, (150.0, 90.0), 1), None, "under the cards");
     }
 
     #[test]
